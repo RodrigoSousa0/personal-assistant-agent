@@ -9,8 +9,11 @@ commit that adds a dependency (`uv add`). Transitive packages are pinned in `uv.
 |---|---|---|
 | [pydantic-ai-slim](https://pypi.org/project/pydantic-ai-slim/) with the `openai` extra | MIT | Agent framework; `OllamaModel` |
 | [openai](https://pypi.org/project/openai/) (via the extra) | Apache-2.0 | Client for Ollama's OpenAI-compatible API |
+| [pydantic-ai-slim](https://pypi.org/project/pydantic-ai-slim/) `mcp` extra, via [fastmcp-slim](https://pypi.org/project/fastmcp-slim/) and [mcp](https://pypi.org/project/mcp/) | Apache-2.0 / MIT | MCP client (`MCPToolset`) |
+| [fastmcp](https://pypi.org/project/fastmcp/) | Apache-2.0 | First-party MCP servers |
 | [pydantic-settings](https://pypi.org/project/pydantic-settings/) | MIT | `PA_*` settings |
-| [httpx](https://pypi.org/project/httpx/) | BSD-3-Clause | Ollama native API (`pa doctor`) |
+| [httpx](https://pypi.org/project/httpx/) | BSD-3-Clause | Ollama native API (`pa doctor`, `pa probe`) |
+| [tzdata](https://pypi.org/project/tzdata/) | Apache-2.0 | IANA time zones on Windows |
 
 ## Python packages (development only, not distributed)
 

@@ -6,8 +6,10 @@ keeps track of obligations and acts only through approved, checkable actions.
 The model runs on the local GPU through Ollama; personal data stays on the machine.
 
 This repository currently holds the development environment: settings, the
-environment doctor, the agent-model factory, tests, CI and repository rules.
-Features arrive one work package (D1–D11) at a time.
+environment doctor, runtime and model probes, the agent-model factory, tests, CI,
+repository rules and the setup for AI-assisted implementation. Features arrive
+one work package (D1–D11) at a time; progress is in
+[docs/delivery/status.md](docs/delivery/status.md).
 
 ## Requirements
 
@@ -36,11 +38,19 @@ ollama create pa-qwen3.5-4b:8k -f models/Modelfile
 uv run pa doctor --load      # must end with "environment ready"
 ```
 
-`pa doctor` checks Python, the data directory, that Ollama listens on loopback,
-that the agent model exists with `num_ctx 8192` and, with `--load`, that it
-actually runs with an 8192-token context fully on the GPU. Ollama falls back to
-a 4k context on GPUs under 24 GB unless the Modelfile sets it, and the
-OpenAI-compatible API cannot change that per request.
+`pa doctor` checks Python, the Europe/Brussels time-zone data (Windows needs the
+`tzdata` package), the SQLite engine Python loaded (FTS5, WAL, foreign keys, the
+WAL-reset fix), the data directory, that Ollama listens on loopback, that the
+agent model exists with `num_ctx 8192` and, with `--load`, that it actually runs
+with an 8192-token context fully on the GPU. Ollama falls back to a 4k context on
+GPUs under 24 GB unless the Modelfile sets it, and the OpenAI-compatible API
+cannot change that per request.
+
+`pa probe runtime|context|thinking --out docs/probes` records versions, context
+fit and the cost of thinking as JSON evidence; the findings are summarised in
+[docs/probes/results.md](docs/probes/results.md). Most important: Ollama
+silently truncates prompts above the context size, so the application counts
+tokens before every model call.
 
 Optional settings go in `.env` (copy `.env.example`). Tokens and passwords never
 go in `.env`: they go in the Windows Credential Manager through `keyring`.
@@ -59,19 +69,35 @@ uv add <package>                 # new dependency: also update THIRD_PARTY_NOTIC
 
 CI (GitHub Actions, Windows and Ubuntu) runs ruff, pyright and pytest with
 Pydantic AI's `ALLOW_MODEL_REQUESTS = False`, plus the pre-commit hooks. Tests
-use `TestModel`/`FunctionModel`; anything that needs the GPU is marked
-`local_model` and runs only on a developer machine.
+use `TestModel`/`FunctionModel` and cannot reach the network beyond loopback;
+anything that needs the GPU is marked `local_model` and runs only on a
+developer machine.
+
+## AI-assisted implementation
+
+Coding agents read [AGENTS.md](AGENTS.md) (Codex directly, Claude Code through
+`CLAUDE.md`). Claude Code sessions run as one Opus orchestrator with Sonnet and
+Haiku subagents defined in `.claude/agents/`; start one with
+[docs/agents/orchestrator-kickoff.md](docs/agents/orchestrator-kickoff.md).
+Slices are briefed and reported in `docs/slices/` and run in separate git
+worktrees under `.claude/worktrees/`. `.claude/settings.json` denies agent reads
+of the runtime data folder, `.env` and credentials, and turns off commit
+attribution.
 
 ## Layout
 
 ```
 src/pa/
-  app.py          `pa` command line
+  app.py          `pa` command line (doctor, probe)
   agents/llm.py   agent model factory (Ollama via Pydantic AI)
   ops/config.py   PA_* settings; data directory outside the repo
   ops/doctor.py   environment checks
+  ops/engine.py   SQLite engine and time-zone facts
+  ops/probes.py   runtime, context and thinking probes (gate G0)
 models/Modelfile  agent model with a fixed context size
+docs/             probes, delivery status, slice briefs, agent kickoff
 tests/unit/       fast tests, run in CI
+tests/contract/   cross-module contracts (MCP list/call)
 tests/local/      real-model tests (marker: local_model)
 ```
 
@@ -86,12 +112,12 @@ environment. Create a module when its package starts, not before.
   session, browser profile, tokens, logs and traces live in `PA_DATA_DIR`
   (default `%LOCALAPPDATA%\personal-assistant-agent`). Fixtures are synthetic.
   `.gitignore`, a secret scan and a personal-data hook back this up.
-- **One branch and pull request per work package** (`d3-whatsapp-read`,
-  `d4-triage-window`, …). `main` must always pass CI; the other partner reviews
-  and can explain the change before it merges.
-- **Commit messages** are short and imperative, prefixed with the package
-  (`D2: add settings and doctor`). No AI co-author or attribution lines; the
-  commit-msg hook rejects them.
+- **One branch per slice** (`slice/d2.3-event-job-store`, …), merged into `main`
+  only after review and checks on the integrated commit. `main` must always pass
+  CI; the other partner reviews shared contracts and can explain every change.
+- **Commit messages** are short and imperative, prefixed with the task
+  (`D2.3: add event and job repositories`). No AI co-author or attribution lines;
+  the commit-msg hook rejects them.
 - **Every external write** follows the architecture's action rules (typed
   proposal, owner approval where required, provider correlation key, readback).
 - **No model-created persistence:** model-facing tools never create schedules

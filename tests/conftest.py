@@ -1,12 +1,58 @@
 from __future__ import annotations
 
+import ipaddress
 import os
+import socket
+from typing import Any
 
 import pytest
 from pydantic_ai import models
 
 # No test may reach a real model by accident. The local_model suite opts back in.
 models.ALLOW_MODEL_REQUESTS = False
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+
+
+def _is_loopback(host: object) -> bool:
+    if isinstance(host, bytes):
+        host = host.decode()
+    if not isinstance(host, str):
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+@pytest.fixture(autouse=True)
+def _offline_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests may reach loopback only (fake servers, local Ollama), never a real provider.
+
+    ALLOW_MODEL_REQUESTS does not stop provider HTTP calls, so name resolution and socket
+    connects are guarded as well, and proxy variables are dropped (a proxy on loopback would
+    otherwise carry requests out). This is a test guard, not a sandbox: code that connects to
+    a literal IP through the Windows proactor event loop can bypass it.
+    """
+    for name in list(os.environ):
+        if name.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
+            monkeypatch.delenv(name)
+    real_getaddrinfo = socket.getaddrinfo
+    real_connect = socket.socket.connect
+
+    def guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host is not None and not _is_loopback(host):
+            raise RuntimeError(f"network blocked in tests: {host!r}")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    def guarded_connect(self: socket.socket, address: Any) -> None:
+        if self.family in (socket.AF_INET, socket.AF_INET6) and not _is_loopback(address[0]):
+            raise RuntimeError(f"network blocked in tests: {address[0]!r}")
+        real_connect(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
 
 
 @pytest.fixture

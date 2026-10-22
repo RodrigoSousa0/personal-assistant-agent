@@ -13,7 +13,8 @@
 *.sqlite-shm
 *.session
 credentials*.json
-token*.json
+oauth*.json
+*.token.json
 client_secret*.json
 data/
 profiles/
@@ -21,6 +22,11 @@ browser-profile*/
 traces/
 logs/
 *.log
+
+# --- Local agent state (Claude Code worktrees and personal settings) ----------
+.claude/worktrees/
+.claude/settings.local.json
+CLAUDE.local.md
 
 # --- Evaluation and fine-tuning outputs (large or personal) -------------------
 eval/runs/

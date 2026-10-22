@@ -1,0 +1,35 @@
+{
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "worktree": {
+    "baseRef": "head"
+  },
+  "permissions": {
+    "deny": [
+      "Read(~/AppData/Local/personal-assistant-agent/**)",
+      "Read(~/AppData/Local/personal-assistant-agent-gold/**)",
+      "Read(~/.local/share/personal-assistant-agent/**)",
+      "Read(.env)",
+      "Read(.env.local)",
+      "Read(**/client_secret*.json)",
+      "Read(**/oauth*.json)",
+      "Read(**/*.session)",
+      "Read(~/.ssh/**)",
+      "Bash(git commit *--no-verify*)",
+      "Bash(git commit --no-verify*)",
+      "Bash(git commit -n*)",
+      "Bash(git push *--force*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)"
+    ],
+    "ask": [
+      "Edit(.secrets.baseline)",
+      "Edit(.pre-commit-config.yaml)",
+      "Edit(.claude/settings.json)",
+      "Edit(AGENTS.md)"
+    ]
+  }
+}

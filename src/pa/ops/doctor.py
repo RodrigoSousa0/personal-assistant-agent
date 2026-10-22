@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from pa.ops.config import Settings
+from pa.ops.engine import owner_timezone_profile, sqlite_profile
 
 LOAD_TIMEOUT_S = 180.0
 REQUEST_TIMEOUT_S = 10.0
@@ -51,6 +52,40 @@ def check_python() -> Check:
     major, minor, micro = sys.version_info[:3]
     status = Status.OK if (major, minor) == (3, 12) else Status.FAIL
     return Check("python", status, f"{major}.{minor}.{micro} (project pins 3.12)")
+
+
+def check_timezone() -> Check:
+    tz = owner_timezone_profile()
+    if not tz.available:
+        return Check(
+            "time zone",
+            Status.FAIL,
+            f"{tz.key} not found ({tz.source}); run `uv sync` to install tzdata",
+        )
+    if not tz.dst_transition_ok:
+        return Check(
+            "time zone", Status.FAIL, f"{tz.key} has wrong 25 Oct 2026 DST data ({tz.source})"
+        )
+    return Check("time zone", Status.OK, f"{tz.key}, 25 Oct 2026 DST change correct ({tz.source})")
+
+
+def check_sqlite() -> Check:
+    db = sqlite_profile()
+    missing = [
+        name
+        for name, present in (("FTS5", db.fts5), ("WAL", db.wal), ("foreign keys", db.foreign_keys))
+        if not present
+    ]
+    if missing:
+        return Check("sqlite", Status.FAIL, f"{db.version} lacks {', '.join(missing)}")
+    if not db.wal_reset_fix:
+        return Check(
+            "sqlite",
+            Status.WARN,
+            f"{db.version} lacks the WAL-reset fix (3.51.3+, 3.50.7, 3.44.6): "
+            "synthetic data only until the engine is replaced",
+        )
+    return Check("sqlite", Status.OK, f"{db.version}, FTS5, WAL, foreign keys, WAL-reset fix")
 
 
 def check_data_dir(settings: Settings, repo_root: Path | None) -> Check:
@@ -222,7 +257,12 @@ def run_checks(
     repo_root: Path | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> list[Check]:
-    checks = [check_python(), check_data_dir(settings, repo_root or find_repo_root())]
+    checks = [
+        check_python(),
+        check_timezone(),
+        check_sqlite(),
+        check_data_dir(settings, repo_root or find_repo_root()),
+    ]
     host = check_ollama_host(settings)
     checks.append(host)
     if host.status is Status.FAIL:

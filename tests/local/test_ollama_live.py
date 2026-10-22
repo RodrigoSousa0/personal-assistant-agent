@@ -6,8 +6,11 @@ Run on a machine with Ollama and the agent model: uv run pytest -m local_model
 from __future__ import annotations
 
 import pytest
+from fastmcp import FastMCP
 from pydantic import BaseModel
-from pydantic_ai import Agent, models
+from pydantic_ai import Agent, capture_run_messages, models
+from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.output import NativeOutput
 from pydantic_ai.settings import ModelSettings
 
@@ -42,3 +45,25 @@ async def test_structured_output_without_thinking(allow_model_requests: None) ->
     )
     result = await agent.run("Which city is the capital of Belgium? Answer with city and country.")
     assert result.output.city.lower() == "brussels"
+
+
+async def test_local_model_calls_an_mcp_tool(allow_model_requests: None) -> None:
+    server = FastMCP("pa-smoke")
+
+    @server.tool
+    def fixture_event(event_id: str) -> dict[str, str]:
+        """Return one synthetic source event by ID."""
+        return {"event_id": event_id, "text": "Synthetic: dentist moved to Friday 10:00."}
+
+    agent = Agent(
+        build_agent_model(Settings()),
+        toolsets=[MCPToolset(server)],
+        model_settings=ModelSettings(thinking=False, temperature=0),
+    )
+    with capture_run_messages() as messages:
+        result = await agent.run(
+            "Use the fixture_event tool for event evt-7, then say when the dentist is."
+        )
+    calls = [p for m in messages for p in m.parts if isinstance(p, ToolCallPart)]
+    assert any(call.tool_name == "fixture_event" for call in calls)
+    assert "friday" in str(result.output).lower()

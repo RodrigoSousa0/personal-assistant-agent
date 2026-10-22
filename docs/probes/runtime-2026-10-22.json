@@ -1,0 +1,45 @@
+{
+  "expected_num_ctx": 8192,
+  "inputs": "synthetic",
+  "model": "pa-qwen3.5-4b:8k",
+  "ollama": {
+    "capabilities": [
+      "completion",
+      "vision",
+      "tools",
+      "thinking"
+    ],
+    "model_id": "a2a264674625",
+    "num_ctx": 8192,
+    "quantization": "Q4_K_M",
+    "version": "0.40.6"
+  },
+  "packages": {
+    "fastmcp": "4.1.3",
+    "httpx": "0.28.1",
+    "mcp": "2.3.0",
+    "openai": "3.36.1",
+    "pydantic": "2.14.1",
+    "pydantic-ai-slim": "2.59.0",
+    "pydantic-settings": "2.16.1",
+    "tzdata": "2026.5"
+  },
+  "platform": "Windows-11-10.0.26300-SP0",
+  "probe": "runtime",
+  "python": "3.12.13",
+  "recorded_at": "2026-10-22T07:03:24+00:00",
+  "sqlite": {
+    "foreign_keys": true,
+    "fts5": true,
+    "source_id": "2026-05-05 10:34:17 c88b22011a54b4f6fbd149e9f8e4de77658ce58143a1af0e3785e4e6475127e9",
+    "version": "3.53.1",
+    "wal": true,
+    "wal_reset_fix": true
+  },
+  "timezone": {
+    "available": true,
+    "dst_transition_ok": true,
+    "key": "Europe/Brussels",
+    "source": "no system database; tzdata package 2026.5"
+  }
+}

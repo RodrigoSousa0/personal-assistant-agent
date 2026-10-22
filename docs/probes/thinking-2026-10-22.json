@@ -1,0 +1,104 @@
+{
+  "expected_num_ctx": 8192,
+  "inputs": "synthetic",
+  "model": "pa-qwen3.5-4b:8k",
+  "probe": "thinking",
+  "recorded_at": "2026-10-22T06:57:16+00:00",
+  "runs": {
+    "off": [
+      {
+        "airport_null": true,
+        "done_reason": "stop",
+        "eval_count": 40,
+        "kind_travel": true,
+        "output": {
+          "airport": null,
+          "is_obligation": true,
+          "kind": "travel",
+          "tentative": false,
+          "time_window": null
+        },
+        "seed": 1,
+        "thinking_chars": 0,
+        "valid_json": true,
+        "wall_s": 1.21
+      },
+      {
+        "airport_null": true,
+        "done_reason": "stop",
+        "eval_count": 40,
+        "kind_travel": true,
+        "output": {
+          "airport": null,
+          "is_obligation": true,
+          "kind": "travel",
+          "tentative": false,
+          "time_window": null
+        },
+        "seed": 2,
+        "thinking_chars": 0,
+        "valid_json": true,
+        "wall_s": 0.998
+      },
+      {
+        "airport_null": true,
+        "done_reason": "stop",
+        "eval_count": 40,
+        "kind_travel": true,
+        "output": {
+          "airport": null,
+          "is_obligation": true,
+          "kind": "travel",
+          "tentative": false,
+          "time_window": null
+        },
+        "seed": 3,
+        "thinking_chars": 0,
+        "valid_json": true,
+        "wall_s": 0.994
+      }
+    ],
+    "on": [
+      {
+        "done_reason": "length",
+        "eval_count": 1024,
+        "seed": 1,
+        "thinking_chars": 4152,
+        "valid_json": false,
+        "wall_s": 16.997
+      },
+      {
+        "done_reason": "length",
+        "eval_count": 1024,
+        "seed": 2,
+        "thinking_chars": 4152,
+        "valid_json": false,
+        "wall_s": 17.124
+      },
+      {
+        "done_reason": "length",
+        "eval_count": 1024,
+        "seed": 3,
+        "thinking_chars": 4152,
+        "valid_json": false,
+        "wall_s": 17.015
+      }
+    ]
+  },
+  "summary": {
+    "off": {
+      "airport_null": 3,
+      "kind_travel": 3,
+      "mean_eval_count": 40.0,
+      "mean_wall_s": 1.07,
+      "valid": 3
+    },
+    "on": {
+      "airport_null": 0,
+      "kind_travel": 0,
+      "mean_eval_count": 1024.0,
+      "mean_wall_s": 17.05,
+      "valid": 0
+    }
+  }
+}

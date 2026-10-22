@@ -11,9 +11,11 @@ requires-python = ">=3.12,<3.13"
 # Add dependencies with `uv add <package>` in the work package that needs them,
 # and record the licence in THIRD_PARTY_NOTICES.md in the same commit.
 dependencies = [
+    "fastmcp>=4.1,<5",                       # first-party MCP servers (server side)
     "httpx>=0.28,<1",
-    "pydantic-ai-slim[openai]>=2.0,<3",
+    "pydantic-ai-slim[mcp,openai]>=2.59,<3", # APIs verified against 2.59.0 (MCPToolset)
     "pydantic-settings>=2.10,<3",
+    "tzdata>=2026.1",                        # Windows has no IANA time-zone database
 ]
 
 [project.scripts]

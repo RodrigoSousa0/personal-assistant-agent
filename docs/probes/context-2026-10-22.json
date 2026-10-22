@@ -1,0 +1,99 @@
+{
+  "budget": {
+    "input": 6144,
+    "output": 1024
+  },
+  "calibration": {
+    "cases": [
+      {
+        "done_reason": "stop",
+        "eval_count": 7,
+        "eval_s": 0.118,
+        "filler_seed": 1372175472,
+        "http_status": 200,
+        "prompt_chars": 1143,
+        "prompt_eval_count": 444,
+        "prompt_eval_s": 0.408,
+        "recalled": true,
+        "sentences": 20,
+        "wall_s": 0.661
+      },
+      {
+        "done_reason": "stop",
+        "eval_count": 7,
+        "eval_s": 0.104,
+        "filler_seed": 440821892,
+        "http_status": 200,
+        "prompt_chars": 4376,
+        "prompt_eval_count": 1683,
+        "prompt_eval_s": 0.464,
+        "recalled": true,
+        "sentences": 80,
+        "wall_s": 0.649
+      }
+    ],
+    "chars_per_token": 2.6,
+    "fixed_tokens": 31.0,
+    "tokens_per_sentence": 20.65
+  },
+  "cases": {
+    "input_budget": {
+      "done_reason": "stop",
+      "eval_count": 7,
+      "eval_s": 0.108,
+      "expected_tokens": 6143,
+      "filler_seed": 1806527458,
+      "http_status": 200,
+      "prompt_chars": 16114,
+      "prompt_eval_count": 6315,
+      "prompt_eval_s": 1.557,
+      "recalled": true,
+      "sentences": 296,
+      "target_tokens": 6144,
+      "truncated": false,
+      "wall_s": 1.806
+    },
+    "near_full": {
+      "done_reason": "stop",
+      "eval_count": 4,
+      "eval_s": 0.054,
+      "expected_tokens": 8126,
+      "filler_seed": 2108418345,
+      "http_status": 200,
+      "prompt_chars": 21249,
+      "prompt_eval_count": 4098,
+      "prompt_eval_s": 1.051,
+      "recalled": false,
+      "sentences": 392,
+      "target_tokens": 8128,
+      "truncated": true,
+      "wall_s": 1.278
+    },
+    "oversize": {
+      "done_reason": "stop",
+      "eval_count": 4,
+      "eval_s": 0.054,
+      "expected_tokens": 10232,
+      "filler_seed": 1894488586,
+      "http_status": 200,
+      "prompt_chars": 26869,
+      "prompt_eval_count": 4098,
+      "prompt_eval_s": 1.023,
+      "recalled": false,
+      "sentences": 494,
+      "target_tokens": 10240,
+      "truncated": true,
+      "wall_s": 1.243
+    }
+  },
+  "expected_num_ctx": 8192,
+  "inputs": "synthetic",
+  "model": "pa-qwen3.5-4b:8k",
+  "openai_route": {
+    "difference": -2,
+    "native_prompt_eval_count": 6315,
+    "prompt_tokens": 6313
+  },
+  "probe": "context",
+  "recorded_at": "2026-10-22T06:56:21+00:00"
+}
