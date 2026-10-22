@@ -129,7 +129,7 @@ def test_migration_applies_to_empty_database_and_reopening_is_idempotent(tmp_pat
         rows = conn.execute("SELECT version, applied_at FROM schema_version").fetchall()
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     first.close()
-    assert [r["version"] for r in rows] == [1] == [SUPPORTED_SCHEMA_VERSION]
+    assert [r["version"] for r in rows] == list(range(1, SUPPORTED_SCHEMA_VERSION + 1))
     assert {
         "schema_version",
         "owners",
