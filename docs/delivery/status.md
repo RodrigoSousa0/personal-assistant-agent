@@ -10,7 +10,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
-| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 core contracts v1 `877591a` (pending Andrei's review) | D2.3 store (S2) |
+| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.2 `b7d80ca` (pending Andrei's review); D2.3 store `a1e5be3` | D2.4 storage gate (S3), D2.5 fixture run (S4) |
 | D3 | Sources and owner channel | Andrei | not_started | — | — | D2 |
 | D4 | Triage, memory, obligations | Rodrigo | not_started | — | — | D2 |
 | D5 | Proactive travel research | Rodrigo | not_started | — | — | D3-read, D4 |
@@ -27,6 +27,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 |---|---|---|---|---|---|---|---|---|
 | S0 | Environment, G0 runtime probes | setup session | `e4ed7ab` → `9f8d08c` | — | — | ~2 | — | doctor, probes, MCP smoke, 45 tests |
 | S1 | D2.2 core contracts v1 | orchestrator / Andrei (pending) | `1759a01` → `877591a` | R: ask · A: 0 | ~30 min | 0 (checks only) | — | 57 contract tests; 99 unit tests pass on the integrated commit |
+| S2 | D2.3 event and job store | slice-implementer / slice-reviewer + orchestrator | `7226681` → `a1e5be3` | R: ask · A: 0 | ~35 min (18 impl, 2 review, 15 integration) | 0 | — | 52 store tests; 154 pass on the integrated commit; review: approve, 3 minor gaps + 1 security finding fixed before merge |
 
 ## Gates
 
