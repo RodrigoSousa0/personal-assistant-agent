@@ -638,3 +638,96 @@ class RunOutcome(Record):
         if self.status in needs_failure and self.failure is None:
             raise ValueError(f"a {self.status.value} run must say why")
         return self
+
+
+# --- Owner channel and conversation windows (plan 24.2, 24.3; D3.2, D3.5) ---------------------
+
+
+class OwnerCommandKind(StrEnum):
+    STATUS = "status"
+    TASKS = "tasks"
+    WHY = "why"
+    CORRECT = "correct"
+    PAUSE = "pause"
+    RESUME = "resume"
+    APPROVE = "approve"
+    DENY = "deny"
+
+
+class OwnerCommand(Record):
+    """A strict top-level command from the configured owner handle on a trusted channel.
+
+    Built only by the owner router from transport metadata. Forwarded, quoted, edited or
+    replayed text is source content, never a command. Approval names the exact action,
+    payload hash and one-use nonce; "yes" alone is not an approval.
+    """
+
+    owner_id: OwnerId
+    kind: OwnerCommandKind
+    channel: TrustedChannel
+    provider_message_id: Text
+    received_at: UtcDatetime
+    action_id: ActionId | None = None
+    payload_hash: Sha256 | None = None
+    nonce: str | None = None
+    argument: str | None = None
+
+    @model_validator(mode="after")
+    def _decision_names_its_action(self) -> Self:
+        if self.kind in {OwnerCommandKind.APPROVE, OwnerCommandKind.DENY} and not self.action_id:
+            raise ValueError(f"{self.kind.value} needs an exact action ID")
+        if self.kind is OwnerCommandKind.APPROVE and not (self.payload_hash and self.nonce):
+            raise ValueError("approve needs the payload hash and nonce from the preview")
+        return self
+
+
+class WindowState(StrEnum):
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+class WindowCloseReason(StrEnum):
+    QUIET = "quiet"
+    MAX_AGE = "max_age"
+    MAX_MESSAGES = "max_messages"
+    MAX_BYTES = "max_bytes"
+
+
+class WindowLimits(Record):
+    """When a per-chat window closes, whichever comes first (plan 24.3 R defaults)."""
+
+    quiet_ms: Annotated[StrictInt, Field(ge=1)] = 60_000
+    max_age_ms: Annotated[StrictInt, Field(ge=1)] = 300_000
+    max_messages: Annotated[StrictInt, Field(ge=1)] = 20
+    max_bytes: Annotated[StrictInt, Field(ge=1)] = 16 * 1024
+
+
+class ConversationWindow(Record):
+    """Ordered source revisions from one chat that are triaged together.
+
+    The window is a triage trigger, not an obligation identity: reprocessing an overlap links
+    to the existing responsibility instead of creating a new one.
+    """
+
+    window_id: Text
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    resource_id: Text
+    state: WindowState
+    opened_at: UtcDatetime
+    last_event_at: UtcDatetime
+    event_ids: Annotated[tuple[EventId, ...], Field(min_length=1)]
+    total_bytes: NonNegativeInt
+    closed_at: UtcDatetime | None = None
+    close_reason: WindowCloseReason | None = None
+
+    @model_validator(mode="after")
+    def _closed_fields(self) -> Self:
+        closed = self.closed_at is not None and self.close_reason is not None
+        if (self.state is WindowState.CLOSED) != closed:
+            raise ValueError("a closed window has a close time and reason; an open one has none")
+        if len(set(self.event_ids)) != len(self.event_ids):
+            raise ValueError("a window lists each event once")
+        if self.last_event_at < self.opened_at:
+            raise ValueError("last event is before the window opened")
+        return self

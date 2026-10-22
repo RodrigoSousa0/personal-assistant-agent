@@ -14,6 +14,7 @@ from pa.core.ids import ConnectionId, EpisodeId, EventId, ObligationId, OwnerId,
 from pa.core.models import (
     AnchorProvenance,
     ClosurePredicate,
+    ConversationWindow,
     EpisodeBudget,
     EventKind,
     EvidenceRef,
@@ -25,6 +26,8 @@ from pa.core.models import (
     Obligation,
     ObligationKind,
     ObligationState,
+    OwnerCommand,
+    OwnerCommandKind,
     RevisionAuthority,
     RunOutcome,
     RunStatus,
@@ -36,6 +39,9 @@ from pa.core.models import (
     TransitionCommand,
     TrustedChannel,
     TrustedContext,
+    WindowCloseReason,
+    WindowLimits,
+    WindowState,
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, Failure, PaError
@@ -508,3 +514,74 @@ def test_only_reads_are_retryable_and_unknown_never_is() -> None:
     assert retryable(ErrorCategory.RATE_LIMITED)
     assert not retryable(ErrorCategory.UNKNOWN_AFTER_DISPATCH)
     assert not retryable(ErrorCategory.KNOWN_NOT_SENT)
+
+
+# --- owner commands and windows --------------------------------------------------------------
+
+
+def owner_command(kind: OwnerCommandKind, **changes: Any) -> OwnerCommand:
+    fields: dict[str, Any] = {
+        "owner_id": "owner_fixture",
+        "kind": kind,
+        "channel": TrustedChannel.OWNER_CHAT,
+        "provider_message_id": "msg-cmd-1",
+        "received_at": T0,
+    }
+    return OwnerCommand(**(fields | changes))
+
+
+def test_approve_needs_action_hash_and_nonce() -> None:
+    with pytest.raises(ValidationError, match="exact action ID"):
+        owner_command(OwnerCommandKind.APPROVE)
+    with pytest.raises(ValidationError, match="payload hash and nonce"):
+        owner_command(OwnerCommandKind.APPROVE, action_id="act_1")
+    approved = owner_command(
+        OwnerCommandKind.APPROVE, action_id="act_1", payload_hash=HASH, nonce="n-1"
+    )
+    assert approved.action_id == "act_1"
+    with pytest.raises(ValidationError, match="exact action ID"):
+        owner_command(OwnerCommandKind.DENY)
+    assert owner_command(OwnerCommandKind.STATUS).action_id is None
+
+
+def window(**changes: Any) -> ConversationWindow:
+    fields: dict[str, Any] = {
+        "window_id": "win_1",
+        "owner_id": "owner_fixture",
+        "connection_id": "conn_chat",
+        "resource_id": "chat-family",
+        "state": WindowState.OPEN,
+        "opened_at": T0,
+        "last_event_at": T0 + timedelta(seconds=20),
+        "event_ids": ("evt_1", "evt_2"),
+        "total_bytes": 60,
+    }
+    return ConversationWindow(**(fields | changes))
+
+
+def test_window_closed_fields_and_unique_members() -> None:
+    assert window().state is WindowState.OPEN
+    with pytest.raises(ValidationError, match="close time and reason"):
+        window(state=WindowState.CLOSED)
+    with pytest.raises(ValidationError, match="close time and reason"):
+        window(closed_at=T0, close_reason=WindowCloseReason.QUIET)
+    closed = window(
+        state=WindowState.CLOSED,
+        closed_at=T0 + timedelta(seconds=80),
+        close_reason=WindowCloseReason.QUIET,
+    )
+    assert closed.close_reason is WindowCloseReason.QUIET
+    with pytest.raises(ValidationError, match="each event once"):
+        window(event_ids=("evt_1", "evt_1"))
+    with pytest.raises(ValidationError):
+        window(event_ids=())
+
+
+def test_window_limit_defaults_follow_the_plan() -> None:
+    limits = WindowLimits()
+    assert (limits.quiet_ms, limits.max_age_ms, limits.max_messages, limits.max_bytes) == (
+        60_000,
+        300_000,
+        20,
+        16_384,
+    )
