@@ -12,7 +12,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 (pending Andrei's review), migration 003 `55566f4`; D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic chat adapter, strict owner router, trigger windows (migration 002) `b2528c1` | Live WhatsApp read probe (owner present); echo suppression before D6 |
-| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Contracts v1.4, migration 003 and prompt `triage-v1` integrated through `55257d9`; D4.1/D4.3 briefs exist; no integrated triage or obligation service yet | Calibration review; resume existing D4.3 work; implement D4.1 |
+| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Contracts v1.4, migration 003, prompt `triage-v1`; D4.3 obligation service integrated at `f2bdb34`, 563 offline pass | D4.1 independent review and integrated S5 replay; broader temporal memory/retrieval still open |
 | D5 | Proactive travel research | Rodrigo | not_started | — | — | D3-read, D4 |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
@@ -32,6 +32,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | S4 | D3 fixture chat, owner router, windows, `pa fixture run` | slice-implementer / slice-reviewer + orchestrator | `52b0eef` → `b2528c1` | R: ask · A: 0 | ~55 min est. (impl split by the rate limit; ~9 min after resume, 4 review, ~25 integration) | 0 | — | 441 pass integrated; review approve, ~60 adversarial router inputs, no bypass; stranded window job + brief error (windows) fixed |
 | — | Migration 002 (windows, `triage_window`) | orchestrator | `bc2aa6b` → `54a1858`, fix `0117491` | — | ~15 min | 0 | — | **`54a1858` was red for one commit** (a test pinned schema version 1; merged through a pipeline that ignored pytest's exit code). Fixed in `0117491`; merges now gate on the test command's own exit status |
 | — | S5 prompt/schema scratch probe | orchestrator | not committed | — | ~10 min | ~1 | — | Quote-based schema: "Natal" + tentative + travel 3/3 (thinking off, ~1.6 s, ~94 output tokens); cancellation not expressible without open-obligation context |
+| S5a | D4.3 obligation service and derived reminders | GPT slice-implementer / independent GPT slice-reviewer + orchestrator | `c192416` → `f2bdb34` (branch `35612ee`, fix `f1816f5`) | not measured | implementer ~40 min est. including repair; review/integration not separately timed | 0 | 0 | 83 slice tests; 563 pass, 1 skip integrated; approved proposed-only reopening safeguard; retained-source/generation fencing |
 
 Tool interruption: a Claude usage limit stopped both S3 and S4 implementers mid-slice (about 16:00 to
 17:20 on 22 October); both resumed from their saved worktrees with no lost work. Not a provider wait
@@ -149,3 +150,26 @@ not been run in this session. Do not treat them as delivered D4.3.
 calibration checkpoint and resuming the existing uncommitted D4.3 implementation while preserving
 and reviewing its changes. He reported 0 active human minutes for S1–S4. No new vertical slice
 was completed by this foundation refresh; no remaining-capacity estimate is asserted.
+
+### D4.3 integration evidence and approved correction
+
+The inherited work was completed and independently reviewed. The first review found that the
+brief itself required reopening a cancelled/closed obligation for a proposed-only contact
+invitation, contradicting the plan's unsupported-commitment rule. Rodrigo explicitly approved
+the correction: only an active owner-backed command reopens it; a proposed-only match records
+an unchanged link and preserves state, revision, receipt, history and reminders. Four new
+cancelled/closed regressions failed before the fix and passed afterward. Scoped re-review:
+spec compliance PASS, code quality PASS, APPROVE.
+
+Integrated commit `f2bdb34` (normal `--no-ff` merge; one brief indentation conflict resolved):
+`ruff check` → `All checks passed!`; format → `84 files already formatted`; pyright →
+`0 errors, 0 warnings, 0 informations`; pytest →
+`563 passed, 1 skipped, 3 deselected in 68.22s`. The skip is POSIX permissions on Windows.
+No local-model rerun was required for this model-free service. Main-session baseline local-model
+evidence remains the three passing tests recorded above; D4.1/replay will require a new run.
+
+Atomic obligation publication checks the owner, retained source event, revision/provider/chat,
+active connection and current connection generation. Full derivative purging, owner-output
+admission, retention-generation snapshots and downstream D6 dispatch remain unimplemented;
+this service does not authorize personal-mode use. The integrated contact-invitation seam
+regression belongs to D4.6 after D4.1 integration.
