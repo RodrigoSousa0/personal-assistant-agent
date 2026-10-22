@@ -246,3 +246,5 @@ triage job job_1f61c55c5dcfb05563bfa9b35c72d1a1 triage_window pending
   The reply's window alone does not contain "Natal" — a design decision for S5 (Rodrigo).
 
 ## Integration (orchestrator)
+
+- Merged on main (see `docs/delivery/status.md` for commits); checks on the integrated commit `b2528c1`: ruff and format clean, pyright 0 errors, pytest "441 passed, 1 skipped, 3 deselected". No model calls, so no `-m local_model` run.
