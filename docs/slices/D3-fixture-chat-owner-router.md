@@ -148,6 +148,75 @@ protection beyond the in-memory seen-ID set (D6 with approvals).
 
 ## Implementer report
 
+**Slice / branch / base to head:** D3-fixture / `slice/d3-fixture-chat-router` / `52b0eef` to the commit that adds this report (code head `8663995`; commits `e54afe2` D3.5, `4d5aa9d` D3.2, `8663995` D2.5).
+
+**Files changed**
+
+- `src/pa/connectors/base.py`, `__init__.py`: `InboundMessage` (brief fields plus `deleted`) and the `ChatAdapter` protocol.
+- `src/pa/connectors/fixture_chat.py`: JSON fixture adapter (`load_fixture`, `FixtureChat.messages()`), `normalise()` to `(SourceEvent, body)` with deterministic event IDs.
+- `src/pa/channel/owner_router.py`, `__init__.py`: `OwnerChannelConfig`, `OwnerRouter`, `SourceContent`, `SeenMessageStore` protocol and `InMemorySeenMessages`.
+- `src/pa/ingest/windows.py`, `__init__.py`: pure `admit`, `due_to_close`, `close_deadline`, `close_window`, `window_id_for`.
+- `src/pa/db/windows.py`: `WindowRepository` (`admit_event`, `close_due_windows`, `process_event_jobs`, reads) over migration 002.
+- `src/pa/app.py`: `pa fixture run [--db PATH]`; `Settings()` is now built only for `doctor` and `probe`.
+- `sim/fixtures/chat/christmas.json`: synthetic Christmas chat plus the owner control chat.
+- Tests: `tests/unit/test_owner_router.py`, `tests/unit/test_windows.py`, `tests/contract/test_fixture_chat.py`, `tests/integration/test_window_store.py`, `tests/integration/test_clean_fixture_start.py`.
+
+**Contracts consumed / changes requested:** consumed `pa.core` v1.3 and the D2.3 store API as listed in the brief; `JobRepository.insert_job` is used for the window job. No frozen file changed. Requested (not blocking): `JobRepository.lease_next` has no job-kind filter, so intake cannot lease only `triage_source_event` jobs. `process_event_jobs` works around it by leasing only while a due event job is pending (checked with a read query); if a window job is ever leased by mistake it is skipped and its lease expires. A `kinds=` argument on `lease_next` would remove the workaround.
+
+**Decisions to review**
+
+- `InboundMessage` has an extra `deleted: bool` so edit and delete are both transport facts; `edited` and `deleted` together is refused.
+- The router reads owner standing from the sender handle only (exact string match) and ignores `from_me`: the owner's own messages in the family chat also carry `from_me`.
+- The provider-message-ID check runs after the forwarded/quoted/edited/deleted checks and before parsing, so every evaluated owner message on the control chat, even a rejected one, uses up its ID.
+- Nonce grammar is `[A-Za-z0-9_-]{8,128}`; IDs are `[A-Za-z0-9_.-]{1,128}`; hash is `sha256:` plus 64 lowercase hex. Commands are lowercase, single-spaced, one line; `/correct` text is at most 1000 characters. A message starting with `/` that does not match is `INVALID_INPUT`, as is other owner text on the control chat. Bare confirmations are checked after that, so `/approve` alone is `INVALID_INPUT` and `approve` is `AMBIGUOUS`.
+- Event, window and window-job IDs are derived from event identity, so a second run, or a run on another fresh database, gives the same IDs.
+- Window `closed_at` for quiet and max-age closes is the policy deadline (`last_event_at + quiet` or `opened_at + max_age`), not the tick time. Window time uses `observed_at` throughout. `admit` returns `(window_after, closed_or_None)` where `closed` is the same window when a size limit closed it.
+- `admit_event` closes a window only on the size limits. Quiet and max-age closing belongs to `close_due_windows` (the brief's "two messages 3 minutes apart then 60 s quiet gives one window" requires this). Consequence: a worker must run the tick before admitting events after being idle, or events from different bursts can share a window until a limit is reached.
+- The fixture file carries the owner handle and control chat (`owner_channel` block); the CLI builds `OwnerChannelConfig` from it. The control chat is `selected: false`, so a contact message there is routed as source content but dropped by intake; only selected chats are recorded.
+- `pa fixture run` without `--db` uses `PA_DATA_DIR` if set, else the temp folder; it never reads `Settings().data_dir`.
+- Output prints IDs, provider message IDs, chat IDs and states only, never message text.
+
+**Commands run (real tails)**
+
+- `uv sync --locked`: ok.
+- `uv run ruff check .`: `All checks passed!`
+- `uv run ruff format --check .`: `65 files already formatted`
+- `uv run pyright`: `0 errors, 0 warnings, 0 informations`
+- `uv run pytest tests/unit/test_owner_router.py tests/unit/test_windows.py tests/contract/test_fixture_chat.py tests/integration/test_window_store.py tests/integration/test_clean_fixture_start.py -q`: `172 passed in 3.73s`
+- `uv run pytest -q`: `337 passed, 3 deselected in 82.28s (0:01:22)`
+- `uv run pa fixture run --db <temp>\pa-fixture-check.db`, twice from a fresh file, both exit 0 and byte-identical:
+
+```
+owner command status (recognised, not executed here)
+events:
+  evt_7e90a763ffce9962c93db40f0ea92895 chat_family_demo fx_msg_001 rev 1
+  evt_e6575cf1bb78ff92ca65717974305e36 chat_family_demo fx_msg_002 rev 1
+window win_e700b49573024b3b97125fdea31548fb closed (quiet) chat_family_demo
+  1. evt_7e90a763ffce9962c93db40f0ea92895 fx_msg_001
+  2. evt_e6575cf1bb78ff92ca65717974305e36 fx_msg_002
+triage job job_1f61c55c5dcfb05563bfa9b35c72d1a1 triage_window pending
+```
+
+**Acceptance evidence**
+
+1. `test_owner_router.py::test_status_from_the_owner_on_the_control_chat_is_a_command`, `test_the_receive_time_is_the_injected_clock_not_the_sent_time`.
+2. `test_approve_carries_the_action_the_hash_and_the_nonce`; `test_malformed_approve_or_deny_is_invalid_input_never_a_partial_approval` (15 malformed cases).
+3. `test_a_contact_on_the_control_chat_is_source_content_not_a_command`.
+4. `test_the_owner_in_another_chat_is_source_content_not_a_command`.
+5. `test_a_forwarded_quoted_edited_or_deleted_owner_message_is_permission_denied` (each flag separately, with `/approve` and `/status`), plus the non-command forwarded case.
+6. `test_text_that_is_not_exactly_one_command_is_not_a_command` (24 texts), `test_leading_text_is_invalid_input_not_a_guess`, `test_the_same_text_in_the_family_chat_is_source_content`.
+7. `test_a_replayed_provider_message_id_is_permission_denied` and three sibling replay tests.
+8. `test_a_bare_confirmation_is_ambiguous_and_asks_for_the_action_id` (11 texts incl. `Sim!`, `ok`).
+9. `test_fixture_chat.py::test_a_message_sent_2358_in_brussels_has_the_local_date_of_the_24th_even_when_observed_later`, `test_a_message_without_a_zone_keeps_none_and_the_date_stays_unknown`, `test_the_zone_is_the_senders_not_the_owners`.
+10. `test_windows.py::test_two_messages_three_minutes_apart_then_sixty_quiet_seconds_close_as_quiet`, `test_the_twentieth_message_closes_the_window_and_the_twenty_first_opens_another`, `test_a_seventeen_kibibyte_message_closes_its_window_as_max_bytes`, `test_a_slow_trickle_closes_at_five_minutes_as_max_age_not_quiet`; repository level in `test_window_store.py` (same four shapes).
+11. `test_window_store.py::test_admitting_the_same_event_twice_leaves_one_membership_row`, `test_two_open_windows_for_one_chat_are_impossible`, `test_a_failure_while_closing_a_due_window_rolls_back_both_the_close_and_the_job`, `test_a_failure_while_closing_on_admission_rolls_back_the_close_the_job_and_the_event`.
+12. `test_clean_fixture_start.py::test_a_second_run_prints_the_same_ids_and_creates_nothing` (full table snapshot equal), `test_a_fresh_run_stores_the_two_christmas_messages_and_one_window_with_one_job`, `test_two_fresh_databases_give_the_same_event_window_and_job_ids`.
+13. `test_the_model_stays_switched_off_for_the_whole_run` (`ALLOW_MODEL_REQUESTS is False`, whole run completes); no module in this slice imports `pydantic_ai`.
+
+**Failure cases covered:** every owner-router rejection separately (forwarded, quoted, edited, deleted, replay, bare confirmation, leading/trailing/multi-line text, lookalike handles, contact on the control chat, owner in another chat, malformed hash/nonce); rollback of close plus job (both close paths and window creation); duplicate admission; owner isolation; naive timestamp, unknown zone, malformed or missing fixture file; newer-schema database refused by `pa fixture run`; paused connection job not processed. Not covered: a crash between admission and job completion beyond the idempotent re-admission test (`test_processing_the_same_event_again_does_not_admit_it_twice`); invalidating pending effects on edit/delete (out of scope).
+
+**Limitations, assumptions, open questions:** see decisions above, notably the tick-before-admit expectation and the missing `lease_next` kind filter. The replay set is in memory only, so a replay across a restart is not detected (durable protection is D6). Owner commands are recognised but not executed in this slice. The first commit attempt was blocked by detect-secrets on a test variable named `secret`; it was renamed, `.secrets.baseline` was not touched.
+
 ## Review
 
 ## Integration (orchestrator)
