@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models.test import TestModel
 
-from pa.agents.llm import build_agent_model
+from pa.agents.llm import build_agent_model, role_settings
 from pa.ops.config import Settings
 
 pytestmark = pytest.mark.anyio
@@ -36,3 +36,26 @@ async def test_real_model_requests_are_blocked_in_tests() -> None:
     agent = Agent(build_agent_model(settings()))
     with pytest.raises(RuntimeError, match="ALLOW_MODEL_REQUESTS"):
         await agent.run("ping")
+
+
+def test_the_sdk_never_retries_on_its_own() -> None:
+    model = build_agent_model(settings())
+    assert model.client.max_retries == 0
+
+
+def test_the_profile_lets_thinking_and_max_tokens_through() -> None:
+    profile = build_agent_model(settings()).profile
+    assert profile.get("supports_thinking") is True
+    assert profile.get("openai_chat_supports_max_completion_tokens") is False
+    assert profile.get("supports_json_schema_output") is True  # kept from the provider
+
+
+def test_role_settings_are_explicit_and_bounded() -> None:
+    chosen = role_settings(thinking=False, max_tokens=1024, timeout_s=30.0)
+    assert chosen.get("thinking") is False
+    assert chosen.get("max_tokens") == 1024
+    assert chosen.get("max_retries") == 0
+    with pytest.raises(ValueError):
+        role_settings(thinking=False, max_tokens=0, timeout_s=30.0)
+    with pytest.raises(ValueError):
+        role_settings(thinking=False, max_tokens=10, timeout_s=0)
