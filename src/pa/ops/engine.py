@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from importlib import metadata
 from pathlib import Path
 
-OWNER_TIMEZONE = "Europe/Brussels"
+from pa.core.clock import OWNER_TIMEZONE
 
 # SQLite WAL-reset bug: present from 3.7.0 to 3.51.2; fixed in 3.51.3 and backported to
 # 3.44.6 and 3.50.7 (https://sqlite.org/wal.html#walresetbug).
