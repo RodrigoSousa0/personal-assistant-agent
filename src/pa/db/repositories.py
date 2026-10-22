@@ -1,0 +1,264 @@
+"""Connection and source-event repositories (intake half of the store).
+
+Every call takes a `TrustedContext`. Owner scope is enforced twice: writes compare the record's
+owner to the context's, and every read filters by the context's owner, so another owner's rows
+look absent rather than forbidden. Repositories return the core records.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+
+from pa.core.canonical import content_hash
+from pa.core.ids import ConnectionId, EventId, OwnerId
+from pa.core.models import (
+    Connection,
+    ConnectionState,
+    JobState,
+    SourceEvent,
+    TrustedContext,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import (
+    connection_from_row,
+    event_from_row,
+    opt_to_text,
+    to_text,
+)
+from pa.db.connection import Database
+
+
+def body_ref_for(owner_id: OwnerId, body_hash: str) -> str:
+    """Default `body_ref`: names the `source_bodies` row, which is keyed per owner."""
+    return f"body:{owner_id}:{body_hash}"
+
+
+class ConnectionRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def register_connection(
+        self, ctx: TrustedContext, connection: Connection, now: datetime
+    ) -> None:
+        """Create a connection (and the owner row on first use). An existing ID is an error."""
+        if connection.owner_id != ctx.owner_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "connection belongs to another owner")
+        stamp = to_text(now)
+        with self._db.writer.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO owners (owner_id, created_at) VALUES (?, ?)",
+                (ctx.owner_id, stamp),
+            )
+            try:
+                conn.execute(
+                    "INSERT INTO connections (connection_id, owner_id, provider,"
+                    " provider_principal, state, generation, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        connection.connection_id,
+                        connection.owner_id,
+                        connection.provider,
+                        connection.provider_principal,
+                        connection.state.value,
+                        connection.generation,
+                        stamp,
+                        stamp,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise PaError(ErrorCategory.INVALID_INPUT, "connection already exists") from exc
+
+    def get_connection(self, ctx: TrustedContext, connection_id: ConnectionId) -> Connection | None:
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
+                (ctx.owner_id, connection_id),
+            ).fetchone()
+        return None if row is None else connection_from_row(row)
+
+    def set_connection_state(
+        self,
+        ctx: TrustedContext,
+        connection_id: ConnectionId,
+        state: ConnectionState,
+        now: datetime,
+    ) -> Connection:
+        """Change state. A real change bumps the generation and, in the same transaction,
+        cancels the connection's pending and leased jobs, so work created under the old
+        generation can neither start nor commit its result (AD-3, plan 24.8): a worker still
+        running one gets STALE_REVISION from `complete`. Setting the same state changes nothing."""
+        with self._db.writer.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
+                (ctx.owner_id, connection_id),
+            ).fetchone()
+            if row is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection")
+            if row["state"] == state.value:
+                return connection_from_row(row)
+            conn.execute(
+                "UPDATE connections SET state = ?, generation = generation + 1, updated_at = ?"
+                " WHERE owner_id = ? AND connection_id = ?",
+                (state.value, to_text(now), ctx.owner_id, connection_id),
+            )
+            conn.execute(
+                "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
+                " WHERE owner_id = ? AND connection_id = ? AND state IN (?, ?)",
+                (
+                    JobState.CANCELLED.value,
+                    ctx.owner_id,
+                    connection_id,
+                    JobState.PENDING.value,
+                    JobState.LEASED.value,
+                ),
+            )
+            updated = conn.execute(
+                "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
+                (ctx.owner_id, connection_id),
+            ).fetchone()
+        return connection_from_row(updated)
+
+
+class EventRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def record_source_event(self, ctx: TrustedContext, event: SourceEvent, body: str) -> bool:
+        """Store one event and its body in one transaction; True if it was new.
+
+        Redelivery of the same (owner, connection, provider_id, revision) with the same content
+        is a no-op returning False. The same identity with different content is an error and
+        changes nothing: a revision is immutable, an edit is a new revision.
+        """
+        with self._db.writer.transaction() as conn:
+            return self._record_in(conn, ctx, event, body)
+
+    def _record_in(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, event: SourceEvent, body: str
+    ) -> bool:
+        """The body of `record_source_event`, for a caller that already holds the writer's
+        transaction (bulk fixtures); it does everything the public method does."""
+        if event.owner_id != ctx.owner_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "event belongs to another owner")
+        if content_hash(body) != event.content_hash:
+            raise PaError(ErrorCategory.INVALID_INPUT, "body does not match the content hash")
+        self._require_live_connection(conn, ctx.owner_id, event)
+        existing = conn.execute(
+            "SELECT content_hash FROM source_events WHERE owner_id = ? AND connection_id = ?"
+            " AND provider_id = ? AND revision = ?",
+            (ctx.owner_id, event.connection_id, event.provider_id, event.revision),
+        ).fetchone()
+        if existing is not None:
+            if existing["content_hash"] != event.content_hash:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "this revision was already stored with different content",
+                )
+            return False
+        self._insert_body(conn, event, body)
+        try:
+            self._insert_event_row(conn, event)
+        except sqlite3.IntegrityError as exc:
+            # The identity check above passed, so the clash is the event_id itself.
+            raise PaError(ErrorCategory.INVALID_INPUT, "event_id is already used") from exc
+        return True
+
+    @staticmethod
+    def _require_live_connection(
+        conn: sqlite3.Connection, owner_id: OwnerId, event: SourceEvent
+    ) -> None:
+        row = conn.execute(
+            "SELECT state, generation FROM connections WHERE owner_id = ? AND connection_id = ?",
+            (owner_id, event.connection_id),
+        ).fetchone()
+        if row is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection for this owner")
+        if row["state"] != ConnectionState.ACTIVE.value:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, f"connection is {row['state']}")
+        if row["generation"] != event.connection_generation:
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                f"event carries generation {event.connection_generation}, "
+                f"connection is at {row['generation']}",
+            )
+
+    @staticmethod
+    def _insert_body(conn: sqlite3.Connection, event: SourceEvent, body: str) -> None:
+        conn.execute(
+            "INSERT OR IGNORE INTO source_bodies (owner_id, content_hash, body) VALUES (?, ?, ?)",
+            (event.owner_id, event.content_hash, body),
+        )
+
+    @staticmethod
+    def _insert_event_row(conn: sqlite3.Connection, event: SourceEvent) -> None:
+        conn.execute(
+            "INSERT INTO source_events (event_id, owner_id, connection_id, connection_generation,"
+            " provider_id, revision, revision_authority, event_kind, provider_principal,"
+            " resource_id, author_handle, occurrence_key, source_created_at, source_revision_at,"
+            " anchor_json, observed_at, content_hash, body_ref, retention, origin_action_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                event.event_id,
+                event.owner_id,
+                event.connection_id,
+                event.connection_generation,
+                event.provider_id,
+                event.revision,
+                event.revision_authority.value,
+                event.event_kind.value,
+                event.provider_principal,
+                event.resource_id,
+                event.author_handle,
+                event.occurrence_key,
+                opt_to_text(event.source_created_at),
+                opt_to_text(event.source_revision_at),
+                event.anchor.model_dump_json(),
+                to_text(event.observed_at),
+                event.content_hash,
+                event.body_ref or body_ref_for(event.owner_id, event.content_hash),
+                event.retention.value,
+                event.origin_action_id,
+            ),
+        )
+
+    def get_event(self, ctx: TrustedContext, event_id: EventId) -> SourceEvent | None:
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM source_events WHERE owner_id = ? AND event_id = ?",
+                (ctx.owner_id, event_id),
+            ).fetchone()
+        return None if row is None else event_from_row(row)
+
+    def find_event(
+        self,
+        ctx: TrustedContext,
+        connection_id: ConnectionId,
+        provider_id: str,
+        revision: str,
+    ) -> SourceEvent | None:
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM source_events WHERE owner_id = ? AND connection_id = ?"
+                " AND provider_id = ? AND revision = ?",
+                (ctx.owner_id, connection_id, provider_id, revision),
+            ).fetchone()
+        return None if row is None else event_from_row(row)
+
+    def list_events(self, ctx: TrustedContext) -> tuple[SourceEvent, ...]:
+        """All of the owner's events in intake order."""
+        with self._db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM source_events WHERE owner_id = ? ORDER BY seq", (ctx.owner_id,)
+            ).fetchall()
+        return tuple(event_from_row(row) for row in rows)
+
+    def get_body(self, ctx: TrustedContext, event_id: EventId) -> str | None:
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT b.body FROM source_events e JOIN source_bodies b"
+                " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
+                " WHERE e.owner_id = ? AND e.event_id = ?",
+                (ctx.owner_id, event_id),
+            ).fetchone()
+        return None if row is None else row["body"]
