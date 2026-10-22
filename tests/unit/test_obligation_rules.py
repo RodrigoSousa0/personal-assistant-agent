@@ -113,6 +113,15 @@ def test_the_same_key_after_cancel_or_close_reopens(state: ObligationState) -> N
     assert decide(command(), existing, ()) == Decision(Action.REOPEN, existing)
 
 
+@pytest.mark.parametrize("state", [ObligationState.CANCELLED, ObligationState.CLOSED])
+def test_a_proposed_only_command_does_not_reopen_a_terminal_key(state: ObligationState) -> None:
+    proposed = command(state=ObligationState.PROPOSED)
+    existing = obligation(proposed, state=state)
+    decision = decide(proposed, existing, ())
+    assert decision.action.value == "unchanged"
+    assert decision.target == existing
+
+
 def test_without_a_when_key_exactly_one_open_candidate_links() -> None:
     natal = obligation(command(when="natal"))
     assert decide(command(when=None), None, (natal,)) == Decision(Action.LINK, natal)

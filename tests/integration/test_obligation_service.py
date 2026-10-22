@@ -829,6 +829,80 @@ def test_a_closed_obligation_reopens_without_reusing_its_completion_receipt(
     assert [j.obligation_revision for j in reminders(store, JobState.PENDING)] == [2]
 
 
+@pytest.mark.parametrize("terminal", [ObligationState.CANCELLED, ObligationState.CLOSED])
+def test_a_proposed_only_match_preserves_a_terminal_obligation_and_its_reminders(
+    store: Store, service: ObligationService, terminal: ObligationState
+) -> None:
+    obligation_id = seed(store, service)
+    add_window(store, "win_2")
+    service.create_or_link(ctx(), cmd("win_2", intent=LinkIntent.CANCEL))
+    if terminal is ObligationState.CLOSED:
+        # Receipt-based closure belongs to a later slice; represent its persisted result.
+        with store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE obligations SET state = 'closed', receipt_id = 'receipt_fixture'"
+                " WHERE obligation_id = ?",
+                (obligation_id,),
+            )
+    add_window(store, "win_3")
+    before = service.get_obligation(ctx(), obligation_id)
+    assert before is not None and before.state is terminal
+    before_history = service.history(ctx(), obligation_id)
+    before_reminders = reminders(store)
+    before_counts = counts(store)
+
+    result = service.create_or_link(
+        ctx(),
+        cmd("win_3", state=ObligationState.PROPOSED, tentative=False, refs=(evidence(3),)),
+    )
+
+    current = service.get_obligation(ctx(), obligation_id)
+    assert current is not None
+    assert current.state is terminal
+    assert current.receipt_id == before.receipt_id
+    assert current == before
+    assert (result.outcome, result.obligation_id, result.revision) == (
+        LinkOutcome.UNCHANGED,
+        obligation_id,
+        before.revision,
+    )
+    assert service.history(ctx(), obligation_id) == before_history
+    assert reminders(store) == before_reminders
+    assert counts(store) == (
+        before_counts[0],
+        before_counts[1],
+        before_counts[2] + 1,
+        before_counts[3],
+    )
+    link = service.link_for_window(ctx(), "win_3")
+    assert link is not None and link.outcome is LinkOutcome.UNCHANGED
+
+    after_proposed_counts = counts(store)
+    replay = service.create_or_link(
+        ctx(), cmd("win_3", state=ObligationState.PROPOSED, refs=(evidence(3),))
+    )
+    assert replay == result
+    assert counts(store) == after_proposed_counts
+    assert service.get_obligation(ctx(), obligation_id) == before
+    assert reminders(store) == before_reminders
+
+    add_window(store, "win_4")
+    active = service.create_or_link(ctx(), cmd("win_4", refs=(evidence(3),)))
+    assert (active.outcome, active.obligation_id, active.revision) == (
+        LinkOutcome.REOPENED,
+        obligation_id,
+        before.revision + 1,
+    )
+    reopened = service.get_obligation(ctx(), obligation_id)
+    assert reopened is not None and reopened.state is ObligationState.ACTIVE
+    assert reopened.receipt_id is None
+    assert reopened.evidence == (evidence(1), evidence(3))
+    assert len(service.history(ctx(), obligation_id)) == len(before_history) + 1
+    assert [j.obligation_revision for j in reminders(store, JobState.PENDING)] == [
+        before.revision + 1
+    ]
+
+
 @pytest.mark.parametrize("intent", [LinkIntent.UPSERT, LinkIntent.CANCEL])
 def test_an_unnamed_bill_cannot_link_or_cancel_a_travel_obligation(
     store: Store, service: ObligationService, intent: LinkIntent

@@ -51,6 +51,7 @@ class Action(StrEnum):
     CREATE = "create"
     LINK = "link"
     REOPEN = "reopen"
+    UNCHANGED = "unchanged"
     CANCEL = "cancel"
     NO_MATCH = "no_match"
     AMBIGUOUS = "ambiguous"
@@ -78,7 +79,13 @@ def decide(
             return Decision(Action.CANCEL, open_candidates[0])
         return Decision(Action.NO_MATCH if not open_candidates else Action.AMBIGUOUS, None)
     if same_key is not None:
-        return Decision(Action.LINK if is_open(same_key.state) else Action.REOPEN, same_key)
+        if is_open(same_key.state):
+            return Decision(Action.LINK, same_key)
+        # A proposed extraction may be a contact's invitation, not renewed owner commitment.
+        return Decision(
+            Action.REOPEN if command.state is ObligationState.ACTIVE else Action.UNCHANGED,
+            same_key,
+        )
     if command.when_key is None:
         if len(open_candidates) == 1:
             return Decision(Action.LINK, open_candidates[0])
@@ -261,6 +268,8 @@ class ObligationService:
                 self._repo.update(conn, current, before.revision)
             else:
                 current = before
+        elif decision.action is Action.UNCHANGED:
+            current = before
         else:
             outcome = (
                 LinkOutcome.NO_MATCH
