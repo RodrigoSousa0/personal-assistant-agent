@@ -89,16 +89,19 @@ def estimate_tokens(text: str) -> int:
     return len(text.encode("utf-8")) + 256
 
 
+def render_and_estimate(context: TriageContext, *, repair: bool = False) -> tuple[str, int]:
+    """Keep rejected-attempt telemetry on the same full rendering as admission."""
+    prompt = render_user_prompt([m.line for m in context.earlier], [m.line for m in context.new])
+    if repair:
+        prompt += REPAIR_INSTRUCTION
+    return prompt, estimate_tokens(SYSTEM_PROMPT + prompt + _SCHEMA)
+
+
 def fit_context(context: TriageContext, *, repair: bool = False) -> tuple[TriageContext, str, int]:
     if not context.new:
         raise PaError(ErrorCategory.INVALID_INPUT, "no retained new messages")
     while True:
-        prompt = render_user_prompt(
-            [m.line for m in context.earlier], [m.line for m in context.new]
-        )
-        if repair:
-            prompt += REPAIR_INSTRUCTION
-        estimate = estimate_tokens(SYSTEM_PROMPT + prompt + _SCHEMA)
+        prompt, estimate = render_and_estimate(context, repair=repair)
         if estimate <= 6144:
             return context, prompt, estimate
         if not context.earlier:

@@ -31,7 +31,13 @@ from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
-from pa.ingest.triage import TriageContext, build_triage_context, derive_command, fit_context
+from pa.ingest.triage import (
+    TriageContext,
+    build_triage_context,
+    derive_command,
+    fit_context,
+    render_and_estimate,
+)
 from pa.ingest.triage_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 
 
@@ -105,6 +111,7 @@ async def _process(
             )
             for attempt in range(3):
                 stage = "context"
+                _, estimate = render_and_estimate(context, repair=attempt > 0)
                 context, prompt, estimate = fit_context(context, repair=attempt > 0)
                 stage = "budget"
                 budget.check_call(repair=attempt > 0)

@@ -279,6 +279,8 @@ async def test_oversize_new_window_never_calls_model(store: Store) -> None:
     jobs, linker, calls = await run(store, [answer()])
     assert not calls and not linker.commands and jobs[0].state is JobState.FAILED
     assert records(store)[0].outcome.failure_stage == "context"
+    estimate = records(store)[0].outcome.estimated_input_tokens
+    assert estimate is not None and estimate > 6144
 
 
 @pytest.mark.anyio
@@ -331,6 +333,8 @@ async def test_repair_crossing_limit_is_rejected_before_second_request(store: St
         jobs, _, calls = await run(other, ["{}", answer()])
         assert len(calls) == 1 and jobs[0].state is JobState.FAILED
         assert records(other)[0].outcome.failure_stage == "context"
+        estimate = records(other)[0].outcome.estimated_input_tokens
+        assert estimate is not None and estimate > 6144
 
 
 @pytest.mark.anyio
