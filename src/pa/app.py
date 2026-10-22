@@ -5,12 +5,36 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import tempfile
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
 
 from pa import __version__
+from pa.channel.owner_router import (
+    InMemorySeenMessages,
+    OwnerChannelConfig,
+    OwnerRouter,
+    SourceContent,
+)
+from pa.connectors.fixture_chat import load_fixture, normalise
+from pa.core.clock import VirtualClock
+from pa.core.ids import OwnerId
+from pa.core.models import (
+    Connection,
+    ConnectionState,
+    JobKind,
+    OwnerCommand,
+    RuntimeMode,
+    TrustedChannel,
+    WindowLimits,
+    issue_trusted_context,
+)
+from pa.core.results import PaError
+from pa.db.store import open_store
+from pa.db.windows import WindowRepository
 from pa.ops.config import Settings
 from pa.ops.doctor import (
     REQUEST_TIMEOUT_S,
@@ -41,7 +65,93 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("name", choices=PROBES)
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
+
+    fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
+    fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
+    run = fixture_commands.add_parser("run", help="load the Christmas chat into a database")
+    run.add_argument("--db", type=Path, help="SQLite file to use (default: a temp-folder file)")
     return parser
+
+
+FIXTURE_OWNER = OwnerId("owner_fixture")
+FIXTURE_CHAT = Path(__file__).resolve().parents[2] / "sim" / "fixtures" / "chat" / "christmas.json"
+
+
+def _fixture_db_path(given: Path | None) -> Path:
+    """Never the real runtime data folder: `PA_DATA_DIR` (a dev folder) or the temp folder."""
+    if given is not None:
+        return given
+    folder = os.environ.get("PA_DATA_DIR")
+    base = Path(folder) if folder else Path(tempfile.gettempdir())
+    base.mkdir(parents=True, exist_ok=True)
+    return base / "pa-fixture-chat.db"
+
+
+def run_fixture(db_path: Path) -> None:
+    """Fixture mode: route and store the Christmas chat, close its window, print the IDs.
+
+    No model is called. Every ID is derived from the fixture, so a second run finds the same
+    rows and creates nothing. Message text is never printed.
+    """
+    ctx = issue_trusted_context(FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    fixture = load_fixture(FIXTURE_CHAT)
+    messages = list(fixture.messages())
+    clock = VirtualClock(messages[0].sent_at)
+    limits = WindowLimits()
+    router = OwnerRouter(
+        OwnerChannelConfig(FIXTURE_OWNER, fixture.owner_handle, fixture.control_chat_id),
+        InMemorySeenMessages(),
+        clock,
+    )
+    with open_store(db_path) as store:
+        connection = store.connections.get_connection(ctx, fixture.connection_id)
+        if connection is None:
+            connection = Connection(
+                connection_id=fixture.connection_id,
+                owner_id=FIXTURE_OWNER,
+                provider=fixture.provider,
+                provider_principal=fixture.owner_handle,
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            )
+            store.connections.register_connection(ctx, connection, clock.now())
+
+        for message in messages:
+            clock.set_wall(max(clock.now(), message.sent_at))  # observed on arrival
+            try:
+                routed = router.route(message)
+            except PaError as exc:
+                print(f"rejected: {exc.category.value}")
+                continue
+            if isinstance(routed, OwnerCommand):
+                print(f"owner command {routed.kind.value} (recognised, not executed here)")
+            elif isinstance(routed, SourceContent) and message.chat_id in fixture.selected_chat_ids:
+                event, body = normalise(message, connection, clock.now())
+                store.events.record_source_event(ctx, event, body)
+
+        windows = WindowRepository(store.db)
+        store.jobs.materialize_jobs(ctx, clock.now())
+        windows.process_event_jobs(
+            ctx, store.jobs, "fixture_worker", clock.now(), timedelta(minutes=1), limits
+        )
+        clock.advance(timedelta(milliseconds=limits.quiet_ms + 1_000))
+        windows.close_due_windows(ctx, clock.now(), limits)
+
+        events = store.events.list_events(ctx)
+        provider_of = {e.event_id: e for e in events}
+        print("events:")
+        for event in events:
+            print(
+                f"  {event.event_id} {event.resource_id} {event.provider_id} rev {event.revision}"
+            )
+        for window in windows.list_windows(ctx):
+            reason = window.close_reason.value if window.close_reason else "-"
+            print(f"window {window.window_id} {window.state.value} ({reason}) {window.resource_id}")
+            for position, event_id in enumerate(window.event_ids, start=1):
+                print(f"  {position}. {event_id} {provider_of[event_id].provider_id}")
+        for job in store.jobs.list_jobs(ctx):
+            if job.kind is JobKind.TRIAGE_WINDOW:
+                print(f"triage job {job.job_id} {job.kind.value} {job.state.value}")
 
 
 def _probe(settings: Settings, name: str, runs: int) -> dict[str, object]:
@@ -56,6 +166,13 @@ def _probe(settings: Settings, name: str, runs: int) -> dict[str, object]:
 def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     args = build_parser().parse_args(argv)
+    if args.command == "fixture":
+        try:
+            run_fixture(_fixture_db_path(args.db))
+        except PaError as exc:
+            print(exc)
+            return 1
+        return 0
     settings = Settings()
     if args.command == "doctor":
         checks = run_checks(settings, load=args.load)

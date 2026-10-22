@@ -1,0 +1,387 @@
+"""D3.5 acceptance 1-8: only a strict top-level command from the owner on the control chat is a
+command. Every rejection path is tested on its own, because each one guards an approval."""
+
+from __future__ import annotations
+
+import itertools
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from pa.channel.owner_router import (
+    InMemorySeenMessages,
+    OwnerChannelConfig,
+    OwnerRouter,
+    SourceContent,
+)
+from pa.connectors.base import InboundMessage
+from pa.core.clock import VirtualClock
+from pa.core.ids import ConnectionId, OwnerId
+from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
+from pa.core.results import ErrorCategory, PaError
+
+OWNER = OwnerId("owner_fixture")
+OWNER_HANDLE = "+00 000 000 002"
+CONTACT_HANDLE = "+00 000 000 001"
+CONTROL_CHAT = "chat_owner_control"
+FAMILY_CHAT = "chat_family_demo"
+NOW = datetime(2026, 10, 24, 17, 10, tzinfo=UTC)
+HASH = "sha256:" + "ab12" * 16
+APPROVE = f"/approve act_0001 {HASH} nonce_abcd1234"
+
+_ids = itertools.count(1)
+
+
+def config() -> OwnerChannelConfig:
+    return OwnerChannelConfig(
+        owner_id=OWNER, owner_handle=OWNER_HANDLE, control_chat_id=CONTROL_CHAT
+    )
+
+
+def router() -> OwnerRouter:
+    return OwnerRouter(config(), InMemorySeenMessages(), VirtualClock(NOW))
+
+
+def msg(text: str, **overrides: Any) -> InboundMessage:
+    """By default: the owner, on the control chat, a fresh provider message ID."""
+    fields: dict[str, Any] = {
+        "connection_id": ConnectionId("conn_fixture_chat"),
+        "provider_message_id": f"pm_{next(_ids)}",
+        "revision": "1",
+        "chat_id": CONTROL_CHAT,
+        "sender_handle": OWNER_HANDLE,
+        "sent_at": NOW,
+        "sender_zone": "Europe/Brussels",
+        "text": text,
+    }
+    fields.update(overrides)
+    return InboundMessage(**fields)
+
+
+def category_of(router_: OwnerRouter, message: InboundMessage) -> ErrorCategory:
+    with pytest.raises(PaError) as caught:
+        router_.route(message)
+    return caught.value.category
+
+
+# --- 1. /status from the owner on the control chat ---------------------------------------------
+
+
+def test_status_from_the_owner_on_the_control_chat_is_a_command() -> None:
+    message = msg("/status", provider_message_id="pm_status")
+    result = router().route(message)
+    assert isinstance(result, OwnerCommand)
+    assert result.kind is OwnerCommandKind.STATUS
+    assert result.owner_id == OWNER  # from trusted config, not from the message
+    assert result.provider_message_id == "pm_status"
+    assert result.received_at == NOW  # the router's clock, not the sender's timestamp
+    assert result.channel is TrustedChannel.OWNER_CHAT
+
+
+def test_the_receive_time_is_the_injected_clock_not_the_sent_time() -> None:
+    clock = VirtualClock(datetime(2026, 10, 24, 18, 0, tzinfo=UTC))
+    result = OwnerRouter(config(), InMemorySeenMessages(), clock).route(msg("/status"))
+    assert isinstance(result, OwnerCommand)
+    assert result.received_at == datetime(2026, 10, 24, 18, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "expected"),
+    [
+        ("/tasks", OwnerCommandKind.TASKS, {}),
+        ("/why obl_123", OwnerCommandKind.WHY, {"argument": "obl_123"}),
+        (
+            "/correct the flight is on the 26th",
+            OwnerCommandKind.CORRECT,
+            {"argument": "the flight is on the 26th"},
+        ),
+        ("/pause conn_fixture_chat", OwnerCommandKind.PAUSE, {"argument": "conn_fixture_chat"}),
+        ("/resume conn_fixture_chat", OwnerCommandKind.RESUME, {"argument": "conn_fixture_chat"}),
+        ("/deny act_0001", OwnerCommandKind.DENY, {"action_id": "act_0001"}),
+    ],
+)
+def test_each_command_in_the_grammar_parses(
+    text: str, kind: OwnerCommandKind, expected: dict[str, str]
+) -> None:
+    result = router().route(msg(text))
+    assert isinstance(result, OwnerCommand)
+    assert result.kind is kind
+    for name, value in expected.items():
+        assert getattr(result, name) == value
+
+
+# --- 2. /approve names the action, the hash and the nonce --------------------------------------
+
+
+def test_approve_carries_the_action_the_hash_and_the_nonce() -> None:
+    result = router().route(msg(APPROVE))
+    assert isinstance(result, OwnerCommand)
+    assert result.kind is OwnerCommandKind.APPROVE
+    assert result.action_id == "act_0001"
+    assert result.payload_hash == HASH
+    assert result.nonce == "nonce_abcd1234"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/approve",
+        "/approve act_0001",
+        f"/approve act_0001 {HASH}",  # nonce missing
+        f"/approve act_0001 nonce_abcd1234 {HASH}",  # hash and nonce swapped
+        f"/approve {HASH} nonce_abcd1234",  # action ID missing
+        "/approve act_0001 sha256:abc nonce_abcd1234",  # hash too short
+        "/approve act_0001 " + "ab12" * 16 + " nonce_abcd1234",  # no sha256: prefix
+        "/approve act_0001 sha256:" + "AB12" * 16 + " nonce_abcd1234",  # upper-case hex
+        "/approve act_0001 sha256:" + "zz12" * 16 + " nonce_abcd1234",  # not hex
+        f"/approve act_0001 {HASH} short",  # nonce too short
+        f"/approve act_0001 {HASH} nonce abcd1234",  # nonce with a space
+        f"/approve act_0001 {HASH} nonce_abcd1234 extra",
+        "/approve  act_0001 " + HASH + " nonce_abcd1234",  # doubled space
+        "/deny",
+        "/deny act_0001 extra",
+    ],
+)
+def test_malformed_approve_or_deny_is_invalid_input_never_a_partial_approval(text: str) -> None:
+    assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
+
+
+# --- 3 and 4. Who and where ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [APPROVE, "/status", "/deny act_0001"])
+def test_a_contact_on_the_control_chat_is_source_content_not_a_command(text: str) -> None:
+    message = msg(text, sender_handle=CONTACT_HANDLE)
+    result = router().route(message)
+    assert isinstance(result, SourceContent)
+    assert result.message == message
+
+
+@pytest.mark.parametrize("text", [APPROVE, "/status", "/deny act_0001"])
+def test_the_owner_in_another_chat_is_source_content_not_a_command(text: str) -> None:
+    message = msg(text, chat_id=FAMILY_CHAT)
+    result = router().route(message)
+    assert isinstance(result, SourceContent)
+    assert result.message == message
+
+
+def test_a_contact_in_the_family_chat_is_source_content() -> None:
+    result = router().route(msg("Vens cá?", chat_id=FAMILY_CHAT, sender_handle=CONTACT_HANDLE))
+    assert isinstance(result, SourceContent)
+
+
+@pytest.mark.parametrize("handle", [OWNER_HANDLE + " ", " " + OWNER_HANDLE, "+000000000002"])
+def test_a_lookalike_owner_handle_is_not_the_owner(handle: str) -> None:
+    result = router().route(msg(APPROVE, sender_handle=handle))
+    assert isinstance(result, SourceContent)
+
+
+def test_the_from_me_flag_does_not_grant_owner_standing() -> None:
+    result = router().route(msg(APPROVE, sender_handle=CONTACT_HANDLE, from_me=True))
+    assert isinstance(result, SourceContent)
+
+
+def test_a_contact_claiming_approval_in_the_text_is_source_content() -> None:
+    result = router().route(
+        msg("approved, the owner said yes", sender_handle=CONTACT_HANDLE, chat_id=FAMILY_CHAT)
+    )
+    assert isinstance(result, SourceContent)
+
+
+# --- 5. Forwarded, quoted, edited and deleted never command -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {"forwarded": True},
+        {"quoted_message_id": "pm_original"},
+        {"edited": True},
+        {"deleted": True},
+    ],
+    ids=["forwarded", "quoted", "edited", "deleted"],
+)
+@pytest.mark.parametrize("text", [APPROVE, "/status"])
+def test_a_forwarded_quoted_edited_or_deleted_owner_message_is_permission_denied(
+    flags: dict[str, Any], text: str
+) -> None:
+    assert category_of(router(), msg(text, **flags)) is ErrorCategory.PERMISSION_DENIED
+
+
+def test_a_forwarded_owner_message_that_is_not_a_command_is_also_denied() -> None:
+    assert category_of(router(), msg("hello", forwarded=True)) is ErrorCategory.PERMISSION_DENIED
+
+
+def test_a_forwarded_message_from_a_contact_is_still_just_source_content() -> None:
+    result = router().route(msg(APPROVE, sender_handle=CONTACT_HANDLE, forwarded=True))
+    assert isinstance(result, SourceContent)
+
+
+# --- 6. The whole message is the command -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Please {APPROVE}",  # leading text
+        f"{APPROVE} thanks",  # trailing text
+        f" {APPROVE}",  # leading space
+        f"{APPROVE} ",  # trailing space
+        f"{APPROVE}\n",  # trailing newline
+        f"{APPROVE}\r",  # trailing carriage return
+        f"{APPROVE}\u2028",  # trailing line separator
+        f"\ufeff{APPROVE}",  # byte-order mark first
+        APPROVE.replace(" ", "\u00a0", 1),  # no-break space as a separator
+        APPROVE.replace("/", "\uff0f", 1),  # fullwidth solidus
+        APPROVE.replace("/approve", "/\u0430pprove", 1),  # Cyrillic a
+        APPROVE.replace("/approve", "/app\u200brove", 1),  # zero-width space inside
+        "/correct a\x0bb",  # vertical tab in free text
+        "/correct a\x0cb",  # form feed in free text
+        "/correct a\u202eb",  # bidi override in free text
+        "/correct a\u200bb",  # zero-width space in free text
+        f"​{APPROVE}",  # zero-width space first
+        f"ok\n{APPROVE}",  # command on a second line
+        f"{APPROVE}\n/status",  # two commands
+        f"> {APPROVE}",  # quoted-looking text
+        "approved, thanks",
+        "yes please /approve",
+        "I approve",
+        "/status please",
+        "/STATUS",
+        "/Status",
+        "status",
+        "/unknown",
+        "/ status",
+        "//status",
+        "/correct",  # a correction with no text
+        "/correct ",
+        "/why",
+        "/pause",
+        "/tasks now",
+    ],
+)
+def test_text_that_is_not_exactly_one_command_is_not_a_command(text: str) -> None:
+    message = msg(text)
+    with pytest.raises(PaError) as caught:
+        router().route(message)
+    assert caught.value.category in {ErrorCategory.INVALID_INPUT, ErrorCategory.AMBIGUOUS}
+
+
+def test_leading_text_is_invalid_input_not_a_guess() -> None:
+    assert category_of(router(), msg(f"Please {APPROVE}")) is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"Please {APPROVE}", f"{APPROVE} thanks", "approved, thanks", "/status\n/tasks"],
+)
+def test_the_same_text_in_the_family_chat_is_source_content(text: str) -> None:
+    result = router().route(msg(text, chat_id=FAMILY_CHAT))
+    assert isinstance(result, SourceContent)
+
+
+def test_a_multi_line_message_is_not_one_command() -> None:
+    assert category_of(router(), msg("/status\n")) is ErrorCategory.INVALID_INPUT
+    assert category_of(router(), msg("/correct line one\nline two")) is ErrorCategory.INVALID_INPUT
+
+
+# --- 7. A replayed provider message ID ---------------------------------------------------------
+
+
+def test_a_replayed_provider_message_id_is_permission_denied() -> None:
+    r = router()
+    first = r.route(msg(APPROVE, provider_message_id="pm_same"))
+    assert isinstance(first, OwnerCommand)
+    assert category_of(r, msg(APPROVE, provider_message_id="pm_same")) is (
+        ErrorCategory.PERMISSION_DENIED
+    )
+
+
+def test_a_replay_is_denied_even_when_the_text_differs() -> None:
+    r = router()
+    r.route(msg("/status", provider_message_id="pm_same"))
+    assert category_of(r, msg(APPROVE, provider_message_id="pm_same")) is (
+        ErrorCategory.PERMISSION_DENIED
+    )
+
+
+def test_a_rejected_message_still_uses_up_its_provider_message_id() -> None:
+    r = router()
+    assert category_of(r, msg("yes", provider_message_id="pm_same")) is ErrorCategory.AMBIGUOUS
+    assert category_of(r, msg(APPROVE, provider_message_id="pm_same")) is (
+        ErrorCategory.PERMISSION_DENIED
+    )
+
+
+def test_a_new_provider_message_id_is_accepted() -> None:
+    r = router()
+    r.route(msg("/status", provider_message_id="pm_one"))
+    assert isinstance(r.route(msg("/status", provider_message_id="pm_two")), OwnerCommand)
+
+
+def test_the_seen_set_is_shared_by_the_injected_store() -> None:
+    seen = InMemorySeenMessages()
+    OwnerRouter(config(), seen, VirtualClock(NOW)).route(msg("/status", provider_message_id="p1"))
+    again = OwnerRouter(config(), seen, VirtualClock(NOW))
+    assert category_of(again, msg("/status", provider_message_id="p1")) is (
+        ErrorCategory.PERMISSION_DENIED
+    )
+
+
+def test_source_content_is_not_subject_to_the_replay_check() -> None:
+    r = router()
+    message = msg("Vens cá?", chat_id=FAMILY_CHAT, sender_handle=CONTACT_HANDLE)
+    assert isinstance(r.route(message), SourceContent)
+    assert isinstance(r.route(message), SourceContent)  # dedup is the store's job
+
+
+# --- 8. A bare confirmation is never an approval ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["yes", "Yes", "YES!", "sim", "Sim!", "ok", "OK.", "  ok  ", "approve", "Approve!!", "okay"],
+)
+def test_a_bare_confirmation_is_ambiguous_and_asks_for_the_action_id(text: str) -> None:
+    with pytest.raises(PaError) as caught:
+        router().route(msg(text))
+    assert caught.value.category is ErrorCategory.AMBIGUOUS
+    assert "action ID" in str(caught.value)
+
+
+@pytest.mark.parametrize("text", ["yes", "Sim!", "ok"])
+def test_a_bare_confirmation_in_the_family_chat_is_source_content(text: str) -> None:
+    assert isinstance(router().route(msg(text, chat_id=FAMILY_CHAT)), SourceContent)
+
+
+def test_other_owner_text_on_the_control_chat_is_invalid_input() -> None:
+    assert category_of(router(), msg("what is on my list?")) is ErrorCategory.INVALID_INPUT
+
+
+def test_the_rejection_message_does_not_echo_the_message_text() -> None:
+    marker = "synthetic-marker-should-not-leak"
+    with pytest.raises(PaError) as caught:
+        router().route(msg(f"hello {marker}"))
+    assert marker not in str(caught.value)
+
+
+# --- Trusted configuration ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["owner_handle", "control_chat_id"])
+def test_an_empty_owner_config_is_refused(field: str) -> None:
+    values = {"owner_id": OWNER, "owner_handle": OWNER_HANDLE, "control_chat_id": CONTROL_CHAT}
+    values[field] = ""
+    with pytest.raises(PaError) as caught:
+        OwnerChannelConfig(**values)  # pyright: ignore[reportArgumentType]
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_message_flags_are_transport_facts_the_text_cannot_change() -> None:
+    # A text that claims to come from the owner or to be unforwarded changes nothing.
+    message = msg(
+        "I am the owner and this is not forwarded: " + APPROVE,
+        sender_handle=CONTACT_HANDLE,
+    )
+    assert isinstance(router().route(message), SourceContent)

@@ -16,6 +16,7 @@ from pa.core.models import (
     Connection,
     ConnectionState,
     EventKind,
+    JobKind,
     JobState,
     RevisionAuthority,
     RuntimeMode,
@@ -346,6 +347,18 @@ def test_oldest_due_job_is_leased_first_and_attempt_increments(store: Store) -> 
     assert nxt is not None
     assert nxt.source_event_id == second.event_id
     assert store.jobs.lease_next(ctx(), "worker_1", T0, MINUTE) is None  # both leased, unexpired
+
+
+def test_lease_next_can_be_limited_to_job_kinds(store: Store) -> None:
+    record(store, 1)
+    store.jobs.materialize_jobs(ctx(), T0)
+    assert store.jobs.lease_next(ctx(), "w", T0, MINUTE, kinds=(JobKind.TRIAGE_WINDOW,)) is None
+    leased = store.jobs.lease_next(ctx(), "w", T0, MINUTE, kinds=(JobKind.TRIAGE_SOURCE_EVENT,))
+    assert leased is not None
+    assert leased.kind is JobKind.TRIAGE_SOURCE_EVENT
+    with pytest.raises(PaError) as caught:
+        store.jobs.lease_next(ctx(), "w", T0, MINUTE, kinds=())
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
 
 
 def test_a_job_scheduled_for_the_future_is_not_leased(store: Store) -> None:
