@@ -1,0 +1,318 @@
+"""Window repository over migration 002's `conversation_windows` and `window_events` tables.
+
+Admitting an event and closing a window are each one short writer transaction. A close creates
+the window's triage job in that same transaction (through `JobRepository.insert_job`), so a
+window is never closed without its job, and a failure rolls back both. Nothing here calls a
+model: processing an event job is a deterministic admission into the chat's window.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from pa.core.canonical import stable_key
+from pa.core.ids import ConnectionId, EventId, JobId
+from pa.core.models import (
+    ConversationWindow,
+    Job,
+    JobKind,
+    JobState,
+    SourceEvent,
+    TrustedContext,
+    WindowCloseReason,
+    WindowLimits,
+    WindowState,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import event_from_row, from_text, opt_from_text, opt_to_text, to_text
+from pa.db.connection import Database
+from pa.db.jobs import JobRepository
+from pa.ingest.windows import admit, close_deadline, close_window, due_to_close
+
+_DEFAULT_LIMITS = WindowLimits()
+
+
+@dataclass(frozen=True, slots=True)
+class WindowAdmission:
+    """`window` holds the event now; `closed` holds `window` itself when a size
+    limit closed it;
+    `admitted` is False when the event was already in a window."""
+
+    window: ConversationWindow
+    closed: tuple[ConversationWindow, ...]
+    admitted: bool
+
+
+def _window_from_row(conn: sqlite3.Connection, row: sqlite3.Row) -> ConversationWindow:
+    members = conn.execute(
+        "SELECT event_id FROM window_events WHERE owner_id = ? AND window_id = ? ORDER BY position",
+        (row["owner_id"], row["window_id"]),
+    ).fetchall()
+    return ConversationWindow(
+        window_id=row["window_id"],
+        owner_id=row["owner_id"],
+        connection_id=ConnectionId(row["connection_id"]),
+        resource_id=row["resource_id"],
+        state=WindowState(row["state"]),
+        opened_at=from_text(row["opened_at"]),
+        last_event_at=from_text(row["last_event_at"]),
+        event_ids=tuple(EventId(m["event_id"]) for m in members),
+        total_bytes=row["total_bytes"],
+        closed_at=opt_from_text(row["closed_at"]),
+        close_reason=None
+        if row["close_reason"] is None
+        else WindowCloseReason(row["close_reason"]),
+    )
+
+
+def _insert_window(conn: sqlite3.Connection, window: ConversationWindow) -> None:
+    conn.execute(
+        "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
+        " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            window.window_id,
+            window.owner_id,
+            window.connection_id,
+            window.resource_id,
+            window.state.value,
+            to_text(window.opened_at),
+            to_text(window.last_event_at),
+            window.total_bytes,
+            opt_to_text(window.closed_at),
+            None if window.close_reason is None else window.close_reason.value,
+        ),
+    )
+
+
+def _update_window(conn: sqlite3.Connection, window: ConversationWindow) -> None:
+    conn.execute(
+        "UPDATE conversation_windows SET state = ?, last_event_at = ?, total_bytes = ?,"
+        " closed_at = ?, close_reason = ? WHERE owner_id = ? AND window_id = ?",
+        (
+            window.state.value,
+            to_text(window.last_event_at),
+            window.total_bytes,
+            opt_to_text(window.closed_at),
+            None if window.close_reason is None else window.close_reason.value,
+            window.owner_id,
+            window.window_id,
+        ),
+    )
+
+
+def _create_triage_job(conn: sqlite3.Connection, window: ConversationWindow) -> None:
+    """The closed window's one triage job, in the caller's transaction. Its source event is
+    the window's last event; the dedupe key makes a repeat close a no-op."""
+    closed_at = window.closed_at
+    if closed_at is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "only a closed window gets a triage job")
+    last = window.event_ids[-1]
+    generation = conn.execute(
+        "SELECT connection_generation FROM source_events WHERE owner_id = ? AND event_id = ?",
+        (window.owner_id, last),
+    ).fetchone()[0]
+    dedupe_key = stable_key(JobKind.TRIAGE_WINDOW, window.owner_id, window.window_id)
+    JobRepository.insert_job(
+        conn,
+        Job(
+            job_id=JobId("job_" + dedupe_key[7:39]),
+            owner_id=window.owner_id,
+            kind=JobKind.TRIAGE_WINDOW,
+            dedupe_key=dedupe_key,
+            source_event_id=last,
+            connection_id=window.connection_id,
+            connection_generation=generation,
+            run_at=closed_at,
+            state=JobState.PENDING,
+            created_at=closed_at,
+        ),
+    )
+
+
+class WindowRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    # --- admission -------------------------------------------------------------------------
+
+    def admit_event(
+        self, ctx: TrustedContext, event_id: EventId, limits: WindowLimits = _DEFAULT_LIMITS
+    ) -> WindowAdmission:
+        """Put a stored event into its chat's window, in one transaction.
+
+        An event already in a window is returned as is (nothing counted twice). Admission closes
+        a window only on the size limits; the quiet and age deadlines belong to
+        `close_due_windows`, which a worker runs on its tick before it admits more events.
+        """
+        with self._db.writer.transaction() as conn:
+            row = conn.execute(
+                "SELECT e.*, LENGTH(CAST(COALESCE(b.body, '') AS BLOB)) AS body_bytes"
+                " FROM source_events e LEFT JOIN source_bodies b"
+                " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
+                " WHERE e.owner_id = ? AND e.event_id = ?",
+                (ctx.owner_id, event_id),
+            ).fetchone()
+            if row is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown event for this owner")
+            event: SourceEvent = event_from_row(row)
+
+            held = conn.execute(
+                "SELECT w.* FROM window_events m JOIN conversation_windows w"
+                " ON w.owner_id = m.owner_id AND w.window_id = m.window_id"
+                " WHERE m.owner_id = ? AND m.event_id = ?",
+                (ctx.owner_id, event_id),
+            ).fetchone()
+            if held is not None:
+                return WindowAdmission(_window_from_row(conn, held), (), admitted=False)
+
+            closed: list[ConversationWindow] = []
+            open_row = conn.execute(
+                "SELECT * FROM conversation_windows WHERE owner_id = ? AND connection_id = ?"
+                " AND resource_id = ? AND state = ?",
+                (ctx.owner_id, event.connection_id, event.resource_id, WindowState.OPEN.value),
+            ).fetchone()
+            current = None if open_row is None else _window_from_row(conn, open_row)
+
+            window, just_closed = admit(current, event, row["body_bytes"], limits)
+            if current is None:
+                _insert_window(conn, window)
+            else:
+                _update_window(conn, window)
+            conn.execute(
+                "INSERT INTO window_events (window_id, owner_id, position, event_id)"
+                " VALUES (?, ?, ?, ?)",
+                (window.window_id, ctx.owner_id, len(window.event_ids) - 1, event_id),
+            )
+            if just_closed is not None:
+                _create_triage_job(conn, just_closed)
+                closed.append(just_closed)
+        return WindowAdmission(window, tuple(closed), admitted=True)
+
+    def close_due_windows(
+        self, ctx: TrustedContext, now: datetime, limits: WindowLimits = _DEFAULT_LIMITS
+    ) -> tuple[ConversationWindow, ...]:
+        """Close the owner's open windows whose quiet or age deadline has passed at `now`.
+
+        One transaction per window, re-checked inside it, so a concurrent admission that moved
+        the deadline wins. `closed_at` is the policy deadline, not the tick time.
+        """
+        with self._db.reader() as conn:
+            ids = [
+                r["window_id"]
+                for r in conn.execute(
+                    "SELECT window_id FROM conversation_windows WHERE owner_id = ? AND state = ?"
+                    " ORDER BY opened_at, window_id",
+                    (ctx.owner_id, WindowState.OPEN.value),
+                )
+            ]
+        closed: list[ConversationWindow] = []
+        for window_id in ids:
+            with self._db.writer.transaction() as conn:
+                row = conn.execute(
+                    "SELECT * FROM conversation_windows WHERE owner_id = ? AND window_id = ?"
+                    " AND state = ?",
+                    (ctx.owner_id, window_id, WindowState.OPEN.value),
+                ).fetchone()
+                if row is None:
+                    continue
+                window = _window_from_row(conn, row)
+                reason = due_to_close(window, now, limits)
+                deadline = close_deadline(window, limits)
+                if reason is None or deadline is None:
+                    continue
+                done = close_window(window, reason, deadline[1])
+                _update_window(conn, done)
+                _create_triage_job(conn, done)
+                closed.append(done)
+        return tuple(closed)
+
+    # --- event jobs ------------------------------------------------------------------------
+
+    def process_event_jobs(
+        self,
+        ctx: TrustedContext,
+        jobs: JobRepository,
+        worker_id: str,
+        now: datetime,
+        lease_for: timedelta,
+        limits: WindowLimits = _DEFAULT_LIMITS,
+    ) -> tuple[Job, ...]:
+        """Lease due `triage_source_event` jobs, admit each event to its window and complete
+        the job. Deterministic: no model call. Returns the jobs it completed.
+
+        `JobRepository.lease_next` has no kind filter, so this only leases while a due event job
+        is pending; a window triage job is never taken by intake in the usual order of events.
+        """
+        done: list[Job] = []
+        while self._due_event_job_pending(ctx, now):
+            job = jobs.lease_next(ctx, worker_id, now, lease_for)
+            if job is None:
+                break
+            if job.kind is not JobKind.TRIAGE_SOURCE_EVENT or job.source_event_id is None:
+                continue  # not ours; its lease expires and triage picks it up
+            outcome = JobState.SUCCEEDED
+            try:
+                self.admit_event(ctx, job.source_event_id, limits)
+            except PaError:
+                outcome = JobState.FAILED
+            done.append(jobs.complete(ctx, job.job_id, worker_id, outcome, now))
+        return tuple(done)
+
+    def _due_event_job_pending(self, ctx: TrustedContext, now: datetime) -> bool:
+        with self._db.reader() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM jobs WHERE owner_id = ? AND state = ? AND kind = ?"
+                    " AND run_at <= ? LIMIT 1",
+                    (
+                        ctx.owner_id,
+                        JobState.PENDING.value,
+                        JobKind.TRIAGE_SOURCE_EVENT.value,
+                        to_text(now),
+                    ),
+                ).fetchone()
+                is not None
+            )
+
+    # --- reads -----------------------------------------------------------------------------
+
+    def get_window(self, ctx: TrustedContext, window_id: str) -> ConversationWindow | None:
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_windows WHERE owner_id = ? AND window_id = ?",
+                (ctx.owner_id, window_id),
+            ).fetchone()
+            return None if row is None else _window_from_row(conn, row)
+
+    def open_window(
+        self, ctx: TrustedContext, connection_id: ConnectionId, resource_id: str
+    ) -> ConversationWindow | None:
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_windows WHERE owner_id = ? AND connection_id = ?"
+                " AND resource_id = ? AND state = ?",
+                (ctx.owner_id, connection_id, resource_id, WindowState.OPEN.value),
+            ).fetchone()
+            return None if row is None else _window_from_row(conn, row)
+
+    def list_windows(
+        self, ctx: TrustedContext, state: WindowState | None = None
+    ) -> tuple[ConversationWindow, ...]:
+        """The owner's windows in opening order, optionally only those in one state."""
+        with self._db.reader() as conn:
+            if state is None:
+                rows = conn.execute(
+                    "SELECT * FROM conversation_windows WHERE owner_id = ?"
+                    " ORDER BY opened_at, rowid",
+                    (ctx.owner_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM conversation_windows WHERE owner_id = ? AND state = ?"
+                    " ORDER BY opened_at, rowid",
+                    (ctx.owner_id, state.value),
+                ).fetchall()
+            return tuple(_window_from_row(conn, r) for r in rows)
