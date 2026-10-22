@@ -1,0 +1,247 @@
+"""Environment doctor: `pa doctor` checks the local setup before any agent run.
+
+The model checks enforce architecture rule H-1: the agent model must run with the
+context size it was built for, fully on the GPU, without other models resident.
+A model can silently fall back to a 4k context or partial CPU offload, so this is
+checked against the running server rather than assumed.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import sys
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from pa.ops.config import Settings
+
+LOAD_TIMEOUT_S = 180.0
+REQUEST_TIMEOUT_S = 10.0
+
+
+class Status(StrEnum):
+    OK = "ok"
+    WARN = "warn"
+    FAIL = "fail"
+    SKIP = "skip"
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    name: str
+    status: Status
+    detail: str
+
+
+def find_repo_root(start: Path | None = None) -> Path | None:
+    """Nearest parent holding pyproject.toml, or None when running from an installed wheel."""
+    here = (start or Path(__file__)).resolve()
+    for parent in (here, *here.parents):
+        if (parent / "pyproject.toml").is_file():
+            return parent
+    return None
+
+
+def check_python() -> Check:
+    major, minor, micro = sys.version_info[:3]
+    status = Status.OK if (major, minor) == (3, 12) else Status.FAIL
+    return Check("python", status, f"{major}.{minor}.{micro} (project pins 3.12)")
+
+
+def check_data_dir(settings: Settings, repo_root: Path | None) -> Check:
+    data_dir = settings.data_dir.expanduser().resolve()
+    if repo_root is not None:
+        root = repo_root.resolve()
+        if data_dir == root or root in data_dir.parents:
+            return Check(
+                "data dir",
+                Status.FAIL,
+                f"{data_dir} is inside the repository; personal data must stay outside it",
+            )
+    return Check("data dir", Status.OK, str(data_dir))
+
+
+def check_ollama_host(settings: Settings) -> Check:
+    host = urlsplit(settings.ollama_url).hostname or ""
+    if host == "localhost":
+        loopback = True
+    else:
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+    if loopback:
+        return Check("ollama host", Status.OK, f"{settings.ollama_url} (loopback)")
+    return Check(
+        "ollama host",
+        Status.FAIL,
+        f"{settings.ollama_url} is not loopback; personal data must not leave the machine",
+    )
+
+
+def parse_num_ctx(parameters: str) -> int | None:
+    """Read `num_ctx` from the parameter block that /api/show returns."""
+    for line in parameters.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "num_ctx":
+            try:
+                return int(parts[1])
+            except ValueError:
+                return None
+    return None
+
+
+def _model_checks(settings: Settings, show: dict[str, Any]) -> list[Check]:
+    checks: list[Check] = []
+    num_ctx = parse_num_ctx(str(show.get("parameters", "")))
+    if num_ctx == settings.agent_num_ctx:
+        checks.append(Check("model num_ctx", Status.OK, f"{num_ctx} (Modelfile)"))
+    else:
+        checks.append(
+            Check(
+                "model num_ctx",
+                Status.FAIL,
+                f"Modelfile sets {num_ctx}, expected {settings.agent_num_ctx}; "
+                f"rebuild: ollama create {settings.agent_model} -f models/Modelfile",
+            )
+        )
+    capabilities = [str(c) for c in show.get("capabilities", [])]
+    if "tools" in capabilities:
+        note = "tools"
+        if "thinking" in capabilities:
+            note += "; thinks by default, so set thinking per agent role"
+        checks.append(Check("model capabilities", Status.OK, note))
+    else:
+        checks.append(Check("model capabilities", Status.FAIL, f"no tool calling: {capabilities}"))
+    return checks
+
+
+def _loaded_checks(settings: Settings, client: httpx.Client) -> list[Check]:
+    client.post(
+        "/api/generate",
+        json={"model": settings.agent_model, "prompt": "", "keep_alive": "5m"},
+        timeout=LOAD_TIMEOUT_S,
+    ).raise_for_status()
+    running = client.get("/api/ps").raise_for_status().json().get("models", [])
+    entry = next((m for m in running if m.get("name") == settings.agent_model), None)
+    if entry is None:
+        return [Check("loaded model", Status.FAIL, "model did not appear in /api/ps after loading")]
+
+    checks: list[Check] = []
+    context = entry.get("context_length")
+    if context == settings.agent_num_ctx:
+        checks.append(Check("loaded context", Status.OK, str(context)))
+    else:
+        checks.append(
+            Check(
+                "loaded context",
+                Status.FAIL,
+                f"running with {context}, expected {settings.agent_num_ctx}",
+            )
+        )
+
+    size = int(entry.get("size", 0))
+    vram = int(entry.get("size_vram", 0))
+    share = vram / size if size else 0.0
+    if share >= 1.0:
+        checks.append(Check("gpu placement", Status.OK, f"100% GPU, {size / 1e9:.1f} GB"))
+    else:
+        checks.append(
+            Check(
+                "gpu placement",
+                Status.FAIL,
+                f"{share:.0%} GPU; CPU offload slows every run (free VRAM or lower num_ctx)",
+            )
+        )
+
+    others = sorted(str(m.get("name")) for m in running if m.get("name") != settings.agent_model)
+    if others:
+        checks.append(
+            Check(
+                "resident models",
+                Status.WARN,
+                f"also loaded: {', '.join(others)}; keep one model on an 8 GB GPU",
+            )
+        )
+    else:
+        checks.append(Check("resident models", Status.OK, "agent model only"))
+    return checks
+
+
+def check_ollama(settings: Settings, client: httpx.Client, *, load: bool) -> list[Check]:
+    try:
+        version = client.get("/api/version").raise_for_status().json()["version"]
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        return [
+            Check("ollama server", Status.FAIL, f"not reachable at {settings.ollama_url}: {exc}")
+        ]
+    checks = [Check("ollama server", Status.OK, f"version {version}")]
+
+    try:
+        response = client.post("/api/show", json={"model": settings.agent_model})
+        if response.status_code == 404:
+            checks.append(
+                Check(
+                    "agent model",
+                    Status.FAIL,
+                    f"{settings.agent_model} not found; "
+                    f"run: ollama create {settings.agent_model} -f models/Modelfile",
+                )
+            )
+            return checks
+        show = response.raise_for_status().json()
+    except (httpx.HTTPError, ValueError) as exc:
+        checks.append(Check("agent model", Status.FAIL, f"/api/show failed: {exc}"))
+        return checks
+    checks.append(Check("agent model", Status.OK, settings.agent_model))
+    checks.extend(_model_checks(settings, show))
+
+    if not load:
+        checks.append(
+            Check(
+                "loaded context", Status.SKIP, "run `pa doctor --load` to check the running model"
+            )
+        )
+        return checks
+    try:
+        checks.extend(_loaded_checks(settings, client))
+    except (httpx.HTTPError, ValueError) as exc:
+        checks.append(Check("loaded model", Status.FAIL, f"loading failed: {exc}"))
+    return checks
+
+
+def run_checks(
+    settings: Settings,
+    *,
+    load: bool = False,
+    repo_root: Path | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> list[Check]:
+    checks = [check_python(), check_data_dir(settings, repo_root or find_repo_root())]
+    host = check_ollama_host(settings)
+    checks.append(host)
+    if host.status is Status.FAIL:
+        return checks
+    with httpx.Client(
+        base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S, transport=transport
+    ) as client:
+        checks.extend(check_ollama(settings, client, load=load))
+    return checks
+
+
+def has_failures(checks: list[Check]) -> bool:
+    return any(c.status is Status.FAIL for c in checks)
+
+
+def format_report(checks: list[Check]) -> str:
+    width = max(len(c.name) for c in checks)
+    lines = [f"[{c.status.value:>4}] {c.name:<{width}}  {c.detail}" for c in checks]
+    failed = sum(c.status is Status.FAIL for c in checks)
+    lines.append("")
+    lines.append(f"{failed} failing check(s)" if failed else "environment ready")
+    return "\n".join(lines)

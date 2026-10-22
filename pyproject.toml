@@ -1,0 +1,70 @@
+[project]
+name = "personal-assistant-agent"
+version = "0.1.0"
+description = "Local, proactive personal assistant agent (Howest Generative AI project)."
+readme = "README.md"
+authors = [
+    { name = "Rodrigo Eloi De Sousa" },
+    { name = "Andrei-Rareş Dobrescu" },
+]
+requires-python = ">=3.12,<3.13"
+# Add dependencies with `uv add <package>` in the work package that needs them,
+# and record the licence in THIRD_PARTY_NOTICES.md in the same commit.
+dependencies = [
+    "httpx>=0.28,<1",
+    "pydantic-ai-slim[openai]>=2.0,<3",
+    "pydantic-settings>=2.10,<3",
+]
+
+[project.scripts]
+pa = "pa.app:main"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.3",
+    "pyright[nodejs]>=1.1.400",
+    "pytest>=8.4",
+    "ruff>=0.14",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "pa"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "B", "UP", "SIM", "RUF",
+    "S",     # bandit: unsafe calls, hard-coded secrets
+    "DTZ",   # naive datetimes (the assistant is time-sensitive)
+    "PTH",   # pathlib over os.path
+    "ASYNC", # blocking calls inside async code
+    "T20",   # stray print()
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+"src/pa/app.py" = ["T201"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not local_model"]
+markers = [
+    "local_model: needs the local Ollama server and agent model (run with: uv run pytest -m local_model)",
+]
+xfail_strict = true

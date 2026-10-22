@@ -1,0 +1,105 @@
+# Personal Assistant Agent
+
+A local, proactive personal assistant for the Howest Generative AI project
+(Rodrigo Eloi De Sousa and Andrei-Rareş Dobrescu). It reads selected sources,
+keeps track of obligations and acts only through approved, checkable actions.
+The model runs on the local GPU through Ollama; personal data stays on the machine.
+
+This repository currently holds the development environment: settings, the
+environment doctor, the agent-model factory, tests, CI and repository rules.
+Features arrive one work package (D1–D11) at a time.
+
+## Requirements
+
+| Tool | Version | Check |
+|---|---|---|
+| Windows 10/11 x64 | — | the target platform; CI also runs Ubuntu |
+| [uv](https://docs.astral.sh/uv/) | 0.11 or later | `uv --version` |
+| Python | 3.12 (installed by uv) | `uv run python --version` |
+| Git | 2.40 or later | `git --version` |
+| [Ollama](https://ollama.com/) | 0.30 or later | `ollama --version` |
+| NVIDIA GPU | 8 GB VRAM | `nvidia-smi` |
+
+## Setup
+
+```powershell
+git clone <repo-url> personal-assistant-agent
+cd personal-assistant-agent
+
+uv python install 3.12
+uv sync                      # creates .venv from uv.lock
+uv run pre-commit install    # pre-commit and commit-msg hooks
+
+ollama pull qwen3.5:4b
+ollama create pa-qwen3.5-4b:8k -f models/Modelfile
+
+uv run pa doctor --load      # must end with "environment ready"
+```
+
+`pa doctor` checks Python, the data directory, that Ollama listens on loopback,
+that the agent model exists with `num_ctx 8192` and, with `--load`, that it
+actually runs with an 8192-token context fully on the GPU. Ollama falls back to
+a 4k context on GPUs under 24 GB unless the Modelfile sets it, and the
+OpenAI-compatible API cannot change that per request.
+
+Optional settings go in `.env` (copy `.env.example`). Tokens and passwords never
+go in `.env`: they go in the Windows Credential Manager through `keyring`.
+
+## Daily commands
+
+```powershell
+uv run ruff check . --fix        # lint
+uv run ruff format .             # format
+uv run pyright                   # type-check
+uv run pytest                    # unit tests, no model calls
+uv run pytest -m local_model     # checks against the real local model
+uv run pre-commit run --all-files
+uv add <package>                 # new dependency: also update THIRD_PARTY_NOTICES.md
+```
+
+CI (GitHub Actions, Windows and Ubuntu) runs ruff, pyright and pytest with
+Pydantic AI's `ALLOW_MODEL_REQUESTS = False`, plus the pre-commit hooks. Tests
+use `TestModel`/`FunctionModel`; anything that needs the GPU is marked
+`local_model` and runs only on a developer machine.
+
+## Layout
+
+```
+src/pa/
+  app.py          `pa` command line
+  agents/llm.py   agent model factory (Ollama via Pydantic AI)
+  ops/config.py   PA_* settings; data directory outside the repo
+  ops/doctor.py   environment checks
+models/Modelfile  agent model with a fixed context size
+tests/unit/       fast tests, run in CI
+tests/local/      real-model tests (marker: local_model)
+```
+
+Later packages add `core/`, `db/`, `connectors/`, `ingest/`, `memory/`,
+`obligations/`, `skills/`, `browser/`, `actions/`, `mcp_servers/`, `channel/`
+and `worker/` under `src/pa/`, plus `sim/`, `eval/` and a separate `finetune/`
+environment. Create a module when its package starts, not before.
+
+## Rules
+
+- **Personal data never enters the repository.** The database, WhatsApp
+  session, browser profile, tokens, logs and traces live in `PA_DATA_DIR`
+  (default `%LOCALAPPDATA%\personal-assistant-agent`). Fixtures are synthetic.
+  `.gitignore`, a secret scan and a personal-data hook back this up.
+- **One branch and pull request per work package** (`d3-whatsapp-read`,
+  `d4-triage-window`, …). `main` must always pass CI; the other partner reviews
+  and can explain the change before it merges.
+- **Commit messages** are short and imperative, prefixed with the package
+  (`D2: add settings and doctor`). No AI co-author or attribution lines; the
+  commit-msg hook rejects them.
+- **Every external write** follows the architecture's action rules (typed
+  proposal, owner approval where required, provider correlation key, readback).
+- **No model-created persistence:** model-facing tools never create schedules
+  or edit policy, profile or instruction files.
+- **Library and API claims** are checked against current documentation before
+  they are relied on; versions are frozen in `uv.lock`.
+
+## Licence
+
+No licence has been chosen yet; all rights reserved by the authors.
+Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

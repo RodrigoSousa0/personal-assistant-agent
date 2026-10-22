@@ -1,0 +1,14 @@
+# Agent model for the Personal Assistant Agent (architecture rule H-1).
+#
+# Ollama gives a 4k context below 24 GiB VRAM by default, and the
+# OpenAI-compatible /v1 route that Pydantic AI's OllamaModel uses cannot
+# change it per request. The context size is therefore fixed here.
+#
+# Base: qwen3.5:4b, Ollama digest d8b0f5e9760c (Apache-2.0), recorded 2026-10-22.
+# Thinking is a request setting, not a Modelfile one: the base model thinks by
+# default, so each agent role sets it explicitly.
+#
+# Build:  ollama create pa-qwen3.5-4b:8k -f models/Modelfile
+# Verify: uv run pa doctor --load   (`ollama ps` must show CONTEXT 8192 at 100% GPU)
+FROM qwen3.5:4b
+PARAMETER num_ctx 8192

@@ -1,0 +1,49 @@
+# Install once per clone: uv run pre-commit install
+# Run on everything:      uv run pre-commit run --all-files
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit, manual]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=500]
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        exclude: \.(ps1|bat|cmd)$
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.1
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: [--baseline, .secrets.baseline]
+        exclude: ^uv\.lock$
+
+  - repo: local
+    hooks:
+      - id: forbid-personal-data
+        name: block runtime data, sessions and model weights
+        language: fail
+        entry: "personal data, secrets and weights stay outside the repo (PA_DATA_DIR):"
+        files: (^|/)(\.env(\.(?!example$)[^/]+)?|[^/]+\.(db|db-wal|db-shm|sqlite3?|sqlite-wal|sqlite-shm|session|gguf|safetensors))$
+      - id: no-ai-attribution
+        name: commit message has no AI co-author or attribution lines
+        language: pygrep
+        entry: '(?i)(^co-authored-by:.*\b(claude|anthropic|copilot|chatgpt|openai|codex|gemini|cursor)\b|generated with \[?(claude|chatgpt|copilot|codex|gemini|cursor)|^claude-session:)'
+        stages: [commit-msg]

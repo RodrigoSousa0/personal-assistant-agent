@@ -1,0 +1,52 @@
+# --- Personal data and secrets: never commit ---------------------------------
+# Runtime state lives in PA_DATA_DIR (outside the repo by default). These rules
+# catch copies that end up here by mistake.
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.session
+credentials*.json
+token*.json
+client_secret*.json
+data/
+profiles/
+browser-profile*/
+traces/
+logs/
+*.log
+
+# --- Evaluation and fine-tuning outputs (large or personal) -------------------
+eval/runs/
+finetune/outputs/
+finetune/checkpoints/
+*.gguf
+*.safetensors
+*.bin
+
+# --- Python --------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Editors and OS --------------------------------------------------------------
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
