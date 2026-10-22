@@ -10,7 +10,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
-| D2 | Shared core, storage, safe fixture | both | not_started | — | — | D1 runtime candidate (met) |
+| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 core contracts v1 `877591a` (pending Andrei's review) | D2.3 store (S2) |
 | D3 | Sources and owner channel | Andrei | not_started | — | — | D2 |
 | D4 | Triage, memory, obligations | Rodrigo | not_started | — | — | D2 |
 | D5 | Proactive travel research | Rodrigo | not_started | — | — | D3-read, D4 |
@@ -26,12 +26,13 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | Slice | Tasks | Implementer / reviewer | Base → merged | Human min (R / A) | AI elapsed | GPU min | Provider waits | Result |
 |---|---|---|---|---|---|---|---|---|
 | S0 | Environment, G0 runtime probes | setup session | `e4ed7ab` → `9f8d08c` | — | — | ~2 | — | doctor, probes, MCP smoke, 45 tests |
+| S1 | D2.2 core contracts v1 | orchestrator / Andrei (pending) | `1759a01` → `877591a` | R: ask · A: 0 | ~30 min | 0 (checks only) | — | 57 contract tests; 99 unit tests pass on the integrated commit |
 
 ## Gates
 
 | Gate | Status | Evidence |
 |---|---|---|
-| G0 | partial | Runtime, model, context, thinking, SQLite, tz: pass (see probes). Sources, OAuth lifecycle, bank, flight route, storage encryption, training route: not checked |
+| G0 | partial | Runtime, model, context, thinking, SQLite engine, tz, contracts v1: pass (see `docs/probes/results.md`, G0 gate report). Sources, OAuth lifecycle, bank, flight route, storage encryption, training route: not checked; fixture work proceeds |
 | G1–G6 | not started | — |
 
 ## Calibration (after two completed vertical slices, plan section 12)

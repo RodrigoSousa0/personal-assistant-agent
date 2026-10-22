@@ -60,3 +60,24 @@ extracted as the window; the extraction prompt and schema need work and a test.
 Selected WhatsApp/Gmail/Calendar read access and OAuth lifecycle, bank eligibility, flight-data
 route, encrypted personal-data location and keyring round-trip, 30-minute representative workload
 and GPU stability, CPU vs Ollama embeddings, training/export route (D10), Andrei's machine.
+
+## G0 gate report — 22 October 2026, after slice S1
+
+**Status: partial — fixture work may proceed; personal and live work stays blocked.**
+
+| G0 evidence (plan 13.3, 24.5) | Result | Evidence |
+|---|---|---|
+| Clean runtime and MCP smoke | pass | `uv sync --locked`; `pa doctor --load` "environment ready"; 42 unit + 3 `local_model` tests on `1759a01` |
+| Model and context measurements | pass (one machine) | sections above; 8k profile with 6,144 / 1,024 / 1,024 budget |
+| Loaded SQLite engine, WAL-reset fix | pass (engine only) | 3.53.1 with FTS5/WAL/foreign keys; migration/backup/restore not yet exercised |
+| Shared contracts (D2.2) | v1 frozen for fixtures, **pending Andrei's review** | `src/pa/core/`, `tests/unit/test_contracts.py` (57 tests) on `877591a` |
+| Sanitized source coverage (WhatsApp, Gmail, Calendar, Leho, bank, flight site) | not checked | needs Rodrigo/Andrei present; read-only probes only |
+| Google OAuth audience, scopes and 7-day expiry | not checked | owner step |
+| Bank production eligibility | not checked | owner step; live FR-6 blocked until an eligible route exists |
+| Protected storage (keyring, encrypted data root) | not checked | slice S3 (D2.4) builds the gate; personal mode fails closed until then |
+| Training route (D10) | not checked | separate environment, later |
+| 30-minute workload, VRAM/TDR, embeddings | not checked | later GPU session |
+
+**Decision:** continue with synthetic fixtures (S2 store, S3 modes/secret store, S4 fixture chat and
+owner router). No personal data enters any store until the D2.4 storage gate passes. The live parts
+of G0 need an owner session; they do not block the fixture flagship.
