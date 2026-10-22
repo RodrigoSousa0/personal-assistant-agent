@@ -18,8 +18,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from pa.core.models import RuntimeMode
 from pa.ops.config import Settings
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
+from pa.ops.storage import AdmissionCheckName, StorageGuard, find_repo_root
 
 LOAD_TIMEOUT_S = 180.0
 REQUEST_TIMEOUT_S = 10.0
@@ -37,15 +39,6 @@ class Check:
     name: str
     status: Status
     detail: str
-
-
-def find_repo_root(start: Path | None = None) -> Path | None:
-    """Nearest parent holding pyproject.toml, or None when running from an installed wheel."""
-    here = (start or Path(__file__)).resolve()
-    for parent in (here, *here.parents):
-        if (parent / "pyproject.toml").is_file():
-            return parent
-    return None
 
 
 def check_python() -> Check:
@@ -117,6 +110,44 @@ def check_ollama_host(settings: Settings) -> Check:
         Status.FAIL,
         f"{settings.ollama_url} is not loopback; personal data must not leave the machine",
     )
+
+
+FIXTURE_NOT_NEEDED = "not needed in fixture mode"
+
+
+def check_mode(settings: Settings) -> Check:
+    if settings.mode is RuntimeMode.FIXTURE:
+        return Check(
+            "mode",
+            Status.OK,
+            f"fixture (synthetic data only, database under {settings.fixture_dir})",
+        )
+    return Check("mode", Status.OK, "personal (admitted only if the checks below pass)")
+
+
+def check_admission(settings: Settings, guard: StorageGuard) -> list[Check]:
+    """Mode, secret store and storage checks. Fixture mode runs no probe and opens no secret."""
+    mode = check_mode(settings)
+    if settings.mode is RuntimeMode.FIXTURE:
+        return [
+            mode,
+            Check("secret store", Status.OK, FIXTURE_NOT_NEEDED),
+            Check("storage", Status.OK, FIXTURE_NOT_NEEDED),
+        ]
+    report = guard.admit(settings)
+    secret = report.get(AdmissionCheckName.SECRET_STORE)
+    secret_check = Check(
+        "secret store",
+        Status.OK if secret.passed else Status.FAIL,
+        secret.reason if secret.passed else f"secret store: {secret.reason}",
+    )
+    others = [c for c in report.checks if c.name is not AdmissionCheckName.SECRET_STORE]
+    bad = [c for c in others if not c.passed]
+    if bad:
+        storage = Check("storage", Status.FAIL, "; ".join(f"{c.name}: {c.reason}" for c in bad))
+    else:
+        storage = Check("storage", Status.OK, "all storage checks passed")
+    return [mode, secret_check, storage]
 
 
 def parse_num_ctx(parameters: str) -> int | None:
@@ -256,13 +287,16 @@ def run_checks(
     load: bool = False,
     repo_root: Path | None = None,
     transport: httpx.BaseTransport | None = None,
+    guard: StorageGuard | None = None,
 ) -> list[Check]:
+    root = repo_root or find_repo_root()
     checks = [
         check_python(),
         check_timezone(),
         check_sqlite(),
-        check_data_dir(settings, repo_root or find_repo_root()),
+        check_data_dir(settings, root),
     ]
+    checks.extend(check_admission(settings, guard or StorageGuard.production(repo_root=root)))
     host = check_ollama_host(settings)
     checks.append(host)
     if host.status is Status.FAIL:
