@@ -14,6 +14,7 @@ commit that adds a dependency (`uv add`). Transitive packages are pinned in `uv.
 | [pydantic-settings](https://pypi.org/project/pydantic-settings/) | MIT | `PA_*` settings |
 | [httpx](https://pypi.org/project/httpx/) | BSD-3-Clause | Ollama native API (`pa doctor`, `pa probe`) |
 | [tzdata](https://pypi.org/project/tzdata/) | Apache-2.0 | IANA time zones on Windows |
+| [keyring](https://pypi.org/project/keyring/) | MIT | Secrets in the Windows Credential Manager (`WinVaultKeyring`); no plaintext fallback |
 
 ## Python packages (development only, not distributed)
 
