@@ -167,6 +167,33 @@ def test_newer_schema_is_refused_before_any_read_or_write(tmp_path: Path) -> Non
     assert path.read_bytes() == before
 
 
+def test_newer_schema_is_refused_before_switching_the_file_to_wal(tmp_path: Path) -> None:
+    # A rollback-journal file: if connect() set WAL before checking the version, the header's
+    # write/read format bytes (offsets 18-19) would change from 1 to 2.
+    path = tmp_path / "newer.db"
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA journal_mode = DELETE")
+    raw.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)")
+    raw.execute("INSERT INTO schema_version VALUES (99, '2026-10-22T09:00:00.000000Z')")
+    raw.commit()
+    raw.close()
+    before = path.read_bytes()
+    assert before[18:20] == bytes([1, 1])
+
+    with pytest.raises(PaError):
+        connect(path)
+    assert path.read_bytes() == before
+
+
+def test_reused_event_id_with_another_identity_is_a_typed_error(store: Store) -> None:
+    first, body = make_event("msg_1", event_id="evt_shared")
+    store.events.record_source_event(ctx(), first, body)
+    clash, clash_body = make_event("msg_2", event_id="evt_shared")
+    with pytest.raises(PaError) as caught:
+        store.events.record_source_event(ctx(), clash, clash_body)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
 def test_check_constraints_match_the_core_vocabularies(store: Store) -> None:
     from pa.core.models import ConnectionState, EventKind, RetentionState, RevisionAuthority
 

@@ -140,6 +140,37 @@ def test_a_job_from_an_older_generation_is_cancelled_not_leased(store: Store) ->
     assert stored.source_event_id == older.event_id
 
 
+def test_an_expired_lease_on_an_older_generation_is_cancelled_not_reclaimed(
+    store: Store,
+) -> None:
+    record(store, 1)
+    store.jobs.materialize_jobs(ctx(), T0)
+    leased = store.jobs.lease_next(ctx(), "worker_1", T0, MINUTE)
+    assert leased is not None
+    with store.writer.transaction() as conn:
+        conn.execute("UPDATE connections SET generation = 2 WHERE connection_id = ?", (CHAT,))
+
+    assert store.jobs.lease_next(ctx(), "worker_2", T0 + MINUTE, MINUTE) is None
+    stored = store.jobs.get_job(ctx(), leased.job_id)
+    assert stored is not None
+    assert (stored.state, stored.lease_owner, stored.attempt) == (JobState.CANCELLED, None, 1)
+
+
+def test_pausing_cancels_a_leased_job_and_its_worker_cannot_commit(store: Store) -> None:
+    record(store, 1)
+    store.jobs.materialize_jobs(ctx(), T0)
+    leased = store.jobs.lease_next(ctx(), "worker_1", T0, MINUTE)
+    assert leased is not None
+    store.connections.set_connection_state(ctx(), CHAT, ConnectionState.PAUSED, T0)
+
+    with pytest.raises(PaError) as caught:
+        store.jobs.complete(ctx(), leased.job_id, "worker_1", JobState.SUCCEEDED, T0)
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    stored = store.jobs.get_job(ctx(), leased.job_id)
+    assert stored is not None
+    assert (stored.state, stored.lease_owner) == (JobState.CANCELLED, None)
+
+
 def test_an_event_waiting_for_its_job_is_cancelled_when_the_connection_paused(
     store: Store,
 ) -> None:

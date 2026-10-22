@@ -85,8 +85,9 @@ class ConnectionRepository:
         now: datetime,
     ) -> Connection:
         """Change state. A real change bumps the generation and, in the same transaction,
-        cancels the connection's pending jobs, so work created under the old generation can
-        never run (AD-3). Setting the state it already has changes nothing."""
+        cancels the connection's pending and leased jobs, so work created under the old
+        generation can neither start nor commit its result (AD-3, plan 24.8): a worker still
+        running one gets STALE_REVISION from `complete`. Setting the same state changes nothing."""
         with self._db.writer.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
@@ -102,8 +103,15 @@ class ConnectionRepository:
                 (state.value, to_text(now), ctx.owner_id, connection_id),
             )
             conn.execute(
-                "UPDATE jobs SET state = ? WHERE owner_id = ? AND connection_id = ? AND state = ?",
-                (JobState.CANCELLED.value, ctx.owner_id, connection_id, JobState.PENDING.value),
+                "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
+                " WHERE owner_id = ? AND connection_id = ? AND state IN (?, ?)",
+                (
+                    JobState.CANCELLED.value,
+                    ctx.owner_id,
+                    connection_id,
+                    JobState.PENDING.value,
+                    JobState.LEASED.value,
+                ),
             )
             updated = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
@@ -149,7 +157,11 @@ class EventRepository:
                 )
             return False
         self._insert_body(conn, event, body)
-        self._insert_event_row(conn, event)
+        try:
+            self._insert_event_row(conn, event)
+        except sqlite3.IntegrityError as exc:
+            # The identity check above passed, so the clash is the event_id itself.
+            raise PaError(ErrorCategory.INVALID_INPUT, "event_id is already used") from exc
         return True
 
     @staticmethod
