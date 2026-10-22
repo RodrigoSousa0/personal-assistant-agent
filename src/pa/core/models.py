@@ -169,6 +169,7 @@ class AnchorProvenance(StrEnum):
 
 class JobKind(StrEnum):
     TRIAGE_SOURCE_EVENT = "triage_source_event"
+    TRIAGE_WINDOW = "triage_window"
 
 
 class ObligationKind(StrEnum):
