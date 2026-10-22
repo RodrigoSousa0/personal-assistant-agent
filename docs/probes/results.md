@@ -81,3 +81,23 @@ and GPU stability, CPU vs Ollama embeddings, training/export route (D10), Andrei
 **Decision:** continue with synthetic fixtures (S2 store, S3 modes/secret store, S4 fixture chat and
 owner router). No personal data enters any store until the D2.4 storage gate passes. The live parts
 of G0 need an owner session; they do not block the fixture flagship.
+
+## Foundation refresh — 22 October 2026, source commit `55257d9`
+
+Rechecked the existing foundation before continuing D4. Locked sync, lint, format and type checks
+passed. Offline suite: `480 passed, 1 skipped, 3 deselected in 65.58s` (the skipped check concerns
+POSIX permission bits on Windows). Local suite: `3 passed, 481 deselected in 4.21s`, including
+structured output and the MCP tool call. The fixture-mode doctor reported `environment ready`:
+Python 3.12.13, tzdata 2026.5, SQLite 3.53.1, Ollama 0.40.6, model `pa-qwen3.5-4b:8k`, context
+8192, 100% GPU / 3.4 GB, no other resident model.
+
+The Windows sandbox initially blocked cache/temp-file access and loopback sockets. Successful
+checks used an ignored workspace cache/temp directory and approved native execution for async
+MCP and local-model checks. The doctor used an explicit synthetic fixture data path outside the
+repository. Personal data, secrets and live providers were not accessed.
+
+**G0 is still partial.** This refresh did not rerun the context/thinking probes, representative
+30-minute workload, encryption/keyring admission, selected-source access or training route.
+Core contracts v1.4 and migrations 001–003 still await Andrei's review. Full output summaries,
+the existing D4.3 worktree and the continuation checkpoint are recorded in
+`docs/delivery/status.md`.

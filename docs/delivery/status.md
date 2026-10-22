@@ -10,9 +10,9 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
-| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.3 (pending Andrei's review); D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (personal mode correctly refused on this laptop: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
+| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 (pending Andrei's review), migration 003 `55566f4`; D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic chat adapter, strict owner router, trigger windows (migration 002) `b2528c1` | Live WhatsApp read probe (owner present); echo suppression before D6 |
-| D4 | Triage, memory, obligations | Rodrigo | not_started | — | Prompt/schema evidence only (scratch, see S5 notes below) | Window-context decision (below) |
+| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Contracts v1.4, migration 003 and prompt `triage-v1` integrated through `55257d9`; D4.1/D4.3 briefs exist; no integrated triage or obligation service yet | Calibration review; resume existing D4.3 work; implement D4.1 |
 | D5 | Proactive travel research | Rodrigo | not_started | — | — | D3-read, D4 |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
@@ -55,7 +55,7 @@ the migration were orchestrator-only.
 
 | Quantity | Observed | Forecast (plan 12) |
 |---|---|---|
-| Human active minutes | **not recorded yet** — Rodrigo to supply; Andrei 0 so far | D2 2–3 h combined, D3 3–5 h |
+| Human active minutes | **0 minutes**, user-reported for S1–S4 on 22 October; no independent timing record | D2 2–3 h combined, D3 3–5 h |
 | AI elapsed (orchestrator + subagents) | ≈ 3 h 15 min wall time for S1–S4 plus migration and probes, excluding the ~80 min usage-limit pause | not forecast (separate quantity) |
 | Integration repair | Every implementer slice needed orchestrator fixes before merge: S2 4, S3 5, S4 5 (one major each in S3/S4) | not forecast |
 | GPU occupancy | ~1 min (scratch extraction probe); local-model suite not needed (no slice called the model) | — |
@@ -78,22 +78,74 @@ the migration were orchestrator-only.
    forecast until Rodrigo records his minutes; the AI-side pace suggests the human review/decision
    load, not implementation, will set the schedule.
 
-**Revised remaining estimate:** withheld until human minutes are recorded (plan 12 forbids a
-speed multiplier from AI time alone). The 26–29 October fixture flagship target remains plausible
+**Revised remaining estimate:** not inferred from the reported zero minutes; this does not
+measure later partner review, live setup or dataset work (plan 12 forbids a speed multiplier from
+AI time alone). The 26–29 October fixture flagship target remains plausible
 on the AI side: S5 (D4 triage) and S6 (D5/D6 notify) remain, each larger than S2–S4.
 
-**Decisions needed before S5** (stop point; see the session report)
+**Decisions and recorded context before S5**
 
-1. **Window context for triage.** Under the plan's 60 s quiet default, a reply 3 minutes after the
-   question lands in its own window; "Sim, depois dos exames. Vejo voos amanhã." alone lacks
-   "Natal". Options: (a) give every triage call a bounded, fixed lead-in of the chat's previous
-   window as part of the trigger (same for all conditions, counted in the budget); (b) raise the
-   chat quiet default (for example 10 minutes); (c) keep windows separate and rely on D4 linking
-   with the open obligation from the first window. Recommendation: (a).
+1. **Window context for triage — recorded in the existing brief.**
+   `docs/slices/D4.1-triage-window.md` records Rodrigo's choice of option (a): the previous closed
+   window supplies a bounded lead-in (at most 10 messages / 4 KiB), counted in the budget and
+   shared across experiment conditions. The 60 s quiet default is unchanged. This is a design
+   decision in the brief, not evidence that triage is implemented.
 2. **Encryption at rest** for the personal data directory on Windows 11 Home (BitLocker status reads
    `0`): enable Device Encryption if the hardware supports it, or choose another verified option.
    Personal mode stays refused until then.
 3. **Data-directory ACL**: check the real `%LOCALAPPDATA%\\personal-assistant-agent` once; if it
    lists `OWNER RIGHTS`, decide whether that principal is acceptable.
-4. **Contract review**: Andrei reviews `src/pa/core/` (v1.3) and migrations 001–002 (D2.6).
-5. **Human minutes** for S1–S4.
+4. **Contract review**: Andrei reviews `src/pa/core/` (v1.4) and migrations 001–003 (D2.6).
+5. **Human minutes** for S1–S4: Rodrigo reported 0 on 22 October; no allocation or independent
+   stopwatch record was supplied.
+
+## Foundation refresh and continuation checkpoint — 22 October 2026
+
+Checked application source at `55257d9`; no implementation was recreated. Rodrigo authorized
+available GPT agents in place of the kickoff's Opus/Sonnet/Haiku models for this session, retaining
+the same roles, worktree separation, two-implementer maximum and main-session-only GPU queue.
+
+| Check | Actual output / result |
+|---|---|
+| `uv sync --locked --python .venv\Scripts\python.exe` | `Resolved 103 packages`; `Checked 100 packages`; exit 0 |
+| `uv run ruff check .` | `All checks passed!`; exit 0 |
+| `uv run ruff format --check .` | `77 files already formatted`; exit 0 |
+| `uv run pyright` | `0 errors, 0 warnings, 0 informations`; exit 0 |
+| `uv run pytest --basetemp=.ruff_cache/codex-pytest-foundation-native` | `480 passed, 1 skipped, 3 deselected in 65.58s`; exit 0; skip is a POSIX permission-bit check on Windows |
+| `uv run pa doctor --load` (explicit fixture settings) | `environment ready`; Ollama 0.40.6, context 8192, 100% GPU, 3.4 GB, agent model only; exit 0 |
+| `uv run pytest -m local_model --basetemp=.ruff_cache/codex-pytest-local-foundation` | `3 passed, 481 deselected in 4.21s`; exit 0 |
+
+**Execution environment:** initial sandbox attempts could not persist the uv interpreter cache,
+open temporary SQLite files or use loopback sockets. The successful checks used an ignored
+workspace uv cache and temporary directory; async MCP and local-model checks ran with approved
+native execution. Offline network guards remained enabled. The doctor's data path was a separate
+synthetic fixture path under the session's writable visualization directory; personal runtime
+data, `.env`, credentials and live accounts were not opened. These were execution-environment
+failures, not repaired application defects.
+
+**Current boundary:** G0 remains partial; G1/G2 are not passed. Personal storage, live-source
+access, representative GPU workload and Andrei's contract/schema review remain open. No Git
+remote is configured, so no push or hosted CI result is available.
+
+**Preserved work:** the pre-existing worktree
+`.claude/worktrees/agent-af79e187a4424670d`, branch `slice/d4.3-obligation-service`, base
+`c192416`, contains untracked obligation service/repository and three test files. Those files
+were inspected only; they were not modified, committed, merged or removed. Their checks have
+not been run in this session. Do not treat them as delivered D4.3.
+
+**Next three slices and contracts:**
+
+1. Resume/review D4.3 against core v1.4's `ObligationLinkCommand`, `ObligationLinker`,
+   `Obligation`, `TransitionCommand`, `LinkResult` and migration 003; retain the existing work.
+2. Implement D4.1 against `TriageExtraction`, `EpisodeBudget`, `RunOutcome`, window/event/job
+   repositories, `triage-v1` and the frozen `ObligationLinker` port. No new shared contract is
+   assumed; any required change returns to the integration owner.
+3. Integrate the S5 fixture replay and local-model cancellation test after both slices pass
+   independent review; check one uncertain Christmas obligation and retirement of its reminder.
+   G1 additionally needs its first flight-search fixture; S6 then owns typed options and fixture
+   owner notification for G2.
+
+**Continuation authorization:** Rodrigo explicitly approved continuing D4 past the earlier
+calibration checkpoint and resuming the existing uncommitted D4.3 implementation while preserving
+and reviewing its changes. He reported 0 active human minutes for S1–S4. No new vertical slice
+was completed by this foundation refresh; no remaining-capacity estimate is asserted.
