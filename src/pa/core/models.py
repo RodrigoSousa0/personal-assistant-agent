@@ -7,6 +7,7 @@ integration owner instead of defining private variants.
 
 from __future__ import annotations
 
+import unicodedata
 import zoneinfo
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ from pydantic import (
     model_validator,
 )
 
+from pa.core.canonical import stable_key
 from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import (
     ActionId,
@@ -170,6 +172,7 @@ class AnchorProvenance(StrEnum):
 class JobKind(StrEnum):
     TRIAGE_SOURCE_EVENT = "triage_source_event"
     TRIAGE_WINDOW = "triage_window"
+    OBLIGATION_REMINDER = "obligation_reminder"
 
 
 class ObligationKind(StrEnum):
@@ -189,6 +192,19 @@ class ClosurePredicate(StrEnum):
     CALENDAR_READBACK = "calendar_readback"
     SUBMISSION_RECEIPT = "submission_receipt"
     OWNER_VERIFIED = "owner_verified"
+
+
+# The receipt that closes each kind's main phase (plan section 8). Code chooses it; a model never
+# says what would count as done.
+CLOSURE_FOR_KIND: Mapping[ObligationKind, ClosurePredicate] = MappingProxyType(
+    {
+        ObligationKind.TRAVEL: ClosurePredicate.BOOKING_CONFIRMATION,
+        ObligationKind.BILL: ClosurePredicate.PAYMENT_MATCH,
+        ObligationKind.MEETING: ClosurePredicate.CALENDAR_READBACK,
+        ObligationKind.DEADLINE: ClosurePredicate.SUBMISSION_RECEIPT,
+        ObligationKind.OTHER: ClosurePredicate.OWNER_VERIFIED,
+    }
+)
 
 
 class MoneyDirection(StrEnum):
@@ -456,6 +472,8 @@ class Job(Record):
     lease_until: UtcDatetime | None = None
     attempt: NonNegativeInt = 0
     episode_id: EpisodeId | None = None
+    obligation_id: ObligationId | None = None
+    obligation_revision: Annotated[StrictInt, Field(ge=1)] | None = None
     created_at: UtcDatetime
 
     @model_validator(mode="after")
@@ -629,6 +647,10 @@ class RunOutcome(Record):
     receipt_ids: tuple[str, ...] = ()
     failure: Failure | None = None
     failure_stage: str | None = None
+    job_id: JobId | None = None
+    estimated_input_tokens: NonNegativeInt | None = None
+    input_tokens: NonNegativeInt | None = None
+    output_tokens: NonNegativeInt | None = None
 
     @model_validator(mode="after")
     def _failure_matches_status(self) -> Self:
@@ -735,4 +757,121 @@ class ConversationWindow(Record):
             raise ValueError("a window lists each event once")
         if self.last_event_at < self.opened_at:
             raise ValueError("last event is before the window opened")
+        return self
+
+
+# --- Triage and obligation linking (D4.1, D4.3; plan sections 6-8, 24.3) ------------------------
+
+
+class Commitment(StrEnum):
+    """What the owner's own words say about a plan (the model's reading, checked by code)."""
+
+    INVITED = "invited"
+    TENTATIVE = "tentative"
+    CONFIRMED = "confirmed"
+    CANCELLED = "cancelled"
+    NONE = "none"
+
+
+QuoteText = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class TriageExtraction(ModelOutput):
+    """The triage model's whole answer for one window (prompt `triage-v1`). Untrusted data.
+
+    Field order is the order the model writes them in; keep it. Quotes are copied words that code
+    must find verbatim in the window or its lead-in, or they are dropped. Nothing here names an
+    owner, an approval or a date the messages do not contain.
+    """
+
+    kind: ObligationKind
+    commitment: Commitment
+    owner_must_act: bool
+    when_quote: QuoteText | None
+    destination_quote: QuoteText | None
+    origin_airport_quote: QuoteText | None
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class LinkIntent(StrEnum):
+    UPSERT = "upsert"
+    CANCEL = "cancel"
+
+
+class ObligationLinkCommand(Record):
+    """Code-built request to `create_or_link_obligation`, derived from a validated extraction.
+
+    `creation_key` is computed here from trusted fields only (owner, source, chat, kind and the
+    normalised time quote); a model never supplies it. `state` is the target for UPSERT
+    (proposed or active); CANCEL ignores it.
+    """
+
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    resource_id: Text
+    window_id: Text
+    intent: LinkIntent
+    kind: ObligationKind
+    state: ObligationState
+    tentative: bool
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+    due: TimeWindow
+    when_key: str | None = None
+    evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1)]
+    requested_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _upsert_target(self) -> Self:
+        allowed = {ObligationState.PROPOSED, ObligationState.ACTIVE}
+        if self.intent is LinkIntent.UPSERT and self.state not in allowed:
+            raise ValueError("an upsert creates or links a proposed or active obligation")
+        if self.when_key is not None and self.when_key != normalise_when(self.when_key):
+            raise ValueError("when_key must already be normalised")
+        return self
+
+    @property
+    def creation_key(self) -> str:
+        return stable_key(
+            "obligation",
+            self.owner_id,
+            self.connection_id,
+            self.resource_id,
+            self.kind,
+            self.when_key,
+        )
+
+
+def normalise_when(quote: str) -> str:
+    """Case- and space-insensitive form of a time quote, for creation keys only.
+
+    Deliberately small: "Natal" and "natal" match; "no Natal" and "Natal" do not, and the link
+    rules handle that case by kind and chat, not by guessing at language.
+    """
+    return " ".join(unicodedata.normalize("NFC", quote).casefold().split())
+
+
+class LinkOutcome(StrEnum):
+    CREATED = "created"
+    LINKED = "linked"
+    REOPENED = "reopened"
+    CANCELLED = "cancelled"
+    UNCHANGED = "unchanged"
+    NO_MATCH = "no_match"
+    AMBIGUOUS = "ambiguous"
+
+
+class LinkResult(Record):
+    outcome: LinkOutcome
+    obligation_id: ObligationId | None = None
+    revision: Annotated[StrictInt, Field(ge=1)] | None = None
+
+    @model_validator(mode="after")
+    def _names_its_obligation(self) -> Self:
+        none_expected = self.outcome in {LinkOutcome.NO_MATCH, LinkOutcome.AMBIGUOUS}
+        if none_expected != (self.obligation_id is None) or (
+            (self.obligation_id is None) != (self.revision is None)
+        ):
+            raise ValueError(
+                "a link result names its obligation and revision unless nothing matched"
+            )
         return self

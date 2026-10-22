@@ -8,7 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from pa.db.connection import _statements, connect, load_migrations, schema_version
+from pa.db.connection import (
+    SUPPORTED_SCHEMA_VERSION,
+    _statements,
+    connect,
+    load_migrations,
+    schema_version,
+)
 from pa.db.store import open_store
 
 STAMP = "2026-10-24T17:02:00.000000Z"
@@ -86,7 +92,7 @@ def test_upgrade_from_version_1_keeps_jobs_and_foreign_keys(tmp_path: Path) -> N
     _version_1(path)
     open_store(path).close()
     conn = connect(path)
-    assert schema_version(conn) == 2
+    assert schema_version(conn) == SUPPORTED_SCHEMA_VERSION
     row = conn.execute("SELECT state, lease_owner, attempt FROM jobs").fetchone()
     assert tuple(row) == ("leased", "worker_1", 1)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

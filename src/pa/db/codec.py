@@ -10,7 +10,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from pa.core.clock import ensure_utc
-from pa.core.ids import ActionId, ConnectionId, EpisodeId, EventId, JobId, OwnerId
+from pa.core.ids import ActionId, ConnectionId, EpisodeId, EventId, JobId, ObligationId, OwnerId
 from pa.core.models import (
     Connection,
     ConnectionState,
@@ -97,5 +97,9 @@ def job_from_row(row: sqlite3.Row) -> Job:
         lease_until=opt_from_text(row["lease_until"]),
         attempt=row["attempt"],
         episode_id=None if row["episode_id"] is None else EpisodeId(row["episode_id"]),
+        obligation_id=(
+            None if row["obligation_id"] is None else ObligationId(row["obligation_id"])
+        ),
+        obligation_revision=row["obligation_revision"],
         created_at=from_text(row["created_at"]),
     )
