@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import tempfile
@@ -11,8 +12,10 @@ from datetime import timedelta
 from pathlib import Path
 
 import httpx
+from pydantic_ai.models import Model
 
 from pa import __version__
+from pa.agents.llm import build_agent_model
 from pa.channel.owner_router import (
     InMemorySeenMessages,
     OwnerChannelConfig,
@@ -20,12 +23,13 @@ from pa.channel.owner_router import (
     SourceContent,
 )
 from pa.connectors.fixture_chat import load_fixture, normalise
-from pa.core.clock import VirtualClock
+from pa.core.clock import ModelReplayClock, VirtualClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
     Connection,
     ConnectionState,
     JobKind,
+    JobState,
     OwnerCommand,
     RuntimeMode,
     TrustedChannel,
@@ -33,8 +37,11 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import PaError
+from pa.db.runs import RunRepository
 from pa.db.store import open_store
 from pa.db.windows import WindowRepository
+from pa.ingest.triage_job import process_triage_jobs
+from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
 from pa.ops.doctor import (
     REQUEST_TIMEOUT_S,
@@ -70,11 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
     run = fixture_commands.add_parser("run", help="load the Christmas chat into a database")
     run.add_argument("--db", type=Path, help="SQLite file to use (default: a temp-folder file)")
+    run.add_argument("--triage", action="store_true", help="triage with the local model")
+    run.add_argument("--cancel", action="store_true", help="include the synthetic cancellation")
     return parser
 
 
 FIXTURE_OWNER = OwnerId("owner_fixture")
 FIXTURE_CHAT = Path(__file__).resolve().parents[2] / "sim" / "fixtures" / "chat" / "christmas.json"
+FIXTURE_CANCEL = FIXTURE_CHAT.with_name("christmas-cancel.json")
 
 
 def _fixture_db_path(given: Path | None) -> Path:
@@ -87,16 +97,21 @@ def _fixture_db_path(given: Path | None) -> Path:
     return base / "pa-fixture-chat.db"
 
 
-def run_fixture(db_path: Path) -> None:
+def run_fixture(
+    db_path: Path,
+    *,
+    fixture_path: Path = FIXTURE_CHAT,
+    clock: VirtualClock | None = None,
+) -> None:
     """Fixture mode: route and store the Christmas chat, close its window, print the IDs.
 
     No model is called. Every ID is derived from the fixture, so a second run finds the same
     rows and creates nothing. Message text is never printed.
     """
     ctx = issue_trusted_context(FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
-    fixture = load_fixture(FIXTURE_CHAT)
+    fixture = load_fixture(fixture_path)
     messages = list(fixture.messages())
-    clock = VirtualClock(messages[0].sent_at)
+    clock = clock or VirtualClock(messages[0].sent_at)
     limits = WindowLimits()
     router = OwnerRouter(
         OwnerChannelConfig(FIXTURE_OWNER, fixture.owner_handle, fixture.control_chat_id),
@@ -154,6 +169,53 @@ def run_fixture(db_path: Path) -> None:
                 print(f"triage job {job.job_id} {job.kind.value} {job.state.value}")
 
 
+async def run_fixture_triage(
+    db_path: Path, model: Model, *, fixture_path: Path = FIXTURE_CHAT
+) -> bool:
+    """Replay known synthetic sources through the real services; print metadata only.
+
+    Wall time follows the fixture, while active inference spends real monotonic time.
+    Completed jobs and persisted outputs make repeat runs independent of model availability.
+    """
+    fixture = load_fixture(fixture_path)
+    first = next(fixture.messages())
+    clock = ModelReplayClock(first.sent_at)
+    run_fixture(db_path, fixture_path=fixture_path, clock=clock)
+    ctx = issue_trusted_context(FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    with open_store(db_path) as store:
+        service = ObligationService(store)
+        await process_triage_jobs(
+            ctx,
+            store,
+            model,
+            service,
+            {fixture.owner_handle},
+            clock,
+            "fixture_triage",
+            timedelta(minutes=3),
+        )
+        for recorded in RunRepository(store.db).list_runs(ctx):
+            outcome = recorded.outcome
+            failure = outcome.failure.category.value if outcome.failure else "none"
+            print(
+                f"run {outcome.run_id} {outcome.status.value} calls={outcome.model_calls} "
+                f"input={outcome.input_tokens} output={outcome.output_tokens} failure={failure}"
+            )
+        for obligation in service.list_obligations(ctx):
+            print(
+                f"obligation {obligation.obligation_id} {obligation.state.value} "
+                f"tentative={obligation.tentative} uncertain={obligation.due.uncertain} "
+                f"closure={obligation.closure.value}"
+            )
+        jobs = store.jobs.list_jobs(ctx)
+        for job in jobs:
+            if job.kind is JobKind.OBLIGATION_REMINDER:
+                print(f"reminder {job.job_id} {job.state.value}")
+        return all(
+            job.state is JobState.SUCCEEDED for job in jobs if job.kind is JobKind.TRIAGE_WINDOW
+        )
+
+
 def _probe(settings: Settings, name: str, runs: int) -> dict[str, object]:
     with httpx.Client(base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S) as client:
         if name == "runtime":
@@ -167,7 +229,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     args = build_parser().parse_args(argv)
     if args.command == "fixture":
+        if args.cancel and not args.triage:
+            build_parser().error("--cancel requires --triage")
         try:
+            if args.triage:
+                # BaseSettings 2.16 accepts _env_file; Pyright's synthesized field signature
+                # omits it. Fixture commands must not open a developer's .env file.
+                settings = Settings(_env_file=None, mode=RuntimeMode.FIXTURE)  # pyright: ignore[reportCallIssue]
+                host = check_ollama_host(settings)
+                if host.status is Status.FAIL:
+                    print(host.detail)
+                    return 1
+                succeeded = asyncio.run(
+                    run_fixture_triage(
+                        _fixture_db_path(args.db),
+                        build_agent_model(settings),
+                        fixture_path=FIXTURE_CANCEL if args.cancel else FIXTURE_CHAT,
+                    )
+                )
+                return 0 if succeeded else 1
             run_fixture(_fixture_db_path(args.db))
         except PaError as exc:
             print(exc)

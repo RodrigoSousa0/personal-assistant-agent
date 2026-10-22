@@ -1,0 +1,50 @@
+{
+  "connection_id": "conn_fixture_chat",
+  "provider": "fixture_chat",
+  "owner_channel": {
+    "owner_handle": "+00 000 000 002",
+    "control_chat_id": "chat_owner_control"
+  },
+  "chats": [
+    {
+      "chat_id": "chat_family_demo",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "fx_msg_001",
+          "sender_handle": "+00 000 000 001",
+          "sent_at": "2026-10-24T19:02:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Vens cá a casa no Natal?"
+        },
+        {
+          "provider_message_id": "fx_msg_002",
+          "sender_handle": "+00 000 000 002",
+          "sent_at": "2026-10-24T19:05:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Sim, depois dos exames. Vejo voos amanhã."
+        },
+        {
+          "provider_message_id": "fx_msg_003",
+          "sender_handle": "+00 000 000 002",
+          "sent_at": "2026-10-24T19:10:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Afinal no Natal não vou. Cancela o plano de viagem."
+        }
+      ]
+    },
+    {
+      "chat_id": "chat_owner_control",
+      "selected": false,
+      "messages": [
+        {
+          "provider_message_id": "fx_ctl_001",
+          "sender_handle": "+00 000 000 002",
+          "sent_at": "2026-10-24T19:06:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "/status"
+        }
+      ]
+    }
+  ]
+}
