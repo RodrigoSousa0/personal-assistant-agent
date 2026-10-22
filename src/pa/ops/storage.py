@@ -152,7 +152,7 @@ class BitLockerProbe:
         env = {**os.environ, "PA_PROBE_DRIVE": f"{match.group(1).upper()}:\\"}
         code, output = self._run(argv, env)
         text = output.strip()
-        if code != 0 or not re.fullmatch(r"-?\d+", text):
+        if code != 0 or not re.fullmatch(r"-?[0-9]+", text):
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE, "volume encryption state could not be read"
             )
@@ -324,7 +324,13 @@ class StorageGuard:
 
     def admit(self, settings: Settings) -> AdmissionReport:
         """Run every check (no early exit) so the owner sees all reasons at once."""
-        data_dir = settings.data_dir.expanduser().resolve()
+        try:
+            data_dir = settings.data_dir.expanduser().resolve()
+        except OSError as exc:
+            reason = f"data directory cannot be resolved ({type(exc).__name__})"
+            return AdmissionReport(
+                tuple(AdmissionCheck(name, False, reason) for name in AdmissionCheckName)
+            )
         return AdmissionReport(
             (
                 self._check_data_dir(data_dir),
@@ -357,6 +363,7 @@ class StorageGuard:
     def _check_data_dir(self, data_dir: Path) -> AdmissionCheck:
         name = AdmissionCheckName.DATA_DIR
         root = self._repo_root if self._repo_root is not None else find_repo_root()
+        # No repository root means an installed package with no checkout to leak into.
         if root is not None:
             resolved = root.resolve()
             if data_dir == resolved or resolved in data_dir.parents:

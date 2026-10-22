@@ -124,6 +124,8 @@ def test_a_shared_body_survives_until_its_last_retained_event_is_erased(store: S
 
     assert erase_event_body(store, ctx(), first.event_id) is False
     assert store.events.get_body(ctx(), second.event_id) == "the same words"
+    # The shared text is kept for the retained event only; the erased one no longer serves it.
+    assert store.events.get_body(ctx(), first.event_id) is None
 
     assert erase_event_body(store, ctx(), second.event_id) is True
     assert body_rows(store) == 0

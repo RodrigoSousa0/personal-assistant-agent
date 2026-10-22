@@ -267,6 +267,18 @@ def test_all_checks_are_reported_not_just_the_first_failure(tmp_path: Path) -> N
 # --- 3. require_personal_admission --------------------------------------------------------------
 
 
+def test_an_unresolvable_data_directory_fails_every_check_instead_of_crashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: Path, strict: bool = False) -> Path:
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(Path, "resolve", broken)
+    report = make_guard(tmp_path).admit(personal_settings(tmp_path))
+    assert not report.admitted
+    assert len(report.failed) == len(report.checks) == 6
+
+
 def test_require_personal_admission_names_every_failed_check(tmp_path: Path) -> None:
     guard = make_guard(tmp_path, sqlite=OLD_SQLITE, encryption=FixedEncryption(0))
     with pytest.raises(PaError) as caught:
@@ -339,7 +351,9 @@ def test_bitlocker_probe_parses_the_property_value(
     assert "System.Volume.BitLockerProtection" in " ".join(argv)
 
 
-@pytest.mark.parametrize("output", ["", "True", "yes", "1 2"])
+@pytest.mark.parametrize(
+    "output", ["", "True", "yes", "1 2", chr(0x661)]
+)  # chr(0x661): Arabic-Indic one
 def test_bitlocker_probe_rejects_unparseable_output(output: str) -> None:
     probe = BitLockerProbe(runner=runner_returning(0, output, []), platform="win32")
     with pytest.raises(PaError):
