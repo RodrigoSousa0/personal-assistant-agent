@@ -1,0 +1,259 @@
+"""Job repository: materialization from intake, leases and completion.
+
+Intake and job creation are separate transactions (H-15): `record_source_event` never makes a
+job, and `materialize_jobs` turns events past the owner's watermark into jobs, bounded by a
+capacity, moving the watermark in the same transaction as the jobs it covers.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+
+from pa.core.canonical import stable_key
+from pa.core.ids import JobId, new_id
+from pa.core.models import ConnectionState, Job, JobKind, JobState, TrustedContext
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import job_from_row, to_text
+from pa.db.connection import Database
+
+DEFAULT_CAPACITY = 1000
+_FINISHING = frozenset({JobState.SUCCEEDED, JobState.FAILED})
+
+
+class JobRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    # --- materialization -------------------------------------------------------------------
+
+    def materialize_jobs(
+        self, ctx: TrustedContext, now: datetime, capacity: int = DEFAULT_CAPACITY
+    ) -> tuple[Job, ...]:
+        """Create triage jobs, in intake order, for events past the owner's watermark.
+
+        Stops when the owner has `capacity` pending-or-leased jobs, so a burst of intake waits
+        as events, not as an unbounded queue. An event whose connection moved on since intake
+        (paused, revoked, newer generation) gets a cancelled job: the work is recorded as never
+        runnable, and the watermark can still pass it. Returns the jobs created.
+        """
+        if capacity < 1:
+            raise PaError(ErrorCategory.INVALID_INPUT, "capacity must be at least 1")
+        stamp = to_text(now)
+        with self._db.writer.transaction() as conn:
+            active = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE owner_id = ? AND state IN (?, ?)",
+                (ctx.owner_id, JobState.PENDING.value, JobState.LEASED.value),
+            ).fetchone()[0]
+            room = capacity - active
+            if room <= 0:
+                return ()
+            events = conn.execute(
+                "SELECT e.seq, e.event_id, e.connection_id, e.connection_generation,"
+                " e.provider_id, e.revision, c.state AS conn_state,"
+                " c.generation AS conn_generation"
+                " FROM source_events e JOIN connections c"
+                " ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
+                " WHERE e.owner_id = ? AND e.seq > ?"
+                " ORDER BY e.seq LIMIT ?",
+                (ctx.owner_id, self._watermark(conn, ctx), room),
+            ).fetchall()
+            if not events:
+                return ()
+            created: list[Job] = []
+            for ev in events:
+                runnable = (
+                    ev["conn_state"] == ConnectionState.ACTIVE.value
+                    and ev["conn_generation"] == ev["connection_generation"]
+                )
+                job = Job(
+                    job_id=JobId(new_id("job")),
+                    owner_id=ctx.owner_id,
+                    kind=JobKind.TRIAGE_SOURCE_EVENT,
+                    dedupe_key=stable_key(
+                        JobKind.TRIAGE_SOURCE_EVENT,
+                        ctx.owner_id,
+                        ev["connection_id"],
+                        ev["provider_id"],
+                        ev["revision"],
+                    ),
+                    source_event_id=ev["event_id"],
+                    connection_id=ev["connection_id"],
+                    connection_generation=ev["connection_generation"],
+                    run_at=now,
+                    state=JobState.PENDING if runnable else JobState.CANCELLED,
+                    created_at=now,
+                )
+                if self._insert_job_row(conn, job):
+                    created.append(job)
+            conn.execute(
+                "INSERT INTO job_watermarks (owner_id, last_event_seq, updated_at)"
+                " VALUES (?, ?, ?) ON CONFLICT (owner_id) DO UPDATE SET"
+                " last_event_seq = excluded.last_event_seq, updated_at = excluded.updated_at",
+                (ctx.owner_id, events[-1]["seq"], stamp),
+            )
+        return tuple(created)
+
+    @staticmethod
+    def _insert_job_row(conn: sqlite3.Connection, job: Job) -> bool:
+        """Insert one job; False when its dedupe key already exists (nothing is duplicated)."""
+        cursor = conn.execute(
+            "INSERT INTO jobs (job_id, owner_id, kind, dedupe_key, source_event_id,"
+            " connection_id, connection_generation, run_at, state, lease_owner, lease_until,"
+            " attempt, episode_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?)"
+            " ON CONFLICT (owner_id, dedupe_key) DO NOTHING",
+            (
+                job.job_id,
+                job.owner_id,
+                job.kind.value,
+                job.dedupe_key,
+                job.source_event_id,
+                job.connection_id,
+                job.connection_generation,
+                to_text(job.run_at),
+                job.state.value,
+                job.attempt,
+                to_text(job.created_at),
+            ),
+        )
+        return cursor.rowcount == 1
+
+    @staticmethod
+    def _watermark(conn: sqlite3.Connection, ctx: TrustedContext) -> int:
+        row = conn.execute(
+            "SELECT last_event_seq FROM job_watermarks WHERE owner_id = ?", (ctx.owner_id,)
+        ).fetchone()
+        return 0 if row is None else row["last_event_seq"]
+
+    def watermark(self, ctx: TrustedContext) -> int:
+        with self._db.reader() as conn:
+            return self._watermark(conn, ctx)
+
+    # --- leases ----------------------------------------------------------------------------
+
+    def lease_next(
+        self, ctx: TrustedContext, worker_id: str, now: datetime, lease_for: timedelta
+    ) -> Job | None:
+        """Lease the oldest due job: pending with `run_at <= now`, or leased with an expired
+        lease. A job whose connection moved on (older generation, or no longer active) is
+        cancelled instead of handed out. Returns None when nothing is due."""
+        if not worker_id:
+            raise PaError(ErrorCategory.INVALID_INPUT, "worker_id is empty")
+        if lease_for <= timedelta(0):
+            raise PaError(ErrorCategory.INVALID_INPUT, "lease_for must be positive")
+        stamp = to_text(now)
+        until = to_text(now + lease_for)
+        with self._db.writer.transaction() as conn:
+            while True:
+                row = self._oldest_due(conn, ctx, stamp)
+                if row is None:
+                    return None
+                if self._connection_moved_on(conn, row):
+                    conn.execute(
+                        "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
+                        " WHERE job_id = ?",
+                        (JobState.CANCELLED.value, row["job_id"]),
+                    )
+                    continue
+                conn.execute(
+                    "UPDATE jobs SET state = ?, lease_owner = ?, lease_until = ?,"
+                    " attempt = attempt + 1 WHERE job_id = ?",
+                    (JobState.LEASED.value, worker_id, until, row["job_id"]),
+                )
+                leased = conn.execute(
+                    "SELECT * FROM jobs WHERE job_id = ?", (row["job_id"],)
+                ).fetchone()
+                return job_from_row(leased)
+
+    @staticmethod
+    def _oldest_due(
+        conn: sqlite3.Connection, ctx: TrustedContext, stamp: str
+    ) -> sqlite3.Row | None:
+        # Two indexed lookups instead of one OR query, which would scan every finished job.
+        pending = conn.execute(
+            "SELECT rowid AS rid, * FROM jobs WHERE owner_id = ? AND state = ? AND run_at <= ?"
+            " ORDER BY run_at, rowid LIMIT 1",
+            (ctx.owner_id, JobState.PENDING.value, stamp),
+        ).fetchone()
+        expired = conn.execute(
+            "SELECT rowid AS rid, * FROM jobs WHERE owner_id = ? AND state = ?"
+            " AND lease_until <= ? ORDER BY run_at, rowid LIMIT 1",
+            (ctx.owner_id, JobState.LEASED.value, stamp),
+        ).fetchone()
+        candidates = [r for r in (pending, expired) if r is not None]
+        if not candidates:
+            return None
+        return min(candidates, key=lambda r: (r["run_at"], r["rid"]))
+
+    @staticmethod
+    def _connection_moved_on(conn: sqlite3.Connection, job: sqlite3.Row) -> bool:
+        if job["connection_id"] is None:
+            return False
+        current = conn.execute(
+            "SELECT state, generation FROM connections WHERE owner_id = ? AND connection_id = ?",
+            (job["owner_id"], job["connection_id"]),
+        ).fetchone()
+        return (
+            current is None
+            or current["state"] != ConnectionState.ACTIVE.value
+            or job["connection_generation"] is None
+            or current["generation"] > job["connection_generation"]
+        )
+
+    def complete(
+        self,
+        ctx: TrustedContext,
+        job_id: JobId,
+        worker_id: str,
+        outcome: JobState,
+        now: datetime,
+    ) -> Job:
+        """Finish a job as succeeded or failed, only if `worker_id` still holds an unexpired
+        lease (compare-and-set). Otherwise STALE_REVISION: another worker may own it now.
+        Touches the jobs table only; a finished job never closes an obligation."""
+        if outcome not in _FINISHING:
+            raise PaError(ErrorCategory.INVALID_INPUT, "outcome must be succeeded or failed")
+        with self._db.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
+                " WHERE job_id = ? AND owner_id = ? AND state = ? AND lease_owner = ?"
+                " AND lease_until > ?",
+                (
+                    outcome.value,
+                    job_id,
+                    ctx.owner_id,
+                    JobState.LEASED.value,
+                    worker_id,
+                    to_text(now),
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, "job is not leased to this worker any more"
+                )
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return job_from_row(row)
+
+    # --- reads -----------------------------------------------------------------------------
+
+    def get_job(self, ctx: TrustedContext, job_id: JobId) -> Job | None:
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE owner_id = ? AND job_id = ?", (ctx.owner_id, job_id)
+            ).fetchone()
+        return None if row is None else job_from_row(row)
+
+    def list_jobs(self, ctx: TrustedContext, state: JobState | None = None) -> tuple[Job, ...]:
+        """The owner's jobs in creation order, optionally only those in one state."""
+        with self._db.reader() as conn:
+            if state is None:
+                rows = conn.execute(
+                    "SELECT * FROM jobs WHERE owner_id = ? ORDER BY rowid", (ctx.owner_id,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM jobs WHERE owner_id = ? AND state = ? ORDER BY rowid",
+                    (ctx.owner_id, state.value),
+                ).fetchall()
+        return tuple(job_from_row(row) for row in rows)
