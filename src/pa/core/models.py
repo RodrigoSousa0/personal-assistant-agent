@@ -459,8 +459,9 @@ class Job(Record):
 
     @model_validator(mode="after")
     def _lease_matches_state(self) -> Self:
-        leased = self.lease_owner is not None and self.lease_until is not None
-        if (self.state is JobState.LEASED) != leased:
+        lease = (self.lease_owner is not None, self.lease_until is not None)
+        expected = (True, True) if self.state is JobState.LEASED else (False, False)
+        if lease != expected:
             raise ValueError("a leased job has a lease owner and expiry; other states have none")
         return self
 
@@ -723,9 +724,12 @@ class ConversationWindow(Record):
 
     @model_validator(mode="after")
     def _closed_fields(self) -> Self:
-        closed = self.closed_at is not None and self.close_reason is not None
-        if (self.state is WindowState.CLOSED) != closed:
+        close = (self.closed_at is not None, self.close_reason is not None)
+        expected = (True, True) if self.state is WindowState.CLOSED else (False, False)
+        if close != expected:
             raise ValueError("a closed window has a close time and reason; an open one has none")
+        if self.closed_at is not None and self.closed_at < self.last_event_at:
+            raise ValueError("window closed before its last event")
         if len(set(self.event_ids)) != len(self.event_ids):
             raise ValueError("a window lists each event once")
         if self.last_event_at < self.opened_at:

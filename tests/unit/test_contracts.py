@@ -387,6 +387,11 @@ def test_leased_job_needs_a_lease_and_others_must_not_have_one() -> None:
         Job(**base, state=JobState.LEASED)
     with pytest.raises(ValidationError):
         Job(**base, state=JobState.PENDING, lease_owner="worker-1", lease_until=T0)
+    # Half a lease is never valid, in any state.
+    with pytest.raises(ValidationError):
+        Job(**base, state=JobState.PENDING, lease_owner="worker-1")
+    with pytest.raises(ValidationError):
+        Job(**base, state=JobState.LEASED, lease_until=T0)
 
 
 def test_new_id_rejects_odd_prefixes() -> None:
@@ -571,6 +576,13 @@ def test_window_closed_fields_and_unique_members() -> None:
         close_reason=WindowCloseReason.QUIET,
     )
     assert closed.close_reason is WindowCloseReason.QUIET
+    # Half-filled close fields are invalid on an open window too.
+    with pytest.raises(ValidationError, match="close time and reason"):
+        window(closed_at=T0 + timedelta(seconds=80))
+    with pytest.raises(ValidationError, match="close time and reason"):
+        window(close_reason=WindowCloseReason.QUIET)
+    with pytest.raises(ValidationError, match="before its last event"):
+        window(state=WindowState.CLOSED, closed_at=T0, close_reason=WindowCloseReason.QUIET)
     with pytest.raises(ValidationError, match="each event once"):
         window(event_ids=("evt_1", "evt_1"))
     with pytest.raises(ValidationError):
