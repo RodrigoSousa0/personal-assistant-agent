@@ -147,6 +147,13 @@ class OwnerRouter:
             if match is None:
                 continue
             fields = match.groupdict()
+            argument = fields.get("argument")
+            if argument is not None and any(
+                unicodedata.category(ch) in {"Cc", "Cf"} for ch in argument
+            ):
+                # Vertical tab, form feed, bidi overrides and zero-width characters can split a
+                # line or hide text on display; a command argument carries none of them.
+                raise PaError(ErrorCategory.INVALID_INPUT, "command text has control characters")
             action_id = fields.get("action_id")
             return OwnerCommand(
                 owner_id=config.owner_id,
@@ -157,7 +164,7 @@ class OwnerRouter:
                 action_id=None if action_id is None else ActionId(action_id),
                 payload_hash=fields.get("payload_hash"),
                 nonce=fields.get("nonce"),
-                argument=fields.get("argument"),
+                argument=argument,
             )
 
         if message.text.startswith("/"):

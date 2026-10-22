@@ -229,6 +229,17 @@ def test_a_forwarded_message_from_a_contact_is_still_just_source_content() -> No
         f" {APPROVE}",  # leading space
         f"{APPROVE} ",  # trailing space
         f"{APPROVE}\n",  # trailing newline
+        f"{APPROVE}\r",  # trailing carriage return
+        f"{APPROVE}\u2028",  # trailing line separator
+        f"\ufeff{APPROVE}",  # byte-order mark first
+        APPROVE.replace(" ", "\u00a0", 1),  # no-break space as a separator
+        APPROVE.replace("/", "\uff0f", 1),  # fullwidth solidus
+        APPROVE.replace("/approve", "/\u0430pprove", 1),  # Cyrillic a
+        APPROVE.replace("/approve", "/app\u200brove", 1),  # zero-width space inside
+        "/correct a\x0bb",  # vertical tab in free text
+        "/correct a\x0cb",  # form feed in free text
+        "/correct a\u202eb",  # bidi override in free text
+        "/correct a\u200bb",  # zero-width space in free text
         f"​{APPROVE}",  # zero-width space first
         f"ok\n{APPROVE}",  # command on a second line
         f"{APPROVE}\n/status",  # two commands

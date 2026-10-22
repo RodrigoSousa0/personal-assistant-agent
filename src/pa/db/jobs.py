@@ -8,6 +8,7 @@ capacity, moving the watermark in the same transaction as the jobs it covers.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Collection
 from datetime import datetime, timedelta
 
 from pa.core.canonical import stable_key
@@ -135,11 +136,19 @@ class JobRepository:
     # --- leases ----------------------------------------------------------------------------
 
     def lease_next(
-        self, ctx: TrustedContext, worker_id: str, now: datetime, lease_for: timedelta
+        self,
+        ctx: TrustedContext,
+        worker_id: str,
+        now: datetime,
+        lease_for: timedelta,
+        kinds: Collection[JobKind] | None = None,
     ) -> Job | None:
         """Lease the oldest due job: pending with `run_at <= now`, or leased with an expired
         lease. A job whose connection moved on (older generation, or no longer active) is
-        cancelled instead of handed out. Returns None when nothing is due."""
+        cancelled instead of handed out. `kinds` limits the lease to the job kinds a worker
+        handles, so one worker never holds another's job. Returns None when nothing is due."""
+        if kinds is not None and not kinds:
+            raise PaError(ErrorCategory.INVALID_INPUT, "kinds, when given, cannot be empty")
         if not worker_id:
             raise PaError(ErrorCategory.INVALID_INPUT, "worker_id is empty")
         if lease_for <= timedelta(0):
@@ -148,7 +157,7 @@ class JobRepository:
         until = to_text(now + lease_for)
         with self._db.writer.transaction() as conn:
             while True:
-                row = self._oldest_due(conn, ctx, stamp)
+                row = self._oldest_due(conn, ctx, stamp, kinds)
                 if row is None:
                     return None
                 if self._connection_moved_on(conn, row):
@@ -170,18 +179,25 @@ class JobRepository:
 
     @staticmethod
     def _oldest_due(
-        conn: sqlite3.Connection, ctx: TrustedContext, stamp: str
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        stamp: str,
+        kinds: Collection[JobKind] | None,
     ) -> sqlite3.Row | None:
         # Two indexed lookups instead of one OR query, which would scan every finished job.
+        # The kind filter is placeholders only; the values are bound parameters.
+        names = sorted(JobKind(k).value for k in kinds) if kinds is not None else []
+        kind_sql = f" AND kind IN ({', '.join('?' * len(names))})" if names else ""
         pending = conn.execute(
-            "SELECT rowid AS rid, * FROM jobs WHERE owner_id = ? AND state = ? AND run_at <= ?"
-            " ORDER BY run_at, rowid LIMIT 1",
-            (ctx.owner_id, JobState.PENDING.value, stamp),
+            "SELECT rowid AS rid, * FROM jobs WHERE owner_id = ? AND state = ? AND run_at <= ?"  # noqa: S608 - kind_sql holds only "?" placeholders
+            + kind_sql
+            + " ORDER BY run_at, rowid LIMIT 1",
+            (ctx.owner_id, JobState.PENDING.value, stamp, *names),
         ).fetchone()
         expired = conn.execute(
-            "SELECT rowid AS rid, * FROM jobs WHERE owner_id = ? AND state = ?"
-            " AND lease_until <= ? ORDER BY run_at, rowid LIMIT 1",
-            (ctx.owner_id, JobState.LEASED.value, stamp),
+            "SELECT rowid AS rid, * FROM jobs WHERE owner_id = ? AND state = ?"  # noqa: S608 - kind_sql holds only "?" placeholders
+            " AND lease_until <= ?" + kind_sql + " ORDER BY run_at, rowid LIMIT 1",
+            (ctx.owner_id, JobState.LEASED.value, stamp, *names),
         ).fetchone()
         candidates = [r for r in (pending, expired) if r is not None]
         if not candidates:

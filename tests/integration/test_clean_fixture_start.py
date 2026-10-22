@@ -56,7 +56,7 @@ def test_the_model_stays_switched_off_for_the_whole_run(
     run(tmp_path / "pa.db", capsys)  # would raise if anything tried a model request
 
 
-def test_a_fresh_run_stores_the_two_christmas_messages_and_one_window_with_one_job(
+def test_a_fresh_run_stores_the_two_christmas_messages_in_two_windows_with_two_jobs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = tmp_path / "pa.db"
@@ -67,31 +67,36 @@ def test_a_fresh_run_stores_the_two_christmas_messages_and_one_window_with_one_j
         "connections": 1,
         "source_events": 2,  # the owner's /status on the control chat is a command, not source
         "source_bodies": 2,
-        "jobs": 3,  # two event jobs and one window job
-        "conversation_windows": 1,
+        # The fixture replays live arrival: the reply comes 3 minutes after the question, so
+        # with the 60 s quiet default each message closes its own window (plan 24.3).
+        "jobs": 4,  # two event jobs and two window jobs
+        "conversation_windows": 2,
         "window_events": 2,
     }
     conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
     try:
-        (window,) = conn.execute("SELECT * FROM conversation_windows").fetchall()
-        assert window["state"] == WindowState.CLOSED.value
-        assert window["close_reason"] == WindowCloseReason.QUIET.value
-        assert window["resource_id"] == "chat_family_demo"
+        windows = conn.execute("SELECT * FROM conversation_windows ORDER BY opened_at").fetchall()
+        for window in windows:
+            assert window["state"] == WindowState.CLOSED.value
+            assert window["close_reason"] == WindowCloseReason.QUIET.value
+            assert window["resource_id"] == "chat_family_demo"
         ordered = conn.execute(
-            "SELECT b.body FROM window_events w"
+            "SELECT w.window_id, b.body FROM window_events w"
             " JOIN source_events e ON e.owner_id = w.owner_id AND e.event_id = w.event_id"
             " JOIN source_bodies b ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
-            " ORDER BY w.position"
+            " JOIN conversation_windows c ON c.window_id = w.window_id"
+            " ORDER BY c.opened_at, w.position"
         ).fetchall()
-        assert [r["body"] for r in ordered] == [
-            "Vens cá a casa no Natal?",
-            "Sim, depois dos exames. Vejo voos amanhã.",
+        assert [(r["window_id"], r["body"]) for r in ordered] == [
+            (windows[0]["window_id"], "Vens cá a casa no Natal?"),
+            (windows[1]["window_id"], "Sim, depois dos exames. Vejo voos amanhã."),
         ]
         kinds = conn.execute("SELECT kind, state FROM jobs ORDER BY rowid").fetchall()
         assert [(r["kind"], r["state"]) for r in kinds] == [
             (JobKind.TRIAGE_SOURCE_EVENT.value, JobState.SUCCEEDED.value),
             (JobKind.TRIAGE_SOURCE_EVENT.value, JobState.SUCCEEDED.value),
+            (JobKind.TRIAGE_WINDOW.value, JobState.PENDING.value),
             (JobKind.TRIAGE_WINDOW.value, JobState.PENDING.value),
         ]
     finally:
@@ -154,8 +159,8 @@ def test_a_repeat_after_the_first_run_is_also_clean_with_a_new_process_state(
     run(db, capsys)
     for _ in range(2):
         run(db, capsys)
-    assert counts(db)["conversation_windows"] == 1
-    assert counts(db)["jobs"] == 3
+    assert counts(db)["conversation_windows"] == 2
+    assert counts(db)["jobs"] == 4
 
 
 def test_a_database_from_newer_code_is_refused_with_a_typed_message(

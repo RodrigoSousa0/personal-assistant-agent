@@ -137,19 +137,19 @@ def test_two_messages_then_a_quiet_minute_close_one_window_in_order_with_one_job
     store: Store, windows: WindowRepository
 ) -> None:
     first = record(store, 1, T0)
-    second = record(store, 2, T0 + timedelta(minutes=3))
+    second = record(store, 2, T0 + timedelta(seconds=30))
     windows.admit_event(ctx(), first.event_id, LIMITS)
     windows.admit_event(ctx(), second.event_id, LIMITS)
 
-    assert windows.close_due_windows(ctx(), T0 + timedelta(minutes=3, seconds=59), LIMITS) == ()
+    assert windows.close_due_windows(ctx(), T0 + timedelta(seconds=89), LIMITS) == ()
     assert window_jobs(store) == ()
 
-    now = T0 + timedelta(minutes=4)
+    now = T0 + timedelta(seconds=90)
     (closed,) = windows.close_due_windows(ctx(), now, LIMITS)
     assert closed.state is WindowState.CLOSED
     assert closed.close_reason is WindowCloseReason.QUIET
     assert closed.event_ids == (first.event_id, second.event_id)
-    assert closed.closed_at == T0 + timedelta(minutes=3, seconds=60)  # the policy's deadline
+    assert closed.closed_at == T0 + timedelta(seconds=90)  # the policy's deadline
 
     (job,) = window_jobs(store)
     assert job.kind is JobKind.TRIAGE_WINDOW
@@ -205,7 +205,7 @@ def test_a_large_message_closes_its_window_as_max_bytes_with_a_job(
 def test_a_slow_trickle_closes_at_five_minutes_on_the_tick(
     store: Store, windows: WindowRepository
 ) -> None:
-    ids = [record(store, n, T0 + 30 * n * SECOND).event_id for n in range(11)]  # 0 .. 300 s
+    ids = [record(store, n, T0 + 29 * n * SECOND).event_id for n in range(11)]  # 0 .. 290 s
     for event_id in ids:
         windows.admit_event(ctx(), event_id, LIMITS)
     assert windows.close_due_windows(ctx(), T0 + timedelta(seconds=299), LIMITS) == ()
@@ -214,6 +214,35 @@ def test_a_slow_trickle_closes_at_five_minutes_on_the_tick(
     assert closed.event_ids == tuple(ids)
     assert closed.closed_at == T0 + timedelta(minutes=5)
     assert len(window_jobs(store)) == 1
+
+
+def test_a_message_after_a_quiet_minute_closes_the_earlier_window_even_without_a_tick(
+    store: Store, windows: WindowRepository
+) -> None:
+    first = record(store, 1, T0)
+    later = record(store, 2, T0 + timedelta(minutes=3))
+    windows.admit_event(ctx(), first.event_id, LIMITS)
+    result = windows.admit_event(ctx(), later.event_id, LIMITS)
+
+    (old,) = result.closed
+    assert old.event_ids == (first.event_id,)
+    assert old.close_reason is WindowCloseReason.QUIET
+    assert old.closed_at == T0 + timedelta(minutes=1)  # its own deadline, not the arrival time
+    assert result.window.event_ids == (later.event_id,)
+    assert result.window.state is WindowState.OPEN
+    (job,) = window_jobs(store)
+    assert job.source_event_id == first.event_id
+
+
+def test_a_message_after_five_minutes_closes_the_window_by_age_without_a_tick(
+    store: Store, windows: WindowRepository
+) -> None:
+    ids = [record(store, n, T0 + 50 * n * SECOND).event_id for n in range(7)]  # 0 .. 300 s
+    results = [windows.admit_event(ctx(), event_id, LIMITS) for event_id in ids]
+    (old,) = results[-1].closed
+    assert old.close_reason is WindowCloseReason.MAX_AGE
+    assert old.event_ids == tuple(ids[:-1])
+    assert results[-1].window.event_ids == (ids[-1],)
 
 
 def test_a_tick_between_two_messages_splits_them_into_two_windows(
@@ -386,7 +415,7 @@ def test_leasing_an_event_job_admits_the_event_and_completes_the_job(
     store: Store, windows: WindowRepository
 ) -> None:
     first = record(store, 1, T0)
-    second = record(store, 2, T0 + 3 * 60 * SECOND)
+    second = record(store, 2, T0 + 30 * SECOND)
     now = T0 + timedelta(minutes=4)
     store.jobs.materialize_jobs(ctx(), now)
 
@@ -420,6 +449,21 @@ def test_draining_leaves_a_pending_window_job_alone(
     assert after == before  # still pending, attempt 0: triage owns it, not intake
     assert after.state is JobState.PENDING
     assert after.attempt == 0
+
+
+def test_intake_never_leases_an_older_window_job_while_event_jobs_are_due(
+    store: Store, windows: WindowRepository
+) -> None:
+    windows.admit_event(ctx(), record(store, 1, T0).event_id, LIMITS)
+    windows.close_due_windows(ctx(), T0 + timedelta(minutes=2), LIMITS)
+    (before,) = window_jobs(store)
+    record(store, 2, T0 + timedelta(minutes=3))
+    store.jobs.materialize_jobs(ctx(), T0 + timedelta(minutes=3))
+    # The window job's run_at (its close deadline) is older than the new event job's.
+    assert drain(store, windows, T0 + timedelta(minutes=3)) == 2  # both event jobs, no window job
+    (after,) = window_jobs(store)
+    assert (after.state, after.attempt, after.lease_owner) == (JobState.PENDING, 0, None)
+    assert after == before
 
 
 def test_an_event_job_for_a_paused_connection_is_never_processed(

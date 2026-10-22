@@ -36,9 +36,10 @@ _DEFAULT_LIMITS = WindowLimits()
 
 @dataclass(frozen=True, slots=True)
 class WindowAdmission:
-    """`window` holds the event now; `closed` holds `window` itself when a size
-    limit closed it;
-    `admitted` is False when the event was already in a window."""
+    """`window` holds the event now. `closed` lists the windows this admission closed: the
+    chat's earlier window when its quiet or age deadline passed before the event arrived, and
+    `window` itself when a size limit closed it. `admitted` is False when the event was already
+    in a window."""
 
     window: ConversationWindow
     closed: tuple[ConversationWindow, ...]
@@ -143,9 +144,10 @@ class WindowRepository:
     ) -> WindowAdmission:
         """Put a stored event into its chat's window, in one transaction.
 
-        An event already in a window is returned as is (nothing counted twice). Admission closes
-        a window only on the size limits; the quiet and age deadlines belong to
-        `close_due_windows`, which a worker runs on its tick before it admits more events.
+        An event already in a window is returned as is (nothing counted twice). If the chat's
+        open window was already due when this event was observed, it is closed first, with its
+        triage job, so bursts separated by quiet never share a window even when no tick ran in
+        between. A size limit closes the window this event lands in.
         """
         with self._db.writer.transaction() as conn:
             row = conn.execute(
@@ -175,6 +177,16 @@ class WindowRepository:
                 (ctx.owner_id, event.connection_id, event.resource_id, WindowState.OPEN.value),
             ).fetchone()
             current = None if open_row is None else _window_from_row(conn, open_row)
+            if current is not None and due_to_close(current, event.observed_at, limits):
+                # The chat went quiet (or the window grew old) before this event arrived: the
+                # earlier burst closes at its own deadline and this event opens a new window.
+                deadline = close_deadline(current, limits)
+                if deadline is not None:
+                    done = close_window(current, deadline[0], deadline[1])
+                    _update_window(conn, done)
+                    _create_triage_job(conn, done)
+                    closed.append(done)
+                    current = None
 
             window, just_closed = admit(current, event, row["body_bytes"], limits)
             if current is None:
@@ -241,18 +253,20 @@ class WindowRepository:
         limits: WindowLimits = _DEFAULT_LIMITS,
     ) -> tuple[Job, ...]:
         """Lease due `triage_source_event` jobs, admit each event to its window and complete
-        the job. Deterministic: no model call. Returns the jobs it completed.
-
-        `JobRepository.lease_next` has no kind filter, so this only leases while a due event job
-        is pending; a window triage job is never taken by intake in the usual order of events.
+        the job. Deterministic: no model call. Returns the jobs it completed. Only event jobs
+        are leased, so a window's triage job is never held by intake.
         """
         done: list[Job] = []
-        while self._due_event_job_pending(ctx, now):
-            job = jobs.lease_next(ctx, worker_id, now, lease_for)
+        while True:
+            job = jobs.lease_next(
+                ctx, worker_id, now, lease_for, kinds=(JobKind.TRIAGE_SOURCE_EVENT,)
+            )
             if job is None:
                 break
-            if job.kind is not JobKind.TRIAGE_SOURCE_EVENT or job.source_event_id is None:
-                continue  # not ours; its lease expires and triage picks it up
+            if job.source_event_id is None:
+                # An event job without its event cannot be admitted.
+                done.append(jobs.complete(ctx, job.job_id, worker_id, JobState.FAILED, now))
+                continue
             outcome = JobState.SUCCEEDED
             try:
                 self.admit_event(ctx, job.source_event_id, limits)
@@ -260,22 +274,6 @@ class WindowRepository:
                 outcome = JobState.FAILED
             done.append(jobs.complete(ctx, job.job_id, worker_id, outcome, now))
         return tuple(done)
-
-    def _due_event_job_pending(self, ctx: TrustedContext, now: datetime) -> bool:
-        with self._db.reader() as conn:
-            return (
-                conn.execute(
-                    "SELECT 1 FROM jobs WHERE owner_id = ? AND state = ? AND kind = ?"
-                    " AND run_at <= ? LIMIT 1",
-                    (
-                        ctx.owner_id,
-                        JobState.PENDING.value,
-                        JobKind.TRIAGE_SOURCE_EVENT.value,
-                        to_text(now),
-                    ),
-                ).fetchone()
-                is not None
-            )
 
     # --- reads -----------------------------------------------------------------------------
 

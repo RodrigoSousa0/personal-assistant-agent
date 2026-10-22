@@ -219,4 +219,30 @@ triage job job_1f61c55c5dcfb05563bfa9b35c72d1a1 triage_window pending
 
 ## Review
 
+- Verdict (slice-reviewer, ran all four checks and two fixture runs: 337 passed, identical
+  output; ~60 adversarial router inputs): **approve**; one major finding to fix before S5.
+- Owner router: no bypass found (BOM, zero-width, `\r`, `\u2028`, NBSP, fullwidth, Cyrillic,
+  handle lookalikes, transport flags, replay ordering). Owner identity comes from config only.
+- Findings and outcome:
+  1. Major: intake's `lease_next` had no kind filter, so a pending window job older than a due
+     event job was leased by intake and stranded → **fixed** by the orchestrator:
+     `JobRepository.lease_next(..., kinds=...)`; intake leases only `triage_source_event`
+     (`test_intake_never_leases_an_older_window_job_while_event_jobs_are_due`,
+     `test_lease_next_can_be_limited_to_job_kinds`).
+  2. `from_me` is ignored: once the assistant sends previews from the owner's own number, an
+     echoed preview containing a runnable `/approve` line would be a valid command → **open for
+     D6**: the router must reject echoes of assistant-sent message IDs (stored sent IDs, plan
+     D3.2), not all `from_me` messages, because on a linked device the owner's own typing is
+     also `from_me`. Previews should also not contain a pasteable command line.
+  3. `/correct` text accepted control and format characters → **fixed** (Cc/Cf rejected).
+  4. Lookalike regression cases missing → **added** to the parametrized router test.
+- Orchestrator finding (brief error): acceptance item 10 said "two messages 3 minutes apart
+  then 60 s quiet → one window", contradicting plan 24.3. The implementation therefore closed
+  windows only on the tick, so after an idle period unrelated bursts merged. **Fixed**: admitting
+  an event first closes the chat's window if its quiet or age deadline passed at the event's
+  observation time (`test_a_message_after_a_quiet_minute_closes_the_earlier_window_even_without_a_tick`,
+  `..._by_age_without_a_tick`). Consequence: `pa fixture run` replays live arrival, so the
+  Christmas question (19:02) and reply (19:05) now form **two** windows and two triage jobs.
+  The reply's window alone does not contain "Natal" — a design decision for S5 (Rodrigo).
+
 ## Integration (orchestrator)
