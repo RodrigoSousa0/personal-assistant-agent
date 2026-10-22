@@ -25,7 +25,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 
 | Slice | Tasks | Implementer / reviewer | Base → merged | Human min (R / A) | AI elapsed | GPU min | Provider waits | Result |
 |---|---|---|---|---|---|---|---|---|
-| S0 | Environment, G0 runtime probes | setup session | `e4ed7ab` → this branch | — | — | ~2 | — | doctor, probes, MCP smoke, 45 tests |
+| S0 | Environment, G0 runtime probes | setup session | `e4ed7ab` → `9f8d08c` | — | — | ~2 | — | doctor, probes, MCP smoke, 45 tests |
 
 ## Gates
 

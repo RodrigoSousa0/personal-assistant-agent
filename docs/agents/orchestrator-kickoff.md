@@ -8,6 +8,7 @@ slices; Haiku subagents look things up. Use this for every implementation sessio
 ```powershell
 cd C:\Users\rodri\source\howest\26-27\genai\personal-assistant-agent
 git switch main ; git pull            # once the GitHub remote exists
+claude update                         # 2.1.222 was installed on 22 Oct; agents and settings use newer fields
 claude --model opus --add-dir C:\Users\rodri\source\BigBrain
 ```
 
