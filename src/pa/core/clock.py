@@ -82,3 +82,15 @@ class VirtualClock:
     def set_wall(self, when: datetime) -> None:
         """Jump the wall clock (sleep/resume, manual change) without moving monotonic time."""
         self._now = ensure_utc(when)
+
+
+class ModelReplayClock(VirtualClock):
+    """Synthetic wall time with real active timing for model-backed fixture replays.
+
+    VirtualClock remains deterministic for unit tests and evaluation. A manually run fixture
+    advances its historical source time explicitly, while real inference must still spend its
+    cumulative episode budget even when no virtual time advances during the request.
+    """
+
+    def monotonic(self) -> float:
+        return time.monotonic()
