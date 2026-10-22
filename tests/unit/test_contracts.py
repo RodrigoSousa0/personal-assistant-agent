@@ -10,10 +10,21 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from pa.core.canonical import canonical_json, content_hash, payload_hash, stable_key
 from pa.core.clock import VirtualClock, to_owner_local
-from pa.core.ids import ConnectionId, EpisodeId, EventId, ObligationId, OwnerId, RunId, new_id
+from pa.core.ids import (
+    ConnectionId,
+    EpisodeId,
+    EventId,
+    JobId,
+    ObligationId,
+    OwnerId,
+    RunId,
+    new_id,
+)
 from pa.core.models import (
+    CLOSURE_FOR_KIND,
     AnchorProvenance,
     ClosurePredicate,
+    Commitment,
     ConversationWindow,
     EpisodeBudget,
     EventKind,
@@ -21,10 +32,14 @@ from pa.core.models import (
     Job,
     JobKind,
     JobState,
+    LinkIntent,
+    LinkOutcome,
+    LinkResult,
     ModelOutput,
     Money,
     Obligation,
     ObligationKind,
+    ObligationLinkCommand,
     ObligationState,
     OwnerCommand,
     OwnerCommandKind,
@@ -37,12 +52,14 @@ from pa.core.models import (
     TemporalPrecision,
     TimeWindow,
     TransitionCommand,
+    TriageExtraction,
     TrustedChannel,
     TrustedContext,
     WindowCloseReason,
     WindowLimits,
     WindowState,
     issue_trusted_context,
+    normalise_when,
 )
 from pa.core.results import ErrorCategory, Failure, PaError
 
@@ -597,3 +614,104 @@ def test_window_limit_defaults_follow_the_plan() -> None:
         20,
         16_384,
     )
+
+
+# --- triage and obligation linking (v1.4) ------------------------------------------------------
+
+
+def extraction(**changes: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "kind": "travel",
+        "commitment": "tentative",
+        "owner_must_act": True,
+        "when_quote": "Natal",
+        "destination_quote": None,
+        "origin_airport_quote": None,
+        "title": "Travel home for Christmas",
+    }
+    return fields | changes
+
+
+def test_triage_extraction_is_untrusted_model_output() -> None:
+    parsed = TriageExtraction.model_validate(extraction())
+    assert parsed.commitment is Commitment.TENTATIVE
+    for extra in ({"owner_id": "someone_else"}, {"approved": True}, {"due_date": "2026-12-20"}):
+        with pytest.raises(ValidationError):
+            TriageExtraction.model_validate(extraction() | extra)
+    with pytest.raises(ValidationError):  # every field must be present, quotes may be null
+        TriageExtraction.model_validate(
+            {k: v for k, v in extraction().items() if k != "when_quote"}
+        )
+    with pytest.raises(ValidationError):
+        TriageExtraction.model_validate(extraction(when_quote=""))
+
+
+def link_command(**changes: Any) -> ObligationLinkCommand:
+    fields: dict[str, Any] = {
+        "owner_id": "owner_fixture",
+        "connection_id": "conn_chat",
+        "resource_id": "chat-family",
+        "window_id": "win_2",
+        "intent": LinkIntent.UPSERT,
+        "kind": ObligationKind.TRAVEL,
+        "state": ObligationState.ACTIVE,
+        "tentative": True,
+        "title": "Travel home for Christmas",
+        "due": TimeWindow(label="Natal", uncertain=True),
+        "when_key": "natal",
+        "evidence": (evidence(),),
+        "requested_at": T0,
+    }
+    return ObligationLinkCommand(**(fields | changes))
+
+
+def test_creation_key_comes_from_trusted_fields_only() -> None:
+    base = link_command()
+    assert base.creation_key == link_command(title="Something else", window_id="win_9").creation_key
+    assert base.creation_key != link_command(resource_id="chat-other").creation_key
+    assert base.creation_key != link_command(kind=ObligationKind.MEETING).creation_key
+    assert base.creation_key != link_command(when_key=None).creation_key
+    assert base.creation_key != link_command(owner_id="owner_other").creation_key
+
+
+def test_when_key_must_be_normalised() -> None:
+    assert normalise_when("  NATAL ") == "natal"
+    assert normalise_when("no  Natal") == "no natal"
+    with pytest.raises(ValidationError, match="normalised"):
+        link_command(when_key="Natal")
+
+
+def test_upsert_targets_only_proposed_or_active() -> None:
+    with pytest.raises(ValidationError):
+        link_command(state=ObligationState.CLOSED)
+    link_command(intent=LinkIntent.CANCEL, state=ObligationState.CANCELLED)
+
+
+def test_link_result_names_its_obligation_unless_nothing_matched() -> None:
+    LinkResult(outcome=LinkOutcome.CREATED, obligation_id=ObligationId("obl_1"), revision=1)
+    LinkResult(outcome=LinkOutcome.NO_MATCH)
+    with pytest.raises(ValidationError):
+        LinkResult(outcome=LinkOutcome.CREATED)
+    with pytest.raises(ValidationError):
+        LinkResult(outcome=LinkOutcome.AMBIGUOUS, obligation_id=ObligationId("obl_1"), revision=1)
+    with pytest.raises(ValidationError):
+        LinkResult(outcome=LinkOutcome.LINKED, obligation_id=ObligationId("obl_1"))
+
+
+def test_every_obligation_kind_has_a_closure_receipt() -> None:
+    assert set(CLOSURE_FOR_KIND) == set(ObligationKind)
+
+
+def test_only_reminders_name_an_obligation_revision() -> None:
+    reminder = Job(
+        job_id=JobId(new_id("job")),
+        owner_id=OwnerId("owner_fixture"),
+        kind=JobKind.OBLIGATION_REMINDER,
+        dedupe_key="k",
+        run_at=T0,
+        state=JobState.PENDING,
+        obligation_id=ObligationId("obl_1"),
+        obligation_revision=1,
+        created_at=T0,
+    )
+    assert reminder.obligation_revision == 1

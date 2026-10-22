@@ -103,8 +103,8 @@ class JobRepository:
         cursor = conn.execute(
             "INSERT INTO jobs (job_id, owner_id, kind, dedupe_key, source_event_id,"
             " connection_id, connection_generation, run_at, state, lease_owner, lease_until,"
-            " attempt, episode_id, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?)"
+            " attempt, episode_id, obligation_id, obligation_revision, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)"
             " ON CONFLICT (owner_id, dedupe_key) DO NOTHING",
             (
                 job.job_id,
@@ -117,6 +117,9 @@ class JobRepository:
                 to_text(job.run_at),
                 job.state.value,
                 job.attempt,
+                job.episode_id,
+                job.obligation_id,
+                job.obligation_revision,
                 to_text(job.created_at),
             ),
         )
