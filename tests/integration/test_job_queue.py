@@ -291,7 +291,7 @@ def test_fault_partway_through_materialization_commits_no_jobs_and_no_watermark(
 ) -> None:
     for n in range(5):
         record(store, n)
-    real_insert = JobRepository._insert_job_row
+    real_insert = JobRepository.insert_job
     calls = 0
 
     def flaky(*args: Any, **kwargs: Any) -> Any:
@@ -301,7 +301,7 @@ def test_fault_partway_through_materialization_commits_no_jobs_and_no_watermark(
             raise RuntimeError("injected crash on the third job")
         return real_insert(*args, **kwargs)
 
-    monkeypatch.setattr(JobRepository, "_insert_job_row", staticmethod(flaky))
+    monkeypatch.setattr(JobRepository, "insert_job", staticmethod(flaky))
     with pytest.raises(RuntimeError, match="injected crash"):
         store.jobs.materialize_jobs(ctx(), T0)
     assert calls == 3  # two jobs really were inserted before the crash

@@ -84,7 +84,7 @@ class JobRepository:
                     state=JobState.PENDING if runnable else JobState.CANCELLED,
                     created_at=now,
                 )
-                if self._insert_job_row(conn, job):
+                if self.insert_job(conn, job):
                     created.append(job)
             conn.execute(
                 "INSERT INTO job_watermarks (owner_id, last_event_seq, updated_at)"
@@ -95,8 +95,10 @@ class JobRepository:
         return tuple(created)
 
     @staticmethod
-    def _insert_job_row(conn: sqlite3.Connection, job: Job) -> bool:
-        """Insert one job; False when its dedupe key already exists (nothing is duplicated)."""
+    def insert_job(conn: sqlite3.Connection, job: Job) -> bool:
+        """Insert one job inside the caller's write transaction; False when its dedupe key
+        already exists (nothing is duplicated). Other repositories that create jobs (windows)
+        call this instead of writing their own INSERT."""
         cursor = conn.execute(
             "INSERT INTO jobs (job_id, owner_id, kind, dedupe_key, source_event_id,"
             " connection_id, connection_generation, run_at, state, lease_owner, lease_until,"
