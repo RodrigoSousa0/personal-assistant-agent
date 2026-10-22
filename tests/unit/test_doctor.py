@@ -7,6 +7,9 @@ from typing import Any
 import httpx
 import pytest
 
+from pa.core.models import RuntimeMode
+from pa.core.results import ErrorCategory, PaError
+from pa.ops import secrets as secrets_module
 from pa.ops.config import Settings
 from pa.ops.doctor import (
     Check,
@@ -16,6 +19,8 @@ from pa.ops.doctor import (
     parse_num_ctx,
     run_checks,
 )
+from pa.ops.secrets import SecretStore
+from pa.ops.storage import StorageGuard
 
 MODEL = "pa-qwen3.5-4b:8k"
 SHOW = {
@@ -139,3 +144,184 @@ def test_report_summarises_failures() -> None:
     report = format_report([Check("a", Status.OK, "x"), Check("bb", Status.FAIL, "y")])
     assert "[fail] bb" in report
     assert report.endswith("1 failing check(s)")
+
+
+# --- D2.4 acceptance 2 and 9: mode, secret store and storage checks -----------------------------
+
+
+class _Backend:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.items: dict[tuple[str, str], str] = {}
+        self.fail = fail
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.items.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        if self.fail:
+            raise RuntimeError("vault refused")
+        self.items[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        del self.items[(service, username)]
+
+
+class _Encryption:
+    def __init__(self, value: int | Exception = 1) -> None:
+        self.value = value
+
+    def protection_value(self, directory: Path) -> int:
+        if isinstance(self.value, Exception):
+            raise self.value
+        return self.value
+
+
+class _Access:
+    def problems_for(self, directory: Path) -> tuple[str, ...]:
+        return ()
+
+
+def _explode_secret_store() -> SecretStore:
+    raise AssertionError("fixture mode must not open the secret store")
+
+
+class _ExplodingEncryption:
+    def protection_value(self, directory: Path) -> int:
+        raise AssertionError("fixture mode must not probe encryption")
+
+
+class _ExplodingAccess:
+    def problems_for(self, directory: Path) -> tuple[str, ...]:
+        raise AssertionError("fixture mode must not probe directory access")
+
+
+def _forbidden_guard(tmp_path: Path) -> StorageGuard:
+    def no_smoke() -> None:
+        raise AssertionError("fixture mode must not run the retention smoke")
+
+    return StorageGuard(
+        secret_store_factory=_explode_secret_store,
+        encryption_probe=_ExplodingEncryption(),
+        access_probe=_ExplodingAccess(),
+        retention_smoke=no_smoke,
+        repo_root=tmp_path / "repo",
+    )
+
+
+def _personal_guard(
+    tmp_path: Path, *, backend: _Backend | None = None, encryption: int | Exception = 1
+) -> StorageGuard:
+    store_backend = backend or _Backend()
+    return StorageGuard(
+        secret_store_factory=lambda: SecretStore(store_backend),
+        encryption_probe=_Encryption(encryption),
+        access_probe=_Access(),
+        retention_smoke=lambda: None,
+        repo_root=tmp_path / "repo",
+    )
+
+
+def _personal(tmp_path: Path) -> Settings:
+    return Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        mode=RuntimeMode.PERSONAL,
+        data_dir=tmp_path / "data",
+    )
+
+
+def test_fixture_mode_passes_the_new_checks_without_touching_secrets_or_probes(
+    settings: Settings, tmp_path: Path
+) -> None:
+    checks = run_checks(
+        settings,
+        repo_root=tmp_path / "repo",
+        transport=fake_ollama(),
+        guard=_forbidden_guard(tmp_path),
+    )
+    result = by_name(checks)
+    assert result["mode"].status is Status.OK
+    assert "fixture" in result["mode"].detail
+    for name in ("secret store", "storage"):
+        assert result[name].status is Status.OK
+        assert result[name].detail == "not needed in fixture mode"
+
+
+def test_the_default_guard_in_fixture_mode_never_reaches_keyring(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden() -> None:
+        raise AssertionError("fixture mode must not touch the Credential Manager")
+
+    monkeypatch.setattr(secrets_module, "_new_winvault_backend", forbidden)
+    checks = by_name(run_checks(settings, repo_root=tmp_path / "repo", transport=fake_ollama()))
+    assert checks["secret store"].status is Status.OK
+    assert checks["storage"].status is Status.OK
+
+
+def test_personal_mode_with_every_check_passing_is_ok(tmp_path: Path) -> None:
+    checks = by_name(
+        run_checks(
+            _personal(tmp_path),
+            repo_root=tmp_path / "repo",
+            transport=fake_ollama(),
+            guard=_personal_guard(tmp_path),
+        )
+    )
+    assert checks["mode"].status is Status.OK
+    assert "personal" in checks["mode"].detail
+    assert checks["secret store"].status is Status.OK
+    assert checks["storage"].status is Status.OK
+
+
+def test_personal_mode_fails_the_storage_check_with_the_reason(tmp_path: Path) -> None:
+    checks = run_checks(
+        _personal(tmp_path),
+        repo_root=tmp_path / "repo",
+        transport=fake_ollama(),
+        guard=_personal_guard(tmp_path, encryption=0),
+    )
+    result = by_name(checks)
+    assert result["storage"].status is Status.FAIL
+    assert "volume_encryption" in result["storage"].detail
+    assert "BitLockerProtection is 0" in result["storage"].detail
+    assert result["secret store"].status is Status.OK
+    assert has_failures(checks)
+
+
+def test_personal_mode_fails_the_secret_check_without_leaking_anything(tmp_path: Path) -> None:
+    checks = by_name(
+        run_checks(
+            _personal(tmp_path),
+            repo_root=tmp_path / "repo",
+            transport=fake_ollama(),
+            guard=_personal_guard(tmp_path, backend=_Backend(fail=True)),
+        )
+    )
+    assert checks["secret store"].status is Status.FAIL
+    assert "secret store" in checks["secret store"].detail.lower()
+    assert checks["storage"].status is Status.OK
+
+
+def test_personal_mode_with_a_non_viable_secret_store_fails_the_secret_check(
+    tmp_path: Path,
+) -> None:
+    def refuse() -> SecretStore:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "no approved backend")
+
+    guard = StorageGuard(
+        secret_store_factory=refuse,
+        encryption_probe=_Encryption(1),
+        access_probe=_Access(),
+        retention_smoke=lambda: None,
+        repo_root=tmp_path / "repo",
+    )
+    checks = by_name(
+        run_checks(
+            _personal(tmp_path),
+            repo_root=tmp_path / "repo",
+            transport=fake_ollama(),
+            guard=guard,
+        )
+    )
+    assert checks["secret store"].status is Status.FAIL
+    assert "no approved backend" in checks["secret store"].detail

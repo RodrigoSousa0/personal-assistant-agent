@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from pa.core.models import RuntimeMode
 from pa.ops.config import APP_DIR_NAME, Settings, default_data_dir
 
 
@@ -43,3 +44,27 @@ def test_trailing_slash_is_removed() -> None:
     assert (
         make_settings(ollama_url="http://localhost:11434/").ollama_url == "http://localhost:11434"
     )
+
+
+# --- D2.4 acceptance 1: runtime mode ------------------------------------------------------------
+
+
+def test_mode_defaults_to_fixture() -> None:
+    assert make_settings().mode is RuntimeMode.FIXTURE
+
+
+def test_mode_accepts_personal_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PA_MODE", "personal")
+    assert make_settings().mode is RuntimeMode.PERSONAL
+
+
+@pytest.mark.parametrize("value", ["prod", "Personal ", "", "live", "1"])
+def test_mode_rejects_anything_else(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PA_MODE", value)
+    with pytest.raises(ValidationError):
+        make_settings()
+
+
+def test_fixture_database_lives_under_its_own_directory(tmp_path: Path) -> None:
+    settings = make_settings(data_dir=tmp_path)
+    assert settings.fixture_dir == tmp_path / "fixture"

@@ -1,0 +1,145 @@
+"""Erasure of source bodies and the retention smoke test (uses the existing schema only).
+
+Erasing an event deletes its text from `source_bodies` and marks the event row `erased`; the row
+stays as a tombstone so identity, dedup and job history keep working and a redelivery of the same
+revision is still recognised as a duplicate instead of bringing the text back. Bodies are stored
+once per (owner, content hash), so the text goes only when no other retained event of that owner
+shares it. This is not the full deletion manifest across derivative stores (D4/D11).
+"""
+
+from __future__ import annotations
+
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+from pa.core.canonical import content_hash
+from pa.core.ids import ConnectionId, EventId, OwnerId, new_id
+from pa.core.models import (
+    AnchorProvenance,
+    Connection,
+    ConnectionState,
+    EventKind,
+    RetentionState,
+    RevisionAuthority,
+    RuntimeMode,
+    SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
+    TrustedChannel,
+    TrustedContext,
+    issue_trusted_context,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import Store, open_store
+
+SMOKE_BODY = "synthetic retention smoke text"
+
+
+def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bool:
+    """Erase one event's body and keep the event as a tombstone.
+
+    Returns True when this call removed a body row, False when there was nothing to remove
+    (already erased, or the text is still needed by another retained event). Repeating it is
+    harmless. An event that does not exist for this owner is `invalid_input`.
+    """
+    with store.writer.transaction() as conn:
+        row = conn.execute(
+            "SELECT content_hash FROM source_events WHERE owner_id = ? AND event_id = ?",
+            (ctx.owner_id, event_id),
+        ).fetchone()
+        if row is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown event for this owner")
+        conn.execute(
+            "UPDATE source_events SET retention = ? WHERE owner_id = ? AND event_id = ?",
+            (RetentionState.ERASED.value, ctx.owner_id, event_id),
+        )
+        deleted = conn.execute(
+            "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"
+            " AND NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ? AND content_hash = ?"
+            " AND retention = ?)",
+            (
+                ctx.owner_id,
+                row["content_hash"],
+                ctx.owner_id,
+                row["content_hash"],
+                RetentionState.RETAINED.value,
+            ),
+        )
+    return deleted.rowcount > 0
+
+
+def _smoke_event(owner: OwnerId, connection_id: ConnectionId, now: datetime) -> SourceEvent:
+    return SourceEvent(
+        event_id=EventId(new_id("evt")),
+        owner_id=owner,
+        connection_id=connection_id,
+        connection_generation=1,
+        provider_id="smoke_message",
+        revision="1",
+        revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+        event_kind=EventKind.MESSAGE,
+        provider_principal="smoke_principal",
+        resource_id="smoke_thread",
+        anchor=TemporalAnchor(
+            precision=TemporalPrecision.INSTANT,
+            provenance=AnchorProvenance.CONVENTION,
+            at=now,
+            zone="Europe/Brussels",
+        ),
+        observed_at=now,
+        content_hash=content_hash(SMOKE_BODY),
+    )
+
+
+def _smoke(store: Store) -> None:
+    owner = OwnerId(new_id("owner"))
+    connection_id = ConnectionId(new_id("conn"))
+    now = datetime.now(UTC)
+    ctx = issue_trusted_context(owner, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    store.connections.register_connection(
+        ctx,
+        Connection(
+            connection_id=connection_id,
+            owner_id=owner,
+            provider="smoke",
+            provider_principal="smoke_principal",
+            state=ConnectionState.ACTIVE,
+            generation=1,
+        ),
+        now,
+    )
+    event = _smoke_event(owner, connection_id, now)
+    store.events.record_source_event(ctx, event, SMOKE_BODY)
+    if store.events.get_body(ctx, event.event_id) != SMOKE_BODY:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "retention smoke: body was not stored")
+
+    erase_event_body(store, ctx, event.event_id)
+    if store.events.get_body(ctx, event.event_id) is not None:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "retention smoke: body survived erasure")
+    tombstone = store.events.get_event(ctx, event.event_id)
+    if tombstone is None or tombstone.retention is not RetentionState.ERASED:
+        raise PaError(
+            ErrorCategory.VERIFIER_FAILED, "retention smoke: tombstone missing or not erased"
+        )
+    erase_event_body(store, ctx, event.event_id)  # repeating must not raise or resurrect
+    if store.events.get_body(ctx, event.event_id) is not None:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "retention smoke: body returned on repeat")
+
+
+def run_retention_smoke(directory: Path | None = None) -> None:
+    """Record, erase and re-erase one synthetic event in a throwaway store; raise if it fails.
+
+    The store lives in a temporary directory (under `directory` when given, for tests) and is
+    deleted afterwards. Any unexpected error counts as a failed smoke, never a pass.
+    """
+    with tempfile.TemporaryDirectory(dir=directory, prefix="pa-retention-smoke-") as tmp:
+        try:
+            with open_store(Path(tmp) / "smoke.db") as store:
+                _smoke(store)
+        except PaError:
+            raise
+        except Exception as exc:
+            raise PaError(
+                ErrorCategory.VERIFIER_FAILED, f"retention smoke crashed ({type(exc).__name__})"
+            ) from None

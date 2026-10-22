@@ -13,6 +13,8 @@ from pathlib import Path
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from pa.core.models import RuntimeMode
+
 APP_DIR_NAME = "personal-assistant-agent"
 
 
@@ -40,6 +42,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    mode: RuntimeMode = Field(
+        default=RuntimeMode.FIXTURE,
+        description="fixture (synthetic data, no credentials) or personal (refused until the "
+        "storage gate passes). Anything else is rejected.",
+    )
     data_dir: Path = Field(
         default_factory=default_data_dir,
         description="Database, browser profile, sessions and logs. Never inside the repository.",
@@ -67,6 +74,11 @@ class Settings(BaseSettings):
         if url.endswith("/v1"):
             raise ValueError("PA_OLLAMA_URL is the server root; leave out /v1")
         return url
+
+    @property
+    def fixture_dir(self) -> Path:
+        """Where fixture mode keeps its own database, apart from any personal data."""
+        return self.data_dir / "fixture"
 
     @property
     def ollama_openai_url(self) -> str:
