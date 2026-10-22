@@ -1,0 +1,640 @@
+"""Shared records and state vocabularies. Contract v1, pending Andrei's review.
+
+Fields follow plan sections 6-7; this version holds what the first vertical slice needs
+(fixture event -> job -> obligation -> owner notice). Later slices extend it through the
+integration owner instead of defining private variants.
+"""
+
+from __future__ import annotations
+
+import zoneinfo
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Annotated, Any, Self
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+from pa.core.clock import UtcDatetime, ZoneKey
+from pa.core.ids import (
+    ActionId,
+    ConnectionId,
+    EpisodeId,
+    EventId,
+    JobId,
+    ObligationId,
+    OwnerId,
+    RunId,
+)
+from pa.core.results import ErrorCategory, Failure, PaError
+
+
+def _check_hash(value: str) -> str:
+    hex_part = value.removeprefix("sha256:")
+    if hex_part == value or len(hex_part) != 64 or hex_part.strip("0123456789abcdef"):
+        raise ValueError("expected 'sha256:' and 64 lowercase hex digits")
+    return value
+
+
+Sha256 = Annotated[str, AfterValidator(_check_hash)]
+NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
+Text = Annotated[str, Field(min_length=1)]
+
+
+class Record(BaseModel):
+    """Base for shared records: immutable, and unknown fields are an error."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+# --- State vocabularies (plan section 7: defined once, here) ---------------------------------
+
+
+class ConnectionState(StrEnum):
+    ACTIVE = "active"
+    PAUSED = "paused"
+    REVOKED = "revoked"
+    FORGOTTEN = "forgotten"
+
+
+class BatchState(StrEnum):
+    STAGING = "staging"
+    COMPLETE = "complete"
+    PUBLISHED = "published"
+    ABANDONED = "abandoned"
+
+
+class JobState(StrEnum):
+    PENDING = "pending"
+    LEASED = "leased"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ObligationState(StrEnum):
+    PROPOSED = "proposed"
+    ACTIVE = "active"
+    WAITING_USER = "waiting_user"
+    WAITING_EXTERNAL = "waiting_external"
+    BLOCKED = "blocked"
+    CLOSED = "closed"
+    CANCELLED = "cancelled"
+
+
+class ActionState(StrEnum):
+    PROPOSED = "proposed"
+    AWAITING_APPROVAL = "awaiting_approval"
+    READY = "ready"
+    DISPATCHING = "dispatching"
+    CONFIRMED = "confirmed"
+    KNOWN_NOT_SENT = "known_not_sent"
+    UNKNOWN = "unknown"
+    DENIED = "denied"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+class RunStatus(StrEnum):
+    COMPLETED = "completed"
+    WAITING_USER = "waiting_user"
+    WAITING_EXTERNAL = "waiting_external"
+    DENIED = "denied"
+    UNAVAILABLE = "unavailable"
+    FAILED = "failed"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    UNKNOWN = "unknown"
+
+
+class RuntimeMode(StrEnum):
+    FIXTURE = "fixture"
+    PERSONAL = "personal"
+
+
+class TrustedChannel(StrEnum):
+    """Where a trusted request came from. Source content is never one of these."""
+
+    CLI = "cli"
+    FIXTURE = "fixture"
+    OWNER_CHAT = "owner_chat"
+    WORKER = "worker"
+
+
+class EventKind(StrEnum):
+    MESSAGE = "message"
+    EDIT = "edit"
+    DELETE = "delete"
+    EMAIL = "email"
+    CALENDAR_CHANGE = "calendar_change"
+
+
+class RevisionAuthority(StrEnum):
+    """How the adapter knows which revision is current (plan 24.8). Opaque tokens are never
+    ordered lexically or by arrival; UNORDERED revisions need a fresh current read."""
+
+    PROVIDER_ORDERED = "provider_ordered"
+    TIMESTAMP_ORDERED = "timestamp_ordered"
+    UNORDERED = "unordered"
+
+
+class RetentionState(StrEnum):
+    RETAINED = "retained"
+    ERASED = "erased"
+
+
+class TemporalPrecision(StrEnum):
+    INSTANT = "instant"
+    DATE = "date"
+    UNKNOWN = "unknown"
+
+
+class AnchorProvenance(StrEnum):
+    PROVIDER_TIMESTAMP = "provider_timestamp"
+    TRANSPORT_RECEIVED = "transport_received"
+    OWNER_CONFIRMED = "owner_confirmed"
+    CONVENTION = "convention"
+    UNKNOWN = "unknown"
+
+
+class JobKind(StrEnum):
+    TRIAGE_SOURCE_EVENT = "triage_source_event"
+
+
+class ObligationKind(StrEnum):
+    TRAVEL = "travel"
+    BILL = "bill"
+    DEADLINE = "deadline"
+    MEETING = "meeting"
+    OTHER = "other"
+
+
+class ClosurePredicate(StrEnum):
+    """The receipt that closes an obligation's current phase. Research, a sent message or a
+    click never closes a booking or a bill (plan section 8)."""
+
+    BOOKING_CONFIRMATION = "booking_confirmation"
+    PAYMENT_MATCH = "payment_match"
+    CALENDAR_READBACK = "calendar_readback"
+    SUBMISSION_RECEIPT = "submission_receipt"
+    OWNER_VERIFIED = "owner_verified"
+
+
+class MoneyDirection(StrEnum):
+    DEBIT = "debit"
+    CREDIT = "credit"
+
+
+# --- Trusted identity ------------------------------------------------------------------------
+
+_ISSUER_SEAL = object()
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedContext:
+    """Whom the assistant acts for, built only by trusted runtime or transport code.
+
+    Deliberately not a Pydantic model: no validator can build one from model output or source
+    JSON. Create it with `issue_trusted_context`, which only the runtime, the CLI, the owner
+    router and the worker call; review any other caller.
+    """
+
+    owner_id: OwnerId
+    channel: TrustedChannel
+    mode: RuntimeMode
+    episode_id: EpisodeId | None = None
+    _seal: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._seal is not _ISSUER_SEAL:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "TrustedContext must come from issue_trusted_context",
+            )
+
+
+def issue_trusted_context(
+    owner_id: OwnerId,
+    channel: TrustedChannel,
+    mode: RuntimeMode,
+    episode_id: EpisodeId | None = None,
+) -> TrustedContext:
+    if not owner_id:
+        raise PaError(ErrorCategory.INVALID_INPUT, "owner_id is empty")
+    return TrustedContext(owner_id, channel, mode, episode_id, _seal=_ISSUER_SEAL)
+
+
+# Field names a model may never fill in: who the owner is and anything that grants consent.
+RESERVED_MODEL_FIELDS = frozenset(
+    {"owner_id", "owner", "approval", "approved", "nonce", "payload_hash", "policy_revision"}
+)
+
+
+class ModelOutput(BaseModel):
+    """Base for typed output parsed from a model response. The output is untrusted data.
+
+    Unknown keys are rejected, and a subclass that declares a reserved field (directly or by
+    alias) fails at class creation, so no model-facing schema can ask for an owner or consent.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        names: set[str] = set()
+        for name, info in cls.model_fields.items():
+            names.add(name)
+            for alias in (info.alias, info.validation_alias):
+                if isinstance(alias, str):
+                    names.add(alias)
+        reserved = sorted(names & RESERVED_MODEL_FIELDS)
+        if reserved:
+            raise TypeError(f"{cls.__name__} declares reserved model-output fields {reserved}")
+
+
+# --- Value objects ---------------------------------------------------------------------------
+
+# ISO 4217 minor-unit scale for currencies the assistant handles. An unlisted currency is
+# rejected rather than guessed: a wrong scale changes the amount by a factor of 10 or 100.
+CURRENCY_SCALE: Mapping[str, int] = MappingProxyType(
+    {"EUR": 2, "USD": 2, "GBP": 2, "CHF": 2, "PLN": 2, "RON": 2, "BRL": 2, "JPY": 0}
+)
+
+
+class Money(Record):
+    """Integer minor units plus ISO currency. A float amount is rejected, never rounded.
+
+    `direction` is None for a price or quote, and debit/credit for an observed transaction.
+    """
+
+    amount_minor: NonNegativeInt
+    currency: str
+    direction: MoneyDirection | None = None
+
+    @field_validator("currency")
+    @classmethod
+    def _known_currency(cls, value: str) -> str:
+        if value not in CURRENCY_SCALE:
+            raise ValueError(f"unsupported currency {value!r}")
+        return value
+
+    @classmethod
+    def from_decimal_text(
+        cls, text: str, currency: str, direction: MoneyDirection | None = None
+    ) -> Self:
+        """Parse plain decimal text such as '149.90'. Adapters convert locale formats first."""
+        if currency not in CURRENCY_SCALE:
+            raise ValueError(f"unsupported currency {currency!r}")
+        try:
+            amount = Decimal(text.strip())
+        except InvalidOperation as exc:
+            raise ValueError(f"not a decimal amount: {text!r}") from exc
+        if not amount.is_finite():
+            raise ValueError(f"not a finite amount: {text!r}")
+        minor = amount.scaleb(CURRENCY_SCALE[currency])
+        if minor != minor.to_integral_value():
+            raise ValueError(f"{text!r} has more decimal places than {currency} allows")
+        return cls(amount_minor=int(minor), currency=currency, direction=direction)
+
+
+class TemporalAnchor(Record):
+    """What "now" meant to the author of a source revision.
+
+    Relative text ("amanhã", "next Friday") resolves against this anchor in its own zone,
+    never against processing time (plan 24.8). An unknown zone leaves the date uncertain.
+    """
+
+    precision: TemporalPrecision
+    provenance: AnchorProvenance
+    at: UtcDatetime | None = None
+    day: date | None = None
+    zone: ZoneKey | None = None
+
+    @model_validator(mode="after")
+    def _match_precision(self) -> Self:
+        expected = {
+            TemporalPrecision.INSTANT: (True, False),
+            TemporalPrecision.DATE: (False, True),
+            TemporalPrecision.UNKNOWN: (False, False),
+        }[self.precision]
+        if ((self.at is not None), (self.day is not None)) != expected:
+            raise ValueError(f"{self.precision.value} anchor needs exactly the matching field")
+        return self
+
+    def local_date(self) -> date | None:
+        """The author's calendar date, or None when it cannot be known."""
+        if self.day is not None:
+            return self.day
+        if self.at is None or self.zone is None:
+            return None
+        return self.at.astimezone(zoneinfo.ZoneInfo(self.zone)).date()
+
+
+class TimeWindow(Record):
+    """When something applies. Keeps the source's words and uncertainty instead of inventing
+    dates: "Natal" stays label="Natal", uncertain=True, with no start or end (plan section 8)."""
+
+    start: UtcDatetime | None = None
+    end: UtcDatetime | None = None
+    start_day: date | None = None
+    end_day: date | None = None
+    zone: ZoneKey | None = None
+    label: str | None = None
+    uncertain: bool
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.start and self.end and self.start > self.end:
+            raise ValueError("window start is after its end")
+        if self.start_day and self.end_day and self.start_day > self.end_day:
+            raise ValueError("window start day is after its end day")
+        if (self.start or self.end) and (self.start_day or self.end_day):
+            raise ValueError("use instants or days, not both")
+        empty = not any((self.start, self.end, self.start_day, self.end_day))
+        if empty and not self.uncertain:
+            raise ValueError("a window without dates must be marked uncertain")
+        return self
+
+
+class EvidenceRef(Record):
+    """A span of one source revision. Code checks it against the stored text; a model cannot
+    invent a citation (plan section 6)."""
+
+    source_event_id: EventId
+    revision: Text
+    provider_id: Text
+    span_start: NonNegativeInt
+    span_end: NonNegativeInt
+    observed_at: UtcDatetime
+    url: str | None = None
+
+    @model_validator(mode="after")
+    def _non_empty_span(self) -> Self:
+        if self.span_end <= self.span_start:
+            raise ValueError("evidence span must be non-empty")
+        return self
+
+    def quote(self, body: str) -> str:
+        if self.span_end > len(body):
+            raise PaError(ErrorCategory.INVALID_INPUT, "evidence span is outside the source text")
+        return body[self.span_start : self.span_end]
+
+
+# --- Records ---------------------------------------------------------------------------------
+
+
+class Connection(Record):
+    """One selected source for one owner. `generation` increases on pause, revoke, forget and
+    re-consent, so work created under an older generation cannot publish (AD-3, AD-16)."""
+
+    connection_id: ConnectionId
+    owner_id: OwnerId
+    provider: Text
+    provider_principal: Text
+    state: ConnectionState
+    generation: NonNegativeInt
+
+
+class SourceEvent(Record):
+    """One immutable observed revision of a provider object (plan section 6).
+
+    Identity is (owner, connection, provider_id, revision): a repeated delivery is the same
+    event, a new revision is a new event.
+    """
+
+    event_id: EventId
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    connection_generation: NonNegativeInt
+    provider_id: Text
+    revision: Text
+    revision_authority: RevisionAuthority
+    event_kind: EventKind
+    provider_principal: Text
+    resource_id: Text
+    author_handle: str | None = None
+    occurrence_key: str | None = None
+    source_created_at: UtcDatetime | None = None
+    source_revision_at: UtcDatetime | None = None
+    anchor: TemporalAnchor
+    observed_at: UtcDatetime
+    content_hash: Sha256
+    body_ref: str | None = None
+    retention: RetentionState = RetentionState.RETAINED
+    origin_action_id: ActionId | None = None
+
+    @property
+    def dedupe_key(self) -> tuple[str, str, str, str]:
+        return (self.owner_id, self.connection_id, self.provider_id, self.revision)
+
+
+class Job(Record):
+    """Durable unit of work. Finishing a job never closes an obligation."""
+
+    job_id: JobId
+    owner_id: OwnerId
+    kind: JobKind
+    dedupe_key: Text
+    source_event_id: EventId | None = None
+    connection_id: ConnectionId | None = None
+    connection_generation: NonNegativeInt | None = None
+    run_at: UtcDatetime
+    state: JobState
+    lease_owner: str | None = None
+    lease_until: UtcDatetime | None = None
+    attempt: NonNegativeInt = 0
+    episode_id: EpisodeId | None = None
+    created_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _lease_matches_state(self) -> Self:
+        leased = self.lease_owner is not None and self.lease_until is not None
+        if (self.state is JobState.LEASED) != leased:
+            raise ValueError("a leased job has a lease owner and expiry; other states have none")
+        return self
+
+
+# Allowed obligation transitions. Closed and cancelled can reopen when new evidence arrives.
+OBLIGATION_TRANSITIONS: Mapping[ObligationState, frozenset[ObligationState]] = MappingProxyType(
+    {
+        ObligationState.PROPOSED: frozenset(
+            {ObligationState.ACTIVE, ObligationState.WAITING_USER, ObligationState.CANCELLED}
+        ),
+        ObligationState.ACTIVE: frozenset(
+            {
+                ObligationState.WAITING_USER,
+                ObligationState.WAITING_EXTERNAL,
+                ObligationState.BLOCKED,
+                ObligationState.CLOSED,
+                ObligationState.CANCELLED,
+            }
+        ),
+        ObligationState.WAITING_USER: frozenset(
+            {
+                ObligationState.ACTIVE,
+                ObligationState.WAITING_EXTERNAL,
+                ObligationState.BLOCKED,
+                ObligationState.CLOSED,
+                ObligationState.CANCELLED,
+            }
+        ),
+        ObligationState.WAITING_EXTERNAL: frozenset(
+            {
+                ObligationState.ACTIVE,
+                ObligationState.WAITING_USER,
+                ObligationState.BLOCKED,
+                ObligationState.CLOSED,
+                ObligationState.CANCELLED,
+            }
+        ),
+        ObligationState.BLOCKED: frozenset(
+            {ObligationState.ACTIVE, ObligationState.WAITING_USER, ObligationState.CANCELLED}
+        ),
+        ObligationState.CLOSED: frozenset({ObligationState.ACTIVE}),
+        ObligationState.CANCELLED: frozenset({ObligationState.ACTIVE}),
+    }
+)
+
+
+class TransitionCommand(Record):
+    obligation_id: ObligationId
+    expected_revision: Annotated[StrictInt, Field(ge=1)]
+    to_state: ObligationState
+    reason: Text
+    evidence: tuple[EvidenceRef, ...] = ()
+    receipt_id: str | None = None
+    requested_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _closing_needs_receipt(self) -> Self:
+        if self.to_state is ObligationState.CLOSED and not self.receipt_id:
+            raise ValueError("closing an obligation needs a receipt; a finished run is not one")
+        return self
+
+
+class Obligation(Record):
+    """An owner responsibility with a revisioned state (plan section 6). Only
+    `create_or_link_obligation` allocates `obligation_id` and `creation_key`."""
+
+    obligation_id: ObligationId
+    owner_id: OwnerId
+    creation_key: Text
+    kind: ObligationKind
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+    state: ObligationState
+    due: TimeWindow
+    tentative: bool
+    evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1)]
+    revision: Annotated[StrictInt, Field(ge=1)]
+    next_action: str | None = None
+    closure: ClosurePredicate
+    receipt_id: str | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    def transitioned(self, command: TransitionCommand) -> Obligation:
+        """Apply a transition, or raise a typed error. Persisting it is the service's job."""
+        if command.obligation_id != self.obligation_id:
+            raise PaError(ErrorCategory.INVALID_INPUT, "command targets another obligation")
+        if command.expected_revision != self.revision:
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                f"expected revision {command.expected_revision}, current is {self.revision}",
+            )
+        if command.to_state not in OBLIGATION_TRANSITIONS[self.state]:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"cannot move from {self.state.value} to {command.to_state.value}",
+            )
+        return self.model_copy(
+            update={
+                "state": command.to_state,
+                "revision": self.revision + 1,
+                "evidence": self.evidence + command.evidence,
+                "receipt_id": command.receipt_id,
+                "updated_at": command.requested_at,
+            }
+        )
+
+
+class EpisodeBudget(Record):
+    """Cumulative model budget for one episode, shared by triage, roles, repairs and approval
+    resumptions; usage is never reset (plan section 9). Times are whole milliseconds."""
+
+    episode_id: EpisodeId
+    max_calls: Annotated[StrictInt, Field(ge=1)] = 8
+    max_active_ms: Annotated[StrictInt, Field(ge=1)] = 120_000
+    max_repairs: NonNegativeInt = 2
+    calls_used: NonNegativeInt = 0
+    active_ms_used: NonNegativeInt = 0
+    repairs_used: NonNegativeInt = 0
+    cancelled: bool = False
+
+    @property
+    def remaining_ms(self) -> int:
+        """Upper bound for the next call's timeout."""
+        return max(0, self.max_active_ms - self.active_ms_used)
+
+    def check_call(self, *, repair: bool = False) -> None:
+        """Raise before a model call that the budget does not allow."""
+        if self.cancelled:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "episode was cancelled")
+        if self.calls_used >= self.max_calls:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, f"{self.max_calls} model calls used")
+        if self.remaining_ms == 0:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "active time used up")
+        if repair and self.repairs_used >= self.max_repairs:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, f"{self.max_repairs} repairs used")
+
+    def charged(self, *, active_ms: int, repair: bool = False) -> EpisodeBudget:
+        """Record a call that happened, failed calls included. Never raises: usage is a fact."""
+        if active_ms < 0:
+            raise ValueError("active_ms cannot be negative")
+        return self.model_copy(
+            update={
+                "calls_used": self.calls_used + 1,
+                "active_ms_used": self.active_ms_used + active_ms,
+                "repairs_used": self.repairs_used + (1 if repair else 0),
+            }
+        )
+
+
+class RunOutcome(Record):
+    """What one run did. Separate from obligation state and action receipts (AD-17)."""
+
+    run_id: RunId
+    episode_id: EpisodeId
+    owner_id: OwnerId
+    status: RunStatus
+    model_id: Text
+    prompt_version: Text
+    skill_version: str | None = None
+    model_calls: NonNegativeInt
+    started_at: UtcDatetime
+    ended_at: UtcDatetime
+    proposed_action_ids: tuple[ActionId, ...] = ()
+    receipt_ids: tuple[str, ...] = ()
+    failure: Failure | None = None
+    failure_stage: str | None = None
+
+    @model_validator(mode="after")
+    def _failure_matches_status(self) -> Self:
+        if self.ended_at < self.started_at:
+            raise ValueError("run ended before it started")
+        if self.status is RunStatus.COMPLETED and self.failure is not None:
+            raise ValueError("a completed run has no failure")
+        needs_failure = {RunStatus.FAILED, RunStatus.UNAVAILABLE, RunStatus.BUDGET_EXHAUSTED}
+        if self.status in needs_failure and self.failure is None:
+            raise ValueError(f"a {self.status.value} run must say why")
+        return self
