@@ -822,6 +822,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },
     { name = "httpx" },
+    { name = "keyring" },
     { name = "pydantic-ai-slim", extra = ["mcp", "openai"] },
     { name = "pydantic-settings" },
     { name = "tzdata" },
@@ -839,6 +840,7 @@ dev = [
 requires-dist = [
     { name = "fastmcp", specifier = ">=4.1,<5" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "keyring", specifier = ">=25.7,<26" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai"], specifier = ">=2.59,<3" },
     { name = "pydantic-settings", specifier = ">=2.10,<3" },
     { name = "tzdata", specifier = ">=2026.1" },
