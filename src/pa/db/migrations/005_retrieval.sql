@@ -15,7 +15,10 @@ CREATE TABLE retrieval_documents (
     event_seq INTEGER PRIMARY KEY,
     owner_id TEXT NOT NULL,
     content_hash TEXT NOT NULL,
-    body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 16384),
+    body TEXT NOT NULL CHECK (
+        length(body) BETWEEN 1 AND 16384
+        AND length(CAST(body AS BLOB)) <= 65536 AND instr(body, char(0)) = 0
+    ),
     FOREIGN KEY (owner_id, event_seq)
         REFERENCES source_events(owner_id, seq) ON DELETE CASCADE
 );
@@ -32,7 +35,8 @@ JOIN source_bodies b ON b.owner_id = e.owner_id AND b.content_hash = e.content_h
 WHERE e.retention = 'retained' AND c.state = 'active'
     AND c.generation = e.connection_generation
     AND c.provider_principal = e.provider_principal
-    AND length(b.body) BETWEEN 1 AND 16384;
+    AND length(b.body) BETWEEN 1 AND 16384
+    AND length(CAST(b.body AS BLOB)) <= 65536 AND instr(b.body, char(0)) = 0;
 
 CREATE TRIGGER retrieval_fts_insert AFTER INSERT ON retrieval_documents BEGIN
     INSERT INTO evidence_fts(rowid, body) VALUES (NEW.event_seq, NEW.body);

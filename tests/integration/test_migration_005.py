@@ -101,3 +101,10 @@ def test_invalidation_is_owner_scoped_and_cannot_restore_old_generation(tmp_path
         assert after["synthetic_a"] > before["synthetic_a"]
         assert after["synthetic_b"] == before["synthetic_b"]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_embedded_nul_cannot_bypass_the_projection_body_limit(tmp_path: Path) -> None:
+    with open_store(tmp_path / "nul.db") as store, store.writer.transaction() as conn:
+        seed(conn)
+        conn.execute("UPDATE source_bodies SET body = ?", ("prefix\0" + "x" * 70000,))
+        assert conn.execute("SELECT count(*) FROM retrieval_documents").fetchone()[0] == 0
