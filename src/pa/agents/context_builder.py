@@ -14,9 +14,11 @@ from pa.core.canonical import canonical_json, content_hash
 from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import EntityId, EventId
 from pa.core.models import (
+    BuiltContext,
     ConnectionState,
     ContextRequest,
     ContextSelection,
+    ContextTrace,
     EntityReference,
     EvidenceExcerpt,
     EvidenceSearchResult,
@@ -64,6 +66,14 @@ class ContextBuilder:
         request: ContextRequest,
         profile: FrozenProfile | None = None,
     ) -> ContextSelection:
+        return self.build_with_trace(ctx, request, profile).selection
+
+    def build_with_trace(
+        self,
+        ctx: TrustedContext,
+        request: ContextRequest,
+        profile: FrozenProfile | None = None,
+    ) -> BuiltContext:
         if request.cutoff > ensure_utc(self._clock.now()):
             raise PaError(ErrorCategory.INVALID_INPUT, "knowledge cutoff is in the future")
         admitted_profile = self._profile(ctx, request, profile)
@@ -144,10 +154,23 @@ class ContextBuilder:
                     "truncated": selection.truncated or any(f.truncated for f in facts),
                 }
             )
+        origins = ContextTrace(
+            candidate_event_ids=selection.candidate_ids,
+            selected_event_ids=tuple(
+                e.evidence.source_event_id for e in (*selection.trigger, *selection.history)
+            ),
+            selected_fact_ids=tuple(
+                dict.fromkeys(a.fact_id for f in selection.facts for a in f.assertions)
+            ),
+            truncated=selection.truncated,
+        )
         selection = self._fit(selection)
         if self._retriever.epoch(ctx) != epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "context changed during selection")
-        return ContextSelection.model_validate(selection.model_dump())
+        return BuiltContext(
+            selection=ContextSelection.model_validate(selection.model_dump()),
+            trace=origins.model_copy(update={"truncated": selection.truncated}),
+        )
 
     @staticmethod
     def _profile(

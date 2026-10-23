@@ -5,12 +5,15 @@ Run on a machine with Ollama and the agent model: uv run pytest -m local_model
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+
 import pytest
 from fastmcp import FastMCP
 from pydantic import BaseModel
 from pydantic_ai import Agent, capture_run_messages, models
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.output import NativeOutput
 from pydantic_ai.settings import ModelSettings
 
@@ -37,9 +40,20 @@ def test_doctor_passes_with_model_loaded() -> None:
     assert not failing, failing
 
 
-async def test_structured_output_without_thinking(allow_model_requests: None) -> None:
+@pytest.fixture
+async def owned_model() -> AsyncIterator[OllamaModel]:
+    model = build_agent_model(Settings())
+    try:
+        yield model
+    finally:
+        await model.client.close()
+
+
+async def test_structured_output_without_thinking(
+    allow_model_requests: None, owned_model: OllamaModel
+) -> None:
     agent = Agent(
-        build_agent_model(Settings()),
+        owned_model,
         output_type=NativeOutput(City),
         model_settings=ModelSettings(thinking=False, temperature=0),
     )
@@ -47,7 +61,9 @@ async def test_structured_output_without_thinking(allow_model_requests: None) ->
     assert result.output.city.lower() == "brussels"
 
 
-async def test_local_model_calls_an_mcp_tool(allow_model_requests: None) -> None:
+async def test_local_model_calls_an_mcp_tool(
+    allow_model_requests: None, owned_model: OllamaModel
+) -> None:
     server = FastMCP("pa-smoke")
 
     @server.tool
@@ -56,7 +72,7 @@ async def test_local_model_calls_an_mcp_tool(allow_model_requests: None) -> None
         return {"event_id": event_id, "text": "Synthetic: dentist moved to Friday 10:00."}
 
     agent = Agent(
-        build_agent_model(Settings()),
+        owned_model,
         toolsets=[MCPToolset(server)],
         model_settings=ModelSettings(thinking=False, temperature=0),
     )
