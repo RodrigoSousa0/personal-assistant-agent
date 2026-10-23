@@ -1,0 +1,417 @@
+"""Select owned evidence under the experiment allowlist before complete prompt admission.
+
+Selections carry a construction epoch. The later output gateway must still fence that pin
+atomically before releasing any model output or derivative.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import TYPE_CHECKING
+
+from pa.agents.context_budget import TRIAGE_BUDGET
+from pa.core.canonical import canonical_json, content_hash
+from pa.core.clock import Clock, ensure_utc
+from pa.core.ids import EntityId, EventId
+from pa.core.models import (
+    ConnectionState,
+    ContextRequest,
+    ContextSelection,
+    EntityReference,
+    EvidenceExcerpt,
+    EvidenceSearchResult,
+    FactAssertion,
+    FactContext,
+    FactQuery,
+    FactQueryStatus,
+    FrozenProfile,
+    IndexStatus,
+    RetentionState,
+    RetrievalQuery,
+    TrustedContext,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
+from pa.db.store import Store
+from pa.memory.evidence import entity_in, validate_evidence
+from pa.memory.facts import FactService
+
+if TYPE_CHECKING:
+    from pa.memory.retrieval import EvidenceRetriever
+
+MAX_FACT_SLOTS = 8
+MAX_ASSERTIONS = 4
+MAX_RELATION_TARGETS = 4
+MAX_TRIGGER_CHARS = 512
+MAX_TRIGGER_BYTES = 4096
+
+
+class ContextBuilder:
+    def __init__(
+        self, store: Store, clock: Clock, retriever: EvidenceRetriever | None = None
+    ) -> None:
+        if retriever is None:
+            from pa.memory.retrieval import EvidenceRetriever
+
+            retriever = EvidenceRetriever(store)
+        self._store = store
+        self._clock = clock
+        self._retriever: EvidenceRetriever = retriever
+
+    def build(
+        self,
+        ctx: TrustedContext,
+        request: ContextRequest,
+        profile: FrozenProfile | None = None,
+    ) -> ContextSelection:
+        if request.cutoff > ensure_utc(self._clock.now()):
+            raise PaError(ErrorCategory.INVALID_INPUT, "knowledge cutoff is in the future")
+        admitted_profile = self._profile(ctx, request, profile)
+        epoch = self._retriever.epoch(ctx)
+        self._require_complete_trigger(ctx, request)
+        trigger = self._retriever.read(
+            ctx,
+            request.trigger_event_ids,
+            connection_ids=request.connection_ids,
+            cutoff=request.cutoff,
+            max_excerpt_bytes=MAX_TRIGGER_BYTES,
+        )
+        self._check_result(ctx, trigger, epoch)
+        if trigger.truncated:
+            raise PaError(
+                ErrorCategory.BUDGET_EXHAUSTED, "trigger exceeds the evidence read budget"
+            )
+        if (
+            tuple(e.evidence.source_event_id for e in trigger.excerpts) != request.trigger_event_ids
+            or trigger.index_status is not IndexStatus.COMPLETE
+        ):
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "complete trigger is unavailable")
+        self._check_excerpts(ctx, request, trigger.excerpts, complete=True)
+        selection = ContextSelection(
+            owner_id=ctx.owner_id,
+            owner_epoch=epoch,
+            condition=request.condition,
+            connection_ids=request.connection_ids,
+            cutoff=request.cutoff,
+            valid_at=request.valid_at,
+            question=request.question,
+            trigger=trigger.excerpts,
+            profile=admitted_profile,
+            operational=request.operational,
+        )
+        # Mandatory content cannot disappear to make room for optional memory.
+        self._fit(selection)
+        if request.condition.allows_history:
+            if request.history_query.strip() or request.history_exact_ids:
+                history = self._retriever.search(
+                    ctx,
+                    RetrievalQuery(
+                        connection_ids=request.connection_ids,
+                        cutoff=request.cutoff,
+                        since=request.history_since,
+                        query=request.history_query,
+                        exact_event_ids=request.history_exact_ids,
+                        limit=request.history_limit,
+                    ),
+                )
+                self._check_result(ctx, history, epoch)
+                self._check_excerpts(ctx, request, history.excerpts)
+                self._check_candidates(ctx, request, history.candidate_ids)
+                trigger_ids = set(request.trigger_event_ids)
+                selection = selection.model_copy(
+                    update={
+                        "history": tuple(
+                            e
+                            for e in history.excerpts
+                            if e.evidence.source_event_id not in trigger_ids
+                        ),
+                        "candidate_ids": tuple(
+                            e for e in history.candidate_ids if e not in trigger_ids
+                        ),
+                        "history_index_status": history.index_status,
+                        "truncated": history.truncated or bool(history.unavailable_connection_ids),
+                    }
+                )
+            else:
+                selection = selection.model_copy(
+                    update={"history_index_status": IndexStatus.COMPLETE}
+                )
+        if request.condition.allows_temporal:
+            facts = self._facts(ctx, request)
+            selection = selection.model_copy(
+                update={
+                    "facts": facts,
+                    "truncated": selection.truncated or any(f.truncated for f in facts),
+                }
+            )
+        selection = self._fit(selection)
+        if self._retriever.epoch(ctx) != epoch:
+            raise PaError(ErrorCategory.STALE_REVISION, "context changed during selection")
+        return ContextSelection.model_validate(selection.model_dump())
+
+    @staticmethod
+    def _profile(
+        ctx: TrustedContext, request: ContextRequest, profile: FrozenProfile | None
+    ) -> FrozenProfile | None:
+        if not request.condition.allows_history:
+            return None
+        if profile is None:
+            if request.expected_profile_hash is not None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "pinned profile is missing")
+            return None
+        if profile.owner_id != ctx.owner_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "profile belongs to another owner")
+        if request.expected_profile_hash is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "profile requires an explicit content pin")
+        if (
+            profile.content_hash != request.expected_profile_hash
+            or content_hash(profile.content) != request.expected_profile_hash
+        ):
+            raise PaError(ErrorCategory.STALE_REVISION, "frozen profile pin does not match")
+        return profile
+
+    def _require_complete_trigger(self, ctx: TrustedContext, request: ContextRequest) -> None:
+        total_bytes = 0
+        with self._store.db.reader() as conn:
+            for event_id in request.trigger_event_ids:
+                event = self._eligible_source(conn, ctx, request, event_id, bounded=False)
+                if event is None:
+                    raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "trigger source is unavailable")
+                # Read lengths before hydration; exact reads cannot carry a clipped trigger.
+                chars, byte_count, has_nul = event["chars"], event["bytes"], event["has_nul"]
+                if chars > MAX_TRIGGER_CHARS or has_nul:
+                    raise PaError(
+                        ErrorCategory.BUDGET_EXHAUSTED, "trigger exceeds the excerpt limit"
+                    )
+                total_bytes += byte_count
+        if total_bytes > MAX_TRIGGER_BYTES:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "trigger exceeds the evidence byte limit")
+
+    @staticmethod
+    def _check_result(ctx: TrustedContext, result: EvidenceSearchResult, epoch: int) -> None:
+        if result.owner_id != ctx.owner_id:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "retrieval result belongs to another owner"
+            )
+        if result.owner_epoch != epoch:
+            raise PaError(
+                ErrorCategory.STALE_REVISION, "retrieval result has another context epoch"
+            )
+
+    def _check_excerpts(
+        self,
+        ctx: TrustedContext,
+        request: ContextRequest,
+        excerpts: tuple[EvidenceExcerpt, ...],
+        *,
+        complete: bool = False,
+    ) -> None:
+        with self._store.db.reader() as conn:
+            conn.execute("BEGIN")
+            for excerpt in excerpts:
+                row = self._eligible_source(conn, ctx, request, excerpt.evidence.source_event_id)
+                if row is None:
+                    raise PaError(
+                        ErrorCategory.SOURCE_UNAVAILABLE, "selected evidence is unavailable"
+                    )
+                event, _ = validate_evidence(conn, ctx, excerpt.evidence)
+                body = conn.execute(
+                    "SELECT body FROM source_bodies WHERE owner_id=? AND content_hash=?",
+                    (ctx.owner_id, event.content_hash),
+                ).fetchone()[0]
+                if (
+                    excerpt.connection_id != event.connection_id
+                    or excerpt.connection_generation != event.connection_generation
+                    or excerpt.content_hash != event.content_hash
+                    or excerpt.anchor != event.anchor
+                    or excerpt.event_kind is not event.event_kind
+                    or excerpt.text != excerpt.evidence.quote(body)
+                ):
+                    raise PaError(
+                        ErrorCategory.INVALID_INPUT, "excerpt does not match canonical evidence"
+                    )
+                if complete and (
+                    excerpt.evidence.span_start != 0 or excerpt.evidence.span_end != len(body)
+                ):
+                    raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "trigger excerpt is incomplete")
+
+    def _check_candidates(
+        self, ctx: TrustedContext, request: ContextRequest, event_ids: tuple[EventId, ...]
+    ) -> None:
+        with self._store.db.reader() as conn:
+            for event_id in event_ids:
+                if self._eligible_source(conn, ctx, request, event_id) is None:
+                    raise PaError(
+                        ErrorCategory.SOURCE_UNAVAILABLE, "retrieval candidate is unavailable"
+                    )
+
+    @staticmethod
+    def _eligible_source(
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        request: ContextRequest,
+        event_id: EventId,
+        *,
+        bounded: bool = True,
+    ) -> sqlite3.Row | None:
+        row = conn.execute(
+            "SELECT e.connection_id, e.observed_at, e.retention, e.connection_generation,"
+            " e.provider_principal, c.state, c.generation, c.provider_principal AS principal,"
+            " length(b.body) AS chars, length(CAST(b.body AS BLOB)) AS bytes,"
+            " instr(b.body, char(0)) AS has_nul"
+            " FROM source_events e"
+            " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
+            " LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+            " WHERE e.owner_id=? AND e.event_id=?",
+            (ctx.owner_id, event_id),
+        ).fetchone()
+        if (
+            row is None
+            or row["connection_id"] not in request.connection_ids
+            or row["retention"] != RetentionState.RETAINED.value
+            or row["state"] != ConnectionState.ACTIVE.value
+            or row["connection_generation"] != row["generation"]
+            or row["provider_principal"] != row["principal"]
+            or row["observed_at"] > to_text(request.cutoff)
+            or row["chars"] is None
+            or row["chars"] == 0
+            or (bounded and (row["chars"] > 16384 or row["bytes"] > 65536 or row["has_nul"]))
+        ):
+            return None
+        return row
+
+    def _facts(self, ctx: TrustedContext, request: ContextRequest) -> tuple[FactContext, ...]:
+        service = FactService(self._store, self._clock)
+        slots = [self._fact_slot(service, ctx, request, query) for query in request.fact_queries]
+        visited = {query.subject_id for query in request.fact_queries}
+        targets: list[EntityId] = []
+        capped = False
+        for slot in slots:
+            if slot.status is not FactQueryStatus.SUPPORTED or slot.truncated:
+                continue
+            for assertion in slot.assertions:
+                if not isinstance(assertion.value, EntityReference):
+                    continue
+                target = assertion.value.entity_id
+                if target in visited:
+                    continue
+                visited.add(target)
+                if len(targets) == MAX_RELATION_TARGETS:
+                    capped = bool(request.related_predicates)
+                    continue
+                with self._store.db.reader() as conn:
+                    if entity_in(conn, ctx, target) is not None:
+                        targets.append(target)
+        selected = {(slot.subject_id, slot.predicate) for slot in slots}
+        for target in targets:
+            for predicate in request.related_predicates:
+                if len(predicate) > 100:
+                    raise PaError(
+                        ErrorCategory.INVALID_INPUT, "related predicate exceeds the slot limit"
+                    )
+                key = (target, predicate)
+                if key in selected:
+                    continue
+                if len(slots) == MAX_FACT_SLOTS:
+                    capped = True
+                    continue
+                selected.add(key)
+                slots.append(
+                    self._fact_slot(
+                        service,
+                        ctx,
+                        request,
+                        FactQuery(subject_id=target, predicate=predicate),
+                        from_relation=True,
+                    )
+                )
+        if capped and slots:
+            # The last retained slot carries the visible expansion cap without adding a
+            # private control record to the frozen intermediate contract.
+            slots[-1] = slots[-1].model_copy(update={"truncated": True})
+        return tuple(slots)
+
+    def _fact_slot(
+        self,
+        service: FactService,
+        ctx: TrustedContext,
+        request: ContextRequest,
+        query: FactQuery,
+        *,
+        from_relation: bool = False,
+    ) -> FactContext:
+        result = service.query(
+            ctx,
+            query.subject_id,
+            query.predicate,
+            valid_at=request.valid_at,
+            known_at=request.cutoff,
+        )
+        allowed: list[FactAssertion] = []
+        with self._store.db.reader() as conn:
+            conn.execute("BEGIN")
+            for assertion in result.assertions:
+                if (
+                    assertion.owner_id != ctx.owner_id
+                    or assertion.subject_id != query.subject_id
+                    or assertion.predicate != query.predicate
+                    or assertion.observed_at > request.cutoff
+                    or assertion.recorded_at > request.cutoff
+                    or not assertion.evidence
+                ):
+                    continue
+                try:
+                    for ref in assertion.evidence:
+                        if self._eligible_source(conn, ctx, request, ref.source_event_id) is None:
+                            raise PaError(
+                                ErrorCategory.SOURCE_UNAVAILABLE, "fact support is outside scope"
+                            )
+                        validate_evidence(conn, ctx, ref)
+                except PaError:
+                    continue
+                allowed.append(assertion)
+        truncated = len(allowed) != len(result.assertions) or len(allowed) > MAX_ASSERTIONS
+        status = result.status
+        if truncated and status is FactQueryStatus.SUPPORTED:
+            status = FactQueryStatus.UNCERTAIN
+        return FactContext(
+            subject_id=query.subject_id,
+            predicate=query.predicate,
+            status=status,
+            assertions=tuple(allowed[:MAX_ASSERTIONS]),
+            from_relation=from_relation,
+            truncated=truncated,
+        )
+
+    @staticmethod
+    def _fit(selection: ContextSelection) -> ContextSelection:
+        while len(canonical_json(selection)) > TRIAGE_BUDGET.input_limit:
+            history_ids = {e.evidence.source_event_id for e in selection.history}
+            unused = tuple(e for e in selection.candidate_ids if e not in history_ids)
+            if unused:
+                selection = selection.model_copy(
+                    update={
+                        "candidate_ids": tuple(
+                            e for e in selection.candidate_ids if e != unused[-1]
+                        ),
+                        "truncated": True,
+                    }
+                )
+            elif selection.history:
+                removed = selection.history[-1].evidence.source_event_id
+                selection = selection.model_copy(
+                    update={
+                        "history": selection.history[:-1],
+                        "candidate_ids": tuple(e for e in selection.candidate_ids if e != removed),
+                        "truncated": True,
+                    }
+                )
+            elif selection.facts:
+                selection = selection.model_copy(
+                    update={"facts": selection.facts[:-1], "truncated": True}
+                )
+            else:
+                raise PaError(
+                    ErrorCategory.BUDGET_EXHAUSTED, "mandatory context exceeds the byte budget"
+                )
+        return selection
