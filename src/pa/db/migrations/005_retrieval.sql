@@ -1,6 +1,8 @@
 -- D4.4a: bounded lexical projection and owner-scoped construction invalidation.
 -- FTS copies are disposable. Canonical events/connections decide every read.
 CREATE UNIQUE INDEX source_events_owner_seq_identity ON source_events(owner_id, seq);
+-- Body maintenance targets a hash; an owner-only scan becomes quadratic during batch intake.
+CREATE INDEX source_events_owner_content ON source_events(owner_id, content_hash);
 
 CREATE TABLE context_versions (
     owner_id TEXT PRIMARY KEY REFERENCES owners(owner_id),
