@@ -5,9 +5,9 @@ A local, proactive personal assistant for the Howest Generative AI project
 keeps track of obligations and acts only through approved, checkable actions.
 The model runs on the local GPU through Ollama; personal data stays on the machine.
 
-This repository currently holds the development environment: settings, the
-environment doctor, runtime and model probes, the agent-model factory, tests, CI,
-repository rules and the setup for AI-assisted implementation. Features arrive
+This repository holds the development environment and a synthetic source-to-obligation
+pipeline: settings, environment checks, model probes, durable events/jobs, trusted owner
+routing, conversation windows, bounded triage and revisioned obligations. Features arrive
 one work package (D1–D11) at a time; progress is in
 [docs/delivery/status.md](docs/delivery/status.md).
 
@@ -72,6 +72,33 @@ Pydantic AI's `ALLOW_MODEL_REQUESTS = False`, plus the pre-commit hooks. Tests
 use `TestModel`/`FunctionModel` and cannot reach the network beyond loopback;
 anything that needs the GPU is marked `local_model` and runs only on a
 developer machine.
+
+## Synthetic fixture replay
+
+```powershell
+uv run pa fixture run --db "$env:TEMP\pa-christmas-demo.db"
+uv run pa doctor --load
+uv run pa fixture run --triage --db "$env:TEMP\pa-christmas-demo.db"
+uv run pa fixture run --triage --cancel --db "$env:TEMP\pa-christmas-demo.db"
+```
+
+The first command stays offline. `--triage` explicitly selects the local Ollama model and
+uses the same event, window, budget and obligation services as the offline tests. Fixture
+commands do not read `.env`; model settings may come from `PA_*` environment variables, and
+the model endpoint must be loopback. The known fixture's wall time follows its source
+timestamps; inference spends real monotonic time.
+
+The Christmas reply creates one tentative travel obligation with an uncertain `Natal` label
+and a pending reminder job. The cancellation retires that obligation and its reminder.
+Replaying the same database does not prompt the model again for completed windows. A model
+failure produces a nonzero exit and persisted failure metadata. Output contains IDs, states
+and usage counters rather than message bodies. These commands send no notification and make
+no booking; typed flight research and owner notification remain later slices.
+
+Model-backed replay holds an OS lock beside the fixture database. After an interrupted replay,
+the next invocation can recover its abandoned jobs and reuse saved output. An attempt without
+a saved answer stops with a recovery failure; it does not start another model attempt. Leave
+the `.replay.lock` sidecar in place, and use a separate database for each concurrent fixture run.
 
 ## AI-assisted implementation
 
