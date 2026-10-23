@@ -10,10 +10,10 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
-| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 (pending Andrei's review), migration 003 `55566f4`; D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
+| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 plus D4.2 identity/fact records and migration 004 `688fc25` (pending Andrei's review); D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic chat adapter, strict owner router, trigger windows (migration 002) `b2528c1` | Live WhatsApp read probe (owner present); echo suppression before D6 |
-| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | D4.3 `f2bdb34`; D4.1 `563e81b`; reviewed D4.6 replay/recovery `d3dad7d`, 612 offline + 4 local-model pass | Rodrigo-only focus: D4.2/4.4/4.5/4.7, then D5; Andrei's core/schema review pending |
-| D5 | Proactive travel research | Rodrigo | not_started | — | — | D3-read, D4 |
+| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | D4.3 `f2bdb34`; D4.1 `563e81b`; D4.6 `d3dad7d`; reviewed D4.2 identity/temporal facts `688fc25`, 716 offline + 4 local-model pass | Rodrigo-only: D4.4a retrieval/context, D4.4b/4.5 corrections/projections, D4.7 repair, then D5; Andrei's core/schema review pending |
+| D5 | Bounded next-step preparation and specialist | Rodrigo | not_started | — | — | D4 current context and repair; travel/site gate is a separate branch |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
 | D8 | Data, harness, gold custody | Andrei | not_started | — | — | D2 (dev assertions), D7 for freeze |
@@ -35,6 +35,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | S5a | D4.3 obligation service and derived reminders | GPT slice-implementer / independent GPT slice-reviewer + orchestrator | `c192416` → `f2bdb34` (branch `35612ee`, fix `f1816f5`) | not measured | implementer ~40 min est. including repair; review/integration not separately timed | 0 | 0 | 83 slice tests; 563 pass, 1 skip integrated; approved proposed-only reopening safeguard; retained-source/generation fencing |
 | S5b | D4.1 bounded triage and crash recovery | GPT slice-implementer / independent GPT slice-reviewer + orchestrator | `55257d9` → `563e81b` (fix `01fa538`) | D4 overall: 0 reported, not split per slice | not separately timed | local suite 14.24 s wall | 0 | Independent approve; integrated 599 offline + 3 local-model pass |
 | S5c | D4.6 integrated fixture replay and recovery | orchestrator / independent GPT slice-reviewer | `476de3a` → `d3dad7d` (fix `54fd232`) | D4 overall: 0 reported, not split per slice | see 23 October calibration | final local suite 13.17 s wall; triage active 4.095 s | 0 | Independent approve after CLI restart fix; integrated 612 offline + 4 local-model pass; one uncertain obligation, cancellation, dedupe, process exclusion |
+| S5d | D4.2 identity, temporal facts and memory retention | integration owner + GPT implementer / independent GPT reviewer | `545bde8` → `688fc25` (review fix `3f525dc`) | not reported | 39 min 27 s tracked wall, isolation → integrated checks; prior survey unmetered | occupancy unmetered; baseline/final local suites 9.41/14.81 s wall | 0 live | 74 new offline checks; 716 offline + 4 local-model pass integrated; P1 forget/reactivate memory resurrection reproduced and fixed |
 
 Tool interruption: a Claude usage limit stopped both S3 and S4 implementers mid-slice (about 16:00 to
 17:20 on 22 October); both resumed from their saved worktrees with no lost work. Not a provider wait
@@ -45,7 +46,7 @@ of the application.
 | Gate | Status | Evidence |
 |---|---|---|
 | G0 | partial | Runtime, model, context, thinking, SQLite engine, tz, contracts: pass (`docs/probes/results.md`, G0 gate report). Storage admission now has a working fail-closed gate (`pa doctor` in personal mode); on this laptop it refuses because volume encryption reads `0` (not verified). Sources, OAuth lifecycle, bank, flight route, training route: not checked |
-| G1 | partial | Source/window/triage → one uncertain obligation, cancellation and replay pass at `d3dad7d`; first flight-search fixture and remaining bounded-backlog/lifecycle gate acceptance still required |
+| G1 | partial | Source/window/triage → one uncertain obligation, cancellation and replay pass at `d3dad7d`; offline identity/fact services pass at `688fc25`. Integrated current-fact/context/next-step/owner-notice and remaining backlog/lifecycle acceptance still required; a flight-site dependency is not a core gate |
 | G2–G6 | not started | — |
 
 ## Calibration (after the first completed implementer slices, plan section 12)
@@ -250,3 +251,40 @@ across schedule/deadline/bill/research-travel (10 cases each; same40/200 totals)
 case-mix planning TODO is resolved. Current execution remains Rodrigo-owned work only; Andrei's
 remaining packages/S6 are not started. Next core work remains identity/temporal facts and the
 remaining context/correction/repair slice; future D5/D7 callers consume these loading/budget seams.
+
+## D4.2 — verified offline identity and temporal facts, 23 October 2026
+
+Integrated implementation **`688fc25`** adds confirmed handle identities and source-backed
+assertion/retraction/supersession with effective, observed and trusted recording times. Explicit
+valid-at/known-at queries preserve pre-correction knowledge; conflicts, uncertain timing and stale
+retained sources remain explicit. Owner scope, complete-command replay, slot CAS, exact evidence
+and connection generations are checked in the existing SQLite transaction path. Query work is
+capped at 256 known mutations; no automatic model/triage/context entry point was added.
+
+Independent review found one P1 privacy defect: forget followed by reactivation could expose the
+new memory payload again. The owner reproduced it before fixing unreleased migration 004 to purge
+those payloads and aliases in the connection transaction. Regression checks cover restart,
+mixed/independent support, owner scope, rollback, receipts and supersession tombstones. Reviewer
+approved `3f525dc` after independently rerunning the two regressions. Source-body lifecycle and
+broader reconnect policy remain separate inherited work; this is not complete private-data erasure.
+
+**Evidence on main `688fc25`:**
+
+- Ruff: `All checks passed!`; format: `114 files already formatted`.
+- Pyright: `0 errors, 0 warnings, 0 informations`.
+- Offline: `716 passed, 1 skipped, 4 deselected in 114.77s (0:01:54)`.
+- Local model: `4 passed, 717 deselected in 14.81s`.
+- Full repository hooks passed on the combined implementation; all repair-commit hooks passed.
+  The platform skip concerns POSIX permission bits. See `docs/slices/D4.2-temporal-facts.md`
+  for RED/GREEN, source grounding, review and exact limitations.
+
+**Remaining:** Andrei's joint contract/schema review, protected personal admission, live source
+access, source-body forget/reconnect lifecycle, full restoration/deletion manifests, FTS/retrieval,
+condition-aware context/output fencing, linked projections and schedule repair. D4 and G1/G2 stay
+incomplete. An erased supersession interval causes conservative abstention rather than restoring
+old truth. No hosted/runtime/provider integration or general assistant utility is claimed.
+
+**Next / upcoming task:** Rodrigo's D4.4a exact/FTS evidence and condition-aware context builder;
+freeze row/excerpt/one-hop limits, test index parity and owner/time/retention filtering before
+ranking, reuse R1's complete request budget. D4.4b/4.5 and D4.7 follow; Andrei's paused packages
+and hidden gold remain outside this work.
