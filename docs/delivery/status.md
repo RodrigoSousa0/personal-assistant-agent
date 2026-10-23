@@ -288,3 +288,54 @@ old truth. No hosted/runtime/provider integration or general assistant utility i
 freeze row/excerpt/one-hop limits, test index parity and owner/time/retention filtering before
 ranking, reuse R1's complete request budget. D4.4b/4.5 and D4.7 follow; Andrei's paused packages
 and hidden gold remain outside this work.
+
+## D4.4a — bounded lexical evidence and context, 23 October 2026
+
+Integrated implementation **bdb8c6e** adds exact/FTS retrieval and the five-condition context
+selector. Original source spans retain revision/time/anchor metadata. Owner, selected-source,
+cutoff, retention, current generation and principal gates precede the 64-candidate cap.
+Transactional migration 005 maintains/backfills the disposable index; ranking uses only owned
+candidate bodies. Historical excerpts, trigger admission, temporal assertions, one-hop relations
+and canonical selection bytes have explicit caps. This is lexical retrieval.
+
+C0 excludes history/profile/facts; B0/B2 exclude temporal augmentation; B1/B3 add scoped
+valid/known-time projections. Frozen profile content is owner-bound and hash-pinned. Context
+construction rejects concurrent source/fact changes. Current operational metadata remains a
+trusted caller snapshot; final admission/effects must still verify current policy/ledger state.
+
+Independent review found three P2 defects: fact support loaded before scope/size checks, Greek/Indic
+search misses from token normalization, and an initial target slot hiding another requested
+predicate. Each had a failing regression before correction. The reviewer approved ae6a3da after
+16 fix/edge tests and 56 temporal/identity/contract tests. Scoped fact reads now guard before Python
+body hydration and expose omissions; default D4.2 historical uncertainty semantics are preserved.
+
+**Evidence on main bdb8c6e:**
+
+- Ruff: All checks passed; format: 122 files already formatted.
+- Pyright: 0 errors, 0 warnings, 0 informations.
+- Offline: **819 passed, 1 skipped, 4 deselected in 168.03s (0:02:48)**; all four checks exited zero.
+- Commit hooks passed without bypass. Branch proof passed the same counts in 188.26s.
+  The skip concerns POSIX permission bits on Windows. No remote is configured; nothing was pushed.
+- Rodrigo's gaming instruction stopped local-model work and unloaded the assistant model.
+  The interrupted run has no passing result; all remaining work was CPU/offline only.
+  No GPU probes, personal/runtime data, real accounts, provider effects or hidden gold were used.
+
+**Limits/remaining:** D4.4b owns complete rendered instructions/schema/catalog/skill/tool-output/
+repair admission and candidate-to-admitted traces. The current 6,144-byte cap is an intermediate
+selection bound. Atomic final output/derivative fencing remains D4.4b/4.5. Mandatory triggers must
+fit completely within the frozen limits; oversized triggers fail closed. Metadata/copy coverage
+and bounded candidate hashes do not detect arbitrary FTS corruption. Embeddings require a
+development comparison before the pilot. Source-body forget/reconnect, private storage, live
+integration, linked projections, schedule repair and joint contract/schema review remain open.
+D4/G1/G2 stay incomplete; no measured retrieval gain or general assistant utility is claimed.
+
+**BigBrain:** consulted hub/plan/PRD/architecture and execution backlog; updated
+30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md and 00-meta/log.md
+(genai-retrieval-context-milestone), preserving authored planning changes. Maintenance: index
+0 updated/0 would change; 487 notes, 0 errors, 6 existing warnings, 81 info; generated report
+00-meta/reports/lint-2026-10-23.md. Detailed RED/GREEN, caps and rollback:
+docs/slices/D4.4a-retrieval-context.md. Human/GPU active time unmeasured; worktree creation to main
+verification wall span 47 min 50 s, excluding earlier context gathering.
+
+**Next / upcoming task:** Rodrigo's D4.4b complete request admission/provenance and final release
+fencing; D4.5/4.7 and D5 follow. Andrei's paused packages remain outside this execution.
