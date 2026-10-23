@@ -1,0 +1,95 @@
+"""One source validation path for identity confirmation and fact publication.
+
+Callers provide their existing database transaction/snapshot. Publication checks therefore
+cannot race source erasure or connection-generation changes on the single writer.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from pa.core.canonical import content_hash
+from pa.core.ids import EntityId
+from pa.core.models import (
+    ConnectionState,
+    Entity,
+    EvidenceRef,
+    RetentionState,
+    RuntimeMode,
+    SourceEvent,
+    TrustedChannel,
+    TrustedContext,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import event_from_row, from_text, to_text
+
+
+def require_owner_channel(ctx: TrustedContext) -> None:
+    if ctx.channel in (TrustedChannel.CLI, TrustedChannel.OWNER_CHAT):
+        return
+    if ctx.channel is TrustedChannel.FIXTURE and ctx.mode is RuntimeMode.FIXTURE:
+        return
+    raise PaError(ErrorCategory.PERMISSION_DENIED, "this mutation requires an owner channel")
+
+
+def entity_in(conn: sqlite3.Connection, ctx: TrustedContext, entity_id: EntityId) -> Entity | None:
+    row = conn.execute(
+        "SELECT * FROM entities WHERE owner_id = ? AND entity_id = ?",
+        (ctx.owner_id, entity_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return Entity(
+        entity_id=entity_id,
+        owner_id=ctx.owner_id,
+        display_name=row["display_name"],
+        created_at=from_text(row["created_at"]),
+    )
+
+
+def validate_evidence(
+    conn: sqlite3.Connection,
+    ctx: TrustedContext,
+    ref: EvidenceRef,
+    *,
+    publishing: bool = True,
+) -> tuple[SourceEvent, bool]:
+    """Return the retained event and freshness; failures never include source content.
+
+    Historical reads may retain paused/old-generation evidence as uncertain. Revoked and
+    forgotten connections cannot hydrate a payload even for historical queries.
+    """
+    row = conn.execute(
+        "SELECT e.*, b.body, c.state AS current_state, c.generation AS current_generation,"
+        " c.provider_principal AS current_principal"
+        " FROM source_events e"
+        " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
+        " LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+        " WHERE e.owner_id=? AND e.event_id=?",
+        (ctx.owner_id, ref.source_event_id),
+    ).fetchone()
+    if row is None or row["retention"] != RetentionState.RETAINED.value or row["body"] is None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "evidence is not retained for this owner")
+    if (
+        row["revision"] != ref.revision
+        or row["provider_id"] != ref.provider_id
+        or row["observed_at"] != to_text(ref.observed_at)
+        or ref.span_start < 0
+        or ref.span_end <= ref.span_start
+        or ref.span_end > len(row["body"])
+        or content_hash(row["body"]) != row["content_hash"]
+    ):
+        raise PaError(ErrorCategory.INVALID_INPUT, "evidence does not match the retained revision")
+    fresh = (
+        row["current_state"] == ConnectionState.ACTIVE.value
+        and row["current_generation"] == row["connection_generation"]
+        and row["current_principal"] == row["provider_principal"]
+    )
+    if publishing and not fresh:
+        raise PaError(ErrorCategory.STALE_REVISION, "evidence connection is no longer current")
+    if not publishing and row["current_state"] in (
+        ConnectionState.REVOKED.value,
+        ConnectionState.FORGOTTEN.value,
+    ):
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "evidence connection is unavailable")
+    return event_from_row(row), fresh
