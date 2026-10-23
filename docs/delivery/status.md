@@ -12,7 +12,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 (pending Andrei's review), migration 003 `55566f4`; D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic chat adapter, strict owner router, trigger windows (migration 002) `b2528c1` | Live WhatsApp read probe (owner present); echo suppression before D6 |
-| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | D4.3 service `f2bdb34`; independently approved D4.1 triage/crash recovery integrated at `563e81b`, 599 offline + 3 local-model pass | D4.6 fixture restart fix and re-review; broader temporal memory/retrieval still open |
+| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | D4.3 `f2bdb34`; D4.1 `563e81b`; reviewed D4.6 replay/recovery `d3dad7d`, 612 offline + 4 local-model pass | Rodrigo-only focus: D4.2/4.4/4.5/4.7, then D5; Andrei's core/schema review pending |
 | D5 | Proactive travel research | Rodrigo | not_started | — | — | D3-read, D4 |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
@@ -33,6 +33,8 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | — | Migration 002 (windows, `triage_window`) | orchestrator | `bc2aa6b` → `54a1858`, fix `0117491` | — | ~15 min | 0 | — | **`54a1858` was red for one commit** (a test pinned schema version 1; merged through a pipeline that ignored pytest's exit code). Fixed in `0117491`; merges now gate on the test command's own exit status |
 | — | S5 prompt/schema scratch probe | orchestrator | not committed | — | ~10 min | ~1 | — | Quote-based schema: "Natal" + tentative + travel 3/3 (thinking off, ~1.6 s, ~94 output tokens); cancellation not expressible without open-obligation context |
 | S5a | D4.3 obligation service and derived reminders | GPT slice-implementer / independent GPT slice-reviewer + orchestrator | `c192416` → `f2bdb34` (branch `35612ee`, fix `f1816f5`) | not measured | implementer ~40 min est. including repair; review/integration not separately timed | 0 | 0 | 83 slice tests; 563 pass, 1 skip integrated; approved proposed-only reopening safeguard; retained-source/generation fencing |
+| S5b | D4.1 bounded triage and crash recovery | GPT slice-implementer / independent GPT slice-reviewer + orchestrator | `55257d9` → `563e81b` (fix `01fa538`) | D4 overall: 0 reported, not split per slice | not separately timed | local suite 14.24 s wall | 0 | Independent approve; integrated 599 offline + 3 local-model pass |
+| S5c | D4.6 integrated fixture replay and recovery | orchestrator / independent GPT slice-reviewer | `476de3a` → `d3dad7d` (fix `54fd232`) | D4 overall: 0 reported, not split per slice | see 23 October calibration | final local suite 13.17 s wall; triage active 4.095 s | 0 | Independent approve after CLI restart fix; integrated 612 offline + 4 local-model pass; one uncertain obligation, cancellation, dedupe, process exclusion |
 
 Tool interruption: a Claude usage limit stopped both S3 and S4 implementers mid-slice (about 16:00 to
 17:20 on 22 October); both resumed from their saved worktrees with no lost work. Not a provider wait
@@ -43,7 +45,7 @@ of the application.
 | Gate | Status | Evidence |
 |---|---|---|
 | G0 | partial | Runtime, model, context, thinking, SQLite engine, tz, contracts: pass (`docs/probes/results.md`, G0 gate report). Storage admission now has a working fail-closed gate (`pa doctor` in personal mode); on this laptop it refuses because volume encryption reads `0` (not verified). Sources, OAuth lifecycle, bank, flight route, training route: not checked |
-| G1 | not started | Duplicate/changed fixture → one event and one job, owner route and windows pass on `b2528c1`; still needs D4 (one obligation from the windows) and the first flight-search fixture |
+| G1 | partial | Source/window/triage → one uncertain obligation, cancellation and replay pass at `d3dad7d`; first flight-search fixture and remaining bounded-backlog/lifecycle gate acceptance still required |
 | G2–G6 | not started | — |
 
 ## Calibration (after the first completed implementer slices, plan section 12)
@@ -173,3 +175,51 @@ active connection and current connection generation. Full derivative purging, ow
 admission, retention-generation snapshots and downstream D6 dispatch remain unimplemented;
 this service does not authorize personal-mode use. The integrated contact-invitation seam
 regression belongs to D4.6 after D4.1 integration.
+
+## S5 calibration and scope checkpoint — 23 October 2026
+
+S5's bounded synthetic path is verified at `d3dad7d`. D4.1 and D4.6 each passed independent
+review and integrated checks. This does not complete the D4 package or gates G1/G2.
+
+- **Human effort:** Rodrigo reported **0 active minutes** for D4, including Andrei; this is
+  user-reported, not independently timed or allocated per slice.
+- **Agent effort:** Rodrigo estimated **about six hours of agent work**, give or take, during
+  this session. This is not metered wall time or a sum of concurrent agent time; later recovery
+  repair and final verification are not separately timed. Do not add it to older session estimates
+  or infer a productivity multiplier/remaining-hours forecast.
+- **Review lesson:** ordinary successful replay hid a CLI-level crash gap. A frozen source clock
+  could strand a completed answer behind an unexpired lease forever. Fixture recovery now requires
+  exclusive OS admission before advancing abandoned fixture leases. Interrupted attempts without
+  completed output stop; persisted completed output is reused. Normal-worker semantics did not change.
+- **Proof:** final offline suite `612 passed, 1 skipped, 4 deselected in 69.30s`; local suite
+  `4 passed, 613 deselected in 13.17s`; lint, format and pyright clean. All on integrated
+  implementation commit `d3dad7d`. Local triage charged 4095 ms across three requests; this is not
+  a representative workload or privacy/production acceptance result.
+- **Remaining gates:** protected personal storage, live source access, Andrei's contracts/schema
+  review (including the additive replay clock), POSIX lock execution, remote/hosted CI, broader
+  memory/retrieval and the full study remain open. No remote is configured; nothing was pushed.
+
+**Latest scope instruction:** Rodrigo said **"Focus only on my part for now."** Continue only
+Rodrigo-owned packages and the shared integration/contracts strictly necessary for them. Leave
+Andrei's remaining D3/D6/D8/D9 work alone; the combined S6 notification/effects slice is not the
+next task. Existing accepted work remains intact. Hidden gold remains outside coding contexts.
+
+The current BigBrain hub/PRD/plan/architecture also record Rodrigo's separate 23 October
+clarification: flight search is an illustrative case, not the product boundary. This milestone's
+Christmas fixture verifies shared pipeline behavior; it does not narrow the remaining personal
+assistant work to travel. Rebalancing the demonstration/evaluation case mix is still a planning TODO.
+
+**Next / upcoming task:** D4.2, freeze the bounded identity/temporal-fact contracts and brief its
+offline slice; then D4.4/4.5/4.7 and D5 bounded specialist research as dependencies permit. D7 and D10 remain
+later Rodrigo-owned work. The kickoff's calibration review boundary is reached with this report;
+no new package is started before that review.
+
+**BigBrain consulted:** project development plan, architecture, PRD, project hub, and
+`_bmad-output/implementation-artifacts/personal-assistant-2026-10-19/implementation-backlog.md`,
+plus the vault's operating/filing rules. Authored plan/backlog content was not changed.
+Updated `30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md` (verified
+milestone, delivery status, recovery lesson and Rodrigo-only scope) and `00-meta/log.md`
+(`2026-10-23 | genai-synthetic-triage-milestone`). Current note contents and concurrent scope
+clarifications were preserved. Required maintenance: `index: 0 files updated`,
+`index: 0 files would change`; `lint: 483 notes · 0 errors · 5 warnings · 81 info`, report
+`00-meta/reports/lint-2026-10-23.md`. Existing length warnings are not application test failures.
