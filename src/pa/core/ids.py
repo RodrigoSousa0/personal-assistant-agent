@@ -18,6 +18,8 @@ ObligationId = NewType("ObligationId", str)
 EpisodeId = NewType("EpisodeId", str)
 RunId = NewType("RunId", str)
 ActionId = NewType("ActionId", str)
+EntityId = NewType("EntityId", str)
+FactId = NewType("FactId", str)
 
 
 def new_id(prefix: str) -> str:

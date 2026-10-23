@@ -32,8 +32,10 @@ from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import (
     ActionId,
     ConnectionId,
+    EntityId,
     EpisodeId,
     EventId,
+    FactId,
     JobId,
     ObligationId,
     OwnerId,
@@ -409,6 +411,114 @@ class EvidenceRef(Record):
 
 
 # --- Records ---------------------------------------------------------------------------------
+
+
+class Entity(Record):
+    """Owner-confirmed identity; a display name is never an identity key."""
+
+    entity_id: EntityId
+    owner_id: OwnerId
+    display_name: Annotated[str, Field(min_length=1, max_length=100)]
+    created_at: UtcDatetime
+
+
+class EntityReference(Record):
+    """A typed relation to another identity in the same owner's namespace."""
+
+    entity_id: EntityId
+
+
+class FactOperation(StrEnum):
+    ASSERT = "assert"
+    RETRACT = "retract"
+
+
+class FactAuthority(StrEnum):
+    CANDIDATE = "candidate"
+    SOURCE = "source"
+    OWNER = "owner"
+
+
+class FactQueryStatus(StrEnum):
+    MISSING = "missing"
+    SUPPORTED = "supported"
+    UNCERTAIN = "uncertain"
+    CONFLICT = "conflict"
+
+
+FactValue = Text | Money | TimeWindow | EntityReference
+
+
+class FactDelta(Record):
+    """Trusted-service command, never a model tool or a permission update.
+
+    Observation time belongs to the evidence. The service supplies recorded time from its
+    clock. Supersession/retraction is effective over this command's half-open interval only.
+    """
+
+    mutation_key: Annotated[str, Field(min_length=1, max_length=200)]
+    subject_id: EntityId
+    predicate: Annotated[str, Field(min_length=1, max_length=100)]
+    operation: FactOperation
+    value: FactValue | None = None
+    effective: TimeWindow
+    observed_at: UtcDatetime
+    evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1, max_length=16)]
+    authority: FactAuthority = FactAuthority.CANDIDATE
+    supersedes: Annotated[tuple[FactId, ...], Field(max_length=16)] = ()
+    expected_revision: NonNegativeInt
+
+    @model_validator(mode="after")
+    def _valid_mutation(self) -> Self:
+        if (self.operation is FactOperation.ASSERT) != (self.value is not None):
+            raise ValueError("assert needs a value; retract cannot carry a value")
+        if self.operation is FactOperation.RETRACT and not self.supersedes:
+            raise ValueError("retract needs explicit target facts")
+        if len(set(self.supersedes)) != len(self.supersedes):
+            raise ValueError("supersession targets must be unique")
+        if self.authority is FactAuthority.CANDIDATE and self.supersedes:
+            raise ValueError("a candidate cannot supersede or retract supported facts")
+        window = self.effective
+        if window.start is not None and window.end is not None and window.start >= window.end:
+            raise ValueError("effective interval must be nonempty")
+        if (
+            window.start_day is not None
+            and window.end_day is not None
+            and window.start_day >= window.end_day
+        ):
+            raise ValueError("effective date interval must be nonempty")
+        if not window.uncertain and window.start is None and window.start_day is None:
+            raise ValueError("definite effective interval needs a start")
+        if any(ref.observed_at > self.observed_at for ref in self.evidence):
+            raise ValueError("fact cannot be observed before its support")
+        return self
+
+
+class FactAssertion(Record):
+    fact_id: FactId
+    owner_id: OwnerId
+    subject_id: EntityId
+    predicate: Text
+    value: FactValue
+    effective: TimeWindow
+    authority: FactAuthority
+    evidence: tuple[EvidenceRef, ...]
+    observed_at: UtcDatetime
+    recorded_at: UtcDatetime
+    revision: Annotated[StrictInt, Field(ge=1)]
+
+
+class FactReceipt(Record):
+    """Content-free mutation receipt remains safe after supporting content is erased."""
+
+    fact_id: FactId
+    revision: Annotated[StrictInt, Field(ge=1)]
+
+
+class FactQueryResult(Record):
+    status: FactQueryStatus
+    assertions: tuple[FactAssertion, ...] = ()
+    revision: NonNegativeInt
 
 
 class Connection(Record):
