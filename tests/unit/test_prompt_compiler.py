@@ -8,7 +8,10 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.output import OutputObjectDefinition
 
+from pa.agents.llm import build_agent_model
 from pa.core.canonical import canonical_json, content_hash
 from pa.core.ids import ConnectionId, EntityId, EventId, FactId, ObligationId, OwnerId
 from pa.core.models import (
@@ -41,11 +44,32 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.config import Settings
 
 T0 = datetime(2026, 10, 23, 10, tzinfo=UTC)
 OWNER = OwnerId("owner_compiler_a")
 OTHER = OwnerId("owner_compiler_b")
 CID = ConnectionId("conn_compiler_a")
+
+
+@pytest.mark.anyio
+async def test_compiled_schema_matches_installed_provider_preparation() -> None:
+    model = build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+    try:
+        _, params = model.prepare_request(
+            None,
+            ModelRequestParameters(
+                output_mode="native",
+                output_object=OutputObjectDefinition(
+                    ContextDraft.model_json_schema(), name="ContextDraft"
+                ),
+            ),
+        )
+        assert params.output_object is not None
+        compiled = _compile(_built())
+        assert json.loads(compiled.output_schema_json) == params.output_object.json_schema
+    finally:
+        await model.client.close()
 
 
 def _context() -> TrustedContext:
@@ -195,7 +219,9 @@ def test_compiles_explicit_separate_context_without_candidate_or_trace_leaks() -
     assert context["operational"][0]["revision"] == 2
     assert "candidate_secret" not in compiled.user_prompt
     assert "selected_event_ids" not in compiled.user_prompt
-    assert compiled.output_schema_json == canonical_json(ContextDraft.model_json_schema()).decode()
+    schema = json.loads(compiled.output_schema_json)
+    assert schema["properties"]["text"]["maxLength"] == 2048
+    assert schema["additionalProperties"] is False
     assert compiled.source_ids == ("trigger", "history", "support_fact_a")
     assert compiled.planned_fact_ids == ("fact_a",)
     assert compiled.trace.candidate_event_ids == ("candidate_secret", "history")

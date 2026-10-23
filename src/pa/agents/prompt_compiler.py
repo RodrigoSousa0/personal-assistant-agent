@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from pydantic import ValidationError
+from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 
 from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.core.canonical import canonical_json
@@ -57,7 +58,9 @@ def compile_prompt(
     """
     built, materials = _validate_inputs(ctx, built, materials)
     selection = built.selection
-    schema = ContextDraft.model_json_schema()
+    # Installed OllamaProvider uses this transformer during prepare_request. Bind the
+    # schema actually sent (without title annotations), preserving every validation rule.
+    schema = OpenAIJsonSchemaTransformer(ContextDraft.model_json_schema()).walk()
     schema_json = canonical_json(schema).decode("utf-8")
     while True:
         user_prompt, costs, estimate = _render(selection, materials, schema)
