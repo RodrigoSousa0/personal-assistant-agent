@@ -520,3 +520,26 @@ def test_direct_read_available_trigger_ignores_unused_unavailable_connection(wor
     assert result.candidate_ids == (event.event_id,)
     assert len(result.excerpts) == 1
     assert not result.truncated
+
+
+@pytest.mark.parametrize("word", ["Αθήνα", "हिन्दी"])
+def test_unicode_fts_membership_preserves_greek_and_indic_self_matches(
+    world: World, word: str
+) -> None:
+    body = "unrelated prefix " * 800 + word + " original ending"
+    event = world.source("unicode_self_match", body)
+    with world.store.db.reader() as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM evidence_fts WHERE evidence_fts MATCH ?", (f'"{word}"',)
+            ).fetchone()[0]
+            == 1
+        )
+    result = retriever(world).search(context(), world.query(word))
+    assert result.index_status is IndexStatus.COMPLETE
+    assert len(result.excerpts) == 1
+    excerpt = result.excerpts[0]
+    assert excerpt.evidence.source_event_id == event.event_id
+    assert excerpt.evidence.span_start > 12000
+    assert word in excerpt.text
+    assert excerpt.evidence.quote(body) == excerpt.text

@@ -75,9 +75,13 @@ def _terms(text: str, *, exact: bool) -> tuple[str, ...]:
     words = tuple(word for word, _, _ in _words(text))
     if len(words) > 8 or any(len(word) > 64 for word in words):
         raise PaError(ErrorCategory.INVALID_INPUT, "lexical query exceeds the fixed term limits")
-    # Alphanumerics cannot carry FTS grammar; even operator words are quoted by code.
-    terms = tuple(dict.fromkeys(_without_marks(word).lower() for word in words))
-    if any(not term.isalnum() or len(term) > 64 for term in terms):
+    # Preserve membership spelling: unicode61 owns its language-specific normalization.
+    # Alphanumerics and combining marks cannot carry grammar inside code-owned quotes.
+    terms = tuple(dict.fromkeys(words))
+    if any(
+        not all(char.isalnum() or unicodedata.category(char).startswith("M") for char in term)
+        for term in terms
+    ):
         raise PaError(ErrorCategory.INVALID_INPUT, "lexical query has an invalid term")
     if not terms and not exact:
         raise PaError(ErrorCategory.INVALID_INPUT, "lexical query has no alphanumeric terms")
