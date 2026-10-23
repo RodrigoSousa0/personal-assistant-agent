@@ -3,7 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
+from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic_ai import models
@@ -13,6 +17,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from pa import app
 from pa.core.models import Commitment, ObligationKind, TriageExtraction
+from pa.core.results import ErrorCategory, PaError
+from pa.db.runs import EpisodeRepository
 
 
 def rows(path: Path, query: str) -> list[tuple[object, ...]]:
@@ -183,3 +189,141 @@ def test_contact_claim_after_cancellation_cannot_reactivate_the_owner_commitment
     assert rows(path, "SELECT outcome FROM obligation_links ORDER BY rowid DESC LIMIT 1") == [
         ("unchanged",)
     ]
+
+
+def test_cli_restart_reuses_completed_output_after_crash_before_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "restart.db"
+    calls: list[str] = []
+    install_model(monkeypatch, fixture_model(calls))
+    args = ["fixture", "run", "--triage", "--db", str(path)]
+
+    def interrupted_link(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("synthetic crash before linking")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.ObligationService, "create_or_link", interrupted_link)
+        with pytest.raises(RuntimeError, match="synthetic crash"):
+            app.main(args)
+    assert len(calls) == 2
+    assert rows(path, "SELECT COUNT(*) FROM obligations") == [(0,)]
+    counters = rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes")
+    assert app.main(args) == 0
+    assert len(calls) == 2
+    assert rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes") == counters
+    assert rows(path, "SELECT state FROM obligations") == [("active",)]
+    assert rows(path, "SELECT COUNT(*) FROM runs") == [(2,)]
+
+
+def test_cli_restart_stops_an_attempt_without_persisted_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "interrupted.db"
+    calls: list[str] = []
+    install_model(monkeypatch, fixture_model(calls))
+    args = ["fixture", "run", "--triage", "--db", str(path)]
+    original_save = EpisodeRepository.save
+
+    def interrupted_save(self: EpisodeRepository, *args: Any, **kwargs: Any) -> None:
+        if len(calls) == 2:
+            raise RuntimeError("synthetic crash before accounting")
+        original_save(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EpisodeRepository, "save", interrupted_save)
+        with pytest.raises(RuntimeError, match="synthetic crash"):
+            app.main(args)
+    assert len(calls) == 2
+    counters = rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes")
+    assert app.main(args) == 1
+    assert len(calls) == 2
+    assert rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes") == counters
+    assert rows(path, "SELECT COUNT(*) FROM obligations") == [(0,)]
+    assert rows(path, "SELECT status, failure_stage FROM runs ORDER BY rowid DESC LIMIT 1") == [
+        ("budget_exhausted", "recovery")
+    ]
+
+
+def test_concurrent_replay_cannot_take_over_a_live_fixture_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "live-worker.db"
+    calls: list[str] = []
+    model = fixture_model(calls)
+    original_process = app.process_triage_jobs
+
+    async def scenario() -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def paused_process(*args: Any, **kwargs: Any) -> Any:
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            return await original_process(*args, **kwargs)
+
+        monkeypatch.setattr(app, "process_triage_jobs", paused_process)
+        first = asyncio.create_task(app.run_fixture_triage(path, model))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        try:
+            with pytest.raises(PaError) as exc:
+                await app.run_fixture_triage(path, model)
+            assert exc.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+            assert not calls
+        finally:
+            release.set()
+            assert await first
+
+    asyncio.run(scenario())
+    assert len(calls) == 2
+
+
+def test_replay_lock_excludes_another_process_and_releases_after_exit(tmp_path: Path) -> None:
+    path = tmp_path / "cross-process.db"
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from pa.ops.fixture import fixture_replay_lock\n"
+        "from pa.core.results import PaError, ErrorCategory\n"
+        "try:\n"
+        "    with fixture_replay_lock(Path(sys.argv[1])):\n"
+        "        raise SystemExit(4)\n"
+        "except PaError as exc:\n"
+        "    raise SystemExit(0 if exc.category is ErrorCategory.SOURCE_UNAVAILABLE else 5)\n"
+    )
+    with app.fixture_replay_lock(path):
+        completed = subprocess.run(  # noqa: S603 - fixed Python probe, no shell or model input
+            [sys.executable, "-c", script, str(path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+    with app.fixture_replay_lock(path):
+        pass
+
+
+def test_fixture_recovery_never_advances_past_another_workers_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "foreign-worker.db"
+    app.run_fixture(path)
+    ctx = app.issue_trusted_context(
+        app.FIXTURE_OWNER, app.TrustedChannel.FIXTURE, app.RuntimeMode.FIXTURE
+    )
+    with app.open_store(path) as store:
+        now = max(job.run_at for job in store.jobs.list_jobs(ctx))
+        assert store.jobs.lease_next(
+            ctx, "another_worker", now, timedelta(minutes=1), kinds=(app.JobKind.TRIAGE_WINDOW,)
+        )
+        assert store.jobs.lease_next(
+            ctx, "fixture_triage", now, timedelta(minutes=3), kinds=(app.JobKind.TRIAGE_WINDOW,)
+        )
+    before = rows(path, "SELECT state, lease_owner, lease_until FROM jobs")
+    calls: list[str] = []
+    install_model(monkeypatch, fixture_model(calls))
+    assert app.main(["fixture", "run", "--triage", "--db", str(path)]) == 1
+    assert not calls
+    assert rows(path, "SELECT state, lease_owner, lease_until FROM jobs") == before

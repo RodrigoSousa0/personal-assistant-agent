@@ -36,7 +36,7 @@ from pa.core.models import (
     WindowLimits,
     issue_trusted_context,
 )
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import RunRepository
 from pa.db.store import open_store
 from pa.db.windows import WindowRepository
@@ -51,6 +51,7 @@ from pa.ops.doctor import (
     has_failures,
     run_checks,
 )
+from pa.ops.fixture import fixture_replay_lock
 from pa.ops.probes import context_probe, runtime_probe, thinking_probe, write_report
 
 PROBES = ("runtime", "context", "thinking")
@@ -177,12 +178,29 @@ async def run_fixture_triage(
     Wall time follows the fixture, while active inference spends real monotonic time.
     Completed jobs and persisted outputs make repeat runs independent of model availability.
     """
+    with fixture_replay_lock(db_path) as locked_path:
+        return await _run_fixture_triage(locked_path, model, fixture_path=fixture_path)
+
+
+async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path) -> bool:
     fixture = load_fixture(fixture_path)
     first = next(fixture.messages())
     clock = ModelReplayClock(first.sent_at)
     run_fixture(db_path, fixture_path=fixture_path, clock=clock)
     ctx = issue_trusted_context(FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
     with open_store(db_path) as store:
+        leases = [
+            job
+            for job in store.jobs.list_jobs(ctx)
+            if job.kind is JobKind.TRIAGE_WINDOW and job.state is JobState.LEASED
+        ]
+        if any(job.lease_owner != "fixture_triage" for job in leases):
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "another worker holds fixture triage jobs"
+            )
+        # Exclusive process admission proves an earlier fixture worker has exited. Advance
+        # only this synthetic clock; normal workers' leases and budgets stay unchanged.
+        clock.set_wall(max([clock.now(), *(job.lease_until for job in leases if job.lease_until)]))
         service = ObligationService(store)
         await process_triage_jobs(
             ctx,

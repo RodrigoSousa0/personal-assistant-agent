@@ -95,6 +95,11 @@ failure produces a nonzero exit and persisted failure metadata. Output contains 
 and usage counters rather than message bodies. These commands send no notification and make
 no booking; typed flight research and owner notification remain later slices.
 
+Model-backed replay holds an OS lock beside the fixture database. After an interrupted replay,
+the next invocation can recover its abandoned jobs and reuse saved output. An attempt without
+a saved answer stops with a recovery failure; it does not start another model attempt. Leave
+the `.replay.lock` sidecar in place, and use a separate database for each concurrent fixture run.
+
 ## AI-assisted implementation
 
 Coding agents read [AGENTS.md](AGENTS.md) (Codex directly, Claude Code through
