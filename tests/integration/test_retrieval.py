@@ -1,0 +1,509 @@
+"""Bounded original evidence reads against the real synthetic SQLite store."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from pa.core.canonical import content_hash
+from pa.core.ids import ConnectionId, EventId, OwnerId
+from pa.core.models import (
+    AnchorProvenance,
+    Connection,
+    ConnectionState,
+    EventKind,
+    IndexStatus,
+    RetrievalQuery,
+    RevisionAuthority,
+    RuntimeMode,
+    SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
+    TrustedChannel,
+    TrustedContext,
+    issue_trusted_context,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import Store, open_store
+from pa.memory.retrieval import EvidenceRetriever
+
+T0 = datetime(2026, 10, 23, 10, tzinfo=UTC)
+OWNER = OwnerId("synthetic_owner")
+OTHER = OwnerId("synthetic_other")
+CID = ConnectionId("synthetic_connection")
+
+
+def context(owner: OwnerId = OWNER) -> TrustedContext:
+    return issue_trusted_context(owner, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+
+
+@dataclass
+class World:
+    store: Store
+
+    def connection(self, cid: ConnectionId, owner: OwnerId = OWNER) -> None:
+        self.store.connections.register_connection(
+            context(owner),
+            Connection(
+                connection_id=cid,
+                owner_id=owner,
+                provider="fixture",
+                provider_principal="synthetic_principal",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            T0,
+        )
+
+    def source(
+        self,
+        key: str,
+        body: str = "synthetic needle evidence",
+        *,
+        owner: OwnerId = OWNER,
+        cid: ConnectionId = CID,
+        observed: datetime = T0,
+        generation: int = 1,
+        kind: EventKind = EventKind.MESSAGE,
+    ) -> SourceEvent:
+        event = SourceEvent(
+            event_id=EventId(f"event_{key}"),
+            owner_id=owner,
+            connection_id=cid,
+            connection_generation=generation,
+            provider_id=f"object_{key}",
+            revision="revision_one",
+            revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+            event_kind=kind,
+            provider_principal="synthetic_principal",
+            resource_id="synthetic_thread",
+            anchor=TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                at=observed,
+                zone="Europe/Brussels",
+            ),
+            observed_at=observed,
+            content_hash=content_hash(body),
+        )
+        self.store.events.record_source_event(context(owner), event, body)
+        return event
+
+    def query(self, text: str = "needle", **changes: object) -> RetrievalQuery:
+        return RetrievalQuery.model_validate(
+            {"connection_ids": (CID,), "cutoff": T0, "query": text, **changes}
+        )
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> Iterator[World]:
+    with open_store(tmp_path / "retrieval.db") as store:
+        result = World(store)
+        result.connection(CID)
+        result.connection(ConnectionId("other_connection"), OTHER)
+        yield result
+
+
+def retriever(world: World) -> EvidenceRetriever:
+    return EvidenceRetriever(world.store)
+
+
+def test_exact_first_lexical_ranking_and_original_provenance(world: World) -> None:
+    exact = world.source("exact", "needle", kind=EventKind.EDIT)
+    high = world.source("high", "needle needle needle")
+    world.source("low", "needle only")
+    found = retriever(world).search(
+        context(), world.query(exact_event_ids=(exact.event_id,), limit=2)
+    )
+    assert [item.evidence.source_event_id for item in found.excerpts] == [
+        exact.event_id,
+        high.event_id,
+    ]
+    assert len(found.candidate_ids) == 3
+    assert found.index_status is IndexStatus.COMPLETE
+    assert found.eligible_count == found.indexed_count == 3
+    assert found.truncated
+    for excerpt in found.excerpts:
+        event = world.store.events.get_event(context(), excerpt.evidence.source_event_id)
+        assert event is not None
+        body = world.store.events.get_body(context(), event.event_id)
+        assert body is not None
+        assert excerpt.evidence.quote(body) == excerpt.text
+        assert excerpt.anchor == event.anchor
+        assert excerpt.event_kind == event.event_kind
+        assert excerpt.content_hash == event.content_hash
+        assert excerpt.evidence.provider_id == event.provider_id
+        assert excerpt.evidence.revision == event.revision
+
+
+def test_scope_and_liveness_filters_precede_candidate_cap(world: World) -> None:
+    expected = world.source("wanted")
+    paused = ConnectionId("paused_connection")
+    world.connection(paused)
+    denied_ids = []
+    for index in range(90):
+        category = index % 6
+        owner = OTHER if category == 0 else OWNER
+        cid = ConnectionId("other_connection") if category == 0 else CID
+        if category == 4:
+            cid = paused
+        event = world.source(
+            f"denied_{index}",
+            "needle " * 30,
+            owner=owner,
+            cid=cid,
+            observed=T0 + timedelta(seconds=index + 1) if category == 1 else T0,
+        )
+        denied_ids.append(event.event_id)
+        if category in (2, 3, 5):
+            field, value = {
+                2: ("retention", "erased"),
+                3: ("connection_generation", 0),
+                5: ("provider_principal", "different_principal"),
+            }[category]
+            with world.store.writer.transaction() as conn:
+                conn.execute(
+                    f"UPDATE source_events SET {field}=? WHERE event_id=?",  # noqa: S608 - field is a fixed test allowlist
+                    (value, event.event_id),
+                )
+                # A stale derived copy cannot override canonical authorization.
+                conn.execute(
+                    "INSERT INTO retrieval_documents SELECT e.seq,e.owner_id,e.content_hash,b.body "
+                    "FROM source_events e JOIN source_bodies b ON b.owner_id=e.owner_id "
+                    "AND b.content_hash=e.content_hash WHERE e.event_id=?",
+                    (event.event_id,),
+                )
+    world.store.connections.set_connection_state(context(), paused, ConnectionState.PAUSED, T0)
+    result = retriever(world).search(context(), world.query(connection_ids=(CID, paused)))
+    assert result.candidate_ids == (expected.event_id,)
+    assert [item.evidence.source_event_id for item in result.excerpts] == [expected.event_id]
+    assert result.unavailable_connection_ids == (paused,)
+    assert result.index_status is IndexStatus.INCOMPLETE
+    assert not set(denied_ids) & set(result.candidate_ids)
+
+
+def test_query_terms_are_literal_and_unicode_late_matches_keep_spans(world: World) -> None:
+    body = "opening " * 1300 + "Café 東京 meeting tomorrow"
+    expected = world.source("unicode", body)
+    service = retriever(world)
+    result = service.search(context(), world.query('"CAFÉ" + (東京)'))
+    assert len(result.excerpts) == 1
+    excerpt = result.excerpts[0]
+    assert excerpt.evidence.source_event_id == expected.event_id
+    assert excerpt.evidence.span_start > 9000
+    assert "Café 東京" in excerpt.text
+    assert excerpt.evidence.quote(body) == excerpt.text
+    assert result.truncated
+    world.source("literal_operator", "alpha OR beta")
+    world.source("near_miss", "alpha beta")
+    literal = service.search(context(), world.query("alpha OR beta"))
+    assert [item.evidence.source_event_id for item in literal.excerpts] == [
+        EventId("event_literal_operator")
+    ]
+
+
+@pytest.mark.parametrize("text", ["*** () :", " ".join(f"word{i}" for i in range(9)), "x" * 65])
+def test_invalid_lexical_input_is_typed(world: World, text: str) -> None:
+    with pytest.raises(PaError) as caught:
+        retriever(world).search(context(), world.query(text))
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_foreign_corpus_does_not_change_rank_or_owner_epoch(world: World) -> None:
+    world.source("two", "needle needle")
+    world.source("one", "needle")
+    service = retriever(world)
+    before = service.search(context(), world.query())
+    for index in range(65):
+        world.source(
+            f"foreign_{index}",
+            "needle " * 200,
+            owner=OTHER,
+            cid=ConnectionId("other_connection"),
+        )
+    after = service.search(context(), world.query())
+    assert before == after
+
+
+def test_newest_prefilter_is_bounded_and_since_is_applied(world: World) -> None:
+    for index in range(70):
+        world.source(f"ordered_{index:03}", observed=T0 - timedelta(seconds=index))
+    service = retriever(world)
+    result = service.search(context(), world.query())
+    assert len(result.candidate_ids) == 64
+    assert EventId("event_ordered_069") not in result.candidate_ids
+    assert result.truncated
+    narrow = service.search(context(), world.query(since=T0 - timedelta(seconds=1)))
+    assert narrow.candidate_ids == (EventId("event_ordered_000"), EventId("event_ordered_001"))
+    assert narrow.eligible_count == 2
+
+
+def test_exact_read_order_and_no_index_requirement(world: World) -> None:
+    first = world.source("first", "first trigger")
+    second = world.source("second", "second trigger")
+    with world.store.writer.transaction() as conn:
+        conn.execute("DELETE FROM retrieval_documents WHERE owner_id=?", (OWNER,))
+    result = retriever(world).read(
+        context(), (second.event_id, first.event_id), connection_ids=(CID,), cutoff=T0
+    )
+    assert result.candidate_ids == (second.event_id, first.event_id)
+    assert [item.text for item in result.excerpts] == ["second trigger", "first trigger"]
+    assert result.index_status is IndexStatus.COMPLETE
+    assert not result.truncated
+
+
+def test_direct_reads_validate_requested_scope_and_caps(world: World) -> None:
+    event = world.source("owned")
+    service = retriever(world)
+    missing = service.read(
+        context(), (EventId("missing"), event.event_id), connection_ids=(CID,), cutoff=T0
+    )
+    assert missing.index_status is IndexStatus.INCOMPLETE
+    assert len(missing.excerpts) == 1
+    for event_ids in [(), (event.event_id,) * 2, tuple(EventId(f"id_{i}") for i in range(21))]:
+        with pytest.raises((PaError, ValueError)):
+            service.read(context(), event_ids, connection_ids=(CID,), cutoff=T0)
+    for cap in [0, 4097, True]:
+        with pytest.raises((PaError, ValueError)):
+            service.read(
+                context(),
+                (event.event_id,),
+                connection_ids=(CID,),
+                cutoff=T0,
+                max_excerpt_bytes=cap,
+            )
+
+
+def test_excerpt_char_and_utf8_limits_are_visible(world: World) -> None:
+    ids = tuple(world.source(f"bytes_{i}", "😀" * 600).event_id for i in range(5))
+    service = retriever(world)
+    result = service.read(context(), ids, connection_ids=(CID,), cutoff=T0)
+    assert sum(len(item.text.encode("utf-8")) for item in result.excerpts) == 4096
+    assert all(len(item.text) <= 512 for item in result.excerpts)
+    assert result.truncated
+    tiny = service.read(context(), ids[:1], connection_ids=(CID,), cutoff=T0, max_excerpt_bytes=5)
+    assert tiny.excerpts[0].text == "😀"
+    assert tiny.excerpts[0].evidence.span_end == 1
+    assert tiny.truncated
+
+
+@pytest.mark.parametrize("defect", ["missing", "oversized", "nul", "gap", "derived", "hash"])
+def test_coverage_and_canonical_validation_reject_defects(world: World, defect: str) -> None:
+    event = world.source("defective")
+    with world.store.writer.transaction() as conn:
+        if defect == "missing":
+            conn.execute("DELETE FROM source_bodies WHERE owner_id=?", (OWNER,))
+        elif defect in ("oversized", "nul", "hash"):
+            body = {"oversized": "needle" * 3000, "nul": "needle\x00hidden", "hash": "bad needle"}[
+                defect
+            ]
+            conn.execute("UPDATE source_bodies SET body=? WHERE owner_id=?", (body, OWNER))
+        elif defect == "gap":
+            conn.execute("DELETE FROM retrieval_documents WHERE owner_id=?", (OWNER,))
+        else:
+            conn.execute(
+                "UPDATE retrieval_documents SET body='forged needle' WHERE owner_id=?", (OWNER,)
+            )
+    result = retriever(world).search(context(), world.query())
+    assert result.eligible_count == 1
+    assert result.indexed_count == 0
+    assert result.index_status is (
+        IndexStatus.STALE if defect in ("derived", "hash") else IndexStatus.INCOMPLETE
+    )
+    assert result.excerpts == ()
+    if defect == "gap":
+        exact = retriever(world).search(context(), world.query(exact_event_ids=(event.event_id,)))
+        assert exact.excerpts[0].text == "synthetic needle evidence"
+        assert exact.index_status is IndexStatus.INCOMPLETE
+
+
+def test_rebuild_is_owned_transactional_and_survives_restart(world: World) -> None:
+    event = world.source("restore")
+    world.source("foreign_restore", owner=OTHER, cid=ConnectionId("other_connection"))
+    service = retriever(world)
+    with world.store.writer.transaction() as conn:
+        conn.execute("DELETE FROM retrieval_documents WHERE owner_id=?", (OWNER,))
+    foreign_epoch = service.epoch(context(OTHER))
+    before = service.epoch(context())
+    service.rebuild(context())
+    assert service.epoch(context()) > before
+    assert service.epoch(context(OTHER)) == foreign_epoch
+    assert service.search(context(), world.query()).candidate_ids == (event.event_id,)
+    with open_store(world.store.db.path) as reopened:
+        assert EvidenceRetriever(reopened).search(context(), world.query()).excerpts[0].text
+    with world.store.writer.transaction() as conn:
+        conn.execute(
+            "CREATE TRIGGER synthetic_rebuild_failure BEFORE INSERT ON retrieval_documents "
+            "WHEN NEW.owner_id='synthetic_owner' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="synthetic failure"):
+        service.rebuild(context())
+    assert service.search(context(), world.query()).candidate_ids == (event.event_id,)
+
+
+def test_forget_reactivation_rebuild_never_resurrects_old_generation(world: World) -> None:
+    old = world.source("old")
+    service = retriever(world)
+    for state in (ConnectionState.FORGOTTEN, ConnectionState.ACTIVE):
+        world.store.connections.set_connection_state(context(), CID, state, T0)
+    service.rebuild(context())
+    assert service.search(context(), world.query()).excerpts == ()
+    assert service.read(
+        context(), (old.event_id,), connection_ids=(CID,), cutoff=T0
+    ).index_status is (IndexStatus.INCOMPLETE)
+    fresh = world.source("fresh", generation=3)
+    assert service.search(context(), world.query()).candidate_ids == (fresh.event_id,)
+
+
+def test_epoch_change_during_selection_is_rejected(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.source("before")
+    service = retriever(world)
+    original = service.epoch
+    calls = 0
+
+    def changing(ctx: TrustedContext) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            world.source("during")
+        return original(ctx)
+
+    monkeypatch.setattr(service, "epoch", changing)
+    with pytest.raises(PaError) as caught:
+        service.search(context(), world.query())
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+
+
+@pytest.mark.parametrize(
+    ("query", "matched"), [("cafe", "CAFÉ"), ("cafe", "ca\u0301fe"), ("straße", "Straße")]
+)
+def test_normalization_never_loses_original_late_offsets(
+    world: World, query: str, matched: str
+) -> None:
+    body = "unrelated prefix " * 800 + matched + " original ending"
+    world.source("normalization", body)
+    result = retriever(world).search(context(), world.query(query))
+    assert len(result.excerpts) == 1
+    excerpt = result.excerpts[0]
+    assert excerpt.evidence.span_start > 12000
+    assert matched in excerpt.text
+    assert excerpt.evidence.quote(body) == excerpt.text
+
+
+def test_unicode61_does_not_invent_transliteration_matches(world: World) -> None:
+    world.source("eszett", "unrelated prefix " * 800 + "Straße")
+    result = retriever(world).search(context(), world.query("strasse"))
+    assert result.excerpts == ()
+    assert result.index_status is IndexStatus.COMPLETE
+
+
+def test_unknown_and_foreign_selected_connections_are_unavailable(world: World) -> None:
+    world.source("same_body")
+    world.source("same_body_foreign", owner=OTHER, cid=ConnectionId("other_connection"))
+    selected = (CID, ConnectionId("missing_connection"), ConnectionId("other_connection"))
+    result = retriever(world).search(context(), world.query(connection_ids=selected))
+    assert result.candidate_ids == (EventId("event_same_body"),)
+    assert result.unavailable_connection_ids == selected[1:]
+    assert result.index_status is IndexStatus.INCOMPLETE
+
+
+def test_exact_only_search_and_shared_candidate_cap(world: World) -> None:
+    old = world.source("old_exact", "unrelated original", observed=T0 - timedelta(days=1))
+    for index in range(70):
+        world.source(f"new_{index:03}", observed=T0 - timedelta(seconds=index))
+    service = retriever(world)
+    exact = service.search(context(), world.query("", exact_event_ids=(old.event_id,)))
+    assert exact.candidate_ids == (old.event_id,)
+    assert exact.excerpts[0].text == "unrelated original"
+    result = service.search(context(), world.query(exact_event_ids=(old.event_id,)))
+    assert len(result.candidate_ids) == 64
+    assert result.candidate_ids[0] == old.event_id
+    assert len(set(result.candidate_ids)) == 64
+    assert result.truncated
+
+
+@pytest.mark.parametrize("defect", ["missing", "oversized", "nul", "hash"])
+def test_direct_reads_fail_closed_on_unavailable_canonical_bodies(
+    world: World, defect: str
+) -> None:
+    event = world.source("direct_defect")
+    with world.store.writer.transaction() as conn:
+        if defect == "missing":
+            conn.execute("DELETE FROM source_bodies WHERE owner_id=?", (OWNER,))
+        else:
+            body = {"oversized": "x" * 16385, "nul": "x\x00needle", "hash": "tampered"}[defect]
+            conn.execute("UPDATE source_bodies SET body=? WHERE owner_id=?", (body, OWNER))
+    result = retriever(world).read(context(), (event.event_id,), connection_ids=(CID,), cutoff=T0)
+    assert result.excerpts == ()
+    assert result.index_status is (
+        IndexStatus.STALE if defect == "hash" else IndexStatus.INCOMPLETE
+    )
+    assert result.indexed_count == 0
+
+
+def test_direct_reads_reject_epoch_change(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    event = world.source("read_before")
+    service = retriever(world)
+    original = service.epoch
+    calls = 0
+
+    def changing(ctx: TrustedContext) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            world.source("read_during")
+        return original(ctx)
+
+    monkeypatch.setattr(service, "epoch", changing)
+    with pytest.raises(PaError) as caught:
+        service.read(context(), (event.event_id,), connection_ids=(CID,), cutoff=T0)
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+
+
+def test_hash_validation_is_bounded_and_corrupt_candidates_do_not_refill(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.memory.retrieval as retrieval_module
+
+    for index in range(70):
+        world.source(
+            f"corrupt_{index:03}",
+            f"needle original {index}",
+            observed=T0 - timedelta(seconds=index),
+        )
+    with world.store.writer.transaction() as conn:
+        conn.execute("UPDATE source_bodies SET body=body || ' tampered' WHERE owner_id=?", (OWNER,))
+    world.source("uncapped_fallback", "needle safe fallback", observed=T0 - timedelta(days=1))
+    calls = 0
+
+    def counting(body: str) -> str:
+        nonlocal calls
+        calls += 1
+        return content_hash(body)
+
+    monkeypatch.setattr(retrieval_module, "content_hash", counting)
+    result = retriever(world).search(context(), world.query())
+    assert calls == 64
+    assert result.excerpts == ()
+    assert result.candidate_ids == ()
+    assert result.index_status is IndexStatus.STALE
+    assert result.truncated
+    assert result.eligible_count == 71
+    # SQL-copy parity does not promise to hash corruption outside the admitted candidates.
+    assert result.indexed_count == 7
+
+
+def test_direct_read_accepts_twenty_bounded_triggers(world: World) -> None:
+    ids = tuple(world.source(f"trigger_{i}", f"trigger {i}").event_id for i in range(20))
+    result = retriever(world).read(context(), ids, connection_ids=(CID,), cutoff=T0)
+    assert result.candidate_ids == ids
+    assert len(result.excerpts) == 20
+    assert result.index_status is IndexStatus.COMPLETE
+    assert not result.truncated
