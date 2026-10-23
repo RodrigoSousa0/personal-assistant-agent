@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 
 from pa.core.canonical import content_hash
-from pa.core.ids import EntityId
+from pa.core.ids import ConnectionId, EntityId
 from pa.core.models import (
     ConnectionState,
     Entity,
@@ -53,12 +53,44 @@ def validate_evidence(
     ref: EvidenceRef,
     *,
     publishing: bool = True,
+    connection_ids: tuple[ConnectionId, ...] | None = None,
 ) -> tuple[SourceEvent, bool]:
     """Return the retained event and freshness; failures never include source content.
 
     Historical reads may retain paused/old-generation evidence as uncertain. Revoked and
     forgotten connections cannot hydrate a payload even for historical queries.
     """
+    if connection_ids is not None:
+        # Context reads must reject unavailable/unbounded support before it crosses into
+        # Python. The caller's snapshot keeps this preflight coherent with hydration.
+        metadata = conn.execute(
+            "SELECT e.connection_id, e.retention, e.connection_generation, e.provider_principal,"
+            " e.provider_id, e.revision, e.observed_at, c.state, c.generation,"
+            " c.provider_principal AS principal, length(b.body) AS chars,"
+            " length(CAST(b.body AS BLOB)) AS bytes, instr(b.body, char(0)) AS has_nul"
+            " FROM source_events e"
+            " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
+            " LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+            " WHERE e.owner_id=? AND e.event_id=?",
+            (ctx.owner_id, ref.source_event_id),
+        ).fetchone()
+        if (
+            metadata is None
+            or metadata["connection_id"] not in connection_ids
+            or metadata["retention"] != RetentionState.RETAINED.value
+            or metadata["state"] != ConnectionState.ACTIVE.value
+            or metadata["connection_generation"] != metadata["generation"]
+            or metadata["provider_principal"] != metadata["principal"]
+            or metadata["provider_id"] != ref.provider_id
+            or metadata["revision"] != ref.revision
+            or metadata["observed_at"] != to_text(ref.observed_at)
+            or metadata["chars"] is None
+            or not 1 <= metadata["chars"] <= 16384
+            or metadata["bytes"] > 65536
+            or metadata["has_nul"]
+            or ref.span_end > metadata["chars"]
+        ):
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "support is outside bounded context")
     row = conn.execute(
         "SELECT e.*, b.body, c.state AS current_state, c.generation AS current_generation,"
         " c.provider_principal AS current_principal"

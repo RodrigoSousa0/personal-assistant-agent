@@ -7,7 +7,7 @@ from datetime import datetime
 
 from pa.core.canonical import canonical_json, payload_hash
 from pa.core.clock import Clock, ensure_utc
-from pa.core.ids import EntityId, FactId, new_id
+from pa.core.ids import ConnectionId, EntityId, FactId, new_id
 from pa.core.models import (
     EntityReference,
     FactAssertion,
@@ -154,7 +154,17 @@ class FactService:
         *,
         valid_at: datetime,
         known_at: datetime,
+        connection_ids: tuple[ConnectionId, ...] | None = None,
     ) -> FactQueryResult:
+        """Optionally project only bounded, current support from selected context sources.
+
+        Unscoped D4.2 historical queries retain their original uncertainty semantics.
+        Scoped omissions remain visible and cannot uncover superseded values.
+        """
+        if connection_ids is not None and (
+            not 1 <= len(connection_ids) <= 8 or len(set(connection_ids)) != len(connection_ids)
+        ):
+            raise PaError(ErrorCategory.INVALID_INPUT, "fact context requires 1-8 unique sources")
         try:
             valid_at, known_at = ensure_utc(valid_at), ensure_utc(known_at)
         except ValueError as exc:
@@ -173,7 +183,7 @@ class FactService:
                 raise PaError(
                     ErrorCategory.BUDGET_EXHAUSTED, "fact slot query exceeds mutation limit"
                 )
-            return self._project(conn, ctx, rows, valid_at)
+            return self._project(conn, ctx, rows, valid_at, connection_ids)
 
     @staticmethod
     def _project(
@@ -181,12 +191,14 @@ class FactService:
         ctx: TrustedContext,
         rows: list[sqlite3.Row],
         valid_at: datetime,
+        connection_ids: tuple[ConnectionId, ...] | None = None,
     ) -> FactQueryResult:
         assertions: list[FactAssertion] = []
         definite: dict[FactId, bytes] = {}
         suppressed: set[FactId] = set()
         uncertain_changes: set[FactId] = set()
         revision = 0
+        truncated = False
         for row in rows:
             revision = max(revision, row["revision"])
             fact_id = FactId(row["fact_id"])
@@ -207,9 +219,12 @@ class FactService:
             fresh = True
             try:
                 for ref in delta.evidence:
-                    _, source_fresh = validate_evidence(conn, ctx, ref, publishing=False)
+                    _, source_fresh = validate_evidence(
+                        conn, ctx, ref, publishing=False, connection_ids=connection_ids
+                    )
                     fresh = fresh and source_fresh
             except PaError:
+                truncated = truncated or connection_ids is not None
                 suppressed.update(targets)
                 uncertain_changes.add(fact_id)
                 continue
@@ -258,4 +273,6 @@ class FactService:
             status = FactQueryStatus.SUPPORTED
         else:
             status = FactQueryStatus.MISSING
-        return FactQueryResult(status=status, assertions=selected, revision=revision)
+        return FactQueryResult(
+            status=status, assertions=selected, revision=revision, truncated=truncated
+        )
