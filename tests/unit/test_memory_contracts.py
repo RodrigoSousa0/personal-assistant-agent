@@ -10,6 +10,32 @@ from pydantic import ValidationError
 from pa.core import models
 
 
+def delta(**changes: object) -> models.FactDelta:
+    stamp = datetime(2026, 10, 23, tzinfo=UTC)
+    data: dict[str, object] = {
+        "mutation_key": "synthetic_change",
+        "subject_id": "entity_a",
+        "predicate": "place",
+        "operation": "assert",
+        "value": "synthetic room",
+        "authority": "source",
+        "effective": {"uncertain": False, "start": stamp},
+        "observed_at": stamp,
+        "evidence": [
+            {
+                "source_event_id": "event_a",
+                "revision": "r1",
+                "provider_id": "message_a",
+                "span_start": 0,
+                "span_end": 4,
+                "observed_at": stamp,
+            }
+        ],
+        "expected_revision": 0,
+    }
+    return models.FactDelta.model_validate(data | changes)
+
+
 def test_memory_records_are_shared_core_contracts() -> None:
     for name in (
         "Entity",
@@ -26,35 +52,51 @@ def test_memory_records_are_shared_core_contracts() -> None:
 
 
 def test_fact_delta_rejects_empty_retraction_and_float_value() -> None:
-    assert hasattr(models, "FactDelta"), "missing shared memory contract: FactDelta"
-    common = {
-        "mutation_key": "synthetic_change",
-        "subject_id": "entity_a",
-        "predicate": "place",
-        "effective": {"uncertain": False, "start": datetime(2026, 10, 23, tzinfo=UTC)},
-        "observed_at": datetime(2026, 10, 23, tzinfo=UTC),
-        "evidence": [],
-        "expected_revision": 0,
-    }
     with pytest.raises(ValidationError):
-        models.FactDelta(**common, operation="retract", value=None)
+        delta(operation="retract", value=None)
     with pytest.raises(ValidationError):
-        models.FactDelta(**common, operation="assert", value=1.25)
+        delta(value=1.25)
 
 
 def test_fact_delta_requires_evidence_and_a_nonempty_definite_interval() -> None:
-    assert hasattr(models, "FactDelta"), "missing shared memory contract: FactDelta"
     stamp = datetime(2026, 10, 23, tzinfo=UTC)
-    common = {
-        "mutation_key": "synthetic_change",
-        "subject_id": "entity_a",
-        "predicate": "place",
-        "effective": {"uncertain": False, "start": stamp, "end": stamp},
-        "observed_at": stamp,
-        "evidence": [],
-        "expected_revision": 0,
-        "operation": "assert",
-        "value": "synthetic room",
-    }
     with pytest.raises(ValidationError):
-        models.FactDelta(**common)
+        delta(evidence=[])
+    with pytest.raises(ValidationError):
+        delta(effective={"uncertain": False, "start": stamp, "end": stamp})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "synthetic room",
+        {"amount_minor": 125, "currency": "EUR"},
+        {"uncertain": True, "label": "next meeting"},
+        {"entity_id": "entity_b"},
+    ],
+)
+def test_fact_values_roundtrip_without_losing_type_or_uncertainty(value: object) -> None:
+    change = delta(value=value)
+    restored = models.FactDelta.model_validate_json(change.model_dump_json())
+    assert restored == change
+    assert restored.value == change.value
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"expected_revision": True},
+        {"expected_revision": -1},
+        {"owner_id": "foreign"},
+        {"authority": "candidate", "supersedes": ["fact_a"]},
+        {"supersedes": ["fact_a", "fact_a"]},
+        {"effective": {"uncertain": False}},
+        {"observed_at": "2026-10-23T00:00:00"},
+        {"observed_at": "2026-10-22T00:00:00Z"},
+    ],
+)
+def test_invalid_fact_commands_cannot_reinterpret_authority_or_time(
+    changes: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        delta(**changes)
