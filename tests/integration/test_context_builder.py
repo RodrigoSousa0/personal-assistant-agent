@@ -536,6 +536,38 @@ def test_oversized_fact_support_is_not_hydrated_into_context(tmp_path: Path) -> 
         assert result.facts[0].truncated
 
 
+@pytest.mark.parametrize("defect", ("oversized", "unselected"))
+def test_fact_support_is_filtered_before_python_body_hydration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    defect: str,
+) -> None:
+    import pa.memory.evidence as validation
+
+    with world(tmp_path) as w:
+        body = "unique guarded support " + ("x" * 16385 if defect == "oversized" else "bounded")
+        ref = w.source("guarded", body, connection_id=DENIED if defect == "unselected" else CID)
+        w.assert_fact("guard_assertion", evidence=(ref,))
+        original = validation.content_hash
+        seen: list[str] = []
+
+        def record(text: str) -> str:
+            seen.append(text)
+            return original(text)
+
+        monkeypatch.setattr(validation, "content_hash", record)
+        result = w.build(
+            w.request(
+                ContextCondition.B1,
+                fact_queries=(FactQuery(subject_id=w.subject, predicate="destination"),),
+            )
+        )
+        assert body not in seen
+        assert result.facts[0].assertions == ()
+        assert result.facts[0].status is FactQueryStatus.UNCERTAIN
+        assert result.truncated
+
+
 @pytest.mark.parametrize("change", ("paused", "generation", "principal", "revision", "provider"))
 def test_fact_support_requires_current_exact_source_metadata(tmp_path: Path, change: str) -> None:
     with world(tmp_path) as w:
@@ -710,6 +742,40 @@ def test_relation_fanout_and_total_slot_caps_are_visible(
         assert len({subject for subject, _ in queried if subject != w.subject}) <= 4
         assert len(result.facts) <= 8
         assert result.truncated
+
+
+def test_initial_target_query_does_not_hide_a_different_related_predicate(tmp_path: Path) -> None:
+    with world(tmp_path) as w:
+        company = (
+            IdentityService(w.store, w.clock)
+            .create_entity(context(), "Synthetic Company")
+            .entity_id
+        )
+        w.assert_fact("employment", predicate="employer", value=EntityReference(entity_id=company))
+        w.assert_fact("company_city", subject_id=company, predicate="city", value="north")
+        w.assert_fact("company_deadline", subject_id=company, predicate="deadline", value="Friday")
+        root_query = FactQuery(subject_id=w.subject, predicate="employer")
+        root_only = w.build(
+            w.request(
+                ContextCondition.B1,
+                fact_queries=(root_query,),
+                related_predicates=("deadline",),
+            )
+        )
+        with_city = w.build(
+            w.request(
+                ContextCondition.B1,
+                fact_queries=(root_query, FactQuery(subject_id=company, predicate="city")),
+                related_predicates=("deadline",),
+            )
+        )
+        for result in (root_only, with_city):
+            deadlines = [
+                f for f in result.facts if f.subject_id == company and f.predicate == "deadline"
+            ]
+            assert len(deadlines) == 1
+            assert deadlines[0].assertions[0].value == "Friday"
+            assert not result.truncated
 
 
 def test_fact_mutation_after_fact_read_invalidates_selection(

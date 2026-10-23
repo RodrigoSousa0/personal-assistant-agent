@@ -520,6 +520,7 @@ class FactQueryResult(Record):
     status: FactQueryStatus
     assertions: tuple[FactAssertion, ...] = ()
     revision: NonNegativeInt
+    truncated: bool = False
 
 
 class ContextCondition(StrEnum):

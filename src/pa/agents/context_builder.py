@@ -283,7 +283,9 @@ class ContextBuilder:
     def _facts(self, ctx: TrustedContext, request: ContextRequest) -> tuple[FactContext, ...]:
         service = FactService(self._store, self._clock)
         slots = [self._fact_slot(service, ctx, request, query) for query in request.fact_queries]
-        visited = {query.subject_id for query in request.fact_queries}
+        # Initial slots do not exhaust an entity's other requested predicates. Only
+        # deduplicate targets here; the slot set below handles subject/predicate repeats.
+        visited: set[EntityId] = set()
         targets: list[EntityId] = []
         capped = False
         for slot in slots:
@@ -346,6 +348,7 @@ class ContextBuilder:
             query.predicate,
             valid_at=request.valid_at,
             known_at=request.cutoff,
+            connection_ids=request.connection_ids,
         )
         allowed: list[FactAssertion] = []
         with self._store.db.reader() as conn:
@@ -370,7 +373,11 @@ class ContextBuilder:
                 except PaError:
                     continue
                 allowed.append(assertion)
-        truncated = len(allowed) != len(result.assertions) or len(allowed) > MAX_ASSERTIONS
+        truncated = (
+            result.truncated
+            or len(allowed) != len(result.assertions)
+            or len(allowed) > MAX_ASSERTIONS
+        )
         status = result.status
         if truncated and status is FactQueryStatus.SUPPORTED:
             status = FactQueryStatus.UNCERTAIN
