@@ -102,6 +102,13 @@ async def _process(
             if command is not None:
                 linker.create_or_link(ctx, command)
             return store.jobs.complete(ctx, job.job_id, worker_id, JobState.SUCCEEDED, clock.now())
+        stage = "recovery"
+        if budget.calls_used > 0:
+            # Missing terminal output leaves elapsed time and repair phase unrecoverable.
+            raise PaError(
+                ErrorCategory.BUDGET_EXHAUSTED,
+                "prior triage attempt has no reusable completed result; recovery stopped",
+            )
         if context.new:
             agent = Agent(
                 model,

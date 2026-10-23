@@ -514,3 +514,81 @@ async def test_valid_response_after_active_budget_exhaustion_cannot_publish(stor
     assert jobs[0].state is JobState.FAILED
     persisted = repo.get(ctx(), budget.episode_id)
     assert persisted is not None and persisted.active_ms_used == 120075
+
+
+@pytest.mark.anyio
+async def test_interrupted_elapsed_charge_fails_closed_after_re_lease(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    job = store.jobs.list_jobs(ctx())[0]
+    repo = EpisodeRepository(store.db)
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    linker = Linker()
+
+    def interrupted_save(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("synthetic interruption before elapsed-time persistence")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EpisodeRepository, "save", interrupted_save)
+        with pytest.raises(RuntimeError, match="synthetic interruption"):
+            await run(
+                store,
+                [answer()],
+                clock=clock,
+                linker=linker,
+                during=lambda: clock.advance(timedelta(seconds=59)),
+            )
+    persisted = repo.get(ctx(), episode_id_for_job(job.job_id))
+    assert persisted is not None
+    assert (persisted.calls_used, persisted.repairs_used, persisted.active_ms_used) == (1, 0, 0)
+    assert not linker.commands and not records(store)
+    clock.advance(timedelta(minutes=6))
+    jobs, recovered, calls = await run(store, [answer()], clock=clock)
+    assert not calls
+    assert not recovered.commands
+    assert jobs[0].state is JobState.FAILED
+    failure = records(store)[0].outcome
+    assert failure.status == "budget_exhausted"
+    assert failure.failure_stage == "recovery"
+    assert failure.failure is not None
+    assert failure.failure.category == "budget_exhausted"
+    assert failure.model_calls == 0
+    assert repo.get(ctx(), persisted.episode_id) == persisted
+
+
+@pytest.mark.anyio
+async def test_interrupted_terminal_schema_failure_cannot_restart_initial_attempt(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    job = store.jobs.list_jobs(ctx())[0]
+    repo = EpisodeRepository(store.db)
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    linker = Linker()
+
+    def interrupted_record(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("synthetic interruption before terminal-run persistence")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RunRepository, "record", interrupted_record)
+        with pytest.raises(RuntimeError, match="synthetic interruption"):
+            await run(store, ["{}"], clock=clock, linker=linker)
+    persisted = repo.get(ctx(), episode_id_for_job(job.job_id))
+    assert persisted is not None
+    assert (persisted.calls_used, persisted.repairs_used, persisted.active_ms_used) == (3, 2, 375)
+    assert not linker.commands and not records(store)
+    clock.advance(timedelta(minutes=6))
+    jobs, recovered, calls = await run(store, [answer()], clock=clock)
+    assert not calls
+    assert not recovered.commands
+    assert jobs[0].state is JobState.FAILED
+    failure = records(store)[0].outcome
+    assert failure.status == "budget_exhausted"
+    assert failure.failure_stage == "recovery"
+    assert failure.failure is not None
+    assert failure.failure.category == "budget_exhausted"
+    assert failure.model_calls == 0
+    assert repo.get(ctx(), persisted.episode_id) == persisted
