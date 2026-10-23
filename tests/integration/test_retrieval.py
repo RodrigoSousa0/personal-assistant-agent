@@ -507,3 +507,16 @@ def test_direct_read_accepts_twenty_bounded_triggers(world: World) -> None:
     assert len(result.excerpts) == 20
     assert result.index_status is IndexStatus.COMPLETE
     assert not result.truncated
+
+
+def test_direct_read_available_trigger_ignores_unused_unavailable_connection(world: World) -> None:
+    event = world.source("available_trigger")
+    missing = ConnectionId("missing_selected_connection")
+    result = retriever(world).read(
+        context(), (event.event_id,), connection_ids=(CID, missing), cutoff=T0
+    )
+    assert result.index_status is IndexStatus.COMPLETE
+    assert result.unavailable_connection_ids == (missing,)
+    assert result.candidate_ids == (event.event_id,)
+    assert len(result.excerpts) == 1
+    assert not result.truncated

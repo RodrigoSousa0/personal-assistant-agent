@@ -303,8 +303,9 @@ class EvidenceRetriever:
     ) -> EvidenceSearchResult:
         """Read requested canonical triggers in order, without requiring any derived index.
 
-        Here completeness describes requested canonical availability; indexed_count is zero
-        because the direct path does not consume FTS or retrieval_documents.
+        Here completeness describes requested canonical availability. Unused unavailable
+        connections remain diagnostic only. indexed_count is zero because the direct path
+        does not consume FTS or retrieval_documents.
         """
         ids = _TRIGGERS.validate_python(tuple(event_ids))
         connections = _CONNECTIONS.validate_python(tuple(connection_ids))
@@ -337,7 +338,7 @@ class EvidenceRetriever:
             owner_epoch=epoch,
             excerpts=excerpts,
             candidate_ids=tuple(EventId(row["event_id"]) for row in candidates),
-            index_status=_status(stale=stale, incomplete=readable != len(ids) or bool(unavailable)),
+            index_status=_status(stale=stale, incomplete=readable != len(ids)),
             eligible_count=eligible,
             indexed_count=0,
             unavailable_connection_ids=unavailable,
