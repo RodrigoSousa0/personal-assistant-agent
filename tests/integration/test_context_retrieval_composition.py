@@ -40,9 +40,11 @@ NOW = datetime(2026, 10, 23, 12, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("condition", list(ContextCondition))
+@pytest.mark.parametrize("unavailable_history_source", [False, True])
 def test_default_context_builder_composes_sqlite_retrieval_and_facts(
     tmp_path: Path,
     condition: ContextCondition,
+    unavailable_history_source: bool,
 ) -> None:
     from pa.agents.context_builder import ContextBuilder
 
@@ -120,7 +122,11 @@ def test_default_context_builder_composes_sqlite_retrieval_and_facts(
             ctx,
             ContextRequest(
                 condition=condition,
-                connection_ids=(connection_id,),
+                connection_ids=(
+                    (connection_id, ConnectionId("synthetic_unavailable"))
+                    if unavailable_history_source
+                    else (connection_id,)
+                ),
                 trigger_event_ids=(events[0].event_id,),
                 cutoff=NOW,
                 valid_at=NOW,
