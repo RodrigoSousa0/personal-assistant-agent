@@ -223,3 +223,30 @@ milestone, delivery status, recovery lesson and Rodrigo-only scope) and `00-meta
 clarifications were preserved. Required maintenance: `index: 0 files updated`,
 `index: 0 files would change`; `lint: 483 notes · 0 errors · 5 warnings · 81 info`, report
 `00-meta/reports/lint-2026-10-23.md`. Existing length warnings are not application test failures.
+
+## R1 — pinned upstream source reuse, 23 October 2026
+
+Reviewed current Hermes and Odysseus source, then adapted small mechanisms rather than replacing
+this repository's tested source/obligation core. New `pa.agents.context_budget` uses Odysseus
+reserve/window arithmetic behind an explicit8192/6144/1024/1024 profile; triage input admission
+and generation now share that profile. New `pa.skills.context` uses Hermes compact summaries and
+content-digest repeat suppression behind immutable owner pins, bounded catalogs, explicit
+post-admission acknowledgement and per-instance/generation reset. It is a read-only D7 primitive,
+not an active learned-skill registry or model-visible planner integration.
+
+Source commits, exact licenses, local modifications and hashes: `docs/upstream-reuse.md`,
+`docs/upstream-provenance.toml`, `THIRD_PARTY_NOTICES.md`, `licenses/`. Rodrigo explicitly authorized
+Odysseus copying after the license discussion and said the project will not be distributed.
+No runtime dependency, lockfile, schema, permission policy or provider integration was added.
+
+Branch verification: **642 offline tests passed, 1 platform skip, 4 local-model tests deselected**;
+ruff check/format and pyright clean. Independent patch review found no remaining material issues.
+Detailed red/green and environment evidence is in `docs/slices/R1-upstream-reuse.md`. Existing
+synthetic credits remain; this does not complete D4/D5/D7 or establish a measured improvement.
+
+The 23 October BigBrain plan rebalance is now filed: shared capabilities determine the build order,
+schedule/deadline cases are the proposed main demonstration, and final evaluation is balanced
+across schedule/deadline/bill/research-travel (10 cases each; same40/200 totals). The prior entry's
+case-mix planning TODO is resolved. Current execution remains Rodrigo-owned work only; Andrei's
+remaining packages/S6 are not started. Next core work remains identity/temporal facts and the
+remaining context/correction/repair slice; future D5/D7 callers consume these loading/budget seams.

@@ -1,0 +1,72 @@
+# Pinned upstream reuse
+
+Reviewed 23 October 2026. The user requested copying useful Hermes and Odysseus code to simplify
+development, and explicitly authorized Odysseus copying after the license distinction was explained.
+The source checkouts were inspected as data; no upstream installer, full harness or provider was run.
+
+## Reused code
+
+| Source / immutable version | Selected source | Local adaptation | License |
+|---|---|---|---|
+| [Hermes](https://github.com/NousResearch/hermes-agent/tree/bf0203a794a07aac3ff764972ab9087baa4e4f4e) | [`agent/skill_utils.py:839–856`](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/agent/skill_utils.py#L839-L856), [`tools/skills_tool_dedup.py:28–57`](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/tools/skills_tool_dedup.py#L28-L57) | `src/pa/skills/context.py`: compact metadata index, selected content, content-hash repeat suppression; trusted immutable owner pins, episode-local bounded state, explicit admission and reset | [MIT](../licenses/Hermes-MIT.txt), Copyright (c) 2025 Nous Research |
+| [Odysseus](https://github.com/odysseus-dev/odysseus/tree/01566b158e627748f70ac402571f2f78241fb6f9) | [`src/context_budget.py:75–106`](https://github.com/odysseus-dev/odysseus/blob/01566b158e627748f70ac402571f2f78241fb6f9/src/context_budget.py#L75-L106) | `src/pa/agents/context_budget.py`: input-plus-response-reserve arithmetic with strict explicit profiles and a separate safety reservation; used by triage admission and generation | [AGPL-3.0](../licenses/Odysseus-AGPL-3.0.txt); upstream README specifies AGPL-3.0-or-later |
+
+The local modules are adapted source, not verbatim copies. They preserve the mechanisms without
+importing either harness. Source/license file hashes and modifications are in
+`docs/upstream-provenance.toml`. The applicable notices remain attached to the reused portions;
+this record does not invent a license grant from us for unrelated upstream work.
+
+## What simplifies the architecture
+
+1. **One prompt policy:** triage's input admission and generation output reserve come from the same
+   frozen profile. The measured profile stays 8192 total = 6144 input + 1024 output + 1024 safety.
+   Instructions, schema, repair text and selected skill content still count toward input. A byte
+   estimate is conservative admission evidence, not accurate tokenization or a new capacity test.
+2. **One progressive skill seam:** trusted registry code constructs a bounded immutable skill context;
+   the context builder sees summaries, selects a body, validates prompt admission, then acknowledges
+   that exact full body. A failed admission cannot mark it present. A per-instance ID and generation
+   reject admissions from another context or before a reset; any prune/rebuild clears the seen set.
+   This removes the need to copy filesystem discovery, plugin setup, secrets,
+   process-global registries or generated-code execution into the planner.
+3. **Keep canonical state:** existing source/window/obligation stores, the cumulative episode budget,
+   deterministic slot service and future gateway remain authoritative. A file-backed memory store
+   or upstream task loop is not a second responsibility database.
+
+The skill component is a tested D7 loading primitive. It is not yet wired to an active skill registry
+or model-visible planner tool; it does not validate candidate quality, activate skills or establish
+that the model learns or becomes faster. The future D7/D5 caller must enforce owner/active-version
+selection, use the shared prompt budget and explicitly wire admission/reset lifecycle. Source
+hash checks alone do not establish trust in a candidate's instructions.
+
+## Reviewed alternatives and reasons for selective reuse
+
+- Hermes still sets `MINIMUM_CONTEXT_LENGTH = 64_000` in `agent/model_metadata.py:274` and guards
+  tool-enabled Ollama use in `agent/conversation_loop.py:422–449`. Retain the independently measured
+  compact core; removing a guard is not evidence the whole Hermes harness works at 8k.
+- Hermes's full `skill_view` defaults to preprocessing and may ensure declared dependencies
+  (`tools/skills_tool.py:592–680`). The project loader is a pure read of already pinned assets and
+  never imports that installer/preprocessor path. Its scanner also follows links and collects
+  matches without this project's bounds; no scanner was copied.
+- Hermes bounded profile snapshots, original-evidence recall, change gates and delivery ledgers
+  inform D4/D6, but their schemas and mutation/permission semantics do not replace ours. Existing
+  change-gate/storage work is kept rather than rebuilt. Session search now bounds individual
+  outputs; those limits do not establish our owner/time/retention/global-context contract.
+- Odysseus's agent loop combines many domain/UI/provider behaviors and can configure unlimited
+  rounds (`src/agent_loop.py:25731–25745`). This project retains eight model calls/120 seconds per
+  cumulative episode, no hosted fallback and one GPU queue. No loop, routes, UI, service process,
+  memory database or automatic background action was imported.
+- Odysseus's default-budget auto sentinel and 85% scaling are not copied. Its actual small-window
+  loop also applies a 40% cap (`src/agent_loop.py:23964–23973`); that is upstream policy, not a new
+  measurement or recommendation for our local model. Our explicit output/safety limits remain.
+
+## Source tests versus local proof
+
+Source inspection included Hermes `tests/tools/test_skill_view_dedup.py` and Odysseus
+`tests/test_context_budget.py`, `tests/test_generation_budget.py` and budget-related loop callers.
+They identify relevant failure cases; their full suites were not run and are not project evidence.
+Our focused suites exercise valid/invalid profiles, output-reserve consistency, metadata-only
+indexing, owner/digest/size checks, per-episode isolation, repeated reads, failed admission and reset.
+Existing triage fixtures must also pass. Full local results belong in the R1 brief/delivery ledger.
+
+No empirical productivity improvement, final study result, live-account coverage or complete D7
+delivery follows from these source adaptations. No new dependency or lockfile change was required.

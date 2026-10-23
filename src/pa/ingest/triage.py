@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.core.clock import OWNER_TIMEZONE
 from pa.core.models import (
     Commitment,
@@ -102,7 +103,7 @@ def fit_context(context: TriageContext, *, repair: bool = False) -> tuple[Triage
         raise PaError(ErrorCategory.INVALID_INPUT, "no retained new messages")
     while True:
         prompt, estimate = render_and_estimate(context, repair=repair)
-        if estimate <= 6144:
+        if estimate <= TRIAGE_BUDGET.input_limit:
             return context, prompt, estimate
         if not context.earlier:
             raise PaError(ErrorCategory.INVALID_INPUT, "triage context exceeds input budget")

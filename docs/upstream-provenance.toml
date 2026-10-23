@@ -1,0 +1,50 @@
+review_date = "2026-10-23"
+mode = "selected adapted source; no full harness dependency"
+
+[[sources]]
+name = "hermes"
+repository = "https://github.com/NousResearch/hermes-agent"
+commit = "bf0203a794a07aac3ff764972ab9087baa4e4f4e" # pragma: allowlist secret - public Git commit ID
+license = "MIT"
+license_file = "licenses/Hermes-MIT.txt"
+license_sha256 = "821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6" # pragma: allowlist secret - public license digest
+
+[[sources.source_files]]
+path = "agent/skill_utils.py"
+sha256 = "cb1996a2ef7f52f075f1a45fa64eee4ea9f332b9910da4ecc123ce0ead79fb46" # pragma: allowlist secret - public upstream content digest
+
+[[sources.source_files]]
+path = "tools/skills_tool_dedup.py"
+sha256 = "f2aa946fce0f372f83bd0d3fe6573a0499da25d025081ef8109fddacb03d9977" # pragma: allowlist secret - public upstream content digest
+
+[[sources.source_files]]
+path = "tests/tools/test_skill_view_dedup.py"
+sha256 = "10a6d882262ca020a91bd1b50bb8cede786fface43958e2248626461d334b517" # pragma: allowlist secret - public upstream content digest
+
+[[sources.adapted_files]]
+path = "src/pa/skills/context.py"
+sha256 = "cfac6c6025330dcd9721ca371eb895dab94fd7bda5831d908ee949b0fa389a85" # pragma: allowlist secret - local source content digest
+
+[[sources]]
+name = "odysseus"
+repository = "https://github.com/odysseus-dev/odysseus"
+commit = "01566b158e627748f70ac402571f2f78241fb6f9" # pragma: allowlist secret - public Git commit ID
+license = "AGPL-3.0-or-later"
+license_file = "licenses/Odysseus-AGPL-3.0.txt"
+license_sha256 = "d8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee" # pragma: allowlist secret - public license digest
+
+[[sources.source_files]]
+path = "src/context_budget.py"
+sha256 = "a39b1c7a0bbe6084b8bdb7ff09fdad5e778539850b63c9e1122fb6538b519b27" # pragma: allowlist secret - public upstream content digest
+
+[[sources.source_files]]
+path = "src/generation_budget.py"
+sha256 = "ac3fdcebbfe48af7cf7b4153b33e15046f3cf292ae6f3382b84a76d5bfc96591" # pragma: allowlist secret - public upstream content digest
+
+[[sources.source_files]]
+path = "tests/test_context_budget.py"
+sha256 = "5ef219cdcf7b0518fdc05de150b58cee3e9037b93f8b818139a36c21e36f3c3a" # pragma: allowlist secret - public upstream content digest
+
+[[sources.adapted_files]]
+path = "src/pa/agents/context_budget.py"
+sha256 = "4ca165dd93b0fe8808f42f0f1721fd708aa3cbbd7e5076fff039ac6d68341fb3" # pragma: allowlist secret - local source content digest

@@ -12,6 +12,7 @@ from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage, UsageLimits
 
+from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.agents.llm import role_settings
 from pa.core.clock import Clock
 from pa.core.ids import RunId, new_id
@@ -140,7 +141,9 @@ async def _process(
                         result = await agent.run(
                             prompt,
                             model_settings=role_settings(
-                                thinking=False, max_tokens=1024, timeout_s=timeout
+                                thinking=False,
+                                max_tokens=TRIAGE_BUDGET.output_tokens,
+                                timeout_s=timeout,
                             ),
                             usage_limits=UsageLimits(request_limit=1),
                             usage=call_usage,
