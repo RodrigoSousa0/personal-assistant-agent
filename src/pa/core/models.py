@@ -27,6 +27,7 @@ from pydantic import (
     model_validator,
 )
 
+from pa.core.canonical import content_hash as hash_content
 from pa.core.canonical import stable_key
 from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import (
@@ -519,6 +520,224 @@ class FactQueryResult(Record):
     status: FactQueryStatus
     assertions: tuple[FactAssertion, ...] = ()
     revision: NonNegativeInt
+
+
+class ContextCondition(StrEnum):
+    """Trusted experiment configuration; never selected by source/model content."""
+
+    C0 = "C0"
+    B0 = "B0"
+    B1 = "B1"
+    B2 = "B2"
+    B3 = "B3"
+
+    @property
+    def allows_history(self) -> bool:
+        return self is not ContextCondition.C0
+
+    @property
+    def allows_temporal(self) -> bool:
+        return self in (ContextCondition.B1, ContextCondition.B3)
+
+
+class IndexStatus(StrEnum):
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
+    STALE = "stale"
+
+
+def _unique_values[T](values: tuple[T, ...]) -> tuple[T, ...]:
+    if len(set(values)) != len(values):
+        raise ValueError("duplicate identifiers are not allowed")
+    return values
+
+
+SelectedConnections = Annotated[
+    tuple[ConnectionId, ...], Field(min_length=1, max_length=8), AfterValidator(_unique_values)
+]
+TriggerIds = Annotated[
+    tuple[EventId, ...], Field(min_length=1, max_length=20), AfterValidator(_unique_values)
+]
+ExactIds = Annotated[tuple[EventId, ...], Field(max_length=16), AfterValidator(_unique_values)]
+
+
+class RetrievalQuery(Record):
+    connection_ids: SelectedConnections
+    cutoff: UtcDatetime
+    since: UtcDatetime | None = None
+    query: Annotated[str, Field(max_length=256)] = ""
+    exact_event_ids: ExactIds = ()
+    limit: Annotated[StrictInt, Field(ge=1, le=8)] = 8
+    excerpt_chars: Annotated[StrictInt, Field(ge=1, le=512)] = 512
+    max_excerpt_bytes: Annotated[StrictInt, Field(ge=1, le=4096)] = 4096
+
+    @model_validator(mode="after")
+    def _valid_query(self) -> Self:
+        if not self.query.strip() and not self.exact_event_ids:
+            raise ValueError("retrieval needs query text or exact identifiers")
+        if self.since is not None and self.since > self.cutoff:
+            raise ValueError("retrieval interval is reversed")
+        return self
+
+
+class EvidenceExcerpt(Record):
+    """Original characters from a checked revision, with its source-relative time anchor."""
+
+    evidence: EvidenceRef
+    text: Annotated[str, Field(min_length=1, max_length=512)]
+    connection_id: ConnectionId
+    connection_generation: NonNegativeInt
+    content_hash: Sha256
+    anchor: TemporalAnchor
+    event_kind: EventKind
+
+    @model_validator(mode="after")
+    def _matching_span(self) -> Self:
+        if len(self.text) != self.evidence.span_end - self.evidence.span_start:
+            raise ValueError("excerpt length must match its original source span")
+        return self
+
+
+class EvidenceSearchResult(Record):
+    owner_id: OwnerId
+    owner_epoch: NonNegativeInt
+    excerpts: Annotated[tuple[EvidenceExcerpt, ...], Field(max_length=20)] = ()
+    candidate_ids: Annotated[
+        tuple[EventId, ...], Field(max_length=64), AfterValidator(_unique_values)
+    ] = ()
+    index_status: IndexStatus = IndexStatus.COMPLETE
+    eligible_count: NonNegativeInt = 0
+    indexed_count: NonNegativeInt = 0
+    unavailable_connection_ids: Annotated[tuple[ConnectionId, ...], Field(max_length=8)] = ()
+    truncated: bool = False
+
+    @model_validator(mode="after")
+    def _bounded_supported_excerpts(self) -> Self:
+        ids = tuple(item.evidence.source_event_id for item in self.excerpts)
+        _unique_values(ids)
+        if not set(ids) <= set(self.candidate_ids):
+            raise ValueError("selected evidence must come from the candidate set")
+        if sum(len(item.text.encode("utf-8")) for item in self.excerpts) > 4096:
+            raise ValueError("total excerpt bytes exceed the fixed limit")
+        return self
+
+
+class FrozenProfile(Record):
+    """Trusted, pinned profile input; semantic publishing is owned by D4.5."""
+
+    owner_id: OwnerId
+    revision: Annotated[str, Field(min_length=1, max_length=100)]
+    content: Annotated[str, Field(min_length=1, max_length=1024)]
+    content_hash: Sha256
+
+    @model_validator(mode="after")
+    def _content_integrity(self) -> Self:
+        if hash_content(self.content) != self.content_hash:
+            raise ValueError("profile hash does not match its content")
+        return self
+
+
+class FactQuery(Record):
+    subject_id: EntityId
+    predicate: Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class FactContext(Record):
+    subject_id: EntityId
+    predicate: Annotated[str, Field(min_length=1, max_length=100)]
+    status: FactQueryStatus
+    assertions: Annotated[tuple[FactAssertion, ...], Field(max_length=4)] = ()
+    from_relation: bool = False
+    truncated: bool = False
+
+    @model_validator(mode="after")
+    def _supported_slot(self) -> Self:
+        if self.status is FactQueryStatus.SUPPORTED and not self.assertions:
+            raise ValueError("supported context needs an assertion")
+        if any(
+            a.subject_id != self.subject_id or a.predicate != self.predicate
+            for a in self.assertions
+        ):
+            raise ValueError("context assertions must belong to their fact slot")
+        return self
+
+
+class OperationalObligation(Record):
+    """Safety/ledger metadata only: no historical title, answer, due fact or summary."""
+
+    obligation_id: ObligationId
+    state: ObligationState
+    revision: Annotated[StrictInt, Field(ge=1)]
+    source_event_ids: Annotated[tuple[EventId, ...], Field(max_length=20)] = ()
+    safety_dependency_ids: Annotated[tuple[ActionId, ...], Field(max_length=8)] = ()
+
+
+class ContextRequest(Record):
+    condition: ContextCondition
+    connection_ids: SelectedConnections
+    trigger_event_ids: TriggerIds
+    cutoff: UtcDatetime
+    valid_at: UtcDatetime
+    question: Annotated[str, Field(max_length=512)] = ""
+    history_query: Annotated[str, Field(max_length=256)] = ""
+    history_exact_ids: ExactIds = ()
+    history_since: UtcDatetime | None = None
+    history_limit: Annotated[StrictInt, Field(ge=1, le=8)] = 8
+    fact_queries: Annotated[tuple[FactQuery, ...], Field(max_length=8)] = ()
+    related_predicates: Annotated[tuple[Text, ...], Field(max_length=4)] = ()
+    operational: Annotated[tuple[OperationalObligation, ...], Field(max_length=4)] = ()
+    expected_profile_hash: Sha256 | None = None
+
+    @model_validator(mode="after")
+    def _context_cutoff(self) -> Self:
+        if self.history_since is not None and self.history_since > self.cutoff:
+            raise ValueError("history interval is reversed")
+        if len({(q.subject_id, q.predicate) for q in self.fact_queries}) != len(self.fact_queries):
+            raise ValueError("fact queries must be unique")
+        _unique_values(self.related_predicates)
+        return self
+
+
+class ContextSelection(Record):
+    """D4.4a selection, before complete prompt/schema/skill admission in D4.4b."""
+
+    owner_id: OwnerId
+    owner_epoch: NonNegativeInt
+    condition: ContextCondition
+    connection_ids: SelectedConnections
+    cutoff: UtcDatetime
+    valid_at: UtcDatetime
+    question: Annotated[str, Field(max_length=512)] = ""
+    trigger: Annotated[tuple[EvidenceExcerpt, ...], Field(min_length=1, max_length=20)]
+    history: Annotated[tuple[EvidenceExcerpt, ...], Field(max_length=8)] = ()
+    facts: Annotated[tuple[FactContext, ...], Field(max_length=8)] = ()
+    profile: FrozenProfile | None = None
+    operational: Annotated[tuple[OperationalObligation, ...], Field(max_length=4)] = ()
+    candidate_ids: Annotated[tuple[EventId, ...], Field(max_length=64)] = ()
+    history_index_status: IndexStatus | None = None
+    truncated: bool = False
+
+    @model_validator(mode="after")
+    def _condition_and_owner(self) -> Self:
+        if not self.condition.allows_history and (
+            self.history
+            or self.facts
+            or self.profile is not None
+            or self.candidate_ids
+            or self.history_index_status is not None
+        ):
+            raise ValueError("C0 cannot contain historical/profile/temporal context")
+        if not self.condition.allows_temporal and self.facts:
+            raise ValueError("condition cannot contain temporal projections")
+        if self.profile is not None and self.profile.owner_id != self.owner_id:
+            raise ValueError("profile belongs to another owner")
+        if any(a.owner_id != self.owner_id for f in self.facts for a in f.assertions):
+            raise ValueError("fact belongs to another owner")
+        if any(e.connection_id not in self.connection_ids for e in (*self.trigger, *self.history)):
+            raise ValueError("evidence is outside the selected source scope")
+        if any(e.evidence.observed_at > self.cutoff for e in (*self.trigger, *self.history)):
+            raise ValueError("evidence is after the context cutoff")
+        return self
 
 
 class Connection(Record):
