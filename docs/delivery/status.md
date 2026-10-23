@@ -12,7 +12,7 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 (pending Andrei's review), migration 003 `55566f4`; D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic chat adapter, strict owner router, trigger windows (migration 002) `b2528c1` | Live WhatsApp read probe (owner present); echo suppression before D6 |
-| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Contracts v1.4, migration 003, prompt `triage-v1`; D4.3 obligation service integrated at `f2bdb34`, 563 offline pass | D4.1 independent review and integrated S5 replay; broader temporal memory/retrieval still open |
+| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | D4.3 service `f2bdb34`; independently approved D4.1 triage/crash recovery integrated at `563e81b`, 599 offline + 3 local-model pass | D4.6 fixture restart fix and re-review; broader temporal memory/retrieval still open |
 | D5 | Proactive travel research | Rodrigo | not_started | — | — | D3-read, D4 |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
