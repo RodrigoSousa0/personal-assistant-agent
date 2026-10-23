@@ -102,3 +102,18 @@ BEGIN
         WHERE owner_id = NEW.owner_id AND source_event_id = NEW.event_id
     );
 END;
+
+-- Connection forget is a separate entry point from individual body erasure. Purge the new
+-- derivatives here too: current-state read guards alone would expose them after reactivation.
+CREATE TRIGGER forget_connection_memory AFTER UPDATE OF state ON connections
+WHEN NEW.state = 'forgotten'
+BEGIN
+    UPDATE fact_changes SET payload_json = NULL, erased = 1
+    WHERE owner_id = NEW.owner_id AND fact_id IN (
+        SELECT s.fact_id FROM fact_supports s
+        JOIN source_events e ON e.owner_id = s.owner_id AND e.event_id = s.source_event_id
+        WHERE e.owner_id = NEW.owner_id AND e.connection_id = NEW.connection_id
+    );
+    DELETE FROM identity_aliases
+    WHERE owner_id = NEW.owner_id AND connection_id = NEW.connection_id;
+END;

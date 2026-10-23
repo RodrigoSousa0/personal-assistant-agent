@@ -74,12 +74,13 @@ class World:
         observed: datetime = T0,
         owner: OwnerId = OWNER,
         generation: int = 1,
+        connection_id: ConnectionId | None = None,
     ) -> EvidenceRef:
         body = f"Synthetic fact evidence for {key}"
         event = SourceEvent(
             event_id=EventId(f"evt_{key}"),
             owner_id=owner,
-            connection_id=CID if owner == OWNER else ConnectionId("conn_b"),
+            connection_id=connection_id or (CID if owner == OWNER else ConnectionId("conn_b")),
             connection_generation=generation,
             provider_id=f"message_{key}",
             revision="1",
@@ -653,3 +654,102 @@ def test_naive_query_cutoffs_are_typed_invalid_input(tmp_path: Path) -> None:
                     context(), w.subject, "destination", valid_at=valid_at, known_at=known_at
                 )
             assert exc.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_forget_purges_memory_before_reactivation_without_affecting_other_owner(
+    tmp_path: Path,
+) -> None:
+    from pa.memory.identity import IdentityService
+
+    with world(tmp_path) as w:
+        identity = IdentityService(w.store, w.clock)
+        identity.confirm_alias(context(), w.subject, CID, "handle_a", w.ref)
+        first = w.delta()
+        receipt = w.service.apply(context(), first)
+        spare = ConnectionId("conn_spare")
+        w.store.connections.register_connection(
+            context(),
+            Connection(
+                connection_id=spare,
+                owner_id=OWNER,
+                provider="synthetic",
+                provider_principal="principal_a",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            T0,
+        )
+        spare_ref = w.source("spare", connection_id=spare)
+        mixed = w.service.apply(
+            context(),
+            w.delta(
+                mutation_key="mixed",
+                value="south",
+                expected_revision=1,
+                evidence=(w.ref, spare_ref),
+                supersedes=(receipt.fact_id,),
+            ),
+        )
+        w.service.apply(
+            context(),
+            w.delta(
+                mutation_key="independent",
+                value="east",
+                expected_revision=2,
+                evidence=(spare_ref,),
+            ),
+        )
+        other_ref = w.source("other_owner", owner=OTHER)
+        w.service.apply(
+            context(OTHER),
+            w.delta(
+                mutation_key="other",
+                subject_id=w.other_subject,
+                evidence=(other_ref,),
+            ),
+        )
+        w.store.connections.set_connection_state(
+            context(), CID, ConnectionState.FORGOTTEN, w.clock.now()
+        )
+        with w.store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT payload_json, erased FROM fact_changes WHERE fact_id=?",
+                (receipt.fact_id,),
+            ).fetchone()
+            assert tuple(row) == (None, 1), "forget must purge retained memory payloads"
+            assert tuple(
+                conn.execute(
+                    "SELECT payload_json, erased FROM fact_changes WHERE fact_id=?",
+                    (mixed.fact_id,),
+                ).fetchone()
+            ) == (None, 1)
+            assert (
+                conn.execute(
+                    "SELECT target_fact_id FROM fact_supersessions WHERE fact_id=?",
+                    (mixed.fact_id,),
+                ).fetchone()[0]
+                == receipt.fact_id
+            )
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM identity_aliases WHERE owner_id=?", (OWNER,)
+                ).fetchone()[0]
+                == 0
+            )
+        w.store.connections.set_connection_state(
+            context(), CID, ConnectionState.ACTIVE, w.clock.now()
+        )
+        assert values(w.query()) == ("east",)
+        assert identity.resolve_handle(context(), CID, "handle_a") is None
+        assert w.service.apply(context(), first) == receipt
+        result = w.service.query(
+            context(OTHER), w.other_subject, "destination", valid_at=T0, known_at=w.clock.now()
+        )
+        assert values(result) == ("north",)
+    from pa.memory.facts import FactService
+
+    with open_store(tmp_path / "facts.db") as reopened:
+        result = FactService(reopened, w.clock).query(
+            context(), w.subject, "destination", valid_at=T0, known_at=w.clock.now()
+        )
+        assert values(result) == ("east",)

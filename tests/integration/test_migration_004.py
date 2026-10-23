@@ -148,3 +148,22 @@ def test_source_lineage_cannot_cross_owners(tmp_path: Path) -> None:
             conn.execute(
                 "INSERT INTO fact_supports VALUES ('owner_a', 'fact_owner_a', 'event_owner_b')"
             )
+
+
+def test_forget_memory_trigger_rolls_back_with_connection_transition(tmp_path: Path) -> None:
+    with open_store(tmp_path / "memory.db") as store:
+        with store.writer.transaction() as conn:
+            seed_source(conn, "owner_a")
+            seed_memory(conn, "owner_a")
+        with pytest.raises(RuntimeError, match="crash"), store.writer.transaction() as conn:
+            conn.execute("UPDATE connections SET state='forgotten' WHERE owner_id='owner_a'")
+            assert conn.execute("SELECT payload_json FROM fact_changes").fetchone()[0] is None
+            assert conn.execute("SELECT COUNT(*) FROM identity_aliases").fetchone()[0] == 0
+            raise RuntimeError("synthetic crash")
+        with store.db.reader() as conn:
+            assert conn.execute("SELECT state FROM connections").fetchone()[0] == "active"
+            assert conn.execute("SELECT payload_json FROM fact_changes").fetchone()[0] == (
+                "synthetic fact"
+            )
+            assert conn.execute("SELECT COUNT(*) FROM identity_aliases").fetchone()[0] == 1
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
