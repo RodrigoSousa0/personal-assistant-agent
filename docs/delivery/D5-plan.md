@@ -55,10 +55,34 @@ does not complete an assignment, deliver a notice, change Calendar or book trave
 
 ## Verification and continuation
 
+Run `uv run pa fixture d5` from the repository root, or add `--db NEW_PATH` to preserve a fresh
+synthetic database. Existing files are refused. The final `D5_DEMO` reports actual separate
+specialist/MCP calls, cumulative five-call episodes, legal schedule repair, explicit missing
+deadline context, replay without inference, correction invalidation and cancellation of the
+obligation/reminder. No external effect is dispatched. `pa fixture d4` remains its prerequisite
+source/fact/correction/erasure demonstration.
+
+| File | Public seam / role |
+|---|---|
+| `agents/runtime.py` | `NextStepService(store, clock, model).prepare(ctx, handoff)` validates canonical context and publishes `SpecialistPublication`. |
+| `agents/role_tools.py` | Durable call reservations and active-time accounting shared by both roles; required read phase precedes native JSON output. |
+| `mcp_servers/context.py` | Pinned in-process server/transport/descriptors and parameterless scoped reads; actual negotiated protocol is recorded. |
+| `agents/research.py` | Typed observed-offer filtering against admitted availability/busy windows and travel price/stops preferences. Missing coverage abstains. |
+| `obligations/preparations.py` | Current fact/evidence validation inside publication and cached replay fences, including clock-only expiry. |
+| `ops/d5_fixture.py` | Fresh-state demonstration; `seed_d5_workflow` supports one separately selected real-model check. |
+
+Research proposals require an admitted, definite `calendar.available` window covering the flight,
+and reject overlap with known meeting/busy/appointment facts. Canonical slot discovery prevents a
+caller from hiding busy constraints by omitting input queries. Price preferences use `Money`;
+stops preferences use canonical owner text `0`–`3`. These are declared synthetic availability
+facts, not a live multi-calendar completeness proof. D6 still refreshes actual coverage/revisions.
+Clock-only fact expiry, episode cancellation, exceeded final serialization time and failed final
+publication deny output and clear unreleased buffers. Unknown/conflicting busy facts abstain.
+
 Use the repository's four standard checks and separate serialized `local_model` tests. Root
 records exact integrated results in [delivery status](status.md); worker branch results alone
-do not establish completion. Runtime/MCP review and combined acceptance are the current next
-steps while this document is being assembled.
+do not establish completion. Independent review findings and the final combined main checks are
+recorded in the delivery ledger; their exact outputs govern the package status.
 
 D6 must re-read provider revisions and feasibility, get exact owner approval, dispatch through
 the gateway and verify receipts before applying a schedule proposal. Live source/storage gates,
