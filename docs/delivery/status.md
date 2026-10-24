@@ -377,8 +377,9 @@ is disabled for model HTTP traffic.
 **BigBrain:** consulted project hub, development plan, architecture, PRD and execution backlog.
 Updated `30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md` and
 `00-meta/log.md` (`genai-prompt-admission-milestone`), preserving authored changes. Maintenance:
-0 index updates/0 would change; 487 notes, 0 errors, 6 existing warnings, 81 info; generated report
-`00-meta/reports/lint-2026-10-24.md`. Detailed proof/review/rollback:
+1 generated index update/0 files would change; 488 notes, 0 errors, 6 existing warnings, 81 info.
+Maintenance created `00-meta/reports/lint-2026-10-24.md` and regenerated `00-meta/index.md`.
+Detailed proof/review/rollback:
 `docs/slices/D4.4b-prompt-admission.md`. Active human/AI/GPU minutes were unmeasured; the recorded
 checkout-to-verification wall span was 2 h 05 min 14 s including the usage interruption and waits.
 
