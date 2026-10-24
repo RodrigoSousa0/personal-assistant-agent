@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any
 
@@ -272,3 +274,150 @@ def test_preparation_insert_failure_rolls_back_without_buffered_content(world: W
         service(world).prepare(context(), request(world))
     with world.store.db.reader() as conn:
         assert conn.execute("SELECT count(*) FROM preparations").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("location", ["request", "obligation"])
+def test_oversized_source_is_rejected_before_body_hydration(world: World, location: str) -> None:
+    add_obligation(world)
+    extra = world.source("oversized")
+    body = "x" * 16385
+    digest = content_hash(body)
+    with world.store.writer.transaction() as conn:
+        original = conn.execute(
+            "SELECT content_hash FROM source_events WHERE event_id=?", (extra.source_event_id,)
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE source_events SET content_hash=? WHERE event_id=?",
+            (digest, extra.source_event_id),
+        )
+        conn.execute(
+            "UPDATE source_bodies SET content_hash=?,body=? WHERE owner_id=? AND content_hash=?",
+            (digest, body, OWNER, original),
+        )
+        if location == "obligation":
+            conn.execute(
+                "UPDATE obligations SET evidence_json=?",
+                (canonical_json((world.ref, extra)).decode(),),
+            )
+    refs = (world.ref, extra) if location == "request" else (world.ref,)
+    with (
+        reject_large_hydration(world, maximum=16384),
+        pytest.raises(PaError, match="budget_exhausted"),
+    ):
+        service(world).prepare(context(), request(world, evidence=refs))
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_oversized_fact_is_rejected_before_payload_hydration(world: World, pinned: bool) -> None:
+    add_obligation(world)
+    facts = FactService(world.store, world.clock)
+    first = facts.apply(context(), world.delta())
+    oversized = facts.apply(
+        context(), world.delta(mutation_key="oversized", expected_revision=1, value="x" * 32768)
+    )
+    pin = oversized if pinned else first
+    with (
+        reject_large_hydration(world, maximum=32768),
+        pytest.raises(PaError, match="budget_exhausted"),
+    ):
+        service(world).prepare(context(), request(world, fact_pins=(pin,)))
+
+
+def test_obligation_evidence_bytes_are_bounded_before_hydration(world: World) -> None:
+    add_obligation(world)
+    oversized = world.ref.model_copy(update={"url": "x" * 32768})
+    with world.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE obligations SET evidence_json=?", (canonical_json((oversized,)).decode(),)
+        )
+    with (
+        reject_large_hydration(world, maximum=32768),
+        pytest.raises(PaError, match="budget_exhausted"),
+    ):
+        service(world).prepare(context(), request(world))
+
+
+def test_combined_canonical_evidence_work_is_bounded(world: World) -> None:
+    add_obligation(world)
+    with world.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE obligations SET evidence_json=?", (canonical_json((world.ref,) * 64).decode(),)
+        )
+    with pytest.raises(PaError, match="budget_exhausted"):
+        service(world).prepare(context(), request(world))
+
+
+@contextmanager
+def reject_large_hydration(world: World, *, maximum: int) -> Iterator[None]:
+    """Guard real SQLite rows; metadata lengths remain readable without hydrating text."""
+    import sqlite3
+
+    def guarded_row(cursor: sqlite3.Cursor, values: tuple[object, ...]) -> sqlite3.Row:
+        for value in values:
+            if isinstance(value, str):
+                assert len(value.encode("utf-8")) <= maximum, (
+                    "oversized canonical text was hydrated"
+                )
+        return sqlite3.Row(cursor, values)
+
+    original_reader = world.store.db.reader
+
+    @contextmanager
+    def reader() -> Iterator[sqlite3.Connection]:
+        with original_reader() as conn:
+            conn.row_factory = guarded_row
+            yield conn
+
+    with world.store.writer.transaction() as conn:
+        original_factory = conn.row_factory
+        conn.row_factory = guarded_row
+    world.store.db.reader = reader
+    try:
+        yield
+    finally:
+        world.store.db.reader = original_reader
+        with world.store.writer.transaction() as conn:
+            conn.row_factory = original_factory
+
+
+def test_canonical_projection_never_hydrates_oversized_unpinned_source(world: World) -> None:
+    add_obligation(world)
+    facts = FactService(world.store, world.clock)
+    first = facts.apply(context(), world.delta())
+    extra = world.source("other_fact")
+    facts.apply(
+        context(), world.delta(mutation_key="other_fact", expected_revision=1, evidence=(extra,))
+    )
+    body = "x" * 16385
+    digest = content_hash(body)
+    with world.store.writer.transaction() as conn:
+        original = conn.execute(
+            "SELECT content_hash FROM source_events WHERE event_id=?", (extra.source_event_id,)
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE source_events SET content_hash=? WHERE event_id=?",
+            (digest, extra.source_event_id),
+        )
+        conn.execute(
+            "UPDATE source_bodies SET content_hash=?,body=? WHERE owner_id=? AND content_hash=?",
+            (digest, body, OWNER, original),
+        )
+    with reject_large_hydration(world, maximum=16384):
+        proposal = service(world).prepare(context(), request(world, fact_pins=(first,)))
+    assert service(world).get(context(), proposal.proposal_id) == proposal
+
+
+def test_pinned_fact_support_counts_towards_evidence_work_limit(world: World) -> None:
+    add_obligation(world)
+    facts = FactService(world.store, world.clock)
+    pins = tuple(
+        facts.apply(
+            context(),
+            world.delta(
+                mutation_key=f"many_{n}", predicate=f"predicate_{n}", evidence=(world.ref,) * 16
+            ),
+        )
+        for n in range(4)
+    )
+    with pytest.raises(PaError, match="budget_exhausted"):
+        service(world).prepare(context(), request(world, fact_pins=pins))

@@ -9,26 +9,30 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from pa.core.canonical import canonical_json, payload_hash
 from pa.core.clock import Clock, ensure_utc
-from pa.core.ids import new_id
+from pa.core.ids import ConnectionId, EntityId, new_id
 from pa.core.models import (
+    EvidenceRef,
     FactDelta,
     FactOperation,
+    FactQueryResult,
     PreparationRequest,
     PreparedProposal,
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
-from pa.db.obligations import obligation_from_row
 from pa.db.store import Store
 from pa.memory.evidence import validate_evidence
-from pa.memory.facts import FactService
+from pa.memory.facts import MAX_KNOWN_MUTATIONS, FactService
 
 _MAX_PAYLOAD_BYTES = 32768
+_MAX_CANONICAL_BYTES = 32768
+_MAX_EVIDENCE_REFS = 64
+_EVIDENCE = TypeAdapter(tuple[EvidenceRef, ...])
 
 
 class PreparationService:
@@ -142,7 +146,8 @@ class PreparationService:
         if epoch is None or epoch[0] != request.owner_epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "preparation context changed")
         row = conn.execute(
-            "SELECT * FROM obligations WHERE owner_id=? AND obligation_id=?",
+            "SELECT revision,state,length(CAST(evidence_json AS BLOB)) AS evidence_bytes"
+            " FROM obligations WHERE owner_id=? AND obligation_id=?",
             (ctx.owner_id, request.obligation_id),
         ).fetchone()
         if row is None:
@@ -151,28 +156,50 @@ class PreparationService:
             raise PaError(ErrorCategory.STALE_REVISION, "obligation revision changed")
         if row["state"] in ("closed", "cancelled"):
             raise PaError(ErrorCategory.STALE_REVISION, "obligation is no longer open")
+        if row["evidence_bytes"] > _MAX_CANONICAL_BYTES:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "obligation evidence exceeds limit")
+        # Only the checked evidence is needed; due/title/next_action are not hydrated here.
+        evidence_json = conn.execute(
+            "SELECT evidence_json FROM obligations WHERE owner_id=? AND obligation_id=?",
+            (ctx.owner_id, request.obligation_id),
+        ).fetchone()[0]
         try:
-            obligation = obligation_from_row(row)
+            obligation_evidence = _EVIDENCE.validate_json(evidence_json)
         except ValidationError as exc:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "obligation is unavailable") from exc
-        for ref in (*request.evidence, *obligation.evidence):
-            if ref.observed_at > now:
-                raise PaError(ErrorCategory.INVALID_INPUT, "preparation evidence is in the future")
-            validate_evidence(conn, ctx, ref)
+        refs = (*request.evidence, *obligation_evidence)
+        work = len(refs)
+        if work > _MAX_EVIDENCE_REFS:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "preparation evidence work exceeds limit")
+        connection_ids = tuple(
+            dict.fromkeys(self._source_connection(conn, ctx, ref) for ref in request.evidence)
+        )
+        if len(connection_ids) > 8:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "preparation source scope exceeds limit")
+        self._validate_refs(conn, ctx, refs, now, connection_ids)
         if len({pin.fact_id for pin in request.fact_pins}) != len(request.fact_pins):
             raise PaError(ErrorCategory.INVALID_INPUT, "preparation fact pins must be unique")
         declared = {ref.source_event_id for ref in request.evidence}
+        current_slots: dict[tuple[EntityId, str], FactQueryResult] = {}
         for pin in request.fact_pins:
             fact = conn.execute(
-                "SELECT * FROM fact_changes WHERE owner_id=? AND fact_id=?",
+                "SELECT revision,erased,subject_id,predicate,payload_hash,"
+                "length(CAST(payload_json AS BLOB)) AS payload_bytes"
+                " FROM fact_changes WHERE owner_id=? AND fact_id=?",
                 (ctx.owner_id, pin.fact_id),
             ).fetchone()
-            if fact is None or fact["erased"] or fact["payload_json"] is None:
+            if fact is None or fact["erased"] or fact["payload_bytes"] is None:
                 raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "preparation fact is unavailable")
             if fact["revision"] != pin.revision:
                 raise PaError(ErrorCategory.STALE_REVISION, "preparation fact revision changed")
+            if fact["payload_bytes"] > _MAX_CANONICAL_BYTES:
+                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "preparation fact exceeds limit")
+            payload = conn.execute(
+                "SELECT payload_json FROM fact_changes WHERE owner_id=? AND fact_id=?",
+                (ctx.owner_id, pin.fact_id),
+            ).fetchone()[0]
             try:
-                delta = FactDelta.model_validate_json(fact["payload_json"])
+                delta = FactDelta.model_validate_json(payload)
             except ValidationError as exc:
                 raise PaError(
                     ErrorCategory.SOURCE_UNAVAILABLE, "preparation fact is unavailable"
@@ -184,13 +211,20 @@ class PreparationService:
                 or delta.operation is not FactOperation.ASSERT
             ):
                 raise PaError(ErrorCategory.INVALID_INPUT, "preparation fact pins do not match")
-            support = {
-                r[0]
-                for r in conn.execute(
-                    "SELECT source_event_id FROM fact_supports WHERE owner_id=? AND fact_id=?",
-                    (ctx.owner_id, pin.fact_id),
+            work += len(delta.evidence)
+            if work > _MAX_EVIDENCE_REFS:
+                raise PaError(
+                    ErrorCategory.BUDGET_EXHAUSTED, "preparation evidence work exceeds limit"
                 )
-            }
+            support_rows = conn.execute(
+                "SELECT source_event_id FROM fact_supports WHERE owner_id=? AND fact_id=? LIMIT ?",
+                (ctx.owner_id, pin.fact_id, _MAX_EVIDENCE_REFS + 1),
+            ).fetchall()
+            if len(support_rows) > _MAX_EVIDENCE_REFS:
+                raise PaError(
+                    ErrorCategory.BUDGET_EXHAUSTED, "preparation fact support exceeds limit"
+                )
+            support = {r[0] for r in support_rows}
             if (
                 support != {ref.source_event_id for ref in delta.evidence}
                 or not support <= declared
@@ -198,15 +232,83 @@ class PreparationService:
                 raise PaError(
                     ErrorCategory.INVALID_INPUT, "preparation omits canonical fact support"
                 )
-            for ref in delta.evidence:
-                validate_evidence(conn, ctx, ref)
-            # No writes have occurred in this writer transaction. The bounded canonical
-            # projection sees the same committed state while the writer excludes mutations.
-            # Older assertions can remain current after partial or conflicting updates.
-            current = self._facts.query(
-                ctx, delta.subject_id, delta.predicate, valid_at=now, known_at=now
-            )
+            self._validate_refs(conn, ctx, delta.evidence, now, connection_ids)
+            # No writes have occurred. The writer excludes mutations while a bounded
+            # canonical projection reads the same committed state. Older assertions can
+            # remain current after partial or conflicting updates.
+            slot = (delta.subject_id, delta.predicate)
+            if slot not in current_slots:
+                self._preflight_slot(conn, ctx, delta, now)
+                current_slots[slot] = self._facts.query(
+                    ctx,
+                    delta.subject_id,
+                    delta.predicate,
+                    valid_at=now,
+                    known_at=now,
+                    connection_ids=connection_ids,
+                )
+            current = current_slots[slot]
             if not any(
                 a.fact_id == pin.fact_id and a.revision == pin.revision for a in current.assertions
             ):
                 raise PaError(ErrorCategory.STALE_REVISION, "preparation fact is no longer current")
+
+    @staticmethod
+    def _source_connection(
+        conn: sqlite3.Connection, ctx: TrustedContext, ref: EvidenceRef
+    ) -> ConnectionId:
+        metadata = conn.execute(
+            "SELECT e.connection_id,length(b.body) AS chars,length(CAST(b.body AS BLOB)) AS bytes"
+            " FROM source_events e LEFT JOIN source_bodies b"
+            " ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+            " WHERE e.owner_id=? AND e.event_id=?",
+            (ctx.owner_id, ref.source_event_id),
+        ).fetchone()
+        if metadata is None or metadata["chars"] is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "preparation source is unavailable")
+        if metadata["chars"] > 16384 or metadata["bytes"] > 65536:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "preparation source exceeds limit")
+        return ConnectionId(metadata["connection_id"])
+
+    @classmethod
+    def _validate_refs(
+        cls,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        refs: tuple[EvidenceRef, ...],
+        now: datetime,
+        connection_ids: tuple[ConnectionId, ...],
+    ) -> None:
+        for ref in refs:
+            if ref.observed_at > now:
+                raise PaError(ErrorCategory.INVALID_INPUT, "preparation evidence is in the future")
+            if cls._source_connection(conn, ctx, ref) not in connection_ids:
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE, "preparation source is outside scope"
+                )
+            validate_evidence(conn, ctx, ref, connection_ids=connection_ids)
+
+    @staticmethod
+    def _preflight_slot(
+        conn: sqlite3.Connection, ctx: TrustedContext, delta: FactDelta, now: datetime
+    ) -> None:
+        # Apply the scoped FactService caps before its payload read, including on checkouts
+        # predating that service's own equivalent same-snapshot metadata guard.
+        cutoff = to_text(now)
+        metadata = conn.execute(
+            "SELECT length(CAST(payload_json AS BLOB)) AS bytes FROM fact_changes"
+            " WHERE owner_id=? AND subject_id=? AND predicate=? AND recorded_at<=?"
+            " AND observed_at<=? ORDER BY revision LIMIT ?",
+            (
+                ctx.owner_id,
+                delta.subject_id,
+                delta.predicate,
+                cutoff,
+                cutoff,
+                MAX_KNOWN_MUTATIONS + 1,
+            ),
+        ).fetchall()
+        if len(metadata) > MAX_KNOWN_MUTATIONS or any(
+            row["bytes"] is not None and row["bytes"] > _MAX_CANONICAL_BYTES for row in metadata
+        ):
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "preparation fact slot exceeds limit")
