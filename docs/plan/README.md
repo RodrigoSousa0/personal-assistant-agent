@@ -12,6 +12,7 @@ Read in this order:
 
 1. [Current implementation status](../delivery/status.md) — integrated evidence and open gates.
 2. [D4 completion plan and handoff](../delivery/D4-plan.md) — current work, rulings, APIs and checks.
+   [D5 specialist/browser handoff](../delivery/D5-plan.md) continues the same source-to-preparation loop.
 3. [Development plan](development-plan.md) — scope and sequencing; section 24 overrides earlier
    sections. Sections 3.3–3.6 carry the latest context/wiki/personal-skill refinements.
 4. [Requirements / PRD](requirements.md) — stable FR-1–FR-32 and NFR-1–NFR-8 acceptance IDs.

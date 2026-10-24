@@ -13,7 +13,8 @@ one work package (D1–D11) at a time; progress is in
 
 For the full shared plan, requirements, architecture and D1–D11 backlog, start at
 [docs/plan/README.md](docs/plan/README.md). These checked-in snapshots and the
-[D4 handoff](docs/delivery/D4-plan.md) let a teammate continue without BigBrain or this chat.
+[D4 handoff](docs/delivery/D4-plan.md) and [D5 handoff](docs/delivery/D5-plan.md) let a teammate
+continue without BigBrain or this chat.
 
 ## Requirements
 
