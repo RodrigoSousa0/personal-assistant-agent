@@ -33,15 +33,18 @@ class ActiveBudget:
         self.cursor = time.monotonic()
 
     def checkpoint(self) -> None:
-        now = time.monotonic()
-        elapsed = max(0, math.ceil((now - self.cursor) * 1000))
-        self.cursor = now
         with self.store.writer.transaction() as conn:
+            now = time.monotonic()
+            elapsed = max(0, math.ceil((now - self.cursor) * 1000))
+            self.cursor = now
             conn.execute(
                 "UPDATE episodes SET active_ms_used=active_ms_used+?,updated_at=?"
                 " WHERE owner_id=? AND episode_id=?",
                 (elapsed, to_text(self.clock.now()), self.ctx.owner_id, self.episode.episode_id),
             )
+
+    def unsettled_ms(self) -> int:
+        return max(0, math.ceil((time.monotonic() - self.cursor) * 1000))
 
 
 class ChargedRoleModel(WrapperModel):

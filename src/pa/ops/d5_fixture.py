@@ -126,6 +126,9 @@ def stage_d5_source(
     store: Store, ctx: TrustedContext, connection: ConnectionId, key: str, body: str
 ) -> EvidenceRef:
     """Stage one bounded synthetic observation, never private runtime or live provider data."""
+    record = store.connections.get_connection(ctx, connection)
+    if record is None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "synthetic source connection missing")
     event = SourceEvent(
         event_id=EventId(f"evt_d5_{key}"),
         owner_id=ctx.owner_id,
@@ -135,11 +138,11 @@ def stage_d5_source(
         revision="1",
         revision_authority=RevisionAuthority.PROVIDER_ORDERED,
         event_kind=EventKind.MESSAGE,
-        provider_principal="fixture_owner_handle",
+        provider_principal=record.provider_principal,
         resource_id="fixture_schedule"
         if connection == ConnectionId("conn_d5_schedule")
         else "fixture_study",
-        author_handle="fixture_owner_handle",
+        author_handle=record.provider_principal,
         observed_at=FIXTURE_NOW,
         anchor=TemporalAnchor(
             precision=TemporalPrecision.INSTANT,

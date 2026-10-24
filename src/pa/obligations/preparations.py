@@ -133,6 +133,14 @@ class PreparationService:
             raise PaError(ErrorCategory.STALE_REVISION, "preparation pins changed")
         return proposal
 
+    def validate_in(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, request: PreparationRequest
+    ) -> None:
+        """Revalidate a buffered request inside the caller's publication/replay fence."""
+        if not conn.in_transaction:
+            raise RuntimeError("preparation validation requires a writer transaction")
+        self._validate(conn, ctx, request, ensure_utc(self._clock.now()))
+
     def _validate(
         self,
         conn: sqlite3.Connection,

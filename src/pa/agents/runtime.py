@@ -18,8 +18,8 @@ from pydantic_ai.usage import UsageLimits
 
 from pa.agents.context_builder import ContextBuilder
 from pa.agents.llm import _AdmittedOllamaModel, role_settings
+from pa.agents.research import RESEARCH_PREDICATES, evaluate_offers
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
-from pa.browser.flights import rank_offers
 from pa.core.canonical import canonical_json, payload_hash, stable_key
 from pa.core.clock import Clock
 from pa.core.models import (
@@ -46,6 +46,7 @@ from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
 from pa.mcp_servers.context import PinnedContextToolset, make_context_server
 from pa.memory.evidence import validate_evidence
+from pa.memory.facts import FactService
 from pa.obligations.planning import repair_schedule
 from pa.obligations.preparations import PreparationService
 
@@ -89,6 +90,7 @@ class NextStepService:
         self, ctx: TrustedContext, h: SpecialistHandoff, episode: Any
     ) -> SpecialistPublication | None:
         digest = payload_hash(h)
+        stale: PaError | None = None
         with self.store.writer.transaction() as conn:
             self._fence_in(conn, ctx, h)
             previous = conn.execute(
@@ -103,36 +105,73 @@ class NextStepService:
                         ErrorCategory.BUDGET_EXHAUSTED,
                         "prior specialist request has no reusable completed output",
                     )
-                publication = SpecialistPublication.model_validate_json(previous["output_json"])
-                prep = conn.execute(
-                    "SELECT state,payload_json FROM preparations"
-                    " WHERE owner_id=? AND proposal_id=?",
-                    (ctx.owner_id, publication.preparation.proposal_id),
+                try:
+                    current_budget = conn.execute(
+                        "SELECT cancelled FROM episodes WHERE owner_id=? AND episode_id=?",
+                        (ctx.owner_id, episode.episode_id),
+                    ).fetchone()
+                    if current_budget is None or current_budget["cancelled"]:
+                        raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "episode was cancelled")
+                    publication = SpecialistPublication.model_validate_json(previous["output_json"])
+                    prep = conn.execute(
+                        "SELECT state,payload_json FROM preparations"
+                        " WHERE owner_id=? AND proposal_id=?",
+                        (ctx.owner_id, publication.preparation.proposal_id),
+                    ).fetchone()
+                    if (
+                        prep is None
+                        or prep["state"] != "ready"
+                        or publication.preparation.owner_id != ctx.owner_id
+                        or prep["payload_json"] != canonical_json(publication.preparation).decode()
+                    ):
+                        raise PaError(
+                            ErrorCategory.STALE_REVISION, "specialist preparation changed"
+                        )
+                    PreparationService(self.store, self.clock).validate_in(
+                        conn, ctx, publication.preparation.request
+                    )
+                except (PaError, ValidationError) as exc:
+                    # Clock-only expiry need not bump the epoch. Commit invalidation before
+                    # surfacing the denial, so retries cannot recover this stale buffer.
+                    stale = (
+                        exc
+                        if isinstance(exc, PaError)
+                        else PaError(ErrorCategory.STALE_REVISION, "specialist buffer is invalid")
+                    )
+                    conn.execute(
+                        "UPDATE preparations SET state='invalidated',payload_json=NULL"
+                        " WHERE owner_id=? AND request_key=?",
+                        (ctx.owner_id, "specialist:" + h.request_key),
+                    )
+                    conn.execute(
+                        "UPDATE specialist_runs SET state='invalidated',output_json=NULL"
+                        " WHERE owner_id=? AND request_key=?",
+                        (ctx.owner_id, h.request_key),
+                    )
+                else:
+                    return publication
+            else:
+                poisoned = conn.execute(
+                    "SELECT 1 FROM specialist_runs WHERE owner_id=? AND episode_id=?"
+                    " AND state='invalidated' LIMIT 1",
+                    (ctx.owner_id, episode.episode_id),
                 ).fetchone()
-                if (
-                    prep is None
-                    or prep["state"] != "ready"
-                    or prep["payload_json"] != canonical_json(publication.preparation).decode()
-                ):
-                    raise PaError(ErrorCategory.STALE_REVISION, "specialist preparation changed")
-                return publication
-            poisoned = conn.execute(
-                "SELECT 1 FROM specialist_runs WHERE owner_id=? AND episode_id=?"
-                " AND state='invalidated' LIMIT 1",
-                (ctx.owner_id, episode.episode_id),
-            ).fetchone()
-            if poisoned is not None:
-                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "invalidated episode cannot resume")
-            try:
-                conn.execute(
-                    "INSERT INTO specialist_runs(owner_id,request_key,request_hash,"
-                    "episode_id,owner_epoch,state) VALUES (?,?,?,?,?,'pending')",
-                    (ctx.owner_id, h.request_key, digest, episode.episode_id, h.owner_epoch),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise PaError(
-                    ErrorCategory.BUDGET_EXHAUSTED, "another specialist owns this episode"
-                ) from exc
+                if poisoned is not None:
+                    raise PaError(
+                        ErrorCategory.BUDGET_EXHAUSTED, "invalidated episode cannot resume"
+                    )
+                try:
+                    conn.execute(
+                        "INSERT INTO specialist_runs(owner_id,request_key,request_hash,"
+                        "episode_id,owner_epoch,state) VALUES (?,?,?,?,?,'pending')",
+                        (ctx.owner_id, h.request_key, digest, episode.episode_id, h.owner_epoch),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise PaError(
+                        ErrorCategory.BUDGET_EXHAUSTED, "another specialist owns this episode"
+                    ) from exc
+        if stale is not None:
+            raise stale
         return None
 
     def _job(self, ctx: TrustedContext, h: SpecialistHandoff) -> None:
@@ -341,21 +380,78 @@ class NextStepService:
             for f in selection.facts
             if f.status is FactQueryStatus.SUPPORTED
             for a in f.assertions
-            if isinstance(a.value, TimeWindow)
+            if isinstance(a.value, TimeWindow) and a.predicate.startswith("calendar.")
         ]
-        for fixed in schedule.fixed:
-            if not any(
-                isinstance(a.value, TimeWindow)
-                and a.value.start == fixed.window.start
-                and a.value.end == fixed.window.end
-                and all(ref in a.evidence for ref in fixed.evidence)
+
+        def represents(fixed: Any, assertion: Any) -> bool:
+            return (
+                assertion.value.start == fixed.window.start
+                and assertion.value.end == fixed.window.end
+                and all(ref in assertion.evidence for ref in fixed.evidence)
                 and any(
                     ref.provider_id == fixed.appointment_id and ref.revision == fixed.revision
                     for ref in fixed.evidence
                 )
-                for a in supported
-            ):
+            )
+
+        for fixed in schedule.fixed:
+            if not any(represents(fixed, a) for a in supported):
                 raise PaError(ErrorCategory.INVALID_INPUT, "fixed appointment lacks a current fact")
+        for assertion in supported:
+            window = assertion.value
+            if (
+                isinstance(window, TimeWindow)
+                and window.start is not None
+                and window.end is not None
+                and window.start < schedule.due_at
+                and window.end > schedule.not_before
+                and any(
+                    w.start < window.end and window.start < w.end for w in schedule.working_windows
+                )
+                and not any(represents(fixed, assertion) for fixed in schedule.fixed)
+            ):
+                raise PaError(ErrorCategory.INVALID_INPUT, "known busy appointment was omitted")
+
+    def _research_scope(
+        self, ctx: TrustedContext, h: SpecialistHandoff, selection: ContextSelection
+    ) -> None:
+        # An availability claim cannot hide a known busy/preference slot by omitting its query.
+        subjects = {
+            f.subject_id
+            for f in selection.facts
+            if f.predicate == "calendar.available" and f.status is FactQueryStatus.SUPPORTED
+        }
+        for subject in subjects:
+            with self.store.db.reader() as conn:
+                slots = conn.execute(
+                    "SELECT predicate FROM fact_slots WHERE owner_id=? AND subject_id=?"
+                    " AND predicate IN (?,?,?,?,?,?) ORDER BY predicate LIMIT 9",
+                    (ctx.owner_id, subject, *RESEARCH_PREDICATES),
+                ).fetchall()
+            if len(slots) > 8:
+                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "research fact slots exceed bound")
+            for row in slots:
+                actual = FactService(self.store, self.clock).query(
+                    ctx,
+                    subject,
+                    row[0],
+                    valid_at=selection.valid_at,
+                    known_at=selection.cutoff,
+                    connection_ids=selection.connection_ids,
+                )
+                if not actual.assertions:
+                    continue
+                if not any(
+                    f.subject_id == subject
+                    and f.predicate == row[0]
+                    and f.status == actual.status
+                    and f.assertions == actual.assertions
+                    and not f.truncated
+                    for f in selection.facts
+                ):
+                    raise PaError(
+                        ErrorCategory.INVALID_INPUT, "known research constraints were omitted"
+                    )
 
     async def prepare(
         self, ctx: TrustedContext, handoff: SpecialistHandoff
@@ -381,10 +477,24 @@ class NextStepService:
         try:
             with fail_after(episode.remaining_ms / 1000):
                 return await self._execute(ctx, h, episode, active)
-        except TimeoutError as exc:
-            raise PaError(
-                ErrorCategory.BUDGET_EXHAUSTED, "specialist active time exhausted"
-            ) from exc
+        except BaseException as exc:
+            # Unreleased buffers cannot become a second publication path after failure.
+            with self.store.writer.transaction() as conn:
+                conn.execute(
+                    "UPDATE preparations SET state='invalidated',payload_json=NULL"
+                    " WHERE owner_id=? AND request_key=?",
+                    (ctx.owner_id, "specialist:" + h.request_key),
+                )
+                conn.execute(
+                    "UPDATE specialist_runs SET state='invalidated',output_json=NULL"
+                    " WHERE owner_id=? AND request_key=?",
+                    (ctx.owner_id, h.request_key),
+                )
+            if isinstance(exc, TimeoutError):
+                raise PaError(
+                    ErrorCategory.BUDGET_EXHAUSTED, "specialist active time exhausted"
+                ) from exc
+            raise
         finally:
             active.checkpoint()
 
@@ -394,6 +504,8 @@ class NextStepService:
         episodes = EpisodeRepository(self.store.db)
         selection = ContextBuilder(self.store, self.clock).build(ctx, h.context)
         refs, pins, repair = self._inputs(ctx, h, selection)
+        if h.domain is SpecialistDomain.RESEARCH:
+            self._research_scope(ctx, h, selection)
         source_ids = tuple(dict.fromkeys(ref.source_event_id for ref in refs))
         payload = {
             "domain": h.domain.value,
@@ -524,13 +636,24 @@ class NextStepService:
             reason = "Route, dates or a validated observation are missing; booking remains open."
             if h.browser is not None and h.flight_search is not None:
                 if h.browser.stop is BrowserStop.COMPLETED:
-                    offers = rank_offers(h.flight_search, h.browser.offers)
-                    status = "proposed" if offers else "needs_context"
-                    reason = "Ranked only observed valid offers; availability remains uncertain."
+                    offers, calendar_proven, missing = evaluate_offers(
+                        selection, h.flight_search, h.browser.offers
+                    )
+                    unknown = tuple(dict.fromkeys((*unknown, *missing)))[:8]
+                    status = "proposed" if offers and calendar_proven else "needs_context"
+                    reason = "Observed offers satisfy admitted constraints; D6 must refresh."
+                    if not calendar_proven:
+                        reason = "Observed offers only; calendar or preferences remain unverified."
                 elif h.browser.stop is not BrowserStop.MISSING_CONTEXT:
                     status, reason = "blocked", h.browser.explanation
         if status == "needs_context" and not unknown:
-            unknown = ("exact deadline and preparation constraints",)
+            unknown = (
+                {
+                    SpecialistDomain.DEADLINE: "exact deadline and preparation constraints",
+                    SpecialistDomain.SCHEDULE: "appointments, flexible block and working windows",
+                    SpecialistDomain.RESEARCH: "route, dates and observed options",
+                }[h.domain],
+            )
         result = SpecialistResult(
             domain=h.domain,
             status=status,
@@ -585,6 +708,18 @@ class NextStepService:
         if len(encoded) > 32768:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist output exceeds buffer bound")
         with self.store.writer.transaction() as conn:
+            final_budget = conn.execute(
+                "SELECT active_ms_used,max_active_ms,cancelled FROM episodes"
+                " WHERE owner_id=? AND episode_id=?",
+                (ctx.owner_id, episode.episode_id),
+            ).fetchone()
+            if (
+                final_budget is None
+                or final_budget["cancelled"]
+                or final_budget["active_ms_used"] + active.unsettled_ms()
+                >= final_budget["max_active_ms"]
+            ):
+                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "episode stopped before publication")
             self._fence_in(conn, ctx, h)
             current = conn.execute(
                 "SELECT state FROM preparations WHERE owner_id=? AND proposal_id=?",

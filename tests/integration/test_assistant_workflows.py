@@ -637,18 +637,32 @@ async def research_fixture(path: Path, profile: Path) -> SpecialistHandoff:
 
 @pytest.mark.skipif(not EDGE_PRESENT, reason="installed Edge required for browser observation")
 async def test_proactive_travel_reuses_core_and_keeps_booking_open(tmp_path: Path) -> None:
+    from pa.core.models import Money, TimeWindow
+
     path = tmp_path / "travel.db"
     request = await research_fixture(path, tmp_path / "browser")
     ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
     calls: list[str] = []
     with open_store(path) as store:
+        request = research_fact(
+            store,
+            request,
+            "calendar.available",
+            TimeWindow(
+                start=datetime(2026, 12, 20, 8, tzinfo=UTC),
+                end=datetime(2026, 12, 20, 18, tzinfo=UTC),
+                uncertain=False,
+            ),
+        )
+        request = research_fact(
+            store, request, "preference.travel.max_price", Money(amount_minor=16000, currency="EUR")
+        )
         result = await NextStepService(
             store, VirtualClock(TRAVEL_NOW), scripted_model(calls)
         ).prepare(ctx, request)
         assert result.result.status == "proposed"
         assert [o.offer_id for o in result.result.offers] == [
             "fixture-direct",
-            "fixture-connection",
         ]
         assert all(
             o.availability_uncertain and o.baggage and o.fare_conditions
@@ -712,3 +726,123 @@ async def test_browser_or_search_pins_cannot_be_forged(tmp_path: Path, mutation:
             ErrorCategory.PERMISSION_DENIED,
         }
         assert not calls
+
+
+def research_fact(
+    store: Store, request: SpecialistHandoff, predicate: str, value: Any
+) -> SpecialistHandoff:
+    from pa.core.canonical import canonical_json
+    from pa.core.models import FactAuthority, FactDelta, FactOperation, FactQuery, TimeWindow
+    from pa.memory.facts import FactService
+    from pa.memory.identity import IdentityService
+    from pa.ops.d5_fixture import stage_d5_source
+
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    clock = VirtualClock(TRAVEL_NOW)
+    cid = request.context.connection_ids[0]
+    connection = store.connections.get_connection(ctx, cid)
+    assert connection is not None
+    entity = IdentityService(store, clock).resolve_handle(ctx, cid, connection.provider_principal)
+    assert entity is not None
+    ref = stage_d5_source(
+        store, ctx, cid, predicate.replace(".", "-"), canonical_json(value).decode()
+    )
+    FactService(store, clock).apply(
+        ctx,
+        FactDelta(
+            mutation_key=predicate,
+            subject_id=entity.entity_id,
+            predicate=predicate,
+            operation=FactOperation.ASSERT,
+            value=value,
+            effective=TimeWindow(start=TRAVEL_NOW, uncertain=False),
+            observed_at=ref.observed_at,
+            evidence=(ref,),
+            authority=FactAuthority.OWNER,
+            expected_revision=0,
+        ),
+    )
+    with store.db.reader() as conn:
+        epoch = conn.execute(
+            "SELECT epoch FROM context_versions WHERE owner_id=?", (ctx.owner_id,)
+        ).fetchone()[0]
+    return request.model_copy(
+        update={
+            "owner_epoch": epoch,
+            "context": request.context.model_copy(
+                update={
+                    "fact_queries": (
+                        *request.context.fact_queries,
+                        FactQuery(subject_id=entity.entity_id, predicate=predicate),
+                    ),
+                }
+            ),
+        }
+    )
+
+
+@pytest.mark.skipif(not EDGE_PRESENT, reason="installed Edge required")
+async def test_research_abstains_without_calendar_availability(tmp_path: Path) -> None:
+    path = tmp_path / "no-calendar.db"
+    request = await research_fixture(path, tmp_path / "browser")
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    with open_store(path) as store:
+        output = await NextStepService(store, VirtualClock(TRAVEL_NOW), scripted_model([])).prepare(
+            ctx, request
+        )
+        assert output.result.status == "needs_context"
+        assert "current calendar availability" in output.result.unknown
+
+
+@pytest.mark.skipif(not EDGE_PRESENT, reason="installed Edge required")
+@pytest.mark.parametrize("omit_busy", [False, True])
+async def test_research_respects_busy_calendar_and_cannot_omit_known_busy_facts(
+    tmp_path: Path, omit_busy: bool
+) -> None:
+    from pa.core.models import TimeWindow
+
+    path = tmp_path / "busy-calendar.db"
+    request = await research_fixture(path, tmp_path / "browser")
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    with open_store(path) as store:
+        request = research_fact(
+            store,
+            request,
+            "calendar.available",
+            TimeWindow(
+                start=datetime(2026, 12, 20, 8, tzinfo=UTC),
+                end=datetime(2026, 12, 20, 18, tzinfo=UTC),
+                uncertain=False,
+            ),
+        )
+        request = research_fact(
+            store,
+            request,
+            "calendar.meeting",
+            TimeWindow(
+                start=datetime(2026, 12, 20, 11, tzinfo=UTC),
+                end=datetime(2026, 12, 20, 12, tzinfo=UTC),
+                uncertain=False,
+            ),
+        )
+        calls: list[str] = []
+        if omit_busy:
+            request = request.model_copy(
+                update={
+                    "context": request.context.model_copy(
+                        update={
+                            "fact_queries": request.context.fact_queries[:1],
+                        }
+                    )
+                }
+            )
+            with pytest.raises(PaError) as denied:
+                await NextStepService(
+                    store, VirtualClock(TRAVEL_NOW), scripted_model(calls)
+                ).prepare(ctx, request)
+            assert denied.value.category is ErrorCategory.INVALID_INPUT and not calls
+        else:
+            output = await NextStepService(
+                store, VirtualClock(TRAVEL_NOW), scripted_model(calls)
+            ).prepare(ctx, request)
+            assert output.result.status == "needs_context" and output.result.offers == ()
