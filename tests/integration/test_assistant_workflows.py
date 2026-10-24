@@ -470,3 +470,245 @@ async def test_context_read_time_is_charged_before_the_next_model_dispatch(
         assert exhausted.value.category is ErrorCategory.BUDGET_EXHAUSTED and not calls
         budget = EpisodeRepository(store.db).get(ctx, episode_id_for_job(request.job_id))
         assert budget is not None and budget.calls_used == 1 and budget.active_ms_used >= 25
+
+
+async def test_omitting_a_known_busy_appointment_cannot_preserve_a_conflicting_block(
+    tmp_path: Path,
+) -> None:
+    from pa.ops.d5_fixture import seed_d5_workflow
+
+    path = tmp_path / "missing-fixed.db"
+    request = await seed_d5_workflow(path, SpecialistDomain.SCHEDULE)
+    assert request.schedule is not None
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    calls: list[str] = []
+    forged = request.model_copy(
+        update={"schedule": request.schedule.model_copy(update={"fixed": ()})}
+    )
+    with open_store(path) as store:
+        with pytest.raises(PaError) as denied:
+            await NextStepService(store, VirtualClock(NOW), scripted_model(calls)).prepare(
+                ctx, forged
+            )
+        assert denied.value.category is ErrorCategory.INVALID_INPUT and not calls
+
+
+TRAVEL_NOW = datetime(2026, 10, 24, 20, tzinfo=UTC)
+EDGE_PRESENT = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").exists()
+
+
+async def research_fixture(path: Path, profile: Path) -> SpecialistHandoff:
+    from datetime import date
+
+    from pa.browser.driver import FixtureBrowser
+    from pa.core.canonical import canonical_json, content_hash, stable_key
+    from pa.core.ids import ConnectionId
+    from pa.core.models import (
+        AnchorProvenance,
+        EventKind,
+        EvidenceRef,
+        FlightSearch,
+        JobKind,
+        RevisionAuthority,
+        SourceEvent,
+        TemporalAnchor,
+        TemporalPrecision,
+    )
+    from pa.db.windows import WindowRepository
+
+    def triage(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        from pydantic_ai.messages import UserPromptPart
+
+        prompt = next(
+            p.content
+            for m in reversed(messages)
+            for p in m.parts
+            if isinstance(p, UserPromptPart) and isinstance(p.content, str)
+        )
+        reply = "Vejo voos" in prompt.split("NEW messages:")[-1]
+        return ModelResponse(
+            parts=[
+                TextPart(
+                    TriageExtraction(
+                        kind=ObligationKind.TRAVEL,
+                        commitment=Commitment.TENTATIVE if reply else Commitment.NONE,
+                        owner_must_act=reply,
+                        when_quote="Natal" if reply else None,
+                        destination_quote=None,
+                        origin_airport_quote=None,
+                        title="Synthetic travel preparation",
+                    ).model_dump_json()
+                )
+            ]
+        )
+
+    model = FunctionModel(
+        triage, profile={"supports_json_schema_output": True, "supports_thinking": True}
+    )
+    assert await app.run_fixture_triage(path, model)
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    search = FlightSearch(
+        departure_airport="BRU",
+        arrival_airport="LIS",
+        outbound_date=date(2026, 12, 20),
+        max_stops=1,
+        max_minor=20000,
+    )
+    async with FixtureBrowser(profile, VirtualClock(TRAVEL_NOW)) as browser:
+        observed = await browser.search_flights(search)
+    with open_store(path) as store:
+        obligation = ObligationService(store).list_obligations(ctx)[0]
+        cid = ConnectionId("conn_fixture_chat")
+        connection = store.connections.get_connection(ctx, cid)
+        assert connection is not None
+        refs: list[EvidenceRef] = []
+        for key, record in (("search", search), ("observed", observed)):
+            body = canonical_json(record).decode()
+            event = SourceEvent(
+                event_id=EventId(f"evt_research_{key}"),
+                owner_id=ctx.owner_id,
+                connection_id=cid,
+                connection_generation=1,
+                provider_id=f"research_{key}",
+                revision="1",
+                revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+                event_kind=EventKind.MESSAGE,
+                provider_principal=connection.provider_principal,
+                resource_id="chat_family_demo",
+                author_handle=connection.provider_principal,
+                observed_at=TRAVEL_NOW,
+                anchor=TemporalAnchor(
+                    precision=TemporalPrecision.INSTANT,
+                    provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                    at=TRAVEL_NOW,
+                    zone="Europe/Brussels",
+                ),
+                content_hash=content_hash(body),
+            )
+            store.events.record_source_event(ctx, event, body)
+            refs.append(
+                EvidenceRef(
+                    source_event_id=event.event_id,
+                    provider_id=event.provider_id,
+                    revision=event.revision,
+                    observed_at=TRAVEL_NOW,
+                    span_start=0,
+                    span_end=len(body),
+                )
+            )
+        with store.db.reader() as conn:
+            window_id = conn.execute(
+                "SELECT window_id FROM obligation_links WHERE owner_id=? AND obligation_id=?",
+                (ctx.owner_id, obligation.obligation_id),
+            ).fetchone()[0]
+            job_id = JobId(
+                conn.execute(
+                    "SELECT job_id FROM jobs WHERE owner_id=? AND dedupe_key=?",
+                    (ctx.owner_id, stable_key(JobKind.TRIAGE_WINDOW, ctx.owner_id, window_id)),
+                ).fetchone()[0]
+            )
+            epoch = conn.execute(
+                "SELECT epoch FROM context_versions WHERE owner_id=?", (ctx.owner_id,)
+            ).fetchone()[0]
+        window = WindowRepository(store.db).get_window(ctx, window_id)
+        assert window is not None
+        return SpecialistHandoff(
+            request_key="travel-options",
+            owner_id=ctx.owner_id,
+            job_id=job_id,
+            obligation_id=obligation.obligation_id,
+            obligation_revision=obligation.revision,
+            owner_epoch=epoch,
+            domain=SpecialistDomain.RESEARCH,
+            browser=observed,
+            browser_event_id=refs[1].source_event_id,
+            flight_search=search,
+            flight_search_event_id=refs[0].source_event_id,
+            context=ContextRequest(
+                condition=ContextCondition.B1,
+                connection_ids=(cid,),
+                trigger_event_ids=window.event_ids,
+                cutoff=TRAVEL_NOW,
+                valid_at=TRAVEL_NOW,
+                history_exact_ids=tuple(ref.source_event_id for ref in refs),
+            ),
+        )
+
+
+@pytest.mark.skipif(not EDGE_PRESENT, reason="installed Edge required for browser observation")
+async def test_proactive_travel_reuses_core_and_keeps_booking_open(tmp_path: Path) -> None:
+    path = tmp_path / "travel.db"
+    request = await research_fixture(path, tmp_path / "browser")
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    calls: list[str] = []
+    with open_store(path) as store:
+        result = await NextStepService(
+            store, VirtualClock(TRAVEL_NOW), scripted_model(calls)
+        ).prepare(ctx, request)
+        assert result.result.status == "proposed"
+        assert [o.offer_id for o in result.result.offers] == [
+            "fixture-direct",
+            "fixture-connection",
+        ]
+        assert all(
+            o.availability_uncertain and o.baggage and o.fare_conditions
+            for o in result.result.offers
+        )
+        assert set(result.result.source_event_ids) >= {
+            request.browser_event_id,
+            request.flight_search_event_id,
+        }
+        obligation = ObligationService(store).get_obligation(ctx, request.obligation_id)
+        assert (
+            obligation is not None
+            and obligation.state.value == "active"
+            and obligation.receipt_id is None
+        )
+        assert len(calls) == 4 and result.trace.called_tools == ("current_context",)
+
+
+@pytest.mark.skipif(not EDGE_PRESENT, reason="installed Edge required for browser observation")
+@pytest.mark.parametrize("mutation", ["offer", "query", "condition"])
+async def test_browser_or_search_pins_cannot_be_forged(tmp_path: Path, mutation: str) -> None:
+    from pa.core.models import Money
+
+    path = tmp_path / "forged-observation.db"
+    request = await research_fixture(path, tmp_path / "browser")
+    assert request.browser is not None and request.flight_search is not None
+    if mutation == "offer":
+        offer = request.browser.offers[0].model_copy(
+            update={"price": Money(amount_minor=1, currency="EUR")}
+        )
+        request = request.model_copy(
+            update={
+                "browser": request.browser.model_copy(
+                    update={"offers": (offer, *request.browser.offers[1:])}
+                )
+            }
+        )
+    elif mutation == "query":
+        request = request.model_copy(
+            update={
+                "flight_search": request.flight_search.model_copy(
+                    update={"departure_airport": "LIS"}
+                )
+            }
+        )
+    else:
+        request = request.model_copy(
+            update={
+                "context": request.context.model_copy(update={"condition": ContextCondition.C0})
+            }
+        )
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    calls: list[str] = []
+    with open_store(path) as store:
+        with pytest.raises(PaError) as denied:
+            await NextStepService(store, VirtualClock(TRAVEL_NOW), scripted_model(calls)).prepare(
+                ctx, request
+            )
+        assert denied.value.category in {
+            ErrorCategory.INVALID_INPUT,
+            ErrorCategory.PERMISSION_DENIED,
+        }
+        assert not calls
