@@ -9,7 +9,7 @@ import pytest
 
 from pa.core.clock import VirtualClock
 from pa.core.models import BrowserStop, FlightOption, FlightSearch, Money
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 
 T0 = datetime(2026, 10, 24, 10, tzinfo=UTC)
 EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
@@ -193,3 +193,13 @@ async def test_unavailable_browser_reports_source_unavailable(tmp_path: Path) ->
     ) as browser:
         result = await browser.search_flights(search())
     assert result.stop is BrowserStop.SOURCE_UNAVAILABLE
+
+
+@pytest.mark.anyio
+async def test_forged_search_is_rejected_with_a_typed_failure_before_launch(tmp_path: Path) -> None:
+    from pa.browser.driver import FixtureBrowser
+
+    async with FixtureBrowser(tmp_path / "profile", VirtualClock(T0)) as browser:
+        with pytest.raises(PaError) as failure:
+            await browser.search_flights(search().model_copy(update={"passengers": 999}))
+    assert failure.value.category is ErrorCategory.INVALID_INPUT

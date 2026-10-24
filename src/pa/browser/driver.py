@@ -274,6 +274,8 @@ class FixtureBrowser:
         try:
             with fail_after(_ACTIVE_TIMEOUT_SECONDS):
                 return await self._search_flights(request)
+        except ValidationError as exc:
+            raise PaError(ErrorCategory.INVALID_INPUT, "invalid typed flight search") from exc
         except TimeoutError:
             await self.close()
             return self._result(
