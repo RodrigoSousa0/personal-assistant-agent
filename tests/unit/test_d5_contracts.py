@@ -19,7 +19,9 @@ def test_flight_search_does_not_invent_missing_route_or_dates() -> None:
 
 def test_observed_offer_and_model_draft_cannot_create_effect_authority() -> None:
     with pytest.raises(ValidationError):
-        SpecialistDraft(next_step="Prepare", source_event_ids=(), approved=True)
+        SpecialistDraft.model_validate(
+            {"next_step": "Prepare", "source_event_ids": (), "approved": True}
+        )
     with pytest.raises(ValidationError):
         FlightOption(
             offer_id="synthetic",
