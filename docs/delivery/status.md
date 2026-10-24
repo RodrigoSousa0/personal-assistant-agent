@@ -339,3 +339,55 @@ verification wall span 47 min 50 s, excluding earlier context gathering.
 
 **Next / upcoming task:** Rodrigo's D4.4b complete request admission/provenance and final release
 fencing; D4.5/4.7 and D5 follow. Andrei's paused packages remain outside this execution.
+
+## D4.4b — complete request admission and local output, 24 October 2026
+
+Integrated implementation **6659aae** checks the complete serialized SDK request before it
+reaches local Ollama. The fixed 8k model profile reserves 6,144 input tokens, 1,024 output and
+1,024 headroom; UTF-8 bytes plus framing provide a conservative estimate. Prompt compilation
+keeps mandatory inputs and prunes optional history/fact slots with explicit provenance. Candidate,
+selected and actually admitted IDs remain distinct. Traces contain metadata rather than prompts.
+
+The local draft gate verifies owned canonical evidence/facts and current operational ledger,
+binds one prepared prompt/schema to one actual request, buffers typed output and consumes it
+once. Source/fact/connection/ledger epoch mutations invalidate pending/ready buffers and clear
+their output in the same SQLite transaction. Tests cover erasure during inference, forged
+sources/facts/tickets, owner isolation, unsupported citations, rollback and actual DB restart.
+No external delivery, action, autonomous planner loop or skill activation was added.
+
+Independent read-only review approved **cc0d19b**, with no P0-P2 defects and **202 focused
+offline checks passed**. The parent added canonical-fact/ledger and DB-restart regressions without
+changing reviewed production code. Local-model RED exposed client cleanup after loop shutdown
+and native schema annotation changes; ownership/teardown and narrowly pinned schema handling
+were repaired and rechecked. SDK/framework retries and streaming fail closed; proxy inheritance
+is disabled for model HTTP traffic.
+
+**Evidence on main 6659aae:**
+
+- `uv run ruff check .`: `All checks passed!`
+- `uv run ruff format --check .`: `132 files already formatted`
+- `uv run pyright`: `0 errors, 0 warnings, 0 informations`
+- `uv run pytest -q`: **980 passed, 1 skipped, 5 deselected in 150.13s (0:02:30)**
+- Separate local-model suite: **5 passed in 16.64s**. GPU permission was restored by Rodrigo;
+  only the root ran model jobs, serially, with fixture settings, an empty working directory and
+  a dedicated synthetic dev folder. No personal env/runtime data, accounts, provider effects or
+  hidden gold were accessed. Commit hooks passed without bypass. The Windows skip is POSIX
+  permission bits; no remote or observed hosted Windows/Ubuntu CI result exists.
+
+**BigBrain:** consulted project hub, development plan, architecture, PRD and execution backlog.
+Updated `30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md` and
+`00-meta/log.md` (`genai-prompt-admission-milestone`), preserving authored changes. Maintenance:
+0 index updates/0 would change; 487 notes, 0 errors, 6 existing warnings, 81 info; generated report
+`00-meta/reports/lint-2026-10-24.md`. Detailed proof/review/rollback:
+`docs/slices/D4.4b-prompt-admission.md`. Active human/AI/GPU minutes were unmeasured; the recorded
+checkout-to-verification wall span was 2 h 05 min 14 s including the usage interruption and waits.
+
+**Remaining:** local take is a synchronous handoff, not external output draining, delivered-text
+retraction or citation entailment proof. D4.5 linked projections/corrections, D5 worker callers,
+D6 delivery/effects and D7 behavioral validation/activation remain separate. Source-body lifecycle,
+protected storage, live sources, embeddings comparison and joint contract/schema review remain
+open; D4/G1/G2 stay incomplete. Schema006 has no downgrade: future personal upgrades need a
+verified backup; fixture databases can be recreated. Older code refuses newer schema versions.
+
+**Next / upcoming task:** Rodrigo-owned D4.5 correction/preference paths and deterministic linked
+projections, then D4.7/D5 as dependencies permit. Andrei's paused packages remain outside this work.
