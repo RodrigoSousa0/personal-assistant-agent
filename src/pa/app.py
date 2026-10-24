@@ -78,6 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
+    d4 = fixture_commands.add_parser("d4", help="verify D4 with a CPU-only synthetic demonstration")
+    d4.add_argument("--db", type=Path, help="new SQLite file (default: a fresh temporary folder)")
     run = fixture_commands.add_parser("run", help="load the Christmas chat into a database")
     run.add_argument("--db", type=Path, help="SQLite file to use (default: a temp-folder file)")
     run.add_argument("--triage", action="store_true", help="triage with the local model")
@@ -262,6 +264,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     args = build_parser().parse_args(argv)
     if args.command == "fixture":
+        if args.fixture_command == "d4":
+            from pa.ops.d4_fixture import run_d4_demo
+
+            try:
+                report = asyncio.run(run_d4_demo(args.db))
+            except PaError as exc:
+                print(exc)
+                return 1
+            print("D4_DEMO " + json.dumps(report, sort_keys=True))
+            return 0
         if args.cancel and not args.triage:
             build_parser().error("--cancel requires --triage")
         try:
