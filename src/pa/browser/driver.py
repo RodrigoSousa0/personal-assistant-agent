@@ -281,6 +281,11 @@ class FixtureBrowser:
             )
 
     async def _search_flights(self, request: FlightSearch) -> BrowserReadResult:
+        # A missing/unsupported request performs no read and must not relabel an earlier
+        # witness with this attempt's observation time or search constraints.
+        self._snapshot = ""
+        self._expected_url = ""
+        self._events.clear()
         request = FlightSearch.model_validate(request.model_dump())
         if (
             not request.departure_airport

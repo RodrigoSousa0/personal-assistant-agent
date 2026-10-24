@@ -27,6 +27,24 @@ def search() -> FlightSearch:
     )
 
 
+@pytest.mark.anyio
+@pytest.mark.skipif(not EDGE_AVAILABLE, reason="installed Edge fixture browser unavailable")
+async def test_missing_input_after_success_cannot_relabel_the_previous_observation(
+    tmp_path: Path,
+) -> None:
+    from pa.browser.driver import FixtureBrowser
+
+    clock = VirtualClock(T0)
+    async with FixtureBrowser(tmp_path / "browser", clock) as browser:
+        first = await browser.search_flights(search())
+        assert first.stop is BrowserStop.COMPLETED and first.snapshot
+        clock.advance(timedelta(minutes=5))
+        stopped = await browser.search_flights(FlightSearch())
+        assert stopped.stop is BrowserStop.MISSING_CONTEXT
+        assert stopped.snapshot == "" and stopped.observation_hash is None
+        assert stopped.page_url is None and stopped.offers == ()
+
+
 def offer(key: str, *, amount: int = 15000, **changes: object) -> FlightOption:
     value = FlightOption(
         offer_id=key,
