@@ -16,7 +16,7 @@ from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pa.agents.context_builder import ContextBuilder
 from pa.core.canonical import content_hash
 from pa.core.clock import VirtualClock
-from pa.core.ids import ConnectionId, EventId, OwnerId
+from pa.core.ids import ConnectionId, EventId, ObligationId, OwnerId
 from pa.core.models import (
     AnchorProvenance,
     BuiltContext,
@@ -27,18 +27,27 @@ from pa.core.models import (
     ContextRequest,
     DraftStatus,
     EventKind,
+    FactAuthority,
+    FactDelta,
+    FactOperation,
+    FactQuery,
+    ObligationState,
+    OperationalObligation,
     PreparedContext,
     RevisionAuthority,
     RuntimeMode,
     SourceEvent,
     TemporalAnchor,
     TemporalPrecision,
+    TimeWindow,
     TrustedChannel,
     TrustedContext,
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store, open_store
+from pa.memory.facts import FactService
+from pa.memory.identity import IdentityService
 
 NOW = datetime(2026, 10, 24, 9, tzinfo=UTC)
 OWNER = OwnerId("owner_gate")
@@ -196,6 +205,73 @@ def test_prepare_revalidates_canonical_excerpt(world: World) -> None:
     )
     with pytest.raises(PaError, match="invalid_input"):
         gate.prepare(world.ctx, forged)
+
+
+def test_prepare_rejects_missing_operational_ledger(world: World) -> None:
+    gate = gate_for(world)
+    item = OperationalObligation(
+        obligation_id=ObligationId("obligation_missing"), state=ObligationState.ACTIVE, revision=1
+    )
+    built = world.built.model_copy(
+        update={"selection": world.built.selection.model_copy(update={"operational": (item,)})}
+    )
+    with pytest.raises(PaError, match="stale_revision"):
+        gate.prepare(world.ctx, built)
+
+
+@pytest.mark.anyio
+async def test_fact_projection_is_canonical_and_mutation_invalidates_ready(world: World) -> None:
+    subject = (
+        IdentityService(world.store, world.clock)
+        .create_entity(world.ctx, "Synthetic gate subject")
+        .entity_id
+    )
+    facts = FactService(world.store, world.clock)
+    command = FactDelta(
+        mutation_key="gate_fact",
+        subject_id=subject,
+        predicate="destination",
+        operation=FactOperation.ASSERT,
+        value="north",
+        effective=TimeWindow(start=NOW, uncertain=False),
+        observed_at=NOW,
+        evidence=(world.built.selection.trigger[0].evidence,),
+        authority=FactAuthority.SOURCE,
+        expected_revision=0,
+    )
+    facts.apply(world.ctx, command)
+    built = ContextBuilder(world.store, world.clock).build_with_trace(
+        world.ctx,
+        ContextRequest(
+            condition=ContextCondition.B1,
+            connection_ids=(CID,),
+            trigger_event_ids=(EVENT,),
+            cutoff=NOW,
+            valid_at=NOW,
+            fact_queries=(FactQuery(subject_id=subject, predicate="destination"),),
+        ),
+    )
+    gate = gate_for(world)
+    slot = built.selection.facts[0]
+    forged_slot = slot.model_copy(
+        update={"assertions": (slot.assertions[0].model_copy(update={"value": "forged"}),)}
+    )
+    forged = built.model_copy(
+        update={"selection": built.selection.model_copy(update={"facts": (forged_slot,)})}
+    )
+    with pytest.raises(PaError, match="stale_revision"):
+        gate.prepare(world.ctx, forged)
+    prepared = gate.prepare(world.ctx, built)
+    await admit(gate, world, prepared)
+    gate.publish(world.ctx, prepared.ticket, draft())
+    facts.apply(
+        world.ctx,
+        command.model_copy(
+            update={"mutation_key": "changed_fact", "expected_revision": 1, "value": "south"}
+        ),
+    )
+    with pytest.raises(PaError, match="stale_revision"):
+        gate.take(world.ctx, prepared.ticket)
 
 
 @pytest.mark.anyio
