@@ -6,16 +6,16 @@ this implementation does not require access to Rodrigo's vault or this chat.
 
 ## Goal and authority
 
-User request: finish D4 and leave the information in this repository for Andrei. Base:1882631.
-Latest resource instruction: **NO GPU or local-model calls until Rodrigo explicitly permits
-them again**. Offline FunctionModel/TestModel and synthetic databases remain allowed.
+User request: finish D4 and D5 and leave the information in this repository for Andrei.
+Base: `1882631`. Rodrigo authorized GPU use on 24 October 2026. Only the integration owner runs
+local-model checks, one at a time. Fixture demonstrations remain offline by default.
 
 D4 turns selected source evidence into current facts and tracked obligations, accepts explicit
 owner corrections/preferences, prepares deterministic linked Markdown views and computes a
 bounded schedule repair. It does not deliver messages, change a Calendar, close work without
 its receipt, activate skills or connect personal accounts.
 
-Design sources consulted read-only: BigBrain development plan3.3–3.5,6–9,14,21,24.4/24.8;
+Design sources consulted read-only: BigBrain development plan 3.3–3.5, 6–9, 14, 21, 24.4/24.8;
 execution backlog D4.1–D4.7; PRD FR-11–14/21/27/29–32; architecture AD-4/16/17/19 and H-14.
 Existing code and newest delivery ledger entries override stale top-level progress rows.
 
@@ -23,9 +23,9 @@ Existing code and newest delivery ledger entries override stale top-level progre
 
 | ID | Required behavior | Existing evidence / remaining work |
 |---|---|---|
-| D4.1 | Tool-free typed extraction, exact spans, uncertainty, bounded repairs | Existing triage/recovery563e81b. Preserve measured prompt and owner-commitment safeguard; no GPU remeasurement now. |
-| D4.2 | Confirmed identity; effective/known-time apply/retract/supersede | Existing688fc25; reuse FactService, never duplicate its authority. |
-| D4.3 | Stable obligation IDs, idempotent linking, revision/receipt lifecycle | Existingf2bdb34; only ObligationService creates obligations. |
+| D4.1 | Tool-free typed extraction, exact spans, uncertainty, bounded repairs | Existing triage/recovery `563e81b`; measured prompt and owner-commitment safeguard preserved. |
+| D4.2 | Confirmed identity; effective/known-time apply/retract/supersede | Existing `688fc25`; reused FactService. |
+| D4.3 | Stable obligation IDs, idempotent linking, revision/receipt lifecycle | Existing `f2bdb34`; only ObligationService creates obligations. |
 | D4.4 | Scoped lexical retrieval, condition allowlist, complete prompt admission and stale-output fencing | Existingbdb8c6e/6659aae. Actual vectors are not implemented; optional development comparison and pilot freeze remain an explicit D1/D4 gate. |
 | D4.5 | Authenticated typed correction/preference path, stale proposal invalidation, hash/revision-checked linked Markdown | Implement feedback, local preparation records and deterministic projections; test stale edits, erasure, mixed support and replay. |
 | D4.6 | Real source→validated facts→obligation→context composition | Extend the existing publication seam and add an executable synthetic demonstration; prove recovery across fact/link interruption, correction, erasure and injected input. |
@@ -67,7 +67,7 @@ Existing code and newest delivery ledger entries override stale top-level progre
 3. Integration owner: deterministic scheduling, source/fact/link publication integration and CLI.
 4. Independent read-only review; reproduce/fix substantive findings with failing regressions.
 5. Integrate each slice locally; run ruff, format, pyright and the entire offline suite on main.
-   GPU checks stay deferred under the explicit user instruction. Record exact outputs and limits.
+   Run the serialized local-model regression queue now GPU use is authorized. Record exact outputs.
 6. Update delivery status, this handoff and BigBrain distillates; recoverably archive temporary
    worktrees when possible. Keep the app-required primary workspace aligned to the final result.
 
@@ -95,8 +95,8 @@ uv run pyright
 uv run pytest
 ```
 
-Do not run `pa doctor --load`, probes or `pytest -m local_model` while the GPU restriction holds.
-The final implementation section will give the exact fixture command, module/API map, acceptance
+Local-model checks run separately from the offline suite, in the integration owner's session.
+The final implementation section gives the exact fixture command, module/API map, acceptance
 matrix, integrated commit, observed checks, review findings and remaining external gates.
 
 ## Progress
@@ -112,5 +112,59 @@ matrix, integrated commit, observed checks, review findings and remaining extern
   task publication and old obligation/replay regression suites passed56checks. Scoped fact reads
   now preflight32768bytes per payload/256mutations before hydration (RED→GREEN observed).
 
-Next / upcoming task: integrate disjoint services, finish the executable D4 demonstration and
-repo-local plan snapshots, then independent review and integrated CPU-only acceptance.
+## Implemented API map
+
+| File | Entry point / responsibility |
+|---|---|
+| `ingest/publication.py` | `FactPublishingLinker.create_or_link`: one transaction for validated candidate fact and obligation link. Fixture identity seeding is restricted to fixture transport/mode. |
+| `memory/feedback.py` | `FeedbackService.apply`: authenticated fact, preference, style or timing correction; rejects permission changes. Idempotent content-free receipts survive erasure. |
+| `memory/core_projection.py` | `ProjectionService.publish/get/refresh/submit_edit`: revisioned, hash-pinned linked Markdown with current support. Refresh prunes owned erased links; unknown/foreign links still fail. |
+| `obligations/preparations.py` | `PreparationService.prepare/get`: bounded read-only drafts pinned to owner epoch, obligation revision, canonical evidence and fact revisions. |
+| `obligations/planning.py` | `repair_schedule`: preserve a legal placement, otherwise bounded earliest-fit search; return a precise proposed target or explain infeasibility. |
+| `ops/d4_fixture.py` | Executable fresh-state acceptance through the real services; no Ollama construction or external effect. |
+| `db/migrations/007_corrections_projections.sql` | Corrections, preparations, page records/edges; atomic epoch invalidation and erasure. |
+
+Run the demonstration from the repository root:
+
+```powershell
+uv run pa fixture d4
+# Or preserve a fresh synthetic database at an explicit NEW path:
+uv run pa fixture d4 --db C:\Temp\pa-d4-new.db
+```
+
+An existing file is refused before modification. The final `D4_DEMO` JSON reports observed
+checks: one scripted inference, replay without additional inference, exact candidate/source/task
+lineage, restart, changed current answer with earlier knowledge preserved, stale edit/draft
+rejection, style affecting the next preparation, legal repair and mixed/sole-support erasure.
+The study obligation stays open; `effects_dispatched` is zero.
+
+## Independent review and proof
+
+Code at `100c78b` passed 109 independently run targeted checks. Review found one P2: an erased
+linked page prevented a mixed page from rebuilding its surviving facts. Root reproduced RED,
+fixed it in `10839a2`, and the reviewer independently passed the original reproducer plus
+28 projection/migration checks. No remaining D4 review findings. Existing local-model regression
+queue: **5 passed, 1,085 deselected in 27.23 seconds**, serialized after Rodrigo allowed GPU use.
+Final full-suite and integrated-main results are recorded in the delivery ledger.
+
+Managed payloads have explicit UTF-8 byte/fanout caps before hydration. Source/fact/task writes
+roll back together. Corrections, source erasure and obligation updates clear pending preparations
+and page payloads in the same transaction. A local return is a synchronous handoff; managed
+erasure cannot retract copies already delivered outside the database.
+
+## Continuation and limits
+
+The next implementation is [D5's bounded specialist/browser brief](../slices/D5-specialist-browser.md).
+Use [the full checked-in plan](../plan/README.md) for D1–D11 sequencing. Scope remains Rodrigo's
+packages; Andrei retains paused D3/D6/D8/D9 work and shared contract/schema review.
+
+Retrieval is exact/FTS, without vectors. Plan 3.3 permits freezing bounded FTS; a measured optional
+embedding comparison and the formal shared pre-pilot retrieval/profile freeze remain D1/D8
+gates. No vector-specific submitted commitment is claimed fulfilled. D4's fixture implementation
+does not establish protected personal storage, live source correctness, representative performance,
+actual notices or Calendar writes. D6 refreshes feasibility/revisions and obtains owner approval
+before applying any proposed repair. G1/G2 retain those integration dependencies.
+
+Rollback: disable the new fixture command/caller and retain the previous fact/obligation services.
+Migrations 007/008 have no downgrade; old code refuses newer schema versions. Recreate synthetic
+databases. Before a future personal upgrade, use a verified backup; never restore erased content.

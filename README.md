@@ -11,6 +11,10 @@ routing, conversation windows, bounded triage and revisioned obligations. Featur
 one work package (D1–D11) at a time; progress is in
 [docs/delivery/status.md](docs/delivery/status.md).
 
+For the full shared plan, requirements, architecture and D1–D11 backlog, start at
+[docs/plan/README.md](docs/plan/README.md). These checked-in snapshots and the
+[D4 handoff](docs/delivery/D4-plan.md) let a teammate continue without BigBrain or this chat.
+
 ## Requirements
 
 | Tool | Version | Check |
