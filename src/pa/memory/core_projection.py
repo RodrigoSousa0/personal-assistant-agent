@@ -380,7 +380,20 @@ class ProjectionService:
                 request = ProjectionRequest.model_validate_json(row["request_json"])
             except ValidationError as exc:
                 raise PaError(ErrorCategory.INVALID_INPUT, "invalid stored page request") from exc
-            request = request.model_copy(update={"expected_revision": row["revision"]})
+            # A surviving mixed page can outlive a linked page's last source. Drop only
+            # canonical owned tombstones; unknown/foreign targets still fail normal scope
+            # validation. Publication rechecks the remaining links and owner epoch.
+            links = []
+            for target in request.links:
+                linked = conn.execute(
+                    "SELECT state FROM memory_pages WHERE owner_id=? AND page_id=?",
+                    (ctx.owner_id, target),
+                ).fetchone()
+                if linked is None or linked["state"] != ProjectionState.ERASED.value:
+                    links.append(target)
+            request = request.model_copy(
+                update={"expected_revision": row["revision"], "links": tuple(links)}
+            )
         return self.publish(ctx, request)
 
     def submit_edit(

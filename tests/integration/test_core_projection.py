@@ -378,6 +378,30 @@ def test_projection_preserves_conflict_with_bounded_current_assertions(tmp_path:
         assert "conflict" in page.markdown and "truncated" in page.markdown
 
 
+def test_mixed_page_refresh_drops_erased_owned_link_and_retains_surviving_facts(
+    tmp_path: Path,
+) -> None:
+    with world(tmp_path) as w:
+        first = w.delta()
+        style = w.delta("style", predicate="style.response", value="concise")
+        facts = FactService(w.store, w.clock)
+        facts.apply(ctx(), first)
+        receipt = facts.apply(ctx(), style)
+        w.service().publish(ctx(), w.request(page_id="sole"))
+        mixed = w.service().publish(
+            ctx(),
+            w.request(
+                page_id="mixed", predicates=("destination", "style.response"), links=("sole",)
+            ),
+        )
+        erase_event_body(w.store, ctx(), first.evidence[0].source_event_id)
+        page = w.service().refresh(ctx(), "mixed")
+        assert page is not None and page.revision == mixed.revision + 1
+        assert page.request.links == () and page.fact_pins == (receipt,)
+        assert w.service().refresh(ctx(), "sole") is None
+        assert first.evidence[0].source_event_id not in page.source_event_ids
+
+
 def test_final_markdown_and_page_byte_budgets_reject_without_partial_write(tmp_path: Path) -> None:
     with world(tmp_path) as w:
         FactService(w.store, w.clock).apply(ctx(), w.delta(value="x" * 33000))
