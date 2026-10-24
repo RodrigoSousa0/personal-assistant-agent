@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from anyio import fail_after
@@ -53,6 +55,7 @@ class ChargedRoleModel(WrapperModel):
         request_key: str,
         epoch: int,
         active: ActiveBudget,
+        required_tools: Callable[[], tuple[str, ...]] = lambda: (),
     ) -> None:
         super().__init__(model)
         self.store, self.clock, self.ctx = store, clock, ctx
@@ -60,6 +63,7 @@ class ChargedRoleModel(WrapperModel):
         self.calls = 0
         self.accounting: list[RequestAccounting] = []
         self.active = active
+        self.required_tools = required_tools
 
     def fence(self) -> None:
         with self.store.db.reader() as conn:
@@ -108,9 +112,23 @@ class ChargedRoleModel(WrapperModel):
             self.accounting.append(value)
 
         try:
-            with fail_after(min(60, budget.remaining_ms / 1000)), observe_requests(account):
-                return await self.wrapped.request(
-                    messages, model_settings, model_request_parameters
+            # A native JSON schema can otherwise let the model answer before reading.
+            # Code owns this phase: require a missing scoped tool, then close tool use
+            # once every mandatory read/delegation has actually returned.
+            missing = self.required_tools()
+            settings: ModelSettings = {
+                **(model_settings or {}),
+                "tool_choice": list(missing) if missing else "none",
+                "parallel_tool_calls": False,
+            }
+            parameters = model_request_parameters
+            if missing and parameters.output_mode == "native":
+                # Ollama prioritizes response_format over a forced function call. Keep
+                # native JSON only for the final draft after the required reads return.
+                parameters = replace(
+                    parameters, output_mode="text", output_object=None, allow_text_output=False
                 )
+            with fail_after(min(60, budget.remaining_ms / 1000)), observe_requests(account):
+                return await self.wrapped.request(messages, settings, parameters)
         finally:
             self.active.checkpoint()

@@ -146,17 +146,33 @@ class NextStepService:
                 " AND obligation_id=? LIMIT 65",
                 (ctx.owner_id, h.obligation_id),
             ).fetchall()
-        if (
-            job is None
-            or job["kind"] != JobKind.TRIAGE_WINDOW.value
-            or len(links) > 64
-            or not any(
-                job["dedupe_key"]
-                == stable_key(JobKind.TRIAGE_WINDOW, ctx.owner_id, link["window_id"])
+            if job is None or job["kind"] != JobKind.TRIAGE_WINDOW.value or len(links) > 64:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "specialist requires its linked source job"
+                )
+            matched = [
+                link["window_id"]
                 for link in links
-            )
-        ):
-            raise PaError(ErrorCategory.INVALID_INPUT, "specialist requires its linked source job")
+                if job["dedupe_key"]
+                == stable_key(JobKind.TRIAGE_WINDOW, ctx.owner_id, link["window_id"])
+            ]
+            if len(matched) != 1:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "specialist requires its linked source job"
+                )
+            trigger = conn.execute(
+                "SELECT event_id FROM window_events WHERE owner_id=? AND window_id=?"
+                " ORDER BY position LIMIT 21",
+                (ctx.owner_id, matched[0]),
+            ).fetchall()
+            if (
+                not trigger
+                or len(trigger) > 20
+                or tuple(r[0] for r in trigger) != h.context.trigger_event_ids
+            ):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "specialist trigger differs from its source job"
+                )
 
     def _inputs(
         self, ctx: TrustedContext, h: SpecialistHandoff, selection: ContextSelection
@@ -396,10 +412,28 @@ class NextStepService:
             ],
         }
         outer_model = ChargedRoleModel(
-            self.model, self.store, self.clock, ctx, episode, h.request_key, h.owner_epoch, active
+            self.model,
+            self.store,
+            self.clock,
+            ctx,
+            episode,
+            h.request_key,
+            h.owner_epoch,
+            active,
+            required_tools=lambda: ("ask_specialist",) if not invoked else (),
         )
         inner_model = ChargedRoleModel(
-            self.model, self.store, self.clock, ctx, episode, h.request_key, h.owner_epoch, active
+            self.model,
+            self.store,
+            self.clock,
+            ctx,
+            episode,
+            h.request_key,
+            h.owner_epoch,
+            active,
+            required_tools=lambda: tuple(
+                name for name in h.allowed_tool_ids if name not in toolset.called_tools
+            ),
         )
         server = make_context_server(payload, repair, h.allowed_tool_ids, inner_model.fence)
         toolset = PinnedContextToolset(server, h.allowed_tool_ids)
@@ -449,7 +483,12 @@ class NextStepService:
                 ErrorCategory.VERIFIER_FAILED, "specialist role output was invalid"
             ) from exc
         if draft is None or not set(h.allowed_tool_ids) <= set(toolset.called_tools):
-            raise PaError(ErrorCategory.VERIFIER_FAILED, "required specialist/MCP handoff missing")
+            raise PaError(
+                ErrorCategory.VERIFIER_FAILED,
+                "required specialist/MCP handoff missing "
+                f"(delegated={invoked}, outer={outer_model.calls}, inner={inner_model.calls}, "
+                f"reads={len(toolset.called_tools)})",
+            )
         if not draft.source_event_ids or not set(draft.source_event_ids) <= set(source_ids):
             raise PaError(ErrorCategory.INVALID_INPUT, "specialist cited unavailable evidence")
         known = tuple(
