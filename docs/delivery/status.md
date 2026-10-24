@@ -392,3 +392,7 @@ verified backup; fixture databases can be recreated. Older code refuses newer sc
 
 **Next / upcoming task:** Rodrigo-owned D4.5 correction/preference paths and deterministic linked
 projections, then D4.7/D5 as dependencies permit. Andrei's paused packages remain outside this work.
+
+Cleanup: three temporary managed worktrees were recoverably archived. The app retains
+`d4-4b-review` as this chat's primary checkout; it is clean and aligned to main. The application
+refused its archive, so it was retained without bypassing that constraint.
