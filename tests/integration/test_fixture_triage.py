@@ -99,6 +99,31 @@ def test_explicit_triage_creates_one_uncertain_obligation_and_replay_makes_no_mo
     assert "Vens cá a casa" not in out and "Vejo voos" not in out
 
 
+def test_fixture_publishes_span_backed_candidate_facts_without_extra_inference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "fact-pipeline.db"
+    calls: list[str] = []
+    install_model(monkeypatch, fixture_model(calls))
+    args = ["fixture", "run", "--triage", "--db", str(path)]
+    assert app.main(args) == 0
+    facts = rows(path, "SELECT predicate,payload_json FROM fact_changes")
+    assert len(facts) == 1, (
+        "validated triage must publish canonical candidate memory before linking"
+    )
+    assert facts[0][0] == "obligation.travel.when"
+    delta = json.loads(str(facts[0][1]))
+    assert delta["authority"] == "candidate"
+    assert delta["value"]["label"] == "Natal" and delta["value"]["uncertain"] is True
+    assert delta["value"]["start"] is None
+    assert delta["evidence"] and len(calls) == 2
+    assert rows(path, "SELECT count(*) FROM obligations") == [(1,)]
+    assert app.main(args) == 0
+    assert rows(path, "SELECT predicate,payload_json FROM fact_changes") == facts
+    assert len(calls) == 2 and models.ALLOW_MODEL_REQUESTS is False
+
+
 def test_later_fixture_cancellation_retires_the_same_obligation_and_every_reminder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -203,11 +228,12 @@ def test_cli_restart_reuses_completed_output_after_crash_before_link(
         raise RuntimeError("synthetic crash before linking")
 
     with monkeypatch.context() as patch:
-        patch.setattr(app.ObligationService, "create_or_link", interrupted_link)
+        patch.setattr(app.ObligationService, "create_or_link_in", interrupted_link)
         with pytest.raises(RuntimeError, match="synthetic crash"):
             app.main(args)
     assert len(calls) == 2
     assert rows(path, "SELECT COUNT(*) FROM obligations") == [(0,)]
+    assert rows(path, "SELECT COUNT(*) FROM fact_changes") == [(0,)]
     counters = rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes")
     assert app.main(args) == 0
     assert len(calls) == 2

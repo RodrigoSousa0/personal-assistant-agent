@@ -41,6 +41,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import RunRepository
 from pa.db.store import open_store
 from pa.db.windows import WindowRepository
+from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
 from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
@@ -214,11 +215,13 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
         # only this synthetic clock; normal workers' leases and budgets stay unchanged.
         clock.set_wall(max([clock.now(), *(job.lease_until for job in leases if job.lease_until)]))
         service = ObligationService(store)
+        seed_fixture_owner(store, clock, ctx, fixture.connection_id, fixture.owner_handle)
+        publisher = FactPublishingLinker(store, clock, fixture.owner_handle)
         await process_triage_jobs(
             ctx,
             store,
             model,
-            service,
+            publisher,
             {fixture.owner_handle},
             clock,
             "fixture_triage",

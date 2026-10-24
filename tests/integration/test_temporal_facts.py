@@ -179,6 +179,21 @@ def test_fact_publication_joins_and_rolls_back_with_callers_transaction(tmp_path
         assert w.service.apply(context(), w.delta()).revision == 1
 
 
+def test_scoped_context_rejects_oversized_fact_before_payload_hydration(tmp_path: Path) -> None:
+    with world(tmp_path) as w:
+        w.service.apply(context(), w.delta(value="synthetic" * 5000))
+        with pytest.raises(PaError) as exc:
+            w.service.query(
+                context(),
+                w.subject,
+                "destination",
+                valid_at=T0,
+                known_at=w.clock.now(),
+                connection_ids=(CID,),
+            )
+        assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
 def test_supported_fact_persists_across_restart_and_recorded_cutoff(tmp_path: Path) -> None:
     from pa.memory.facts import FactService
 

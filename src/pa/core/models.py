@@ -1054,6 +1054,7 @@ class ScheduleRepairRequest(Record):
     duration_minutes: Annotated[StrictInt, Field(ge=1, le=480)]
     working_windows: Annotated[tuple[ScheduleWindow, ...], Field(min_length=1, max_length=16)]
     fixed: Annotated[tuple[FixedAppointment, ...], Field(max_length=64)] = ()
+    not_before: UtcDatetime
     due_at: UtcDatetime
     grid_minutes: Annotated[StrictInt, Field(ge=1, le=60)] = 15
     evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1, max_length=16)]

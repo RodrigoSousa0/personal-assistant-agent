@@ -27,6 +27,7 @@ from pa.memory.evidence import entity_in, require_owner_channel, validate_eviden
 from pa.memory.temporal import match_window, uncertain_window
 
 MAX_KNOWN_MUTATIONS = 256
+MAX_CONTEXT_FACT_BYTES = 32768
 
 
 class FactService:
@@ -177,6 +178,20 @@ class FactService:
             # A single snapshot keeps payloads, support and tombstones coherent while a
             # concurrent writer erases content. Later output admission must fence again.
             conn.execute("BEGIN")
+            if connection_ids is not None:
+                sizes = conn.execute(
+                    "SELECT length(CAST(payload_json AS BLOB)) FROM fact_changes"
+                    " WHERE owner_id=? AND subject_id=? AND predicate=?"
+                    " AND recorded_at<=? AND observed_at<=? ORDER BY revision LIMIT ?",
+                    (ctx.owner_id, subject_id, predicate, cutoff, cutoff, MAX_KNOWN_MUTATIONS + 1),
+                ).fetchall()
+                if len(sizes) > MAX_KNOWN_MUTATIONS or any(
+                    (row[0] or 0) > MAX_CONTEXT_FACT_BYTES for row in sizes
+                ):
+                    raise PaError(
+                        ErrorCategory.BUDGET_EXHAUSTED,
+                        "fact context exceeds bounded payload or mutation limits",
+                    )
             rows = conn.execute(
                 "SELECT * FROM fact_changes WHERE owner_id=? AND subject_id=? AND predicate=?"
                 " AND recorded_at<=? AND observed_at<=? ORDER BY revision LIMIT ?",

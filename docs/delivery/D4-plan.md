@@ -33,7 +33,8 @@ Existing code and newest delivery ledger entries override stale top-level progre
 
 ## Decisions for this implementation
 
-- Ruling: reuse the clean existing managed worktree, on `slice/d4.5-corrections-projections`.
+- Ruling: reuse the clean existing managed worktree, now on `slice/d4-completion` to cover the
+  user's full D4 request (initial branch name was `slice/d4.5-corrections-projections`).
   Each independent implementer/reviewer gets a separate native worktree and synthetic DB.
 - Ruling: publish managed Markdown as an owner-scoped SQLite projection payload. Its API exposes
   stable page identity, description, links, source/fact revision pins, cutoff, epoch and exact
@@ -48,9 +49,12 @@ Existing code and newest delivery ledger entries override stale top-level progre
   submitted through memory feedback is denied. No new action policy or model-facing tool.
 - Ruling: pending preparations are read-only local records, not D6 actions/approvals. Context
   epoch or obligation revision changes invalidate them atomically and erase buffered content.
-- Ruling: source→fact→task is replay-safe coordination through existing services. It must not
-  claim one atomic transaction across model I/O or two independently committed services. A
-  persisted deterministic fact mutation is reused exactly after restart before linking.
+- Ruling, refined after code inspection: expose the existing fact and obligation write logic
+  as caller-transaction methods, then publish both in ONE short writer transaction after the
+  model output is durable. No model/network/file I/O occurs inside it. This avoids the fact/link
+  crash gap; rollback and cached-output replay are tested. Existing independent service APIs
+  delegate to the same methods, preserving their normal guards. Fact mutation replay preserves
+  the original full payload, including expected_revision, after later slot changes.
 - Ruling: keep exact quotes from the existing triage schema as whitelisted uncertain candidates;
   do not convert a holiday, airport or model inference into confirmed dates/preferences. Typed
   synthetic schedule input provides definite instants for the repair fixture. Generic extraction
@@ -98,8 +102,15 @@ matrix, integrated commit, observed checks, review findings and remaining extern
 ## Progress
 
 - Context/isolation: clean detached1882631 reused; created slice/d4.5-corrections-projections.
-- Baseline: locked sync, lint/format passed; types/offline suite running. No GPU calls started.
+- Baseline: locked sync; lint passed; format132; types0; offline980passed/1skip/5local-model
+  deselected in199.38s. No GPU calls started.
 - Read-only gap scout confirmed that existing triage only links obligations and never calls
   FactService; `/correct` is recognized but not dispatched. This is included in D4.6 work.
 
-Next / upcoming task: freeze tested shared records and migration007 before implementation.
+- Shared seam d49f042: core records/schema007, fact transaction helper and tests. Two disjoint
+  workers consumed it. Root's schedule implementation passed12counterexample tests; source/fact/
+  task publication and old obligation/replay regression suites passed56checks. Scoped fact reads
+  now preflight32768bytes per payload/256mutations before hydration (RED→GREEN observed).
+
+Next / upcoming task: integrate disjoint services, finish the executable D4 demonstration and
+repo-local plan snapshots, then independent review and integrated CPU-only acceptance.
