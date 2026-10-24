@@ -11,6 +11,7 @@ that features work.
 Read in this order:
 
 1. [Current implementation status](../delivery/status.md) — integrated evidence and open gates.
+   [D1–D3 verification](../delivery/D1-D3-audit.md) separates completed foundation slices from missing live/provider work.
 2. [D4 completion plan and handoff](../delivery/D4-plan.md) — current work, rulings, APIs and checks.
    [D5 specialist/browser handoff](../delivery/D5-plan.md) continues the same source-to-preparation loop.
 3. [Development plan](development-plan.md) — scope and sequencing; section 24 overrides earlier
@@ -18,6 +19,10 @@ Read in this order:
 4. [Requirements / PRD](requirements.md) — stable FR-1–FR-32 and NFR-1–NFR-8 acceptance IDs.
 5. [Architecture](architecture.md) — ownership, source/fact/action boundaries and hardening.
 6. [Execution backlog](implementation-backlog.md) — D1–D11 task cards and error-revealing checks.
+
+[Complete imported planning bundle](source-index.md) includes **all 13 source documents**:
+the full project folder, its working notes/reviews, and the complete implementation backlog.
+Andrei does not need BigBrain access to follow these task cards and their decision history.
 
 ## Work split and dependencies
 

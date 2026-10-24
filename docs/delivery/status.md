@@ -12,9 +12,9 @@ This table tracks whole packages. The completed milestones below show delivered 
 
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
-| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
-| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 plus D4.2 identity/fact records and migration 004 `688fc25` (pending Andrei's review); D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
-| D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic chat adapter, strict owner router, trigger windows (migration 002) `b2528c1` | Live WhatsApp read probe (owner present); echo suppression before D6 |
+| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | **Reverified 24 Oct:** locked sync and fixture doctor with GPU load passed (Ollama 0.40.8, 8k, fully on GPU); actual MCP/local structured output pass. [D1–D3 audit](D1-D3-audit.md) | 30-minute workload/vision/stability, selected live-source/OAuth probes, personal storage and remaining-capacity calibration |
+| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | Fixture package/store/queue/modes/clocks complete; **432 foundation checks passed / 1 skipped** on 24 Oct, including 1,001/10,000-event drain/rollback tests. [Subtask audit](D1-D3-audit.md) | Joint current contract/schema review, actual personal admission, remote/hosted CI; later effect/capability contracts remain explicit |
+| D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner authentication/router and bounded windows verified. [Subtask audit and operation rows](D1-D3-audit.md) | Provider staging/cursors, live WhatsApp/echo/reconnect, Gmail and Calendar adapters, command execution and D6-gated live write/readback |
 | D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Implementation and independent review complete on completion branch through `10839a2`: corrections/preferences, retained linked pages, atomic source→fact→task publication, preparations and bounded schedule repair. Full branch checks: 1,086 offline passed / 1 skipped; 5 local-model passed. [Handoff](D4-plan.md) | Final integration and checks on main; Andrei's core/schema review and live source/storage gates remain separate |
 | D5 | Bounded next-step preparation and specialist | Rodrigo | in_progress | fixture_only | Real Edge browser fixtures reviewed at `b6549b0` (29 checks); separate orchestrator→specialist→MCP path at `d444a97`, real-model episode passed in 8.28 s; cumulative budget/replay and proactive travel tests. [Handoff](D5-plan.md) | Finish review fixes for cached fact expiry, final cancellation/time fence and research calendar constraints; independent final review and integrated checks |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
@@ -39,6 +39,12 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D4.7 deterministic one-block schedule repair | **Implementation/review complete — final integration pending** | `a4036bd`; busy/deadline/DST/boundary tests passed |
 | D5 browser fixture and typed outbound offers | **Implementation/review complete — final integration pending** | `b6549b0`; 29 independent browser checks |
 | Full portable plan for Andrei | **Complete — committed** | `de5cc94`, `88251e9`; [start here](../plan/README.md), source checksums verified |
+
+The [D1–D3 subtask audit](D1-D3-audit.md) covers **all 18 task cards**, not just D4/D5.
+It records completed fixture slices and exact gaps. The [complete planning bundle](../plan/source-index.md)
+now includes all 12 project-folder notes (including working reviews) plus the full backlog:
+**13 imported source documents**, checked against the BigBrain folder inventory. Andrei does
+not need access to the vault. Current status remains separate from historical design snapshots.
 
 **Current completion boundary:** D4 implementation is finished and reviewed. D5 runtime/research
 still needs its remaining review fixes. Final integration verification will promote the completed
