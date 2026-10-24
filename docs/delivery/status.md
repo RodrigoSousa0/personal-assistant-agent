@@ -7,6 +7,9 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 
 ## Packages
 
+This table tracks whole packages. The completed milestones below show delivered slices;
+`in_progress` does not mean that no implementation is complete.
+
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
@@ -20,6 +23,26 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | D9 | Experiment and analysis | Andrei (method review: Rodrigo) | not_started | — | — | G3, G4 |
 | D10 | Training route probe | Rodrigo | not_started | — | — | Separate environment |
 | D11 | Integration, report, defence | both | not_started | — | — | All |
+
+## Completed milestones
+
+| Milestone | State | Verified evidence |
+|---|---|---|
+| Shared contracts, event/job store and fixture-mode admission | **Complete — integrated** | `877591a`, `a1e5be3`, `cfad178`; S1–S3 checks below |
+| Synthetic chat intake, trusted owner routing and bounded windows | **Complete — integrated** | `b2528c1`; S4 acceptance below |
+| D4.1 typed triage and durable crash recovery | **Complete — integrated** | `563e81b`; offline and real-model checks |
+| D4.2 identity aliases and temporal facts | **Complete — integrated** | `688fc25`; 716 offline and 4 local-model checks at integration |
+| D4.3 obligation lifecycle and derived reminders | **Complete — integrated** | `f2bdb34`; owner-commitment and cancellation safeguards |
+| D4.4 retrieval, full request admission and local output fencing | **Complete — integrated** | `bdb8c6e`, `6659aae`; detailed evidence below |
+| D4.5 corrections, preparations and linked Markdown | **Implementation/review complete — final integration pending** | `0aeddb9`, `20af68e`, `b1899bb`, `7fdd1a9`, `10839a2`; independent review clear |
+| D4.6 atomic source→fact→task demonstration | **Implementation/review complete — final integration pending** | `a4036bd`, `100c78b`; `pa fixture d4` passed |
+| D4.7 deterministic one-block schedule repair | **Implementation/review complete — final integration pending** | `a4036bd`; busy/deadline/DST/boundary tests passed |
+| D5 browser fixture and typed outbound offers | **Implementation/review complete — final integration pending** | `b6549b0`; 29 independent browser checks |
+| Full portable plan for Andrei | **Complete — committed** | `de5cc94`, `88251e9`; [start here](../plan/README.md), source checksums verified |
+
+**Current completion boundary:** D4 implementation is finished and reviewed. D5 runtime/research
+still needs its remaining review fixes. Final integration verification will promote the completed
+branch milestones to integrated status; this ledger does not treat a branch result as a main result.
 
 ## Current session — 24 October 2026
 
