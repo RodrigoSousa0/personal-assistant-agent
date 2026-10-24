@@ -12,14 +12,64 @@ its acceptance evidence on an integrated commit; generated files alone do not co
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | `docs/probes/results.md`; model/runtime subchecks only | Source probes (owner present) |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | D2.2 contracts v1.4 plus D4.2 identity/fact records and migration 004 `688fc25` (pending Andrei's review); D2.3 store `a1e5be3`; D2.4 modes, SecretStore, personal-storage gate `cfad178` (previous personal-mode probe refused: encryption not verified); D2.5 `pa fixture run` `b2528c1` | Andrei's contract and schema review (D2.6); GitHub remote and CI run |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic chat adapter, strict owner router, trigger windows (migration 002) `b2528c1` | Live WhatsApp read probe (owner present); echo suppression before D6 |
-| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | D4.3 `f2bdb34`; D4.1 `563e81b`; D4.6 `d3dad7d`; reviewed D4.2 identity/temporal facts `688fc25`, 716 offline + 4 local-model pass | Rodrigo-only: D4.4a retrieval/context, D4.4b/4.5 corrections/projections, D4.7 repair, then D5; Andrei's core/schema review pending |
-| D5 | Bounded next-step preparation and specialist | Rodrigo | not_started | — | — | D4 current context and repair; travel/site gate is a separate branch |
+| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Implementation and independent review complete on completion branch through `10839a2`: corrections/preferences, retained linked pages, atomic source→fact→task publication, preparations and bounded schedule repair. Full branch checks: 1,086 offline passed / 1 skipped; 5 local-model passed. [Handoff](D4-plan.md) | Final integration and checks on main; Andrei's core/schema review and live source/storage gates remain separate |
+| D5 | Bounded next-step preparation and specialist | Rodrigo | in_progress | fixture_only | Real Edge browser fixtures reviewed at `b6549b0` (29 checks); separate orchestrator→specialist→MCP path at `d444a97`, real-model episode passed in 8.28 s; cumulative budget/replay and proactive travel tests. [Handoff](D5-plan.md) | Finish review fixes for cached fact expiry, final cancellation/time fence and research calendar constraints; independent final review and integrated checks |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
 | D8 | Data, harness, gold custody | Andrei | not_started | — | — | D2 (dev assertions), D7 for freeze |
 | D9 | Experiment and analysis | Andrei (method review: Rodrigo) | not_started | — | — | G3, G4 |
 | D10 | Training route probe | Rodrigo | not_started | — | — | Separate environment |
 | D11 | Integration, report, defence | both | not_started | — | — | All |
+
+## Current session — 24 October 2026
+
+**User scope:** finish D4 and D5, and keep the full plan in the repository for Andrei.
+Rodrigo authorized GPU use again on 24 October. Model checks run only in the integration
+owner's session, one at a time; workers use synthetic offline models.
+
+**D4 implementation ready, awaiting main integration.** Shared records/schema 007, authenticated
+feedback, read-only preparations, deterministic linked Markdown, exact page-hash edits,
+atomic source/fact/obligation publication and one-block schedule repair are implemented.
+`pa fixture d4` passed the executable acceptance, including unchanged replay without inference,
+current versus earlier-known answers, stale edits/preparations and mixed/sole-support erasure.
+Independent review found an erased-link refresh defect; RED reproduced, fixed in `10839a2`,
+and independently rechecked. No remaining D4 review findings.
+
+Observed branch checks: ruff passed; 156 files formatted; pyright 0 errors; **1,086 passed,
+1 skipped, 5 deselected in 158.59 s**. Separate existing GPU queue: **5 passed in 27.23 s**.
+The skip is the POSIX permission-bit check on Windows. These are branch results, not yet
+the required final integrated-main evidence.
+
+**D5 in progress.** The real installed Edge reads intercepted synthetic flight and Leho pages
+under dedicated profiles, exact URL/query boundaries, blocked downloads/WebSockets/popups/service
+workers and bounded snapshots/time. Independent browser review passed **29 checks**. Supported
+flight fixtures are single-passenger outbound offers from named BRU/LIS departure zones;
+unsupported round trips/group pricing explicitly abstain. D5.4 is **live blocked**: no permitted
+live target or verified hostile-page egress isolation; no live-site request was made.
+
+The orchestrator now invokes a separately constructed specialist Agent, which discovers and
+calls the pinned first-party MCP context service. Both roles share the existing source episode's
+durable counters. Native JSON initially bypassed the model's required read; the real GPU check
+exposed it. The fixed read phase precedes final JSON output. The representative real-model
+episode passed **1 check in 8.28 s**, including actual MCP calls, complete request accounting,
+five cumulative calls including triage, and cached replay without inference. It leaves the
+obligation open and dispatches no effects.
+
+Review fixes are being verified: exact source-job trigger binding, omission of known busy
+appointments, final cancellation/time and failed-buffer cleanup, clock-only fact expiry on
+cached replay, and calendar/preference constraints on observed travel offers. D5 is not yet
+marked verified. Final combined review and the four checks plus serialized GPU tests on main
+remain required.
+
+**Portable handoff:** [full plan, architecture, PRD and D1–D11 backlog](../plan/README.md),
+with source/repository checksums and an executable integrity check. Detailed API maps and limits
+are in [D4](D4-plan.md), [D5](D5-plan.md) and the slice briefs. BigBrain synchronization follows
+the final integrated evidence; authored plan files remain read-only during coding.
+
+**Still separate:** Andrei's paused D3/D6/D8/D9 packages, actual owner delivery/Calendar effects,
+protected personal storage, live accounts, pre-pilot retrieval/profile freeze, personalized-skill
+activation and experiments. No full-project G1/G2 completion, live acceptance or performance
+benchmark is claimed. No Git remote is configured, so no hosted CI result exists.
 
 ## Slices
 
