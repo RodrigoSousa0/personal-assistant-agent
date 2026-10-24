@@ -1,0 +1,430 @@
+"""Real browser reads over intercepted synthetic origins, with no live-site mode.
+
+Context routing is an application boundary, not a process/DNS/WebRTC sandbox. Live reads
+remain blocked until a permitted target and an adequate egress boundary are established.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlencode
+
+from anyio import fail_after
+from playwright.async_api import (
+    BrowserContext,
+    ConsoleMessage,
+    Error,
+    Page,
+    Playwright,
+    Route,
+    WebSocketRoute,
+    async_playwright,
+)
+from pydantic import ValidationError
+
+from pa.browser.flights import rank_offers
+from pa.browser.leho import read_items
+from pa.core.canonical import canonical_json, content_hash
+from pa.core.clock import Clock
+from pa.core.models import BrowserReadResult, BrowserStop, FlightOption, FlightSearch, Money
+from pa.core.results import ErrorCategory, PaError
+
+FLIGHTS_ORIGIN = "https://flights.fixture.invalid"
+LEHO_ORIGIN = "https://leho.fixture.invalid"
+FLIGHTS_URL = FLIGHTS_ORIGIN + "/search"
+LEHO_URL = LEHO_ORIGIN + "/courses"
+_EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+_FIXTURES = Path(__file__).resolve().parents[3] / "sim" / "browser"
+_MARKER = ".pa-fixture-browser"
+_SNAPSHOT_BYTES = 8192
+_SCREENSHOT_BYTES = 262144
+_ACTIVE_TIMEOUT_SECONDS = 15
+
+
+def live_smoke_status(clock: Clock) -> BrowserReadResult:
+    return BrowserReadResult(
+        workflow="flights",
+        stop=BrowserStop.SOURCE_UNAVAILABLE,
+        observed_at=clock.now(),
+        explanation="Live site read blocked: no permitted target or verified hostile-page egress "
+        "isolation. Only intercepted synthetic origins are supported; no live request was made.",
+    )
+
+
+class FixtureBrowser:
+    """A trusted fixture harness; HTML/path configuration is never a model-facing tool."""
+
+    def __init__(
+        self,
+        profile_dir: Path,
+        clock: Clock,
+        *,
+        fixture_html: str | None = None,
+        executable_path: Path | None = None,
+    ) -> None:
+        self._profile = profile_dir
+        self._clock = clock
+        self._html = fixture_html
+        self._executable = executable_path or _EDGE
+        self._playwright: Playwright | None = None
+        self._context: BrowserContext | None = None
+        self._workflow: Literal["flights", "leho"] | None = None
+        self._events: list[str] = []
+        self._pages = 0
+        self._served = 0
+        self._expected_url = ""
+        self._snapshot = ""
+
+    @property
+    def boundary_events(self) -> tuple[str, ...]:
+        """Content-free actual browser-boundary observations, capped at sixteen."""
+        return tuple(self._events)
+
+    async def __aenter__(self) -> FixtureBrowser:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        if self._context is not None:
+            await self._context.close()
+            self._context = None
+        if self._playwright is not None:
+            await self._playwright.stop()
+            self._playwright = None
+
+    def _event(self, kind: str) -> None:
+        if len(self._events) < 16:
+            self._events.append(kind)
+
+    def _console(self, message: ConsoleMessage) -> None:
+        if "Service Worker registration blocked" in message.text:
+            self._event("service_worker_blocked")
+
+    async def _socket(self, socket: WebSocketRoute) -> None:
+        self._event("websocket_blocked")
+        await socket.close(code=1008, reason="fixture-only named workflow")
+
+    async def _route(self, route: Route) -> None:
+        request = route.request
+        if (
+            request.url == self._expected_url
+            and request.method == "GET"
+            and request.is_navigation_request()
+            and request.frame.parent_frame is None
+            and self._pages <= 1
+            and self._served == 0
+        ):
+            self._served += 1
+            html = self._html
+            if html is None:
+                html = (_FIXTURES / f"{self._workflow}.html").read_text(encoding="utf-8")
+            await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        self._event("download_blocked" if "/download" in request.url else "http_blocked")
+        await route.abort("blockedbyclient")
+
+    async def _page_opened(self, page: Page) -> None:
+        self._pages += 1
+        page.on("console", self._console)
+        page.on("filechooser", lambda _: self._event("filechooser_blocked"))
+        page.on("download", lambda _: self._event("download_blocked"))
+        if self._pages > 1:
+            self._event("popup_blocked")
+            await page.close()
+
+    async def _start(self, workflow: Literal["flights", "leho"]) -> BrowserContext:
+        if self._workflow is not None and self._workflow != workflow:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "Leho and flight profiles are separate")
+        if self._context is not None:
+            return self._context
+        self._workflow = workflow
+        marker = self._profile / _MARKER
+        if (
+            self._profile.exists()
+            and any(self._profile.iterdir())
+            and (
+                not marker.is_file()
+                or marker.read_text(encoding="utf-8") != f"fixture-v1:{workflow}"
+            )
+        ):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "refusing a nonfixture browser profile")
+        if not self._executable.is_file():
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "installed Edge executable unavailable")
+        self._profile.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"fixture-v1:{workflow}", encoding="utf-8")
+        self._playwright = await async_playwright().start()
+        self._context = await self._playwright.chromium.launch_persistent_context(
+            self._profile,
+            executable_path=self._executable,
+            headless=True,
+            accept_downloads=False,
+            service_workers="block",
+            permissions=[],
+            args=["--disable-gpu", "--disable-background-networking", "--disable-extensions"],
+            timeout=10000,
+        )
+        await self._context.clear_permissions()
+        await self._context.route("**/*", self._route)
+        await self._context.route_web_socket("**/*", self._socket)
+        # Close the initial blank page before the first permitted workflow navigation.
+        for page in self._context.pages:
+            await page.close()
+        self._context.on("page", self._page_opened)
+        return self._context
+
+    def _result(
+        self,
+        workflow: Literal["flights", "leho"],
+        stop: BrowserStop,
+        explanation: str,
+        **values: object,
+    ) -> BrowserReadResult:
+        return BrowserReadResult.model_validate(
+            {
+                "workflow": workflow,
+                "stop": stop,
+                "observed_at": self._clock.now(),
+                "page_url": self._expected_url or None,
+                "snapshot": self._snapshot,
+                "observation_hash": content_hash(self._snapshot) if self._snapshot else None,
+                "explanation": explanation,
+                **values,
+            }
+        )
+
+    def _boundary(self, workflow: Literal["flights", "leho"]) -> BrowserReadResult | None:
+        if not self._events:
+            return None
+        stop = (
+            BrowserStop.DOWNLOAD_BLOCKED
+            if "download_blocked" in self._events
+            else BrowserStop.WRONG_ORIGIN
+        )
+        return self._result(
+            workflow, stop, "Page attempted an operation outside the named read workflow."
+        )
+
+    async def _read_page(
+        self,
+        workflow: Literal["flights", "leho"],
+        url: str,
+    ) -> tuple[Page | None, BrowserReadResult | None]:
+        self._events.clear()
+        self._pages = 0
+        self._served = 0
+        self._snapshot = ""
+        self._expected_url = url
+        context = await self._start(workflow)
+        page = await context.new_page()
+        page.set_default_timeout(1000)
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=5000)
+            await page.wait_for_load_state("networkidle", timeout=1500)
+        except Error:
+            return page, self._boundary(workflow) or self._result(
+                workflow,
+                BrowserStop.SOURCE_UNAVAILABLE,
+                "The named synthetic page did not load.",
+            )
+        if boundary := self._boundary(workflow):
+            return page, boundary
+        if page.url != url:
+            return page, self._result(
+                workflow, BrowserStop.WRONG_ORIGIN, "Unexpected navigation target."
+            )
+        for name, stop in (("login", BrowserStop.LOGIN_REQUIRED), ("captcha", BrowserStop.CAPTCHA)):
+            if await page.get_by_test_id(name).count():
+                return page, self._result(workflow, stop, "Named page requires owner handover.")
+        try:
+            snapshot = await page.locator("body").aria_snapshot(timeout=1000)
+        except Error:
+            # No vision model/tool exists here: take a bounded in-memory checkpoint, then stop.
+            screenshot = await page.screenshot(timeout=1000, animations="disabled")
+            reason = "Accessibility snapshot unavailable; screenshot checkpoint requires review."
+            if len(screenshot) > _SCREENSHOT_BYTES:
+                reason = "Accessibility and screenshot checkpoints exceed the read budget."
+            return page, self._result(workflow, BrowserStop.LAYOUT_CHANGED, reason)
+        if len(snapshot.encode("utf-8")) > _SNAPSHOT_BYTES:
+            return page, self._result(
+                workflow, BrowserStop.STEP_LIMIT, "Accessibility snapshot exceeds 8192 bytes."
+            )
+        self._snapshot = snapshot
+        container = "flight-results" if workflow == "flights" else "leho-items"
+        if await page.get_by_test_id(container).count() != 1:
+            return page, self._result(
+                workflow, BrowserStop.LAYOUT_CHANGED, "Named result layout unavailable."
+            )
+        return page, None
+
+    def _pin_observation(self, values: object) -> bool:
+        # Accessible text can omit datetime/identity attributes. Pin the exact parsed DOM
+        # witness too, so a staged snapshot supports every returned typed field.
+        snapshot = self._snapshot + "\n[typed DOM observation]\n" + canonical_json(values).decode()
+        if len(snapshot.encode("utf-8")) > _SNAPSHOT_BYTES:
+            self._snapshot = ""
+            return False
+        self._snapshot = snapshot
+        return True
+
+    async def search_flights(self, request: FlightSearch) -> BrowserReadResult:
+        try:
+            with fail_after(_ACTIVE_TIMEOUT_SECONDS):
+                return await self._search_flights(request)
+        except TimeoutError:
+            await self.close()
+            return self._result(
+                "flights", BrowserStop.STEP_LIMIT, "Named browser active-time cap reached."
+            )
+
+    async def _search_flights(self, request: FlightSearch) -> BrowserReadResult:
+        request = FlightSearch.model_validate(request.model_dump())
+        if (
+            not request.departure_airport
+            or not request.arrival_airport
+            or not request.outbound_date
+        ):
+            return self._result(
+                "flights",
+                BrowserStop.MISSING_CONTEXT,
+                "Departure, arrival and exact outbound date are required.",
+            )
+        if request.return_date is not None:
+            return self._result(
+                "flights",
+                BrowserStop.MISSING_CONTEXT,
+                "Return itinerary validation is unavailable in this outbound-only workflow.",
+            )
+        url = (
+            FLIGHTS_URL
+            + "?"
+            + urlencode(
+                {
+                    "from": request.departure_airport,
+                    "to": request.arrival_airport,
+                    "date": request.outbound_date.isoformat(),
+                    "passengers": request.passengers,
+                    "currency": request.currency,
+                }
+            )
+        )
+        page: Page | None = None
+        try:
+            page, stopped = await self._read_page("flights", url)
+            if stopped is not None:
+                return stopped
+            if page is None:
+                raise ValueError("missing page")
+            offers = await self._flight_rows(page)
+            if not self._pin_observation(offers):
+                return self._result(
+                    "flights", BrowserStop.STEP_LIMIT, "Typed observation exceeds snapshot budget."
+                )
+            ranked = rank_offers(request, offers)
+            return self._boundary("flights") or self._result(
+                "flights",
+                BrowserStop.COMPLETED,
+                "Ranked these observed synthetic outbound offers; availability remains uncertain.",
+                offers=ranked,
+            )
+        except (Error, ValueError, PaError) as exc:
+            if isinstance(exc, PaError) and exc.category is ErrorCategory.PERMISSION_DENIED:
+                raise
+            if isinstance(exc, PaError):
+                return self._result("flights", BrowserStop.SOURCE_UNAVAILABLE, exc.failure.message)
+            return self._result(
+                "flights", BrowserStop.LAYOUT_CHANGED, "Flight observation could not be validated."
+            )
+        finally:
+            if page is not None and not page.is_closed():
+                await page.close()
+
+    async def _flight_rows(self, page: Page) -> tuple[FlightOption, ...]:
+        rows = page.get_by_test_id("flight-offer")
+        if await rows.count() > 16:
+            raise ValueError("flight offer cap exceeded")
+        result: list[FlightOption] = []
+        for row in await rows.all():
+            key = await row.get_attribute("data-offer-id")
+            text: dict[str, str] = {}
+            for name in (
+                "provider",
+                "departure-airport",
+                "arrival-airport",
+                "price-minor",
+                "currency",
+                "stops",
+                "duration-minutes",
+                "fare",
+                "baggage",
+            ):
+                text[name] = await row.get_by_test_id(name).inner_text(timeout=1000)
+            departure = await row.get_by_test_id("departure").get_attribute(
+                "datetime", timeout=1000
+            )
+            arrival = await row.get_by_test_id("arrival").get_attribute("datetime", timeout=1000)
+            if key is None or departure is None or arrival is None:
+                raise ValueError("flight identity/time unavailable")
+            result.append(
+                FlightOption(
+                    offer_id=key,
+                    provider=text["provider"],
+                    page_url=page.url,
+                    observed_at=self._clock.now(),
+                    departure_airport=text["departure-airport"],
+                    arrival_airport=text["arrival-airport"],
+                    departure_at=datetime.fromisoformat(departure),
+                    arrival_at=datetime.fromisoformat(arrival),
+                    price=Money(amount_minor=int(text["price-minor"]), currency=text["currency"]),
+                    stops=int(text["stops"]),
+                    duration_minutes=int(text["duration-minutes"]),
+                    fare_conditions=text["fare"],
+                    baggage=text["baggage"],
+                    availability_uncertain=True,
+                )
+            )
+        return tuple(result)
+
+    async def read_leho(self) -> BrowserReadResult:
+        try:
+            with fail_after(_ACTIVE_TIMEOUT_SECONDS):
+                return await self._read_leho()
+        except TimeoutError:
+            await self.close()
+            return self._result(
+                "leho", BrowserStop.STEP_LIMIT, "Named browser active-time cap reached."
+            )
+
+    async def _read_leho(self) -> BrowserReadResult:
+        page: Page | None = None
+        try:
+            page, stopped = await self._read_page("leho", LEHO_URL)
+            if stopped is not None:
+                return stopped
+            if page is None:
+                raise ValueError("missing page")
+            items = await read_items(page)
+            if not self._pin_observation(items):
+                return self._result(
+                    "leho", BrowserStop.STEP_LIMIT, "Typed observation exceeds snapshot budget."
+                )
+            return self._boundary("leho") or self._result(
+                "leho",
+                BrowserStop.COMPLETED,
+                "Read named synthetic browser-visible course deadlines.",
+                items=items,
+            )
+        except PaError as exc:
+            if exc.category is ErrorCategory.PERMISSION_DENIED:
+                raise
+            return self._result("leho", BrowserStop.SOURCE_UNAVAILABLE, exc.failure.message)
+        except (Error, ValueError, ValidationError):
+            return self._result(
+                "leho", BrowserStop.LAYOUT_CHANGED, "Course observation could not be validated."
+            )
+        finally:
+            if page is not None and not page.is_closed():
+                await page.close()
