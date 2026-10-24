@@ -472,8 +472,10 @@ async def test_context_read_time_is_charged_before_the_next_model_dispatch(
         assert budget is not None and budget.calls_used == 1 and budget.active_ms_used >= 25
 
 
+@pytest.mark.parametrize("drop_queries", [False, True])
 async def test_omitting_a_known_busy_appointment_cannot_preserve_a_conflicting_block(
     tmp_path: Path,
+    drop_queries: bool,
 ) -> None:
     from pa.ops.d5_fixture import seed_d5_workflow
 
@@ -485,6 +487,10 @@ async def test_omitting_a_known_busy_appointment_cannot_preserve_a_conflicting_b
     forged = request.model_copy(
         update={"schedule": request.schedule.model_copy(update={"fixed": ()})}
     )
+    if drop_queries:
+        forged = forged.model_copy(
+            update={"context": request.context.model_copy(update={"fact_queries": ()})}
+        )
     with open_store(path) as store:
         with pytest.raises(PaError) as denied:
             await NextStepService(store, VirtualClock(NOW), scripted_model(calls)).prepare(

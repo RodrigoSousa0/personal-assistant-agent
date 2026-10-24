@@ -42,6 +42,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
 from pa.mcp_servers.context import PinnedContextToolset, make_context_server
@@ -355,6 +356,51 @@ class NextStepService:
         schedule = h.schedule
         if schedule is None:
             return
+        busy_predicates = ("calendar.meeting", "calendar.busy", "calendar.appointment")
+        scoped_connections = (
+            *selection.connection_ids,
+            *((None,) * (8 - len(selection.connection_ids))),
+        )
+        with self.store.db.reader() as conn:
+            # Discover bounded canonical slots independently of caller-supplied queries.
+            slots = conn.execute(
+                "SELECT DISTINCT f.subject_id,f.predicate FROM fact_changes f"
+                " JOIN fact_supports p ON p.owner_id=f.owner_id AND p.fact_id=f.fact_id"
+                " JOIN source_events e ON e.owner_id=p.owner_id AND e.event_id=p.source_event_id"
+                " JOIN retrieval_eligible r ON r.owner_id=e.owner_id AND r.event_seq=e.seq"
+                " WHERE f.owner_id=? AND f.erased=0 AND f.predicate IN (?,?,?)"
+                " AND e.connection_id IN (?,?,?,?,?,?,?,?)"
+                " AND f.recorded_at<=? AND f.observed_at<=? LIMIT 9",
+                (
+                    ctx.owner_id,
+                    *busy_predicates,
+                    *scoped_connections,
+                    to_text(self.clock.now()),
+                    to_text(self.clock.now()),
+                ),
+            ).fetchall()
+        if len(slots) > 8:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "known calendar slots exceed bound")
+        for subject, predicate in slots:
+            actual = FactService(self.store, self.clock).query(
+                ctx,
+                subject,
+                predicate,
+                valid_at=self.clock.now(),
+                known_at=self.clock.now(),
+                connection_ids=selection.connection_ids,
+            )
+            if actual.assertions and not any(
+                f.subject_id == subject
+                and f.predicate == predicate
+                and f.status == actual.status
+                and f.assertions == actual.assertions
+                and not f.truncated
+                for f in selection.facts
+            ):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "known calendar constraints were omitted"
+                )
         policy = schedule.model_dump(
             mode="json",
             exclude={
@@ -380,7 +426,7 @@ class NextStepService:
             for f in selection.facts
             if f.status is FactQueryStatus.SUPPORTED
             for a in f.assertions
-            if isinstance(a.value, TimeWindow) and a.predicate.startswith("calendar.")
+            if isinstance(a.value, TimeWindow) and a.predicate in busy_predicates
         ]
 
         def represents(fixed: Any, assertion: Any) -> bool:
@@ -435,8 +481,8 @@ class NextStepService:
                     ctx,
                     subject,
                     row[0],
-                    valid_at=selection.valid_at,
-                    known_at=selection.cutoff,
+                    valid_at=self.clock.now(),
+                    known_at=self.clock.now(),
                     connection_ids=selection.connection_ids,
                 )
                 if not actual.assertions:
