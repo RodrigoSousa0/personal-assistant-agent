@@ -14,6 +14,7 @@ dependencies = [
     "fastmcp>=4.1,<5",                       # first-party MCP servers (server side)
     "httpx>=0.28,<1",
     "keyring>=25.7,<26",                     # SecretStore on WinVaultKeyring (no plaintext fallback)
+    "playwright>=1.64,<2",
     "pydantic-ai-slim[mcp,openai]>=2.59,<3", # APIs verified against 2.59.0 (MCPToolset)
     "pydantic-settings>=2.10,<3",
     "tzdata>=2026.1",                        # Windows has no IANA time-zone database

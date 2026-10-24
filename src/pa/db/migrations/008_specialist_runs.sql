@@ -1,0 +1,17 @@
+-- Pending claims survive a crash: another call cannot reset the shared episode budget.
+CREATE TABLE specialist_runs (
+    owner_id TEXT NOT NULL REFERENCES owners(owner_id),
+    request_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    episode_id TEXT NOT NULL REFERENCES episodes(episode_id),
+    owner_epoch INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','completed','invalidated')),
+    output_json TEXT,
+    PRIMARY KEY(owner_id,request_key),
+    CHECK ((state='completed') = (output_json IS NOT NULL)),
+    CHECK (length(CAST(output_json AS BLOB))<=32768)
+);
+CREATE TRIGGER context_specialist_derivatives AFTER UPDATE OF epoch ON context_versions BEGIN
+    UPDATE specialist_runs SET state='invalidated',output_json=NULL
+    WHERE owner_id=NEW.owner_id AND owner_epoch<>NEW.epoch;
+END;
