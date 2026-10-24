@@ -325,9 +325,14 @@ class ProjectionService:
         return page
 
     def get(self, ctx: TrustedContext, page_id: str) -> MemoryPage | None:
+        """Admit a read-only local handoff in the same order as retention changes.
+
+        A WAL reader alone could outlive an acknowledged erase. The short writer fence
+        serializes final validation with erasure without mutating the page or claiming
+        to retract a copy already admitted to the caller.
+        """
         page_id = _safe_id(page_id)
-        with self._store.db.reader() as conn:
-            conn.execute("BEGIN")
+        with self._store.writer.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM memory_pages WHERE owner_id=? AND page_id=? AND state='ready'"
                 " AND length(CAST(page_json AS BLOB))<=?",

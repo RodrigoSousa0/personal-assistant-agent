@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event, get_ident
 from typing import Any
 
 import pytest
@@ -553,3 +554,81 @@ def test_display_keeps_distinct_brussels_dst_offsets_for_repeated_local_hour(
         after = html.unescape(page.markdown)
         assert "2026-10-25T02:30:00.000000+01:00" in after
         assert "2026-10-25T01:30:00.000000Z" in after
+
+
+def test_get_admission_serializes_with_source_erase_without_stale_wal_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.memory import core_projection
+
+    with world(tmp_path) as w:
+        FactService(w.store, w.clock).apply(ctx(), w.delta())
+        page = w.service().publish(ctx(), w.request())
+        validated = Event()
+        release_getter = Event()
+        erase_attempted = Event()
+        erase_acknowledged = Event()
+        eraser_thread: list[int] = []
+        admission_order: list[str] = []
+        source_validation = core_projection._sources
+        writer_lock = w.store.writer._lock
+
+        class ObservedWriterLock:
+            """Expose contention while retaining the writer's real mutex and semantics."""
+
+            def __enter__(self) -> None:
+                if eraser_thread and get_ident() == eraser_thread[0]:
+                    if writer_lock.acquire(blocking=False):
+                        return
+                    # The real erase is now waiting for the local admission fence.
+                    erase_attempted.set()
+                writer_lock.acquire()
+
+            def __exit__(self, *args: object) -> None:
+                writer_lock.release()
+
+        def pause_validated_getter(*args: Any, **kwargs: Any) -> Any:
+            sources = source_validation(*args, **kwargs)
+            validated.set()
+            assert release_getter.wait(5), "getter release gate timed out"
+            admission_order.append("page_admitted")
+            return sources
+
+        def erase() -> bool:
+            eraser_thread.append(get_ident())
+            erased = erase_event_body(w.store, ctx(), EventId("evt_first"))
+            admission_order.append("erase_acknowledged")
+            erase_acknowledged.set()
+            # Without the getter fence, this signals only after erasure has committed.
+            erase_attempted.set()
+            return erased
+
+        monkeypatch.setattr(w.store.writer, "_lock", ObservedWriterLock())
+        monkeypatch.setattr(core_projection, "_sources", pause_validated_getter)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            getter = pool.submit(w.service().get, ctx(), "travel")
+            assert validated.wait(5), "getter validation gate timed out"
+            eraser = pool.submit(erase)
+            try:
+                assert erase_attempted.wait(5), "erase attempt gate timed out"
+                assert not erase_acknowledged.is_set(), (
+                    "erase acknowledged while an old page snapshot could still escape"
+                )
+            finally:
+                release_getter.set()
+            assert getter.result(timeout=5) == page
+            assert eraser.result(timeout=5)
+        assert admission_order == ["page_admitted", "erase_acknowledged"]
+        assert w.service().get(ctx(), "travel") is None
+        assert w.service().refresh(ctx(), "travel") is None
+
+
+def test_erase_before_get_denies_page_without_republishing_payload(tmp_path: Path) -> None:
+    with world(tmp_path) as w:
+        FactService(w.store, w.clock).apply(ctx(), w.delta())
+        w.service().publish(ctx(), w.request())
+        erase_event_body(w.store, ctx(), EventId("evt_first"))
+        assert w.service().get(ctx(), "travel") is None
+        with w.store.db.reader() as conn:
+            row = conn.execute("SELECT state,page_json,revision FROM memory_pages").fetchone()
+            assert tuple(row) == ("erased", None, 1)
