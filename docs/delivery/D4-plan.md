@@ -1,0 +1,105 @@
+# D4 completion plan and teammate handoff
+
+Updated 24 October 2026. Integration owner: Rodrigo; shared contract/schema review: Andrei.
+This document is deliberately self-contained. BigBrain is the design authority, but following
+this implementation does not require access to Rodrigo's vault or this chat.
+
+## Goal and authority
+
+User request: finish D4 and leave the information in this repository for Andrei. Base:1882631.
+Latest resource instruction: **NO GPU or local-model calls until Rodrigo explicitly permits
+them again**. Offline FunctionModel/TestModel and synthetic databases remain allowed.
+
+D4 turns selected source evidence into current facts and tracked obligations, accepts explicit
+owner corrections/preferences, prepares deterministic linked Markdown views and computes a
+bounded schedule repair. It does not deliver messages, change a Calendar, close work without
+its receipt, activate skills or connect personal accounts.
+
+Design sources consulted read-only: BigBrain development plan3.3–3.5,6–9,14,21,24.4/24.8;
+execution backlog D4.1–D4.7; PRD FR-11–14/21/27/29–32; architecture AD-4/16/17/19 and H-14.
+Existing code and newest delivery ledger entries override stale top-level progress rows.
+
+## Task map and acceptance
+
+| ID | Required behavior | Existing evidence / remaining work |
+|---|---|---|
+| D4.1 | Tool-free typed extraction, exact spans, uncertainty, bounded repairs | Existing triage/recovery563e81b. Preserve measured prompt and owner-commitment safeguard; no GPU remeasurement now. |
+| D4.2 | Confirmed identity; effective/known-time apply/retract/supersede | Existing688fc25; reuse FactService, never duplicate its authority. |
+| D4.3 | Stable obligation IDs, idempotent linking, revision/receipt lifecycle | Existingf2bdb34; only ObligationService creates obligations. |
+| D4.4 | Scoped lexical retrieval, condition allowlist, complete prompt admission and stale-output fencing | Existingbdb8c6e/6659aae. Actual vectors are not implemented; optional development comparison and pilot freeze remain an explicit D1/D4 gate. |
+| D4.5 | Authenticated typed correction/preference path, stale proposal invalidation, hash/revision-checked linked Markdown | Implement feedback, local preparation records and deterministic projections; test stale edits, erasure, mixed support and replay. |
+| D4.6 | Real source→validated facts→obligation→context composition | Extend the existing publication seam and add an executable synthetic demonstration; prove recovery across fact/link interruption, correction, erasure and injected input. |
+| D4.7 | Repair one flexible block after a meeting changes | Pure bounded UTC slot enumeration, legal-current-placement preservation, earliest-fit ranking or explicit infeasibility. Carry target/source revision pins; D6 applies approved changes later. |
+
+## Decisions for this implementation
+
+- Ruling: reuse the clean existing managed worktree, on `slice/d4.5-corrections-projections`.
+  Each independent implementer/reviewer gets a separate native worktree and synthetic DB.
+- Ruling: publish managed Markdown as an owner-scoped SQLite projection payload. Its API exposes
+  stable page identity, description, links, source/fact revision pins, cutoff, epoch and exact
+  content hash. This lets erasure clear private content in the same transaction. There is no
+  physical file watcher or automatic uncontrolled mirror. An explicit file copy is a delivered
+  local artifact; managed erasure cannot retract copies already handed to a client.
+- Ruling: Markdown edits are authenticated typed correction proposals against an exact current
+  page hash. Editing arbitrary text never directly changes canonical facts or permissions.
+  Database facts remain authoritative. Fixed projection descriptions avoid retaining arbitrary
+  private description strings after deletion. Refresh rebuilds from retained canonical support.
+- Ruling: fact/preference/style/timing feedback is separate from permission. A permission change
+  submitted through memory feedback is denied. No new action policy or model-facing tool.
+- Ruling: pending preparations are read-only local records, not D6 actions/approvals. Context
+  epoch or obligation revision changes invalidate them atomically and erase buffered content.
+- Ruling: source→fact→task is replay-safe coordination through existing services. It must not
+  claim one atomic transaction across model I/O or two independently committed services. A
+  persisted deterministic fact mutation is reused exactly after restart before linking.
+- Ruling: keep exact quotes from the existing triage schema as whitelisted uncertain candidates;
+  do not convert a holiday, airport or model inference into confirmed dates/preferences. Typed
+  synthetic schedule input provides definite instants for the repair fixture. Generic extraction
+  across all real sources remains unverified.
+
+## Work sequence and ownership
+
+1. Integration owner: baseline, shared contracts, migration007 and transaction seams.
+2. Disjoint implementers after contract freeze: feedback/preparation services; projection service.
+3. Integration owner: deterministic scheduling, source/fact/link publication integration and CLI.
+4. Independent read-only review; reproduce/fix substantive findings with failing regressions.
+5. Integrate each slice locally; run ruff, format, pyright and the entire offline suite on main.
+   GPU checks stay deferred under the explicit user instruction. Record exact outputs and limits.
+6. Update delivery status, this handoff and BigBrain distillates; recoverably archive temporary
+   worktrees when possible. Keep the app-required primary workspace aligned to the final result.
+
+Protected: secrets, personal runtime data, hidden gold, live providers, lockfile/dependencies,
+action policy and hook configuration. Root alone changes core records and DB schema. Andrei's
+remaining D3/D6/D8/D9 work is not reassigned by this D4 request.
+
+## Required failure evidence
+
+Wrong owner/channel, stale page hash/revision, duplicate mutation with changed payload, forged
+source/fact pin, erased or old-generation source, correction during publication, mixed/sole
+support erasure, rollback, DB restart and no resurrection. Scheduling: half-open busy boundaries,
+overlapping windows, impossible deadline, candidate cap, stable ordering, fixed events untouched,
+and Brussels DST on25October2026. Joined flow: unprompted input, negative/injected input,
+unchanged replay with no new inference, crash after fact commit, and erasure before task linking.
+
+## Running and continuing
+
+Use Python3.12 and `uv sync --locked`. Offline checks:
+
+```powershell
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
+uv run pytest
+```
+
+Do not run `pa doctor --load`, probes or `pytest -m local_model` while the GPU restriction holds.
+The final implementation section will give the exact fixture command, module/API map, acceptance
+matrix, integrated commit, observed checks, review findings and remaining external gates.
+
+## Progress
+
+- Context/isolation: clean detached1882631 reused; created slice/d4.5-corrections-projections.
+- Baseline: locked sync, lint/format passed; types/offline suite running. No GPU calls started.
+- Read-only gap scout confirmed that existing triage only links obligations and never calls
+  FactService; `/correct` is recognized but not dispatched. This is included in D4.6 work.
+
+Next / upcoming task: freeze tested shared records and migration007 before implementation.

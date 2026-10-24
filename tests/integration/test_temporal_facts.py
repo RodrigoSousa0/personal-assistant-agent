@@ -166,6 +166,19 @@ def values(result: FactQueryResult) -> tuple[object, ...]:
     return tuple(item.value for item in result.assertions)
 
 
+def test_fact_publication_joins_and_rolls_back_with_callers_transaction(tmp_path: Path) -> None:
+    with world(tmp_path) as w:
+        with (
+            pytest.raises(RuntimeError, match="synthetic rollback"),
+            w.store.writer.transaction() as conn,
+        ):
+            w.service.apply_in(conn, context(), w.delta())
+            assert conn.execute("SELECT count(*) FROM fact_changes").fetchone()[0] == 1
+            raise RuntimeError("synthetic rollback")
+        assert w.query().status is FactQueryStatus.MISSING
+        assert w.service.apply(context(), w.delta()).revision == 1
+
+
 def test_supported_fact_persists_across_restart_and_recorded_cutoff(tmp_path: Path) -> None:
     from pa.memory.facts import FactService
 
