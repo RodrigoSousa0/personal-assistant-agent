@@ -35,3 +35,13 @@ async def test_changed_descriptor_is_denied_instead_of_becoming_a_capability() -
     with pytest.raises(PaError, match="descriptor"):
         async with PinnedContextToolset(server, ("current_context",)) as toolset:
             await toolset.list_tools()
+
+
+async def test_owner_or_url_arguments_cannot_expand_the_bound_read() -> None:
+    server = make_context_server({"sources": []}, None, ("current_context",))
+    async with PinnedContextToolset(server, ("current_context",)) as toolset:
+        with pytest.raises(PaError, match="scope"):
+            await toolset.direct_call_tool("current_context", {"owner_id": "owner_other"})
+        with pytest.raises(PaError, match="scope"):
+            await toolset.direct_call_tool("arbitrary_http", {"url": "https://example.invalid/"})
+        assert not toolset.called_tools
