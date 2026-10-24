@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 from pydantic_ai.models import Model
+from pydantic_ai.models.ollama import OllamaModel
 
 from pa import __version__
 from pa.agents.llm import build_agent_model
@@ -170,6 +171,17 @@ def run_fixture(
                 print(f"triage job {job.job_id} {job.kind.value} {job.state.value}")
 
 
+async def _run_owned_fixture_triage(
+    db_path: Path, settings: Settings, *, fixture_path: Path
+) -> bool:
+    model = build_agent_model(settings)
+    try:
+        return await run_fixture_triage(db_path, model, fixture_path=fixture_path)
+    finally:
+        if isinstance(model, OllamaModel):
+            await model.client.close()
+
+
 async def run_fixture_triage(
     db_path: Path, model: Model, *, fixture_path: Path = FIXTURE_CHAT
 ) -> bool:
@@ -259,9 +271,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(host.detail)
                     return 1
                 succeeded = asyncio.run(
-                    run_fixture_triage(
+                    _run_owned_fixture_triage(
                         _fixture_db_path(args.db),
-                        build_agent_model(settings),
+                        settings,
                         fixture_path=FIXTURE_CANCEL if args.cancel else FIXTURE_CHAT,
                     )
                 )

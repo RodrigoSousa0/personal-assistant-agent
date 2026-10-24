@@ -741,6 +741,171 @@ class ContextSelection(Record):
         return self
 
 
+class RequestAccounting(Record):
+    """Metadata for an admitted complete serialized provider request; never its content."""
+
+    request_hash: Sha256
+    input_bytes: NonNegativeInt
+    estimated_input_tokens: Annotated[StrictInt, Field(ge=1, le=6144)]
+    requested_output_tokens: Annotated[StrictInt, Field(ge=1, le=1024)]
+    input_limit: Annotated[StrictInt, Field(ge=6144, le=6144)] = 6144
+    output_reserve: Annotated[StrictInt, Field(ge=1024, le=1024)] = 1024
+    safety_reserve: Annotated[StrictInt, Field(ge=1024, le=1024)] = 1024
+
+
+class PromptCost(Record):
+    component: Annotated[str, Field(min_length=1, max_length=100)]
+    bytes: NonNegativeInt
+
+
+class ContextTrace(Record):
+    candidate_event_ids: Annotated[tuple[EventId, ...], Field(max_length=64)] = ()
+    selected_event_ids: Annotated[tuple[EventId, ...], Field(max_length=44)] = ()
+    admitted_event_ids: Annotated[tuple[EventId, ...], Field(max_length=44)] = ()
+    selected_fact_ids: Annotated[tuple[FactId, ...], Field(max_length=32)] = ()
+    admitted_fact_ids: Annotated[tuple[FactId, ...], Field(max_length=32)] = ()
+    selected_material_ids: Annotated[tuple[Text, ...], Field(max_length=16)] = ()
+    admitted_material_ids: Annotated[tuple[Text, ...], Field(max_length=16)] = ()
+    costs: Annotated[tuple[PromptCost, ...], Field(max_length=24)] = ()
+    estimated_input_tokens: NonNegativeInt = 0
+    accounting: RequestAccounting | None = None
+    truncated: bool = False
+
+    @model_validator(mode="after")
+    def _origins_and_admission(self) -> Self:
+        for prefix in ("event", "fact", "material"):
+            selected = getattr(self, f"selected_{prefix}_ids")
+            admitted = getattr(self, f"admitted_{prefix}_ids")
+            _unique_values(selected)
+            _unique_values(admitted)
+            if not set(admitted) <= set(selected):
+                raise ValueError("admission requires a selected origin")
+        _unique_values(self.candidate_event_ids)
+        if self.accounting is None and (
+            self.admitted_event_ids or self.admitted_fact_ids or self.admitted_material_ids
+        ):
+            raise ValueError("actually admitted IDs require a request accounting receipt")
+        return self
+
+
+class BuiltContext(Record):
+    """Full pre-fit origins kept outside the bounded D4.4a selection payload."""
+
+    selection: ContextSelection
+    trace: ContextTrace
+
+
+class PromptMaterialKind(StrEnum):
+    CATALOG = "catalog"
+    AUTHORED_PROCEDURE = "authored_procedure"
+    LEARNED_PROCEDURE = "learned_procedure"
+    TOOL_RESULT = "tool_result"
+    REPAIR = "repair"
+
+
+class PromptMaterial(Record):
+    """Trusted pinned input, never activation, permission, or a capability grant."""
+
+    material_id: Annotated[str, Field(min_length=1, max_length=100)]
+    owner_id: OwnerId
+    kind: PromptMaterialKind
+    content: Annotated[str, Field(min_length=1, max_length=32768)]
+    content_hash: Sha256
+    source_event_ids: Annotated[tuple[EventId, ...], Field(max_length=16)] = ()
+
+    @model_validator(mode="after")
+    def _pin_and_sources(self) -> Self:
+        if hash_content(self.content) != self.content_hash:
+            raise ValueError("material hash does not match content")
+        _unique_values(self.source_event_ids)
+        if self.kind is PromptMaterialKind.TOOL_RESULT and not self.source_event_ids:
+            raise ValueError("tool result needs explicit source support")
+        return self
+
+
+class CompiledPrompt(Record):
+    selection: ContextSelection
+    trace: ContextTrace
+    system_prompt: Annotated[str, Field(min_length=1, max_length=16384)]
+    user_prompt: Annotated[str, Field(min_length=1, max_length=32768)]
+    output_schema_json: Annotated[str, Field(min_length=1, max_length=32768)]
+    source_ids: Annotated[tuple[EventId, ...], Field(min_length=1, max_length=128)]
+    planned_event_ids: Annotated[tuple[EventId, ...], Field(min_length=1, max_length=44)]
+    planned_fact_ids: Annotated[tuple[FactId, ...], Field(max_length=32)] = ()
+    planned_material_ids: Annotated[tuple[Text, ...], Field(max_length=16)] = ()
+    materials: Annotated[tuple[PromptMaterial, ...], Field(max_length=16)] = ()
+
+    @model_validator(mode="after")
+    def _owned_manifest(self) -> Self:
+        for items in (
+            self.source_ids,
+            self.planned_event_ids,
+            self.planned_fact_ids,
+            self.planned_material_ids,
+        ):
+            _unique_values(items)
+        if not set(self.planned_event_ids) <= set(self.trace.selected_event_ids):
+            raise ValueError("planned evidence must have selected origins")
+        if not set(self.planned_fact_ids) <= set(self.trace.selected_fact_ids):
+            raise ValueError("planned facts must have selected origins")
+        if not set(self.planned_material_ids) <= set(self.trace.selected_material_ids):
+            raise ValueError("planned materials must have selected origins")
+        if any(m.owner_id != self.selection.owner_id for m in self.materials):
+            raise ValueError("prompt material belongs to another owner")
+        return self
+
+
+class ContextTicket(Record):
+    request_id: Annotated[str, Field(min_length=1, max_length=128)]
+    owner_id: OwnerId
+    owner_epoch: NonNegativeInt
+    nonce: Annotated[str, Field(min_length=1, max_length=128)]
+    prompt_hash: Sha256
+
+
+class PreparedContext(Record):
+    ticket: ContextTicket
+    prompt: CompiledPrompt
+
+    @model_validator(mode="after")
+    def _ticket_owner(self) -> Self:
+        if (
+            self.ticket.owner_id != self.prompt.selection.owner_id
+            or self.ticket.owner_epoch != self.prompt.selection.owner_epoch
+        ):
+            raise ValueError("ticket does not match the owned context")
+        return self
+
+
+class DraftStatus(StrEnum):
+    SUPPORTED = "supported"
+    UNCERTAIN = "uncertain"
+    ABSTAIN = "abstain"
+
+
+class ContextDraft(Record):
+    """Untrusted read-only model output; no action or completion authority."""
+
+    status: DraftStatus
+    text: Annotated[str, Field(min_length=1, max_length=2048)]
+    cited_event_ids: Annotated[tuple[EventId, ...], Field(max_length=44)] = ()
+
+    @model_validator(mode="after")
+    def _citations(self) -> Self:
+        _unique_values(self.cited_event_ids)
+        if self.status is DraftStatus.SUPPORTED and not self.cited_event_ids:
+            raise ValueError("a supported draft must name admitted support")
+        return self
+
+
+class ContextBufferState(StrEnum):
+    PREPARED = "prepared"
+    ADMITTED = "admitted"
+    READY = "ready"
+    CONSUMED = "consumed"
+    INVALIDATED = "invalidated"
+
+
 class Connection(Record):
     """One selected source for one owner. `generation` increases on pause, revoke, forget and
     re-consent, so work created under an older generation cannot publish (AD-3, AD-16)."""

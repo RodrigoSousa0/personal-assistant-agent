@@ -801,6 +801,25 @@ def test_fact_mutation_after_fact_read_invalidates_selection(
         assert caught.value.category is ErrorCategory.STALE_REVISION
 
 
+def test_build_trace_retains_origins_when_selection_is_pruned(tmp_path: Path) -> None:
+    from pa.agents.context_builder import ContextBuilder
+
+    with world(tmp_path) as w:
+        refs = [w.source(f"trace_{n}", "bounded history " + "x" * 430) for n in range(8)]
+        result = ContextBuilder(
+            w.store, w.clock, cast("EvidenceRetriever", w.retriever)
+        ).build_with_trace(
+            context(),
+            w.request(
+                ContextCondition.B0, history_exact_ids=tuple(r.source_event_id for r in refs)
+            ),
+        )
+        assert result.trace.candidate_event_ids == tuple(r.source_event_id for r in refs)
+        assert set(r.source_event_id for r in refs) <= set(result.trace.selected_event_ids)
+        assert len(result.selection.history) < len(refs)
+        assert result.trace.admitted_event_ids == ()
+
+
 def test_budget_pruning_keeps_candidate_provenance_for_retained_history(tmp_path: Path) -> None:
     with world(tmp_path) as w:
         refs = tuple(w.source(f"provenance_{i}", "é" * 250) for i in range(8))
