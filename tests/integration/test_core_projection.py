@@ -420,7 +420,6 @@ def test_typed_edit_uses_real_feedback_hash_check_and_receipt_replay(tmp_path: P
     pytest.importorskip("pa.memory.feedback")
     with world(tmp_path) as w:
         first = FactService(w.store, w.clock).apply(ctx(), w.delta())
-        page = w.service().publish(ctx(), w.request())
         command = FeedbackCommand(
             feedback_key="page-edit",
             kind=FeedbackKind.FACT,
@@ -432,6 +431,9 @@ def test_typed_edit_uses_real_feedback_hash_check_and_receipt_replay(tmp_path: P
                 expected_revision=1,
             ),
         )
+        # w.delta admits its source. Capture the edit preview only after that input,
+        # because any later source arrival correctly invalidates an older page.
+        page = w.service().publish(ctx(), w.request())
         service = w.service()
         receipt = service.submit_edit(ctx(), "travel", page.content_hash, command)
         assert receipt.fact.revision == 2
