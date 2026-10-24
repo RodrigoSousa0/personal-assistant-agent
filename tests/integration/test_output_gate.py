@@ -369,6 +369,23 @@ async def test_rollback_restores_ready_payload_and_restart_can_consume(world: Wo
 
 
 @pytest.mark.anyio
+async def test_ready_buffer_survives_database_close_and_reopen(
+    world: World, tmp_path: Path
+) -> None:
+    from pa.agents.output_gate import OutputGate
+
+    gate = gate_for(world)
+    prepared = gate.prepare(world.ctx, world.built)
+    await admit(gate, world, prepared)
+    gate.publish(world.ctx, prepared.ticket, draft())
+    world.store.close()
+    with open_store(tmp_path / "gate.db") as reopened:
+        restarted = OutputGate(reopened, world.clock)
+        assert restarted.take(world.ctx, prepared.ticket) == draft()
+        assert restarted.take(world.ctx, prepared.ticket) is None
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("change", ("messages", "response_format", "extra_body"))
 async def test_rejects_changed_or_oversized_wire_request(world: World, change: str) -> None:
     gate = gate_for(world)
