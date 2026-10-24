@@ -27,7 +27,11 @@ def rank_offers(
         raise PaError(ErrorCategory.INVALID_INPUT, "duplicate observed offer identity")
     if not request.departure_airport or not request.arrival_airport or not request.outbound_date:
         return ()
-    if request.return_date is not None or request.departure_airport not in _DEPARTURE_ZONES:
+    if (
+        request.return_date is not None
+        or request.passengers != 1
+        or request.departure_airport not in _DEPARTURE_ZONES
+    ):
         return ()  # The current record cannot establish the return leg of a round trip.
     valid = tuple(
         o

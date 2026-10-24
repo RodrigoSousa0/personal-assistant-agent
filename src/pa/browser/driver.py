@@ -305,6 +305,12 @@ class FixtureBrowser:
                 BrowserStop.MISSING_CONTEXT,
                 "Return itinerary validation is unavailable in this outbound-only workflow.",
             )
+        if request.passengers != 1:
+            return self._result(
+                "flights",
+                BrowserStop.MISSING_CONTEXT,
+                "These observations establish one passenger's fare; group totals are unknown.",
+            )
         url = (
             FLIGHTS_URL
             + "?"

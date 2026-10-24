@@ -22,8 +22,8 @@ unexpected navigation and uncertain state return typed stop reasons.
 Flight prices are integer minor units. Code validates route, departure-airport local date,
 currency, budget, stops and exact duration, rejects duplicate offer IDs and ranks only observed
 valid offers. BRU and LIS are the named departure zones supported by this fixture. The current
-offer schema represents outbound legs; return-date requests explicitly stop for missing
-support. Fare/baggage restrictions and availability uncertainty remain visible. No market-wide
+offer schema represents outbound legs for one passenger; return-date and group requests explicitly
+stop for missing support. Fare/baggage restrictions and availability uncertainty remain visible. No market-wide
 cheapest or booking-completion claim is made.
 
 `live_smoke_status` records the D5.4 blocked result: no permitted live target or verified hostile

@@ -88,6 +88,21 @@ def test_rank_excludes_invalid_observations_and_preserves_restrictions() -> None
     assert rank_offers(search(), tuple(reversed((*invalid, good, cheap)))) == result
 
 
+@pytest.mark.anyio
+async def test_group_price_cannot_be_claimed_from_a_single_passenger_observation(
+    tmp_path: Path,
+) -> None:
+    from pa.browser.driver import FixtureBrowser
+    from pa.browser.flights import rank_offers
+
+    request = search().model_copy(update={"passengers": 2})
+    assert rank_offers(request, (offer("single"),)) == ()
+    async with FixtureBrowser(tmp_path / "unused", VirtualClock(T0)) as browser:
+        result = await browser.search_flights(request)
+    assert result.stop is BrowserStop.MISSING_CONTEXT and not result.offers
+    assert not (tmp_path / "unused").exists()
+
+
 def test_duplicate_offer_identity_is_rejected_instead_of_hiding_conflict() -> None:
     from pa.browser.flights import rank_offers
 
