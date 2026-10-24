@@ -1465,12 +1465,16 @@ class SpecialistHandoff(Record):
     schedule: ScheduleRepairRequest | None = None
     browser: BrowserReadResult | None = None
     browser_event_id: EventId | None = None
+    flight_search: FlightSearch | None = None
+    flight_search_event_id: EventId | None = None
 
     @model_validator(mode="after")
     def _scope(self) -> Self:
         _unique_values(self.allowed_tool_ids)
         if (self.browser is None) != (self.browser_event_id is None):
             raise ValueError("browser observation needs a staged source event")
+        if (self.flight_search is None) != (self.flight_search_event_id is None):
+            raise ValueError("flight constraints need a staged source event")
         if self.schedule is not None and (
             self.domain is not SpecialistDomain.SCHEDULE
             or self.schedule.owner_id != self.owner_id
