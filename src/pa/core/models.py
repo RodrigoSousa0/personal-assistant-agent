@@ -15,7 +15,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -906,6 +906,193 @@ class ContextBufferState(StrEnum):
     INVALIDATED = "invalidated"
 
 
+# --- D4 correction, deterministic projection and local preparation contracts ----------------
+
+PageId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+
+
+class FeedbackKind(StrEnum):
+    FACT = "fact"
+    PREFERENCE = "preference"
+    STYLE = "style"
+    TIMING = "timing"
+    PERMISSION = "permission"
+
+
+class FeedbackCommand(Record):
+    """Authenticated typed feedback; the memory service refuses permission changes."""
+
+    feedback_key: Annotated[str, Field(min_length=1, max_length=200)]
+    kind: FeedbackKind
+    delta: FactDelta
+    page_id: PageId | None = None
+    expected_page_hash: Sha256 | None = None
+
+    @model_validator(mode="after")
+    def _owner_edit_pin(self) -> Self:
+        if self.delta.authority is not FactAuthority.OWNER:
+            raise ValueError("explicit feedback requires an owner-authority mutation")
+        if (self.page_id is None) != (self.expected_page_hash is None):
+            raise ValueError("page edits require both page ID and expected content hash")
+        return self
+
+
+class FeedbackReceipt(Record):
+    feedback_key: Annotated[str, Field(min_length=1, max_length=200)]
+    fact: FactReceipt
+
+
+class ProjectionRequest(Record):
+    page_id: PageId
+    subject_id: EntityId
+    connection_ids: SelectedConnections
+    predicates: Annotated[
+        tuple[Annotated[str, Field(min_length=1, max_length=100)], ...],
+        Field(min_length=1, max_length=8),
+    ]
+    valid_at: UtcDatetime
+    links: Annotated[tuple[PageId, ...], Field(max_length=16)] = ()
+    expected_revision: NonNegativeInt = 0
+
+    @model_validator(mode="after")
+    def _unique_page_inputs(self) -> Self:
+        _unique_values(self.predicates)
+        _unique_values(self.links)
+        if self.page_id in self.links:
+            raise ValueError("a projection cannot link to itself")
+        return self
+
+
+class ProjectionState(StrEnum):
+    READY = "ready"
+    STALE = "stale"
+    ERASED = "erased"
+
+
+class MemoryPage(Record):
+    owner_id: OwnerId
+    request: ProjectionRequest
+    revision: Annotated[StrictInt, Field(ge=1)]
+    owner_epoch: NonNegativeInt
+    cutoff: UtcDatetime
+    description: Annotated[str, Field(min_length=1, max_length=200)]
+    facts: Annotated[tuple[FactContext, ...], Field(max_length=8)] = ()
+    source_event_ids: Annotated[tuple[EventId, ...], Field(max_length=128)] = ()
+    fact_pins: Annotated[tuple[FactReceipt, ...], Field(max_length=32)] = ()
+    markdown: Annotated[str, Field(min_length=1, max_length=32768)]
+    content_hash: Sha256
+
+    @model_validator(mode="after")
+    def _exact_markdown(self) -> Self:
+        if hash_content(self.markdown) != self.content_hash:
+            raise ValueError("projection hash does not match its exact Markdown")
+        _unique_values(self.source_event_ids)
+        if len({p.fact_id for p in self.fact_pins}) != len(self.fact_pins):
+            raise ValueError("projection fact pins must be unique")
+        if any(a.owner_id != self.owner_id for f in self.facts for a in f.assertions):
+            raise ValueError("projection fact belongs to another owner")
+        return self
+
+    @property
+    def page_id(self) -> str:
+        return self.request.page_id
+
+
+class PreparationState(StrEnum):
+    READY = "ready"
+    INVALIDATED = "invalidated"
+
+
+class PreparationRequest(Record):
+    """A read-only next-step draft, not an action, approval or completion receipt."""
+
+    request_key: Annotated[str, Field(min_length=1, max_length=200)]
+    owner_epoch: NonNegativeInt
+    obligation_id: ObligationId
+    expected_obligation_revision: Annotated[StrictInt, Field(ge=1)]
+    content: Annotated[str, Field(min_length=1, max_length=4096)]
+    evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1, max_length=16)]
+    fact_pins: Annotated[tuple[FactReceipt, ...], Field(max_length=16)] = ()
+
+
+class PreparedProposal(Record):
+    proposal_id: Annotated[str, Field(min_length=1, max_length=128)]
+    owner_id: OwnerId
+    request: PreparationRequest
+    created_at: UtcDatetime
+
+
+class ScheduleWindow(Record):
+    start: UtcDatetime
+    end: UtcDatetime
+    source_zone: ZoneKey | None = None
+
+    @model_validator(mode="after")
+    def _nonempty_interval(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("schedule intervals are nonempty and half-open")
+        return self
+
+
+class FixedAppointment(Record):
+    appointment_id: Annotated[str, Field(min_length=1, max_length=200)]
+    revision: Annotated[str, Field(min_length=1, max_length=200)]
+    window: ScheduleWindow
+    evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1, max_length=8)]
+
+
+class ScheduleRepairRequest(Record):
+    owner_id: OwnerId
+    owner_epoch: NonNegativeInt
+    block_id: Annotated[str, Field(min_length=1, max_length=100)]
+    obligation_id: ObligationId
+    obligation_revision: Annotated[StrictInt, Field(ge=1)]
+    calendar_id: Annotated[str, Field(min_length=1, max_length=200)]
+    provider_event_id: Annotated[str, Field(min_length=1, max_length=200)]
+    expected_provider_revision: Annotated[str, Field(min_length=1, max_length=200)]
+    current: ScheduleWindow
+    duration_minutes: Annotated[StrictInt, Field(ge=1, le=480)]
+    working_windows: Annotated[tuple[ScheduleWindow, ...], Field(min_length=1, max_length=16)]
+    fixed: Annotated[tuple[FixedAppointment, ...], Field(max_length=64)] = ()
+    not_before: UtcDatetime
+    due_at: UtcDatetime
+    grid_minutes: Annotated[StrictInt, Field(ge=1, le=60)] = 15
+    evidence: Annotated[tuple[EvidenceRef, ...], Field(min_length=1, max_length=16)]
+
+
+class RepairState(StrEnum):
+    PRESERVED = "preserved"
+    PROPOSED = "proposed"
+    BLOCKED = "blocked"
+
+
+class ScheduleRepairResult(Record):
+    owner_id: OwnerId
+    owner_epoch: NonNegativeInt
+    block_id: Annotated[str, Field(min_length=1, max_length=100)]
+    obligation_id: ObligationId
+    obligation_revision: Annotated[StrictInt, Field(ge=1)]
+    calendar_id: Annotated[str, Field(min_length=1, max_length=200)]
+    provider_event_id: Annotated[str, Field(min_length=1, max_length=200)]
+    expected_provider_revision: Annotated[str, Field(min_length=1, max_length=200)]
+    state: RepairState
+    slot: ScheduleWindow | None = None
+    candidates_considered: Annotated[StrictInt, Field(ge=0, le=4096)]
+    violations: Annotated[
+        tuple[Annotated[str, Field(min_length=1, max_length=100)], ...], Field(max_length=8)
+    ] = ()
+    source_event_ids: Annotated[tuple[EventId, ...], Field(min_length=1, max_length=128)]
+
+    @model_validator(mode="after")
+    def _blocked_has_no_slot(self) -> Self:
+        if (self.state is RepairState.BLOCKED) != (self.slot is None):
+            raise ValueError("blocked repair cannot contain a proposed slot")
+        if self.state is RepairState.BLOCKED and not self.violations:
+            raise ValueError("blocked repair needs an explanation")
+        _unique_values(self.source_event_ids)
+        return self
+
+
 class Connection(Record):
     """One selected source for one owner. `generation` increases on pause, revoke, forget and
     re-consent, so work created under an older generation cannot publish (AD-3, AD-16)."""
@@ -1157,6 +1344,178 @@ class RunOutcome(Record):
         if self.status in needs_failure and self.failure is None:
             raise ValueError(f"a {self.status.value} run must say why")
         return self
+
+
+# --- Scoped next-step specialist and browser observations (D5) ------------------------------
+
+AirportCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+
+
+class FlightSearch(Record):
+    departure_airport: AirportCode | None = None
+    arrival_airport: AirportCode | None = None
+    outbound_date: date | None = None
+    return_date: date | None = None
+    passengers: Annotated[StrictInt, Field(ge=1, le=8)] = 1
+    currency: Literal["EUR", "USD", "GBP"] = "EUR"
+    max_minor: NonNegativeInt | None = None
+    max_stops: Annotated[StrictInt, Field(ge=0, le=3)] = 3
+
+    @model_validator(mode="after")
+    def _dates(self) -> Self:
+        if self.return_date is not None and (
+            self.outbound_date is None or self.return_date < self.outbound_date
+        ):
+            raise ValueError("return date needs a preceding outbound date")
+        return self
+
+
+class FlightOption(Record):
+    offer_id: Annotated[str, Field(min_length=1, max_length=100)]
+    provider: Annotated[str, Field(min_length=1, max_length=100)]
+    page_url: Annotated[str, Field(min_length=1, max_length=512)]
+    observed_at: UtcDatetime
+    departure_airport: AirportCode
+    arrival_airport: AirportCode
+    departure_at: UtcDatetime
+    arrival_at: UtcDatetime
+    price: Money
+    stops: Annotated[StrictInt, Field(ge=0, le=8)]
+    duration_minutes: Annotated[StrictInt, Field(ge=1, le=2880)]
+    fare_conditions: Annotated[str, Field(min_length=1, max_length=400)]
+    baggage: Annotated[str, Field(min_length=1, max_length=200)]
+    availability_uncertain: bool = True
+
+    @model_validator(mode="after")
+    def _flight_time(self) -> Self:
+        if self.arrival_at <= self.departure_at:
+            raise ValueError("flight arrival must follow departure")
+        if self.price.direction is not None:
+            raise ValueError("an observed quote is not a transaction")
+        return self
+
+
+class BrowserStop(StrEnum):
+    COMPLETED = "completed"
+    MISSING_CONTEXT = "missing_context"
+    LOGIN_REQUIRED = "login_required"
+    CAPTCHA = "captcha"
+    WRONG_ORIGIN = "wrong_origin"
+    LAYOUT_CHANGED = "layout_changed"
+    DOWNLOAD_BLOCKED = "download_blocked"
+    STEP_LIMIT = "step_limit"
+    SOURCE_UNAVAILABLE = "source_unavailable"
+
+
+class LehoItem(Record):
+    item_id: Annotated[str, Field(min_length=1, max_length=100)]
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+    due: TimeWindow
+
+
+class BrowserReadResult(Record):
+    workflow: Literal["flights", "leho"]
+    stop: BrowserStop
+    observed_at: UtcDatetime
+    page_url: Annotated[str, Field(max_length=512)] | None = None
+    snapshot: Annotated[str, Field(max_length=8192)] = ""
+    observation_hash: Sha256 | None = None
+    offers: Annotated[tuple[FlightOption, ...], Field(max_length=16)] = ()
+    items: Annotated[tuple[LehoItem, ...], Field(max_length=16)] = ()
+    explanation: Annotated[str, Field(min_length=1, max_length=400)]
+
+    @model_validator(mode="after")
+    def _observation(self) -> Self:
+        if self.observation_hash != (hash_content(self.snapshot) if self.snapshot else None):
+            raise ValueError("browser snapshot hash mismatch")
+        if self.stop is not BrowserStop.COMPLETED and (self.offers or self.items):
+            raise ValueError("a stopped browser read cannot supply results")
+        if (self.workflow == "flights" and self.items) or (self.workflow == "leho" and self.offers):
+            raise ValueError("browser results belong to one named workflow")
+        return self
+
+
+class SpecialistDomain(StrEnum):
+    SCHEDULE = "schedule"
+    DEADLINE = "deadline"
+    RESEARCH = "research"
+
+
+class SpecialistDraft(ModelOutput):
+    """Untrusted explanation only; code supplies slots, observed offers and authority."""
+
+    next_step: Annotated[str, Field(min_length=1, max_length=800)]
+    source_event_ids: Annotated[tuple[EventId, ...], Field(max_length=16)]
+    unknown: Annotated[tuple[Annotated[str, Field(max_length=100)], ...], Field(max_length=8)] = ()
+
+
+class SpecialistHandoff(Record):
+    request_key: Annotated[str, Field(min_length=1, max_length=100)]
+    owner_id: OwnerId
+    job_id: JobId
+    obligation_id: ObligationId
+    obligation_revision: Annotated[StrictInt, Field(ge=1)]
+    owner_epoch: NonNegativeInt
+    domain: SpecialistDomain
+    context: ContextRequest
+    expected_phase: Literal["preparation"] = "preparation"
+    allowed_tool_ids: tuple[Literal["current_context", "schedule_candidates"], ...] = (
+        "current_context",
+    )
+    schedule: ScheduleRepairRequest | None = None
+    browser: BrowserReadResult | None = None
+    browser_event_id: EventId | None = None
+    flight_search: FlightSearch | None = None
+    flight_search_event_id: EventId | None = None
+
+    @model_validator(mode="after")
+    def _scope(self) -> Self:
+        _unique_values(self.allowed_tool_ids)
+        if (self.browser is None) != (self.browser_event_id is None):
+            raise ValueError("browser observation needs a staged source event")
+        if (self.flight_search is None) != (self.flight_search_event_id is None):
+            raise ValueError("flight constraints need a staged source event")
+        if self.schedule is not None and (
+            self.domain is not SpecialistDomain.SCHEDULE
+            or self.schedule.owner_id != self.owner_id
+            or self.schedule.obligation_id != self.obligation_id
+            or self.schedule.obligation_revision != self.obligation_revision
+            or self.schedule.owner_epoch != self.owner_epoch
+        ):
+            raise ValueError("schedule input is outside the specialist scope")
+        return self
+
+
+class SpecialistResult(Record):
+    domain: SpecialistDomain
+    status: Literal["proposed", "needs_context", "blocked"]
+    next_step: Annotated[str, Field(min_length=1, max_length=1200)]
+    known: Annotated[tuple[Annotated[str, Field(max_length=200)], ...], Field(max_length=8)] = ()
+    unknown: Annotated[tuple[Annotated[str, Field(max_length=100)], ...], Field(max_length=8)] = ()
+    constraints: Annotated[
+        tuple[Annotated[str, Field(max_length=200)], ...], Field(max_length=8)
+    ] = ()
+    source_event_ids: Annotated[tuple[EventId, ...], Field(min_length=1, max_length=128)]
+    stop_reason: Annotated[str, Field(min_length=1, max_length=400)]
+    repair: ScheduleRepairResult | None = None
+    offers: Annotated[tuple[FlightOption, ...], Field(max_length=16)] = ()
+
+
+class SpecialistTrace(Record):
+    episode_id: EpisodeId
+    budget: EpisodeBudget
+    protocol_version: Annotated[str, Field(min_length=1, max_length=100)]
+    discovered_tools: Annotated[tuple[Text, ...], Field(max_length=3)]
+    called_tools: Annotated[tuple[Text, ...], Field(max_length=16)]
+    orchestrator_calls: NonNegativeInt
+    specialist_calls: NonNegativeInt
+    request_accounting: Annotated[tuple[RequestAccounting, ...], Field(max_length=8)] = ()
+
+
+class SpecialistPublication(Record):
+    result: SpecialistResult
+    preparation: PreparedProposal
+    trace: SpecialistTrace
 
 
 # --- Owner channel and conversation windows (plan 24.2, 24.3; D3.2, D3.5) ---------------------

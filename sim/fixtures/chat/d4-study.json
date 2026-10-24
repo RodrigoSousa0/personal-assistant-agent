@@ -1,0 +1,23 @@
+{
+  "connection_id": "conn_d4_study_chat",
+  "provider": "fixture_chat",
+  "owner_channel": {
+    "owner_handle": "fixture_owner_handle",
+    "control_chat_id": "fixture_control"
+  },
+  "chats": [
+    {
+      "chat_id": "fixture_study",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "d4_study_001",
+          "sender_handle": "fixture_owner_handle",
+          "sent_at": "2026-10-24T08:00:00Z",
+          "sender_zone": "Europe/Brussels",
+          "text": "I will prepare the synthetic study report by 2026-10-26."
+        }
+      ]
+    }
+  ]
+}

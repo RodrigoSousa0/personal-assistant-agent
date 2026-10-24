@@ -175,30 +175,38 @@ class ObligationService:
     # --- the one write path ----------------------------------------------------------------
 
     def create_or_link(self, ctx: TrustedContext, command: ObligationLinkCommand) -> LinkResult:
+        with self._store.writer.transaction() as conn:
+            return self.create_or_link_in(conn, ctx, command)
+
+    def create_or_link_in(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, command: ObligationLinkCommand
+    ) -> LinkResult:
+        """Join source/fact publication under the same short writer transaction."""
+        if not conn.in_transaction:
+            raise RuntimeError("obligation publication needs an existing writer transaction")
         if command.owner_id != ctx.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "command is for another owner")
         repo = self._repo
-        with self._store.writer.transaction() as conn:
-            stored = repo.link_row(conn, ctx.owner_id, command.window_id)
-            if stored is not None:
-                return self._replay(conn, ctx, stored)
-            chat = repo.window_chat(conn, ctx.owner_id, command.window_id)
-            if chat != (command.connection_id, command.resource_id):
-                raise PaError(
-                    ErrorCategory.INVALID_INPUT,
-                    "window is unknown or belongs to another chat than the command",
-                )
-            repo.require_evidence(conn, command, command.evidence)
-            decision = decide(
-                command,
-                repo.by_creation_key(conn, ctx.owner_id, command.creation_key),
-                repo.open_candidates(
-                    conn, ctx.owner_id, command.connection_id, command.resource_id, command.kind
-                ),
+        stored = repo.link_row(conn, ctx.owner_id, command.window_id)
+        if stored is not None:
+            return self._replay(conn, ctx, stored)
+        chat = repo.window_chat(conn, ctx.owner_id, command.window_id)
+        if chat != (command.connection_id, command.resource_id):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "window is unknown or belongs to another chat than the command",
             )
-            if decision.target is not None:
-                repo.require_evidence(conn, command, decision.target.evidence)
-            return self._apply(conn, ctx, command, decision)
+        repo.require_evidence(conn, command, command.evidence)
+        decision = decide(
+            command,
+            repo.by_creation_key(conn, ctx.owner_id, command.creation_key),
+            repo.open_candidates(
+                conn, ctx.owner_id, command.connection_id, command.resource_id, command.kind
+            ),
+        )
+        if decision.target is not None:
+            repo.require_evidence(conn, command, decision.target.evidence)
+        return self._apply(conn, ctx, command, decision)
 
     def _replay(
         self, conn: sqlite3.Connection, ctx: TrustedContext, stored: StoredLink

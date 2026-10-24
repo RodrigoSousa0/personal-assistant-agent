@@ -1,0 +1,81 @@
+version = 2
+verified_at_utc = "2026-10-24T06:52:32.995244+00:00"
+normalization = "Repository hooks normalize line endings and format embedded Python examples; repository SHA256 uses LF bytes."
+
+[[documents]]
+file = "supporting/genai-assistant-research-and-evaluation-2026-10-14.md"
+source = "30-projects/genai-connected-life-assistant/genai-assistant-research-and-evaluation-2026-10-14.md"
+source_raw_sha256 = "dd5177b9e24bf77049a99e7a883265bd83e0403f9fdeea1bc5fc20dcd505cb52" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "dd5177b9e24bf77049a99e7a883265bd83e0403f9fdeea1bc5fc20dcd505cb52" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/genai-concept-research-prompt.md"
+source = "30-projects/genai-connected-life-assistant/genai-concept-research-prompt.md"
+source_raw_sha256 = "720db8e9e3996f7cd915124bc74e249f1f0daacedc572431396d0a2b67d0c7c4" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "720db8e9e3996f7cd915124bc74e249f1f0daacedc572431396d0a2b67d0c7c4" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "architecture.md"
+source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant-architecture.md"
+source_raw_sha256 = "8c01b15580d81b7df771cf27dd3ea69347cacd5c266551eccfe72fd56d55688f" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "edc84162fba8c49895acd2c16d6ecdfa982fa2f06398682ccaca1b580187a161" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "requirements.md"
+source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant-prd.md"
+source_raw_sha256 = "f2cacaf520104b827bdf4a4b48a0b40b5fe8d518052507e7dddb66a8c6583439" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "f2cacaf520104b827bdf4a4b48a0b40b5fe8d518052507e7dddb66a8c6583439" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/genai-connected-life-assistant.md"
+source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md"
+source_raw_sha256 = "04872b040c76de616b98b1ea06c98dd46929bc0a83ed0c3f463213403d48ec00" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "cacc988a1d46d915d16de42c971dbf10e0d43cb127c850c1f5e271a62ebf79dd" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "development-plan.md"
+source = "30-projects/genai-connected-life-assistant/personal-assistant-agent-development-plan.md"
+source_raw_sha256 = "e700bef1c14b653f1615db991c66961daf94e8e66fc5439b562337a71990257c" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "4f9fb85c052c014ea3633ecedc5855425c47cb4e5fe83a031e1ae5276b788f32" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/personal-assistant-github-repository.md"
+source = "30-projects/genai-connected-life-assistant/personal-assistant-github-repository.md"
+source_raw_sha256 = "56389d7162a9c8643dba11140859069bf619bfaa767852acb659c0223105afa0" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "5418daba42b3fd62cbd97b492f3b43d84e86022ebefe892d921f44132a330e2d" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/genai-plan-adversarial-review-2026-10-22.md"
+source = "30-projects/genai-connected-life-assistant/working-notes/genai-plan-adversarial-review-2026-10-22.md"
+source_raw_sha256 = "1ea0d07dcec2714727726743df87a077f19080f726531ce8d5e488406e049311" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "179304ede39fa4d735452f8ebc198f0e72774c595802ee85f54b9359f996bd36" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/genai-proposal-gap-review-2026-10-14.md"
+source = "30-projects/genai-connected-life-assistant/working-notes/genai-proposal-gap-review-2026-10-14.md"
+source_raw_sha256 = "cfe7175d68c2b50cec1b7a97dc326c06a382214793fda9de1a847cb6c9e5bab8" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "cfe7175d68c2b50cec1b7a97dc326c06a382214793fda9de1a847cb6c9e5bab8" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/personal-assistant-hermes-source-review-2026-10-16.md"
+source = "30-projects/genai-connected-life-assistant/working-notes/personal-assistant-hermes-source-review-2026-10-16.md"
+source_raw_sha256 = "3a03768cc973bcd7946918e696c8ed70563aaeaef69ff735236442c1735f90c3" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "3a03768cc973bcd7946918e696c8ed70563aaeaef69ff735236442c1735f90c3" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/personal-assistant-personal-skills-review-2026-10-23.md"
+source = "30-projects/genai-connected-life-assistant/working-notes/personal-assistant-personal-skills-review-2026-10-23.md"
+source_raw_sha256 = "22c4ecd88b805c8271d06dee97d0c3a0bd1820d32d1e816337525f55e02bb513" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "22c4ecd88b805c8271d06dee97d0c3a0bd1820d32d1e816337525f55e02bb513" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "supporting/personal-assistant-upstream-reuse-2026-10-23.md"
+source = "30-projects/genai-connected-life-assistant/working-notes/personal-assistant-upstream-reuse-2026-10-23.md"
+source_raw_sha256 = "620278862b6fba95019695bc4a4ef4cd334c7d7f95e59047a474950a1809ef6f" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "620278862b6fba95019695bc4a4ef4cd334c7d7f95e59047a474950a1809ef6f" # pragma: allowlist secret (document checksum)
+
+[[documents]]
+file = "implementation-backlog.md"
+source = "_bmad-output/implementation-artifacts/personal-assistant-2026-10-19/implementation-backlog.md"
+source_raw_sha256 = "43495dbe6bf9d53a39daa4f0d53859371fa5f8337f10c5584b021dec43afd43a" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "d0aefba339d9a3524225e04f0b1f44da84543d6d1b96e12d0750471da9724ad2" # pragma: allowlist secret (document checksum)

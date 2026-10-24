@@ -166,6 +166,34 @@ def values(result: FactQueryResult) -> tuple[object, ...]:
     return tuple(item.value for item in result.assertions)
 
 
+def test_fact_publication_joins_and_rolls_back_with_callers_transaction(tmp_path: Path) -> None:
+    with world(tmp_path) as w:
+        with (
+            pytest.raises(RuntimeError, match="synthetic rollback"),
+            w.store.writer.transaction() as conn,
+        ):
+            w.service.apply_in(conn, context(), w.delta())
+            assert conn.execute("SELECT count(*) FROM fact_changes").fetchone()[0] == 1
+            raise RuntimeError("synthetic rollback")
+        assert w.query().status is FactQueryStatus.MISSING
+        assert w.service.apply(context(), w.delta()).revision == 1
+
+
+def test_scoped_context_rejects_oversized_fact_before_payload_hydration(tmp_path: Path) -> None:
+    with world(tmp_path) as w:
+        w.service.apply(context(), w.delta(value="synthetic" * 5000))
+        with pytest.raises(PaError) as exc:
+            w.service.query(
+                context(),
+                w.subject,
+                "destination",
+                valid_at=T0,
+                known_at=w.clock.now(),
+                connection_ids=(CID,),
+            )
+        assert exc.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
 def test_supported_fact_persists_across_restart_and_recorded_cutoff(tmp_path: Path) -> None:
     from pa.memory.facts import FactService
 

@@ -27,6 +27,7 @@ from pa.memory.evidence import entity_in, require_owner_channel, validate_eviden
 from pa.memory.temporal import match_window, uncertain_window
 
 MAX_KNOWN_MUTATIONS = 256
+MAX_CONTEXT_FACT_BYTES = 32768
 
 
 class FactService:
@@ -35,89 +36,92 @@ class FactService:
         self._clock = clock
 
     def apply(self, ctx: TrustedContext, delta: FactDelta) -> FactReceipt:
+        with self._store.writer.transaction() as conn:
+            return self.apply_in(conn, ctx, delta)
+
+    def apply_in(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, delta: FactDelta
+    ) -> FactReceipt:
+        """Join the caller's short writer transaction; keep feedback and facts atomic."""
+        if not conn.in_transaction:
+            raise RuntimeError("fact publication needs an existing writer transaction")
         if delta.authority is FactAuthority.OWNER:
             require_owner_channel(ctx)
         digest = payload_hash(delta)
         now = ensure_utc(self._clock.now())
         stamp = to_text(now)
-        with self._store.writer.transaction() as conn:
-            previous = conn.execute(
-                "SELECT fact_id, revision, payload_hash FROM fact_changes"
-                " WHERE owner_id=? AND mutation_key=?",
-                (ctx.owner_id, delta.mutation_key),
-            ).fetchone()
-            if previous is not None:
-                if previous["payload_hash"] != digest:
-                    raise PaError(ErrorCategory.INVALID_INPUT, "mutation key has different content")
-                return FactReceipt(
-                    fact_id=FactId(previous["fact_id"]), revision=previous["revision"]
-                )
-            if delta.observed_at != max(ref.observed_at for ref in delta.evidence):
-                raise PaError(
-                    ErrorCategory.INVALID_INPUT, "fact observation does not match support"
-                )
-            if delta.observed_at > now:
-                raise PaError(ErrorCategory.INVALID_INPUT, "fact observation is in the future")
-            if entity_in(conn, ctx, delta.subject_id) is None:
-                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "subject is unavailable")
-            if (
-                isinstance(delta.value, EntityReference)
-                and entity_in(conn, ctx, delta.value.entity_id) is None
-            ):
-                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "relation identity is unavailable")
-            for ref in delta.evidence:
-                validate_evidence(conn, ctx, ref)
-            slot = conn.execute(
-                "SELECT revision, updated_at FROM fact_slots"
-                " WHERE owner_id=? AND subject_id=? AND predicate=?",
-                (ctx.owner_id, delta.subject_id, delta.predicate),
-            ).fetchone()
-            revision = 0 if slot is None else slot["revision"]
-            if delta.expected_revision != revision:
-                raise PaError(ErrorCategory.STALE_REVISION, "fact slot revision changed")
-            if slot is not None and slot["updated_at"] > stamp:
-                raise PaError(ErrorCategory.STALE_REVISION, "fact record clock moved backwards")
-            for target in delta.supersedes:
-                self._require_target(conn, ctx, delta, target, revision, stamp)
-            conn.execute(
-                "INSERT INTO fact_slots (owner_id, subject_id, predicate, revision, updated_at)"
-                " VALUES (?, ?, ?, ?, ?)"
-                " ON CONFLICT (owner_id, subject_id, predicate) DO UPDATE"
-                " SET revision=excluded.revision, updated_at=excluded.updated_at",
-                (ctx.owner_id, delta.subject_id, delta.predicate, revision + 1, stamp),
-            )
-            fact_id = FactId(new_id("fact"))
-            conn.execute(
-                "INSERT INTO fact_changes (fact_id, owner_id, subject_id, predicate, revision,"
-                " mutation_key, payload_hash, operation, observed_at, recorded_at, payload_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    fact_id,
-                    ctx.owner_id,
-                    delta.subject_id,
-                    delta.predicate,
-                    revision + 1,
-                    delta.mutation_key,
-                    digest,
-                    delta.operation.value,
-                    to_text(delta.observed_at),
-                    stamp,
-                    canonical_json(delta).decode("utf-8"),
-                ),
-            )
-            conn.executemany(
-                "INSERT INTO fact_supports (owner_id, fact_id, source_event_id) VALUES (?, ?, ?)",
-                (
-                    (ctx.owner_id, fact_id, event)
-                    for event in dict.fromkeys(ref.source_event_id for ref in delta.evidence)
-                ),
-            )
-            conn.executemany(
-                "INSERT INTO fact_supersessions (owner_id, fact_id, target_fact_id)"
-                " VALUES (?, ?, ?)",
-                ((ctx.owner_id, fact_id, target) for target in delta.supersedes),
-            )
-            return FactReceipt(fact_id=fact_id, revision=revision + 1)
+        previous = conn.execute(
+            "SELECT fact_id, revision, payload_hash FROM fact_changes"
+            " WHERE owner_id=? AND mutation_key=?",
+            (ctx.owner_id, delta.mutation_key),
+        ).fetchone()
+        if previous is not None:
+            if previous["payload_hash"] != digest:
+                raise PaError(ErrorCategory.INVALID_INPUT, "mutation key has different content")
+            return FactReceipt(fact_id=FactId(previous["fact_id"]), revision=previous["revision"])
+        if delta.observed_at != max(ref.observed_at for ref in delta.evidence):
+            raise PaError(ErrorCategory.INVALID_INPUT, "fact observation does not match support")
+        if delta.observed_at > now:
+            raise PaError(ErrorCategory.INVALID_INPUT, "fact observation is in the future")
+        if entity_in(conn, ctx, delta.subject_id) is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "subject is unavailable")
+        if (
+            isinstance(delta.value, EntityReference)
+            and entity_in(conn, ctx, delta.value.entity_id) is None
+        ):
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "relation identity is unavailable")
+        for ref in delta.evidence:
+            validate_evidence(conn, ctx, ref)
+        slot = conn.execute(
+            "SELECT revision, updated_at FROM fact_slots"
+            " WHERE owner_id=? AND subject_id=? AND predicate=?",
+            (ctx.owner_id, delta.subject_id, delta.predicate),
+        ).fetchone()
+        revision = 0 if slot is None else slot["revision"]
+        if delta.expected_revision != revision:
+            raise PaError(ErrorCategory.STALE_REVISION, "fact slot revision changed")
+        if slot is not None and slot["updated_at"] > stamp:
+            raise PaError(ErrorCategory.STALE_REVISION, "fact record clock moved backwards")
+        for target in delta.supersedes:
+            self._require_target(conn, ctx, delta, target, revision, stamp)
+        conn.execute(
+            "INSERT INTO fact_slots (owner_id, subject_id, predicate, revision, updated_at)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (owner_id, subject_id, predicate) DO UPDATE"
+            " SET revision=excluded.revision, updated_at=excluded.updated_at",
+            (ctx.owner_id, delta.subject_id, delta.predicate, revision + 1, stamp),
+        )
+        fact_id = FactId(new_id("fact"))
+        conn.execute(
+            "INSERT INTO fact_changes (fact_id, owner_id, subject_id, predicate, revision,"
+            " mutation_key, payload_hash, operation, observed_at, recorded_at, payload_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                fact_id,
+                ctx.owner_id,
+                delta.subject_id,
+                delta.predicate,
+                revision + 1,
+                delta.mutation_key,
+                digest,
+                delta.operation.value,
+                to_text(delta.observed_at),
+                stamp,
+                canonical_json(delta).decode("utf-8"),
+            ),
+        )
+        conn.executemany(
+            "INSERT INTO fact_supports (owner_id, fact_id, source_event_id) VALUES (?, ?, ?)",
+            (
+                (ctx.owner_id, fact_id, event)
+                for event in dict.fromkeys(ref.source_event_id for ref in delta.evidence)
+            ),
+        )
+        conn.executemany(
+            "INSERT INTO fact_supersessions (owner_id, fact_id, target_fact_id) VALUES (?, ?, ?)",
+            ((ctx.owner_id, fact_id, target) for target in delta.supersedes),
+        )
+        return FactReceipt(fact_id=fact_id, revision=revision + 1)
 
     @staticmethod
     def _require_target(
@@ -174,6 +178,20 @@ class FactService:
             # A single snapshot keeps payloads, support and tombstones coherent while a
             # concurrent writer erases content. Later output admission must fence again.
             conn.execute("BEGIN")
+            if connection_ids is not None:
+                sizes = conn.execute(
+                    "SELECT length(CAST(payload_json AS BLOB)) FROM fact_changes"
+                    " WHERE owner_id=? AND subject_id=? AND predicate=?"
+                    " AND recorded_at<=? AND observed_at<=? ORDER BY revision LIMIT ?",
+                    (ctx.owner_id, subject_id, predicate, cutoff, cutoff, MAX_KNOWN_MUTATIONS + 1),
+                ).fetchall()
+                if len(sizes) > MAX_KNOWN_MUTATIONS or any(
+                    (row[0] or 0) > MAX_CONTEXT_FACT_BYTES for row in sizes
+                ):
+                    raise PaError(
+                        ErrorCategory.BUDGET_EXHAUSTED,
+                        "fact context exceeds bounded payload or mutation limits",
+                    )
             rows = conn.execute(
                 "SELECT * FROM fact_changes WHERE owner_id=? AND subject_id=? AND predicate=?"
                 " AND recorded_at<=? AND observed_at<=? ORDER BY revision LIMIT ?",

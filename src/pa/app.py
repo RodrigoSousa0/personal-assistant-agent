@@ -41,6 +41,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import RunRepository
 from pa.db.store import open_store
 from pa.db.windows import WindowRepository
+from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
 from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
@@ -77,6 +78,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
+    d4 = fixture_commands.add_parser("d4", help="verify D4 with a CPU-only synthetic demonstration")
+    d4.add_argument("--db", type=Path, help="new SQLite file (default: a fresh temporary folder)")
+    d5 = fixture_commands.add_parser("d5", help="verify D5 with CPU-only specialist/MCP workflows")
+    d5.add_argument("--db", type=Path, help="new SQLite file (default: a fresh temporary folder)")
     run = fixture_commands.add_parser("run", help="load the Christmas chat into a database")
     run.add_argument("--db", type=Path, help="SQLite file to use (default: a temp-folder file)")
     run.add_argument("--triage", action="store_true", help="triage with the local model")
@@ -214,11 +219,13 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
         # only this synthetic clock; normal workers' leases and budgets stay unchanged.
         clock.set_wall(max([clock.now(), *(job.lease_until for job in leases if job.lease_until)]))
         service = ObligationService(store)
+        seed_fixture_owner(store, clock, ctx, fixture.connection_id, fixture.owner_handle)
+        publisher = FactPublishingLinker(store, clock, fixture.owner_handle)
         await process_triage_jobs(
             ctx,
             store,
             model,
-            service,
+            publisher,
             {fixture.owner_handle},
             clock,
             "fixture_triage",
@@ -259,6 +266,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     args = build_parser().parse_args(argv)
     if args.command == "fixture":
+        if args.fixture_command == "d5":
+            from pa.ops.d5_fixture import run_d5_demo
+
+            try:
+                report = asyncio.run(run_d5_demo(args.db))
+            except PaError as exc:
+                print(exc)
+                return 1
+            print("D5_DEMO " + json.dumps(report, sort_keys=True))
+            return 0
+        if args.fixture_command == "d4":
+            from pa.ops.d4_fixture import run_d4_demo
+
+            try:
+                report = asyncio.run(run_d4_demo(args.db))
+            except PaError as exc:
+                print(exc)
+                return 1
+            print("D4_DEMO " + json.dumps(report, sort_keys=True))
+            return 0
         if args.cancel and not args.triage:
             build_parser().error("--cancel requires --triage")
         try:

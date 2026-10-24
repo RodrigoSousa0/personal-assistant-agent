@@ -1,0 +1,183 @@
+"""Publish validated triage candidates and obligations together, after inference is durable."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+
+from pydantic import ValidationError
+
+from pa.core.canonical import payload_hash, stable_key
+from pa.core.clock import Clock
+from pa.core.ids import ConnectionId, EntityId, EventId
+from pa.core.models import (
+    EvidenceRef,
+    FactAuthority,
+    FactDelta,
+    FactOperation,
+    LinkIntent,
+    LinkResult,
+    ObligationLinkCommand,
+    RuntimeMode,
+    TimeWindow,
+    TrustedChannel,
+    TrustedContext,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import from_text
+from pa.db.store import Store
+from pa.memory.evidence import validate_evidence
+from pa.memory.facts import MAX_CONTEXT_FACT_BYTES, FactService
+from pa.memory.identity import IdentityService
+from pa.obligations.service import ObligationService
+
+
+def seed_fixture_owner(
+    store: Store,
+    clock: Clock,
+    ctx: TrustedContext,
+    connection_id: ConnectionId,
+    handle: str,
+) -> EntityId | None:
+    """Trusted fixture configuration confirms one evidenced handle, never a model inference."""
+    if ctx.mode is not RuntimeMode.FIXTURE or ctx.channel is not TrustedChannel.FIXTURE:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "identity bootstrap is fixture-only")
+    identities = IdentityService(store, clock)
+    existing = identities.resolve_handle(ctx, connection_id, handle)
+    if existing is not None:
+        return existing.entity_id
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT e.event_id,e.provider_id,e.revision,e.observed_at FROM source_events e"
+            " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
+            " JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+            " WHERE e.owner_id=? AND e.connection_id=? AND e.author_handle=?"
+            " AND e.retention='retained' AND c.state='active'"
+            " AND c.generation=e.connection_generation"
+            " AND c.provider_principal=e.provider_principal"
+            " AND length(b.body) BETWEEN 1 AND 16384 AND length(CAST(b.body AS BLOB))<=65536"
+            " AND instr(b.body,char(0))=0 ORDER BY e.seq LIMIT 1",
+            (ctx.owner_id, connection_id, handle),
+        ).fetchone()
+    if row is None:
+        return None
+    evidence = EvidenceRef(
+        source_event_id=EventId(row["event_id"]),
+        provider_id=row["provider_id"],
+        revision=row["revision"],
+        observed_at=from_text(row["observed_at"]),
+        span_start=0,
+        span_end=1,
+    )
+    subject = identities.create_entity(ctx, "Synthetic fixture owner")
+    identities.confirm_alias(ctx, subject.entity_id, connection_id, handle, evidence)
+    return subject.entity_id
+
+
+class FactPublishingLinker:
+    """Code-owned fact mapping; no extra inference, source-selected identity or effect."""
+
+    def __init__(self, store: Store, clock: Clock, owner_handle: str) -> None:
+        self._store = store
+        self._clock = clock
+        self._owner_handle = owner_handle
+        self._facts = FactService(store, clock)
+        self._obligations = ObligationService(store)
+
+    def create_or_link(self, ctx: TrustedContext, command: ObligationLinkCommand) -> LinkResult:
+        try:
+            command = ObligationLinkCommand.model_validate(command.model_dump())
+        except ValidationError as exc:
+            raise PaError(ErrorCategory.INVALID_INPUT, "invalid publication command") from exc
+        if ctx.owner_id != command.owner_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "publication belongs to another owner")
+        if len(command.evidence) > 32:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "publication evidence exceeds its limit")
+        with self._store.writer.transaction() as conn:
+            for ref in command.evidence:
+                validate_evidence(conn, ctx, ref, connection_ids=(command.connection_id,))
+            if command.intent is LinkIntent.UPSERT and command.due.label is not None:
+                subject = self._subject(conn, ctx, command.connection_id)
+                if subject is not None:
+                    self._publish_candidate(conn, ctx, command, subject)
+            return self._obligations.create_or_link_in(conn, ctx, command)
+
+    def _subject(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        connection_id: ConnectionId,
+    ) -> EntityId | None:
+        row = conn.execute(
+            "SELECT entity_id,evidence_json FROM identity_aliases"
+            " WHERE owner_id=? AND connection_id=? AND handle=?",
+            (ctx.owner_id, connection_id, self._owner_handle),
+        ).fetchone()
+        if row is None:
+            return None
+        for item in json.loads(row["evidence_json"]):
+            event, _ = validate_evidence(
+                conn, ctx, EvidenceRef.model_validate(item), connection_ids=(connection_id,)
+            )
+            if event.author_handle != self._owner_handle:
+                raise PaError(ErrorCategory.STALE_REVISION, "confirmed handle evidence changed")
+        return EntityId(row["entity_id"])
+
+    def _publish_candidate(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        command: ObligationLinkCommand,
+        subject: EntityId,
+    ) -> None:
+        label = command.due.label
+        refs: list[EvidenceRef] = []
+        for ref in command.evidence:
+            row = conn.execute(
+                "SELECT b.body FROM source_events e JOIN source_bodies b"
+                " ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+                " WHERE e.owner_id=? AND e.event_id=?",
+                (ctx.owner_id, ref.source_event_id),
+            ).fetchone()
+            if row is not None and ref.quote(row[0]) == label:
+                refs.append(ref)
+                break
+        if not refs:
+            raise PaError(ErrorCategory.INVALID_INPUT, "candidate label lacks an exact source span")
+        predicate = f"obligation.{command.kind.value}.when"
+        key = "triage-" + stable_key(command.window_id, subject, predicate).removeprefix("sha256:")
+        prior = conn.execute(
+            "SELECT erased,length(CAST(payload_json AS BLOB)) AS bytes,"
+            " CASE WHEN length(CAST(payload_json AS BLOB))<=? THEN payload_json END AS payload_json"
+            " FROM fact_changes WHERE owner_id=? AND mutation_key=?",
+            (MAX_CONTEXT_FACT_BYTES, ctx.owner_id, key),
+        ).fetchone()
+        previous: FactDelta | None = None
+        if prior is not None:
+            if prior["erased"]:
+                raise PaError(ErrorCategory.STALE_REVISION, "candidate memory was erased")
+            if prior["payload_json"] is None:
+                raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "candidate memory exceeds byte limit")
+            previous = FactDelta.model_validate_json(prior["payload_json"])
+            expected_revision = previous.expected_revision
+        else:
+            slot = conn.execute(
+                "SELECT revision FROM fact_slots WHERE owner_id=? AND subject_id=? AND predicate=?",
+                (ctx.owner_id, subject, predicate),
+            ).fetchone()
+            expected_revision = 0 if slot is None else slot[0]
+        delta = FactDelta(
+            mutation_key=key,
+            subject_id=subject,
+            predicate=predicate,
+            operation=FactOperation.ASSERT,
+            value=TimeWindow(label=label, uncertain=True),
+            effective=TimeWindow(uncertain=True),
+            observed_at=max(r.observed_at for r in refs),
+            evidence=tuple(dict.fromkeys(refs)),
+            authority=FactAuthority.CANDIDATE,
+            expected_revision=expected_revision,
+        )
+        if previous is not None and payload_hash(previous) != payload_hash(delta):
+            raise PaError(ErrorCategory.INVALID_INPUT, "triage candidate replay changed content")
+        self._facts.apply_in(conn, ctx, delta)
