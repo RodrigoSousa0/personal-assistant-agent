@@ -390,6 +390,8 @@ class NextStepService:
                 known_at=self.clock.now(),
                 connection_ids=selection.connection_ids,
             )
+            if actual.assertions and actual.status is not FactQueryStatus.SUPPORTED:
+                raise PaError(ErrorCategory.AMBIGUOUS, "known busy calendar facts are uncertain")
             if actual.assertions and not any(
                 f.subject_id == subject
                 and f.predicate == predicate

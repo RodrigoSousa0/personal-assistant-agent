@@ -499,6 +499,65 @@ async def test_omitting_a_known_busy_appointment_cannot_preserve_a_conflicting_b
         assert denied.value.category is ErrorCategory.INVALID_INPUT and not calls
 
 
+async def test_conflicting_busy_calendar_abstains_before_model_calls(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from pa.core.models import FactAuthority, FactDelta, FactOperation, TimeWindow
+    from pa.memory.facts import FactService
+    from pa.memory.identity import IdentityService
+    from pa.ops.d5_fixture import seed_d5_workflow, stage_d5_source
+
+    path = tmp_path / "conflict-busy.db"
+    h = await seed_d5_workflow(path, SpecialistDomain.SCHEDULE)
+    assert h.schedule is not None
+    ctx = issue_trusted_context(app.FIXTURE_OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    calls: list[str] = []
+    with open_store(path) as store:
+        entity = IdentityService(store, VirtualClock(NOW)).resolve_handle(
+            ctx, h.context.connection_ids[0], "fixture_owner_handle"
+        )
+        assert entity is not None
+        ref = stage_d5_source(
+            store,
+            ctx,
+            h.context.connection_ids[0],
+            "conflicting-meeting",
+            "Synthetic conflicting meeting time.",
+        )
+        FactService(store, VirtualClock(NOW)).apply(
+            ctx,
+            FactDelta(
+                mutation_key="conflicting-meeting",
+                subject_id=entity.entity_id,
+                predicate="calendar.meeting",
+                operation=FactOperation.ASSERT,
+                value=TimeWindow(
+                    start=NOW + timedelta(days=1, hours=3),
+                    end=NOW + timedelta(days=1, hours=4),
+                    uncertain=False,
+                ),
+                effective=TimeWindow(start=NOW, uncertain=False),
+                observed_at=ref.observed_at,
+                evidence=(ref,),
+                authority=FactAuthority.SOURCE,
+                expected_revision=1,
+            ),
+        )
+        with store.db.reader() as conn:
+            epoch = conn.execute(
+                "SELECT epoch FROM context_versions WHERE owner_id=?", (ctx.owner_id,)
+            ).fetchone()[0]
+        h = h.model_copy(
+            update={
+                "owner_epoch": epoch,
+                "schedule": h.schedule.model_copy(update={"owner_epoch": epoch, "fixed": ()}),
+            }
+        )
+        with pytest.raises(PaError) as denied:
+            await NextStepService(store, VirtualClock(NOW), scripted_model(calls)).prepare(ctx, h)
+        assert denied.value.category is ErrorCategory.AMBIGUOUS and not calls
+
+
 TRAVEL_NOW = datetime(2026, 10, 24, 20, tzinfo=UTC)
 EDGE_PRESENT = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").exists()
 
