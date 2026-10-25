@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import unicodedata
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -16,6 +17,8 @@ from pa.core.models import (
     FeedbackCommand,
     FeedbackKind,
     FeedbackReceipt,
+    LearningEvent,
+    LearningEventKind,
     MemoryPage,
     ProjectionRequest,
     TrustedContext,
@@ -25,6 +28,13 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 from pa.memory.facts import FactService
+
+if TYPE_CHECKING:
+    from pa.skills.learning import LearningService
+
+# The family whose procedures an owner's style, timing and preference corrections tune.
+LEARNING_FAMILY = "task-slot-preparation"
+_LEARNING_KINDS = frozenset({FeedbackKind.STYLE, FeedbackKind.TIMING, FeedbackKind.PREFERENCE})
 
 _NAMESPACES = {
     FeedbackKind.PREFERENCE: "preference.",
@@ -47,10 +57,11 @@ _PERMISSION_WORDS = frozenset(
 
 
 class FeedbackService:
-    def __init__(self, store: Store, clock: Clock) -> None:
+    def __init__(self, store: Store, clock: Clock, learning: LearningService | None = None) -> None:
         self._store = store
         self._clock = clock
         self._facts = FactService(store, clock)
+        self._learning = learning
 
     def apply(self, ctx: TrustedContext, command: FeedbackCommand) -> FeedbackReceipt:
         require_owner_channel(ctx)
@@ -72,29 +83,58 @@ class FeedbackService:
                     raise PaError(ErrorCategory.INVALID_INPUT, "feedback key has different content")
                 # Correction invalidates its page, and erasure removes private fact payloads.
                 # A retry therefore returns this content-free receipt before page/source CAS.
-                return FeedbackReceipt(
+                receipt = FeedbackReceipt(
                     feedback_key=command.feedback_key,
                     fact=FactReceipt(
                         fact_id=FactId(previous["fact_id"]), revision=previous["fact_revision"]
                     ),
                 )
-            if command.page_id is not None:
-                self._validate_page(conn, ctx, command)
-            fact = self._facts.apply_in(conn, ctx, command.delta)
-            conn.execute(
-                "INSERT INTO feedback_receipts (owner_id,feedback_key,kind,payload_hash,"
-                "fact_id,fact_revision,recorded_at) VALUES (?,?,?,?,?,?,?)",
-                (
-                    ctx.owner_id,
-                    command.feedback_key,
-                    command.kind.value,
-                    digest,
-                    fact.fact_id,
-                    fact.revision,
-                    to_text(self._clock.now()),
-                ),
-            )
-            return FeedbackReceipt(feedback_key=command.feedback_key, fact=fact)
+            else:
+                if command.page_id is not None:
+                    self._validate_page(conn, ctx, command)
+                fact = self._facts.apply_in(conn, ctx, command.delta)
+                conn.execute(
+                    "INSERT INTO feedback_receipts (owner_id,feedback_key,kind,payload_hash,"
+                    "fact_id,fact_revision,recorded_at) VALUES (?,?,?,?,?,?,?)",
+                    (
+                        ctx.owner_id,
+                        command.feedback_key,
+                        command.kind.value,
+                        digest,
+                        fact.fact_id,
+                        fact.revision,
+                        to_text(self._clock.now()),
+                    ),
+                )
+                receipt = FeedbackReceipt(feedback_key=command.feedback_key, fact=fact)
+        self._record_learning(ctx, command)
+        return receipt
+
+    def _record_learning(self, ctx: TrustedContext, command: FeedbackCommand) -> None:
+        """Queue an owner-correction lesson once the feedback has committed.
+
+        This runs outside the feedback transaction, on first application and on a replay alike,
+        so a crash between the commit and this call is repaired by the caller's retry; the
+        lesson is idempotent by id. A failure here must not undo or hide committed feedback,
+        so a typed refusal (for example evidence erased in between) leaves no lesson.
+        """
+        if self._learning is None or command.kind not in _LEARNING_KINDS:
+            return
+        event = LearningEvent(
+            learning_event_id="correction:" + command.feedback_key,
+            owner_id=ctx.owner_id,
+            family=LEARNING_FAMILY,
+            kind=LearningEventKind.OWNER_CORRECTION,
+            trace_event_ids=tuple(
+                dict.fromkeys(ref.source_event_id for ref in command.delta.evidence)
+            ),
+            feedback_key=command.feedback_key,
+            recorded_at=self._clock.now(),
+        )
+        try:
+            self._learning.record(ctx, event)
+        except PaError:
+            return
 
     @staticmethod
     def _validate_kind(command: FeedbackCommand) -> None:
