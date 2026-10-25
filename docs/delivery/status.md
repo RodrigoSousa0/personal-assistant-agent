@@ -90,7 +90,7 @@ offline; **6 passed** local-model; `pa fixture d4`, `d5`, `g1`, `g2` and `run` a
 databases. Open reviewer minors are recorded in the slice reports (recovery has no production
 caller yet, an approved `ready` action cannot be denied, notices without evidence escape erasure,
 denominators are frozen only if the caller passes a manifest, runner-reported evidence channels).
-D10 training was not started: it needs multi-gigabyte CUDA packages and a base-model download,
+Hosted Windows CI on the first pushed review head failed three real-Edge boundary tests (the hostile page's popup/WebSocket/service-worker attempt was observed after the read returned on the slow runner; 45/45 local runs passed); the test now waits a bounded time for the real event. D10 training was not started: it needs multi-gigabyte CUDA packages and a base-model download,
 which waits for Rodrigo's go-ahead. Merging PR #1 remains Rodrigo's decision; Andrei's review of
 D3/D6/D8/D9 is still pending.
 
