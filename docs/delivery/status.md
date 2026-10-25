@@ -55,6 +55,45 @@ below is historical; its “integration pending” and “no remote” statement
 `origin` is configured. D4/D5 packages remain `in_progress` / `fixture_only` pending their
 separate gates. The whole-project review below supersedes this section's CI statement.
 
+## Verification of the cloud session (PR #1) — 26 October 2026 (Claude Code orchestrator)
+
+Rodrigo asked to verify all of the cloud session's work and permitted GPU use. The cloud
+container could not run any test (PyPI unreachable), so this is the first local and first
+real-model evidence for PR #1 (head `fdd3457` as delivered).
+
+**Delivered head, unchanged:** ruff, format (271 files), pyright 0 errors, plan integrity, full
+offline suite **1,806 passed, 1 skipped** (matches its hosted Windows run); local-model suite
+**6 passed** with `pa doctor --load` ready (8k context, 100% GPU).
+
+**Independent review** (three read-only Sonnet reviewers, each with reproductions): no blocking
+defects. Approval is exact and one-use, the effect reservation prevents double dispatch, `unknown`
+is never retried, skills cannot grant capabilities or run code, no hidden gold is in the
+repository, and the G1/G2 replays run from fresh state with fake adapters only. Findings fixed on
+`review/pr1-gateway-fixes` (each new test seen failing first):
+
+| Finding | Fix |
+|---|---|
+| Approval-request notice stored the clear nonce in `actions.payload_json` | redacted in the settling transaction (confirmed/unknown); test scans every table for the nonce |
+| `close_on_receipt` accepted a receipt for an action planned against an older obligation revision | receipt's action must be pinned to the current revision |
+| Erased skill versions kept private values in `manifest_json` | erasure writes a scrubbed tombstone (migration 012 amended before it reached `main`) |
+| A worker context could activate or roll back a skill without standing consent | worker needs `auto_activate_non_effect` |
+| Multi-line markdown links bypassed the SKILL.md importer | pattern matches across lines |
+| Applying a preference turned a schedulable case into `blocked` | `repair_with_procedure` falls back and reports "preference not met" |
+| A contaminated evaluation run still earned probe credit | probe credit requires verified credit |
+| `demo.md`/ledger overclaimed G2 ("facts alter the proposal") and G1 ("unprompted") | wording corrected; limitations note held-out-by-name D10 checks |
+
+**Added:** `pa probe workload` (D1.3) and its 30-minute GPU run (see `docs/probes/results.md`);
+the probe resolves `nvidia-smi` from system paths only (automated security finding).
+
+**Final review head:** ruff, format, pyright and plan integrity clean; **1,822 passed, 1 skipped**
+offline; **6 passed** local-model; `pa fixture d4`, `d5`, `g1`, `g2` and `run` all pass on fresh
+databases. Open reviewer minors are recorded in the slice reports (recovery has no production
+caller yet, an approved `ready` action cannot be denied, notices without evidence escape erasure,
+denominators are frozen only if the caller passes a manifest, runner-reported evidence channels).
+D10 training was not started: it needs multi-gigabyte CUDA packages and a base-model download,
+which waits for Rodrigo's go-ahead. Merging PR #1 remains Rodrigo's decision; Andrei's review of
+D3/D6/D8/D9 is still pending.
+
 ## Cloud whole-project session — 25 October 2026 (evening, Claude Code orchestrator)
 
 Scope `WHOLE_PROJECT`, set by Rodrigo: implement offline fixture code for Andrei's packages too,
@@ -108,15 +147,15 @@ auto-activation, a learning model call under a frozen policy, vacuous replay ass
 
 | Item | Owner | Why not here | Exact steps | Unblocks |
 |---|---|---|---|---|
-| Local-model suite on the integrated commit | Rodrigo (laptop/GPU) | no GPU, no Ollama | `uv sync --locked ; uv run pa doctor --load ; uv run pytest -m local_model` on the merged `main` | D4/D5 model evidence for the new head; G1/G2 with a real model |
+| Local-model suite on the integrated commit | Rodrigo (laptop/GPU) | **done 26 Oct** on the review head (6 passed); rerun after merge | `uv run pytest -m local_model` | D4/D5 model evidence for the new head |
 | Real-model gate replays | Rodrigo (GPU) | same | inject the local model into `run_d5_demo`/`seed_d5_workflow` as the D5 handoff describes; the G replays use scripted models only | G1/G2 beyond scripted models |
-| D1.3 30-minute representative workload, VRAM/TDR, vision samples | Rodrigo (GPU) | same | `uv run pa probe runtime|context|thinking --out docs/probes`, then a 30-minute workload script on synthetic fixtures; record peak VRAM and errors | G0 |
+| D1.3 30-minute representative workload, VRAM/TDR, vision samples | Rodrigo (GPU) | **workload done 26 Oct** (`pa probe workload`, see `docs/probes/results.md`); vision samples and 4k/8k comparison still open | add vision fixtures; compare a 4k Modelfile | G0 |
 | D10 training, export, reload, checks | Rodrigo (GPU) | no GPU, no PyPI (no `finetune/uv.lock`) | `cd finetune ; uv lock ; uv sync --extra train`, then the command block in `docs/probes/training-roundtrip.md` (choose one base checkpoint for both `$Base` and `$OllamaBase`) | G0 training report, X1 decision |
 | Encryption at rest for the data directory | Rodrigo (laptop) | Windows-only, personal device | enable Device Encryption/BitLocker; `uv run pa doctor` in personal mode must pass the storage check | personal mode, all live gates |
 | Data-directory ACL check | Rodrigo (laptop) | personal device | inspect `%LOCALAPPDATA%\personal-assistant-agent` ACL; decide on `OWNER RIGHTS` | personal mode |
 | OAuth / WhatsApp / Calendar read probes | Rodrigo (accounts) + Andrei (adapters) | no accounts, no live APIs allowed | build D3.1–D3.4 adapters against the existing fakes first; then owner-present read-only probes per D1.4 (test number for WhatsApp, read-only scopes) | D3 live, G2 live parts |
 | Contract/schema review (core v1.5, migrations 001–012, policy v1) | Andrei (+ Rodrigo) | human sign-off | review `src/pa/core/models.py` (D6/D7 sections), migrations 011–012, `src/pa/actions/policy.py`, D6 slice report | D2/D6 verification |
-| Nonce-not-stored approval delivery | Andrei (D6 owner) | design decision | adapter-side template or post-send redaction (G1/G2 slice report) | G3 |
+| Nonce-not-stored approval delivery | Andrei (D6 owner) | **post-send redaction implemented 26 Oct** (review fix); the clear nonce stays in the DB only while the notice is `ready`/`dispatching` or `known_not_sent` | decide whether an adapter-side template should remove that window too | G3 |
 | Exogenous receipt path and bill verifier | Andrei + integration owner | schema decision | nullable `action_id` for exogenous receipts or a separate table; `payment_match` verifier | bill workflow, D9 exogenous recognition |
 | D8/D9 review follow-ups (episode budget from harness-observed calls so approval resumes share it, narrower C0 `search` marker, approval stamp time, `last_step` leak, exogenous amount/reference check, per-condition contamination, missing provider log reported) | Andrei (D8/D9 owner) | owner review and design choices | see `docs/slices/D8-D9-evaluation-harness.md` Review | G3 harness sign-off |
 | Episode "pinned nothing" marker (D7) | integration owner | schema change, one at a time | add a pin-marker row so the state survives a restart (D7 slice report) | D7 restart fidelity |
@@ -290,7 +329,7 @@ of the application.
 
 | Gate | Status | Evidence |
 |---|---|---|
-| G0 | partial (target 25 Oct missed: D1.3 workload, D10 report, live sources) | Runtime, model, context, thinking, SQLite engine, tz, contracts: pass (`docs/probes/results.md`, G0 gate report). Storage admission now has a working fail-closed gate (`pa doctor` in personal mode); on this laptop it refuses because volume encryption reads `0` (not verified). Sources, OAuth lifecycle, bank, flight route, training route: not checked |
+| G0 | partial (target 25 Oct missed) | Runtime, model, context, thinking, SQLite engine, tz, contracts pass; **D1.3 30-minute workload passed 26 Oct** (1,070/1,070 valid, no errors, 100% GPU, p95 2.6 s). Still open: D10 training report, vision samples, all live-source probes |
 | G1 | **fixture replay passes** (25 Oct cloud); live parts open | `pa fixture g1` + `tests/integration/test_gate_replays.py` on `b06d257` (CI 40232829217): one obligation despite duplicate delivery, a next step via the separate specialist without an owner request (triggered by the replay script; no scheduler exists yet), owner notice through the gateway with receipt and echo suppression, one reminder at its due time, cancellation, owner correction as current answer. Fake owner channel; no live source or transport; human review pending |
 | G2 | **fixture replay passes** (25 Oct cloud); live parts open | `pa fixture g2` on `b06d257`: changed meeting and study deadline through the same services, specialist/MCP trace, exact owner approval via the router (replay refused), fake-calendar move with readback receipt closing the meeting, deadline honestly open. **Not shown by the replay:** current facts or constraints altering a proposal (plan 13.3); see the D7 persona tests. Fake calendar/owner channel; FR-8 live travel trace and live sources still separate |
 | G3 | partial (code only) | D6 effect tests, D7 candidate/report/activation mechanics and D8/D9 harness, verifiers, contamination audit and metrics code (`a5518b0`) exist with synthetic development data; no independent promotion fixtures, no frozen manifests, no gold custody root |
