@@ -42,6 +42,10 @@ uv run python evaluate.py --data runs/data --model qwen3.5:4b --label base-zero-
 uv run python evaluate.py --data runs/data --model qwen3.5:4b --label base-few-shot --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
 ```
 
+The default `--format schema` mirrors the application's constrained `NativeOutput` call. If time
+allows, repeat the tuned and base conditions with `--format none` and report them as separate
+rows; the output format is part of each result's metadata.
+
 ## Held-out check discipline
 
 - The checks share no template family and no synthetic identity with the training windows; the

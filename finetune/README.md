@@ -50,6 +50,11 @@ uv run python evaluate.py --data runs/data --model qwen3.5:4b      --label base-
 uv run python evaluate.py --data runs/data --model qwen3.5:4b      --label base-few-shot  --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
 ```
 
+`evaluate.py --format schema` (the default) sends the JSON schema as constrained decoding, which
+is how the application calls the triage model (`NativeOutput(TriageExtraction)`). Repeat the tuned
+and base conditions with `--format none` to see what the model learned without the grammar; report
+both, and never mix the two in one table row.
+
 `finetune/runs/` and `finetune/.venv/` are git-ignored (`finetune/.gitignore`). Adapters, merged
 weights and `.gguf` files must never be committed; the pre-commit hook blocks `.gguf` and
 `.safetensors`.
@@ -91,7 +96,7 @@ the record.
 - `evaluate.py` accepts only a loopback `http` base URL (checked before any file or socket),
   needs `--confirm-restarted`, refuses a model that is already resident unless `--allow-warm`
   (use it for the base conditions only; the tuned model must be scored cold), runs buffered with
-  thinking off at temperature 0, and counts invalid, truncated, oversized and failed requests as
+  thinking off at temperature 0 (schema-constrained unless `--format none`), and counts invalid, truncated, oversized and failed requests as
   failures among the 8.
 - Nothing uploads data. The only outbound traffic is the base model download by `from_pretrained`
   (`--local-files-only` disables it) and the loopback Ollama calls. No personal data, no WhatsApp
