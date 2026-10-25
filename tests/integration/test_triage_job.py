@@ -705,3 +705,23 @@ async def test_triage_refuses_a_model_without_the_request_guard(store: Store) ->
         )
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
     assert store.jobs.list_jobs(ctx(), JobState.LEASED) == ()  # refused before leasing
+
+
+@pytest.mark.anyio
+async def test_erasing_an_uncited_lead_in_still_redacts_text_derived_from_it(
+    store: Store,
+) -> None:
+    service = ObligationService(store)
+    question = add(store, f"Vens cá no {MARKER}?")
+    await run(store, [answer("none")], linker=service)
+    add(store, "Sim, vejo voos amanhã.", 3, handle="owner_handle")
+    titled = json.dumps(json.loads(answer(when=None)) | {"title": f"Trip to {MARKER}"})
+    await run(store, [titled], linker=service)
+    (obligation,) = service.list_obligations(ctx())
+    cited = {e.source_event_id for e in obligation.evidence}
+    assert question.event_ids[0] not in cited and MARKER in obligation.title
+
+    erase_event_body(store, ctx(), question.event_ids[0])
+    (obligation,) = service.list_obligations(ctx())
+    assert MARKER not in obligation.title
+    assert _cells_with_marker(store) == []

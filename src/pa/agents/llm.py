@@ -14,8 +14,10 @@ from openai import APIConnectionError, AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic_ai import ModelSettings, RunContext
 from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import ModelMessage, ModelResponse
-from pydantic_ai.models import ModelRequestParameters, StreamedResponse
+from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.ollama import OllamaModel
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.ollama import OllamaProvider
 
 from pa.agents.request_guard import request_hook
@@ -60,6 +62,12 @@ class _AdmittedOllamaModel(OllamaModel):
     ) -> AsyncIterator[StreamedResponse]:
         raise PaError(ErrorCategory.INVALID_INPUT, "local model output must be buffered")
         yield  # An async context manager must be an async generator, even when it always refuses.
+
+
+def is_guarded_model(model: Model) -> bool:
+    """True for the admitted local model (request guard, no retries, no streaming) or an offline
+    test model. A hand-built OllamaModel would reach Ollama without the wire guard."""
+    return isinstance(model, (_AdmittedOllamaModel, FunctionModel, TestModel))
 
 
 def build_agent_model(settings: Settings) -> OllamaModel:

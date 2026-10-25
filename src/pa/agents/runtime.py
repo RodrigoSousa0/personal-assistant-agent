@@ -12,12 +12,10 @@ from pydantic import ValidationError
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
-from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import UsageLimits
 
 from pa.agents.context_builder import ContextBuilder
-from pa.agents.llm import _AdmittedOllamaModel, role_settings
+from pa.agents.llm import is_guarded_model, role_settings
 from pa.agents.research import RESEARCH_PREDICATES, evaluate_offers
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
 from pa.core.canonical import canonical_json, payload_hash, stable_key
@@ -65,7 +63,7 @@ _ORCHESTRATOR = (
 
 class NextStepService:
     def __init__(self, store: Store, clock: Clock, model: Model) -> None:
-        if not isinstance(model, (_AdmittedOllamaModel, FunctionModel, TestModel)):
+        if not is_guarded_model(model):
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "specialist requires the guarded local model"
             )

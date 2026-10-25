@@ -18,11 +18,19 @@
 CREATE TRIGGER erase_obligation_and_run_text AFTER UPDATE OF retention ON source_events
 WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased'
 BEGIN
+    -- Conservative: model text (title, label, next action) can come from any message of the chat,
+    -- including a lead-in the obligation does not cite, so every obligation from that chat is
+    -- redacted, plus any obligation elsewhere that cites the event.
     UPDATE obligations
-    SET title = 'Source erased', due_json = json_set(due_json, '$.label', json('null'))
-    WHERE owner_id = NEW.owner_id AND EXISTS (
-        SELECT 1 FROM json_each(obligations.evidence_json) AS evidence
-        WHERE json_extract(evidence.value, '$.source_event_id') = NEW.event_id
+    SET title = 'Source erased',
+        due_json = json_set(due_json, '$.label', json('null')),
+        next_action = NULL
+    WHERE owner_id = NEW.owner_id AND (
+        (connection_id = NEW.connection_id AND resource_id = NEW.resource_id)
+        OR EXISTS (
+            SELECT 1 FROM json_each(obligations.evidence_json) AS evidence
+            WHERE json_extract(evidence.value, '$.source_event_id') = NEW.event_id
+        )
     );
     -- Conservative: any window of the same chat may have used this message as its trigger or
     -- its lead-in, so every cached output from that chat is dropped.
@@ -50,3 +58,7 @@ BEGIN
 END;
 
 INSERT INTO evidence_fts(evidence_fts, rank) VALUES ('secure-delete', 1);
+-- Merge index segments now, so entries deleted before this migration do not linger in old
+-- segments. Freed pages written before secure_delete was on need one VACUUM after upgrading an
+-- existing database (VACUUM cannot run inside the migration transaction).
+INSERT INTO evidence_fts(evidence_fts) VALUES ('optimize');

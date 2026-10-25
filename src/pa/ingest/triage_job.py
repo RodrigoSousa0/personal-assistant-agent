@@ -10,12 +10,10 @@ from anyio import fail_after
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
-from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from pa.agents.context_budget import TRIAGE_BUDGET
-from pa.agents.llm import _AdmittedOllamaModel, role_settings
+from pa.agents.llm import is_guarded_model, role_settings
 from pa.core.clock import Clock
 from pa.core.ids import RunId, new_id
 from pa.core.models import (
@@ -262,7 +260,7 @@ async def process_triage_jobs(
 
     Only the guarded local model (request admission, no retries, no streaming) or an offline
     test model may run triage; a hand-built OllamaModel would skip the wire guard."""
-    if not isinstance(model, (_AdmittedOllamaModel, FunctionModel, TestModel)):
+    if not is_guarded_model(model):
         raise PaError(ErrorCategory.PERMISSION_DENIED, "triage requires the guarded local model")
     completed: list[Job] = []
     while True:
