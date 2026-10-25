@@ -106,6 +106,28 @@ the owner router, actions or skills packages.
 
 ## Implementer report
 
+Branch `slice/f1-foundation-followups`, base `6a7ed85`. Nothing could be run as tests here (no
+`.venv`, see CLOUD-SESSION-ENV.md); hosted CI is the gate. Checked locally: ruff check, ruff format
+--check and `py_compile` on every touched file; the migration-011 SQL I use (redactions query,
+flag insert/delete, recovery updates) against the real schema with stdlib SQLite; and
+`Writer` itself, loaded with a stubbed `pa.db.codec`, against a real WAL database with a second
+connection holding a read transaction (busy result, one flag row, clear on success, close
+behaviour).
+
+Changes: `Writer.checkpoint()` records `wal_checkpoint_pending` on a busy result and clears it on
+success; new `Writer.checkpoint_pending()`; `Writer.close()` makes one best-effort checkpoint
+when the flag is set (decision 3 names `Database.close()`, but `connection.py` is not an allowed
+path, and `Database.close()` only calls `Writer.close()`, so the behaviour is identical).
+`ObligationRedaction` and `ObligationRepository.redactions` / `ObligationService.redactions`;
+`require_evidence(..., allow_erased=False)` skips only the retention check, used for
+`Action.CANCEL` targets only; `recover_interrupted_specialist_claims(store, ctx) -> int` also
+invalidates the interrupted specialist's own `specialist:<key>` preparation buffer (the failure
+path of `prepare` does the same). `retention.py` / `repositories.py`: comment only; their
+`checkpoint()` calls already benefit.
+
+Tests: `tests/integration/test_specialist_claim_recovery.py`,
+`tests/integration/test_checkpoint_flag.py`, `tests/integration/test_erasure_followups.py`.
+
 ## Review
 
 ## Integration (orchestrator)

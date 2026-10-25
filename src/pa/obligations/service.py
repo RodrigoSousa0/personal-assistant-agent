@@ -36,7 +36,12 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
-from pa.db.obligations import ObligationEvent, ObligationRepository, StoredLink
+from pa.db.obligations import (
+    ObligationEvent,
+    ObligationRedaction,
+    ObligationRepository,
+    StoredLink,
+)
 from pa.db.store import Store
 from pa.obligations.reminders import next_digest_time
 
@@ -205,7 +210,14 @@ class ObligationService:
             ),
         )
         if decision.target is not None:
-            repo.require_evidence(conn, command, decision.target.evidence)
+            # Cancelling may rest on support that was since erased: it removes work and cannot
+            # resurrect content. Link and reopen keep failing closed (plan 24.8).
+            repo.require_evidence(
+                conn,
+                command,
+                decision.target.evidence,
+                allow_erased=decision.action is Action.CANCEL,
+            )
         return self._apply(conn, ctx, command, decision)
 
     def _replay(
@@ -370,3 +382,8 @@ class ObligationService:
 
     def link_for_window(self, ctx: TrustedContext, window_id: str) -> StoredLink | None:
         return self._repo.link_for_window(ctx, window_id)
+
+    def redactions(
+        self, ctx: TrustedContext, obligation_id: str
+    ) -> tuple[ObligationRedaction, ...]:
+        return self._repo.redactions(ctx, obligation_id)

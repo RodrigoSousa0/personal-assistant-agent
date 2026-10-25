@@ -61,6 +61,38 @@ _ORCHESTRATOR = (
 )
 
 
+def recover_interrupted_specialist_claims(store: Store, ctx: TrustedContext) -> int:
+    """Retire the owner's `pending` specialist claims left behind by a killed process.
+
+    A claim is `pending` from the moment a specialist starts until it publishes or fails. A hard
+    kill skips both, and the one-pending-claim-per-episode index would then block that episode
+    forever. The plan forbids silently attempting an interrupted request again, so recovery does
+    not resume it: each claim becomes `invalidated` (output stays NULL), together with its
+    unreleased preparation buffer. Afterwards the same request key and any new key for that
+    episode fail with `budget_exhausted`; other episodes and other owners are untouched, and the
+    episode's call and time counters are never reset. Returns the number of claims retired.
+
+    Call this only from trusted startup or recovery code that holds exclusive instance admission
+    (like the fixture lease recovery in `pa.app`): with a live specialist in flight it would
+    cancel that run's claim and make its publication fail with `stale_revision`. It has no lease
+    check because no schema change carries one.
+    """
+    with store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE preparations SET state='invalidated',payload_json=NULL"
+            " WHERE owner_id=? AND request_key IN ("
+            "SELECT 'specialist:' || request_key FROM specialist_runs"
+            " WHERE owner_id=? AND state='pending')",
+            (ctx.owner_id, ctx.owner_id),
+        )
+        retired = conn.execute(
+            "UPDATE specialist_runs SET state='invalidated',output_json=NULL"
+            " WHERE owner_id=? AND state='pending'",
+            (ctx.owner_id,),
+        )
+        return retired.rowcount
+
+
 class NextStepService:
     def __init__(self, store: Store, clock: Clock, model: Model) -> None:
         if not is_guarded_model(model):

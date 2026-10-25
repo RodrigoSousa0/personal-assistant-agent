@@ -120,6 +120,7 @@ class ConnectionRepository:
                 (ctx.owner_id, connection_id),
             ).fetchone()
         if state is ConnectionState.FORGOTTEN:
+            # A busy result is recorded by the writer (maintenance flag) and retried at close.
             self._db.writer.checkpoint()
         return connection_from_row(updated)
 
