@@ -19,6 +19,7 @@ from pa.ops.doctor import (
     parse_num_ctx,
     run_checks,
 )
+from pa.ops.engine import SqliteProfile
 from pa.ops.secrets import SecretStore
 from pa.ops.storage import StorageGuard
 
@@ -217,8 +218,21 @@ def _personal_guard(
         encryption_probe=_Encryption(encryption),
         access_probe=_Access(),
         retention_smoke=lambda: None,
+        # A fixed patched engine: hosted runners ship SQLite builds without the WAL-reset fix
+        # (3.45.1 on Ubuntu, 3.49.1 on Windows), which would fail these tests for the host's sake.
+        sqlite_probe=lambda: _PATCHED_SQLITE,
         repo_root=tmp_path / "repo",
     )
+
+
+_PATCHED_SQLITE = SqliteProfile(
+    version="3.53.1",
+    source_id="synthetic",
+    fts5=True,
+    wal=True,
+    foreign_keys=True,
+    wal_reset_fix=True,
+)
 
 
 def _personal(tmp_path: Path) -> Settings:
