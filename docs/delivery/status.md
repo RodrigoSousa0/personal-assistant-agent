@@ -100,7 +100,7 @@ Remaining Codex worktrees (`d4-4b-review` on `slice/d4-completion`, four `.codex
 on patch-equivalent slice branches) are clean or hold the committed closeout; they belong to
 Codex chats and were left in place.
 
-**Cloud continuation:** `docs/agents/cloud-orchestrator-prompt.md` (scope switch for Rodrigo).
+**Cloud continuation:** `docs/agents/cloud-orchestrator-prompt.md`. **Scope decision, 25 October:** Rodrigo set `SCOPE = WHOLE_PROJECT` — "implement offline fixture code for Andrei's packages too, for his review." This supersedes the earlier "Focus only on my part" instruction for that continuation. Andrei stays the accountable owner and reviewer of D3/D6/D8/D9; such slices are marked "implemented for Andrei's review". Hidden evaluation gold, live accounts, personal data and GPU runs remain excluded.
 
 ## Current session — 25 October 2026
 

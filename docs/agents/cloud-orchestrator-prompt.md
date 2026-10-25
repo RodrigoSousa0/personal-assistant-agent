@@ -2,8 +2,9 @@
 
 Drafted 25 October 2026 from the integrated state at `main` (see `docs/delivery/status.md`).
 Paste everything below the line into a Claude Code cloud session started on this repository
-(orchestrator model: Opus; implementers and reviewers: Sonnet; lookups: Haiku). Before
-pasting, set the **SCOPE** switch in section 2 (it is Rodrigo's decision, not the agent's).
+(orchestrator model: Opus; implementers and reviewers: Sonnet; lookups: Haiku). The **SCOPE**
+switch in section 2 is set to `WHOLE_PROJECT` by Rodrigo (25 October 2026); change it back only
+on his instruction.
 
 ---
 
@@ -36,14 +37,18 @@ section 7 is met or a stop condition in section 8 fires.
    versus laptop/owner/partner-bound. Trust only integrated evidence on `main`; a file or a
    test count alone is not completion.
 
-### 2. Scope switch (set by Rodrigo before pasting — do not change it yourself)
+### 2. Scope switch (set by Rodrigo — do not change it yourself)
 
-**SCOPE = `RODRIGO_ONLY`** *(replace with `WHOLE_PROJECT` only if Rodrigo authorizes it)*
+**SCOPE = `WHOLE_PROJECT`** — set by Rodrigo on 25 October 2026: "implement offline fixture
+code for Andrei's packages too, for his review." For this session it supersedes the earlier
+"focus only on my part" instruction recorded in `docs/delivery/status.md` and the
+"Rodrigo-only" note in `docs/plan/README.md`. Ownership does not move: Andrei remains the
+accountable owner and reviewer of D3/D6/D8/D9.
 
-- `RODRIGO_ONLY`: implement Rodrigo-owned packages (D4, D5, D7, D10 offline parts) plus shared
-  integration/contracts strictly needed for them. Andrei's D3/D6/D8/D9 stay untouched; record
-  where they block gates.
-- `WHOLE_PROJECT`: Rodrigo has authorized implementing Andrei's packages' **offline, fixture
+- `RODRIGO_ONLY` (not selected): implement Rodrigo-owned packages (D4, D5, D7, D10 offline
+  parts) plus shared integration/contracts strictly needed for them; Andrei's D3/D6/D8/D9 stay
+  untouched and are recorded where they block gates.
+- `WHOLE_PROJECT` (selected): Rodrigo has authorized implementing Andrei's packages' **offline, fixture
   code** too (D3 provider adapters against fakes, D6 gateway/effects/receipts/reminder
   delivery to a fake owner channel, D8 harness/verifier code and development fixtures, D9
   analysis code). Mark every such slice "implemented for Andrei's review"; Andrei retains
