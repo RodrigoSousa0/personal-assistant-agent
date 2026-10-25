@@ -8,11 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from pa.actions.adapters import FakeCalendar
+from pa.actions.adapters import FakeCalendar, FakeOwnerChannel
 from pa.actions.approvals import ApprovalService
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService
+from pa.channel.notifications import notify_owner_payload
 from pa.core.clock import VirtualClock
 from pa.core.ids import ObligationId
 from pa.core.models import (
@@ -176,3 +177,61 @@ def test_kinds_without_a_verifier_stay_open_even_with_a_valid_receipt(store: Sto
             now=T0,
         )
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+
+
+def test_a_receipt_for_another_obligation_of_the_same_kind_never_closes(store: Store) -> None:
+    first_id, first_revision = _obligation(store, ObligationKind.MEETING, "w1", "a")
+    second_id, second_revision = _obligation(store, ObligationKind.MEETING, "w3", "b")
+    assert first_id != second_id
+    receipt = _confirmed_move(store, first_id, first_revision)
+    service = ObligationService(store)
+    with pytest.raises(PaError) as caught:
+        service.close_on_receipt(
+            ctx(), second_id, expected_revision=second_revision, receipt_id=receipt, now=T0
+        )
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    untouched = service.get_obligation(ctx(), second_id)
+    assert untouched is not None and untouched.state is ObligationState.ACTIVE
+
+
+def test_an_owner_notice_receipt_cannot_close_a_meeting(store: Store) -> None:
+    obligation_id, revision = _obligation(store, ObligationKind.MEETING)
+    channel = FakeOwnerChannel(str(CONN), "control_chat", VirtualClock(T0))
+    payload = notify_owner_payload(
+        ctx().owner_id,
+        target="control_chat",
+        text="Reminder: meeting",
+        obligation_id=obligation_id,
+        obligation_revision=revision,
+    )
+    proposed = ActionService(store).propose(ctx(), payload, intent_key="notice:1", now=T0)
+    Outbox(store).dispatch(ctx(), proposed.proposal.action_id, channel, T0)
+    with store.db.reader() as conn:
+        receipt = conn.execute(
+            "SELECT receipt_id, phase FROM action_receipts WHERE action_id = ?",
+            (proposed.proposal.action_id,),
+        ).fetchone()
+    assert receipt["phase"] == "accepted"
+    with pytest.raises(PaError) as caught:
+        ObligationService(store).close_on_receipt(
+            ctx(),
+            obligation_id,
+            expected_revision=revision,
+            receipt_id=receipt["receipt_id"],
+            now=T0,
+        )
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+
+
+def test_closing_again_on_the_same_receipt_returns_the_closed_obligation(store: Store) -> None:
+    obligation_id, revision = _obligation(store, ObligationKind.MEETING)
+    receipt = _confirmed_move(store, obligation_id, revision)
+    service = ObligationService(store)
+    closed = service.close_on_receipt(
+        ctx(), obligation_id, expected_revision=revision, receipt_id=receipt, now=T0
+    )
+    again = service.close_on_receipt(
+        ctx(), obligation_id, expected_revision=revision, receipt_id=receipt, now=T0
+    )
+    assert again == closed
+    assert len(service.history(ctx(), obligation_id)) == revision + 1

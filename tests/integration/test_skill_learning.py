@@ -8,7 +8,9 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from pydantic_ai.models import Model
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.wrapper import WrapperModel
 
 from pa.core.ids import EventId, FactId, OwnerId
 from pa.core.models import (
@@ -801,7 +803,9 @@ async def test_a_released_lease_keeps_the_episode_budget_and_the_two_call_cap(
 ) -> None:
     prepare(world, OWNER_A)
     crash = Script([RuntimeError("synthetic crash")])
-    with contextlib.suppress(BaseException):
+    # The crash surfaces from the model callback, possibly wrapped by the framework; a
+    # KeyboardInterrupt or a pytest outcome must still propagate.
+    with contextlib.suppress(RuntimeError, BaseExceptionGroup):
         await run_review(world, OWNER_A, crash)
     assert len(crash.calls) == 1
     assert reviews(world, OWNER_A)[0]["state"] == "leased"
@@ -816,26 +820,20 @@ async def test_a_released_lease_keeps_the_episode_budget_and_the_two_call_cap(
     assert reviews(world, OWNER_A)[0]["attempts"] == 2
 
 
-class Unguarded(Model):
-    """A model that is neither the admitted local model nor an offline test model."""
+class Unguarded(WrapperModel):
+    """A wrapped offline model: neither the admitted local model nor a bare test model, so the
+    guard must refuse it (the same `WrapperModel` pattern as `ChargedRoleModel`)."""
 
-    @property
-    def model_name(self) -> str:
-        return "unguarded"
 
-    @property
-    def system(self) -> str:
-        return "unguarded"
-
-    async def request(
-        self, messages: Any, model_settings: Any, model_request_parameters: Any
-    ) -> Any:
-        raise AssertionError("an unguarded model must never be called")
+def _never_called(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    raise AssertionError("an unguarded model must never be called")
 
 
 @pytest.mark.anyio
 async def test_an_unguarded_model_is_refused_before_any_call(world: World) -> None:
     prepare(world, OWNER_A)
     with pytest.raises(PaError, match="permission_denied"):
-        await world.learning.process_next_review(worker_ctx(OWNER_A), Unguarded(), "worker_one")
+        await world.learning.process_next_review(
+            worker_ctx(OWNER_A), Unguarded(FunctionModel(_never_called)), "worker_one"
+        )
     assert reviews(world, OWNER_A)[0]["state"] == "pending"

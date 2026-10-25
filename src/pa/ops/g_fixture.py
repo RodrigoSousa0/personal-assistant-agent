@@ -3,8 +3,10 @@
 G1, the shared loop: a selected source event becomes one evidenced obligation (a duplicate
 delivery changes nothing), the scoped specialist prepares the next step without an owner
 request, the owner gets a notice through the effects gateway, the due reminder is delivered
-once, an authenticated owner correction invalidates the stale preparation, and a later source
-cancellation retires the obligation and its reminder.
+once and not again, a later source cancellation retires the obligation with no open reminder and
+no further message, and an authenticated owner correction becomes the current answer. (A pending
+reminder retired by cancellation is exercised by `pa fixture d5` and the D4.3 tests: here the
+only reminder has already fired.)
 
 G2, the contrasting workflows: a changed meeting and a study deadline reuse the same services.
 The meeting's repair becomes an exact calendar proposal, the owner approves it with the
@@ -42,8 +44,9 @@ from pa.channel.owner_router import (
 )
 from pa.channel.previews import render_approval_request, render_reminder_text
 from pa.connectors.base import InboundMessage
+from pa.connectors.fixture_chat import load_fixture
 from pa.core.clock import VirtualClock
-from pa.core.ids import ActionId, ConnectionId
+from pa.core.ids import ActionId, ConnectionId, ObligationId
 from pa.core.models import (
     ActionPayload,
     ActionState,
@@ -60,6 +63,7 @@ from pa.core.models import (
     OwnerCommand,
     RepairState,
     RuntimeMode,
+    ScheduleWindow,
     SpecialistDomain,
     SpecialistHandoff,
     TimeWindow,
@@ -87,9 +91,10 @@ from pa.ops.d5_fixture import (
 )
 
 # The synthetic owner channel of `sim/fixtures/chat/d4-study.json`: trusted configuration.
-OWNER_CONNECTION = ConnectionId("conn_d4_study_chat")
-OWNER_HANDLE = "fixture_owner_handle"
-CONTROL_CHAT = "fixture_control"
+_OWNER_FIXTURE = load_fixture(STUDY_FIXTURE)
+OWNER_CONNECTION = ConnectionId(_OWNER_FIXTURE.connection_id)
+OWNER_HANDLE = _OWNER_FIXTURE.owner_handle
+CONTROL_CHAT = _OWNER_FIXTURE.control_chat_id
 
 
 def _new_database(path: Path | None, prefix: str) -> Path:
@@ -140,7 +145,7 @@ def _notify(
     text: str,
     template: str,
     intent_key: str,
-    obligation_id: Any,
+    obligation_id: ObligationId | None,
     obligation_revision: int,
 ) -> tuple[ActionId, DispatchOutcome]:
     payload = notify_owner_payload(
@@ -170,7 +175,7 @@ def _receipt_count(store: Store, ctx: TrustedContext, action_id: ActionId) -> in
         ).fetchone()[0]
 
 
-def _open_reminders(store: Store, ctx: TrustedContext, obligation_id: Any) -> int:
+def _open_reminders(store: Store, ctx: TrustedContext, obligation_id: ObligationId) -> int:
     with store.db.reader() as conn:
         return conn.execute(
             "SELECT count(*) FROM jobs WHERE owner_id = ? AND obligation_id = ? AND kind = ?"
@@ -214,6 +219,8 @@ async def run_g1_demo(path: Path | None = None) -> dict[str, Any]:
         report["obligations_after_duplicate"] = len(deadlines)
         report["duplicate_added_events"] = len(store.events.list_events(ctx)) - events_before
         report["duplicate_added_runs"] = len(RunRepository(store.db).list_runs(ctx)) - runs_before
+        if len(deadlines) != 1:
+            raise PaError(ErrorCategory.VERIFIER_FAILED, "expected exactly one deadline obligation")
         obligation = deadlines[0]
 
         # The next step is prepared without any owner request.
@@ -260,14 +267,14 @@ async def run_g1_demo(path: Path | None = None) -> dict[str, Any]:
 
         sent_before_cancel = len(channel.log)
 
-    # A later source message cancels the task; its reminder retires and nothing more is sent.
+    # A later source message cancels the task: no reminder stays open and nothing more is sent.
     await cancel_d5_deadline(path)
     with open_store(path) as store:
         cancelled = ObligationService(store).get_obligation(ctx, obligation.obligation_id)
         report["cancellation_retires_obligation"] = (
             cancelled is not None and cancelled.state is ObligationState.CANCELLED
         )
-        report["cancellation_retires_reminder"] = (
+        report["no_open_reminder_after_cancellation"] = (
             _open_reminders(store, ctx, obligation.obligation_id) == 0
         )
         clock.advance(timedelta(days=3))
@@ -280,10 +287,10 @@ async def run_g1_demo(path: Path | None = None) -> dict[str, Any]:
         subject = IdentityService(store, clock).resolve_handle(ctx, OWNER_CONNECTION, OWNER_HANDLE)
         if subject is None:
             raise PaError(ErrorCategory.VERIFIER_FAILED, "synthetic owner identity missing")
-        epoch_before = _epoch(store, ctx)
         ref = stage_d5_source(
             store, ctx, OWNER_CONNECTION, "g1_style", "Owner: keep notices short."
         )
+        epoch_before = _epoch(store, ctx)  # after staging: only the feedback may move it now
         FeedbackService(store, clock).apply(
             ctx,
             FeedbackCommand(
@@ -331,7 +338,7 @@ async def run_g1_demo(path: Path | None = None) -> dict[str, Any]:
             "correction_reflected": report["correction_is_current_answer"]
             and report["correction_advances_epoch"],
             "cancellation": report["cancellation_retires_obligation"]
-            and report["cancellation_retires_reminder"],
+            and report["no_open_reminder_after_cancellation"],
             "nothing_after_cancel": report["sent_after_cancellation"] == 0,
         },
         "G1",
@@ -339,7 +346,9 @@ async def run_g1_demo(path: Path | None = None) -> dict[str, Any]:
     return report
 
 
-def _move_payload(ctx: TrustedContext, handoff: SpecialistHandoff, slot: Any) -> ActionPayload:
+def _move_payload(
+    ctx: TrustedContext, handoff: SpecialistHandoff, slot: ScheduleWindow
+) -> ActionPayload:
     if handoff.schedule is None:
         raise PaError(ErrorCategory.VERIFIER_FAILED, "schedule handoff has no repair snapshot")
     spec = spec_for(CapabilityId.CALENDAR_MOVE_EVENT)

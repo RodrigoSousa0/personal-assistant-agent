@@ -35,6 +35,7 @@ from pa.core.models import (
     Obligation,
     ObligationLinkCommand,
     ObligationState,
+    ReceiptOrigin,
     ReceiptPhase,
     TransitionCommand,
     TrustedContext,
@@ -410,8 +411,11 @@ class ObligationService:
                     ErrorCategory.VERIFIER_FAILED,
                     "no verified receipt can close this kind of obligation yet",
                 )
+            if current.state is ObligationState.CLOSED and current.receipt_id == receipt_id:
+                return current  # a retry after a crash: already closed on this very receipt
             row = conn.execute(
-                "SELECT r.capability, r.phase, a.state, a.obligation_id FROM action_receipts r"
+                "SELECT r.capability, r.phase, r.origin, r.payload_hash, a.state,"
+                " a.obligation_id, a.payload_hash AS action_hash FROM action_receipts r"
                 " JOIN actions a ON a.owner_id = r.owner_id AND a.action_id = r.action_id"
                 " WHERE r.owner_id = ? AND r.receipt_id = ?",
                 (ctx.owner_id, receipt_id),
@@ -419,6 +423,8 @@ class ObligationService:
             if (
                 row is None
                 or (row["capability"], row["phase"]) != expected
+                or row["origin"] != ReceiptOrigin.ACTION_CAUSED.value
+                or row["payload_hash"] != row["action_hash"]
                 or row["state"] != ActionState.CONFIRMED.value
                 or row["obligation_id"] != current.obligation_id
             ):

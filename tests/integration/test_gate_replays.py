@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -39,12 +40,12 @@ def test_g1_replays_the_shared_loop_from_source_to_owner_notice(
     assert report["echo_suppressed"] is True
     assert report["reminders_delivered"] == 1 and report["reminders_delivered_on_repeat"] == 0
     assert report["cancellation_retires_obligation"] is True
-    assert report["cancellation_retires_reminder"] is True
+    assert report["no_open_reminder_after_cancellation"] is True
     assert report["sent_after_cancellation"] == 0
     assert report["correction_is_current_answer"] is True
     assert report["correction_advances_epoch"] is True
     assert models.ALLOW_MODEL_REQUESTS is False
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         # Two owner messages left through the gateway: the next-step notice and the reminder.
         assert (
             conn.execute(
@@ -84,7 +85,7 @@ def test_g2_replays_schedule_change_and_deadline_through_the_same_services(
     assert report["deadline_refuses_foreign_receipt"] is True
     trace = report["specialist_trace"]
     assert isinstance(trace, dict) and trace["mcp_calls"]
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn:
         # One decision, consumed once; the meeting closed on the move's own receipt.
         assert conn.execute("SELECT count(*) FROM approval_decisions").fetchone()[0] == 1
         closed = conn.execute(

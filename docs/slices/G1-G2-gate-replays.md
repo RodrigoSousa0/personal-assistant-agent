@@ -70,4 +70,22 @@ notice for the single due reminder.
 
 ## Review
 
+- Independent `slice-reviewer`: **changes required**, no CI breaker expected. Fixed by the
+  orchestrator: (1) two untested `close_on_receipt` guards now have tests (another obligation's
+  receipt; an owner-notice `accepted` receipt on a meeting), and closing also requires an
+  `action_caused` origin and a payload hash equal to the action's; re-closing on the same receipt
+  is idempotent; (2) G1's cancellation claims were vacuous (the only reminder had already fired)
+  and are reworded to what the replay observes; (3) the epoch baseline is read after staging, so
+  only the feedback can move it; (5) typed parameters, a typed guard instead of a bare index,
+  owner-channel configuration read from the fixture file; (7) raw SQLite handles closed with
+  `contextlib.closing`.
+- **Known limitation (finding 4), follow-up for the D6 owner (Andrei):** the approval request is
+  itself a `notify_owner` action, so its text, which carries the clear one-use nonce, is stored in
+  `actions.payload_json`/`preview` next to the payload hash. Approval still requires a strict
+  command from the configured owner on the control chat, so a database reader cannot approve
+  through the router, but the nonce is no longer "shown once, never stored". Options: an
+  adapter-side template that injects the nonce at send time, or redacting the stored text after a
+  confirmed send. In G2 the "owner" reply is simulated by the replay reading the request it just
+  rendered; it demonstrates the exact-consent path, not independent human consent.
+
 ## Integration (orchestrator)
