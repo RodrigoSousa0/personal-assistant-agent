@@ -1,0 +1,84 @@
+# D10 training round trip — stage report (template, nothing run)
+
+Status on 25 October 2026: **no stage has been run.** The project in `finetune/` was written and
+checked in a container with no package access and no GPU: the dataset builder runs and is tested,
+the three scripts only compile. Every row below is `not_run` until Rodrigo runs the commands on the
+GPU machine and pastes the evidence. Nobody else may mark a row.
+
+**Rule (plan 15.3, FR-26).** An incomplete stage is reported honestly and does not satisfy the
+submitted promise of a finished fine-tuned extractor. A saved adapter is not an exported model, an
+exported file is not a served model, declining loss is not an improvement, and a tuned model that
+scores worse than its base is a valid research finding, not a failure to hide. Only the last
+`evaluated` and `selected / integrated` rows can support a claim about the assistant, and then only
+for 8 synthetic checks.
+
+Status values: `not_run`, `attempted`, `passed`, `failed` (with the error), `blocked` (with the
+reason). Do not use `done`.
+
+## Stage table
+
+| Stage | Evidence needed before claiming it | Status | Evidence (paste: file, hash, number) |
+|---|---|---|---|
+| 1. Environment ready | Separate lock `finetune/uv.lock`, actual GPU/driver/CUDA/library versions, one successful base forward pass | `not_run` | |
+| 2. Training attempted / finished | `runs/train-01/run.json`: configuration, dataset hashes, steps, losses, peak memory, errors, adapter file hashes, base id and commit, chat-template hash; `status: finished` for "finished"; declining loss alone is insufficient | `not_run` | |
+| 3. Exported | `runs/export-01/export.json`: GGUF hash, template provenance, Modelfile hash; not merely a saved adapter | `not_run` | |
+| 4. Locally served | `ollama create` succeeded, the model loads at `num_ctx 8192` (`ollama ps`: 100% GPU) and returns valid structured output **after an Ollama restart** | `not_run` | |
+| 5. Evaluated | `results.md` for base zero-shot, base few-shot and tuned on the same 8 checks, including invalid, truncated and failed outputs | `not_run` | |
+| 6. Selected / integrated | Evidence supports choosing tuned or base; runtime version and rollback route recorded | `not_run` | |
+
+## Commands that fill the table
+
+Run in `finetune/` (full instructions and caveats in `finetune/README.md`). Stop the operational
+model first; one GPU job at a time.
+
+```powershell
+uv lock; uv sync --extra train                       # stage 1; record `uv pip list` and `nvidia-smi`
+uv run python dataset.py --out runs/data             # prints the three file hashes (same on every run)
+uv run python train.py  --data runs/data --out runs/train-01                       # stage 2
+uv run python export.py --run runs/train-01 --out runs/export-01 --llama-cpp <llama.cpp> --create   # stages 3 and 4
+# restart Ollama, then (tuned scored cold; base conditions may use --allow-warm):
+uv run python evaluate.py --data runs/data --model pa-triage-ft:8k --label tuned --out runs/eval-tuned --confirm-restarted
+uv run python evaluate.py --data runs/data --model qwen3.5:4b --label base-zero-shot --shots 0 --out runs/eval-base0 --confirm-restarted --allow-warm
+uv run python evaluate.py --data runs/data --model qwen3.5:4b --label base-few-shot --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
+```
+
+## Held-out check discipline
+
+- The checks share no template family and no synthetic identity with the training windows; the
+  manifest lists both per window and a root test re-checks it against the window text.
+- Requests contain the declared system prompt and source windows (plus training examples for
+  few-shot) only. The result JSON stores the SHA-256 of the request bytes, so two runs can be shown
+  to have received identical input.
+- Expected fields are read after the outputs are captured. Invalid JSON, schema violations,
+  `done_reason` other than `stop`, oversized prompts and transport errors count as failures among
+  the 8.
+
+## Result table (fill from `results.md`; leave blank until a run exists)
+
+| Condition | Model / tag | Exact (of 8) | Valid | Invalid | Truncated | Unsupported quotes | Abstention kept | Notes |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| base zero-shot | | | | | | | | |
+| base few-shot | | | | | | | | |
+| tuned | | | | | | | | |
+
+## Environment record (fill in)
+
+| Item | Value |
+|---|---|
+| GPU, VRAM, driver, CUDA | |
+| Python / uv | |
+| torch, transformers, peft, bitsandbytes, accelerate | |
+| llama.cpp commit | |
+| Ollama version | |
+| Base checkpoint (Hugging Face id and commit) and its Ollama counterpart | |
+| Dataset hashes (`train.jsonl`, `checks.inputs.jsonl`, `checks.labels.jsonl`) | |
+| Seed, steps, learning rate, LoRA rank | |
+| Peak GPU memory during training | |
+
+## Open decisions for Rodrigo and Andrei
+
+- Which base checkpoint is the comparison base (the operational `qwen3.5:4b` family or the earlier
+  text-only Qwen3-4B-Instruct-2507); both are unverified for 8 GB.
+- Andrei's review of the 28 synthetic labels (`finetune/dataset.py`) before any score is quoted.
+- Whether a failed or partial attempt is reported as a feasibility finding and the 200/40/60
+  study (X1) is rescoped, per plan 15.3.
