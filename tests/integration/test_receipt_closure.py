@@ -163,6 +163,25 @@ def test_a_stale_revision_does_not_close(store: Store) -> None:
     assert caught.value.category is ErrorCategory.STALE_REVISION
 
 
+def test_a_receipt_for_an_earlier_revision_does_not_close_a_revised_obligation(
+    store: Store,
+) -> None:
+    # Review, 26 Oct: a move approved and confirmed for revision 1 is no proof for the meeting
+    # once it has been revised; closing needs an effect planned against the current revision.
+    obligation_id, revision = _obligation(store, ObligationKind.MEETING)
+    receipt = _confirmed_move(store, obligation_id, revision)
+    with store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE obligations SET revision = revision + 1 WHERE obligation_id = ?",
+            (obligation_id,),
+        )
+    with pytest.raises(PaError) as caught:
+        ObligationService(store).close_on_receipt(
+            ctx(), obligation_id, expected_revision=revision + 1, receipt_id=receipt, now=T0
+        )
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+
+
 def test_kinds_without_a_verifier_stay_open_even_with_a_valid_receipt(store: Store) -> None:
     meeting_id, meeting_revision = _obligation(store, ObligationKind.MEETING)
     receipt = _confirmed_move(store, meeting_id, meeting_revision)

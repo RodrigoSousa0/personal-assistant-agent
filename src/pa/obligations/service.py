@@ -398,7 +398,8 @@ class ObligationService:
 
         The receipt must be this owner's, recorded by the gateway's verifier for a confirmed
         action pinned to this obligation, with the capability and phase the closure predicate
-        names. A finished run, a sent message or a model claim is never a receipt. Kinds whose
+        names, pinned to the obligation's current revision. A finished run, a sent message or
+        a model claim is never a receipt. Kinds whose
         verifier does not exist yet (booking, payment, submission) stay open: `verifier_failed`.
         """
         with self._store.writer.transaction() as conn:
@@ -415,7 +416,8 @@ class ObligationService:
                 return current  # a retry after a crash: already closed on this very receipt
             row = conn.execute(
                 "SELECT r.capability, r.phase, r.origin, r.payload_hash, a.state,"
-                " a.obligation_id, a.payload_hash AS action_hash FROM action_receipts r"
+                " a.obligation_id, a.obligation_revision, a.payload_hash AS action_hash"
+                " FROM action_receipts r"
                 " JOIN actions a ON a.owner_id = r.owner_id AND a.action_id = r.action_id"
                 " WHERE r.owner_id = ? AND r.receipt_id = ?",
                 (ctx.owner_id, receipt_id),
@@ -427,6 +429,9 @@ class ObligationService:
                 or row["payload_hash"] != row["action_hash"]
                 or row["state"] != ActionState.CONFIRMED.value
                 or row["obligation_id"] != current.obligation_id
+                # The effect must have been planned against the obligation as it is now: a move
+                # approved for revision 1 is no proof for a meeting revised since (review, 26 Oct).
+                or row["obligation_revision"] != current.revision
             ):
                 raise PaError(
                     ErrorCategory.VERIFIER_FAILED, "the receipt does not establish this closure"
