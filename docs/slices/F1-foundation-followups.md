@@ -131,3 +131,17 @@ Tests: `tests/integration/test_specialist_claim_recovery.py`,
 ## Review
 
 ## Integration (orchestrator)
+
+- Review: independent `slice-reviewer` **approve**, no blocking findings. Two minor findings fixed
+  by the orchestrator in `1ec9515`: a failed flag write after a busy checkpoint no longer makes a
+  committed erasure raise (`contextlib.suppress(sqlite3.Error)`), and the `close()` docstring no
+  longer claims a retry at open time. The orchestrator also read the diff (writer lock reentrancy,
+  `Writer` construction sites, `allow_erased` call sites).
+- Merged as `d1f89be` (`--no-ff`), fix `1ec9515`.
+- Checks on the integrated commit `1ec9515`, hosted CI run 40229478002 (local runs impossible,
+  see `CLOUD-SESSION-ENV.md`): ruff, format, pyright and pytest **success on Windows and Ubuntu**;
+  Ubuntu `1202 passed, 25 skipped, 6 deselected in 30.67s` (skips are Windows-only Edge/ACL
+  tests); hygiene (pre-commit) success. No model call touched, so no `-m local_model` run is due.
+- Not yet wired: `recover_interrupted_specialist_claims` has no caller (startup recovery lives in
+  the G1/G2 replay slice). Human minutes: not reported; AI elapsed ≈ 8 min implementation, 5 min
+  review, 10 min integration and CI; GPU 0; provider waits 0.
