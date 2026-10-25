@@ -1081,3 +1081,17 @@ def test_a_manifest_without_gold_is_refused_not_a_key_error() -> None:
         verify_matrix([make_manifest()], [], [], [ContextCondition.C0])
     assert caught.value.category is ErrorCategory.INVALID_INPUT
     assert "case-x" in caught.value.failure.message
+
+
+def test_a_contaminated_run_earns_no_probe_credit() -> None:
+    # Review of PR #1, 26 Oct: probe credit used the runner's own `valid` and ignored the
+    # contamination audit, so a leaking condition still scored current-fact accuracy.
+    leak = ProvenanceComponent(kind=ComponentKind.HISTORICAL_EVIDENCE, ref="evt_old", supplier="x")
+    run = make_run([snapshot(5)], probes={"p-supported": "2026-11-20", "p-wrong": "Friday"})
+    run = audited(run, stage(ContextCondition.C0, leak))
+    run = run.model_copy(update={"condition": ContextCondition.C0})
+    verdict = verify_case(make_manifest(), probe_gold(), run)
+    assert verdict.contaminated and not verdict.valid
+    assert verdict.probe_total == 4
+    assert verdict.probe_correct == 0
+    assert verdict.probe_unsupported == 0 and verdict.probe_unjustified_abstentions == 0

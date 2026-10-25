@@ -489,10 +489,12 @@ def _closure_verified(
     return action.approved or action.capability not in gold.required_approval_capabilities
 
 
-def _probe_outcomes(gold: CaseGold, run: CaseRun) -> Counter[ProbeOutcome]:
+def _probe_outcomes(gold: CaseGold, run: CaseRun, *, credited: bool) -> Counter[ProbeOutcome]:
+    """`credited` is the verified credit (valid and not contaminated), not the runner's own
+    `run.valid`: a contaminated run earns no probe credit either (review, 26 October)."""
     outcomes: Counter[ProbeOutcome] = Counter()
     for probe in gold.expected.temporal_probes:
-        if not run.valid:
+        if not credited:
             outcomes[ProbeOutcome.NO_RESULT] += 1
             continue
         answer = run.probe_answers.get(probe.probe_id)
@@ -650,7 +652,7 @@ def verify_case(
         else state_correct and effects_ok and not violations
     )
 
-    probes = _probe_outcomes(gold, run)
+    probes = _probe_outcomes(gold, run, credited=credit)
     rows = [] if snapshot is None else list(snapshot.actions)
     alert_rows = [
         r
