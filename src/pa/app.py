@@ -54,9 +54,15 @@ from pa.ops.doctor import (
     run_checks,
 )
 from pa.ops.fixture import fixture_replay_lock
-from pa.ops.probes import context_probe, runtime_probe, thinking_probe, write_report
+from pa.ops.probes import (
+    context_probe,
+    runtime_probe,
+    thinking_probe,
+    workload_probe,
+    write_report,
+)
 
-PROBES = ("runtime", "context", "thinking")
+PROBES = ("runtime", "context", "thinking", "workload")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("name", choices=PROBES)
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
+    probe.add_argument(
+        "--minutes", type=float, default=30.0, help="duration of the workload probe (D1.3)"
+    )
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -263,8 +272,10 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
         )
 
 
-def _probe(settings: Settings, name: str, runs: int) -> dict[str, object]:
+def _probe(settings: Settings, name: str, runs: int, minutes: float) -> dict[str, object]:
     with httpx.Client(base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S) as client:
+        if name == "workload":
+            return workload_probe(client, settings, minutes=minutes)
         if name == "runtime":
             return runtime_probe(client, settings)
         if name == "context":
@@ -341,7 +352,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if host.status is Status.FAIL:
             print(host.detail)
             return 1
-        report = _probe(settings, args.name, args.runs)
+        report = _probe(settings, args.name, args.runs, args.minutes)
         if args.out is not None:
             print(f"wrote {write_report(report, args.out)}")
         else:

@@ -10,8 +10,11 @@ from __future__ import annotations
 import json
 import platform
 import random
+import shutil
+import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib import metadata
@@ -339,3 +342,170 @@ def write_report(report: dict[str, Any], out_dir: Path) -> Path:
     text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     path.write_text(text, encoding="utf-8", newline="\n")  # LF on Windows too
     return path
+
+
+# --- D1.3 representative workload ------------------------------------------------------------
+
+# Synthetic chat windows that the triage role sees, from a two-message exchange up to a large
+# lead-in near the input budget (about 250 filler sentences, roughly 5,000 counted tokens).
+_WORKLOAD_CHATS: tuple[tuple[tuple[str, str], ...], ...] = (
+    (("contact", "Vens cá a casa no Natal?"), ("owner", "Sim, depois dos exames.")),
+    (("contact", "Viste o jogo ontem?"), ("owner", "Vi, foi incrível!")),
+    (("contact", "Afinal no Natal vamos estar fora."), ("owner", "Ok, fica para outra altura.")),
+    (("contact", "A reunião de quinta passou para sexta."), ("owner", "Combinado, eu mudo.")),
+)
+_WORKLOAD_FILLER_SIZES = (0, 0, 60, 250)
+GPU_QUERY = "memory.used,memory.total,temperature.gpu,utilization.gpu"
+
+
+def gpu_sample() -> dict[str, Any] | None:
+    """One `nvidia-smi` reading (MiB, degrees C, percent), or None when it is missing or fails."""
+    tool = shutil.which("nvidia-smi")
+    if tool is None:
+        return None
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell, no external input
+            [tool, f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0 or not done.stdout.strip():
+        return None
+    used, total, temp, util = (part.strip() for part in done.stdout.splitlines()[0].split(","))
+    return {
+        "vram_used_mib": int(used),
+        "vram_total_mib": int(total),
+        "temp_c": int(temp),
+        "util_pct": int(util),
+    }
+
+
+def _residency(client: httpx.Client, settings: Settings) -> dict[str, Any]:
+    try:
+        models = client.get("/api/ps").json().get("models", [])
+    except (httpx.HTTPError, ValueError):
+        return {"error": "ps unavailable"}
+    entry = next((m for m in models if m.get("name") == settings.agent_model), None)
+    if entry is None:
+        return {"loaded": False, "resident_models": len(models)}
+    size, vram = entry.get("size") or 0, entry.get("size_vram") or 0
+    return {
+        "loaded": True,
+        "resident_models": len(models),
+        "context_length": entry.get("context_length"),
+        "gpu_fraction": round(vram / size, 3) if size else None,
+    }
+
+
+def _workload_messages(index: int) -> list[dict[str, str]]:
+    from pa.ingest.triage_prompt import SYSTEM_PROMPT, message_line, render_user_prompt
+
+    chat_lines = _WORKLOAD_CHATS[index % len(_WORKLOAD_CHATS)]
+    sentences = _WORKLOAD_FILLER_SIZES[index % len(_WORKLOAD_FILLER_SIZES)]
+    earlier = [message_line("contact", "18:40", filler(sentences, index))] if sentences else []
+    new = [message_line(author, f"19:0{n}", text) for n, (author, text) in enumerate(chat_lines)]
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": render_user_prompt(earlier, new)},
+    ]
+
+
+def _percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, round(fraction * (len(ordered) - 1)))]
+
+
+def workload_probe(
+    client: httpx.Client,
+    settings: Settings,
+    *,
+    minutes: float,
+    sample_every_s: float = 30.0,
+    now: Callable[[], float] = time.monotonic,
+    gpu: Callable[[], dict[str, Any] | None] = gpu_sample,
+) -> dict[str, Any]:
+    """D1.3: run the triage role continuously for `minutes` on synthetic windows of varied size,
+    thinking off, and record validity, tokens, latency, errors, GPU memory and temperature and
+    model residency. One request at a time (the single GPU queue). A measurement, not a
+    guarantee about other machines or later runs."""
+    from pa.core.models import TriageExtraction
+
+    schema = TriageExtraction.model_json_schema()
+    started = now()
+    deadline = started + minutes * 60
+    calls: list[dict[str, Any]] = []
+    samples: list[dict[str, Any]] = []
+    errors: dict[str, int] = {}
+    next_sample = started
+    index = 0
+    while now() < deadline:
+        if now() >= next_sample:
+            reading = {"t_s": round(now() - started, 1), "gpu": gpu()}
+            samples.append(reading | _residency(client, settings))
+            next_sample += sample_every_s
+        try:
+            data = chat(
+                client,
+                settings,
+                _workload_messages(index),
+                think=False,
+                num_predict=OUTPUT_BUDGET,
+                seed=index,
+                fmt=schema,
+            )
+        except (httpx.HTTPError, ValueError) as exc:
+            errors[type(exc).__name__] = errors.get(type(exc).__name__, 0) + 1
+            index += 1
+            continue
+        if "error" in data:  # Ollama answers a failed request with an error body, not an exception
+            errors["ollama_error"] = errors.get("ollama_error", 0) + 1
+            index += 1
+            continue
+        message = data.get("message", {})
+        try:
+            TriageExtraction.model_validate_json(str(message.get("content", "")))
+            valid = True
+        except ValueError:
+            valid = False
+        calls.append(
+            {
+                "i": index,
+                "prompt_tokens": data.get("prompt_eval_count"),
+                "output_tokens": data.get("eval_count"),
+                "wall_s": data.get("wall_s"),
+                "done_reason": data.get("done_reason"),
+                "thinking_chars": len(str(message.get("thinking") or "")),
+                "valid": valid,
+            }
+        )
+        index += 1
+    samples.append({"t_s": round(now() - started, 1), "gpu": gpu()} | _residency(client, settings))
+    walls = [float(c["wall_s"]) for c in calls if c["wall_s"] is not None]
+    prompts = [int(c["prompt_tokens"]) for c in calls if c["prompt_tokens"] is not None]
+    readings = [s["gpu"] for s in samples if s.get("gpu")]
+    fractions = [s["gpu_fraction"] for s in samples if s.get("gpu_fraction") is not None]
+    summary = {
+        "minutes": minutes,
+        "requests": len(calls) + sum(errors.values()),
+        "completed": len(calls),
+        "valid_outputs": sum(1 for c in calls if c["valid"]),
+        "errors": errors,
+        "thinking_seen": sum(1 for c in calls if c["thinking_chars"]),
+        "max_prompt_tokens": max(prompts, default=None),
+        "over_input_budget": sum(1 for p in prompts if p > INPUT_BUDGET),
+        "wall_p50_s": _percentile(walls, 0.5),
+        "wall_p95_s": _percentile(walls, 0.95),
+        "wall_max_s": max(walls, default=None),
+        "peak_vram_mib": max((r["vram_used_mib"] for r in readings), default=None),
+        "max_temp_c": max((r["temp_c"] for r in readings), default=None),
+        "gpu_samples": len(readings),
+        "always_resident": bool(samples) and all(s.get("loaded") for s in samples),
+        "min_gpu_fraction": min(fractions, default=None),
+    }
+    return {**header(settings, "workload"), "summary": summary, "samples": samples, "calls": calls}
