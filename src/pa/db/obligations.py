@@ -275,7 +275,7 @@ class ObligationRepository:
         obligation: Obligation,
         from_state: ObligationState | None,
         reason: str,
-        window_id: str,
+        window_id: str | None,
         evidence: Sequence[EvidenceRef],
     ) -> None:
         conn.execute(
