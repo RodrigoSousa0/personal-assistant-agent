@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from pa.core.canonical import payload_hash
-from pa.core.ids import ActionId, EventId, ObligationId, OwnerId
+from pa.core.ids import ActionId, EventId, FactId, ObligationId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionProposal,
@@ -25,6 +25,8 @@ from pa.core.models import (
     SkillCandidateDraft,
     SkillManifest,
     SkillOrigin,
+    SkillParameter,
+    SkillParameterName,
     SkillPersonalization,
     SkillPrecondition,
     SkillProvenance,
@@ -307,3 +309,21 @@ def test_candidate_draft_cannot_carry_authority() -> None:
                 "required_capabilities": ["notify_owner"],
             }
         )
+
+
+def test_parameters_are_typed_windows_from_owner_facts() -> None:
+    window = SkillParameter(
+        name=SkillParameterName.PREFERRED_LOCAL_WINDOW,
+        value="07:00-12:00",
+        source_fact_id=FactId("fact_1"),
+    )
+    assert manifest(parameters=(window,)).parameters == (window,)
+    for bad in ("12:00-07:00", "7:00-12:00", "07:00-24:00", "morning"):
+        with pytest.raises(ValidationError):
+            SkillParameter(
+                name=SkillParameterName.PREFERRED_LOCAL_WINDOW,
+                value=bad,
+                source_fact_id=FactId("fact_1"),
+            )
+    with pytest.raises(ValidationError):
+        manifest(parameters=(window, window))

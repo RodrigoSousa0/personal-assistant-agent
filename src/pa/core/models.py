@@ -2013,6 +2013,32 @@ class SkillPersonalization(Record):
     trace_event_ids: Annotated[tuple[EventId, ...], Field(max_length=32)] = ()
 
 
+class SkillParameterName(StrEnum):
+    """Standing, evidenced preferences a procedure may carry (plan 3.6). Changing facts such
+    as dates, accounts and obligations stay runtime inputs and are never stored here."""
+
+    PREFERRED_LOCAL_WINDOW = "preferred_local_window"
+
+
+class SkillParameter(Record):
+    """A code-built parameter copied from the owner's own preference fact, never model text.
+
+    `preferred_local_window` is `HH:MM-HH:MM` on the Europe/Brussels wall clock; a procedure
+    may narrow legal slots to it, never widen them or override fixed appointments.
+    """
+
+    name: SkillParameterName
+    value: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")]
+    source_fact_id: FactId
+
+    @model_validator(mode="after")
+    def _ordered_window(self) -> Self:
+        start, end = self.value.split("-")
+        if start >= end:
+            raise ValueError("a preferred window starts before it ends on the same day")
+        return self
+
+
 class SkillProvenance(Record):
     origin: SkillOrigin
     parent_version: SkillVersionLabel | None = None
@@ -2042,6 +2068,7 @@ class SkillManifest(Record):
     preconditions: Annotated[tuple[SkillPrecondition, ...], Field(min_length=1, max_length=8)]
     stop_conditions: Annotated[tuple[ShortText, ...], Field(min_length=1, max_length=8)]
     required_capabilities: Annotated[tuple[CapabilityId, ...], Field(max_length=4)] = ()
+    parameters: Annotated[tuple[SkillParameter, ...], Field(max_length=4)] = ()
     body_sha256: HexSha256
     personalization: SkillPersonalization | None = None
     provenance: SkillProvenance
@@ -2051,6 +2078,9 @@ class SkillManifest(Record):
         fields = [p.field for p in self.preconditions]
         if len(set(fields)) != len(fields):
             raise ValueError("each precondition field appears once")
+        names = [p.name for p in self.parameters]
+        if len(set(names)) != len(names):
+            raise ValueError("each parameter appears once")
         if self.provenance.origin is not SkillOrigin.IMPORTED and self.personalization is None:
             raise ValueError("an authored or learned version records how it fits its owner")
         return self
