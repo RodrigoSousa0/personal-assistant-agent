@@ -89,6 +89,26 @@ REFUSED: list[tuple[str, bytes, str]] = [
         edit("Read the deadline.", "See [guide][1]\n\n[1]: other.md"),
         RESOURCE_MESSAGE,
     ),
+    (
+        "link text with a line break",
+        edit("Read the deadline.", "See [see\nscript](scripts/run.sh)."),
+        RESOURCE_MESSAGE,
+    ),
+    (
+        "image alt text with a line break",
+        edit("Read the deadline.", "![a\nb](img/x.png)"),
+        RESOURCE_MESSAGE,
+    ),
+    (
+        "link target with a line break",
+        edit("Read the deadline.", "See [guide](scripts/\nrun.sh)."),
+        RESOURCE_MESSAGE,
+    ),
+    (
+        "reference link text with a line break",
+        edit("Read the deadline.", "See [the\nguide][1]."),
+        RESOURCE_MESSAGE,
+    ),
     ("bare url", edit("Read the deadline.", "Open https://example.invalid/x"), RESOURCE_MESSAGE),
     ("not utf-8", b"\xff\xfe\x00", "UTF-8"),
     ("over 32 KiB", GOOD.encode() + b"x" * 33_000, "exceeds"),

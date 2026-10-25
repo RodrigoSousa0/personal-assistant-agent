@@ -19,7 +19,9 @@ from pa.core.clock import OWNER_TIMEZONE
 from pa.core.models import (
     Obligation,
     PreconditionField,
+    RepairState,
     ScheduleRepairRequest,
+    ScheduleRepairResult,
     ScheduleWindow,
     SkillManifest,
     SkillOrigin,
@@ -29,6 +31,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.obligations.planning import repair_schedule
 from pa.skills.context import SkillContext, SkillView
 from pa.skills.registry import SkillRegistry
 
@@ -151,7 +154,8 @@ def apply_procedure(version: SkillVersion, request: ScheduleRepairRequest) -> Sc
 
     Never widens, never changes `fixed`. With no parameter, or when the preference leaves no
     legal time, the very same request comes back (an empty intersection must not drop legality);
-    the caller can detect that with `is` and report that the preference cannot be met.
+    the caller can detect that with `is`. A caller that repairs the schedule should use
+    `repair_with_procedure`, which also keeps a narrowed-but-booked window from blocking.
     """
     parameter = preferred_window(version.manifest)
     if parameter is None:
@@ -167,3 +171,31 @@ def apply_procedure(version: SkillVersion, request: ScheduleRepairRequest) -> Sc
     if not narrowed:
         return request
     return request.model_copy(update={"working_windows": tuple(narrowed[:MAX_WORKING_WINDOWS])})
+
+
+@dataclass(frozen=True, slots=True)
+class ProcedureRepair:
+    """A repair under a procedure. `preference_not_met` means the owner's preferred window could
+    not be honoured and `result` is the repair of the original, unnarrowed request."""
+
+    result: ScheduleRepairResult
+    preference_not_met: bool
+
+
+def repair_with_procedure(
+    ctx: TrustedContext, version: SkillVersion, request: ScheduleRepairRequest
+) -> ProcedureRepair:
+    """Repair the schedule preferring the version's window, never blocking because of it.
+
+    A preference is soft: when the narrowed windows are empty or leave no legal slot, the
+    original request is repaired instead (so a legal slot that exists without the procedure is
+    not lost) and the outcome says the preference was not met.
+    """
+    has_preference = preferred_window(version.manifest) is not None
+    narrowed = apply_procedure(version, request)
+    if narrowed is request:
+        return ProcedureRepair(repair_schedule(ctx, request), preference_not_met=has_preference)
+    result = repair_schedule(ctx, narrowed)
+    if result.state is RepairState.BLOCKED:
+        return ProcedureRepair(repair_schedule(ctx, request), preference_not_met=True)
+    return ProcedureRepair(result, preference_not_met=False)

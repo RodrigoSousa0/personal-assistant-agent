@@ -522,7 +522,7 @@ async def test_a_clean_candidate_stays_inactive_unless_the_policy_allows_auto_ac
     assert stored is not None and stored.state is SkillVersionState.VALIDATED
     assert world.registry.active_version(ctx, SKILL) == "1"
     manual = world.registry.activate(
-        ctx,
+        fixture_ctx(OWNER_A),  # the owner's own channel; a worker has no standing consent here
         SKILL,
         outcome.version,
         report_id=report.report_id,

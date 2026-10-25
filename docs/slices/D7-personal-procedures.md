@@ -425,3 +425,39 @@ minimal `Model` subclass in `test_an_unguarded_model_is_refused_before_any_call`
   "episode pinned nothing" marker (schema follow-up).
 - Human minutes: not reported; AI elapsed ≈ 34 min implementation + 7 min fixes, 9 + 2 min
   review, integration in shared CI runs; GPU 0; provider waits 0.
+
+## Review round (orchestrator, 26 Oct)
+
+Four findings on pull request #1, fixed test-first (each new test was red before its fix).
+Migration 012 was amended in place by explicit grant: it is not on `main` and no real database
+has it.
+
+1. **Erasure purges the manifest's private values** (plan 24.7). The `erase_skill_derivatives`
+   trigger now replaces `manifest_json` with a tombstone that still parses as a manifest but
+   keeps only owner, name, version, family, required capabilities, provenance and `body_sha256`;
+   description, preconditions, stop conditions, parameters (value, `source_fact_id`) and the
+   personalization (goal, rationale, fact, feedback and trace identifiers) are scrubbed.
+   `content_hash` stays for audit. Because the tombstone cannot match that hash,
+   `version_from_row` returns an erased row without the content-hash check and without a body
+   (`SkillVersion.model_construct`; the core record is unchanged). An erased row is still never
+   servable, pinnable or activatable (state and body checks). Test:
+   `test_erasure_purges_every_private_value_from_the_version_manifest`.
+2. **A worker needs standing consent.** `activate` and `rollback` call
+   `_require_activation_authority_in`: a `WORKER` context proceeds only when the owner's policy
+   has `auto_activate_non_effect`; CLI, owner chat and fixture-mode fixture contexts are as
+   before. Tests: `test_a_worker_needs_standing_consent_to_activate_or_roll_back`;
+   `test_a_clean_candidate_stays_inactive_unless_the_policy_allows_auto_activation` now uses the
+   owner context for the owner-approved step.
+3. **Importer link bypass.** The Markdown link/image/reference pattern and the definition
+   pattern no longer exclude a newline in link text or target. Parametrised refusals in
+   `test_skill_import_format.py` (text, image alt, target and reference text across a line break).
+4. **A soft preference never becomes a hard block.** New `repair_with_procedure` (returns
+   `ProcedureRepair(result, preference_not_met)`): when the narrowed windows are non-empty but the
+   repair of the narrowed request is blocked, the original request is repaired and
+   `preference_not_met` is set. `run_case` uses it, so development validation still fails such a
+   case ("preference cannot be met"). `apply_procedure` is unchanged. Tests in
+   `test_skill_procedure.py` (booked mornings: plain repair preserves the 13:00 slot, narrowed
+   repair alone blocks, `repair_with_procedure` returns the plain slot with the flag).
+
+Residual: `skill_version_support` still lists the erased source's event ID (the source row
+itself is a tombstone and the link is what erasure follows); only `skill_versions` was scanned.

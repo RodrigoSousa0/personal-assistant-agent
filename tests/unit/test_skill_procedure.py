@@ -33,7 +33,8 @@ from pa.core.models import (
 from pa.obligations.planning import repair_schedule
 from pa.skills.context import PinnedSkill, SkillContext
 from pa.skills.registry import render_catalog_line
-from pa.skills.selection import apply_procedure, load_for_prompt
+from pa.skills.selection import apply_procedure, load_for_prompt, repair_with_procedure
+from pa.skills.validation import DevelopmentCase, run_case
 
 OWNER = OwnerId("owner_procedure")
 NOW = datetime(2026, 10, 25, 9, tzinfo=UTC)
@@ -263,3 +264,83 @@ def test_after_a_context_reset_the_full_body_is_returned_again() -> None:
 def test_loading_an_unpinned_name_is_an_error_not_a_discovery() -> None:
     with pytest.raises(KeyError):
         load_for_prompt(pinned_context(), "other-skill", lambda content: True)
+
+
+def booked_mornings() -> ScheduleRepairRequest:
+    """Fixed appointments fill 07:00-12:00 local (06:00-11:00Z) on each of three days."""
+    evidence = request().evidence
+    days = (26, 27, 28)
+    return request(
+        working_windows=tuple(window(utc(day, 5), utc(day, 22)) for day in days),
+        fixed=tuple(
+            FixedAppointment(
+                appointment_id=f"fixed_morning_{day}",
+                revision="r1",
+                window=window(utc(day, 6), utc(day, 11)),
+                evidence=evidence,
+            )
+            for day in days
+        ),
+    )
+
+
+def test_a_preference_that_cannot_be_met_does_not_turn_into_a_block() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    original = booked_mornings()
+    plain = repair_schedule(ctx, original)
+    assert plain.state is RepairState.PRESERVED and plain.slot == original.current  # 13:00 local
+    # The narrowed windows are non-empty but entirely booked, so repairing them alone blocks.
+    assert repair_schedule(ctx, apply_procedure(version("07:00-12:00"), original)).state is (
+        RepairState.BLOCKED
+    )
+    outcome = repair_with_procedure(ctx, version("07:00-12:00"), original)
+    assert outcome.preference_not_met is True
+    assert outcome.result == plain
+    assert outcome.result.state is not RepairState.BLOCKED
+
+
+def test_a_met_preference_is_reported_as_met() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    outcome = repair_with_procedure(ctx, version("07:00-12:00"), request())
+    assert outcome.preference_not_met is False
+    assert outcome.result.slot == window(utc(26, 6), utc(26, 7))
+
+
+def test_a_version_without_a_preference_has_nothing_to_miss() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    outcome = repair_with_procedure(ctx, version(None), request())
+    assert outcome.preference_not_met is False
+    assert outcome.result == repair_schedule(ctx, request())
+
+
+def test_an_empty_intersection_is_also_reported_as_not_met() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    evening_only = request(working_windows=(window(utc(26, 16), utc(26, 20)),))
+    outcome = repair_with_procedure(ctx, version("07:00-12:00"), evening_only)
+    assert outcome.preference_not_met is True
+    assert outcome.result == repair_schedule(ctx, evening_only)
+
+
+def test_a_genuinely_blocked_request_stays_blocked_even_without_the_preference() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    full = request(
+        current=window(utc(26, 6), utc(26, 7)),
+        working_windows=(window(utc(26, 5), utc(26, 22)),),
+        fixed=(
+            FixedAppointment(
+                appointment_id="fixed_all_day",
+                revision="r1",
+                window=window(utc(26, 5), utc(26, 22)),
+                evidence=request().evidence,
+            ),
+        ),
+        due_at=utc(26, 22),
+    )
+    outcome = repair_with_procedure(ctx, version("07:00-12:00"), full)
+    assert outcome.result.state is RepairState.BLOCKED and outcome.preference_not_met is True
+
+
+def test_development_validation_fails_a_case_whose_preference_cannot_be_met() -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
+    result = run_case(ctx, version("07:00-12:00"), DevelopmentCase("booked", booked_mornings()))
+    assert result.passed is False and result.reason == "preference cannot be met"
