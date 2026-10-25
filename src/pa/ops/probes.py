@@ -8,9 +8,9 @@ measurement, not a guarantee about later runs.
 from __future__ import annotations
 
 import json
+import os
 import platform
 import random
-import shutil
 import subprocess
 import sys
 import time
@@ -358,18 +358,36 @@ _WORKLOAD_FILLER_SIZES = (0, 0, 60, 250)
 GPU_QUERY = "memory.used,memory.total,temperature.gpu,utilization.gpu"
 
 
+def _nvidia_smi() -> Path | None:
+    """The driver's `nvidia-smi` from fixed system locations only. A PATH lookup would also search
+    the current directory on Windows, so a planted executable could run (CWE-426)."""
+    if sys.platform == "win32":
+        root = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
+        files = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files"))
+        candidates = [
+            root / "System32" / "nvidia-smi.exe",
+            files / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+        ]
+    else:
+        candidates = [Path("/usr/bin/nvidia-smi"), Path("/usr/local/bin/nvidia-smi")]
+    return next((path for path in candidates if path.is_file()), None)
+
+
 def gpu_sample() -> dict[str, Any] | None:
     """One `nvidia-smi` reading (MiB, degrees C, percent), or None when it is missing or fails."""
-    tool = shutil.which("nvidia-smi")
+    tool = _nvidia_smi()
     if tool is None:
         return None
     try:
-        done = subprocess.run(  # noqa: S603 - fixed argv, no shell, no external input
-            [tool, f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits"],
+        done = subprocess.run(  # noqa: S603 - fixed system path and argv, no shell or input
+            [str(tool), f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
+            stdin=subprocess.DEVNULL,
+            # The inherited environment is kept: NVML fails to initialise ("Unknown Error") with
+            # a minimal one. The executable path, not the environment, was the injection risk.
         )
     except (OSError, subprocess.SubprocessError):
         return None
