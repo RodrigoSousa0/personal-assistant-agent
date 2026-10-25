@@ -36,11 +36,19 @@ _LINE_BREAKS = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 _TIME = re.compile(r"[0-2][0-9]:[0-5][0-9]")
 
 
+# The rendered label grammar, `owner 19:05:`. Inside message text it loses its colon, so text
+# cannot contain anything shaped like another message's author label (it reads `owner 19:05 -`).
+_LABEL_IN_TEXT = re.compile(r"(?i)\b(owner|contact)(\s+[0-9]{1,2}:[0-9]{2})\s*:")
+_RENDERED_LINE = re.compile(r"(owner|contact) ([0-2][0-9]:[0-5][0-9]): ([^\n]*)")
+
+
 def flatten(text: str) -> str:
-    """Message text on one line: a line break becomes " / " and other control or format
-    characters become spaces, so no message can start a line that looks like another author's."""
+    """Message text on one line with no author label inside it: a line break becomes " / ",
+    other control or format characters become spaces, and an in-text `owner HH:MM:` label is
+    defused, so no part of a message can pose as another author's message."""
     one_line = _LINE_BREAKS.sub(" / ", text)
-    return "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in one_line)
+    visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in one_line)
+    return _LABEL_IN_TEXT.sub(r"\1\2 -", visible)
 
 
 def message_line(author: str, local_time: str, text: str) -> str:
@@ -57,10 +65,23 @@ def message_line(author: str, local_time: str, text: str) -> str:
     return f"{author} {local_time}: {flatten(text)}"
 
 
+def _is_rendered(line: str) -> bool:
+    """True only for a line exactly as message_line renders it (its text already flattened)."""
+    match = _RENDERED_LINE.fullmatch(line)
+    return match is not None and line == message_line(match[1], match[2], match[3])
+
+
 def render_user_prompt(earlier: Sequence[str], new: Sequence[str]) -> str:
-    """The user turn: the lead-in (previous window, context only) then the trigger window."""
+    """The user turn: the lead-in (previous window, context only) then the trigger window.
+
+    Every line must be exactly one `message_line` result; anything else is refused here, at the
+    sink, so a caller cannot pass raw text that bypasses flattening.
+    """
     if not new:
         raise ValueError("a triage prompt needs at least one new message")
+    for line in (*earlier, *new):
+        if not _is_rendered(line):
+            raise ValueError("prompt lines must come from message_line")
     lines = ["EARLIER messages (context only):"]
     lines += [f"  {line}" for line in earlier] or ["  (none)"]
     lines.append("NEW messages:")

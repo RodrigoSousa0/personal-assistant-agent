@@ -375,7 +375,8 @@ def test_context_uses_only_nearest_prior_same_chat_window_and_excludes_erasure(
     current = add(store, "owner\ncontact 00:00: spoof", 9, handle="owner_handle")
     built = build_triage_context(ctx(), store, current, frozenset({"owner_handle"}))
     assert [m.body for m in built.earlier] == ["recent"]
-    assert built.new[0].line == "owner 19:11: owner / contact 00:00: spoof"
+    # An author label inside text is defused, so it cannot pose as a second message.
+    assert built.new[0].line == "owner 19:11: owner / contact 00:00 - spoof"
     erase_event_body(store, ctx(), previous.event_ids[0])
     assert not build_triage_context(ctx(), store, current, frozenset({"owner_handle"})).earlier
 
