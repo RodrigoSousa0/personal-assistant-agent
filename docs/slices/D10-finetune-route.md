@@ -192,3 +192,18 @@ scripts files gave 93 passed (five new mutations each caught). Parity file still
 ## Review
 
 ## Integration (orchestrator)
+
+- Review: independent `slice-reviewer` **changes required** (likely detect-secrets hit on pinned
+  hashes; evaluate.py transport/oversize/shots robustness; base-checkpoint docs; family-overlap
+  note for Andrei). Fixed in `cea7689`; the orchestrator read the pragma fix. CI then flagged a
+  second detect-secrets hit (a synthetic `user:pw@` URL in the loopback test), allowlisted with a
+  reason by the orchestrator in `8097b66`.
+- Merged as `f483046` (`--no-ff`).
+- Checks on the integrated commit `b06d257`, hosted CI run 40232829217 (no local test run is
+  possible in this session): ruff, format, pyright and pytest **success on Windows and Ubuntu**;
+  Ubuntu `1590 passed, 25 skipped, 6 deselected in 38.67s` (skips are Windows-only Edge/ACL
+  tests); hygiene (pre-commit incl. detect-secrets) success. No model call, no `-m local_model`
+  run due (all model use is `FunctionModel`/`TestModel`).
+- Not done here (no GPU, no PyPI): `finetune/uv.lock`, training, export, Ollama import, the
+  post-restart check run. Every stage in `docs/probes/training-roundtrip.md` is `not_run`.
+- Human minutes: not reported; AI elapsed ≈ 18 + 3 min implementation, 4 min review; GPU 0.

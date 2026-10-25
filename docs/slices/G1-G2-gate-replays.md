@@ -89,3 +89,12 @@ notice for the single due reminder.
   rendered; it demonstrates the exact-consent path, not independent human consent.
 
 ## Integration (orchestrator)
+
+- Integrated on the session branch: `c23845a`, review fixes `4c1d3f4`.
+- Checks on the integrated commit `b06d257`, hosted CI run 40232829217 (no local test run is
+  possible in this session): ruff, format, pyright and pytest **success on Windows and Ubuntu**;
+  Ubuntu `1590 passed, 25 skipped, 6 deselected in 38.67s` (skips are Windows-only Edge/ACL
+  tests); hygiene (pre-commit incl. detect-secrets) success. No model call, no `-m local_model`
+  run due (all model use is `FunctionModel`/`TestModel`).
+- G1/G2 status: **fixture replays pass**; this is not a live gate pass (no real sources, owner
+  transport, calendar or human approval).

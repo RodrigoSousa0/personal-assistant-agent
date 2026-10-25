@@ -404,3 +404,24 @@ minimal `Model` subclass in `test_an_unguarded_model_is_refused_before_any_call`
 ## Review
 
 ## Integration (orchestrator)
+
+- Review: independent `slice-reviewer` round 1 **changes required** (4 major, 2 reproduced:
+  auto-activation reviving a disabled skill or overriding a newer owner choice; a model call
+  spent under a paused/frozen policy; incomplete erasure derivation; an oversized description
+  breaking every later episode). Fixed in `f695675` with the orchestrator's decisions (frozen mode
+  denies every catalog write; paused/missing policy allows owner-channel disable only;
+  `reconcile_feedback` for missed lessons); scoped re-review **approve**. The orchestrator then
+  based the unguarded-model test on `WrapperModel` and narrowed a broad exception suppression
+  (`4c1d3f4`). Out-of-brief edit noted: `feedback.correction_event_id` helper.
+- Merged as `9648f6d` (`--no-ff`).
+- Checks on the integrated commit `b06d257`, hosted CI run 40232829217 (no local test run is
+  possible in this session): ruff, format, pyright and pytest **success on Windows and Ubuntu**;
+  Ubuntu `1590 passed, 25 skipped, 6 deselected in 38.67s` (skips are Windows-only Edge/ACL
+  tests); hygiene (pre-commit incl. detect-secrets) success. No model call, no `-m local_model`
+  run due (all model use is `FunctionModel`/`TestModel`).
+- Mode: fixture only; synthetic development validation (`development_only=True`). Not done:
+  planner/prompt wiring of the selected procedure into the D5 specialist, D8 independent
+  promotion cases (Andrei), owner-consented action-bearing activation, a durable
+  "episode pinned nothing" marker (schema follow-up).
+- Human minutes: not reported; AI elapsed ≈ 34 min implementation + 7 min fixes, 9 + 2 min
+  review, integration in shared CI runs; GPU 0; provider waits 0.
