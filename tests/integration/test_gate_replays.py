@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -109,3 +111,30 @@ def test_gate_replays_refuse_an_existing_database(tmp_path: Path, gate: str) -> 
     path.write_bytes(marker)
     assert app.main(["fixture", gate, "--db", str(path)]) == 1
     assert path.read_bytes() == marker
+
+
+def test_g2_never_leaves_the_clear_approval_nonce_in_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Review of PR #1, 26 Oct: the approval-request notice stored "/approve <id> <hash> <nonce>"
+    # in actions.payload_json. Only the nonce's hash may stay once the notice has settled.
+    _forbid_real_model(monkeypatch)
+    path = tmp_path / "g2.db"
+    assert app.main(["fixture", "g2", "--db", str(path)]) == 0
+    capsys.readouterr()
+    with closing(sqlite3.connect(path)) as conn:
+        hashes = {
+            r[0]
+            for r in conn.execute("SELECT nonce_hash FROM actions WHERE nonce_hash IS NOT NULL")
+        }
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        text = "\n".join(
+            str(value)
+            for table in tables
+            for row in conn.execute(f'SELECT * FROM "{table}"')  # noqa: S608 - names from sqlite_master
+            for value in row
+            if isinstance(value, str)
+        )
+    assert hashes and "/approve " not in text
+    tokens = set(re.findall(r"[A-Za-z0-9_-]{8,128}", text))
+    assert not {"sha256:" + hashlib.sha256(t.encode()).hexdigest() for t in tokens} & hashes

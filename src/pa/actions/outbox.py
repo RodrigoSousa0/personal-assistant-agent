@@ -232,6 +232,8 @@ class Outbox:
         with self._store.writer.transaction() as conn:
             _finish_attempt(conn, claim, outcome.value, None, category.value, now)
             set_state(conn, claim.action, ActionState.DISPATCHING, _FAILED_STATE[outcome], now)
+            if outcome is DispatchOutcome.UNKNOWN:
+                _forget_approval_nonce(conn, claim)
         return DispatchResult(
             action_id=claim.action.action_id,
             attempt=claim.attempt,
@@ -248,6 +250,7 @@ class Outbox:
                 conn, claim, DispatchOutcome.CONFIRMED.value, ack.provider_reference, None, now
             )
             set_state(conn, claim.action, ActionState.DISPATCHING, ActionState.CONFIRMED, now)
+            _forget_approval_nonce(conn, claim)
             return _record_evidence(conn, claim.action, claim.spec, ack, receipt)
 
     @staticmethod
@@ -395,6 +398,23 @@ def _approved(conn: sqlite3.Connection, action: StoredAction) -> bool:
         (action.owner_id, action.action_id, ApprovalDecisionKind.APPROVE.value),
     ).fetchone()
     return row is not None and row["payload_hash"] == action.payload_hash
+
+
+# The owner notice that carries an approval request holds the clear one-use nonce; only its
+# hash is meant to be stored (review, 26 Oct). Once the notice is confirmed or may have been sent
+# (unknown), nothing needs the text again, so it is redacted in the settling transaction. A
+# known_not_sent request keeps its text so it can be retried before the approval expires.
+_APPROVAL_REQUEST_TEMPLATE = "approval_request"
+
+
+def _forget_approval_nonce(conn: sqlite3.Connection, claim: _Claim) -> None:
+    if claim.payload.arguments.get("template") != _APPROVAL_REQUEST_TEMPLATE:
+        return
+    conn.execute(
+        "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1"
+        " WHERE owner_id = ? AND action_id = ? AND redacted = 0",
+        (claim.action.owner_id, claim.action.action_id),
+    )
 
 
 def _finish_attempt(
