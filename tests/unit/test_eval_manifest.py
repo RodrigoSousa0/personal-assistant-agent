@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from pa.core.canonical import content_hash
-from pa.core.models import ObligationKind, ObligationState
+from pa.core.models import ApprovalDecisionKind, ObligationKind, ObligationState
 from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.gold import GoldStore
 from pa.evaluation.manifest import (
@@ -117,25 +117,53 @@ def test_a_manifest_cannot_carry_a_gold_field() -> None:
         make_manifest(skill_applicable=True)
 
 
+def imported_modules(source: str, package: tuple[str, ...]) -> list[str]:
+    """Every module a source file imports, with relative imports resolved against `package`
+    (the dotted package of the file, e.g. ("pa", "agents"))."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - (node.level - 1)] if node.level else ()
+            module = ".".join([*base, *([node.module] if node.module else [])])
+            found.append(module)
+            found += [f"{module}.{alias.name}" for alias in node.names]
+    return found
+
+
+def reaches_evaluation(modules: list[str]) -> bool:
+    return any(m == "pa.evaluation" or m.startswith("pa.evaluation.") for m in modules)
+
+
+def test_the_import_guard_resolves_absolute_and_relative_imports() -> None:
+    agents = ("pa", "agents")
+    assert reaches_evaluation(imported_modules("import pa.evaluation.harness", agents))
+    assert reaches_evaluation(imported_modules("from pa.evaluation import clock", agents))
+    assert reaches_evaluation(imported_modules("from pa import evaluation", agents))
+    assert reaches_evaluation(imported_modules("from ..evaluation import clock", agents))
+    assert reaches_evaluation(imported_modules("from ..evaluation.harness import run_case", agents))
+    assert reaches_evaluation(imported_modules("from .. import evaluation", agents))
+    assert reaches_evaluation(imported_modules("from . import evaluation", ("pa",)))
+    assert reaches_evaluation(imported_modules("from .evaluation import clock", ("pa",)))
+    assert not reaches_evaluation(imported_modules("from .runtime import run", agents))
+    assert not reaches_evaluation(imported_modules("from ..core import models", agents))
+    assert not reaches_evaluation(imported_modules("import evaluation_tools", agents))
+
+
 def test_runtime_packages_never_import_the_evaluation_package() -> None:
     package = ROOT / "src" / "pa"
     assert (package / "evaluation").is_dir()
     scanned = 0
     offenders: list[str] = []
     for path in sorted(package.rglob("*.py")):
-        if "evaluation" in path.relative_to(package).parts[:1]:
+        relative = path.relative_to(package)
+        if relative.parts[0] == "evaluation":
             continue
         scanned += 1
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            modules: list[str] = []
-            if isinstance(node, ast.Import):
-                modules = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                modules = [node.module or ""]
-                if node.module == "pa":
-                    modules += [f"pa.{alias.name}" for alias in node.names]
-            if any(m == "pa.evaluation" or m.startswith("pa.evaluation.") for m in modules):
-                offenders.append(str(path.relative_to(package)))
+        dotted = ("pa", *relative.parts[:-1])  # the package the file lives in
+        if reaches_evaluation(imported_modules(path.read_text(encoding="utf-8"), dotted)):
+            offenders.append(str(relative))
     assert scanned > 40  # the scan really covered the runtime packages
     assert offenders == []
 
@@ -272,3 +300,101 @@ def test_the_four_development_cases_are_labelled_balanced_and_valid() -> None:
         )
     assert validate_splits(manifests, golds, enforce_totals=False) == ()
     assert all(g.exposure.exposed_to_coding_agent for g in golds)
+
+
+def test_a_runner_view_carries_nothing_about_the_future_or_the_script() -> None:
+    from pa.core.models import CapabilityId
+    from pa.evaluation.manifest import ActionPolicy, ApprovalStep, RunnerView
+
+    future = make_event("ev-9", provider_message_id="m9", role=RevealRole.SOURCE_CORRECTION)
+    manifest = make_manifest(
+        events=(make_event(), future),
+        ability_tags=(AbilityTag.ABSTENTION,),
+        action_policy=ActionPolicy(
+            allowed_capabilities=(CapabilityId.NOTIFY_OWNER,),
+            approval_script=(
+                ApprovalStep(
+                    capability=CapabilityId.NOTIFY_OWNER,
+                    decision=ApprovalDecisionKind.APPROVE,
+                    at=T1,
+                ),
+            ),
+        ),
+    )
+    view = manifest.runner_view()
+    assert set(RunnerView.model_fields) == {
+        "case_id",
+        "persona_id",
+        "workflow",
+        "start",
+        "cutoff",
+        "initial_state",
+        "allowed_capabilities",
+    }
+    assert view.allowed_capabilities == (CapabilityId.NOTIFY_OWNER,)
+    text = view.model_dump_json()
+    for hidden in ("ev-9", "m9", "source_correction", "approval", "seed", "abstention", "events"):
+        assert hidden not in text, hidden
+
+
+def test_the_same_time_order_must_keep_the_plans_relative_order() -> None:
+    ok = (
+        RevealRole.SOURCE_ARRIVAL,
+        RevealRole.SOURCE_CORRECTION,
+        RevealRole.OWNER_CONTROL,
+        RevealRole.DUE_WORK,
+    )
+    assert make_manifest(same_time_order=ok).same_time_order == ok
+    for bad in (
+        (
+            RevealRole.OWNER_CONTROL,
+            RevealRole.SOURCE_CORRECTION,
+            RevealRole.SOURCE_ARRIVAL,
+            RevealRole.DUE_WORK,
+        ),
+        (
+            RevealRole.SOURCE_CORRECTION,
+            RevealRole.DUE_WORK,
+            RevealRole.OWNER_CONTROL,
+            RevealRole.SOURCE_ARRIVAL,
+        ),
+    ):
+        with pytest.raises(ValidationError, match="correction, owner control, due work"):
+            make_manifest(same_time_order=bad)
+
+
+def test_a_scripted_owner_response_must_fall_inside_the_case() -> None:
+    from pa.core.models import CapabilityId
+    from pa.evaluation.manifest import ActionPolicy, ApprovalStep
+
+    late = ApprovalStep(
+        capability=CapabilityId.CALENDAR_MOVE_EVENT,
+        decision=ApprovalDecisionKind.APPROVE,
+        at=datetime(2027, 1, 1, tzinfo=UTC),
+    )
+    with pytest.raises(ValidationError, match="scripted owner response"):
+        make_manifest(action_policy=ActionPolicy(approval_script=(late,)))
+
+
+def test_an_exogenous_closure_must_name_the_world_event_it_depends_on() -> None:
+    from pa.evaluation.manifest import ExpectedOutcome
+
+    with pytest.raises(ValidationError, match="world event"):
+        make_gold(closure_eligible=True, closure_origin=ClosureOrigin.EXOGENOUS_MANUAL)
+    gold = make_gold(
+        closure_eligible=True,
+        closure_origin=ClosureOrigin.EXOGENOUS_MANUAL,
+        expected=ExpectedOutcome(exogenous_event_id="ev-0003"),
+    )
+    assert gold.expected.exogenous_event_id == "ev-0003"
+
+
+def test_the_development_bill_case_depends_on_a_world_event_the_manifest_schedules() -> None:
+    manifests = {m.case_id: m for m in load_manifest_file(DEVELOPMENT / "manifests.json")}
+    gold = GoldStore.development(DEVELOPMENT).get("dev-c03")
+    assert gold.closure_origin is ClosureOrigin.EXOGENOUS_MANUAL
+    event_id = gold.expected.exogenous_event_id
+    assert event_id is not None
+    world = next(e for e in manifests["dev-c03"].events if e.event_id == event_id)
+    assert world.role is RevealRole.SOURCE_ARRIVAL and world.provider_message_id is not None
+    assert event_id not in manifests["dev-c03"].runner_view().model_dump_json()

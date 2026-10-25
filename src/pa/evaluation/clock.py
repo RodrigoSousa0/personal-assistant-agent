@@ -7,6 +7,8 @@ Three rules, each testable on its own:
   cancellation, owner pause/revoke/forget, ordinary arrival, then due work and dispatch).
 * Measured active durations advance virtual time 1:1; scripted waits jump to their declared
   time; queue delay advances wall time but is not active work and never spends the 120 s budget.
+* An event that falls due while a step is running is revealed after that step, in tie order,
+  before the next decision: a step decides on what was visible when it started.
 * Active time is the union of intervals: a parent span and the child spans inside it are one
   stretch of work, never added twice.
 """

@@ -191,3 +191,17 @@ def test_a_scripted_wait_jumps_forward_and_never_backwards() -> None:
     timeline.advance_to(at(10))  # already past: no movement, nothing recorded
     assert clock.now() == at(3_600)
     assert timeline.scripted_wait_ms == 3_600_000
+
+
+def test_an_event_that_falls_due_during_a_step_is_revealed_only_after_it_ends() -> None:
+    # Documented rule: the step runs on what was visible when it started; whatever became
+    # observable meanwhile is revealed afterwards, in tie order, before the next decision.
+    clock = VirtualClock(T0)
+    timeline = Timeline(clock)
+    schedule = RevealSchedule(
+        [event("during", 30, RevealRole.SOURCE_CORRECTION), event("later", 600)]
+    )
+    assert schedule.reveal(clock.now()) == ()  # nothing visible when the step starts
+    timeline.spend_active([ActiveInterval(start_ms=0, end_ms=60_000)])
+    assert ids(schedule.reveal(clock.now())) == ["during"]  # seen after the step, before the next
+    assert schedule.pending and schedule.next_time() == at(600)

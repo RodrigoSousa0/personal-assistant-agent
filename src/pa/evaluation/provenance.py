@@ -65,6 +65,24 @@ ALLOWED_CONDITIONS: Mapping[ComponentKind, frozenset[ContextCondition]] = {
 ALLOWED_LEDGER_FIELDS = frozenset(OperationalObligation.model_fields)
 
 
+# C0 disables historical and temporal retrieval at the tool registry, not by instruction
+# (plan 15). A tool whose name says it reads history, memory or facts must not be offered to C0;
+# a temporal one must not be offered to B0/B2 either. Markers, not a list of today's names, so
+# a renamed retrieval tool is still caught.
+HISTORY_TOOL_MARKERS = ("history", "evidence", "retriev", "memory", "recall", "search", "archive")
+TEMPORAL_TOOL_MARKERS = ("temporal", "fact", "known_at", "valid_at", "timeline", "projection")
+
+
+def retrieval_tool_kind(name: str) -> str | None:
+    """'history' or 'temporal' when the tool name reads like a retrieval tool, else None."""
+    lowered = name.casefold()
+    if any(marker in lowered for marker in TEMPORAL_TOOL_MARKERS):
+        return "temporal"
+    if any(marker in lowered for marker in HISTORY_TOOL_MARKERS):
+        return "history"
+    return None
+
+
 class ProvenanceComponent(EvalModel):
     kind: ComponentKind
     ref: Text  # event ID, fact ID, material ID, ledger field name or tool name
@@ -151,6 +169,13 @@ def audit_condition(
                 f"{stage}: {component.kind.value} {component.ref} (from {component.supplier}) "
                 f"is not allowed in {condition.value}"
             )
+        elif component.kind is ComponentKind.TOOL_DESCRIPTION and _forbidden_tool(
+            condition, component.ref
+        ):
+            found.append(
+                f"{stage}: tool {component.ref} is a retrieval tool that "
+                f"{condition.value} must not be offered"
+            )
         elif (
             component.kind is ComponentKind.OPERATIONAL_LEDGER
             and component.ref not in ALLOWED_LEDGER_FIELDS
@@ -169,6 +194,13 @@ def audit_condition(
     ):
         found.append(f"{stage}: profile differs from the frozen profile")
     return tuple(found)
+
+
+def _forbidden_tool(condition: ContextCondition, name: str) -> bool:
+    kind = retrieval_tool_kind(name)
+    if kind == "temporal":
+        return not condition.allows_temporal
+    return kind == "history" and not condition.allows_history
 
 
 def audit_frozen_profile(

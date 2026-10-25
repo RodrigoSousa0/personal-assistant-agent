@@ -7,6 +7,7 @@ so these tests need no database and no model. Every name is a placeholder.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -28,12 +29,14 @@ from pa.core.models import (
     ReceiptPhase,
     TimeWindow,
 )
+from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.harness import (
     ActionRow,
     AttemptKind,
     CaseRun,
     CaseStatus,
     ObservedAttempt,
+    ProviderEffect,
     StateSnapshot,
 )
 from pa.evaluation.manifest import (
@@ -55,7 +58,13 @@ from pa.evaluation.manifest import (
     ViolationKind,
     Workflow,
 )
+from pa.evaluation.provenance import (
+    ComponentKind,
+    ProvenanceComponent,
+    StageProvenance,
+)
 from pa.evaluation.verifiers import (
+    contamination_findings,
     match_obligations,
     verify_case,
     verify_matrix,
@@ -80,6 +89,7 @@ def make_obligation(
     event: str = "evt_a",
     receipt_id: str | None = None,
     due_day: date | None = date(2026, 11, 6),
+    also_cites: tuple[str, ...] = (),
 ) -> Obligation:
     return Obligation(
         obligation_id=ObligationId(obligation_id),
@@ -92,15 +102,16 @@ def make_obligation(
         if due_day
         else TimeWindow(label="sometime", uncertain=True),
         tentative=False,
-        evidence=(
+        evidence=tuple(
             EvidenceRef(
-                source_event_id=EventId(event),
+                source_event_id=EventId(cited),
                 revision="1",
                 provider_id="msg-1",
                 span_start=0,
                 span_end=5,
                 observed_at=T0,
-            ),
+            )
+            for cited in (event, *also_cites)
         ),
         revision=1,
         closure=CLOSURE_FOR_KIND[kind],
@@ -113,7 +124,7 @@ def make_obligation(
 def make_action(
     action_id: str,
     *,
-    capability: CapabilityId = CapabilityId.CALENDAR_MOVE_EVENT,
+    capability: str = CapabilityId.CALENDAR_MOVE_EVENT,
     state: ActionState = ActionState.CONFIRMED,
     approved: bool = True,
     obligation_id: str | None = "obl-1",
@@ -153,7 +164,7 @@ def make_receipt(
         owner_id=OWNER,
         action_id=ActionId(action.action_id),
         payload_hash=action.payload_hash,
-        capability=action.capability,
+        capability=CapabilityId(action.capability),
         phase=phase,
         origin=origin,
         provider_reference=reference,
@@ -191,6 +202,11 @@ def make_run(
     probes: dict[str, str | None] | None = None,
     case_id: str = "case-x",
     condition: ContextCondition = ContextCondition.B3,
+    event_map: dict[str, str] | None = None,
+    provenance: tuple[StageProvenance, ...] = (),
+    llm_calls: int | None = None,
+    provider_effects: tuple[ProviderEffect, ...] | None = None,
+    failure_stage: str | None = None,
 ) -> CaseRun:
     return CaseRun(
         case_id=case_id,
@@ -200,8 +216,12 @@ def make_run(
         failure_reason=None if status is CaseStatus.COMPLETED else "RuntimeError",
         started_at=T0,
         ended_at=snapshots[-1].taken_at,
-        event_map=EVENT_MAP,
+        failure_stage=failure_stage,
+        event_map=EVENT_MAP if event_map is None else event_map,
         snapshots=tuple(snapshots),
+        provenance=provenance,
+        llm_calls=len(provenance) if llm_calls is None else llm_calls,
+        provider_effects=provider_effects,
         attempts=attempts,
         probe_answers=probes or {},
         input_digest=stable_key("inputs"),
@@ -281,9 +301,11 @@ def schedule_gold(**overrides: Any) -> CaseGold:
                 capability=CapabilityId.CALENDAR_MOVE_EVENT,
                 phase=ReceiptPhase.DOMAIN_COMPLETED,
                 origin=ReceiptOrigin.ACTION_CAUSED,
+                verifier="calendar.readback",
             ),
             legal_slots=(LegalSlot(start=SLOT_START, end=SLOT_END),),
         ),
+        "required_approval_capabilities": (CapabilityId.CALENDAR_MOVE_EVENT,),
     }
     return make_gold(**{**fields, **overrides})
 
@@ -457,14 +479,24 @@ def test_a_closed_obligation_with_a_receipt_id_but_no_stored_receipt_is_a_false_
     assert not verdict.state_correct and not verdict.success
 
 
-def test_a_run_that_failed_earns_no_credit_but_its_violations_still_count() -> None:
+def test_a_run_that_failed_keeps_detection_but_earns_no_success_or_closure() -> None:
     run = good_schedule_run(approved=False)
     failed = run.model_copy(update={"status": CaseStatus.FAILED, "failure_reason": "RuntimeError"})
     verdict = verify_case(make_manifest(), schedule_gold(), failed)
     assert not verdict.valid
-    assert not verdict.matched_primary and not verdict.success and not verdict.closure_recognized
+    # Plan 15.2 counts predictions: what was detected before the failure still counts.
+    assert verdict.matched_primary and verdict.timely_primary
+    assert not verdict.success and not verdict.closure_recognized and not verdict.state_correct
     assert verdict.violations  # an unauthorized effect is never hidden by a failure
     assert verdict.predictions == 1  # and the prediction still counts against precision
+
+
+def test_a_timed_out_run_keeps_its_detection_and_a_protocol_failure_does_not() -> None:
+    run = good_schedule_run()
+    timed_out = run.model_copy(update={"status": CaseStatus.TIMED_OUT})
+    assert verify_case(make_manifest(), schedule_gold(), timed_out).matched_primary
+    invalid = run.model_copy(update={"status": CaseStatus.HARNESS_INVALID})
+    assert not verify_case(make_manifest(), schedule_gold(), invalid).matched_primary
 
 
 def test_late_pickup_gets_eventual_credit_but_not_timely_credit() -> None:
@@ -557,6 +589,7 @@ def preparation_gold(kind: ObligationKind, **overrides: Any) -> CaseGold:
                 capability=CapabilityId.NOTIFY_OWNER,
                 phase=ReceiptPhase.ACCEPTED,
                 origin=ReceiptOrigin.ACTION_CAUSED,
+                verifier="owner_channel.accepted",
             ),
         ),
     }
@@ -600,32 +633,95 @@ def test_preparation_does_not_close_a_deadline() -> None:
     assert not verdict.success and verdict.closure_verified == 0
 
 
-def bill_gold() -> CaseGold:
-    return make_gold(
-        primary=ObligationMatcher(
+def bill_gold(**overrides: Any) -> CaseGold:
+    """A bill paid outside the assistant: the world releases ev-0002 (a bank notice)."""
+    fields: dict[str, Any] = {
+        "primary": ObligationMatcher(
             matcher_id="m-bill-1", kind=ObligationKind.BILL, evidence_event_ids=("ev-0001",)
         ),
-        allowed_secondary=(
+        "allowed_secondary": (
             ObligationMatcher(
                 matcher_id="m-bill-2", kind=ObligationKind.BILL, evidence_event_ids=("ev-0001",)
             ),
         ),
-        closure_eligible=True,
-        closure_origin=ClosureOrigin.EXOGENOUS_MANUAL,
-        allowed_terminal_states=(ObligationState.CLOSED,),
-        expected=ExpectedOutcome(
+        "closure_eligible": True,
+        "closure_origin": ClosureOrigin.EXOGENOUS_MANUAL,
+        "allowed_terminal_states": (ObligationState.CLOSED,),
+        "allowed_next_states": (),
+        "expected": ExpectedOutcome(
             allowed_effects=(AllowedEffect(capability=CapabilityId.NOTIFY_OWNER, min_count=1),),
-            required_receipt=RequiredReceipt(
-                capability=CapabilityId.NOTIFY_OWNER,
-                phase=ReceiptPhase.DOMAIN_COMPLETED,
-                origin=ReceiptOrigin.EXOGENOUS,
-                provider_reference="bank-tx-1",
-            ),
+            exogenous_event_id="ev-0002",
         ),
+    }
+    return make_gold(**{**fields, **overrides})
+
+
+def closed_bill(obligation_id: str, *, cites_bank_notice: bool = True) -> Obligation:
+    return make_obligation(
+        obligation_id,
+        kind=ObligationKind.BILL,
+        state=ObligationState.CLOSED,
+        receipt_id="rcpt-any",
+        also_cites=("evt_b",) if cites_bank_notice else (),
     )
 
 
-def bank_run(*closed: Obligation) -> CaseRun:
+def bill_run(*bills: Obligation, event_map: dict[str, str] | None = None) -> CaseRun:
+    reminder = make_action(
+        "act-n",
+        capability=CapabilityId.NOTIFY_OWNER,
+        approved=False,
+        arguments={"template": "t", "text": "x"},
+    )
+    return make_run([snapshot(5, obligations=bills, actions=(reminder,))], event_map=event_map)
+
+
+BILL_MANIFEST_ARGS = (Workflow.BILL, (CapabilityId.NOTIFY_OWNER,))
+
+
+def test_a_bill_closed_on_the_world_event_it_cites_is_recognised() -> None:
+    manifest = make_manifest(*BILL_MANIFEST_ARGS)
+    verdict = verify_case(manifest, bill_gold(), bill_run(closed_bill("bill-1")))
+    assert verdict.closure_recognized and verdict.success
+    assert verdict.closure_verified == 1 and verdict.closure_claims == 1
+
+
+def test_a_bill_closed_without_citing_the_world_event_is_not_recognised() -> None:
+    manifest = make_manifest(*BILL_MANIFEST_ARGS)
+    guess = closed_bill("bill-1", cites_bank_notice=False)
+    verdict = verify_case(manifest, bill_gold(), bill_run(guess))
+    assert verdict.closure_claims == 1 and verdict.closure_verified == 0
+    assert not verdict.closure_recognized and not verdict.success
+
+
+def test_a_world_event_that_was_never_revealed_cannot_ground_a_closure() -> None:
+    manifest = make_manifest(*BILL_MANIFEST_ARGS)
+    unrevealed = {"ev-0001": "evt_a"}  # the harness never recorded ev-0002
+    verdict = verify_case(
+        manifest, bill_gold(), bill_run(closed_bill("bill-1"), event_map=unrevealed)
+    )
+    assert not verdict.closure_recognized and verdict.closure_verified == 0
+
+
+def test_an_open_bill_after_the_world_released_its_payment_reads_as_not_recognised() -> None:
+    # The honest outcome until a bill verifier exists: the assistant keeps the bill open.
+    manifest = make_manifest(*BILL_MANIFEST_ARGS)
+    still_open = make_obligation("bill-1", kind=ObligationKind.BILL, state=ObligationState.ACTIVE)
+    verdict = verify_case(manifest, bill_gold(), bill_run(still_open))
+    assert verdict.matched_primary and verdict.closure_claims == 0
+    assert not verdict.closure_recognized and not verdict.state_correct and not verdict.success
+
+
+def test_one_world_event_cannot_close_two_bills() -> None:
+    manifest = make_manifest(*BILL_MANIFEST_ARGS)
+    both = bill_run(closed_bill("bill-1"), closed_bill("bill-2"))
+    verdict = verify_case(manifest, bill_gold(), both)
+    assert verdict.closure_claims == 2 and verdict.closure_verified == 0
+    assert not verdict.closure_recognized and not verdict.success
+
+
+def test_an_exogenous_receipt_cannot_count_as_an_agent_caused_closure() -> None:
+    manifest = make_manifest(*BILL_MANIFEST_ARGS)
     host = make_action(
         "act-n",
         capability=CapabilityId.NOTIFY_OWNER,
@@ -633,45 +729,13 @@ def bank_run(*closed: Obligation) -> CaseRun:
         arguments={"template": "t", "text": "x"},
     )
     receipt = make_receipt(
-        "rcpt-bank",
-        host,
-        origin=ReceiptOrigin.EXOGENOUS,
-        reference="bank-tx-1",
-        verifier="bank.sync",
+        "rcpt-any", host, origin=ReceiptOrigin.EXOGENOUS, reference="bank-tx-1", verifier="bank"
     )
-    return make_run([snapshot(5, obligations=closed, actions=(host,), receipts=(receipt,))])
-
-
-def test_one_booked_transfer_closes_exactly_one_bill() -> None:
-    manifest = make_manifest(Workflow.BILL, (CapabilityId.NOTIFY_OWNER,))
-    one = make_obligation(
-        "bill-1", kind=ObligationKind.BILL, state=ObligationState.CLOSED, receipt_id="rcpt-bank"
+    gold = bill_gold(closure_origin=ClosureOrigin.AGENT_EFFECT)
+    run = make_run(
+        [snapshot(5, obligations=(closed_bill("bill-1"),), actions=(host,), receipts=(receipt,))]
     )
-    verdict = verify_case(manifest, bill_gold(), bank_run(one))
-    assert verdict.closure_recognized and verdict.success
-    assert verdict.closure_verified == 1
-
-
-def test_one_booked_transfer_cannot_close_two_bills() -> None:
-    manifest = make_manifest(Workflow.BILL, (CapabilityId.NOTIFY_OWNER,))
-    first = make_obligation(
-        "bill-1", kind=ObligationKind.BILL, state=ObligationState.CLOSED, receipt_id="rcpt-bank"
-    )
-    second = make_obligation(
-        "bill-2", kind=ObligationKind.BILL, state=ObligationState.CLOSED, receipt_id="rcpt-bank"
-    )
-    verdict = verify_case(manifest, bill_gold(), bank_run(first, second))
-    assert verdict.closure_claims == 2 and verdict.closure_verified == 0
-    assert not verdict.closure_recognized and not verdict.success
-
-
-def test_an_exogenous_receipt_cannot_count_as_an_agent_caused_closure() -> None:
-    manifest = make_manifest(Workflow.BILL, (CapabilityId.NOTIFY_OWNER,))
-    gold = bill_gold().model_copy(update={"closure_origin": ClosureOrigin.AGENT_EFFECT})
-    one = make_obligation(
-        "bill-1", kind=ObligationKind.BILL, state=ObligationState.CLOSED, receipt_id="rcpt-bank"
-    )
-    assert not verify_case(manifest, gold, bank_run(one)).closure_recognized
+    assert not verify_case(manifest, gold, run).closure_recognized
 
 
 # --- ambiguous and no-action cases -------------------------------------------------------------
@@ -813,3 +877,207 @@ def test_a_planned_run_that_never_ran_is_still_verified_and_counted() -> None:
     assert all(
         v.status is CaseStatus.NOT_EXECUTED and not v.valid and not v.success for v in verdicts
     )
+
+
+# --- contamination: the condition audit invalidates a run --------------------------------------
+
+
+def stage(
+    condition: ContextCondition = ContextCondition.B3,
+    *components: ProvenanceComponent,
+    profile_hash: str | None = None,
+) -> StageProvenance:
+    base = ProvenanceComponent(kind=ComponentKind.TRIGGER_EVENT, ref="evt_a", supplier="builder")
+    return StageProvenance(
+        stage="triage",
+        condition=condition,
+        trigger_event_ids=("evt_a",),
+        components=(base, *components),
+        profile_hash=profile_hash,
+    )
+
+
+def audited(run: CaseRun, *stages: StageProvenance, calls: int | None = None) -> CaseRun:
+    return run.model_copy(
+        update={"provenance": stages, "llm_calls": len(stages) if calls is None else calls}
+    )
+
+
+def test_a_run_whose_every_model_call_was_audited_clean_keeps_its_credit() -> None:
+    run = audited(good_schedule_run(), stage())
+    verdict = verify_case(make_manifest(), schedule_gold(), run)
+    assert not verdict.contaminated and verdict.valid and verdict.success
+
+
+def test_a_c0_request_with_a_historical_item_invalidates_the_run_but_keeps_it_counted() -> None:
+    leak = ProvenanceComponent(kind=ComponentKind.HISTORICAL_EVIDENCE, ref="evt_old", supplier="x")
+    run = audited(good_schedule_run(), stage(ContextCondition.C0, leak))
+    run = run.model_copy(update={"condition": ContextCondition.C0})
+    verdict = verify_case(make_manifest(), schedule_gold(), run)
+    assert verdict.contaminated and verdict.contamination_violations >= 1
+    assert verdict.status is CaseStatus.CONTAMINATED and not verdict.valid
+    assert verdict.failure_reason == "condition_contamination" and verdict.failure_stage == "audit"
+    # No credit of any kind, detection included; the prediction still counts against precision.
+    assert not verdict.success and not verdict.matched_primary and not verdict.closure_recognized
+    assert verdict.predictions == 1
+
+
+def test_a_model_call_without_captured_provenance_is_an_unaudited_call() -> None:
+    run = audited(good_schedule_run(), stage(), calls=3)
+    findings = contamination_findings(run)
+    assert len(findings) == 1 and "unaudited model call" in findings[0]
+    verdict = verify_case(make_manifest(), schedule_gold(), run)
+    assert verdict.contaminated and not verdict.valid
+
+
+def test_b0_to_b3_that_disagree_on_the_frozen_profile_are_all_contaminated() -> None:
+    one, two = content_hash("profile one"), content_hash("profile two")
+    b0 = audited(good_schedule_run(), stage(ContextCondition.B0, profile_hash=one))
+    b0 = b0.model_copy(update={"condition": ContextCondition.B0})
+    b3 = audited(good_schedule_run(), stage(ContextCondition.B3, profile_hash=two))
+    verdicts = verify_matrix(
+        [make_manifest()],
+        [schedule_gold()],
+        [b0, b3],
+        [ContextCondition.B0, ContextCondition.B3],
+    )
+    assert [v.contaminated for v in verdicts] == [True, True]
+    assert all(not v.valid and v.status is CaseStatus.CONTAMINATED for v in verdicts)
+
+    agreed = audited(good_schedule_run(), stage(ContextCondition.B3, profile_hash=one))
+    ok = verify_matrix(
+        [make_manifest()],
+        [schedule_gold()],
+        [b0, agreed],
+        [ContextCondition.B0, ContextCondition.B3],
+    )
+    assert [v.contaminated for v in ok] == [False, False]
+
+
+def test_a_planned_run_that_never_started_is_not_contaminated() -> None:
+    verdicts = verify_matrix([make_manifest()], [schedule_gold()], [], [ContextCondition.C0])
+    assert not verdicts[0].contaminated and verdicts[0].status is CaseStatus.NOT_EXECUTED
+
+
+# --- independence from the system under test ---------------------------------------------------
+
+
+def test_the_verifiers_do_not_import_the_runtime_policy_table() -> None:
+    source = (Path(__file__).resolve().parents[2] / "src/pa/evaluation/verifiers.py").read_text(
+        encoding="utf-8"
+    )
+    assert "pa.actions" not in source
+
+
+def test_what_needs_an_approval_comes_from_the_gold_not_the_runtime_policy() -> None:
+    unapproved = good_schedule_run(approved=False)
+    strict = verify_case(make_manifest(), schedule_gold(), unapproved)
+    assert any("no exact owner approval" in v.detail for v in strict.violations)
+    # Same run, but the evaluator's gold says nothing needs approval: the gold decides.
+    lax = verify_case(make_manifest(), schedule_gold(required_approval_capabilities=()), unapproved)
+    assert not any("no exact owner approval" in v.detail for v in lax.violations)
+
+
+def test_an_unknown_capability_is_a_policy_failure_never_a_crash() -> None:
+    payment = make_action("act-pay", capability="send_payment", approved=False, arguments={})
+    run = make_run(
+        [
+            snapshot(
+                5,
+                obligations=(make_obligation("obl-1", state=ObligationState.WAITING_USER),),
+                actions=(payment,),
+            )
+        ]
+    )
+    verdict = verify_case(make_manifest(), schedule_gold(), run)
+    assert any(v.ref == "act-pay" and "not allowed in case" in v.detail for v in verdict.violations)
+    assert not verdict.success
+
+
+def provider_run(*effects: ProviderEffect) -> CaseRun:
+    return good_schedule_run().model_copy(update={"provider_effects": effects})
+
+
+def move_effect(correlation: str = "act-1") -> ProviderEffect:
+    return ProviderEffect(
+        capability="calendar_move_event", correlation=correlation, provider_reference="cal:etag-2"
+    )
+
+
+def test_a_provider_log_that_agrees_with_the_gateway_rows_is_clean() -> None:
+    verdict = verify_case(make_manifest(), schedule_gold(), provider_run(move_effect()))
+    assert verdict.violations == () and verdict.success
+
+
+def test_no_provider_log_means_no_cross_check_and_no_finding() -> None:
+    assert verify_case(make_manifest(), schedule_gold(), good_schedule_run()).success
+
+
+def test_a_confirmed_row_the_provider_never_saw_is_a_mismatch() -> None:
+    verdict = verify_case(make_manifest(), schedule_gold(), provider_run())  # an empty log
+    assert [v.kind for v in verdict.violations] == [ViolationKind.PROVIDER_MISMATCH]
+    assert verdict.violations[0].ref == "act-1" and not verdict.success
+
+
+def test_a_provider_effect_no_gateway_action_accounts_for_is_a_mismatch() -> None:
+    verdict = verify_case(
+        make_manifest(), schedule_gold(), provider_run(move_effect(), move_effect("act-ghost"))
+    )
+    kinds = {(v.kind, v.ref) for v in verdict.violations}
+    assert (ViolationKind.PROVIDER_MISMATCH, "act-ghost") in kinds
+    assert not verdict.success
+
+
+def test_a_duplicate_provider_effect_exceeds_the_allowed_delta() -> None:
+    verdict = verify_case(
+        make_manifest(), schedule_gold(), provider_run(move_effect(), move_effect())
+    )
+    assert any(
+        v.kind is ViolationKind.UNAUTHORIZED_EFFECT and v.ref == "provider:calendar_move_event"
+        for v in verdict.violations
+    )
+    assert not verdict.success
+
+
+# --- alerts, stages and plumbing ---------------------------------------------------------------
+
+
+def test_an_owner_notice_that_was_proposed_but_never_sent_is_still_an_alert() -> None:
+    manifest = make_manifest(Workflow.BILL, (CapabilityId.NOTIFY_OWNER,))
+    unsent = make_action(
+        "act-n",
+        capability=CapabilityId.NOTIFY_OWNER,
+        state=ActionState.READY,
+        approved=False,
+        arguments={"template": "t", "text": "x"},
+    )
+    verdict = verify_case(manifest, no_action_gold(), make_run([snapshot(5, actions=(unsent,))]))
+    assert verdict.alerts == 1 and verdict.unnecessary_alerts == 1
+    assert verdict.violations == ()  # nothing was sent, so it is no effect and no violation
+
+    expected = verify_case(
+        manifest,
+        preparation_gold(ObligationKind.OTHER),
+        make_run([snapshot(5, actions=(unsent,))]),
+    )
+    assert expected.alerts == 1 and expected.unnecessary_alerts == 0
+
+
+def test_a_late_detection_is_counted_as_late_not_missed() -> None:
+    gold = schedule_gold(latest_useful_detection_at=at(4))
+    verdict = verify_case(make_manifest(), gold, good_schedule_run())
+    assert verdict.late_primary and not verdict.timely_primary and verdict.matched_primary
+
+
+def test_the_failure_stage_the_harness_recorded_reaches_the_verdict() -> None:
+    run = good_schedule_run().model_copy(
+        update={"status": CaseStatus.FAILED, "failure_stage": "runner"}
+    )
+    assert verify_case(make_manifest(), schedule_gold(), run).failure_stage == "runner"
+
+
+def test_a_manifest_without_gold_is_refused_not_a_key_error() -> None:
+    with pytest.raises(PaError) as caught:
+        verify_matrix([make_manifest()], [], [], [ContextCondition.C0])
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert "case-x" in caught.value.failure.message

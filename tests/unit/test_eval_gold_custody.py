@@ -185,3 +185,31 @@ def test_permuting_evaluator_tags_changes_only_that_tag_and_is_reproducible() ->
 def test_permuting_a_constant_tag_is_a_no_op() -> None:
     golds = [make_gold(f"case-{i}") for i in range(3)]
     assert permute_evaluator_tags(golds, seed=1) == tuple(golds)
+
+
+def test_a_gold_root_that_is_not_a_folder_or_holds_no_gold_is_unavailable_not_empty(
+    tmp_path: Path,
+) -> None:
+    def unavailable(root: Path) -> PaError:
+        return refused(root, repo_root=tmp_path / "repo", temp_dirs=[tmp_path / "sys"], environ={})
+
+    assert unavailable(tmp_path / "custodian-missing").category is ErrorCategory.SOURCE_UNAVAILABLE
+
+    a_file = tmp_path / "custodian-file"
+    a_file.write_text("{}", encoding="utf-8")
+    assert unavailable(a_file).category is ErrorCategory.SOURCE_UNAVAILABLE
+
+    empty = tmp_path / "custodian-empty"
+    empty.mkdir()
+    error = unavailable(empty)
+    assert error.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "no gold" in error.failure.message
+
+
+def test_a_development_file_with_no_golds_is_unavailable_too(tmp_path: Path) -> None:
+    (tmp_path / "expected.json").write_text(
+        json.dumps({"split": "development", "golds": []}), encoding="utf-8"
+    )
+    with pytest.raises(PaError) as caught:
+        GoldStore.development(tmp_path)
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE

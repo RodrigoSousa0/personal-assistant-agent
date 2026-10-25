@@ -134,8 +134,10 @@ def test_c0_audit_flags_a_profile_item_and_a_profile_hash() -> None:
 
 
 def test_c0_audit_flags_a_selection_that_carries_history_or_a_profile() -> None:
-    # The core record refuses to build this; the audit must still catch it if it is built
-    # around the validators (a corrupted or replayed capture).
+    # The core record refuses to build this, and so does a validated StageProvenance (which
+    # revalidates the selection it holds). A real capture can therefore never contain such a
+    # selection; the audit must still catch one that is built around every validator (a
+    # corrupted or replayed capture), so both records are constructed without validation.
     leaky = ContextSelection.model_construct(
         owner_id=OWNER,
         owner_epoch=0,
@@ -147,7 +149,16 @@ def test_c0_audit_flags_a_selection_that_carries_history_or_a_profile() -> None:
         history=(excerpt("evt_old"),),
         profile=profile(),
     )
-    found = audit_condition(C0, provenance(C0, selection=leaky))
+    capture = StageProvenance.model_construct(
+        stage="triage",
+        condition=C0,
+        trigger_event_ids=("evt_trigger",),
+        selection=leaky,
+        trace=None,
+        components=(),
+        profile_hash=None,
+    )
+    found = audit_condition(C0, capture)
     assert any("historical evidence" in line for line in found)
     assert any("holds a profile" in line for line in found)
 
@@ -266,3 +277,25 @@ def test_b0_to_b3_share_one_profile_hash_and_c0_has_none() -> None:
 
     leaked = {C0: [provenance(C0, profile_hash=one)], B0: [provenance(B0, profile_hash=one)]}
     assert any("C0 request carries a profile" in line for line in audit_frozen_profile(leaked))
+
+
+def test_c0_must_not_be_offered_a_retrieval_tool_and_b0_b2_no_temporal_one() -> None:
+    for name in ("search_history", "evidence_search", "memory_recall", "fact_lookup"):
+        offered = provenance(C0, component(ComponentKind.TOOL_DESCRIPTION, name))
+        found = audit_condition(C0, offered)
+        assert len(found) == 1 and f"tool {name}" in found[0], name
+
+    historical = component(ComponentKind.TOOL_DESCRIPTION, "search_history")
+    temporal = component(ComponentKind.TOOL_DESCRIPTION, "temporal_query")
+    for condition in (B0, B1, B2, B3):  # history retrieval is the baseline, in every B
+        assert audit_condition(condition, provenance(condition, historical)) == ()
+    for condition in (B0, B2):  # a temporal projection tool is B1/B3 only
+        assert audit_condition(condition, provenance(condition, temporal)) != ()
+    for condition in (B1, B3):
+        assert audit_condition(condition, provenance(condition, temporal)) == ()
+
+
+def test_the_current_calendar_and_context_tools_are_not_retrieval_tools() -> None:
+    for name in ("current_context", "schedule_candidates", "calendar.read", "owner_notice"):
+        clean = provenance(C0, component(ComponentKind.TOOL_DESCRIPTION, name))
+        assert audit_condition(C0, clean) == (), name

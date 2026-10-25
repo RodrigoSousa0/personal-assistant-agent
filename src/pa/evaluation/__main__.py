@@ -12,7 +12,12 @@ from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore, find_repository_root
 from pa.evaluation.harness import abstaining_runner, check_case_sources, run_matrix
-from pa.evaluation.manifest import CaseGold, freeze, load_manifest_file
+from pa.evaluation.manifest import (
+    CaseGold,
+    FrozenManifest,
+    freeze,
+    load_manifest_file,
+)
 from pa.evaluation.report import build_report, render_markdown
 from pa.evaluation.splits import validate_splits
 from pa.evaluation.verifiers import verify_matrix
@@ -41,6 +46,17 @@ def _default_development_dir() -> Path:
     return root / "sim" / "development"
 
 
+def _load_frozen(path: Path | None) -> FrozenManifest | None:
+    if path is None:
+        return None
+    try:
+        return FrozenManifest.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, f"cannot read the frozen manifest {path.name}"
+        ) from exc
+
+
 def validate(directory: Path) -> int:
     """Check a manifest folder: schema, source hashes, isolation rules and the frozen hash.
 
@@ -52,6 +68,8 @@ def validate(directory: Path) -> int:
     if (directory / DEVELOPMENT_EXPECTATIONS).is_file():
         golds = GoldStore.development(directory).all()
     problems = list(validate_splits(manifests, golds, enforce_totals=False))
+    if not manifests:
+        problems.append("the manifest file holds no cases")
     if not golds:
         # Hidden splits keep their gold with the custodian: absence is expected, not a defect.
         problems = [p for p in problems if not p.endswith("has no gold")]
@@ -68,7 +86,11 @@ def validate(directory: Path) -> int:
     return 1 if problems else 0
 
 
-def dev_report(workdir: Path, development_dir: Path | None = None) -> int:
+def dev_report(
+    workdir: Path,
+    development_dir: Path | None = None,
+    frozen: FrozenManifest | None = None,
+) -> int:
     """Run the development cases under all five conditions with the abstaining control runner
     and print the table. A real runner plugs in through `run_matrix`; this is the control."""
     directory = development_dir or _default_development_dir()
@@ -77,7 +99,9 @@ def dev_report(workdir: Path, development_dir: Path | None = None) -> int:
     chats = {
         m.case_id: load_fixture(directory / SOURCES_DIR / f"{m.case_id}.json") for m in manifests
     }
-    result = run_matrix(manifests, CONDITIONS, abstaining_runner, workdir=workdir, chats=chats)
+    result = run_matrix(
+        manifests, CONDITIONS, abstaining_runner, workdir=workdir, chats=chats, frozen=frozen
+    )
     verdicts = verify_matrix(manifests, golds, result.runs, CONDITIONS)
     report = build_report(verdicts, CONDITIONS, not_admitted=result.not_admitted)
     _say(render_markdown(report))
@@ -92,11 +116,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = commands.add_parser("dev-report", help="run the development cases with the control")
     report.add_argument("workdir", type=Path)
     report.add_argument("--development-dir", type=Path, default=None)
+    report.add_argument(
+        "--frozen",
+        type=Path,
+        default=None,
+        help="a FrozenManifest JSON file; the cases are verified against it before any run",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
             return validate(args.directory)
-        return dev_report(args.workdir, args.development_dir)
+        return dev_report(args.workdir, args.development_dir, _load_frozen(args.frozen))
     except PaError as exc:
         _say(f"error: {exc}")
         return 1

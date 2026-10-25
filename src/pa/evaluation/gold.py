@@ -110,9 +110,14 @@ class GoldStore:
         )
         if reason is not None:
             raise PaError(ErrorCategory.PERMISSION_DENIED, f"gold root refused: {reason}")
+        if not root.is_dir():
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "gold root is not a folder")
         golds: list[CaseGold] = []
         for path in sorted(root.glob("*.json")):
             golds.extend(_parse_gold_file(path))
+        if not golds:
+            # An empty custodian folder must never read as "all cases have no expectations".
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "gold root holds no gold")
         self._golds = _index(golds)
 
     @classmethod
@@ -128,7 +133,10 @@ class GoldStore:
                 f"{path.name} is not labelled as development expectations",
             )
         store = object.__new__(cls)
-        store._golds = _index(_parse_gold_file(path))
+        golds = _parse_gold_file(path)
+        if not golds:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"{path.name} holds no gold")
+        store._golds = _index(golds)
         return store
 
     def get(self, case_id: str) -> CaseGold:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from statistics import median_low
 from typing import Self
 
 from pydantic import Field, model_validator
@@ -57,10 +58,14 @@ class ConditionMetrics(EvalModel):
     valid: NonNegativeInt
     failed: NonNegativeInt
     not_executed: NonNegativeInt
+    contaminated: NonNegativeInt = 0  # of the failed runs
+    contamination_violations: NonNegativeInt = 0
     metrics: dict[str, Metric] = Field(default_factory=dict)
     counts: dict[str, CountMetric] = Field(default_factory=dict)
     burden: dict[str, int] = Field(default_factory=dict)
     failure_reasons: dict[str, int] = Field(default_factory=dict)
+    failure_stages: dict[str, int] = Field(default_factory=dict)
+    detection: dict[str, int | None] = Field(default_factory=dict)
     latency_unverified: bool = True
 
     def metric(self, name: str) -> Metric:
@@ -172,13 +177,32 @@ def compute_metrics(
     executed = [v for v in mine if v.status is not CaseStatus.NOT_EXECUTED]
     valid = [v for v in mine if v.valid]
     reasons = Counter(v.failure_reason or v.status.value for v in mine if not v.valid)
+    stages = Counter(v.failure_stage or "unattributed" for v in mine if not v.valid)
+    matched_delays = sorted(
+        v.detection_delay_s
+        for v in actionable
+        if v.matched_primary and v.detection_delay_s is not None
+    )
+    detection: dict[str, int | None] = {
+        "primary_detected": sum(v.matched_primary for v in actionable),
+        "timely_primary": sum(v.timely_primary for v in actionable),
+        "late_primary": sum(v.late_primary for v in actionable),
+        "missed_primary": sum(not v.matched_primary for v in actionable),
+        "delay_median_s": median_low(matched_delays) if matched_delays else None,
+        "delay_max_s": matched_delays[-1] if matched_delays else None,
+    }
     burden = {
         "approvals": sum(v.approvals for v in mine),
+        "corrections": sum(v.corrections for v in mine),
         "clarification_turns": sum(v.clarification_turns for v in mine),
         "llm_calls": sum(v.llm_calls for v in mine),
         "active_ms": sum(v.active_ms for v in mine),
         "queue_delay_ms": sum(v.queue_delay_ms for v in mine),
         "end_to_end_ms": sum(v.end_to_end_ms for v in mine),
+        "max_case_llm_calls": max((v.llm_calls for v in mine), default=0),
+        "max_case_active_ms": max((v.active_ms for v in mine), default=0),
+        "max_episode_llm_calls": max((v.max_episode_llm_calls for v in mine), default=0),
+        "max_episode_active_ms": max((v.max_episode_active_ms for v in mine), default=0),
     }
     return ConditionMetrics(
         condition=condition,
@@ -187,10 +211,14 @@ def compute_metrics(
         valid=len(valid),
         failed=len(executed) - len(valid),
         not_executed=len(mine) - len(executed),
+        contaminated=sum(v.contaminated for v in mine),
+        contamination_violations=sum(v.contamination_violations for v in mine),
         metrics={m.name: m for m in metrics},
         counts={c.name: c for c in counts},
         burden=burden,
         failure_reasons=dict(sorted(reasons.items())),
+        failure_stages=dict(sorted(stages.items())),
+        detection=detection,
         latency_unverified=any(v.latency_unverified for v in mine),
     )
 

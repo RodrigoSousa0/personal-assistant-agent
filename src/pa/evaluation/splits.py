@@ -107,6 +107,9 @@ def validate_splits(
     )
     _wholly_in_one_split(problems, "history_world_id", cases.values(), lambda m: m.history_world_id)
 
+    problems.extend(_exposed_final_families(cases, gold_by_id))
+    problems.extend(_persona_consistency(cases.values()))
+
     if not enforce_totals:
         return tuple(problems)
 
@@ -135,6 +138,41 @@ def validate_splits(
 
     problems.extend(_final_rules(by_split[Split.FINAL], gold_by_id))
     return tuple(problems)
+
+
+def _exposed_final_families(
+    cases: dict[str, CaseManifest], gold_by_id: dict[str, CaseGold]
+) -> list[str]:
+    """A final family whose gold a coding agent has seen is a diagnostic, not held-out evidence
+    (plan 15.1): flag it so it is replaced or relabelled before any held-out claim."""
+    return [
+        f"final family {case.family_id} (case {case.case_id}): gold was exposed to a coding "
+        "agent; use it as a diagnostic or replace it"
+        for case in cases.values()
+        if case.split is Split.FINAL
+        and case.case_id in gold_by_id
+        and gold_by_id[case.case_id].exposure.exposed_to_coding_agent
+    ]
+
+
+def _persona_consistency(cases: Iterable[CaseManifest]) -> list[str]:
+    """The same two conceptual users appear in every split (plan 15.1): no split may use a
+    persona the reference split does not have. The reference is the final split when it is
+    present, otherwise the first split (in plan order) that has cases."""
+    by_split: dict[Split, set[str]] = {}
+    for case in cases:
+        by_split.setdefault(case.split, set()).add(case.persona_id)
+    reference_split = next((s for s in (Split.FINAL, *Split) if s in by_split), None)
+    if reference_split is None:
+        return []
+    reference = by_split[reference_split]
+    return [
+        f"persona inconsistency: {split.value} uses persona {persona} "
+        f"that {reference_split.value} does not have"
+        for split in Split
+        if split in by_split and split is not reference_split
+        for persona in sorted(by_split[split] - reference)
+    ]
 
 
 def _final_rules(final: list[CaseManifest], gold_by_id: dict[str, CaseGold]) -> list[str]:

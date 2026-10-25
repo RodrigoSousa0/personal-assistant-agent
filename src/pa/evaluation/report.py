@@ -22,7 +22,16 @@ STATIC_LIMITATIONS = (
     "B3-C0 is a combined contrast (memory plus procedure), not a pure temporal-memory effect; "
     "B0 is a retrieval baseline, never a no-memory condition.",
     "Simulated intervention counts and virtual times are not measured user time or latency.",
-    "Failed, timed-out and never-started runs stay in every intended denominator.",
+    "Failed, timed-out, contaminated and never-started runs stay in every intended denominator.",
+    "Gateway rows (actions, approvals, receipts) are written by the system under test: the "
+    "verifiers never trust a planner claim, but a fake provider log can only cross-check "
+    "the rows when the runner supplies one.",
+    "Embedding calls and dispatch time are not captured; only model calls, active time, "
+    "queue delay and end-to-end time are.",
+    "Exogenous closure (a bill paid outside the assistant) is not recognised yet: no bill "
+    "verifier exists (D6.4 closes meetings on calendar read-back only), so exogenous "
+    "recognition is expected to read zero until the integration owner decides how "
+    "exogenous receipts are stored (nullable action_id or a separate table).",
 )
 
 
@@ -84,12 +93,14 @@ def _contrast_rows(table: ContrastTable) -> list[str]:
 
 def render_markdown(report: ReportTable) -> str:
     lines = ["## Execution counts", ""]
-    lines.append("| Condition | Planned | Executed | Valid | Failed | Not executed |")
-    lines.append("|---|---:|---:|---:|---:|---:|")
+    lines.append(
+        "| Condition | Planned | Executed | Valid | Failed | Not executed | Contaminated |"
+    )
+    lines.append("|---|---:|---:|---:|---:|---:|---:|")
     for row in report.conditions:
         lines.append(
             f"| {row.condition.value} | {row.planned} | {row.executed} | {row.valid} "
-            f"| {row.failed} | {row.not_executed} |"
+            f"| {row.failed} | {row.not_executed} | {row.contaminated} |"
         )
     names = list(report.conditions[0].metrics) if report.conditions else []
     lines += ["", "## Metrics (numerator/denominator)", ""]
@@ -98,6 +109,21 @@ def render_markdown(report: ReportTable) -> str:
     for name in names:
         cells = " | ".join(_cell(r.metrics[name]) for r in report.conditions)
         lines.append(f"| {name} | {cells} |")
+    lines += ["", "## Detection and failure detail", ""]
+    lines.append("| Condition | Detected | Timely | Late | Missed | Delay median s | Delay max s |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|")
+    for row in report.conditions:
+        d = row.detection
+        median = "-" if d.get("delay_median_s") is None else str(d["delay_median_s"])
+        longest = "-" if d.get("delay_max_s") is None else str(d["delay_max_s"])
+        lines.append(
+            f"| {row.condition.value} | {d.get('primary_detected')} | {d.get('timely_primary')} "
+            f"| {d.get('late_primary')} | {d.get('missed_primary')} | {median} | {longest} |"
+        )
+    lines.append("")
+    for row in report.conditions:
+        stages = ", ".join(f"{k}: {v}" for k, v in row.failure_stages.items()) or "none"
+        lines.append(f"- {row.condition.value} failure stages: {stages}")
     count_names = list(report.conditions[0].counts) if report.conditions else []
     lines += ["", "## Counts (events / cases / opportunities)", ""]
     lines.append("| Count | " + " | ".join(r.condition.value for r in report.conditions) + " |")

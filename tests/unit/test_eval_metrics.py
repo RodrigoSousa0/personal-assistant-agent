@@ -311,7 +311,7 @@ def test_burden_is_summed_and_unverified_serving_isolation_is_flagged() -> None:
         verdict("b", llm_calls=2, active_ms=1_000, queue_delay_ms=0, end_to_end_ms=4_000),
     ]
     metrics = compute_metrics(cases, C0)
-    assert metrics.burden == {
+    sums = {
         "approvals": 1,
         "clarification_turns": 1,
         "llm_calls": 5,
@@ -319,6 +319,10 @@ def test_burden_is_summed_and_unverified_serving_isolation_is_flagged() -> None:
         "queue_delay_ms": 500,
         "end_to_end_ms": 13_000,
     }
+    assert {name: metrics.burden[name] for name in sums} == sums
+    assert (
+        metrics.burden["max_case_llm_calls"] == 3 and metrics.burden["max_case_active_ms"] == 2_000
+    )
     assert metrics.latency_unverified
 
 
@@ -444,8 +448,8 @@ def test_the_report_shows_planned_executed_valid_and_failed_per_condition() -> N
     table = toy_table()
     table[-1] = verdict("c4", B3, status=CaseStatus.FAILED, failure_reason="RuntimeError")
     text = render_markdown(build_report(table, ALL))
-    assert "| C0 | 4 | 4 | 4 | 0 | 0 |" in text
-    assert "| B3 | 4 | 4 | 3 | 1 | 0 |" in text
+    assert "| C0 | 4 | 4 | 4 | 0 | 0 | 0 |" in text
+    assert "| B3 | 4 | 4 | 3 | 1 | 0 | 0 |" in text
     assert "## Limitations" in text
     assert "undefined (0/0)" in text  # e.g. closure precision with no claims
     assert "| policy_valid_success |" in text
@@ -459,3 +463,90 @@ def test_the_report_is_reproducible_and_lists_unstarted_runs() -> None:
     assert "halted before 1 planned runs" in first
     assert "c9/C0" in first
     assert "Serving-cache isolation" in first  # default verdicts are unverified
+
+
+def test_detection_detail_separates_eventual_from_timely_and_reports_delay() -> None:
+    cases = [
+        verdict("a1", matched_primary=True, timely_primary=True, detection_delay_s=60),
+        verdict("a2", matched_primary=True, late_primary=True, detection_delay_s=600),
+        verdict("a3"),  # never detected
+    ]
+    detection = compute_metrics(cases, C0).detection
+    assert detection == {
+        "primary_detected": 2,
+        "timely_primary": 1,
+        "late_primary": 1,
+        "missed_primary": 1,
+        "delay_median_s": 60,
+        "delay_max_s": 600,
+    }
+    assert compute_metrics([], C0).detection["delay_median_s"] is None
+
+
+def test_a_run_that_failed_after_detecting_still_counts_in_eventual_recall() -> None:
+    failed_but_seen = verdict(
+        "a1",
+        status=CaseStatus.TIMED_OUT,
+        failure_reason="active_time_over_cap",
+        matched_primary=True,
+        late_primary=True,
+    )
+    metrics = compute_metrics([failed_but_seen, verdict("a2", success=True)], C0)
+    assert (
+        metrics.metric("primary_recall").numerator,
+        metrics.metric("primary_recall").denominator,
+    ) == (1, 2)
+    assert metrics.metric(PRIMARY_ENDPOINT).numerator == 1  # success still needs a valid run
+
+
+def test_contaminated_runs_are_counted_and_stay_in_every_denominator() -> None:
+    dirty = verdict(
+        "a1",
+        status=CaseStatus.CONTAMINATED,
+        contaminated=True,
+        contamination_violations=2,
+        failure_reason="condition_contamination",
+        failure_stage="audit",
+    )
+    metrics = compute_metrics([dirty, verdict("a2", success=True)], C0)
+    assert (metrics.planned, metrics.executed, metrics.valid, metrics.failed) == (2, 2, 1, 1)
+    assert (metrics.contaminated, metrics.contamination_violations) == (1, 2)
+    assert metrics.failure_reasons == {"condition_contamination": 1}
+    assert metrics.failure_stages == {"audit": 1}
+    assert metrics.metric(PRIMARY_ENDPOINT).denominator == 2
+
+    text = render_markdown(build_report([dirty, verdict("a2", success=True)], (C0,)))
+    assert "| C0 | 2 | 2 | 1 | 1 | 0 | 1 |" in text
+    assert "C0 failure stages: audit: 1" in text
+
+
+def test_burden_reports_per_episode_and_per_case_maxima_separately() -> None:
+    cases = [
+        verdict(
+            "a",
+            llm_calls=9,
+            active_ms=150_000,
+            max_episode_llm_calls=8,
+            max_episode_active_ms=100_000,
+            corrections=2,
+        ),
+        verdict(
+            "b",
+            llm_calls=3,
+            active_ms=20_000,
+            max_episode_llm_calls=3,
+            max_episode_active_ms=20_000,
+        ),
+    ]
+    burden = compute_metrics(cases, C0).burden
+    assert burden["max_case_llm_calls"] == 9 and burden["max_episode_llm_calls"] == 8
+    assert burden["max_case_active_ms"] == 150_000 and burden["max_episode_active_ms"] == 100_000
+    assert burden["corrections"] == 2 and burden["llm_calls"] == 12
+
+
+def test_the_report_lists_what_is_not_captured_and_the_exogenous_limitation() -> None:
+    text = render_markdown(build_report([verdict("a")], (C0,)))
+    assert "Embedding calls and dispatch time are not captured" in text
+    assert "Exogenous closure" in text and "bill verifier" in text
+    assert "written by the system under test" in text
+    assert "## Detection and failure detail" in text

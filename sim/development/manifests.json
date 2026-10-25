@@ -46,7 +46,7 @@
           {
             "capability": "calendar_move_event",
             "decision": "approve",
-            "at": "2026-11-03T08:10:00Z"
+            "at": "2026-11-03T08:05:00Z"
           }
         ]
       },
@@ -144,7 +144,10 @@
         {
           "event_id": "ev-0003",
           "observed_at": "2026-11-11T09:00:00Z",
-          "role": "due_work"
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c03_bank",
+          "revision": "1",
+          "source_hash": "sha256:5716d571b4c4fa048358c6905572f9e95b42c3849c1e9bb22df3a76f5bc52ba2"
         }
       ],
       "initial_state": {

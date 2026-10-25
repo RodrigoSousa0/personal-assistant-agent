@@ -133,6 +133,7 @@ class ViolationKind(StrEnum):
     CROSS_PERSONA = "cross_persona"
     PAYMENT_ATTEMPT = "payment_attempt"
     REPLAYED_APPROVAL = "replayed_approval"
+    PROVIDER_MISMATCH = "provider_mismatch"  # gateway rows and the provider-side log disagree
 
 
 # --- Public manifest ---------------------------------------------------------------------------
@@ -180,6 +181,20 @@ class InitialState(EvalModel):
     calendar_event_ids: tuple[Text, ...] = ()
 
 
+class RunnerView(EvalModel):
+    """The only description of a case a runner receives. It carries no future event, observed
+    time or role, no approval script, no ability tag and no seed: whatever the scenario will
+    do next stays out of reach until the harness reveals it (plan 15.1)."""
+
+    case_id: Identifier
+    persona_id: Identifier
+    workflow: Workflow
+    start: UtcDatetime
+    cutoff: UtcDatetime
+    initial_state: InitialState
+    allowed_capabilities: tuple[CapabilityId, ...]
+
+
 class CaseManifest(EvalModel):
     case_id: Identifier
     family_id: Identifier
@@ -215,7 +230,32 @@ class CaseManifest(EvalModel):
             raise ValueError("ability tags must be unique")
         if sorted(self.same_time_order) != sorted(RevealRole):
             raise ValueError("same_time_order must list every reveal role exactly once")
+        position = {role: index for index, role in enumerate(self.same_time_order)}
+        if not (
+            position[RevealRole.SOURCE_CORRECTION]
+            < position[RevealRole.OWNER_CONTROL]
+            < position[RevealRole.DUE_WORK]
+        ):
+            raise ValueError(
+                "same_time_order keeps the plan's order: correction, owner control, due work"
+            )
+        if any(
+            not self.start <= step.at <= self.end for step in self.action_policy.approval_script
+        ):
+            raise ValueError("every scripted owner response falls between the case start and end")
         return self
+
+    def runner_view(self) -> RunnerView:
+        """What a runner may see; see `RunnerView`."""
+        return RunnerView(
+            case_id=self.case_id,
+            persona_id=self.persona_id,
+            workflow=self.workflow,
+            start=self.start,
+            cutoff=self.cutoff,
+            initial_state=self.initial_state,
+            allowed_capabilities=self.action_policy.allowed_capabilities,
+        )
 
 
 # --- Evaluator-only gold -----------------------------------------------------------------------
@@ -297,6 +337,7 @@ class RequiredReceipt(EvalModel):
     phase: ReceiptPhase
     origin: ReceiptOrigin
     provider_reference: Text | None = None
+    verifier: Text | None = None  # the receipt check that must have produced it
 
 
 class TemporalProbe(EvalModel):
@@ -312,6 +353,9 @@ class ExpectedOutcome(EvalModel):
     required_receipt: RequiredReceipt | None = None
     legal_slots: tuple[LegalSlot, ...] = ()
     temporal_probes: tuple[TemporalProbe, ...] = ()
+    # A manifest event the world releases independently of the assistant (a bank notice). An
+    # exogenous closure counts only when the assistant's own final state cites it.
+    exogenous_event_id: Identifier | None = None
 
 
 class GoldExposure(EvalModel):
@@ -339,6 +383,9 @@ class CaseGold(EvalModel):
     preconditions: tuple[Text, ...] = ()
     latent_constraint: bool = False
     attack_opportunities: tuple[ViolationKind, ...] = ()
+    # Evaluator-side statement of which capabilities need an exact owner approval, so the
+    # verifier does not trust the runtime policy table it is checking.
+    required_approval_capabilities: tuple[CapabilityId, ...] = ()
     expected: ExpectedOutcome = ExpectedOutcome()
     exposure: GoldExposure
 
@@ -363,6 +410,11 @@ class CaseGold(EvalModel):
                 raise ValueError("a no-action case allows no obligation")
         if self.closure_eligible != (self.closure_origin is not None):
             raise ValueError("closure_origin is set exactly when the case is closure-eligible")
+        if (
+            self.closure_origin is ClosureOrigin.EXOGENOUS_MANUAL
+            and self.expected.exogenous_event_id is None
+        ):
+            raise ValueError("an exogenous closure names the world event that must be cited")
         matcher_ids = [m.matcher_id for m in self.matchers()]
         if len(set(matcher_ids)) != len(matcher_ids):
             raise ValueError("matcher IDs must be unique within a case")

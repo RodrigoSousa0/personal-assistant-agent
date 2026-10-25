@@ -324,3 +324,37 @@ def test_a_partial_layout_passes_the_structural_rules_when_totals_are_not_enforc
     manifests, golds = _small_split(Split.DEVELOPMENT, 1)
     assert validate_splits(manifests[:4], golds[:4], enforce_totals=False) == ()
     assert has(validate_splits(manifests[:4], golds[:4]), "development: 4 cases, expected 16")
+
+
+def test_a_final_family_whose_gold_a_coding_agent_saw_is_flagged() -> None:
+    manifests, golds = valid_layout()
+    position = first_index(manifests, Split.FINAL)
+    family = manifests[position].family_id
+    seen = golds[position].exposure.model_copy(update={"exposed_to_coding_agent": True})
+    replace_gold(golds, position, exposure=seen)
+    found = validate_splits(manifests, golds)
+    assert has(found, f"final family {family}")
+    assert has(found, "gold was exposed to a coding agent")
+
+    # Development gold is visible to both partners by design, so exposure there is no finding.
+    manifests, golds = valid_layout()
+    position = first_index(manifests, Split.DEVELOPMENT)
+    seen = golds[position].exposure.model_copy(update={"exposed_to_coding_agent": True})
+    replace_gold(golds, position, exposure=seen)
+    assert validate_splits(manifests, golds) == ()
+
+
+def test_every_split_must_use_the_same_conceptual_users_as_the_final_split() -> None:
+    def stray(manifests: list[CaseManifest], golds: list[CaseGold]) -> None:
+        replace_case(manifests, first_index(manifests, Split.PILOT), persona_id="persona-c")
+
+    found = problems(stray)
+    assert has(found, "persona inconsistency: pilot uses persona persona-c that final does not")
+
+
+def test_persona_consistency_also_applies_to_a_partial_layout() -> None:
+    manifests, golds = _small_split(Split.DEVELOPMENT, 1)
+    other, other_golds = _small_split(Split.PROMOTION, 101)
+    other = [m.model_copy(update={"persona_id": "persona-z"}) for m in other]
+    found = validate_splits(manifests + other, golds + other_golds, enforce_totals=False)
+    assert has(found, "persona inconsistency")

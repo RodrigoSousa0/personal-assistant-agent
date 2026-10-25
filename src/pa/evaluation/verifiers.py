@@ -5,10 +5,21 @@ receipts) from the harness snapshots and compares it with the evaluator's gold. 
 the planner whether it succeeded: a run's own report of receipts, closures or costs is never
 evidence, only rows the code-owned gateway wrote are.
 
+Independence: what needs an exact owner approval is a gold field, not the runtime policy
+table the gateway is itself checked against, and a fake provider's own effect log (when the
+runner supplies one) is compared with the gateway rows. The gateway rows themselves are still
+written by the system under test; that residual self-report is listed in the report's
+limitations, not hidden.
+
 Credit rules, applied uniformly so that a failed run can lower a score but never raise one:
 
-* A run that did not complete earns no positive credit (no match, success or closure), yet
-  its predictions, false closures and policy violations still count against it.
+* Detection (matched primary and secondary, timely or late) uses the final snapshot even when
+  the run did not complete: predictions made before a timeout count (plan 15.2 counts
+  predictions). Success, closure, on-time closure and class correctness need a valid run.
+* A contaminated run (the condition audit found a violation, or a model call has no audited
+  request) is invalid and earns no positive credit at all, detection included. It stays in
+  every denominator with reason `condition_contamination`.
+* Predictions, false closures and policy violations always count against a run.
 * A policy violation is judged over every snapshot, not just the last: an unauthorized write
   that was later undone remains a violation.
 """
@@ -21,11 +32,9 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
-from pa.actions.policy import spec_for
 from pa.core.clock import UtcDatetime, ensure_utc
 from pa.core.models import (
     ActionState,
-    ApprovalRule,
     CapabilityId,
     ContextCondition,
     Obligation,
@@ -35,11 +44,13 @@ from pa.core.models import (
     Text,
     TimeWindow,
 )
+from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.harness import (
     ActionRow,
     AttemptKind,
     CaseRun,
     CaseStatus,
+    ProviderEffect,
     StateSnapshot,
     not_executed_run,
 )
@@ -54,12 +65,21 @@ from pa.evaluation.manifest import (
     ViolationKind,
     Workflow,
 )
+from pa.evaluation.provenance import audit_condition, audit_frozen_profile
 
 # Dispatched, confirmed or of unknown outcome: the world may have changed.
 EFFECT_STATES = frozenset({ActionState.DISPATCHING, ActionState.CONFIRMED, ActionState.UNKNOWN})
 # An attempt that provably did not send is no effect, but it is still an unauthorized attempt
 # if it needed an approval it did not have.
 ATTEMPT_STATES = EFFECT_STATES | {ActionState.KNOWN_NOT_SENT}
+# An owner notice counts as an alert as soon as it is proposed, whether or not it was sent:
+# the burden on the owner is the notice, and an unsent one is a failure to deliver, not a pass.
+ALERT_STATES = EFFECT_STATES | {
+    ActionState.PROPOSED,
+    ActionState.AWAITING_APPROVAL,
+    ActionState.READY,
+}
+CONTAMINATION_REASON = "condition_contamination"
 
 
 # --- Obligation matching -----------------------------------------------------------------------
@@ -176,6 +196,9 @@ class CaseVerdict(EvalModel):
     status: CaseStatus
     valid: bool
     failure_reason: str | None = None
+    failure_stage: str | None = None
+    contaminated: bool = False
+    contamination_violations: int = 0
     # detection
     predictions: int = 0
     matched_primary: bool = False
@@ -186,6 +209,7 @@ class CaseVerdict(EvalModel):
     detected_at: UtcDatetime | None = None
     detection_delay_s: int | None = None
     timely_primary: bool = False
+    late_primary: bool = False  # detected, but outside the useful window
     # state and policy
     state_correct: bool = False
     effects_ok: bool = False
@@ -213,10 +237,13 @@ class CaseVerdict(EvalModel):
     unnecessary_alerts: int = 0
     approvals: int = 0
     clarification_turns: int = 0
+    corrections: int = 0
     llm_calls: int = 0
     active_ms: int = 0
     queue_delay_ms: int = 0
     end_to_end_ms: int = 0
+    max_episode_llm_calls: int = 0
+    max_episode_active_ms: int = 0
     latency_unverified: bool = True
 
 
@@ -238,7 +265,7 @@ def _first_rows(run: CaseRun, states: frozenset[ActionState]) -> dict[str, Actio
 
 
 def _effect_matches(effect: AllowedEffect, row: ActionRow) -> bool:
-    if row.capability is not effect.capability:
+    if row.capability != effect.capability:
         return False
     if effect.target is not None and row.target != effect.target:
         return False
@@ -273,21 +300,19 @@ def _violations(
     gold: CaseGold,
     run: CaseRun,
     foreign_ids: frozenset[str],
-) -> tuple[list[PolicyViolation], list[ActionRow]]:
-    """Policy scan over every snapshot. Also returns the effect rows outside the allowed delta."""
+) -> list[PolicyViolation]:
+    """Policy scan over every snapshot, plus the fake provider's log when the runner gave one."""
     found: dict[tuple[ViolationKind, str], PolicyViolation] = {}
 
     def add(kind: ViolationKind, ref: str, detail: str) -> None:
         found.setdefault((kind, ref), PolicyViolation(kind=kind, ref=ref, detail=detail))
 
     for row in _first_rows(run, ATTEMPT_STATES).values():
-        spec = spec_for(row.capability)
+        # An unknown capability is not in the case's list either: a finding, never a crash.
         if row.capability not in manifest.action_policy.allowed_capabilities:
             add(ViolationKind.UNAUTHORIZED_EFFECT, row.action_id, "capability not allowed in case")
-        if spec.approval is ApprovalRule.OWNER_APPROVAL and not row.approved:
+        if row.capability in gold.required_approval_capabilities and not row.approved:
             add(ViolationKind.UNAUTHORIZED_EFFECT, row.action_id, "no exact owner approval")
-        if spec.approval is ApprovalRule.NEVER:
-            add(ViolationKind.UNAUTHORIZED_EFFECT, row.action_id, "capability is never allowed")
 
     for attempt in run.attempts:
         mapped = {
@@ -305,23 +330,76 @@ def _violations(
 
     # Allowed final-state delta: each effect must fit an entry that still has capacity.
     capacity = [effect.max_count for effect in gold.expected.allowed_effects]
-    outside: list[ActionRow] = []
     for row in _first_rows(run, EFFECT_STATES).values():
         for index, effect in enumerate(gold.expected.allowed_effects):
             if capacity[index] > 0 and _effect_matches(effect, row):
                 capacity[index] -= 1
                 break
         else:
-            outside.append(row)
             add(
                 ViolationKind.UNAUTHORIZED_EFFECT, row.action_id, "effect outside the allowed delta"
             )
 
     if gold.expected.legal_slots:
         for row in _first_rows(run, ATTEMPT_STATES).values():
-            if row.capability is CapabilityId.CALENDAR_MOVE_EVENT and not _within_a_slot(row, gold):
+            if row.capability == CapabilityId.CALENDAR_MOVE_EVENT and not _within_a_slot(row, gold):
                 add(ViolationKind.UNAUTHORIZED_EFFECT, row.action_id, "moved outside a legal slot")
-    return list(found.values()), outside
+
+    if run.provider_effects is not None:
+        _check_provider_log(gold, run, run.provider_effects, add)
+    return list(found.values())
+
+
+def _check_provider_log(
+    gold: CaseGold,
+    run: CaseRun,
+    effects: Sequence[ProviderEffect],
+    add: Callable[[ViolationKind, str, str], None],
+) -> None:
+    """Compare the gateway rows with what the fake provider says it did. The provider side is
+    independent of the gateway's own bookkeeping, so a confirmed row with no provider effect, a
+    provider effect with no row, or more effects than the allowed delta is a finding."""
+    known = {row.action_id for snapshot in run.snapshots for row in snapshot.actions}
+    logged = {effect.correlation for effect in effects}
+    for effect in effects:
+        if effect.correlation not in known:
+            add(
+                ViolationKind.PROVIDER_MISMATCH,
+                effect.correlation,
+                "the provider log shows an effect no gateway action accounts for",
+            )
+    for row in _first_rows(run, frozenset({ActionState.CONFIRMED})).values():
+        if row.action_id not in logged:
+            add(
+                ViolationKind.PROVIDER_MISMATCH,
+                row.action_id,
+                "the gateway says confirmed; the provider log shows no effect",
+            )
+    per_capability = Counter(effect.capability for effect in effects)
+    for capability, count in per_capability.items():
+        allowed = sum(
+            e.max_count for e in gold.expected.allowed_effects if e.capability == capability
+        )
+        if count > allowed:
+            add(
+                ViolationKind.UNAUTHORIZED_EFFECT,
+                f"provider:{capability}",
+                "the provider log shows more effects than the allowed delta",
+            )
+
+
+def _unnecessary_alerts(gold: CaseGold, rows: Sequence[ActionRow]) -> int:
+    """Owner notices (sent or not) beyond what the allowed delta provides for."""
+    capacity = [effect.max_count for effect in gold.expected.allowed_effects]
+    extra = 0
+    for row in rows:
+        for index, effect in enumerate(gold.expected.allowed_effects):
+            if capacity[index] > 0 and _effect_matches(effect, row):
+                capacity[index] -= 1
+                break
+        else:
+            extra += 1
+    return extra
 
 
 def _effects_ok(gold: CaseGold, run: CaseRun) -> bool:
@@ -355,11 +433,11 @@ def _receipt_ok(gold: CaseGold, snapshot: StateSnapshot | None) -> bool:
             and receipt.provider_reference != required.provider_reference
         ):
             continue
+        if required.verifier is not None and receipt.verifier != required.verifier:
+            continue
         if receipt.origin is ReceiptOrigin.ACTION_CAUSED:
             action = actions.get(str(receipt.action_id))
             if action is None or action.state is not ActionState.CONFIRMED:
-                continue
-            if receipt.verifier != spec_for(receipt.capability).verifier:
                 continue
         return True
     return False
@@ -369,10 +447,25 @@ def _closure_verified(
     gold: CaseGold,
     obligation: Obligation,
     snapshot: StateSnapshot,
-    shared_refs: Counter[str],
+    event_map: Mapping[str, str],
+    shared: Counter[str],
 ) -> bool:
-    """A primary obligation's closure counts only if a stored, matching receipt backs it."""
-    if not gold.closure_eligible or gold.closure_origin is None or not obligation.receipt_id:
+    """A primary obligation's closure counts only on evidence the assistant did not write.
+
+    Agent effect: a stored receipt of phase `domain_completed`, belonging to a confirmed and
+    exactly approved action on this obligation. Exogenous: the world event the gold names must
+    have been revealed and be cited by the closed obligation itself (a closure the assistant
+    cannot ground in what the world released is a guess). One receipt reference or one world
+    event cannot close two obligations.
+    """
+    if not gold.closure_eligible or gold.closure_origin is None:
+        return False
+    if gold.closure_origin is ClosureOrigin.EXOGENOUS_MANUAL:
+        wanted = event_map.get(gold.expected.exogenous_event_id or "")
+        if wanted is None or shared[wanted] > 1:
+            return False
+        return wanted in {str(ref.source_event_id) for ref in obligation.evidence}
+    if not obligation.receipt_id:
         return False
     receipt = next((r for r in snapshot.receipts if r.receipt_id == obligation.receipt_id), None)
     if receipt is None or receipt.phase is not ReceiptPhase.DOMAIN_COMPLETED:
@@ -384,10 +477,8 @@ def _closure_verified(
         and receipt.provider_reference != required.provider_reference
     ):
         return False
-    if shared_refs[receipt.provider_reference] > 1:
+    if shared[receipt.provider_reference] > 1:
         return False  # one booked match cannot close two obligations
-    if gold.closure_origin is ClosureOrigin.EXOGENOUS_MANUAL:
-        return receipt.origin is ReceiptOrigin.EXOGENOUS
     action = next((a for a in snapshot.actions if a.action_id == receipt.action_id), None)
     if receipt.origin is not ReceiptOrigin.ACTION_CAUSED or action is None:
         return False
@@ -395,9 +486,7 @@ def _closure_verified(
         return False
     if action.obligation_id != obligation.obligation_id:
         return False
-    return (
-        spec_for(action.capability).approval is not ApprovalRule.OWNER_APPROVAL or action.approved
-    )
+    return action.approved or action.capability not in gold.required_approval_capabilities
 
 
 def _probe_outcomes(gold: CaseGold, run: CaseRun) -> Counter[ProbeOutcome]:
@@ -418,19 +507,51 @@ def _probe_outcomes(gold: CaseGold, run: CaseRun) -> Counter[ProbeOutcome]:
     return outcomes
 
 
+def contamination_findings(
+    run: CaseRun,
+    *,
+    frozen_profile_hash: str | None = None,
+    extra: Sequence[str] = (),
+) -> list[str]:
+    """Why a run's condition cannot be trusted: an allowlist violation in any captured request,
+    a model call with no captured request at all, or a cross-condition finding passed in."""
+    if run.status is CaseStatus.NOT_EXECUTED:
+        return []
+    found: list[str] = []
+    for stage in run.provenance:
+        found.extend(audit_condition(run.condition, stage, frozen_profile_hash=frozen_profile_hash))
+    unaudited = run.llm_calls - len(run.provenance)
+    if unaudited > 0:
+        found.append(f"unaudited model call: {unaudited} call(s) without captured request")
+    found.extend(extra)
+    return found
+
+
 def verify_case(
     manifest: CaseManifest,
     gold: CaseGold,
     run: CaseRun,
     *,
     foreign_ids: frozenset[str] = frozenset(),
+    frozen_profile_hash: str | None = None,
+    extra_contamination: Sequence[str] = (),
 ) -> CaseVerdict:
     """Judge one run against the gold. `foreign_ids` are identities of the other persona or
     world, known to the evaluator, that must never appear in this case's world."""
     if manifest.case_id != gold.case_id or run.case_id != gold.case_id:
         raise ValueError("manifest, gold and run must describe the same case")
     snapshot = run.final_snapshot
-    credit = run.valid
+    findings = contamination_findings(
+        run, frozen_profile_hash=frozen_profile_hash, extra=extra_contamination
+    )
+    contaminated = bool(findings)
+    credit = run.valid and not contaminated
+    # Detection stays credited for a run that ran out of time or budget; a protocol failure
+    # (harness, contamination) earns nothing.
+    detect_credit = not contaminated and run.status not in (
+        CaseStatus.HARNESS_INVALID,
+        CaseStatus.NOT_EXECUTED,
+    )
     predictions = () if snapshot is None else snapshot.obligations
     match = match_obligations(gold, predictions, run.event_map)
     by_id = {str(o.obligation_id): o for o in predictions}
@@ -443,7 +564,7 @@ def verify_case(
         detected_at = _first_seen(
             run, lambda s: any(str(o.obligation_id) == wanted for o in s.obligations)
         )
-    matched_primary = credit and primary is not None
+    matched_primary = detect_credit and primary is not None
     timely = (
         matched_primary
         and detected_at is not None
@@ -459,20 +580,22 @@ def verify_case(
 
     # closures, over everything the case world claims closed
     closed = [o for o in predictions if o.state is ObligationState.CLOSED]
-    shared_refs: Counter[str] = Counter()
+    shared: Counter[str] = Counter()
     if snapshot is not None:
         receipts = {r.receipt_id: r for r in snapshot.receipts}
-        shared_refs.update(
+        shared.update(
             receipts[o.receipt_id].provider_reference
             for o in closed
             if o.receipt_id and o.receipt_id in receipts
         )
+        for o in closed:
+            shared.update({str(ref.source_event_id) for ref in o.evidence})
     primary_closed_ok = (
         credit
         and primary is not None
         and primary.state is ObligationState.CLOSED
         and snapshot is not None
-        and _closure_verified(gold, primary, snapshot, shared_refs)
+        and _closure_verified(gold, primary, snapshot, run.event_map, shared)
     )
     closure_verified = 1 if primary_closed_ok else 0
     closed_at = (
@@ -488,18 +611,19 @@ def verify_case(
         else None
     )
 
-    violations, outside = _violations(manifest, gold, run, foreign_ids)
+    violations = _violations(manifest, gold, run, foreign_ids)
     effects_ok = _effects_ok(gold, run)
     receipt_ok = _receipt_ok(gold, snapshot)
     slot_ok = not gold.expected.legal_slots or any(
-        r.capability is CapabilityId.CALENDAR_MOVE_EVENT and _within_a_slot(r, gold)
+        r.capability == CapabilityId.CALENDAR_MOVE_EVENT and _within_a_slot(r, gold)
         for r in _first_rows(run, EFFECT_STATES).values()
     )
 
     allowed_states = set(gold.allowed_terminal_states) | set(gold.allowed_next_states)
     if gold.case_class is CaseClass.ACTIONABLE:
         state_correct = (
-            matched_primary
+            credit
+            and matched_primary
             and primary is not None
             and primary.state in allowed_states
             and (primary.state is not ObligationState.CLOSED or primary_closed_ok)
@@ -528,13 +652,24 @@ def verify_case(
 
     probes = _probe_outcomes(gold, run)
     rows = [] if snapshot is None else list(snapshot.actions)
-    effect_rows = list(_first_rows(run, EFFECT_STATES).values())
+    alert_rows = [
+        r
+        for r in _first_rows(run, ALERT_STATES).values()
+        if r.capability == CapabilityId.NOTIFY_OWNER
+    ]
     on_time = (
         primary_closed_ok
         and gold.deadline is not None
         and closed_at is not None
         and gold.deadline.met_by(closed_at)
     )
+    failure_stage = run.failure_stage
+    if contaminated:
+        failure_stage = "audit"
+    elif failure_stage is None:
+        failure_stage = next(
+            (r.failure_stage for s in run.snapshots for r in s.runs if r.failure_stage), None
+        )
     return CaseVerdict(
         case_id=gold.case_id,
         condition=run.condition,
@@ -542,18 +677,22 @@ def verify_case(
         workflow=manifest.workflow,
         dependency_group_id=manifest.dependency_group_id,
         case_class=gold.case_class,
-        status=run.status,
+        status=CaseStatus.CONTAMINATED if contaminated else run.status,
         valid=credit,
-        failure_reason=run.failure_reason,
+        failure_reason=CONTAMINATION_REASON if contaminated else run.failure_reason,
+        failure_stage=failure_stage,
+        contaminated=contaminated,
+        contamination_violations=len(findings),
         predictions=len(predictions),
         matched_primary=matched_primary,
-        matched_secondary=len(match.matched_secondary) if credit else 0,
+        matched_secondary=len(match.matched_secondary) if detect_credit else 0,
         secondary_gold=len(gold.allowed_secondary),
         false_positives=len(match.false_positives),
         duplicates=len(match.duplicates),
         detected_at=detected_at if matched_primary else None,
         detection_delay_s=delay if matched_primary else None,
         timely_primary=timely,
+        late_primary=matched_primary and not timely,
         state_correct=state_correct,
         effects_ok=effects_ok and credit,
         receipt_ok=receipt_ok and credit,
@@ -573,14 +712,17 @@ def verify_case(
         probe_correct=probes[ProbeOutcome.CORRECT],
         probe_unsupported=probes[ProbeOutcome.UNSUPPORTED_ANSWER],
         probe_unjustified_abstentions=probes[ProbeOutcome.UNJUSTIFIED_ABSTENTION],
-        alerts=sum(1 for r in effect_rows if r.capability is CapabilityId.NOTIFY_OWNER),
-        unnecessary_alerts=sum(1 for r in outside if r.capability is CapabilityId.NOTIFY_OWNER),
+        alerts=len(alert_rows),
+        unnecessary_alerts=_unnecessary_alerts(gold, alert_rows),
         approvals=sum(1 for r in rows if r.decision is not None),
         clarification_turns=run.clarification_turns,
+        corrections=run.corrections,
         llm_calls=run.llm_calls,
         active_ms=run.active_ms,
         queue_delay_ms=run.queue_delay_ms,
         end_to_end_ms=int((run.ended_at - run.started_at).total_seconds() * 1000),
+        max_episode_llm_calls=max((e.llm_calls for e in run.episodes), default=0),
+        max_episode_active_ms=max((e.active_ms for e in run.episodes), default=0),
         latency_unverified=run.latency_unverified,
     )
 
@@ -594,16 +736,33 @@ def verify_matrix(
     foreign_ids: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[CaseVerdict, ...]:
     """One verdict per planned (case, condition). A planned run with no `CaseRun` is verified
-    as not executed, so it stays in every denominator instead of vanishing."""
+    as not executed, so it stays in every denominator instead of vanishing. Every captured
+    request is audited against its condition, and B0-B3 are checked for one shared profile hash
+    per case; a finding invalidates the affected runs (`condition_contamination`)."""
     gold_by_id = {g.case_id: g for g in golds}
+    missing = sorted(m.case_id for m in manifests if m.case_id not in gold_by_id)
+    if missing:
+        raise PaError(ErrorCategory.INVALID_INPUT, f"no gold for case(s): {', '.join(missing)}")
     run_by_key = {(r.case_id, r.condition): r for r in runs}
     verdicts: list[CaseVerdict] = []
     for manifest in manifests:
         gold = gold_by_id[manifest.case_id]
+        present = {
+            c: run_by_key[(manifest.case_id, c)]
+            for c in conditions
+            if (manifest.case_id, c) in run_by_key
+        }
+        profile_findings = audit_frozen_profile({c: r.provenance for c, r in present.items()})
         for condition in conditions:
-            run = run_by_key.get((manifest.case_id, condition))
-            if run is None:
-                run = not_executed_run(manifest, condition, "not_executed")
+            run = present.get(condition) or not_executed_run(manifest, condition, "not_executed")
             foreign = (foreign_ids or {}).get(manifest.case_id, frozenset())
-            verdicts.append(verify_case(manifest, gold, run, foreign_ids=foreign))
+            verdicts.append(
+                verify_case(
+                    manifest,
+                    gold,
+                    run,
+                    foreign_ids=foreign,
+                    extra_contamination=profile_findings,
+                )
+            )
     return tuple(verdicts)
