@@ -1,0 +1,106 @@
+"""`python -m pa.evaluation validate <dir>` and `python -m pa.evaluation dev-report <workdir>`."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from pa.connectors.fixture_chat import load_fixture
+from pa.core.models import ContextCondition
+from pa.core.results import ErrorCategory, PaError
+from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore, find_repository_root
+from pa.evaluation.harness import abstaining_runner, check_case_sources, run_matrix
+from pa.evaluation.manifest import CaseGold, freeze, load_manifest_file
+from pa.evaluation.report import build_report, render_markdown
+from pa.evaluation.splits import validate_splits
+from pa.evaluation.verifiers import verify_matrix
+
+MANIFEST_FILE = "manifests.json"
+SOURCES_DIR = "sources"
+CONDITIONS = (
+    ContextCondition.C0,
+    ContextCondition.B0,
+    ContextCondition.B1,
+    ContextCondition.B2,
+    ContextCondition.B3,
+)
+
+
+def _say(text: str) -> None:
+    sys.stdout.write(text + "\n")
+
+
+def _default_development_dir() -> Path:
+    root = find_repository_root()
+    if root is None:
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE, "repository root not found: pass --development-dir"
+        )
+    return root / "sim" / "development"
+
+
+def validate(directory: Path) -> int:
+    """Check a manifest folder: schema, source hashes, isolation rules and the frozen hash.
+
+    Counts (16/12/12/40) are not enforced here because a folder holds one split; the full
+    layout check is `validate_splits` with every split loaded.
+    """
+    manifests = load_manifest_file(directory / MANIFEST_FILE)
+    golds: tuple[CaseGold, ...] = ()
+    if (directory / DEVELOPMENT_EXPECTATIONS).is_file():
+        golds = GoldStore.development(directory).all()
+    problems = list(validate_splits(manifests, golds, enforce_totals=False))
+    if not golds:
+        # Hidden splits keep their gold with the custodian: absence is expected, not a defect.
+        problems = [p for p in problems if not p.endswith("has no gold")]
+    for manifest in manifests:
+        chat_path = directory / SOURCES_DIR / f"{manifest.case_id}.json"
+        try:
+            check_case_sources(manifest, load_fixture(chat_path))
+        except PaError as exc:
+            problems.append(f"case {manifest.case_id}: {exc.failure.message}")
+    _say(f"cases: {len(manifests)}")
+    _say(f"content hash: {freeze(manifests, version='check').content_hash}")
+    for problem in problems:
+        _say(f"problem: {problem}")
+    return 1 if problems else 0
+
+
+def dev_report(workdir: Path, development_dir: Path | None = None) -> int:
+    """Run the development cases under all five conditions with the abstaining control runner
+    and print the table. A real runner plugs in through `run_matrix`; this is the control."""
+    directory = development_dir or _default_development_dir()
+    manifests = load_manifest_file(directory / MANIFEST_FILE)
+    golds = GoldStore.development(directory).all()
+    chats = {
+        m.case_id: load_fixture(directory / SOURCES_DIR / f"{m.case_id}.json") for m in manifests
+    }
+    result = run_matrix(manifests, CONDITIONS, abstaining_runner, workdir=workdir, chats=chats)
+    verdicts = verify_matrix(manifests, golds, result.runs, CONDITIONS)
+    report = build_report(verdicts, CONDITIONS, not_admitted=result.not_admitted)
+    _say(render_markdown(report))
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m pa.evaluation")
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("validate", help="validate a manifest folder")
+    check.add_argument("directory", type=Path)
+    report = commands.add_parser("dev-report", help="run the development cases with the control")
+    report.add_argument("workdir", type=Path)
+    report.add_argument("--development-dir", type=Path, default=None)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "validate":
+            return validate(args.directory)
+        return dev_report(args.workdir, args.development_dir)
+    except PaError as exc:
+        _say(f"error: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

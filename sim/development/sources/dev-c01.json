@@ -1,0 +1,23 @@
+{
+  "connection_id": "conn_dev_c01",
+  "provider": "fixture_chat",
+  "owner_channel": {
+    "owner_handle": "+00 000 000 002",
+    "control_chat_id": "chat_dev_c01_owner"
+  },
+  "chats": [
+    {
+      "chat_id": "chat_dev_c01_course",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "dev_msg_c01_001",
+          "sender_handle": "+00 000 000 011",
+          "sent_at": "2026-11-03T09:00:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Tutorial update: Thursday 5 Nov at 14:00 is cancelled. We meet Friday 6 Nov at 10:00 instead, same room."
+        }
+      ]
+    }
+  ]
+}

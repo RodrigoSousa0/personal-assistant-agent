@@ -1,0 +1,23 @@
+{
+  "connection_id": "conn_dev_c03",
+  "provider": "fixture_chat",
+  "owner_channel": {
+    "owner_handle": "+00 000 000 002",
+    "control_chat_id": "chat_dev_c03_owner"
+  },
+  "chats": [
+    {
+      "chat_id": "chat_dev_c03_studio",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "dev_msg_c03_001",
+          "sender_handle": "+00 000 000 013",
+          "sent_at": "2026-11-05T09:30:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Invoice FD-1042 for the shared studio, EUR 120.00, due by 12 November. Please pay by bank transfer."
+        }
+      ]
+    }
+  ]
+}
