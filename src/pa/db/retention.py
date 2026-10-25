@@ -66,6 +66,7 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
                 RetentionState.RETAINED.value,
             ),
         )
+    store.writer.checkpoint()
     return deleted.rowcount > 0
 
 

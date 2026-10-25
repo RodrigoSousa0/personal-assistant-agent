@@ -92,6 +92,10 @@ def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         conn.execute("PRAGMA foreign_keys = ON")
         if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
             raise PaError(ErrorCategory.INVALID_INPUT, "SQLite did not enable foreign keys")
+        # Erased source text must not stay readable in freed pages (plan 7 item 5).
+        conn.execute("PRAGMA secure_delete = ON")
+        if conn.execute("PRAGMA secure_delete").fetchone()[0] != 1:
+            raise PaError(ErrorCategory.INVALID_INPUT, "SQLite did not enable secure_delete")
         _refuse_newer(schema_version(conn))
         mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if str(mode).lower() != "wal":
