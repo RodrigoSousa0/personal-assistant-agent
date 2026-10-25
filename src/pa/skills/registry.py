@@ -96,7 +96,20 @@ def refuse_frozen_in(conn: sqlite3.Connection, owner_id: OwnerId) -> None:
 
 
 def version_from_row(row: sqlite3.Row) -> SkillVersion:
+    """Rebuild a stored version. An erased row holds a scrubbed tombstone manifest (migration
+    012), so its digest can no longer match `content_hash`; it is returned without that check
+    and with no body, which keeps it unservable, unpinnable and unactivatable."""
     try:
+        if row["state"] == SkillVersionState.ERASED.value:
+            if row["body"] is not None:
+                raise ValueError("an erased version still has a body")
+            return SkillVersion.model_construct(
+                manifest=SkillManifest.model_validate_json(row["manifest_json"]),
+                body=None,
+                state=SkillVersionState.ERASED,
+                content_hash=row["content_hash"],
+                created_at=from_text(row["created_at"]),
+            )
         return SkillVersion(
             manifest=SkillManifest.model_validate_json(row["manifest_json"]),
             body=row["body"],
@@ -437,6 +450,7 @@ class SkillRegistry:
         _check_reason(reason)
         with self.store.writer.transaction() as conn:
             _require_development_in(conn, ctx)
+            _require_activation_authority_in(conn, ctx)
             row = _validated_row(conn, ctx, name, version)
             _require_activatable(row)
             _require_passed_report(conn, ctx, row, report_id)
@@ -499,6 +513,7 @@ class SkillRegistry:
         _check_reason(reason)
         with self.store.writer.transaction() as conn:
             _require_development_in(conn, ctx)
+            _require_activation_authority_in(conn, ctx)
             row = _validated_row(conn, ctx, name, to_version)
             _require_activatable(row)
             report = conn.execute(
@@ -751,6 +766,19 @@ def _require_development_in(conn: sqlite3.Connection, ctx: TrustedContext) -> No
     policy = learning_policy_in(conn, ctx.owner_id)
     if policy is None or policy.mode is not LearningMode.DEVELOPMENT:
         raise PaError(ErrorCategory.PERMISSION_DENIED, "skill changes are not enabled")
+
+
+def _require_activation_authority_in(conn: sqlite3.Connection, ctx: TrustedContext) -> None:
+    """An owner channel may move a pointer; the worker only under the owner's standing consent
+    (`auto_activate_non_effect`), because a worker acts on nobody's approval (plan 3.6)."""
+    if ctx.channel is not TrustedChannel.WORKER:
+        return
+    policy = learning_policy_in(conn, ctx.owner_id)
+    if policy is None or not policy.auto_activate_non_effect:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "activation by the worker needs the owner's standing consent",
+        )
 
 
 def _validated_row(

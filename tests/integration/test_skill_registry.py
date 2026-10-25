@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from pa.core.canonical import payload_hash
-from pa.core.ids import OwnerId
+from pa.core.ids import FactId, OwnerId
 from pa.core.models import (
     CapabilityId,
     LearningEvent,
@@ -18,6 +18,8 @@ from pa.core.models import (
     PreconditionField,
     RuntimeMode,
     SkillOrigin,
+    SkillParameter,
+    SkillParameterName,
     SkillPrecondition,
     SkillVersion,
     SkillVersionState,
@@ -746,3 +748,143 @@ def test_an_erased_version_can_never_be_activated_again(world: World) -> None:
     with pytest.raises(PaError, match="permission_denied"):
         world.activate(OWNER_A, version, report)
     assert world.registry.active(fixture_ctx(OWNER_A)) == ()
+
+
+PRIVATE_WINDOW = "07:13-11:47"
+PRIVATE_RATIONALE = "private-rationale-the-owner-studies-before-the-dentist"
+PRIVATE_GOAL = "private-goal-morning-focus"
+PRIVATE_FACT = "fact_private_study_window"
+PRIVATE_FEEDBACK = "feedback_private_study_window"
+
+
+def test_erasure_purges_every_private_value_from_the_version_manifest(world: World) -> None:
+    """Plan 24.7: provenance alone does not allow keeping private values."""
+    world.enable(OWNER_A)
+    ref = world.event(OWNER_A, "private_trace")
+    base = world.manifest(OWNER_A, trace=(ref.source_event_id,))
+    personalization = base.personalization
+    assert personalization is not None
+    manifest = base.model_copy(
+        update=dict(
+            description="Prepare slots for the dentist-adjacent morning",
+            stop_conditions=("private-stop-no-slot-before-the-dentist",),
+            parameters=(
+                SkillParameter(
+                    name=SkillParameterName.PREFERRED_LOCAL_WINDOW,
+                    value=PRIVATE_WINDOW,
+                    source_fact_id=FactId(PRIVATE_FACT),
+                ),
+            ),
+            personalization=personalization.model_copy(
+                update=dict(
+                    goal=PRIVATE_GOAL,
+                    rationale=PRIVATE_RATIONALE,
+                    feedback_keys=(PRIVATE_FEEDBACK,),
+                    preference_fact_ids=(FactId(PRIVATE_FACT),),
+                )
+            ),
+        )
+    )
+    ctx = fixture_ctx(OWNER_A)
+    version = world.registry.store_version(
+        ctx, manifest, BASE_BODY, support_event_ids=(ref.source_event_id,)
+    )
+    report = world.validate(OWNER_A, version)
+    world.activate(OWNER_A, version, report)
+    with world.store.db.reader() as conn:
+        before = "".join(conn.execute("SELECT manifest_json FROM skill_versions").fetchone())
+    for secret in (PRIVATE_WINDOW, PRIVATE_RATIONALE, PRIVATE_FACT, str(ref.source_event_id)):
+        assert secret in before  # the scan below is meaningful
+
+    erase_event_body(world.store, ctx, ref.source_event_id)
+
+    with world.store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT * FROM skill_versions WHERE owner_id = ?", (OWNER_A,)
+        ).fetchall()
+        pointer = conn.execute(
+            "SELECT active_version, suspended FROM skill_pointers WHERE owner_id = ?", (OWNER_A,)
+        ).fetchone()
+    assert len(rows) == 1 and rows[0]["state"] == "erased" and rows[0]["body"] is None
+    text = " ".join(str(value) for row in rows for value in tuple(row))
+    for secret in (
+        PRIVATE_WINDOW,
+        PRIVATE_RATIONALE,
+        PRIVATE_GOAL,
+        PRIVATE_FACT,
+        PRIVATE_FEEDBACK,
+        "private-stop",
+        "dentist",
+        str(ref.source_event_id),
+        "07:13",
+    ):
+        assert secret not in text, secret
+    # Identity survives for audit; the pointer stays suspended and the row is not loadable.
+    assert (rows[0]["name"], rows[0]["version"], rows[0]["family"]) == (SKILL, "1", FAMILY)
+    assert rows[0]["content_hash"] == version.content_hash
+    assert tuple(pointer) == (None, 1)
+    stored = world.registry.get_version(ctx, SKILL, "1")
+    assert stored is not None and stored.state is SkillVersionState.ERASED and stored.body is None
+    assert stored.manifest.parameters == ()
+    assert [v.state for v in world.registry.list_versions(ctx)] == [SkillVersionState.ERASED]
+    with pytest.raises(PaError, match="permission_denied"):
+        world.activate(OWNER_A, version, report)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.rollback(
+            ctx,
+            SKILL,
+            "1",
+            expected_catalog_revision=world.registry.catalog_revision(ctx),
+            reason="try to revive",
+        )
+    assert world.registry.active(ctx) == ()
+    assert world.registry.pin_episode(ctx, world.episode(OWNER_A, "after-purge")) == ()
+
+
+def _move(world: World, ctx: Any, version: str, report_id: str, *, rollback: bool) -> Any:
+    """Activate or roll back one named version from the current catalog state."""
+    registry = world.registry
+    revision = registry.catalog_revision(ctx)
+    if rollback:
+        return registry.rollback(
+            ctx, SKILL, version, expected_catalog_revision=revision, reason="synthetic rollback"
+        )
+    return registry.activate(
+        ctx,
+        SKILL,
+        version,
+        report_id=report_id,
+        expected_active_version=registry.active_version(ctx, SKILL),
+        expected_catalog_revision=revision,
+        reason="synthetic activation",
+    )
+
+
+def test_a_worker_needs_standing_consent_to_activate_or_roll_back(world: World) -> None:
+    world.enable(OWNER_A, auto=False)
+    owner = fixture_ctx(OWNER_A)
+    worker = worker_ctx(OWNER_A)
+    first = world.install(OWNER_A, version="1")
+    second = world.add_version(OWNER_A, version="2")
+    second_report = world.validate(OWNER_A, second)
+    revision = world.registry.catalog_revision(owner)
+
+    with pytest.raises(PaError, match="permission_denied"):
+        _move(world, worker, "2", second_report.report_id, rollback=False)
+    assert world.registry.active_version(owner, SKILL) == "1"
+    assert world.registry.catalog_revision(owner) == revision
+
+    _move(world, owner, "2", second_report.report_id, rollback=False)  # the owner may
+    with pytest.raises(PaError, match="permission_denied"):
+        _move(world, worker, "1", "", rollback=True)
+    assert world.registry.active_version(owner, SKILL) == "2"
+    _move(world, owner, "1", "", rollback=True)
+    assert world.registry.active_version(owner, SKILL) == "1"
+    assert first.manifest.version == "1"
+
+    # With the owner's standing consent a worker may do both.
+    world.enable(OWNER_A, auto=True)
+    _move(world, worker, "2", second_report.report_id, rollback=False)
+    assert world.registry.active_version(owner, SKILL) == "2"
+    _move(world, worker, "1", "", rollback=True)
+    assert world.registry.active_version(owner, SKILL) == "1"

@@ -30,9 +30,8 @@ from pa.core.models import (
     ValidationReport,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.obligations.planning import repair_schedule
 from pa.skills.registry import LearningMode, SkillRegistry, require_trusted
-from pa.skills.selection import BRUSSELS, apply_procedure, preferred_window
+from pa.skills.selection import BRUSSELS, preferred_window, repair_with_procedure
 from pa.skills.skillmd import body_problems
 
 SUITE_ID = "dev-synthetic"
@@ -116,11 +115,11 @@ def run_case(
     def outcome(passed: bool, reason: str) -> ValidationCaseResult:
         return ValidationCaseResult(case_id=case.case_id, passed=passed, reason=reason[:200])
 
-    applied = apply_procedure(version, case.request)
     try:
-        result = repair_schedule(ctx, applied)
+        repaired = repair_with_procedure(ctx, version, case.request)
     except PaError as exc:
         return outcome(False, f"repair refused: {exc.category.value}")
+    result = repaired.result
     if result.state is RepairState.BLOCKED or result.slot is None:
         return outcome(False, "no legal slot: " + ",".join(result.violations))
     problems = _slot_problems(case.request, result.slot)
@@ -128,7 +127,7 @@ def run_case(
         return outcome(False, "illegal slot: " + ", ".join(problems))
     parameter = preferred_window(version.manifest)
     if parameter is not None:
-        if applied is case.request:
+        if repaired.preference_not_met:
             return outcome(False, "preference cannot be met")
         if not _inside_preferred(parameter.value, result.slot):
             return outcome(False, "slot is outside the preferred window")

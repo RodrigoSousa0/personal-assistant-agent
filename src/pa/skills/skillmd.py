@@ -23,10 +23,11 @@ RESOURCE_MESSAGE = "resource references (links, images, files) are unsupported"
 
 _FENCE = re.compile(r"```|~~~")
 _HTML = re.compile(r"<\s*/?\s*[A-Za-z!?][^<>]*>")
-# [text](target), ![alt](target) and [text][ref]
-_MD_LINK = re.compile(r"!?\[[^\]\n]*\]\s*[(\[][^)\]\n]*[)\]]")
+# [text](target), ![alt](target) and [text][ref]. The text and the target may span lines: a
+# renderer joins them, so excluding a newline would let "[see\nscript](run.sh)" through.
+_MD_LINK = re.compile(r"!?\[[^\]]*\]\s*[(\[][^)\]]*[)\]]")
 # [ref]: target
-_MD_DEFINITION = re.compile(r"^\s*\[[^\]\n]+\]:\s*\S", re.MULTILINE)
+_MD_DEFINITION = re.compile(r"^\s*\[[^\]]+\]:\s*\S", re.MULTILINE)
 _URL = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://|\bwww\.|\bmailto:")
 _LINE = re.compile(r"([a-z]+): (\S(?:.*\S)?)")
 _FOLDED = frozenset({">", "|", ">-", "|-", ">+", "|+"})

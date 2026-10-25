@@ -10,9 +10,9 @@
 -- kind is not safe in a transactional migration now that `runs` references it, and a review is
 -- coalesced per (owner, family) with a durable high-watermark, which `jobs` does not model.
 --
--- Erasure: a version supported by an erased source loses its body (private values may be
--- embedded in it), any pointer to it is cleared and suspended with an audit row, and learning
--- events citing the source are removed. Trigger timestamps use the wall clock (see 011).
+-- Erasure: a version supported by an erased source loses its body and its manifest's private
+-- values (the manifest becomes a tombstone), any pointer to it is cleared and suspended with an
+-- audit row, and learning events citing the source are removed. Trigger timestamps use the wall clock (see 011).
 
 CREATE TABLE skill_versions (
     owner_id      TEXT NOT NULL REFERENCES owners (owner_id),
@@ -201,8 +201,32 @@ BEGIN
         WHERE s.owner_id = skill_pointers.owner_id AND s.name = skill_pointers.name
           AND s.source_event_id = NEW.event_id
     );
+    -- The manifest carries private derivatives too (preference value, goal, rationale, fact and
+    -- trace identifiers, feedback keys, stop conditions), so it is replaced by a tombstone that
+    -- still parses as a manifest but keeps only identity, capability, provenance and the body
+    -- digest. `content_hash` stays for audit; an erased row is never loadable or activatable.
     UPDATE skill_versions
-    SET state = 'erased', body = NULL
+    SET state = 'erased',
+        body = NULL,
+        manifest_json = json_object(
+            'owner_id', owner_id,
+            'name', name,
+            'version', version,
+            'family', family,
+            'description', 'erased',
+            'preconditions', json('[{"field":"obligation_kind","allowed":["deadline"]}]'),
+            'stop_conditions', json('["erased"]'),
+            'required_capabilities',
+                json(json_extract(manifest_json, '$.required_capabilities')),
+            'parameters', json('[]'),
+            'body_sha256', json_extract(manifest_json, '$.body_sha256'),
+            'personalization',
+                CASE WHEN json_type(manifest_json, '$.personalization') = 'object' THEN json(
+                    '{"goal":"erased","rationale":"erased","preference_fact_ids":[],'
+                    || '"feedback_keys":[],"trace_event_ids":[]}')
+                END,
+            'provenance', json(json_extract(manifest_json, '$.provenance'))
+        )
     WHERE owner_id = NEW.owner_id AND state <> 'erased' AND EXISTS (
         SELECT 1 FROM skill_version_support AS s
         WHERE s.owner_id = skill_versions.owner_id AND s.name = skill_versions.name
