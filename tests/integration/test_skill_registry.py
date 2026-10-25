@@ -17,10 +17,13 @@ from pa.core.models import (
     LearningEventKind,
     ObligationKind,
     PreconditionField,
+    RuntimeMode,
     SkillOrigin,
     SkillPrecondition,
     SkillVersion,
     SkillVersionState,
+    TrustedChannel,
+    issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
@@ -135,6 +138,14 @@ def test_import_is_scoped_to_the_importing_owner(world: World) -> None:
     assert mine.manifest.owner_id == OWNER_A and theirs.manifest.owner_id == OWNER_B
     assert mine.content_hash != theirs.content_hash
     assert len(world.registry.list_versions(fixture_ctx(OWNER_A))) == 1
+
+
+def test_a_fixture_context_in_personal_mode_is_not_trusted(world: World) -> None:
+    ctx = issue_trusted_context(OWNER_A, TrustedChannel.FIXTURE, RuntimeMode.PERSONAL)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.catalog_revision(ctx)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.learning.backlog(ctx)
 
 
 # --- D7.4 activation checks ----------------------------------------------------------------

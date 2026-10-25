@@ -366,6 +366,13 @@ async def test_one_structured_output_repair_is_allowed_and_charged(
     assert len(repaired.calls) == 2
     budget = EpisodeRepository(world.store.db).get(fixture_ctx(OWNER_A), episode_of(world, OWNER_A))
     assert budget is not None and (budget.calls_used, budget.repairs_used) == (2, 1)
+    # The persisted episode carries the learning limits: two calls, one repair, one minute.
+    (limits,) = rows(
+        world,
+        "SELECT max_calls, max_repairs, max_active_ms FROM episodes WHERE owner_id = ?",
+        OWNER_A,
+    )
+    assert tuple(limits) == (2, 1, 60_000)
 
 
 @pytest.mark.anyio
@@ -454,8 +461,8 @@ async def test_a_lesson_that_arrives_during_a_review_gets_its_own_follow_up_revi
     assert outcome.status is ReviewStatus.CANDIDATE
     first, second = reviews(world, OWNER_A)
     assert (first["state"], second["state"]) == ("succeeded", "pending")
-    assert second["high_watermark"] == sequence_numbers(world, OWNER_A)[-1]
-    assert second["high_watermark"] > first["high_watermark"]
+    seqs = sequence_numbers(world, OWNER_A)
+    assert len(seqs) == 3 and second["high_watermark"] == seqs[-1] > seqs[1]
     assert world.learning.backlog(ctx) == ()
 
 
