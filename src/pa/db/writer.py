@@ -9,6 +9,7 @@ not a failure category the owner could ever see.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import sqlite3
 import threading
@@ -75,7 +76,10 @@ class Writer:
         with self._lock:
             busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
             if busy != 0:
-                self._write_flag(present=True)
+                # The erasure already committed; failing to record the flag must not make the
+                # caller report a failed erasure. The scrub is still incomplete (False).
+                with contextlib.suppress(sqlite3.Error):
+                    self._write_flag(present=True)
                 return False
             if self._flag_row() is not None:
                 self._write_flag(present=False)
@@ -114,7 +118,7 @@ class Writer:
     def close(self) -> None:
         """Close the connection. When a post-erasure checkpoint is still pending, try it once
         first (a closing application has usually released its readers). The attempt is best
-        effort: on failure the durable flag stays and the next open or checkpoint finishes it."""
+        effort: on failure the durable flag stays until a later checkpoint or close succeeds."""
         if not self._closed:
             try:
                 if self.checkpoint_pending():
