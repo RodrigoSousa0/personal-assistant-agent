@@ -12,7 +12,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
-| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | **Reverified 24 Oct:** locked sync and fixture doctor with GPU load passed (Ollama 0.40.8, 8k, fully on GPU); actual MCP/local structured output pass. [D1–D3 audit](D1-D3-audit.md) | 30-minute workload/vision/stability, selected live-source/OAuth probes, personal storage and remaining-capacity calibration |
+| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | Runtime, MCP and local structured output pass (24 Oct). **D1.3 30-minute workload passed 26 Oct:** 1,070/1,070 valid, 0 errors, 100% GPU, p95 2.6 s (`docs/probes/results.md`). [D1–D3 audit](D1-D3-audit.md) | Vision samples, 4k/8k comparison, selected live-source/OAuth probes, personal storage (encryption, ACL) |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | Fixture package/store/queue/modes/clocks complete; **432 foundation checks passed / 1 skipped** on 24 Oct, including 1,001/10,000-event drain/rollback tests. [Subtask audit](D1-D3-audit.md) | Joint current contract/schema review and actual personal admission; later effect/capability contracts remain explicit. **Hosted CI green on Windows and Ubuntu since 25 Oct** (see review below) |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner router, bounded windows verified. **25 Oct cloud (for Andrei's review):** durable owner-command replay store and assistant-sent echo suppression by stored provider IDs, `/approve` `/deny` execution through the gateway (`bc21ea8`, CI run 40231264080). [Audit](D1-D3-audit.md), [D6 slice](../slices/D6-effects-gateway.md) | Provider staging/cursors, live WhatsApp/Gmail/Calendar adapters, `/status` `/tasks` `/why` `/correct` `/pause` execution, live receive/write/readback (D3.6) |
 | D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Reviewed D4/D5 work integrated at `c5adf29`; ancestry of D4 completion `10839a2` verified 25 Oct. D4.4c improves bounded evidence selection; [slice evidence](../slices/D4.4c-context-quality.md). Current integrated-check results are recorded below. | Joint contract/schema review, protected personal storage, selected live-source acceptance and remaining full-package gates |
@@ -23,6 +23,41 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D9 | Experiment and analysis | Andrei (method review: Rodrigo) | in_progress | fixture_only | **Implemented for Andrei's review (code only):** plan 15.2 metrics with explicit denominators, paired contrasts, descriptive report; merged `a5518b0`, CI 40235468886. No pilot or final run. [Slice](../slices/D8-D9-evaluation-harness.md) | G3 readiness, pilot (G4), frozen protocol, final runs |
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
+
+## Current standing — 26 October 2026
+
+**Rough completion: about 45–50% of the whole project** (orchestrator estimate, not a measurement):
+each package D1–D11 weighted by the plan's own supervision forecast (section 12) and judged by
+evidenced acceptance, not by files. Offline fixture code is about 75–80% done; most of what
+remains needs live accounts, GPU training, the experiment runs, Andrei's reviews or the report.
+
+| Package | Est. | Evidenced | Main gap |
+|---|---:|---|---|
+| D1 | ~50% | runtime, context, 30-min workload | live-source probes, vision, storage encryption |
+| D2 | ~85% | fixture core, store, modes, gate | Andrei's review, personal admission |
+| D3 | ~30% | synthetic chat, owner router, replay store, echo suppression | Gmail/Calendar/WhatsApp adapters, live reads |
+| D4 | ~80% | fixture triage, memory, obligations; real-model checks | live sources, protected storage |
+| D5 | ~75% | fixture specialist, MCP reads, browser fixture | live site (blocked) |
+| D6 | ~55% | offline gateway, approvals, receipts (fake adapters) | Andrei's review, real adapters |
+| D7 | ~60% | offline personal-procedure loop | independent promotion cases (D8) |
+| D8 | ~35% | harness, verifiers, 4 development cases | hidden gold, 40 case families |
+| D9 | ~15% | analysis code | pilot and final runs |
+| D10 | ~20% | dataset and scripts | training, export, reload (needs GPU go-ahead and downloads) |
+| D11 | ~20% | operations, demo and limitations docs | report, clean-machine replay, defence |
+
+**Gates:** G0 partial (runtime and workload pass; live sources, D10 report and vision open);
+G1 and G2 pass as fixture replays only; G3–G6 not started.
+
+**Integration:** `main` is at `3c5ef8f` (hosted CI green). The cloud session's work is
+[PR #1](https://github.com/RodrigoSousa0/personal-assistant-agent/pull/1), verified and fixed on
+26 October (see "Verification of the cloud session" below): 1,822 offline and 6 local-model tests
+pass locally. Hosted Windows CI was flaky on real-Edge tests because a 1 s per-step page limit is
+tight for the runner; the production limits are now named constants, and tests raise them only
+when `CI=true`. PR #1 is not merged.
+
+**Decisions waiting:** merging PR #1 (Rodrigo; Andrei's review of D3/D6/D8/D9 still pending);
+D10 training downloads (Rodrigo); encryption at rest and the data-directory ACL (Rodrigo);
+contract/schema/policy sign-off and hidden gold (Andrei).
 
 ## Completed milestones
 
