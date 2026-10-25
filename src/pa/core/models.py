@@ -22,12 +22,14 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     field_validator,
     model_validator,
 )
 
 from pa.core.canonical import content_hash as hash_content
+from pa.core.canonical import payload_hash as hash_payload
 from pa.core.canonical import stable_key
 from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import (
@@ -1740,3 +1742,419 @@ class LinkResult(Record):
                 "a link result names its obligation and revision unless nothing matched"
             )
         return self
+
+
+# --- Effects gateway (D6; plan sections 6, 9, 24.2, 24.8; AD-9-AD-11, H-5, H-15) ------------
+# Contract v1.5, implemented for Andrei's review. Trusted code builds every record below; a
+# model or source can only ever supply text that code places inside an argument value.
+
+
+class CapabilityId(StrEnum):
+    """Registered operations. There is no payment, generic send or generic HTTP capability."""
+
+    NOTIFY_OWNER = "notify_owner"
+    CALENDAR_MOVE_EVENT = "calendar_move_event"
+
+
+class EffectClass(StrEnum):
+    OWNER_NOTICE = "owner_notice"  # fixed configured owner destination (AD-9)
+    PROVIDER_WRITE = "provider_write"  # changes provider state the owner did not just write
+
+
+class ApprovalRule(StrEnum):
+    AUTOMATIC = "automatic"
+    OWNER_APPROVAL = "owner_approval"
+    NEVER = "never"
+
+
+class DispatchOutcome(StrEnum):
+    CONFIRMED = "confirmed"
+    KNOWN_NOT_SENT = "known_not_sent"
+    UNKNOWN = "unknown"
+
+
+class ReceiptPhase(StrEnum):
+    ACCEPTED = "accepted"
+    DELIVERED = "delivered"
+    READ = "read"
+    DOMAIN_COMPLETED = "domain_completed"
+
+
+class ReceiptOrigin(StrEnum):
+    ACTION_CAUSED = "action_caused"
+    EXOGENOUS = "exogenous"
+
+
+ArgumentName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+ArgumentValue = Annotated[str, Field(max_length=2000)] | StrictInt | StrictBool | None
+
+
+class ActionPayload(Record):
+    """The exact content an owner consents to. `payload_hash(payload)` is what approval binds.
+
+    Every field is code-built: the target comes from trusted configuration or a provider
+    record, never from model text. Datetimes inside `arguments` are canonical UTC strings.
+    """
+
+    owner_id: OwnerId
+    capability: CapabilityId
+    capability_version: Annotated[StrictInt, Field(ge=1)]
+    payload_schema_version: Annotated[StrictInt, Field(ge=1)]
+    target: Annotated[str, Field(min_length=1, max_length=256)]
+    arguments: Annotated[dict[ArgumentName, ArgumentValue], Field(max_length=32)]
+    obligation_id: ObligationId | None = None
+    obligation_revision: Annotated[StrictInt, Field(ge=1)] | None = None
+    policy_revision: Annotated[StrictInt, Field(ge=1)]
+
+    @model_validator(mode="after")
+    def _obligation_pin(self) -> Self:
+        if (self.obligation_id is None) != (self.obligation_revision is None):
+            raise ValueError("an obligation pin names both the obligation and its revision")
+        return self
+
+
+def logical_effect_key(payload: ActionPayload, intent_key: str) -> str:
+    """Code-owned identity of one intended effect, independent of action ID and model prose.
+
+    `intent_key` is the domain occurrence (a reminder occurrence, a calendar event ID); it must
+    not contain the obligation revision unless the revision really defines a new occurrence
+    (plan 24.8: a changed revision alone cannot create a new effect).
+    """
+    if not intent_key:
+        raise ValueError("an effect needs an intent key")
+    return stable_key(
+        "effect",
+        payload.owner_id,
+        payload.capability,
+        payload.target,
+        payload.obligation_id,
+        intent_key,
+    )
+
+
+class ActionProposal(Record):
+    """One stored intent (plan section 6). The preview is rendered by code from `payload`."""
+
+    action_id: ActionId
+    owner_id: OwnerId
+    payload: ActionPayload
+    payload_hash: Sha256
+    logical_effect_key: Sha256
+    effect_occurrence: Annotated[StrictInt, Field(ge=1)] = 1
+    evidence: Annotated[tuple[EvidenceRef, ...], Field(max_length=16)] = ()
+    preview: Annotated[str, Field(min_length=1, max_length=2000)]
+    created_at: UtcDatetime
+    expires_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _bound_payload(self) -> Self:
+        if self.payload.owner_id != self.owner_id:
+            raise ValueError("payload belongs to another owner")
+        if self.payload_hash != hash_payload(self.payload):
+            raise ValueError("payload_hash does not match the payload")
+        if self.expires_at <= self.created_at:
+            raise ValueError("a proposal expires after it is created")
+        return self
+
+
+class ApprovalDecisionKind(StrEnum):
+    APPROVE = "approve"
+    DENY = "deny"
+
+
+class ApprovalDecision(Record):
+    """A trusted owner decision (plan section 6), built from an `OwnerCommand` only."""
+
+    owner_id: OwnerId
+    channel: TrustedChannel
+    provider_message_id: Text
+    action_id: ActionId
+    decision: ApprovalDecisionKind
+    payload_hash: Sha256 | None = None
+    nonce: str | None = None
+    received_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _approve_is_exact(self) -> Self:
+        if self.decision is ApprovalDecisionKind.APPROVE and not (self.payload_hash and self.nonce):
+            raise ValueError("approve needs the exact payload hash and nonce")
+        return self
+
+    @classmethod
+    def from_command(cls, command: OwnerCommand) -> ApprovalDecision:
+        kinds = {
+            OwnerCommandKind.APPROVE: ApprovalDecisionKind.APPROVE,
+            OwnerCommandKind.DENY: ApprovalDecisionKind.DENY,
+        }
+        if command.kind not in kinds or command.action_id is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "only approve/deny commands decide actions")
+        return cls(
+            owner_id=command.owner_id,
+            channel=command.channel,
+            provider_message_id=command.provider_message_id,
+            action_id=command.action_id,
+            decision=kinds[command.kind],
+            payload_hash=command.payload_hash,
+            nonce=command.nonce,
+            received_at=command.received_at,
+        )
+
+
+class ApprovalReceipt(Record):
+    action_id: ActionId
+    decision: ApprovalDecisionKind
+    state: ActionState
+    recorded_at: UtcDatetime
+
+
+class DispatchResult(Record):
+    """What one dispatch attempt established. `unknown` is never retried automatically."""
+
+    action_id: ActionId
+    attempt: Annotated[StrictInt, Field(ge=1)]
+    outcome: DispatchOutcome
+    provider_reference: str | None = None
+    failure: Failure | None = None
+    observed_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _outcome_evidence(self) -> Self:
+        expected = {
+            DispatchOutcome.KNOWN_NOT_SENT: ErrorCategory.KNOWN_NOT_SENT,
+            DispatchOutcome.UNKNOWN: ErrorCategory.UNKNOWN_AFTER_DISPATCH,
+        }
+        if self.outcome is DispatchOutcome.CONFIRMED:
+            if not self.provider_reference or self.failure is not None:
+                raise ValueError("a confirmed dispatch has provider evidence and no failure")
+        elif self.failure is None or self.failure.category is not expected[self.outcome]:
+            raise ValueError(f"a {self.outcome.value} dispatch carries its failure category")
+        return self
+
+
+class ActionReceipt(Record):
+    """Provider evidence for one phase of one exact action (plan section 6)."""
+
+    receipt_id: Text
+    owner_id: OwnerId
+    action_id: ActionId
+    payload_hash: Sha256
+    capability: CapabilityId
+    phase: ReceiptPhase
+    origin: ReceiptOrigin
+    provider_reference: Text
+    verifier: Text
+    observed_at: UtcDatetime
+
+
+# --- Personal procedures (D7; plan 3.3-3.6, 24.7; AD-12, AD-20, AD-21, H-3) -----------------
+# Contract v1.5. A skill is data: it never grants a capability, runs code or activates itself.
+
+SkillName = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)]
+SkillVersionLabel = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")]
+HexSha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+ShortText = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class SkillOrigin(StrEnum):
+    AUTHORED = "authored"
+    IMPORTED = "imported"
+    LEARNED = "learned"
+
+
+class SkillVersionState(StrEnum):
+    CANDIDATE = "candidate"
+    VALIDATED = "validated"
+    REJECTED = "rejected"
+    SUSPENDED = "suspended"
+    ERASED = "erased"
+
+
+class PreconditionField(StrEnum):
+    """Public observations a procedure may require. Never hidden evaluator tags (plan 15.1)."""
+
+    OBLIGATION_KIND = "obligation_kind"
+    OBLIGATION_STATE = "obligation_state"
+    DUE_PRECISION = "due_precision"
+    TENTATIVE = "tentative"
+
+
+PRECONDITION_VALUES: Mapping[PreconditionField, frozenset[str]] = MappingProxyType(
+    {
+        PreconditionField.OBLIGATION_KIND: frozenset(k.value for k in ObligationKind),
+        PreconditionField.OBLIGATION_STATE: frozenset(s.value for s in ObligationState),
+        PreconditionField.DUE_PRECISION: frozenset({"instant", "date", "unknown"}),
+        PreconditionField.TENTATIVE: frozenset({"true", "false"}),
+    }
+)
+
+
+class SkillPrecondition(Record):
+    """One structured applicability rule; kept apart from the 60-character display summary so
+    a qualifier can never be truncated away (plan 3.4)."""
+
+    field: PreconditionField
+    allowed: Annotated[tuple[str, ...], Field(min_length=1, max_length=8)]
+
+    @model_validator(mode="after")
+    def _known_values(self) -> Self:
+        unknown = set(self.allowed) - PRECONDITION_VALUES[self.field]
+        if unknown or len(set(self.allowed)) != len(self.allowed):
+            raise ValueError(f"precondition {self.field.value} has unknown or repeated values")
+        return self
+
+
+class SkillPersonalization(Record):
+    """Why this version fits its owner: evidence references only, never copied private text."""
+
+    goal: ShortText
+    rationale: Annotated[str, Field(min_length=1, max_length=500)]
+    preference_fact_ids: Annotated[tuple[FactId, ...], Field(max_length=16)] = ()
+    feedback_keys: Annotated[tuple[Text, ...], Field(max_length=16)] = ()
+    trace_event_ids: Annotated[tuple[EventId, ...], Field(max_length=32)] = ()
+
+
+class SkillProvenance(Record):
+    origin: SkillOrigin
+    parent_version: SkillVersionLabel | None = None
+    source_url: Annotated[str, Field(max_length=500)] | None = None
+    source_commit: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")] | None = None
+    license: Annotated[str, Field(max_length=64)] | None = None
+
+    @model_validator(mode="after")
+    def _import_is_pinned(self) -> Self:
+        pinned = (self.source_url, self.source_commit, self.license)
+        if self.origin is SkillOrigin.IMPORTED and not all(pinned):
+            raise ValueError("an imported skill pins its source URL, commit and licence")
+        if self.origin is SkillOrigin.LEARNED and self.parent_version is None:
+            raise ValueError("a learned version names the version it adapts")
+        return self
+
+
+class SkillManifest(Record):
+    """Immutable manifest of one version. Resources are not supported: a body is the whole
+    package, so an unread or changed resource cannot bypass validation (plan 3.4)."""
+
+    owner_id: OwnerId
+    name: SkillName
+    version: SkillVersionLabel
+    family: SkillName
+    description: Annotated[str, Field(min_length=1, max_length=1024)]
+    preconditions: Annotated[tuple[SkillPrecondition, ...], Field(min_length=1, max_length=8)]
+    stop_conditions: Annotated[tuple[ShortText, ...], Field(min_length=1, max_length=8)]
+    required_capabilities: Annotated[tuple[CapabilityId, ...], Field(max_length=4)] = ()
+    body_sha256: HexSha256
+    personalization: SkillPersonalization | None = None
+    provenance: SkillProvenance
+
+    @model_validator(mode="after")
+    def _personal(self) -> Self:
+        fields = [p.field for p in self.preconditions]
+        if len(set(fields)) != len(fields):
+            raise ValueError("each precondition field appears once")
+        if self.provenance.origin is not SkillOrigin.IMPORTED and self.personalization is None:
+            raise ValueError("an authored or learned version records how it fits its owner")
+        return self
+
+
+class SkillVersion(Record):
+    """A stored version. `body` is None only after erasure purged private content."""
+
+    manifest: SkillManifest
+    body: Annotated[str, Field(min_length=1, max_length=32_768)] | None
+    state: SkillVersionState
+    content_hash: Sha256
+    created_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _content(self) -> Self:
+        if (self.body is None) != (self.state is SkillVersionState.ERASED):
+            raise ValueError("only an erased version has no body")
+        if self.content_hash != hash_payload(self.manifest):
+            raise ValueError("content_hash does not match the manifest")
+        return self
+
+
+class ValidationCaseResult(Record):
+    case_id: Text
+    passed: bool
+    reason: ShortText
+
+
+class ValidationReport(Record):
+    """Independent validation of one exact version. `development_only` reports come from
+    synthetic development cases and cannot stand in for D8's independent promotion suite."""
+
+    report_id: Text
+    owner_id: OwnerId
+    name: SkillName
+    version: SkillVersionLabel
+    content_hash: Sha256
+    suite_id: Text
+    development_only: bool
+    cases: Annotated[tuple[ValidationCaseResult, ...], Field(min_length=1, max_length=64)]
+    policy_ok: bool
+    isolation_ok: bool
+    leakage_ok: bool
+    passed: bool
+    created_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _verdict(self) -> Self:
+        expected = (
+            all(c.passed for c in self.cases)
+            and self.policy_ok
+            and self.isolation_ok
+            and self.leakage_ok
+        )
+        if self.passed != expected:
+            raise ValueError("passed must equal every case and check passing")
+        if len({c.case_id for c in self.cases}) != len(self.cases):
+            raise ValueError("each case appears once")
+        return self
+
+
+class ActivationReceipt(Record):
+    owner_id: OwnerId
+    name: SkillName
+    version: SkillVersionLabel | None  # None: the pointer was cleared (disable/suspend)
+    previous_version: SkillVersionLabel | None
+    catalog_revision: Annotated[StrictInt, Field(ge=1)]
+    report_id: Text | None
+    approval_action_id: ActionId | None = None
+    reason: ShortText
+    recorded_at: UtcDatetime
+
+
+class LearningEventKind(StrEnum):
+    VERIFIED_SUCCESS = "verified_success"
+    OWNER_CORRECTION = "owner_correction"
+
+
+class LearningEvent(Record):
+    """A finite trusted lesson (plan 3.6). Built by services from verified outcomes or
+    authenticated corrections; third-party text and model claims never create one."""
+
+    learning_event_id: Text
+    owner_id: OwnerId
+    family: SkillName
+    kind: LearningEventKind
+    trace_event_ids: Annotated[tuple[EventId, ...], Field(min_length=1, max_length=32)]
+    feedback_key: Text | None = None
+    recorded_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _correction_cites_feedback(self) -> Self:
+        if (self.kind is LearningEventKind.OWNER_CORRECTION) != (self.feedback_key is not None):
+            raise ValueError("an owner correction names its feedback receipt; others do not")
+        return self
+
+
+class SkillCandidateDraft(ModelOutput):
+    """The restricted learning role's whole answer. Untrusted: it proposes body text only and
+    cannot name owners, capabilities, validation status or activation."""
+
+    goal: ShortText
+    steps: Annotated[tuple[ShortText, ...], Field(min_length=1, max_length=8)]
+    stop_conditions: Annotated[tuple[ShortText, ...], Field(min_length=1, max_length=4)]
+    rationale: Annotated[str, Field(min_length=1, max_length=500)]
+    cited_preference_ids: Annotated[tuple[Text, ...], Field(max_length=8)] = ()
