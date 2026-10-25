@@ -17,7 +17,7 @@ The authoritative, dated record is `docs/delivery/status.md`.
 | Schedule repair (FR-21) | one flexible block | fixture_only | approved live Calendar write/readback |
 | Bills (FR-22) | not implemented | — | invoice extraction, transaction matching, allocation |
 | Personal skills (FR-23–FR-25, FR-27) | implemented | fixture_only, synthetic development validation | independent promotion cases (D8), real-model generator, planner wiring, owner-consented action-bearing activation |
-| Fine-tuning route (FR-26) | dataset and scripts | not_run (every stage) | GPU training, export, local reload, held-out check |
+| Fine-tuning route (FR-26) | dataset and scripts | not_run (every stage) | GPU training, export, local reload, held-out check (the eight checks are held out by name only: five of six families re-skin training templates) |
 | Controlled experiment (FR-28) | harness, verifiers and metrics code | development cases only | hidden gold, promotion/pilot/final cases, frozen protocol, runs |
 | Status/lineage, owner controls (FR-29, FR-30) | partial | fixture_only | `/status` `/tasks` `/why` `/correct` `/pause` execution |
 | Recovery (FR-31) | start-up recovery of specialist claims and in-flight effects | fixture_only | recovery generation and restore fencing (H-10), backup/restore drill |

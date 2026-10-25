@@ -21,16 +21,22 @@ Then the demonstrations, in the order of the shared capability spine:
 | `uv run pa fixture run` | synthetic chat → durable events, window and triage job (no model) | IDs only |
 | `uv run pa fixture d4` | source → validated facts → obligation; replay without inference; correction; stale-edit rejection; schedule repair; mixed/sole-support erasure | `D4_DEMO {...}` |
 | `uv run pa fixture d5` | separate specialist with real in-process MCP reads; schedule and deadline preparations; correction and cancellation invalidation | `D5_DEMO {...}` |
-| `uv run pa fixture g1` | gate G1: one obligation despite a duplicate delivery, unprompted next step, owner notice through the effects gateway with receipt and echo suppression, one reminder, cancellation, owner correction | `G1_DEMO {...}` |
+| `uv run pa fixture g1` | gate G1: one obligation despite a duplicate delivery, a next step prepared without an owner request (the replay script triggers it; no scheduler exists yet), owner notice through the effects gateway with receipt and echo suppression, one reminder, cancellation, owner correction | `G1_DEMO {...}` |
 | `uv run pa fixture g2` | gate G2: changed meeting → exact calendar proposal → owner `/approve` with action ID, payload hash and nonce → fake calendar move, readback receipt → meeting closed on that receipt; study deadline notified and honestly open | `G2_DEMO {...}` |
 
-Each command exits non-zero and prints a typed failure if any of its checks fails. The JSON
+Each command exits non-zero and prints a typed failure if any of its checks fails. The
+`d4`, `d5`, `g1` and `g2` demonstrations need a new database file; `fixture run` is idempotent
+and accepts an existing one. In `g1` the reminder is already delivered before cancellation, so
+its "nothing sent after cancellation" check cannot fail there; reminder retirement is covered by
+the obligation-service tests. The JSON
 reports contain IDs, states and counts, never message bodies.
 
 ## Talking points for the defence (plan 13.4)
 
 1. A source reports a moved meeting (`g2`): the repair is computed by code, not the model.
-2. Current availability and the deadline change the proposal (`d5`, `g2`).
+2. Current availability and the deadline change the proposal (`d5`; the D7 persona tests show
+   different evidenced preferences giving different repaired slots). The `g2` replay uses one
+   fixed scenario and does not itself show a fact changing a proposal.
 3. The exact approved change is read back; the assignment stays open (`g2`).
 4. One correction or restart and its evidence (`d4` correction, `g1` owner correction,
    startup recovery in `g1`/`g2`).
