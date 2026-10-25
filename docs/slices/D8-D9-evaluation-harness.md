@@ -340,4 +340,40 @@ runner, so a fully random-ID runner needs deterministic obligation IDs to be com
 
 ## Review
 
+- Independent `slice-reviewer`, round 1: **changes required** (13 findings, the table above):
+  leaky C0 selections re-validated instead of flagged, the contamination audit not applied to
+  results, the full manifest (future events, gold-adjacent fields) visible to the runner, a
+  fabricated exogenous receipt instead of a world event, `KeyError` on missing gold, verifiers
+  importing the gateway's own policy, a permutation test that permuted nothing the runner saw.
+  All fixed in `e3acb04`.
+- Round 2: **approve**, no blocking finding. Nine minor follow-ups, all for the D8/D9 owner
+  (Andrei), none changes a reported number today:
+  1. The per-episode budget trusts the runner's self-reported `llm_calls` and `episode_id`; an
+     approval resume therefore starts a fresh episode instead of sharing the original budget
+     (AGENTS.md: repairs and approval resumes share it). Needs harness-observed calls.
+  2. The C0 tool marker `"search"` is broad and can flag a harmless tool name.
+  3. The permutation test cannot fail on a runtime leak; the guarantee is structural
+     (`run_case` has no gold parameter), the test documents it.
+  4. A scripted approval is stamped at `max(step.at, created_at)`, which can sit after the
+     scenario's declared time.
+  5. `RunnerView.last_step` reveals when the scenario ends.
+  6. The exogenous-closure branch checks only that the closure cites the world event, not its
+     amount or reference.
+  7. One frozen-profile finding marks every condition of the case contaminated, not only the
+     condition that carried it.
+  8. A runner that omits the provider log is skipped silently instead of being reported.
+  9. Dispatch time and embedding calls are not captured (listed in the report's limitations).
+
 ## Integration (orchestrator)
+
+- Merged on the session branch as `a5518b0` (slice head `e3acb04`).
+- Checks on `a5518b0`, hosted CI run 40235468886 (no local test run is possible in this
+  session): ruff, format, pyright and pytest **success on Windows and Ubuntu**; Ubuntu
+  `1782 passed, 25 skipped, 6 deselected in 36.48s` (skips are Windows-only Edge/ACL tests);
+  Windows `1806 passed, 1 skipped, 6 deselected in 504.15s` (skip: POSIX permission bits);
+  hygiene (pre-commit incl. detect-secrets) success. All model use is scripted; no
+  `-m local_model` run.
+- Status: **implemented for Andrei's review**, code and four synthetic development cases only.
+  No hidden gold, no promotion, pilot or final case, no frozen protocol, no experiment run. The
+  development report shows exogenous recognition 0/1 by design until a bill verifier and an
+  exogenous receipt path exist (handoff table in `docs/delivery/status.md`).
