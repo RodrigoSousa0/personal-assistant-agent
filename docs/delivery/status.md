@@ -55,6 +55,36 @@ below is historical; its “integration pending” and “no remote” statement
 `origin` is configured. D4/D5 packages remain `in_progress` / `fixture_only` pending their
 separate gates. The whole-project review below supersedes this section's CI statement.
 
+## Cloud whole-project session — 25 October 2026 (evening, Claude Code orchestrator)
+
+Scope `WHOLE_PROJECT`, set by Rodrigo: implement offline fixture code for Andrei's packages too,
+for his review. Ownership does not move; D3/D6/D8/D9 slices are "implemented for Andrei's
+review". Pull request: [RodrigoSousa0/personal-assistant-agent#1](https://github.com/RodrigoSousa0/personal-assistant-agent/pull/1).
+
+**Environment limits (this session):** Linux cloud container, no GPU, no Ollama, no accounts or
+personal data. PyPI is unreachable (the egress proxy denies `files.pythonhosted.org`; direct
+DNS fails), so `uv sync --locked` could not complete and **no test ran locally**. Every slice is
+verified by hosted CI on the pull request (Windows and Ubuntu). SQL was additionally checked
+against the stdlib SQLite 3.45.1 here. No `-m local_model` run or probe happened.
+
+**Starting state (trusted only from integrated evidence on `main` = `3c5ef8f`, hosted CI run
+40219732857 green on both OSes):**
+
+| Area | State at session start |
+|---|---|
+| D1 | partial: runtime/context/thinking probes and doctor pass; 30-minute workload, vision, embeddings, live-source/OAuth probes, personal storage open |
+| D2 | fixture contracts/store/queue/modes/clocks integrated; joint schema review and personal admission open |
+| D3 | synthetic chat, owner router (connection-scoped), windows integrated; provider adapters, durable replay store, echo suppression, command execution open |
+| D4, D5 | fixture slices integrated (`c5adf29` and later); package gates (joint review, personal storage, live sources) open |
+| D6, D7, D8, D9, D10, D11 | not started |
+| Gates | G0 partial (D1.3 workload, D10 report, live sources missing); G1 partial (owner notice needs D6); G2–G6 not started |
+
+**Offline-completable here:** review follow-ups, D6 minimal gateway/notice/receipts with fakes,
+D7 procedures with synthetic development reports, G1/G2 fixture replays, D8/D9 code with
+synthetic development cases, D10 dataset/scripts (no training, no lock), D11 docs.
+**Not completable here:** anything needing the GPU, Ollama, accounts, personal storage, hidden
+gold, Andrei's human review, a `finetune/uv.lock` (needs PyPI) or a live provider.
+
 ## Whole-project review and fixes — 25 October 2026 (Claude Code orchestrator)
 
 Scope: Rodrigo asked to review the project's standing, fix every problem found, finish anything
