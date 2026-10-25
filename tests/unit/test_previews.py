@@ -106,7 +106,7 @@ def test_a_confirmed_task_is_a_plain_reminder_with_its_local_time() -> None:
         )
     )
     # 07:00Z on 25 Oct 2026 is 08:00 in Brussels: the clocks went back at 01:00Z that day.
-    assert text == "Reminder: Travel home — 2026-10-25 08:00"
+    assert text == "Reminder: Travel home — 2026-10-25 08:00 CET"
 
 
 def test_a_window_with_an_end_shows_both_ends() -> None:
@@ -134,7 +134,7 @@ def test_the_notice_preview_is_its_text_and_is_bounded() -> None:
 def test_the_move_preview_shows_brussels_time_not_utc() -> None:
     preview = render_preview(move("2026-12-26T18:00:00.000000Z", "2026-12-26T20:00:00.000000Z"))
     assert "evt_dinner" in preview
-    assert "2026-12-26 19:00 to 2026-12-26 21:00" in preview  # CET is UTC+1 in December
+    assert "2026-12-26 19:00 CET until 2026-12-26 21:00 CET" in preview  # UTC+1 in December
 
 
 @pytest.mark.parametrize(
@@ -161,4 +161,34 @@ def test_the_approval_request_carries_the_exact_command_the_owner_must_send() ->
     )
     assert f"/approve act_1 {HASH} nonce_abcd1234" in text
     assert "/deny act_1" in text
-    assert "2026-10-25 08:10" in text
+    assert "2026-10-25 08:10 CET" in text
+
+
+def test_the_repeated_hour_on_the_day_the_clocks_go_back_reads_differently() -> None:
+    # 25 Oct 2026: 02:00-02:59 happens twice in Brussels, at 00:30Z (CEST) and 01:30Z (CET).
+    first = render_preview(move("2026-10-25T00:30:00.000000Z", "2026-10-25T00:45:00.000000Z"))
+    second = render_preview(move("2026-10-25T01:30:00.000000Z", "2026-10-25T01:45:00.000000Z"))
+    assert "2026-10-25 02:30 CEST" in first
+    assert "2026-10-25 02:30 CET" in second
+    assert first != second
+
+
+def test_a_window_straddling_the_fold_reads_as_ending_after_it_starts() -> None:
+    preview = render_preview(move("2026-10-25T00:30:00.000000Z", "2026-10-25T01:30:00.000000Z"))
+    assert "2026-10-25 02:30 CEST until 2026-10-25 02:30 CET" in preview
+
+
+def test_an_expiry_across_the_fold_reads_after_the_proposal_time() -> None:
+    def request(expires_at: datetime) -> str:
+        return render_approval_request(
+            action_id=ActionId("act_1"),
+            payload_hash=HASH,
+            nonce="nonce_abcd1234",
+            preview="Move calendar event evt_dinner",
+            expires_at=expires_at,
+        )
+
+    created = request(datetime(2026, 10, 25, 0, 55, tzinfo=UTC))  # 02:55 CEST
+    expires = request(datetime(2026, 10, 25, 1, 5, tzinfo=UTC))  # 02:05 CET, ten minutes later
+    assert "2026-10-25 02:55 CEST" in created
+    assert "2026-10-25 02:05 CET" in expires

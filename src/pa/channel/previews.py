@@ -25,7 +25,9 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _local(value: datetime) -> str:
-    return to_owner_local(value).strftime("%Y-%m-%d %H:%M")
+    """Brussels wall time with its zone abbreviation. On the day the clocks go back, 02:00-02:59
+    occurs twice, and only CEST/CET tells the two apart."""
+    return to_owner_local(value).strftime("%Y-%m-%d %H:%M %Z")
 
 
 def _argument_text(payload: ActionPayload, name: str) -> str:
@@ -56,7 +58,7 @@ def render_preview(payload: ActionPayload) -> str:
             raise PaError(ErrorCategory.INVALID_INPUT, "the new event end is not after its start")
         return _clip(
             f"Move calendar event {_argument_text(payload, 'event_id')} "
-            f"to {_local(start)} to {_local(end)} (Europe/Brussels).",
+            f"to {_local(start)} until {_local(end)}.",
             MAX_PREVIEW_CHARS,
         )
     raise PaError(ErrorCategory.INVALID_INPUT, "no preview exists for this capability")

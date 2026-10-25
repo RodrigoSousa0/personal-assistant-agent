@@ -101,7 +101,7 @@ class Outbox:
         *,
         retry: bool,
     ) -> DispatchResult:
-        claim = self._claim(ctx, action_id, now, retry=retry)
+        claim = self._claim(ctx, action_id, adapter, now, retry=retry)
         try:
             ack = adapter.execute(claim.payload, str(claim.action.action_id))
         except KnownNotSent as exc:
@@ -131,10 +131,16 @@ class Outbox:
     # --- claim ------------------------------------------------------------------------------
 
     def _claim(
-        self, ctx: TrustedContext, action_id: ActionId, now: datetime, *, retry: bool
+        self,
+        ctx: TrustedContext,
+        action_id: ActionId,
+        adapter: EffectAdapter,
+        now: datetime,
+        *,
+        retry: bool,
     ) -> _Claim:
         with self._store.writer.transaction() as conn:
-            outcome = self._claim_in(conn, ctx, action_id, now, retry)
+            outcome = self._claim_in(conn, ctx, action_id, adapter, now, retry)
         # A refusal that also closed the action is returned so its write commits first.
         if isinstance(outcome, PaError):
             raise outcome
@@ -145,6 +151,7 @@ class Outbox:
         conn: sqlite3.Connection,
         ctx: TrustedContext,
         action_id: ActionId,
+        adapter: EffectAdapter,
         now: datetime,
         retry: bool,
     ) -> _Claim | PaError:
@@ -161,7 +168,10 @@ class Outbox:
             )
         spec = spec_for(action.capability)
         if retry and not spec.retry_known_not_sent:
-            raise PaError(
+            # Nothing was sent, and a repeat would need fresh consent: close this intent so its
+            # reservation is released and the same payload can be proposed again.
+            set_state(conn, action, expected, ActionState.CANCELLED, now)
+            return PaError(
                 ErrorCategory.STALE_REVISION,
                 "this capability is not retried; a new proposal and approval are required",
             )
@@ -186,6 +196,12 @@ class Outbox:
         payload = action.payload
         if payload is None or hash_payload(payload) != action.payload_hash:
             raise PaError(ErrorCategory.INVALID_INPUT, "the stored payload does not match its hash")
+        if spec.effect_class is EffectClass.OWNER_NOTICE and payload.target != _chat_of(adapter):
+            # The destination is trusted adapter configuration; a stored target that disagrees
+            # is never sent, and no attempt row exists for it.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "the notice target is not the owner channel"
+            )
 
         attempt = action.attempts + 1
         token = new_id("claim")
@@ -238,10 +254,7 @@ class Outbox:
     def _verify(
         claim: _Claim, ack: AdapterAck, adapter: EffectAdapter
     ) -> tuple[ActionReceipt | None, PaError | None]:
-        try:
-            return verify(claim.payload, ack, adapter, action_id=claim.action.action_id), None
-        except PaError as exc:
-            return None, exc
+        return _safe_verify(claim.payload, ack, adapter, claim.action.action_id)
 
     # --- recovery ---------------------------------------------------------------------------
 
@@ -328,13 +341,7 @@ class Outbox:
             )
         ack = records[0]
         spec = spec_for(action.capability)
-        try:
-            receipt: ActionReceipt | None = verify(
-                payload, ack, adapter, action_id=action.action_id
-            )
-            verifier_error = None
-        except PaError as exc:
-            receipt, verifier_error = None, exc
+        receipt, verifier_error = _safe_verify(payload, ack, adapter, action.action_id)
         with self._store.writer.transaction() as conn:
             current = load_action(conn, ctx.owner_id, action_id)
             if current is None or current.state is not ActionState.UNKNOWN:
@@ -358,6 +365,25 @@ class Outbox:
             provider_reference=ack.provider_reference,
             observed_at=ack.observed_at,
         )
+
+
+def _chat_of(adapter: EffectAdapter) -> str | None:
+    """The owner chat an adapter is configured for, or None if it is not an owner-channel one."""
+    chat = getattr(adapter, "chat_id", None)
+    return chat if isinstance(chat, str) else None
+
+
+def _safe_verify(
+    payload: ActionPayload, ack: AdapterAck, adapter: EffectAdapter, action_id: ActionId
+) -> tuple[ActionReceipt | None, PaError | None]:
+    """Run the verifier after the provider accepted. Whatever it raises is a failed check, so
+    the caller still commits `confirmed` instead of leaving the action `dispatching`."""
+    try:
+        return verify(payload, ack, adapter, action_id=action_id), None
+    except PaError as exc:
+        return None, exc
+    except Exception:
+        return None, PaError(ErrorCategory.VERIFIER_FAILED, "the receipt check failed unexpectedly")
 
 
 def _approved(conn: sqlite3.Connection, action: StoredAction) -> bool:

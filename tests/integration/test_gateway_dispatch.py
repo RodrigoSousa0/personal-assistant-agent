@@ -8,11 +8,13 @@ whose process dies is modelled with `ProcessDied`, a `BaseException`: the gatewa
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from pa.actions import receipts
 from pa.actions.adapters import (
     AdapterAck,
     FakeCalendar,
@@ -35,6 +37,7 @@ from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from tests.integration.d6_support import (
     CONTROL_CHAT,
+    CONTROL_CONN,
     EVENT_END,
     EVENT_ID,
     EVENT_START,
@@ -150,9 +153,8 @@ def test_a_failed_readback_is_reported_and_leaves_no_domain_receipt(w: World) ->
 
 
 def test_a_crash_after_the_claim_becomes_unknown_on_restart_and_is_never_redispatched(
-    tmp_path: Path,
+    w: World, tmp_path: Path
 ) -> None:
-    w = build_world(tmp_path)
     action_id = approved_move(w)
     with pytest.raises(ProcessDied):
         w.outbox.dispatch(w.ctx, action_id, DiesBeforeProvider(), w.clock.now())
@@ -278,6 +280,7 @@ def test_a_stale_etag_is_known_not_sent_and_cannot_be_retried(w: World) -> None:
     assert caught.value.category is ErrorCategory.STALE_REVISION
     assert count(w.store, "dispatch_attempts") == 1 and count(w.store, "actions") == 1
     assert w.calendar.moves == 0
+    assert action_state(w.store, action_id) == "cancelled"  # nothing was sent: released
 
     # A new proposal against the current ETag is a new intent that needs a new approval.
     current = w.calendar.readback(EVENT_ID)
@@ -467,28 +470,24 @@ def test_an_unregistered_owner_channel_connection_is_reported_after_the_send(w: 
 
 
 def test_erasing_the_source_while_dispatching_keeps_the_in_flight_state_visible(
-    tmp_path: Path,
+    w: World,
 ) -> None:
-    w = build_world(tmp_path)
-    try:
-        action_id = approved_move(w)
-        with pytest.raises(ProcessDied):
-            w.outbox.dispatch(w.ctx, action_id, DiesBeforeProvider(), w.clock.now())
+    action_id = approved_move(w)
+    with pytest.raises(ProcessDied):
+        w.outbox.dispatch(w.ctx, action_id, DiesBeforeProvider(), w.clock.now())
 
-        erase_event_body(w.store, w.ctx, EventId("evt_1"))
+    erase_event_body(w.store, w.ctx, EventId("evt_1"))
 
-        (row,) = rows(w.store, "SELECT state, payload_json, preview, redacted FROM actions")
-        assert row["state"] == "dispatching"
-        assert row["payload_json"] is None and row["preview"] is None and row["redacted"] == 1
-        # Recovery still marks it unknown, and the erased content cannot be reconciled.
-        assert w.outbox.recover_in_flight(w.ctx, w.clock.now()) == 1
-        assert action_state(w.store, action_id) == "unknown"
-        with pytest.raises(PaError) as caught:
-            w.outbox.reconcile(w.ctx, action_id, w.calendar, w.clock.now())
-        assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
-        assert action_state(w.store, action_id) == "unknown"
-    finally:
-        w.store.close()
+    (row,) = rows(w.store, "SELECT state, payload_json, preview, redacted FROM actions")
+    assert row["state"] == "dispatching"
+    assert row["payload_json"] is None and row["preview"] is None and row["redacted"] == 1
+    # Recovery still marks it unknown, and the erased content cannot be reconciled.
+    assert w.outbox.recover_in_flight(w.ctx, w.clock.now()) == 1
+    assert action_state(w.store, action_id) == "unknown"
+    with pytest.raises(PaError) as caught:
+        w.outbox.reconcile(w.ctx, action_id, w.calendar, w.clock.now())
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert action_state(w.store, action_id) == "unknown"
 
 
 def test_erasing_after_a_confirmed_send_redacts_content_but_keeps_the_outcome(w: World) -> None:
@@ -502,13 +501,101 @@ def test_erasing_after_a_confirmed_send_redacts_content_but_keeps_the_outcome(w:
     assert count(w.store, "action_receipts") == 1
 
 
-def test_recovery_only_touches_the_given_owners_attempts(tmp_path: Path) -> None:
-    w = build_world(tmp_path)
-    try:
-        action_id = approved_move(w)
-        with pytest.raises(ProcessDied):
-            w.outbox.dispatch(w.ctx, action_id, DiesBeforeProvider(), w.clock.now())
-        assert w.outbox.recover_in_flight(ctx(OTHER), w.clock.now()) == 0
-        assert action_state(w.store, action_id) == "dispatching"
-    finally:
-        w.store.close()
+def test_recovery_only_touches_the_given_owners_attempts(w: World) -> None:
+    action_id = approved_move(w)
+    with pytest.raises(ProcessDied):
+        w.outbox.dispatch(w.ctx, action_id, DiesBeforeProvider(), w.clock.now())
+    assert w.outbox.recover_in_flight(ctx(OTHER), w.clock.now()) == 0
+    assert action_state(w.store, action_id) == "dispatching"
+
+
+def test_a_refused_retry_releases_the_reservation_for_the_same_payload(w: World) -> None:
+    action_id = approved_move(w)
+    w.calendar.change_externally(EVENT_ID, EVENT_START, EVENT_END)
+    w.outbox.dispatch(w.ctx, action_id, w.calendar, w.clock.now())
+    assert action_state(w.store, action_id) == "known_not_sent"
+    with pytest.raises(PaError) as caught:
+        w.outbox.retry_known_not_sent(w.ctx, action_id, w.calendar, w.clock.now())
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+
+    again = propose_move(w)  # the very same payload and intent
+
+    assert again.linked is False
+    assert again.proposal.action_id != action_id
+    assert again.state is ActionState.AWAITING_APPROVAL and again.nonce is not None
+    assert action_state(w.store, action_id) == "cancelled"
+    with pytest.raises(PaError):  # the cancelled one is gone for good
+        w.outbox.retry_known_not_sent(w.ctx, action_id, w.calendar, w.clock.now())
+
+
+# --- the gateway, not the adapter, holds the notice destination ----------------------------------
+
+
+def test_a_notice_for_another_chat_than_the_adapters_is_refused_before_any_attempt(
+    w: World,
+) -> None:
+    action_id = ready_notice(w)
+    elsewhere = FakeOwnerChannel(CONTROL_CONN, "chat_elsewhere", w.clock)
+
+    with pytest.raises(PaError) as caught:
+        w.outbox.dispatch(w.ctx, action_id, elsewhere, w.clock.now())
+    with pytest.raises(PaError) as not_a_channel:
+        w.outbox.dispatch(w.ctx, action_id, w.calendar, w.clock.now())  # no owner chat at all
+
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert not_a_channel.value.category is ErrorCategory.PERMISSION_DENIED
+    assert count(w.store, "dispatch_attempts") == 0
+    assert elsewhere.log == [] and w.channel.log == []
+    assert action_state(w.store, action_id) == "ready"  # still sendable to the right channel
+    assert (
+        w.outbox.dispatch(w.ctx, action_id, w.channel, w.clock.now()).outcome.value == "confirmed"
+    )
+
+
+# --- a check that breaks after the provider accepted ------------------------------------------
+
+
+def test_a_verifier_that_raises_is_a_failed_check_and_the_send_stays_confirmed(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> ReceiptPhase:
+        raise ValueError("synthetic verifier bug")
+
+    monkeypatch.setitem(receipts.VERIFIERS, "owner_channel.accepted", broken)
+    action_id = ready_notice(w)
+
+    with pytest.raises(PaError) as caught:
+        w.outbox.dispatch(w.ctx, action_id, w.channel, w.clock.now())
+
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    assert action_state(w.store, action_id) == "confirmed"  # never left dispatching
+    assert attempt_rows(w.store, action_id) == [(1, "confirmed", None)]
+    assert count(w.store, "action_receipts") == 0
+    assert count(w.store, "sent_messages") == 1  # the echo is still recognised
+    assert len(w.channel.log) == 1
+    with pytest.raises(PaError):
+        w.outbox.dispatch(w.ctx, action_id, w.channel, w.clock.now())
+    assert len(w.channel.log) == 1
+
+
+class EmptyReferenceChannel(FakeOwnerChannel):
+    """Sends the message but acknowledges it without any provider reference."""
+
+    def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        return replace(super().execute(payload, correlation), provider_reference="")
+
+
+def test_an_acknowledgement_without_a_provider_reference_is_unknown(w: World) -> None:
+    action_id = ready_notice(w)
+    odd = EmptyReferenceChannel(CONTROL_CONN, CONTROL_CHAT, w.clock)
+
+    result = w.outbox.dispatch(w.ctx, action_id, odd, w.clock.now())
+
+    assert result.outcome is DispatchOutcome.UNKNOWN
+    assert action_state(w.store, action_id) == "unknown"
+    assert attempt_rows(w.store, action_id) == [(1, "unknown", "unknown_after_dispatch")]
+    assert count(w.store, "action_receipts") == 0 and count(w.store, "sent_messages") == 0
+    assert len(odd.log) == 1
+    with pytest.raises(PaError):
+        w.outbox.dispatch(w.ctx, action_id, odd, w.clock.now())
+    assert len(odd.log) == 1

@@ -182,8 +182,7 @@ def test_another_owners_sent_ids_are_not_visible(w: World) -> None:
 # --- 10. durable replay ----------------------------------------------------------------------
 
 
-def test_a_handled_command_is_rejected_after_a_restart(tmp_path: Path) -> None:
-    w = build_world(tmp_path)
+def test_a_handled_command_is_rejected_after_a_restart(w: World, tmp_path: Path) -> None:
     command = msg("/status", provider_message_id="pm_status_1")
     first = durable_router(w).route(command)
     assert isinstance(first, OwnerCommand)

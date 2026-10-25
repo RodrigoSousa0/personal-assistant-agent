@@ -237,6 +237,22 @@ class ActionService:
         expires_at = now + spec.lifetime
 
         with self._store.writer.transaction() as conn:
+            # A stored intent whose lifetime has passed can no longer be approved or sent, so it
+            # must not be linked to: its nonce was shown once and will not be shown again. It
+            # expires here and a fresh proposal (new action, new nonce) takes its place.
+            conn.execute(
+                "UPDATE actions SET state = ?, updated_at = ? WHERE owner_id = ?"
+                " AND logical_effect_key = ? AND state IN (?, ?) AND expires_at <= ?",
+                (
+                    ActionState.EXPIRED.value,
+                    to_text(now),
+                    ctx.owner_id,
+                    effect_key,
+                    ActionState.AWAITING_APPROVAL.value,
+                    ActionState.READY.value,
+                    to_text(now),
+                ),
+            )
             self._require_evidence(conn, ctx, evidence)
             problem = obligation_pin_problem(
                 conn, ctx.owner_id, payload.obligation_id, payload.obligation_revision
@@ -373,7 +389,9 @@ class ActionService:
     @staticmethod
     def _linked(row: sqlite3.Row, payload: ActionPayload) -> ProposedAction:
         """The stored intent for an equivalent proposal. The caller's payload has the same
-        hash, so it stands in for stored content that erasure may have redacted."""
+        hash, so it stands in for stored content that erasure may have redacted. The first
+        row's evidence is kept as it is: a linked proposal does not merge the caller's evidence
+        into it, because evidence is part of what the owner saw and consented to."""
         stored = action_from_row(row)
         proposal = ActionProposal(
             action_id=stored.action_id,

@@ -80,17 +80,6 @@ def notify_owner_payload(
     )
 
 
-class _Tally:
-    def __init__(self) -> None:
-        self.counts: dict[str, int] = {}
-
-    def add(self, name: str) -> None:
-        self.counts[name] = self.counts.get(name, 0) + 1
-
-    def report(self) -> ReminderReport:
-        return ReminderReport(**self.counts)
-
-
 def deliver_due_reminders(
     ctx: TrustedContext,
     store: Store,
@@ -98,21 +87,20 @@ def deliver_due_reminders(
     clock: Clock,
     worker_id: str,
 ) -> ReminderReport:
-    """Deliver every reminder job that is due now, then report what happened to each."""
+    """Deliver every reminder job that is due now, then report what happened to each.
+
+    One job's failure never stops the pass: a typed gateway error on a job is counted as
+    `failed`, the job is completed as failed if this worker still holds its lease, and the next
+    job is tried. An action left `unknown` is never sent again from here.
+    """
     actions = ActionService(store)
     outbox = Outbox(store)
     obligations = ObligationRepository(store.db)
-    tally = _Tally()
+    counts: dict[str, int] = {}
 
-    def finish(job: Job, state: JobState) -> None:
-        store.jobs.complete(ctx, job.job_id, worker_id, state, clock.now())
-
-    while True:
-        job = store.jobs.lease_next(
-            ctx, worker_id, clock.now(), LEASE_FOR, kinds={JobKind.OBLIGATION_REMINDER}
-        )
-        if job is None:
-            break
+    def handle(job: Job) -> tuple[str, JobState | None]:
+        """What happened to this job and how to complete it (None: leave the lease to expire,
+        so a provably unsent notice is retried on a later lease)."""
         now = clock.now()
         obligation = (
             None
@@ -125,9 +113,7 @@ def deliver_due_reminders(
             or obligation.state is not ObligationState.ACTIVE
             or obligation.revision != job.obligation_revision
         ):
-            tally.add("suppressed_stale")
-            finish(job, JobState.SUCCEEDED)
-            continue
+            return "suppressed_stale", JobState.SUCCEEDED
 
         payload = notify_owner_payload(
             ctx.owner_id,
@@ -148,29 +134,40 @@ def deliver_due_reminders(
                 result = outbox.retry_known_not_sent(ctx, action_id, adapter, now)
         except PaError as exc:
             if exc.category in {ErrorCategory.STALE_REVISION, ErrorCategory.APPROVAL_EXPIRED}:
-                tally.add("suppressed_stale")
-            elif exc.category is ErrorCategory.VERIFIER_FAILED:
-                tally.add("verifier_failed")
-            else:
-                raise
-            finish(job, JobState.SUCCEEDED)
-            continue
+                return "suppressed_stale", JobState.SUCCEEDED
+            if exc.category is ErrorCategory.VERIFIER_FAILED:
+                return "verifier_failed", JobState.SUCCEEDED
+            raise
 
         if result is None:
             # Already confirmed, in flight or unresolved: nothing to send from here.
             confirmed = proposed.state is ActionState.CONFIRMED
-            tally.add("already_handled" if confirmed else "unknown")
-            finish(job, JobState.SUCCEEDED)
-        elif result.outcome is DispatchOutcome.CONFIRMED:
-            tally.add("delivered")
-            finish(job, JobState.SUCCEEDED)
-        elif result.outcome is DispatchOutcome.UNKNOWN:
-            tally.add("unknown")
-            finish(job, JobState.SUCCEEDED)
-        elif result.attempt >= MAX_ATTEMPTS:
-            tally.add("failed")
-            finish(job, JobState.FAILED)
-        else:
-            # Provably unsent: leave the lease to expire, then the gateway retries.
-            tally.add("known_not_sent")
-    return tally.report()
+            return ("already_handled" if confirmed else "unknown"), JobState.SUCCEEDED
+        if result.outcome is DispatchOutcome.CONFIRMED:
+            return "delivered", JobState.SUCCEEDED
+        if result.outcome is DispatchOutcome.UNKNOWN:
+            return "unknown", JobState.SUCCEEDED
+        if result.attempt >= MAX_ATTEMPTS:
+            return "failed", JobState.FAILED
+        # Provably unsent: leave the lease to expire, then the gateway retries.
+        return "known_not_sent", None
+
+    while True:
+        job = store.jobs.lease_next(
+            ctx, worker_id, clock.now(), LEASE_FOR, kinds={JobKind.OBLIGATION_REMINDER}
+        )
+        if job is None:
+            break
+        try:
+            tag, final = handle(job)
+        except PaError:
+            tag, final = "failed", JobState.FAILED
+        counts[tag] = counts.get(tag, 0) + 1
+        if final is not None:
+            try:
+                store.jobs.complete(ctx, job.job_id, worker_id, final, clock.now())
+            except PaError as exc:
+                # The lease was lost: another worker owns the job now. Anything else is real.
+                if exc.category is not ErrorCategory.STALE_REVISION:
+                    raise
+    return ReminderReport(**counts)

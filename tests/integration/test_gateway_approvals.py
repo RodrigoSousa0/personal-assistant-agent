@@ -28,6 +28,7 @@ from tests.integration.d6_support import (
     World,
     action_state,
     approve,
+    approved_move,
     build_world,
     bump_revision,
     count,
@@ -405,6 +406,73 @@ def test_an_injected_second_row_for_one_effect_cannot_also_become_ready(w: World
         w.outbox.dispatch(w.ctx, ActionId(clone_id), w.calendar, w.clock.now())
     assert category(refused) is ErrorCategory.PERMISSION_DENIED
     assert w.calendar.moves == 1 and count(w.store, "dispatch_attempts") == 1
+
+
+def test_an_expired_awaiting_proposal_is_replaced_by_a_fresh_one_not_linked(w: World) -> None:
+    first = propose_move(w)
+    w.clock.advance(timedelta(minutes=11))
+
+    second = propose_move(w)
+
+    assert second.linked is False
+    assert second.proposal.action_id != first.proposal.action_id
+    assert second.state is ActionState.AWAITING_APPROVAL
+    assert second.nonce is not None and second.nonce != first.nonce
+    assert action_state(w.store, first.proposal.action_id) == "expired"
+    # The old nonce approves nothing any more; the fresh one does.
+    with pytest.raises(PaError) as stale:
+        w.approvals.record(w.ctx, approve(w, first), w.clock.now())
+    assert category(stale) is ErrorCategory.PERMISSION_DENIED
+    receipt = w.approvals.record(w.ctx, approve(w, second, message_id="pm_new"), w.clock.now())
+    assert receipt.state is ActionState.READY
+
+
+def test_an_approved_but_undispatched_move_that_expired_is_replaced_not_linked(w: World) -> None:
+    old_id = approved_move(w)
+    w.clock.advance(timedelta(minutes=11))
+
+    fresh = propose_move(w)
+
+    assert fresh.linked is False and fresh.proposal.action_id != old_id
+    assert fresh.state is ActionState.AWAITING_APPROVAL and fresh.nonce is not None
+    assert action_state(w.store, old_id) == "expired"
+    with pytest.raises(PaError) as caught:
+        w.outbox.dispatch(w.ctx, old_id, w.calendar, w.clock.now())
+    assert category(caught) is ErrorCategory.PERMISSION_DENIED
+    assert w.calendar.moves == 0 and count(w.store, "dispatch_attempts") == 0
+
+
+def test_a_proposal_before_expiry_still_links(w: World) -> None:
+    first = propose_move(w)
+    w.clock.advance(timedelta(minutes=9, seconds=59))
+    second = propose_move(w)
+    assert second.linked is True and second.proposal.action_id == first.proposal.action_id
+
+
+def test_a_linked_proposal_keeps_the_first_evidence_and_does_not_merge(w: World) -> None:
+    first_ref = EvidenceRef(
+        source_event_id=EventId("evt_1"),
+        revision="1",
+        provider_id="msg_1",
+        span_start=0,
+        span_end=5,
+        observed_at=T0,
+    )
+    second_ref = first_ref.model_copy(
+        update={"source_event_id": EventId("evt_2"), "provider_id": "msg_2"}
+    )
+    first = w.actions.propose(
+        w.ctx, notice_payload(w), intent_key="n:1", evidence=(first_ref,), now=w.clock.now()
+    )
+
+    second = w.actions.propose(
+        w.ctx, notice_payload(w), intent_key="n:1", evidence=(second_ref,), now=w.clock.now()
+    )
+
+    assert second.linked is True and second.proposal.action_id == first.proposal.action_id
+    assert second.proposal.evidence == (first_ref,)
+    (row,) = rows(w.store, "SELECT evidence_json FROM actions")
+    assert "evt_1" in row["evidence_json"] and "evt_2" not in row["evidence_json"]
 
 
 # --- 7. refusal memory -----------------------------------------------------------------------

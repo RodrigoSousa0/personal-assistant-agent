@@ -5,11 +5,13 @@ service; the owner channel is the in-memory fake."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from pa.actions.adapters import AdapterAck, EffectAdapter, FakeOwnerChannel
+from pa.actions.outbox import Outbox
 from pa.channel.notifications import (
     MAX_ATTEMPTS,
     ReminderReport,
@@ -17,12 +19,24 @@ from pa.channel.notifications import (
     notify_owner_payload,
 )
 from pa.channel.previews import render_reminder_text
-from pa.core.models import Job, JobKind, JobState
+from pa.core.ids import ActionId, JobId
+from pa.core.models import (
+    ActionPayload,
+    DispatchResult,
+    Job,
+    JobKind,
+    JobState,
+    TrustedContext,
+)
+from pa.db.jobs import JobRepository
 from tests.integration.d6_support import (
     CONTROL_CHAT,
+    CONTROL_CONN,
     DUE,
     OTHER,
     OWNER,
+    T0,
+    ProcessDied,
     World,
     build_world,
     bump_revision,
@@ -198,3 +212,112 @@ def test_the_gateway_gives_up_after_the_attempt_limit(w: World) -> None:
     assert reminder_job(w).state is JobState.FAILED
     assert count(w.store, "dispatch_attempts") == MAX_ATTEMPTS
     assert deliver(w) == ReminderReport()  # and it does not start over
+
+
+# --- one failing job does not stop the pass ----------------------------------------------------
+
+
+def add_second_reminder(w: World) -> None:
+    """A second due reminder for the same obligation revision, under its own dedupe key."""
+    with w.store.writer.transaction() as conn:
+        JobRepository.insert_job(
+            conn,
+            Job(
+                job_id=JobId("job_second_reminder"),
+                owner_id=OWNER,
+                kind=JobKind.OBLIGATION_REMINDER,
+                dedupe_key="second_reminder",
+                run_at=DUE,
+                state=JobState.PENDING,
+                obligation_id=w.obligation_id,
+                obligation_revision=1,
+                created_at=T0,
+            ),
+        )
+
+
+def test_a_reminder_that_fails_is_counted_and_the_next_one_is_still_delivered(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_second_reminder(w)
+    real_dispatch = Outbox.dispatch
+    cancelled: list[ActionId] = []
+
+    def cancel_the_first(
+        self: Outbox,
+        ctx_: TrustedContext,
+        action_id: ActionId,
+        adapter: EffectAdapter,
+        now: datetime,
+    ) -> DispatchResult:
+        if not cancelled:  # the first action is cancelled between propose and dispatch
+            cancelled.append(action_id)
+            with w.store.writer.transaction() as conn:
+                conn.execute(
+                    "UPDATE actions SET state = 'cancelled' WHERE action_id = ?", (action_id,)
+                )
+        return real_dispatch(self, ctx_, action_id, adapter, now)
+
+    monkeypatch.setattr(Outbox, "dispatch", cancel_the_first)
+
+    report = deliver(w)
+
+    assert report == ReminderReport(delivered=1, failed=1)
+    assert len(w.channel.log) == 1
+    states = {j.job_id: j.state for j in w.store.jobs.list_jobs(w.ctx)}
+    assert states.pop(JobId("job_second_reminder")) is JobState.SUCCEEDED
+    assert list(states.values()) == [JobState.FAILED]  # the original job, whose action died
+    assert rows(w.store, "SELECT state FROM actions WHERE action_id = ?", cancelled[0])[0][0] == (
+        "cancelled"
+    )
+    assert count(w.store, "sent_messages") == 1
+
+
+# --- a crash inside the provider call ----------------------------------------------------------
+
+
+class DyingChannel(FakeOwnerChannel):
+    """The process dies inside the provider call, before anything is logged."""
+
+    def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        raise ProcessDied
+
+
+def crash_during_delivery(w: World) -> DyingChannel:
+    dying = DyingChannel(CONTROL_CONN, CONTROL_CHAT, w.clock)
+    with pytest.raises(ProcessDied):
+        deliver_due_reminders(w.ctx, w.store, dying, w.clock, "worker_1")
+    assert rows(w.store, "SELECT state FROM actions")[0][0] == "dispatching"
+    assert reminder_job(w).state is JobState.LEASED
+    return dying
+
+
+def test_a_reminder_released_after_a_crash_is_unknown_after_recovery_and_not_resent(
+    w: World,
+) -> None:
+    dying = crash_during_delivery(w)
+    w.clock.advance(timedelta(minutes=6))  # the dead worker's lease expires
+
+    assert w.outbox.recover_in_flight(w.ctx, w.clock.now()) == 1  # startup
+    assert deliver(w) == ReminderReport(unknown=1)
+
+    assert w.channel.log == [] and dying.log == []  # nothing was sent from here
+    assert rows(w.store, "SELECT state FROM actions")[0][0] == "unknown"
+    assert reminder_job(w).state is JobState.SUCCEEDED
+    assert deliver(w) == ReminderReport()
+    assert count(w.store, "dispatch_attempts") == 1
+
+
+def test_a_reminder_released_while_the_action_is_still_dispatching_is_not_resent(
+    w: World,
+) -> None:
+    crash_during_delivery(w)
+    w.clock.advance(timedelta(minutes=6))
+
+    assert deliver(w) == ReminderReport(unknown=1)  # linked to the in-flight action
+
+    assert w.channel.log == []
+    assert count(w.store, "dispatch_attempts") == 1
+    assert w.outbox.recover_in_flight(w.ctx, w.clock.now()) == 1
+    assert rows(w.store, "SELECT state FROM actions")[0][0] == "unknown"
+    assert deliver(w) == ReminderReport()
