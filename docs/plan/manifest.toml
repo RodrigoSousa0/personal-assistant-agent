@@ -1,5 +1,5 @@
 version = 2
-verified_at_utc = "2026-10-25T02:58:39.092391+00:00"
+verified_at_utc = "2026-10-25T03:22:53.989332+00:00"
 normalization = "Repository hooks normalize line endings and format embedded Python examples; repository SHA256 uses LF bytes."
 
 [[documents]]
@@ -29,8 +29,8 @@ repository_lf_sha256 = "55fd02c526530c84f18b8feadede7963005c38180a0a950933967fe9
 [[documents]]
 file = "supporting/genai-connected-life-assistant.md"
 source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md"
-source_raw_sha256 = "8c10aa2fd908a5e4f003b4123b8b7747a8a2a703274a8308d8ca8e4e6d1f0c32" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "8c10aa2fd908a5e4f003b4123b8b7747a8a2a703274a8308d8ca8e4e6d1f0c32" # pragma: allowlist secret (document checksum)
+source_raw_sha256 = "526924870f22a3de4e9cfbfc8fc6540da89a35e4ff1d065f9a1bfed399170f80" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "526924870f22a3de4e9cfbfc8fc6540da89a35e4ff1d065f9a1bfed399170f80" # pragma: allowlist secret (document checksum)
 
 [[documents]]
 file = "development-plan.md"

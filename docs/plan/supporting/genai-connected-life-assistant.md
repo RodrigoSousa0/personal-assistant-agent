@@ -54,6 +54,8 @@ The reusable capability loop is **notice relevant context → retrieve current m
 
 **Context-quality continuation — 25 October:** plan section 24.9, architecture AD-22 and FR-13 now specify bounded original-span selection, scalar-versus-set relationship contracts and evidence-sufficiency/cost measurement. D4.4c implements phrase priority before the fixed candidate cap and better contiguous excerpt windows in the existing SQLite evidence reader; integration/check evidence belongs to the application delivery ledger. This does not implement the proposed predicate registry or establish model-token savings. The research remains [[knowledge-graphs-bigbrain-review-2026-10-summary]]; five-condition inputs and Rodrigo/Andrei ownership are preserved.
 
+**Verified local integration — 25 October:** D4.4c is on application `main` at `349471e`. A clean-commit offline run passed **1,153 tests, one Windows/POSIX permission skip and six real-model tests deselected (247.87 s)**; lint, formatting (185 files), types and portable-plan integrity also passed. This verifies the bounded retrieval slice and existing exercised fixtures, not whole-package/live acceptance or measured answer/token performance. No model/GPU/provider call or push was made.
+
 **Graph-focused follow-up — 24 October:**
 [[knowledge-graphs-bigbrain-review-2026-10-summary]] reviews the vault and
 current application source. The assistant already has temporal assertions,

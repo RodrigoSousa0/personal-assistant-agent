@@ -34,6 +34,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D4.2 identity aliases and temporal facts | **Complete — integrated** | `688fc25`; 716 offline and 4 local-model checks at integration |
 | D4.3 obligation lifecycle and derived reminders | **Complete — integrated** | `f2bdb34`; owner-commitment and cancellation safeguards |
 | D4.4 retrieval, full request admission and local output fencing | **Complete — integrated** | `bdb8c6e`, `6659aae`; detailed evidence below |
+| D4.4c bounded evidence quality | **Complete — integrated fixture slice** | `349471e`; full integrated offline suite1,153 passed/1 skip/6 local-model deselected; [report](../slices/D4.4c-context-quality.md) |
 | D4.5 corrections, preparations and linked Markdown | **Complete — integrated fixture slice** | `0aeddb9`, `20af68e`, `b1899bb`, `7fdd1a9`, `10839a2`; integrated in `c5adf29`; independent review clear |
 | D4.6 atomic source→fact→task demonstration | **Complete — integrated fixture slice** | `a4036bd`, `100c78b`; `pa fixture d4` passed |
 | D4.7 deterministic one-block schedule repair | **Complete — integrated fixture slice** | `a4036bd`; busy/deadline/DST/boundary tests passed |
@@ -67,10 +68,16 @@ costs. This predicate registry remains a design gate for joint integration revie
 implemented migration. Existing five-condition inputs/counts and ownership remain unchanged.
 
 Two independent reviews are clear after the repeated-query-word regression fix. The reviewed
-branch passed lint, formatting (185files), pyright (0errors/warnings), plan integrity and the full
+branch passed lint, formatting (185 files), pyright (0 errors/warnings), plan integrity and the full
 offline suite: **1,153 passed, 1 skipped, 6 local-model tests deselected in260.85s**. Local
 main integration/acceptance is recorded in the slice report; no model/GPU, hosted-CI or live-account
 checks are part of this continuation.
+
+**Integrated main:** `349471e`, clean-commit checks passed: lint, formatting(185 files),
+pyright(0 errors/warnings), full 13-document plan integrity and **1,153 passed,1 skipped,
+6 deselected in 247.87 s**. The initial temporary-folder setup error was corrected and the
+full suite rerun; see the slice report. The documentation follow-up changes no application code.
+
 
 ## Historical branch handoff — 24 October 2026 (superseded by the integration record above)
 
