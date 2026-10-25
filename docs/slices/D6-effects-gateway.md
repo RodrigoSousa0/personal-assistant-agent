@@ -316,3 +316,19 @@ against the real migrations in the scratch script; no test has been executed.
 ## Review
 
 ## Integration (orchestrator)
+
+- Review: independent `slice-reviewer` round 1 **changes required** (2 major: DST-ambiguous
+  preview times on 25 Oct 2026; expired proposals linked forever; 7 minor). All nine fixed by
+  the implementer in `17d1e5a`; scoped re-review **approve**, no new double-send path. The
+  orchestrator read the outbox claim/settle path and the reminder per-job isolation.
+- Merged as `bc21ea8` (`--no-ff`). Implemented for Andrei's review; Andrei remains the
+  accountable owner and reviewer of D6.
+- Checks on the integrated commit `bc21ea8`, hosted CI run 40231264080 (no local test run is
+  possible in this session): ruff, format, pyright, pytest **success on Windows and Ubuntu**;
+  Ubuntu `1328 passed, 25 skipped, 6 deselected in 34.24s` (+126 tests); hygiene success. No
+  model call, no `-m local_model` run due.
+- Mode: fixture only (fake owner channel and fake calendar). No live provider adapter, no MCP
+  action server, no quiet-hours digest, no bill allocation, no startup sweep beyond
+  `recover_in_flight`.
+- Human minutes: not reported; AI elapsed ≈ 20 min implementation + 5 min fixes, 10 + 1 min
+  review, 10 min integration and CI; GPU 0; provider waits 0.
