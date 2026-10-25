@@ -5,6 +5,11 @@ configuration. The result is an `OwnerCommand`, `SourceContent`, or a raised `Pa
 (`AMBIGUOUS`, `PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
 whole text, so a command embedded in a longer message, quoted, forwarded or edited text never
 becomes one. Rejection messages never echo the message text.
+
+The router also recognises the assistant's own sent messages by their stored provider IDs
+(`AssistantEcho`), because the transport's `from_me` flag cannot tell them from the owner's own
+typing (plan 24.7). The replay store can be durable (`DurableSeenMessages`) so a restart does not
+let an old command run again.
 """
 
 from __future__ import annotations
@@ -19,6 +24,8 @@ from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId, OwnerId
 from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
+from pa.db.store import Store
 
 _ID = r"[A-Za-z0-9_.-]{1,128}"
 _NONCE = r"[A-Za-z0-9_-]{8,128}"
@@ -103,7 +110,7 @@ class SeenMessageStore(Protocol):
 
 
 class InMemorySeenMessages:
-    """Replay protection for this slice; a durable store arrives with approvals (D6)."""
+    """Process-local replay protection, for tests and one-shot fixture runs."""
 
     def __init__(self) -> None:
         self._seen: set[str] = set()
@@ -113,6 +120,64 @@ class InMemorySeenMessages:
             return False
         self._seen.add(key)
         return True
+
+
+MAX_MESSAGE_KEY_CHARS = 512  # the table's CHECK; `INSERT OR IGNORE` would hide a longer key
+
+
+class DurableSeenMessages:
+    """Replay store in `owner_command_receipts`: it survives a restart (plan 24.2).
+
+    The key holds transport IDs only, never message text. Each check-and-add is its own short
+    writer transaction, so two routers over one database cannot both accept the same message.
+    """
+
+    def __init__(self, store: Store, owner_id: OwnerId, clock: Clock) -> None:
+        self._store = store
+        self._owner_id = owner_id
+        self._clock = clock
+
+    def add_if_new(self, key: str) -> bool:
+        if not key or len(key) > MAX_MESSAGE_KEY_CHARS:
+            raise PaError(ErrorCategory.INVALID_INPUT, "message key is empty or too long")
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO owner_command_receipts (owner_id, message_key, recorded_at)"
+                " VALUES (?, ?, ?)",
+                (self._owner_id, key, to_text(self._clock.now())),
+            )
+            return cursor.rowcount == 1
+
+
+class SentMessageLookup(Protocol):
+    def find(self, connection_id: str, chat_id: str, provider_message_id: str) -> ActionId | None:
+        """The action that sent this provider message, or None if the assistant did not."""
+        ...
+
+
+class StoredSentMessages:
+    """Reads the assistant's own sent-message IDs from `sent_messages`."""
+
+    def __init__(self, store: Store, owner_id: OwnerId) -> None:
+        self._store = store
+        self._owner_id = owner_id
+
+    def find(self, connection_id: str, chat_id: str, provider_message_id: str) -> ActionId | None:
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT action_id FROM sent_messages WHERE owner_id = ? AND connection_id = ?"
+                " AND chat_id = ? AND provider_message_id = ?",
+                (self._owner_id, connection_id, chat_id, provider_message_id),
+            ).fetchone()
+        return None if row is None else ActionId(row["action_id"])
+
+
+@dataclass(frozen=True, slots=True)
+class AssistantEcho:
+    """The transport echo of a message the assistant sent: neither a command nor source text."""
+
+    message: InboundMessage
+    action_id: ActionId
 
 
 def _is_bare_confirmation(text: str) -> bool:
@@ -125,13 +190,29 @@ def _is_bare_confirmation(text: str) -> bool:
 
 
 class OwnerRouter:
-    def __init__(self, config: OwnerChannelConfig, seen: SeenMessageStore, clock: Clock) -> None:
+    def __init__(
+        self,
+        config: OwnerChannelConfig,
+        seen: SeenMessageStore,
+        clock: Clock,
+        sent: SentMessageLookup | None = None,
+    ) -> None:
         self._config = config
         self._seen = seen
         self._clock = clock
+        self._sent = sent
 
-    def route(self, message: InboundMessage) -> OwnerCommand | SourceContent:
+    def route(self, message: InboundMessage) -> OwnerCommand | SourceContent | AssistantEcho:
         config = self._config
+        # First, before any owner, command or replay check: an echo of the assistant's own
+        # message is recognised by its stored provider ID. `from_me` is not consulted, because
+        # the owner's own typing carries it too.
+        if self._sent is not None:
+            sent_by = self._sent.find(
+                message.connection_id, message.chat_id, message.provider_message_id
+            )
+            if sent_by is not None:
+                return AssistantEcho(message, sent_by)
         if (
             message.connection_id != config.control_connection_id
             or message.chat_id != config.control_chat_id

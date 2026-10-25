@@ -1,0 +1,194 @@
+"""Owner-facing copy is rendered by code from typed records: uncertain dates stay uncertain and
+times are shown in Europe/Brussels (plan 16, 24.7)."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+import pytest
+
+from pa.actions.policy import POLICY_REVISION
+from pa.channel.notifications import notify_owner_payload
+from pa.channel.previews import (
+    MAX_PREVIEW_CHARS,
+    MAX_REMINDER_CHARS,
+    render_approval_request,
+    render_preview,
+    render_reminder_text,
+)
+from pa.core.ids import ActionId, EventId, ObligationId, OwnerId
+from pa.core.models import (
+    ActionPayload,
+    CapabilityId,
+    ClosurePredicate,
+    EvidenceRef,
+    Obligation,
+    ObligationKind,
+    ObligationState,
+    TimeWindow,
+)
+from pa.core.results import ErrorCategory, PaError
+
+OWNER = OwnerId("owner_a")
+T0 = datetime(2026, 10, 24, 17, 5, tzinfo=UTC)
+HASH = "sha256:" + "ab12" * 16
+
+
+def obligation(due: TimeWindow, *, tentative: bool, title: str = "Travel home") -> Obligation:
+    return Obligation(
+        obligation_id=ObligationId("obl_1"),
+        owner_id=OWNER,
+        creation_key="sha256:" + "0" * 64,
+        kind=ObligationKind.TRAVEL,
+        title=title,
+        state=ObligationState.ACTIVE,
+        due=due,
+        tentative=tentative,
+        evidence=(
+            EvidenceRef(
+                source_event_id=EventId("evt_1"),
+                revision="1",
+                provider_id="msg_1",
+                span_start=0,
+                span_end=5,
+                observed_at=T0,
+            ),
+        ),
+        revision=1,
+        closure=ClosurePredicate.BOOKING_CONFIRMATION,
+        created_at=T0,
+        updated_at=T0,
+    )
+
+
+def move(start: str, end: str) -> ActionPayload:
+    return ActionPayload(
+        owner_id=OWNER,
+        capability=CapabilityId.CALENDAR_MOVE_EVENT,
+        capability_version=1,
+        payload_schema_version=1,
+        target="cal_primary",
+        arguments={
+            "calendar_id": "cal_primary",
+            "event_id": "evt_dinner",
+            "etag": "etag-1",
+            "start": start,
+            "end": end,
+        },
+        policy_revision=POLICY_REVISION,
+    )
+
+
+def test_an_uncertain_window_says_dates_are_unclear_and_invents_none() -> None:
+    text = render_reminder_text(
+        obligation(TimeWindow(label="Natal", uncertain=True), tentative=True)
+    )
+    assert text.startswith("Possible task — dates unclear: Travel home")
+    assert '"Natal"' in text
+    assert not any(ch.isdigit() for ch in text)
+
+
+def test_a_tentative_task_with_a_known_day_is_still_only_possible() -> None:
+    text = render_reminder_text(
+        obligation(
+            TimeWindow(start_day=date(2026, 12, 24), end_day=date(2026, 12, 24), uncertain=False),
+            tentative=True,
+        )
+    )
+    assert text == "Possible task: Travel home — 2026-12-24"
+
+
+def test_a_confirmed_task_is_a_plain_reminder_with_its_local_time() -> None:
+    text = render_reminder_text(
+        obligation(
+            TimeWindow(start=datetime(2026, 10, 25, 7, 0, tzinfo=UTC), uncertain=False),
+            tentative=False,
+        )
+    )
+    # 07:00Z on 25 Oct 2026 is 08:00 in Brussels: the clocks went back at 01:00Z that day.
+    assert text == "Reminder: Travel home — 2026-10-25 08:00 CET"
+
+
+def test_a_window_with_an_end_shows_both_ends() -> None:
+    text = render_reminder_text(
+        obligation(
+            TimeWindow(start_day=date(2026, 12, 24), end_day=date(2026, 12, 26), uncertain=False),
+            tentative=False,
+        )
+    )
+    assert text == "Reminder: Travel home — 2026-12-24 to 2026-12-26"
+
+
+def test_reminder_text_is_bounded_to_fit_an_argument_value() -> None:
+    long = obligation(TimeWindow(label="x" * 5000, uncertain=True), tentative=True)
+    assert len(render_reminder_text(long)) <= MAX_REMINDER_CHARS
+
+
+def test_the_notice_preview_is_its_text_and_is_bounded() -> None:
+    payload = notify_owner_payload(OWNER, target="chat_control", text="Synthetic notice")
+    assert render_preview(payload) == "Synthetic notice"
+    huge = notify_owner_payload(OWNER, target="chat_control", text="y" * 2000)
+    assert len(render_preview(huge)) <= MAX_PREVIEW_CHARS
+
+
+def test_the_move_preview_shows_brussels_time_not_utc() -> None:
+    preview = render_preview(move("2026-12-26T18:00:00.000000Z", "2026-12-26T20:00:00.000000Z"))
+    assert "evt_dinner" in preview
+    assert "2026-12-26 19:00 CET until 2026-12-26 21:00 CET" in preview  # UTC+1 in December
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-12-26T18:00:00", "2026-12-26T20:00:00"),  # naive
+        ("not a time", "2026-12-26T20:00:00.000000Z"),
+        ("2026-12-26T20:00:00.000000Z", "2026-12-26T18:00:00.000000Z"),  # ends before it starts
+    ],
+)
+def test_an_unusable_move_window_is_invalid_input(start: str, end: str) -> None:
+    with pytest.raises(PaError) as caught:
+        render_preview(move(start, end))
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_the_approval_request_carries_the_exact_command_the_owner_must_send() -> None:
+    text = render_approval_request(
+        action_id=ActionId("act_1"),
+        payload_hash=HASH,
+        nonce="nonce_abcd1234",
+        preview="Move calendar event evt_dinner",
+        expires_at=datetime(2026, 10, 25, 7, 10, tzinfo=UTC),
+    )
+    assert f"/approve act_1 {HASH} nonce_abcd1234" in text
+    assert "/deny act_1" in text
+    assert "2026-10-25 08:10 CET" in text
+
+
+def test_the_repeated_hour_on_the_day_the_clocks_go_back_reads_differently() -> None:
+    # 25 Oct 2026: 02:00-02:59 happens twice in Brussels, at 00:30Z (CEST) and 01:30Z (CET).
+    first = render_preview(move("2026-10-25T00:30:00.000000Z", "2026-10-25T00:45:00.000000Z"))
+    second = render_preview(move("2026-10-25T01:30:00.000000Z", "2026-10-25T01:45:00.000000Z"))
+    assert "2026-10-25 02:30 CEST" in first
+    assert "2026-10-25 02:30 CET" in second
+    assert first != second
+
+
+def test_a_window_straddling_the_fold_reads_as_ending_after_it_starts() -> None:
+    preview = render_preview(move("2026-10-25T00:30:00.000000Z", "2026-10-25T01:30:00.000000Z"))
+    assert "2026-10-25 02:30 CEST until 2026-10-25 02:30 CET" in preview
+
+
+def test_an_expiry_across_the_fold_reads_after_the_proposal_time() -> None:
+    def request(expires_at: datetime) -> str:
+        return render_approval_request(
+            action_id=ActionId("act_1"),
+            payload_hash=HASH,
+            nonce="nonce_abcd1234",
+            preview="Move calendar event evt_dinner",
+            expires_at=expires_at,
+        )
+
+    created = request(datetime(2026, 10, 25, 0, 55, tzinfo=UTC))  # 02:55 CEST
+    expires = request(datetime(2026, 10, 25, 1, 5, tzinfo=UTC))  # 02:05 CET, ten minutes later
+    assert "2026-10-25 02:55 CEST" in created
+    assert "2026-10-25 02:05 CET" in expires

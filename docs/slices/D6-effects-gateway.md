@@ -183,6 +183,136 @@ owner `status/tasks/why` execution, bill allocation (D6.4 bill part), recovery g
 
 ## Implementer report
 
+**Slice / branch / base:** D6 minimal effects gateway, owner notice and echo suppression;
+`slice/d6-effects-gateway`; base `6a7ed85`. Nothing could be run locally (no pydantic, pytest or
+uv in this container; see CLOUD-SESSION-ENV.md), so **no test has been executed**. What was run:
+ruff check and format on the whole tree (clean), `python3.12 -m compileall src tests`
+(clean), `migcheck.py` (migrations 001-012 apply), and a scratch script
+(`d6check.py`, kept outside the repository) that replays every SQL statement the slice writes,
+copied verbatim, against the real migrations in stdlib SQLite 3.45.1: both insert shapes, the
+approval and denial writes, the `ON CONFLICT` refusal upsert, the reservation index firing on a
+second `ready`, claim/outcome/receipt/sent-message writes under every CHECK, `recover_in_flight`,
+`INSERT OR IGNORE` replay, the test-only SQL, and the erasure triggers. pyright found one real
+typing error in `previews.py` (fixed); everything else is import noise because pydantic is
+missing, so type checking of the new modules is effectively **not verified**.
+
+**Files (source):** `src/pa/actions/{proposals,approvals,outbox,receipts,adapters}.py`,
+`src/pa/channel/{previews,notifications,commands}.py`, `src/pa/channel/owner_router.py`
+(`DurableSeenMessages`, `SentMessageLookup`, `StoredSentMessages`, `AssistantEcho`, optional
+`sent` argument; existing behaviour untouched).
+**Files (tests):** `tests/integration/d6_support.py` (shared world, not collected),
+`tests/integration/test_gateway_{approvals,dispatch,reminders,owner_channel}.py`,
+`tests/unit/{test_action_policy,test_effect_adapters,test_previews}.py`.
+
+**Acceptance item to tests**
+
+1. `test_gateway_approvals`: `test_a_changed_payload_hash_is_denied_and_does_not_consume_the_approval`,
+   `test_a_wrong_nonce_is_denied_with_the_same_message_as_a_wrong_hash`,
+   `test_a_reused_decision_is_denied_and_changes_nothing`,
+   `test_an_expired_approval_is_refused_and_the_action_expires` (at exactly 10 and at 11 minutes),
+   `test_a_decision_for_another_owner_is_denied_and_a_foreign_id_looks_missing`,
+   `test_a_revised_obligation_makes_the_approval_stale_and_cancels_the_action`,
+   `test_a_changed_policy_revision_expires_the_consent`; each asserts no decision row, no dispatch
+   attempt and an empty provider log.
+2. `test_the_same_proposal_twice_links_to_the_first_action_without_a_new_nonce`,
+   `test_an_injected_second_row_for_one_effect_cannot_also_become_ready` (second approval is
+   `ambiguous`, clone `cancelled`, one dispatch).
+3. `test_gateway_dispatch::test_a_crash_after_the_claim_becomes_unknown_on_restart_and_is_never_redispatched`
+   (reopens the database; `ProcessDied` is a `BaseException`).
+4. `test_crash_after_accept_is_unknown_then_reconciled_from_exactly_one_provider_record`.
+5. `test_a_refusal_is_known_not_sent_and_a_retry_is_a_second_attempt_of_the_same_action`,
+   `test_a_stale_etag_is_known_not_sent_and_cannot_be_retried`.
+6. `test_a_timeout_is_unknown_and_reconcile_with_no_provider_record_stays_unknown`, plus
+   `test_several_matching_provider_records_stay_unknown`,
+   `test_a_provider_record_with_other_content_does_not_confirm`.
+7. `test_a_denial_is_remembered_and_three_identical_reproposals_are_all_refused`
+   (and a changed payload is a new proposal), `test_a_snoozed_refusal_lapses_at_its_deadline`.
+8. `test_gateway_reminders`: `test_a_due_reminder_is_sent_once_with_a_receipt_and_a_sent_message_id`,
+   `test_running_the_delivery_again_sends_nothing_more`,
+   `test_a_reminder_cancelled_with_its_obligation_before_it_is_due_sends_nothing`,
+   `test_a_leased_reminder_whose_obligation_was_cancelled_meanwhile_is_suppressed`,
+   `test_a_reminder_for_a_revision_that_has_moved_on_is_suppressed`; also crash between propose
+   and dispatch, unknown never resent, known-not-sent retried, attempt limit.
+9. `test_gateway_owner_channel`: `test_the_echo_of_a_sent_notice_is_an_assistant_echo_not_a_command_or_source`,
+   `test_the_owners_own_typed_status_is_still_a_command_although_it_is_from_me`,
+   `test_a_third_party_quoting_the_notice_text_is_source_content`.
+10. `test_a_handled_command_is_rejected_after_a_restart`, `test_add_if_new_is_atomic_across_instances_and_rejects_unusable_keys`.
+11. `test_gateway_approvals::test_erasing_the_source_cancels_an_awaiting_action_and_approval_then_fails`,
+    `test_erasing_the_source_cancels_a_ready_action_so_it_cannot_dispatch`;
+    `test_gateway_dispatch::test_erasing_the_source_while_dispatching_keeps_the_in_flight_state_visible`.
+12. `test_an_approved_calendar_move_is_dispatched_read_back_and_receipted` (obligation unchanged),
+    `test_a_failed_readback_is_reported_and_leaves_no_domain_receipt`.
+13. `tests/unit/test_action_policy.py`.
+
+**Decisions where the brief left room (please review)**
+
+- Verifier failure after a provider accept: the action is committed `confirmed` with no receipt,
+  then `dispatch` raises `verifier_failed`. Same for an owner-channel connection that is not
+  registered (the sent-message row cannot be written, so echo suppression would silently fail;
+  this is reported, not hidden).
+- `reconcile` keeps the attempt row's recorded `unknown` outcome and attaches the provider
+  reference beside it; the action becomes `confirmed`.
+- A stale ETag is a normal `known_not_sent` dispatch result; `retry_known_not_sent` then raises
+  `stale_revision` because the capability forbids retry.
+- `known_not_sent` keeps the effect reservation while the action can still be retried. A refused
+  retry (capability forbids it) now cancels the action in the same claim transaction, which
+  releases the reservation, so the same payload can be proposed again (review round 1, item 3).
+- Signature additions, all keyword/optional: `receipts.verify(..., *, action_id)` (the receipt needs
+  it), `AdapterAck.connection_id/chat_id` (owner notices say where they went, which is how the
+  outbox writes `sent_messages`), `FakeOwnerChannel(..., *, owner_handle=...)`,
+  `deliver_due_reminders` takes the target chat from `adapter.chat_id`.
+- `deliver_due_reminders` retries a `known_not_sent` notice on a later lease (job left leased) up
+  to `MAX_ATTEMPTS = 3`, then fails the job. It never touches `unknown`.
+- Stateful tests live in `tests/integration/` (a package with the shared `d6_support` module);
+  `tests/policy` and `tests/recovery` have no `__init__.py`, and importing the shared module from
+  them would depend on collection order, so they were not used.
+
+**Not covered / out of scope as briefed:** MCP action server, digest/quiet hours, real adapters,
+status/tasks/why execution, bill allocation, startup expiry sweep of stale approvals (plan 16).
+
+**Doubts about existing helpers**
+
+- `Writer.transaction()` has no savepoints; the approval conflict path relies on SQLite keeping the
+  transaction usable after a failed `UPDATE` (true for the default ABORT resolution; checked in
+  the scratch script).
+- `JobRepository.lease_next` hands back a job whose lease expired, so a `known_not_sent` reminder
+  is retried only after `LEASE_FOR` (5 minutes); tests advance the virtual clock 6 minutes.
+- `INSERT OR IGNORE` also ignores CHECK failures, so `DurableSeenMessages` rejects keys over 512
+  characters itself instead of reporting them as replays.
+- `ObligationRepository.get` is a static method taking a connection; used as such.
+
+### Review round 1 fixes (head after this round: see the commit log)
+
+1. `previews._local` now appends the zone abbreviation (CEST/CET), so 00:30Z and 01:30Z on
+   25 Oct 2026 no longer read alike; the move preview reads "A until B". Tests:
+   `test_previews::test_the_repeated_hour_on_the_day_the_clocks_go_back_reads_differently`,
+   `test_a_window_straddling_the_fold_reads_as_ending_after_it_starts`,
+   `test_an_expiry_across_the_fold_reads_after_the_proposal_time`; expected constants updated.
+2. `propose` first expires this effect's `awaiting_approval`/`ready` rows whose `expires_at <= now`,
+   so an expired same-hash row is never linked. Tests (`test_gateway_approvals`):
+   `test_an_expired_awaiting_proposal_is_replaced_by_a_fresh_one_not_linked`,
+   `test_an_approved_but_undispatched_move_that_expired_is_replaced_not_linked`,
+   `test_a_proposal_before_expiry_still_links`.
+3. Refused retry cancels the action: `test_gateway_dispatch::test_a_refused_retry_releases_the_reservation_for_the_same_payload`
+   (and the stale-ETag test asserts `cancelled`).
+4. The claim requires `payload.target == adapter.chat_id` for owner notices (no attempt row
+   otherwise): `test_a_notice_for_another_chat_than_the_adapters_is_refused_before_any_attempt`.
+5. `_safe_verify` maps any verifier exception to `verifier_failed` after the accept, used by
+   dispatch and reconcile: `test_a_verifier_that_raises_is_a_failed_check_and_the_send_stays_confirmed`.
+6. `deliver_due_reminders` handles each job in isolation: a `PaError` is counted `failed`, the job is
+   completed failed if still leased to this worker (a lost lease is ignored), the pass continues:
+   `test_gateway_reminders::test_a_reminder_that_fails_is_counted_and_the_next_one_is_still_delivered`.
+7. A linked proposal keeps the first row's evidence (documented in `_linked`, no merge):
+   `test_a_linked_proposal_keeps_the_first_evidence_and_does_not_merge`.
+8. `test_a_reminder_released_after_a_crash_is_unknown_after_recovery_and_not_resent`,
+   `test_a_reminder_released_while_the_action_is_still_dispatching_is_not_resent`,
+   `test_an_acknowledgement_without_a_provider_reference_is_unknown`.
+9. The restart tests and the in-flight erasure and recovery tests now use the closing `w` fixture
+   (a second `close()` is a no-op), so stores close even when an assertion fails.
+
+Same limits as before: ruff check and format clean, py_compile clean, the new SQL statements run
+against the real migrations in the scratch script; no test has been executed.
+
 ## Review
 
 ## Integration (orchestrator)
