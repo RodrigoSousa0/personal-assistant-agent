@@ -106,6 +106,42 @@ the owner router, actions or skills packages.
 
 ## Implementer report
 
+Branch `slice/f1-foundation-followups`, base `6a7ed85`. Nothing could be run as tests here (no
+`.venv`, see CLOUD-SESSION-ENV.md); hosted CI is the gate. Checked locally: ruff check, ruff format
+--check and `py_compile` on every touched file; the migration-011 SQL I use (redactions query,
+flag insert/delete, recovery updates) against the real schema with stdlib SQLite; and
+`Writer` itself, loaded with a stubbed `pa.db.codec`, against a real WAL database with a second
+connection holding a read transaction (busy result, one flag row, clear on success, close
+behaviour).
+
+Changes: `Writer.checkpoint()` records `wal_checkpoint_pending` on a busy result and clears it on
+success; new `Writer.checkpoint_pending()`; `Writer.close()` makes one best-effort checkpoint
+when the flag is set (decision 3 names `Database.close()`, but `connection.py` is not an allowed
+path, and `Database.close()` only calls `Writer.close()`, so the behaviour is identical).
+`ObligationRedaction` and `ObligationRepository.redactions` / `ObligationService.redactions`;
+`require_evidence(..., allow_erased=False)` skips only the retention check, used for
+`Action.CANCEL` targets only; `recover_interrupted_specialist_claims(store, ctx) -> int` also
+invalidates the interrupted specialist's own `specialist:<key>` preparation buffer (the failure
+path of `prepare` does the same). `retention.py` / `repositories.py`: comment only; their
+`checkpoint()` calls already benefit.
+
+Tests: `tests/integration/test_specialist_claim_recovery.py`,
+`tests/integration/test_checkpoint_flag.py`, `tests/integration/test_erasure_followups.py`.
+
 ## Review
 
 ## Integration (orchestrator)
+
+- Review: independent `slice-reviewer` **approve**, no blocking findings. Two minor findings fixed
+  by the orchestrator in `1ec9515`: a failed flag write after a busy checkpoint no longer makes a
+  committed erasure raise (`contextlib.suppress(sqlite3.Error)`), and the `close()` docstring no
+  longer claims a retry at open time. The orchestrator also read the diff (writer lock reentrancy,
+  `Writer` construction sites, `allow_erased` call sites).
+- Merged as `d1f89be` (`--no-ff`), fix `1ec9515`.
+- Checks on the integrated commit `1ec9515`, hosted CI run 40229478002 (local runs impossible,
+  see `CLOUD-SESSION-ENV.md`): ruff, format, pyright and pytest **success on Windows and Ubuntu**;
+  Ubuntu `1202 passed, 25 skipped, 6 deselected in 30.67s` (skips are Windows-only Edge/ACL
+  tests); hygiene (pre-commit) success. No model call touched, so no `-m local_model` run is due.
+- Not yet wired: `recover_interrupted_specialist_claims` has no caller (startup recovery lives in
+  the G1/G2 replay slice). Human minutes: not reported; AI elapsed ≈ 8 min implementation, 5 min
+  review, 10 min integration and CI; GPU 0; provider waits 0.

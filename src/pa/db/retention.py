@@ -66,6 +66,7 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
                 RetentionState.RETAINED.value,
             ),
         )
+    # A busy result is recorded by the writer (maintenance flag) and retried at close.
     store.writer.checkpoint()
     return deleted.rowcount > 0
 

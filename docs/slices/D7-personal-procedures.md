@@ -202,6 +202,205 @@ export of SKILL.md, MCP surfaces.
 
 ## Implementer report
 
+- **Slice / branch / base → head commit:** D7 personal procedures / `slice/d7-personal-procedures` /
+  `2c93f04` → see `git log` (four commits prefixed `D7:`; the last one is this report).
+- **Files changed:** new `src/pa/skills/{skillmd,importer,registry,selection,learning,validation}.py`;
+  `src/pa/skills/__init__.py` (docstring only); `src/pa/memory/feedback.py` (optional
+  `learning` hook, default `None`); `sim/skills/development/{task-slot-preparation.SKILL.md,personas.json}`;
+  tests `tests/unit/test_skill_{import_format,procedure}.py`,
+  `tests/integration/{skill_support,test_skill_registry,test_skill_learning}.py`,
+  `tests/policy/test_skill_boundaries.py`. No `.sql`, `core/`, `actions/`, `uv.lock` or
+  `pyproject.toml` change; `context.py` untouched.
+- **Contracts consumed / changes requested:** consumed as briefed (v1.5 D7 records, migration 012,
+  `is_effect_bearing`, `SkillContext`, `is_guarded_model`/`role_settings`, `EpisodeRepository`,
+  `repair_schedule`, `FactService`). **No contract change required.** One schema limitation is
+  reported, not worked around: an episode that pins *no* skill has no `episode_skill_pins` row, so
+  "pinned once" is remembered only in the registry process for that case (a restart re-reads the
+  catalog). A pin-marker table or an `episodes.skills_pinned_at` column would make it durable.
+- **Deviations from the brief's signatures (all keyword-compatible additions):**
+  `import_skill(registry, ctx, data, *, source_url, source_commit, license, now)`,
+  `select_procedure(registry, ctx, episode_id, obligation)`,
+  `DevelopmentValidator(registry).validate_development(ctx, name, version, cases, *, foreign_identifiers=())`
+  and `.validate_and_activate(...)` (the learning path's auto-activation), `LearningService
+  .process_next_review(ctx, model, worker_id)` and `.requeue(ctx, family)` (trusted re-review, the
+  only way to re-run an unchanged review). Extras the registry needs: `set_learning_policy` (owner
+  channels only), `learning_policy`, `record_validation` (stores a report and moves the version to
+  `validated`/`rejected`), `get_version`, `list_versions`, `active_version`, `audit`,
+  `episode_skills` (context + servable versions + omitted labels), `catalog_lines`. `activate` and `rollback`
+  need `mode='development'`; `disable` and the other catalog writes follow the review-round policy
+  below.
+- **Commands run (real output):**
+  - `/root/.local/bin/ruff check .` → `All checks passed!`
+  - `/root/.local/bin/ruff format --check .` → `213 files already formatted`
+  - `python3.12 -m py_compile` on every touched `.py` → all `ok`
+  - `python3.12 /tmp/claude-0/scripts/migcheck.py src/pa/db/migrations` → `migrations ok (12,)`
+  - Every SQL literal in the new code and tests prepared against migrations 001-012 with
+    `EXPLAIN` (scratch script): `prepared 73 statements; failures: 0`; the pointer, audit, review,
+    pin and erasure-trigger write statements were also executed end to end on SQLite 3.45.1
+    (activate, activate, rollback, disable, pin, lease, finish, backlog, erase → pointer suspended,
+    audit row, head bumped, learning events removed).
+  - `pyright` (no third-party packages here): only `reportMissingImports`; nothing else reported.
+  - **Not verified:** `uv run pyright` with the real stubs, `uv run pytest` under pytest/anyio, and
+    anything against the real `pydantic_ai` (hosted CI is the gate).
+  - Extra local evidence, *not a CI substitute*: system `python3.13` happens to have pydantic 2.13
+    installed (nothing was installed by me). With a throw-away harness that stubs `pytest` and
+    `pydantic_ai` (a fake `Agent` that validates the JSON against the output type and raises on
+    failure; scratch directory only) all new tests plus `test_feedback.py`, `test_skill_context.py`
+    and `test_schedule_repair.py` ran: `passed 158, failed 0`. 13 one-line mutations of the
+    implementation (pins re-read, evidence re-check removed, effect check removed, policy check
+    removed, learned/authored order, preference not applied, no coalescing, CAS removed, unchanged
+    input re-run, call cap 3, leakage off, fences allowed, owner-less report lookup) were each
+    caught except the owner-less report lookup (a different owner's report is also stopped by its
+    content hash, so that guard is defence in depth).
+- **Acceptance evidence (item → tests):**
+  1. `test_import_stores_an_inactive_imported_candidate`,
+     `test_each_forbidden_import_construct_is_refused_and_nothing_is_stored[13 cases]`,
+     `test_each_forbidden_construct_is_refused[24 cases]` (unit),
+     `test_the_same_bytes_import_idempotently_and_a_collision_is_refused`,
+     `test_only_an_owner_channel_can_import`, `test_import_is_scoped_to_the_importing_owner`.
+  2. `test_an_imported_blueprint_can_never_be_activated`, `test_a_rejected_version_cannot_be_activated`,
+     `test_a_report_for_another_version_or_hash_is_refused`,
+     `test_another_owners_report_cannot_activate_my_version`,
+     `test_an_action_bearing_manifest_fails_closed`,
+     `test_without_a_development_policy_no_pointer_changes[None/frozen/paused]`,
+     `test_a_stale_catalog_revision_or_active_version_writes_nothing`,
+     `test_a_failed_audit_insert_rolls_back_the_pointer_and_the_head`.
+  3. `test_activate_activate_rollback_then_disable_keep_pointer_head_and_audit_in_step`,
+     `test_rollback_needs_a_retained_validated_version_with_a_passed_report`.
+  4. `test_pins_survive_a_later_activation_and_are_not_reread`,
+     `test_an_episode_that_pinned_nothing_does_not_pick_up_a_later_activation`,
+     `test_a_pinned_version_erased_later_is_omitted_and_reported`,
+     `test_a_body_that_no_longer_matches_its_digest_is_omitted_not_served`,
+     `test_pins_never_include_another_owners_skills_or_episodes`.
+  5. `test_a_qualifier_after_character_sixty_survives_in_the_rendered_catalog_line` (unit) and
+     `test_the_catalog_line_keeps_a_qualifier_written_after_character_sixty` (from the registry).
+  6. `test_learned_beats_authored_and_an_authored_choice_is_flagged_as_fallback`,
+     `test_a_non_matching_obligation_abstains[kind/tentative]`,
+     `test_another_owners_active_skill_is_never_selected`,
+     `test_a_skill_activated_after_pinning_is_not_selected_for_that_episode`,
+     `test_selection_reads_the_registry_without_any_model`, `test_selection_and_validation_involve_no_model`.
+  7. `test_a_rejected_admission_stays_loadable_in_full`,
+     `test_an_acknowledged_load_is_a_stub_until_the_context_is_reset`,
+     `test_after_a_context_reset_the_full_body_is_returned_again`.
+  8. `test_the_same_deadline_request_gets_different_repaired_slots_per_preference` (unit, decision 7;
+     plus the DST test `test_windows_are_computed_on_the_brussels_wall_clock_across_the_autumn_change`),
+     `test_two_personas_learn_different_procedures_and_get_different_slots` (full loop, incl. one
+     coalesced review with the watermark at the second event, the isolation assertion on the captured
+     `FunctionModel` messages, and the earlier episode keeping its pinned authored version),
+     `test_two_lessons_make_one_review_whose_watermark_is_the_second`,
+     `test_style_timing_and_preference_feedback_queue_a_correction_lesson_once`,
+     `test_feedback_without_the_hook_records_no_lesson`.
+  9. `test_unchanged_input_makes_no_model_call_and_stores_nothing`,
+     `test_a_lesson_for_another_family_does_not_touch_this_familys_review`.
+  10. `test_a_malicious_candidate_is_rejected_and_the_active_version_is_unchanged[fenced block / link /
+      date and price / another personas identifier / quoted source text]`,
+      `test_a_clean_candidate_stays_inactive_unless_the_policy_allows_auto_activation`.
+  11. `test_without_a_development_policy_lessons_are_stored_but_never_reviewed[None/frozen/paused]`.
+  12. `test_erasing_a_trace_source_suspends_purges_and_does_not_revive_after_restart`,
+      `test_an_erased_version_can_never_be_activated_again`,
+      `test_erasing_a_trace_source_while_the_model_runs_stores_no_candidate`,
+      `test_a_lost_lease_or_a_changed_policy_during_inference_discards_the_draft`.
+  13. `test_a_third_would_be_repair_stops_with_budget_exhausted_and_stores_nothing`,
+      `test_one_structured_output_repair_is_allowed_and_charged` (also pins the persisted limits
+      2 calls / 1 repair / 60 000 ms), `test_active_time_used_up_during_inference_stops_before_publication`.
+  Extra: `test_a_lesson_that_arrives_during_a_review_gets_its_own_follow_up_review`,
+  `test_a_burst_beyond_the_global_cap_is_stored_and_reported_never_dropped`,
+  `tests/policy/test_skill_boundaries.py` (no imports that run code or reach out, no tool or toolset,
+  the learning `Agent` has exactly `output_type`, `instructions`, `retries=0`, only the registry
+  writes the catalog tables).
+- **Failure cases covered / not covered:** duplicate lesson, wrong owner, erased/foreign trace,
+  missing feedback receipt, stale head and stale active version, audit failure mid-change, crash-safe
+  budget, invalid output twice, lost lease, policy flipped in flight, erasure in flight, active time
+  exhausted, late lesson, global cap, DST day. Not covered: a crash between `FeedbackService` commit
+  and the lesson hook is covered only by the replay test, not by killing a process; an unguarded
+  (non-`FunctionModel`) model being refused is not tested (a plain `OllamaModel` cannot be built
+  offline); `known_not_sent`-style effect outcomes are out of scope (no effects here).
+- **Limitations, assumptions, open questions:**
+  - Behaviour I could not confirm against the installed `pydantic_ai` 2.59 (copied from
+    `triage_job.py` and `test_triage_job.py`): `Agent(model, output_type=NativeOutput(T),
+    instructions=..., retries=0)`, `agent.run(prompt, model_settings=..., usage_limits=...)`,
+    `UnexpectedModelBehavior` on invalid JSON, `info.model_settings[...]`,
+    `info.model_request_parameters.thinking`, the `FunctionModel` profile dict.
+  - Frozen records are re-validated with `model_validate(model_dump())` before storage, because a
+    `model_copy` skips validation.
+  - The body checks reject `<` followed by a letter and `>` (any HTML-looking tag), so prose such as
+    `a <b and c> d` is refused; this is deliberate strictness.
+  - Leakage uses regexes for dates, times, amounts and snake_case identifiers (this codebase's ID
+    spelling) plus 21-character shingles of the owner's retained trace bodies; "other persona's
+    identifiers" are supplied by the caller (`foreign_identifiers`) so validation never reads another
+    owner's data.
+  - Version labels of learned candidates are `l-` + 12 hex digits of the `input_hash`, so a re-run
+    after a crash stores the same version idempotently.
+  - `apply_procedure` keeps at most the 16 earliest narrowed windows (the request model's limit);
+    this only ever narrows further.
+  - Backlog events are only re-enqueued by a later lesson in the same family or by `requeue`; no
+    automatic sweep exists.
+
+### Implementer report, review round 1 (changes required)
+
+Fixed test-first (13 new or changed tests were red before the code), mapped to the reviewer's items:
+
+1. **Auto-activation no longer revives or overrides** (`validation.py`): it activates only when
+   `provenance.parent_version` equals the *current* `active_version(name)` and that is not `None`;
+   otherwise the candidate stays `validated`. Tests:
+   `test_a_disabled_skill_is_not_revived_by_a_validated_candidate`,
+   `test_an_owner_rollback_during_a_review_is_not_overridden_by_its_candidate`.
+2. **Switched-off policy spends no call** (`learning._lease`): the policy is read inside the lease
+   transaction; not `development` cancels the queued review (`cancelled`, outcome text) and returns
+   `DISCARDED`. Test: `test_a_queued_review_is_cancelled_without_a_model_call_once_learning_is_off`
+   (frozen, paused; the script raises if called).
+3. **Complete derivation for erasure** (`learning._candidate/_gather`): support now holds the evidence
+   sources of every fact supplied to the generator (cited or not) plus the parent version's
+   `skill_version_support` rows. Tests:
+   `test_erasing_the_source_of_an_uncited_supplied_fact_erases_the_learned_version`,
+   `test_erasing_the_parents_source_erases_the_learned_child_too`.
+4. **Description over 1,024 UTF-8 bytes**: refused with `invalid_input` in `store_version_in`
+   (so also on import); `_snapshot` now omits and reports (never raises) any pinned version whose
+   row, digest or `SkillContext` checks fail. Tests:
+   `test_a_description_over_1024_bytes_is_refused_at_store_and_import`,
+   `test_a_pinned_version_that_cannot_be_served_is_omitted_and_never_breaks_the_episode`
+   (a row written without the new limit).
+5. **Episode-pinned-nothing limitation**: kept, documented in the `registry.py` module docstring.
+   Follow-up needing a schema change (a pin marker table or an `episodes` column); no code change.
+6. **Policy gating**: `frozen` denies every catalog write with `permission_denied` (import,
+   `store_version`, validation report, activate, rollback, disable). Without a `development` policy
+   (paused or none) activation and rollback are denied and `disable` is allowed, from an owner
+   channel only (`OWNER_CHAT`, `CLI`, `FIXTURE` in fixture mode; a `WORKER` context is refused).
+   Tests: `test_frozen_mode_denies_every_catalog_write`,
+   `test_without_a_development_policy_only_an_owner_channel_can_disable[None/paused]`,
+   `test_without_a_development_policy_no_pointer_changes[None/frozen/paused]` (versions are now built
+   before the mode is set, since frozen also denies those writes).
+7. **`LearningService.reconcile_feedback(ctx)`**: records the deterministic `correction:<key>` lesson
+   for any style/timing/preference `feedback_receipts` row that has none, from the receipt's
+   `fact_supports` sources, skipping a receipt with any erased source (erasure is never undone). The
+   hook stays best-effort. Tests: `test_reconcile_records_the_lesson_a_failed_hook_missed_exactly_once`,
+   `test_reconcile_ignores_fact_feedback_and_never_revives_an_erased_lesson`.
+8. **Tests added**: `test_a_released_lease_keeps_the_episode_budget_and_the_two_call_cap` (a crashed
+   call still counts; the re-lease makes one more call, then `budget_exhausted`),
+   `test_an_unguarded_model_is_refused_before_any_call` (minimal `Model` subclass),
+   `test_ties_between_matching_versions_break_by_name` (authored and learned). The signature-only
+   no-model test was dropped: `test_selection_and_validation_involve_no_model` (imports) and the
+   selection tests, which construct no model, cover it.
+9. **Nits**: more than `MAX_CATALOG_ITEMS` active skills pin the first 32 and `EpisodeSkills.omitted`
+   lists the rest (`test_more_than_the_catalog_limit_of_active_skills_pins_the_first_and_reports_the_rest`;
+   remembered per process for repeat calls); the budget estimate now includes the repair instruction;
+   a CRLF file is refused with "use LF line endings" (`test_each_forbidden_construct_is_refused`,
+   `carriage return` case).
+- Reviewer's item 8 (`record_validation`): left as is; its docstring now says D8's independent
+  promotion reports must not be fed through this development path.
+
+Local evidence, same caveats as before (throw-away harness on system `python3.13` with stand-ins for
+`pytest` and `pydantic_ai`; not CI): the new and old D7 tests plus `test_feedback.py`, `test_skill_context.py`
+and `test_schedule_repair.py` gave `passed 174, failed 0`. Mutations of the new behaviour (guard
+removed, policy ignored in the lease, parent support dropped, only cited facts supported, byte limit
+off, snapshot raising, frozen store allowed, worker may disable, truncation unreported, reconcile
+uncounted) were all caught except removing the `current is None` clause, which is an equivalent
+mutant (a learned parent is never `None`). `ruff check .` and `ruff format --check .` pass;
+`py_compile` passes; all SQL prepared against migrations 001-012 (`prepared 82 statements; failures: 0`).
+Not verified: real `pydantic_ai`, real pytest/anyio, `pyright` with stubs. New library assumption: the
+minimal `Model` subclass in `test_an_unguarded_model_is_refused_before_any_call` overrides
+`model_name`, `system` and `request`; if pydantic-ai 2.59 has another abstract member the test needs it.
+
 ## Review
 
 ## Integration (orchestrator)

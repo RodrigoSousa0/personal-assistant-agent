@@ -16,7 +16,7 @@ from datetime import datetime
 
 from pydantic import TypeAdapter
 
-from pa.core.ids import ObligationId, OwnerId
+from pa.core.ids import EventId, ObligationId, OwnerId
 from pa.core.models import (
     ClosurePredicate,
     ConnectionState,
@@ -51,6 +51,18 @@ class ObligationEvent:
     reason: str
     window_id: str | None
     evidence: tuple[EvidenceRef, ...]
+    recorded_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ObligationRedaction:
+    """Erasure of one source redacted this obligation's derived text (migration 011's trigger).
+
+    `obligation_revision` is the revision at that moment: redaction does not bump the revision,
+    so this row is the only record that the title, due label and next action were cleared."""
+
+    obligation_revision: int
+    source_event_id: EventId
     recorded_at: datetime
 
 
@@ -106,12 +118,19 @@ class ObligationRepository:
         conn: sqlite3.Connection,
         command: ObligationLinkCommand,
         evidence: Sequence[EvidenceRef],
+        *,
+        allow_erased: bool = False,
     ) -> None:
         """Fence derivative publication against erasure and connection changes.
 
         This must use the same writer transaction as the obligation writes: an earlier
         check would let erasure commit between validation and publication (plan 24.8).
         Missing and foreign-owner evidence are indistinguishable to the caller.
+
+        `allow_erased` lets an *erased* source pass the retention check and nothing else; the
+        revision, provider, chat, connection state and generation checks still apply. Only the
+        cancellation of an obligation whose own support was erased uses it: cancelling removes
+        work and cannot bring erased content back, whereas linking or reopening would.
         """
         for ref in evidence:
             row = conn.execute(
@@ -121,7 +140,10 @@ class ObligationRepository:
                 " AND c.connection_id = e.connection_id WHERE e.owner_id = ? AND e.event_id = ?",
                 (command.owner_id, ref.source_event_id),
             ).fetchone()
-            if row is None or row["retention"] != RetentionState.RETAINED.value:
+            erased = row is not None and row["retention"] == RetentionState.ERASED.value
+            if row is None or (
+                row["retention"] != RetentionState.RETAINED.value and not (allow_erased and erased)
+            ):
                 raise PaError(
                     ErrorCategory.SOURCE_UNAVAILABLE, "supporting evidence is unavailable"
                 )
@@ -253,7 +275,7 @@ class ObligationRepository:
         obligation: Obligation,
         from_state: ObligationState | None,
         reason: str,
-        window_id: str,
+        window_id: str | None,
         evidence: Sequence[EvidenceRef],
     ) -> None:
         conn.execute(
@@ -382,3 +404,24 @@ class ObligationRepository:
     def link_for_window(self, ctx: TrustedContext, window_id: str) -> StoredLink | None:
         with self._db.reader() as conn:
             return self.link_row(conn, ctx.owner_id, window_id)
+
+    def redactions(
+        self, ctx: TrustedContext, obligation_id: str
+    ) -> tuple[ObligationRedaction, ...]:
+        """When erasure redacted this obligation's text, oldest first. Another owner's
+        obligation yields the same empty result as an unknown one."""
+        with self._db.reader() as conn:
+            rows = conn.execute(
+                "SELECT obligation_revision, source_event_id, recorded_at FROM"
+                " obligation_redactions WHERE owner_id = ? AND obligation_id = ?"
+                " ORDER BY recorded_at, source_event_id",
+                (ctx.owner_id, obligation_id),
+            ).fetchall()
+        return tuple(
+            ObligationRedaction(
+                obligation_revision=r["obligation_revision"],
+                source_event_id=EventId(r["source_event_id"]),
+                recorded_at=from_text(r["recorded_at"]),
+            )
+            for r in rows
+        )

@@ -82,6 +82,14 @@ def build_parser() -> argparse.ArgumentParser:
     d4.add_argument("--db", type=Path, help="new SQLite file (default: a fresh temporary folder)")
     d5 = fixture_commands.add_parser("d5", help="verify D5 with CPU-only specialist/MCP workflows")
     d5.add_argument("--db", type=Path, help="new SQLite file (default: a fresh temporary folder)")
+    for gate, text in (
+        ("g1", "replay gate G1: source to obligation, next step and owner notice (fakes)"),
+        ("g2", "replay gate G2: schedule change and deadline with approval and readback (fakes)"),
+    ):
+        replay = fixture_commands.add_parser(gate, help=text)
+        replay.add_argument(
+            "--db", type=Path, help="new SQLite file (default: a fresh temporary folder)"
+        )
     run = fixture_commands.add_parser("run", help="load the Christmas chat into a database")
     run.add_argument("--db", type=Path, help="SQLite file to use (default: a temp-folder file)")
     run.add_argument("--triage", action="store_true", help="triage with the local model")
@@ -277,6 +285,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(exc)
                 return 1
             print("D5_DEMO " + json.dumps(report, sort_keys=True))
+            return 0
+        if args.fixture_command in {"g1", "g2"}:
+            from pa.ops.g_fixture import run_g1_demo, run_g2_demo
+
+            demo = run_g1_demo if args.fixture_command == "g1" else run_g2_demo
+            try:
+                report = asyncio.run(demo(args.db))
+            except PaError as exc:
+                print(exc)
+                return 1
+            print(f"{args.fixture_command.upper()}_DEMO " + json.dumps(report, sort_keys=True))
             return 0
         if args.fixture_command == "d4":
             from pa.ops.d4_fixture import run_d4_demo

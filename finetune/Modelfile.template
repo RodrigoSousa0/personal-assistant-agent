@@ -1,0 +1,10 @@
+# Rendered by export.py: the fine-tuned GGUF served with the SAME chat template as the base.
+#
+# export.py replaces the two marker tokens below (each must occur exactly once, so this comment
+# does not spell them). The template block is copied verbatim from
+# `ollama show <base> --modelfile` (TEMPLATE, RENDERER, PARSER and stop parameters), never
+# written by hand, so training, serving and the base model agree.
+# num_ctx matches models/Modelfile (architecture rule H-1); thinking stays a request setting.
+FROM @@GGUF_FILE@@
+PARAMETER num_ctx 8192
+@@BASE_TEMPLATE@@
