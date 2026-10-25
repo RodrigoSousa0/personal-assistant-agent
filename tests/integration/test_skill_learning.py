@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from datetime import timedelta
 from typing import Any
 
 import pytest
+from pydantic_ai.models import Model
 
 from pa.core.ids import EventId, FactId, OwnerId
 from pa.core.models import (
@@ -23,12 +25,14 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.runs import EpisodeRepository
+from pa.memory.feedback import FeedbackService
 from pa.obligations.planning import repair_schedule
-from pa.skills.learning import ReviewOutcome, ReviewStatus
+from pa.skills.learning import LearningService, ReviewOutcome, ReviewStatus
 from pa.skills.registry import LearningMode
 from pa.skills.selection import apply_procedure, select_procedure
 from tests.integration import skill_support as support
 from tests.integration.skill_support import (
+    BASE_BODY,
     FAMILY,
     NOW,
     OWNER_A,
@@ -647,3 +651,191 @@ async def test_two_personas_learn_different_procedures_and_get_different_slots(
         slots[owner] = result.slot
     assert slots[OWNER_A].start == support.at(26, 6) and slots[OWNER_B].start == support.at(26, 17)
     assert slots[OWNER_A] != slots[OWNER_B]
+
+
+# --- review follow-ups: auto-activation, switched-off policy, derivation, reconcile ---------
+
+
+@pytest.mark.anyio
+async def test_a_disabled_skill_is_not_revived_by_a_validated_candidate(world: World) -> None:
+    prepare(world, OWNER_A, auto=True)
+    ctx = worker_ctx(OWNER_A)
+    world.registry.disable(
+        fixture_ctx(OWNER_A),
+        SKILL,
+        expected_catalog_revision=world.registry.catalog_revision(ctx),
+        reason="owner turned it off",
+    )
+    outcome = await run_review(world, OWNER_A, Script([draft_json()]))
+    assert outcome.status is ReviewStatus.CANDIDATE and outcome.version is not None
+    report, receipt = world.validator.validate_and_activate(
+        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
+    )
+    assert report.passed and receipt is None
+    stored = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert stored is not None and stored.state is SkillVersionState.VALIDATED
+    assert world.registry.active_version(ctx, SKILL) is None
+    assert len(world.registry.audit(ctx)) == 2  # the install and the owner's disable only
+
+
+@pytest.mark.anyio
+async def test_an_owner_rollback_during_a_review_is_not_overridden_by_its_candidate(
+    world: World,
+) -> None:
+    prepare(world, OWNER_A, auto=True)
+    ctx = worker_ctx(OWNER_A)
+    world.install(OWNER_A, version="2", body=BASE_BODY + "- Check the notes\n")
+    outcome = await run_review(world, OWNER_A, Script([draft_json()]))  # parent is version 2
+    assert outcome.version is not None
+    world.registry.rollback(
+        fixture_ctx(OWNER_A),
+        SKILL,
+        "1",
+        expected_catalog_revision=world.registry.catalog_revision(ctx),
+        reason="owner prefers version 1",
+    )
+    report, receipt = world.validator.validate_and_activate(
+        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
+    )
+    assert report.passed and receipt is None
+    stored = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert stored is not None and stored.state is SkillVersionState.VALIDATED
+    assert stored.manifest.provenance.parent_version == "2"
+    assert world.registry.active_version(ctx, SKILL) == "1"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", [LearningMode.FROZEN, LearningMode.PAUSED])
+async def test_a_queued_review_is_cancelled_without_a_model_call_once_learning_is_off(
+    world: World, mode: LearningMode
+) -> None:
+    prepare(world, OWNER_A)
+    world.enable(OWNER_A, mode)
+    silent = Script([AssertionError("the model must not be called while learning is off")])
+    outcome = await run_review(world, OWNER_A, silent)
+    assert outcome.status is ReviewStatus.DISCARDED and outcome.model_calls == 0
+    assert silent.calls == []
+    (review,) = reviews(world, OWNER_A)
+    assert review["state"] == "cancelled" and review["lease_owner"] is None
+    assert learned_versions(world, OWNER_A) == []
+
+
+@pytest.mark.anyio
+async def test_erasing_the_source_of_an_uncited_supplied_fact_erases_the_learned_version(
+    world: World,
+) -> None:
+    prepare(world, OWNER_A, auto=True)
+    ctx = worker_ctx(OWNER_A)
+    extra = world.correction(
+        OWNER_A, "extra", "style.tone", "warm", FeedbackKind.STYLE, service=world.plain_feedback
+    )
+    outcome = await run_review(world, OWNER_A, Script([draft_json(cited=[])]))
+    assert outcome.version is not None
+    _, receipt = world.validator.validate_and_activate(
+        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
+    )
+    assert receipt is not None
+    erase_event_body(world.store, ctx, extra.event_id)
+    stored = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert stored is not None and stored.state is SkillVersionState.ERASED and stored.body is None
+    assert world.registry.active(ctx) == ()
+
+
+@pytest.mark.anyio
+async def test_erasing_the_parents_source_erases_the_learned_child_too(world: World) -> None:
+    parent, _, _ = prepare(world, OWNER_A, auto=True)
+    ctx = worker_ctx(OWNER_A)
+    outcome = await run_review(world, OWNER_A, Script([draft_json()]))
+    assert outcome.version is not None
+    _, receipt = world.validator.validate_and_activate(
+        ctx, SKILL, outcome.version, world.cases(OWNER_A), foreign_identifiers=(OWNER_B,)
+    )
+    assert receipt is not None
+    personalization = parent.manifest.personalization
+    assert personalization is not None
+    erase_event_body(world.store, ctx, personalization.trace_event_ids[0])
+    stored = world.registry.get_version(ctx, SKILL, outcome.version)
+    assert stored is not None and stored.state is SkillVersionState.ERASED
+    assert world.registry.active(ctx) == ()
+
+
+class FailingLearning(LearningService):
+    def record(self, ctx: Any, event: Any) -> bool:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "synthetic hook failure")
+
+
+def test_reconcile_records_the_lesson_a_failed_hook_missed_exactly_once(world: World) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    flaky = FeedbackService(world.store, world.clock, FailingLearning(world.store, world.clock))
+    world.correction(
+        OWNER_A, "window", "timing.study_window", "07:00-12:00", FeedbackKind.TIMING, service=flaky
+    )
+    assert sequence_numbers(world, OWNER_A) == []
+    assert world.learning.reconcile_feedback(ctx) == 1
+    assert world.learning.reconcile_feedback(ctx) == 0
+    lessons = rows(world, "SELECT learning_event_id, kind FROM learning_events")
+    assert [tuple(r) for r in lessons] == [("correction:feedback_window", "owner_correction")]
+    assert len(reviews(world, OWNER_A)) == 1
+    # A later replay of the same feedback through the working hook adds nothing.
+    world.correction(OWNER_A, "window", "timing.study_window", "07:00-12:00", FeedbackKind.TIMING)
+    assert len(sequence_numbers(world, OWNER_A)) == 1
+
+
+def test_reconcile_ignores_fact_feedback_and_never_revives_an_erased_lesson(world: World) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    plain = world.plain_feedback
+    world.correction(OWNER_A, "fact", "destination", "north", FeedbackKind.FACT, service=plain)
+    gone = world.correction(
+        OWNER_A, "gone", "style.tone", "warm", FeedbackKind.STYLE, service=plain
+    )
+    erase_event_body(world.store, ctx, gone.event_id)
+    assert world.learning.reconcile_feedback(ctx) == 0
+    assert sequence_numbers(world, OWNER_A) == []
+
+
+@pytest.mark.anyio
+async def test_a_released_lease_keeps_the_episode_budget_and_the_two_call_cap(
+    world: World,
+) -> None:
+    prepare(world, OWNER_A)
+    crash = Script([RuntimeError("synthetic crash")])
+    with contextlib.suppress(BaseException):
+        await run_review(world, OWNER_A, crash)
+    assert len(crash.calls) == 1
+    assert reviews(world, OWNER_A)[0]["state"] == "leased"
+    world.clock.set_wall(NOW + timedelta(minutes=3))  # the dead worker's lease has expired
+    again = Script(["{}", draft_json()])
+    outcome = await run_review(world, OWNER_A, again)
+    assert outcome.status is ReviewStatus.FAILED and outcome.failure is not None
+    assert outcome.failure.category is ErrorCategory.BUDGET_EXHAUSTED
+    assert len(again.calls) == 1  # the crashed call still counts: two calls in total
+    budget = EpisodeRepository(world.store.db).get(fixture_ctx(OWNER_A), episode_of(world, OWNER_A))
+    assert budget is not None and budget.calls_used == 2
+    assert reviews(world, OWNER_A)[0]["attempts"] == 2
+
+
+class Unguarded(Model):
+    """A model that is neither the admitted local model nor an offline test model."""
+
+    @property
+    def model_name(self) -> str:
+        return "unguarded"
+
+    @property
+    def system(self) -> str:
+        return "unguarded"
+
+    async def request(
+        self, messages: Any, model_settings: Any, model_request_parameters: Any
+    ) -> Any:
+        raise AssertionError("an unguarded model must never be called")
+
+
+@pytest.mark.anyio
+async def test_an_unguarded_model_is_refused_before_any_call(world: World) -> None:
+    prepare(world, OWNER_A)
+    with pytest.raises(PaError, match="permission_denied"):
+        await world.learning.process_next_review(worker_ctx(OWNER_A), Unguarded(), "worker_one")
+    assert reviews(world, OWNER_A)[0]["state"] == "pending"

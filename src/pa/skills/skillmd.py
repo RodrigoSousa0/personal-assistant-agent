@@ -71,6 +71,8 @@ def parse_skill_md(data: bytes) -> ParsedSkill:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise SkillFormatError("skill file is not valid UTF-8") from None
+    if "\r" in text:
+        raise SkillFormatError("use LF line endings (a carriage return was found)")
     problems = body_problems(text)
     if problems:
         raise SkillFormatError(problems[0])

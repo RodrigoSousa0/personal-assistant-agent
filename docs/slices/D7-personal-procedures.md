@@ -226,9 +226,9 @@ export of SKILL.md, MCP surfaces.
   only way to re-run an unchanged review). Extras the registry needs: `set_learning_policy` (owner
   channels only), `learning_policy`, `record_validation` (stores a report and moves the version to
   `validated`/`rejected`), `get_version`, `list_versions`, `active_version`, `audit`,
-  `episode_skills` (context + servable versions + omitted labels), `catalog_lines`. `disable` is
-  allowed in any learning mode (turning a procedure off only removes behaviour); `activate` and
-  `rollback` need `mode='development'`.
+  `episode_skills` (context + servable versions + omitted labels), `catalog_lines`. `activate` and `rollback`
+  need `mode='development'`; `disable` and the other catalog writes follow the review-round policy
+  below.
 - **Commands run (real output):**
   - `/root/.local/bin/ruff check .` → `All checks passed!`
   - `/root/.local/bin/ruff format --check .` → `213 files already formatted`
@@ -335,6 +335,71 @@ export of SKILL.md, MCP surfaces.
     this only ever narrows further.
   - Backlog events are only re-enqueued by a later lesson in the same family or by `requeue`; no
     automatic sweep exists.
+
+### Implementer report, review round 1 (changes required)
+
+Fixed test-first (13 new or changed tests were red before the code), mapped to the reviewer's items:
+
+1. **Auto-activation no longer revives or overrides** (`validation.py`): it activates only when
+   `provenance.parent_version` equals the *current* `active_version(name)` and that is not `None`;
+   otherwise the candidate stays `validated`. Tests:
+   `test_a_disabled_skill_is_not_revived_by_a_validated_candidate`,
+   `test_an_owner_rollback_during_a_review_is_not_overridden_by_its_candidate`.
+2. **Switched-off policy spends no call** (`learning._lease`): the policy is read inside the lease
+   transaction; not `development` cancels the queued review (`cancelled`, outcome text) and returns
+   `DISCARDED`. Test: `test_a_queued_review_is_cancelled_without_a_model_call_once_learning_is_off`
+   (frozen, paused; the script raises if called).
+3. **Complete derivation for erasure** (`learning._candidate/_gather`): support now holds the evidence
+   sources of every fact supplied to the generator (cited or not) plus the parent version's
+   `skill_version_support` rows. Tests:
+   `test_erasing_the_source_of_an_uncited_supplied_fact_erases_the_learned_version`,
+   `test_erasing_the_parents_source_erases_the_learned_child_too`.
+4. **Description over 1,024 UTF-8 bytes**: refused with `invalid_input` in `store_version_in`
+   (so also on import); `_snapshot` now omits and reports (never raises) any pinned version whose
+   row, digest or `SkillContext` checks fail. Tests:
+   `test_a_description_over_1024_bytes_is_refused_at_store_and_import`,
+   `test_a_pinned_version_that_cannot_be_served_is_omitted_and_never_breaks_the_episode`
+   (a row written without the new limit).
+5. **Episode-pinned-nothing limitation**: kept, documented in the `registry.py` module docstring.
+   Follow-up needing a schema change (a pin marker table or an `episodes` column); no code change.
+6. **Policy gating**: `frozen` denies every catalog write with `permission_denied` (import,
+   `store_version`, validation report, activate, rollback, disable). Without a `development` policy
+   (paused or none) activation and rollback are denied and `disable` is allowed, from an owner
+   channel only (`OWNER_CHAT`, `CLI`, `FIXTURE` in fixture mode; a `WORKER` context is refused).
+   Tests: `test_frozen_mode_denies_every_catalog_write`,
+   `test_without_a_development_policy_only_an_owner_channel_can_disable[None/paused]`,
+   `test_without_a_development_policy_no_pointer_changes[None/frozen/paused]` (versions are now built
+   before the mode is set, since frozen also denies those writes).
+7. **`LearningService.reconcile_feedback(ctx)`**: records the deterministic `correction:<key>` lesson
+   for any style/timing/preference `feedback_receipts` row that has none, from the receipt's
+   `fact_supports` sources, skipping a receipt with any erased source (erasure is never undone). The
+   hook stays best-effort. Tests: `test_reconcile_records_the_lesson_a_failed_hook_missed_exactly_once`,
+   `test_reconcile_ignores_fact_feedback_and_never_revives_an_erased_lesson`.
+8. **Tests added**: `test_a_released_lease_keeps_the_episode_budget_and_the_two_call_cap` (a crashed
+   call still counts; the re-lease makes one more call, then `budget_exhausted`),
+   `test_an_unguarded_model_is_refused_before_any_call` (minimal `Model` subclass),
+   `test_ties_between_matching_versions_break_by_name` (authored and learned). The signature-only
+   no-model test was dropped: `test_selection_and_validation_involve_no_model` (imports) and the
+   selection tests, which construct no model, cover it.
+9. **Nits**: more than `MAX_CATALOG_ITEMS` active skills pin the first 32 and `EpisodeSkills.omitted`
+   lists the rest (`test_more_than_the_catalog_limit_of_active_skills_pins_the_first_and_reports_the_rest`;
+   remembered per process for repeat calls); the budget estimate now includes the repair instruction;
+   a CRLF file is refused with "use LF line endings" (`test_each_forbidden_construct_is_refused`,
+   `carriage return` case).
+- Reviewer's item 8 (`record_validation`): left as is; its docstring now says D8's independent
+  promotion reports must not be fed through this development path.
+
+Local evidence, same caveats as before (throw-away harness on system `python3.13` with stand-ins for
+`pytest` and `pydantic_ai`; not CI): the new and old D7 tests plus `test_feedback.py`, `test_skill_context.py`
+and `test_schedule_repair.py` gave `passed 174, failed 0`. Mutations of the new behaviour (guard
+removed, policy ignored in the lease, parent support dropped, only cited facts supported, byte limit
+off, snapshot raising, frozen store allowed, worker may disable, truncation unreported, reconcile
+uncounted) were all caught except removing the `current is None` clause, which is an equivalent
+mutant (a learned parent is never `None`). `ruff check .` and `ruff format --check .` pass;
+`py_compile` passes; all SQL prepared against migrations 001-012 (`prepared 82 statements; failures: 0`).
+Not verified: real `pydantic_ai`, real pytest/anyio, `pyright` with stubs. New library assumption: the
+minimal `Model` subclass in `test_an_unguarded_model_is_refused_before_any_call` overrides
+`model_name`, `system` and `request`; if pydantic-ai 2.59 has another abstract member the test needs it.
 
 ## Review
 

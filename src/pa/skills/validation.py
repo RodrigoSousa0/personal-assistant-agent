@@ -207,9 +207,14 @@ class DevelopmentValidator:
         )
         policy = self._registry.learning_policy(ctx)
         stored = self._registry.get_version(ctx, name, version)
+        current = self._registry.active_version(ctx, name)
         if (
             not report.passed
             or stored is None
+            # Only a direct successor of what is active now: a disabled skill stays off, and an
+            # owner's newer choice (rollback, another activation) is never overridden.
+            or current is None
+            or stored.manifest.provenance.parent_version != current
             or policy is None
             or policy.mode is not LearningMode.DEVELOPMENT
             or not policy.auto_activate_non_effect
@@ -222,7 +227,7 @@ class DevelopmentValidator:
                 name,
                 version,
                 report_id=report.report_id,
-                expected_active_version=self._registry.active_version(ctx, name),
+                expected_active_version=current,
                 expected_catalog_revision=self._registry.catalog_revision(ctx),
                 reason="auto: passed synthetic development validation",
             )

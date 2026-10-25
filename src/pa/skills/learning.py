@@ -50,10 +50,11 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, Failure, PaError
-from pa.db.codec import to_text
+from pa.db.codec import from_text, to_text
 from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
 from pa.memory.facts import FactService
+from pa.memory.feedback import LEARNING_FAMILY, correction_event_id
 from pa.skills.registry import (
     LearningMode,
     learning_policy_in,
@@ -62,7 +63,7 @@ from pa.skills.registry import (
     version_from_row,
 )
 
-TASK_SLOT_FAMILY = "task-slot-preparation"
+TASK_SLOT_FAMILY = LEARNING_FAMILY
 PROMPT_VERSION = "skill-learning-v1"
 MAX_OPEN_REVIEWS = 32
 LEASE_FOR = timedelta(minutes=2)
@@ -131,6 +132,7 @@ class _Gathered:
     feedback_keys: tuple[str, ...]
     trace_event_ids: tuple[str, ...]
     facts: tuple[FactAssertion, ...]
+    parent_support: tuple[str, ...] = ()
 
 
 def render_prompt(gathered: _Gathered) -> str:
@@ -266,6 +268,57 @@ class LearningService:
                 return False
             return self._enqueue_in(conn, ctx.owner_id, family, top, stamp, stamp)
 
+    def reconcile_feedback(self, ctx: TrustedContext) -> int:
+        """Record the lesson for any style, timing or preference feedback that has none.
+
+        A crash between the feedback commit and its hook leaves a receipt without a lesson; the
+        deterministic lesson id makes this safe to run any time. A receipt whose evidence was
+        erased is skipped, so erasure is never undone. Returns how many lessons were recorded.
+        """
+        require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            have = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT learning_event_id FROM learning_events WHERE owner_id = ?",
+                    (ctx.owner_id,),
+                )
+            }
+            missing = []
+            for receipt in conn.execute(
+                "SELECT feedback_key, fact_id, recorded_at FROM feedback_receipts"
+                " WHERE owner_id = ? AND kind IN ('style', 'timing', 'preference')"
+                " ORDER BY rowid",
+                (ctx.owner_id,),
+            ).fetchall():
+                if correction_event_id(receipt["feedback_key"]) in have:
+                    continue
+                sources = conn.execute(
+                    "SELECT s.source_event_id, e.retention FROM fact_supports s"
+                    " JOIN source_events e"
+                    " ON e.owner_id = s.owner_id AND e.event_id = s.source_event_id"
+                    " WHERE s.owner_id = ? AND s.fact_id = ? ORDER BY s.rowid",
+                    (ctx.owner_id, receipt["fact_id"]),
+                ).fetchall()
+                if sources and all(row["retention"] == "retained" for row in sources):
+                    missing.append((receipt, tuple(row["source_event_id"] for row in sources)))
+        recorded = 0
+        for receipt, trace in missing:
+            lesson = LearningEvent(
+                learning_event_id=correction_event_id(receipt["feedback_key"]),
+                owner_id=ctx.owner_id,
+                family=LEARNING_FAMILY,
+                kind=LearningEventKind.OWNER_CORRECTION,
+                trace_event_ids=trace[:32],
+                feedback_key=receipt["feedback_key"],
+                recorded_at=from_text(receipt["recorded_at"]),
+            )
+            try:
+                recorded += int(self.record(ctx, lesson))
+            except PaError:
+                continue  # evidence changed since the check; nothing is recorded for it
+        return recorded
+
     def backlog(self, ctx: TrustedContext) -> tuple[str, ...]:
         """Learning event ids that no pending, leased or succeeded review covers."""
         require_trusted(ctx)
@@ -332,6 +385,8 @@ class LearningService:
         claim = self._lease(ctx, worker_id)
         if claim is None:
             return ReviewOutcome(ReviewStatus.IDLE, reason="no review is due")
+        if isinstance(claim, ReviewOutcome):
+            return claim
         progress = _Progress()
         try:
             return await self._generate(ctx, model, worker_id, claim, progress)
@@ -350,7 +405,7 @@ class LearningService:
             failure=failure,
         )
 
-    def _lease(self, ctx: TrustedContext, worker_id: str) -> _Claim | None:
+    def _lease(self, ctx: TrustedContext, worker_id: str) -> _Claim | ReviewOutcome | None:
         now = to_text(self._clock.now())
         until = to_text(ensure_utc(self._clock.now()) + LEASE_FOR)
         with self._store.writer.transaction() as conn:
@@ -363,6 +418,18 @@ class LearningService:
                 ).fetchone()
                 if row is None:
                     return None
+                policy = learning_policy_in(conn, ctx.owner_id)
+                if policy is None or policy.mode is not LearningMode.DEVELOPMENT:
+                    # Already queued work must not spend a model call once learning is off.
+                    conn.execute(
+                        "UPDATE skill_reviews SET state = 'cancelled', lease_owner = NULL,"
+                        " lease_until = NULL, outcome = 'learning is not enabled', updated_at = ?"
+                        " WHERE review_id = ?",
+                        (now, row["review_id"]),
+                    )
+                    return ReviewOutcome(
+                        ReviewStatus.DISCARDED, row["review_id"], reason="learning is not enabled"
+                    )
                 if row["attempts"] >= MAX_ATTEMPTS:
                     conn.execute(
                         "UPDATE skill_reviews SET state = 'failed', lease_owner = NULL,"
@@ -452,7 +519,11 @@ class LearningService:
                 ReviewStatus.UNCHANGED, claim.review_id, reason="input unchanged; no model call"
             )
         prompt = render_prompt(gathered)
-        if estimate_tokens(INSTRUCTIONS + prompt + _SCHEMA) > LEARNING_BUDGET.input_limit:
+        # The repair request is the longest one the role may send, so it is what must fit.
+        if (
+            estimate_tokens(INSTRUCTIONS + prompt + REPAIR_INSTRUCTION + _SCHEMA)
+            > LEARNING_BUDGET.input_limit
+        ):
             raise PaError(
                 ErrorCategory.BUDGET_EXHAUSTED, "learning input exceeds the prompt budget"
             )
@@ -493,6 +564,11 @@ class LearningService:
                 ).fetchone()
             if parent_row is None:
                 raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "no parent version for this family")
+            parent_support = conn.execute(
+                "SELECT source_event_id FROM skill_version_support"
+                " WHERE owner_id = ? AND name = ? AND version = ? ORDER BY rowid",
+                (ctx.owner_id, parent_row["name"], parent_row["version"]),
+            ).fetchall()
             slots = conn.execute(
                 "SELECT subject_id, predicate FROM fact_slots WHERE owner_id = ?"
                 " AND (predicate LIKE 'timing.%' OR predicate LIKE 'style.%')"
@@ -524,6 +600,7 @@ class LearningService:
             ),
             trace_event_ids=tuple(dict.fromkeys(row[0] for row in sources)),
             facts=tuple(facts),
+            parent_support=tuple(row[0] for row in parent_support),
         )
 
     def _last_success_hash(self, ctx: TrustedContext, family: str) -> str | None:
@@ -633,12 +710,9 @@ class LearningService:
         preference_ids = list(cited)
         if parameter is not None and parameter.source_fact_id not in preference_ids:
             preference_ids.append(parameter.source_fact_id)
-        evidence_events = [
-            ref.source_event_id
-            for fact in gathered.facts
-            if fact.fact_id in preference_ids
-            for ref in fact.evidence
-        ]
+        # Erasure follows these rows: everything the generator was shown (cited or not) and
+        # everything the parent rested on, since the child inherits the parent's evidence.
+        evidence_events = [ref.source_event_id for fact in gathered.facts for ref in fact.evidence]
         trace_ids = gathered.trace_event_ids[-32:]
         try:
             manifest = SkillManifest(
@@ -667,7 +741,7 @@ class LearningService:
             raise PaError(
                 ErrorCategory.VERIFIER_FAILED, "the draft built an invalid manifest"
             ) from exc
-        support = tuple(dict.fromkeys([*trace_ids, *evidence_events]))
+        support = tuple(dict.fromkeys([*trace_ids, *evidence_events, *gathered.parent_support]))
         return manifest, body, support
 
     def _publish(

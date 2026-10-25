@@ -36,6 +36,12 @@ if TYPE_CHECKING:
 LEARNING_FAMILY = "task-slot-preparation"
 _LEARNING_KINDS = frozenset({FeedbackKind.STYLE, FeedbackKind.TIMING, FeedbackKind.PREFERENCE})
 
+
+def correction_event_id(feedback_key: str) -> str:
+    """Deterministic lesson id, so a replay or a reconcile pass can never double-count it."""
+    return "correction:" + feedback_key
+
+
 _NAMESPACES = {
     FeedbackKind.PREFERENCE: "preference.",
     FeedbackKind.STYLE: "style.",
@@ -121,7 +127,7 @@ class FeedbackService:
         if self._learning is None or command.kind not in _LEARNING_KINDS:
             return
         event = LearningEvent(
-            learning_event_id="correction:" + command.feedback_key,
+            learning_event_id=correction_event_id(command.feedback_key),
             owner_id=ctx.owner_id,
             family=LEARNING_FAMILY,
             kind=LearningEventKind.OWNER_CORRECTION,

@@ -72,7 +72,7 @@ REFUSED: list[tuple[str, bytes, str]] = [
     ("continuation line", edit(DESCRIPTION, "description: first\n  second"), "single-line"),
     ("tab", edit("Read the deadline.", "Read\tthe deadline."), "control"),
     ("nul", edit("Read the deadline.", "Read\x00 it"), "control"),
-    ("carriage return", edit("\n# Prepare", "\r\n# Prepare"), "control"),
+    ("carriage return", edit("\n# Prepare", "\r\n# Prepare"), "use LF line endings"),
     ("byte order mark", b"\xef\xbb\xbf" + GOOD.encode(), "control"),
     ("backtick fence", edit("Read the deadline.", "```sh\nls\n```"), "fenced"),
     ("tilde fence", edit("Read the deadline.", "~~~\nls\n~~~"), "fenced"),

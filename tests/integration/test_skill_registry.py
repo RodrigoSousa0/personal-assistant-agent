@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import sqlite3
 from typing import Any
 
@@ -26,8 +25,10 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.db.retention import erase_event_body
 from pa.db.store import open_store
+from pa.skills.context import MAX_CATALOG_ITEMS
 from pa.skills.importer import import_skill
 from pa.skills.registry import LearningMode, SkillRegistry
 from pa.skills.selection import select_procedure
@@ -229,13 +230,64 @@ def test_an_action_bearing_manifest_fails_closed(world: World) -> None:
 def test_without_a_development_policy_no_pointer_changes(
     world: World, mode: LearningMode | None
 ) -> None:
-    if mode is not None:
-        world.enable(OWNER_A, mode)
     version = world.add_version(OWNER_A)
     report = world.validate(OWNER_A, version)
+    if mode is not None:
+        world.enable(OWNER_A, mode)
     with pytest.raises(PaError, match="permission_denied"):
         world.activate(OWNER_A, version, report)
     unchanged(world)
+
+
+def test_frozen_mode_denies_every_catalog_write(world: World) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    world.install(OWNER_A)
+    candidate = world.add_version(OWNER_A, version="2", body=BASE_BODY + "- Check the notes\n")
+    report = world.report(OWNER_A, candidate)
+    world.enable(OWNER_A, LearningMode.FROZEN)
+    revision = world.registry.catalog_revision(ctx)
+    with pytest.raises(PaError, match="permission_denied"):
+        blueprint(world)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.add_version(OWNER_A, version="3", body=BASE_BODY + "- Check the mail\n")
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.record_validation(ctx, report)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.activate(OWNER_A, candidate, report)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.rollback(
+            ctx, SKILL, "1", expected_catalog_revision=revision, reason="synthetic"
+        )
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.disable(ctx, SKILL, expected_catalog_revision=revision, reason="synthetic")
+    assert len(world.registry.list_versions(ctx)) == 2
+    assert world.registry.active_version(ctx, SKILL) == "1"
+    unchanged(world, revision=1, audit=1)
+
+
+@pytest.mark.parametrize("mode", [None, LearningMode.PAUSED])
+def test_without_a_development_policy_only_an_owner_channel_can_disable(
+    world: World, mode: LearningMode | None
+) -> None:
+    world.enable(OWNER_A)
+    world.install(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    if mode is None:
+        with world.store.writer.transaction() as conn:
+            conn.execute("DELETE FROM skill_learning_policy")
+    else:
+        world.enable(OWNER_A, mode)
+    with pytest.raises(PaError, match="permission_denied"):
+        world.registry.disable(
+            worker_ctx(OWNER_A), SKILL, expected_catalog_revision=1, reason="synthetic"
+        )
+    assert world.registry.active_version(ctx, SKILL) == "1"
+    off = world.registry.disable(
+        ctx, SKILL, expected_catalog_revision=1, reason="owner turned it off"
+    )
+    assert off.version is None and off.catalog_revision == 2
+    assert world.registry.active(ctx) == ()
 
 
 def test_a_stale_catalog_revision_or_active_version_writes_nothing(world: World) -> None:
@@ -548,12 +600,90 @@ def test_a_skill_activated_after_pinning_is_not_selected_for_that_episode(world:
     assert select_procedure(world.registry, ctx, fresh, world.obligation(OWNER_A)).name == SKILL
 
 
-def test_selection_reads_the_registry_without_any_model(world: World) -> None:
-    # No model object exists in this test: selection takes none, so none can be called.
+def test_ties_between_matching_versions_break_by_name(world: World) -> None:
     world.enable(OWNER_A)
-    world.install(OWNER_A)
-    parameters = inspect.signature(select_procedure).parameters
-    assert not {"model", "agent"} & set(parameters)
+    ctx = fixture_ctx(OWNER_A)
+    for name in ("zeta-slot", "alpha-slot", "mid-slot"):
+        world.install(OWNER_A, name=name)
+    episode = world.episode(OWNER_A, "ties")
+    chosen = select_procedure(world.registry, ctx, episode, world.obligation(OWNER_A))
+    assert (chosen.name, chosen.fallback) == ("alpha-slot", True)
+    for name in ("zeta-tuned", "alpha-tuned"):
+        world.add_version(OWNER_A, name=name, version="1")
+        world.install(
+            OWNER_A,
+            name=name,
+            version="2",
+            origin=SkillOrigin.LEARNED,
+            parent="1",
+            body=BASE_BODY + "- Prefer the morning\n",
+        )
+    later = select_procedure(
+        world.registry, ctx, world.episode(OWNER_A, "ties-learned"), world.obligation(OWNER_A)
+    )
+    assert (later.name, later.fallback) == ("alpha-tuned", False)
+
+
+def test_a_description_over_1024_bytes_is_refused_at_store_and_import(world: World) -> None:
+    description = "é" * 600  # 600 characters, 1,200 UTF-8 bytes
+    with pytest.raises(PaError, match="invalid_input"):
+        world.add_version(OWNER_A, description=description)
+    wide = "\n".join(
+        f"description: {description}" if line.startswith("description:") else line
+        for line in GOOD.split("\n")
+    )
+    assert wide != GOOD
+    with pytest.raises(PaError, match="invalid_input"):
+        blueprint(world, wide.encode("utf-8"))
+    assert world.registry.list_versions(fixture_ctx(OWNER_A)) == ()
+
+
+def test_a_pinned_version_that_cannot_be_served_is_omitted_and_never_breaks_the_episode(
+    world: World,
+) -> None:
+    world.enable(OWNER_A)
+    world.install(OWNER_A, name="good-slot")
+    manifest = world.manifest(OWNER_A, name="long-slot", description="é" * 600)
+    with world.store.writer.transaction() as conn:  # a row written before the byte limit existed
+        conn.execute(
+            "INSERT INTO skill_versions (owner_id, name, version, family, origin, state,"
+            " manifest_json, body, content_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                OWNER_A,
+                "long-slot",
+                "1",
+                FAMILY,
+                "authored",
+                "validated",
+                manifest.model_dump_json(),
+                BASE_BODY,
+                payload_hash(manifest),
+                to_text(NOW),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO skill_pointers (owner_id, name, family, active_version, suspended,"
+            " catalog_revision) VALUES (?, 'long-slot', ?, '1', 0, 1)",
+            (OWNER_A, FAMILY),
+        )
+    skills = world.registry.episode_skills(fixture_ctx(OWNER_A), world.episode(OWNER_A, "bytes"))
+    assert [v.manifest.name for v in skills.versions] == ["good-slot"]
+    assert skills.omitted == ("long-slot@1",)
+    assert [s.name for s in skills.context.index()] == ["good-slot"]
+
+
+def test_more_than_the_catalog_limit_of_active_skills_pins_the_first_and_reports_the_rest(
+    world: World,
+) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    for number in range(MAX_CATALOG_ITEMS + 1):
+        world.install(OWNER_A, name=f"slot-{number:02d}")
+    episode = world.episode(OWNER_A, "many")
+    skills = world.registry.episode_skills(ctx, episode)
+    assert len(skills.versions) == MAX_CATALOG_ITEMS
+    assert skills.omitted == (f"slot-{MAX_CATALOG_ITEMS:02d}@1",)
+    assert world.registry.episode_skills(ctx, episode).omitted == skills.omitted
 
 
 # --- D7.5 erasure and restart --------------------------------------------------------------

@@ -5,6 +5,15 @@ Versions are immutable once stored. The active pointer for a skill name changes 
 moves the pointer and writes the audit row in one writer transaction, so a failure leaves nothing
 partial. A skill is data: nothing here grants a capability, runs a body or lets a model change
 the catalog (H-3). Callers are trusted runtime code; there is no model-facing entry point.
+
+Policy gating (plan 3.6): in `frozen` mode every catalog write is denied (import, store, validation
+report, activate, rollback, disable). Without a `development` policy (paused or none) activation
+and rollback are denied, and `disable` is allowed to an owner channel only because it removes
+behaviour.
+
+Known limitation (follow-up, needs a schema change): an episode that pinned no skill leaves no
+`episode_skill_pins` row, so "pinned once" is remembered for it only inside this process. After a
+restart such an episode would read the catalog again. A pin-marker table or column would fix it.
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ from pa.skills.context import MAX_BODY_BYTES, MAX_CATALOG_ITEMS, PinnedSkill, Sk
 MAX_MANIFEST_BYTES = 16_384
 MAX_REPORT_BYTES = 65_536
 MAX_REASON_CHARS = 200
+MAX_DESCRIPTION_BYTES = 1_024  # SkillContext refuses a longer description for every episode
 
 _TRUSTED_CHANNELS = frozenset(
     {TrustedChannel.WORKER, TrustedChannel.OWNER_CHAT, TrustedChannel.CLI, TrustedChannel.FIXTURE}
@@ -78,6 +88,13 @@ def learning_policy_in(conn: sqlite3.Connection, owner_id: OwnerId) -> LearningP
     return LearningPolicy(LearningMode(row["mode"]), bool(row["auto_activate_non_effect"]))
 
 
+def refuse_frozen_in(conn: sqlite3.Connection, owner_id: OwnerId) -> None:
+    """A frozen owner accepts no candidate, report or pointer change (plan 3.6)."""
+    policy = learning_policy_in(conn, owner_id)
+    if policy is not None and policy.mode is LearningMode.FROZEN:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the skill catalog is frozen")
+
+
 def version_from_row(row: sqlite3.Row) -> SkillVersion:
     try:
         return SkillVersion(
@@ -107,6 +124,7 @@ def store_version_in(
     personalization cites must be one of this owner's retained events and must be listed.
     """
     require_trusted(ctx)
+    refuse_frozen_in(conn, ctx.owner_id)
     if manifest.owner_id != ctx.owner_id:
         raise PaError(ErrorCategory.PERMISSION_DENIED, "manifest belongs to another owner")
     try:
@@ -119,6 +137,8 @@ def store_version_in(
         raise PaError(ErrorCategory.INVALID_INPUT, "skill body is empty or exceeds its byte limit")
     if hashlib.sha256(encoded).hexdigest() != manifest.body_sha256:
         raise PaError(ErrorCategory.INVALID_INPUT, "skill body does not match its manifest digest")
+    if len(manifest.description.encode("utf-8")) > MAX_DESCRIPTION_BYTES:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the description exceeds 1,024 UTF-8 bytes")
     manifest_json = manifest.model_dump_json()
     if len(manifest_json.encode("utf-8")) > MAX_MANIFEST_BYTES:
         raise PaError(ErrorCategory.INVALID_INPUT, "skill manifest exceeds its byte limit")
@@ -214,6 +234,7 @@ class SkillRegistry:
         # per pinned version), so this process remembers it; a restart forgets, which is
         # reported as a limitation of the v1.5 schema rather than worked around.
         self._pinned_empty: set[tuple[str, str]] = set()
+        self._cut: dict[tuple[str, str], tuple[str, ...]] = {}
 
     # --- learning policy ---------------------------------------------------------------------
 
@@ -286,7 +307,11 @@ class SkillRegistry:
         return tuple(version_from_row(row) for row in rows)
 
     def record_validation(self, ctx: TrustedContext, report: ValidationReport) -> ValidationReport:
-        """Store one report for an exact candidate and move it to validated or rejected."""
+        """Store one report for an exact candidate and move it to validated or rejected.
+
+        This is the development path: D8's independent promotion reports must not be fed
+        through it, because a stored passing report is all activation asks for here.
+        """
         require_trusted(ctx)
         if report.owner_id != ctx.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "report belongs to another owner")
@@ -298,6 +323,7 @@ class SkillRegistry:
         if len(report_json.encode("utf-8")) > MAX_REPORT_BYTES:
             raise PaError(ErrorCategory.INVALID_INPUT, "validation report exceeds its byte limit")
         with self.store.writer.transaction() as conn:
+            refuse_frozen_in(conn, ctx.owner_id)
             row = conn.execute(
                 "SELECT state, content_hash FROM skill_versions"
                 " WHERE owner_id = ? AND name = ? AND version = ?",
@@ -434,11 +460,13 @@ class SkillRegistry:
     def disable(
         self, ctx: TrustedContext, name: str, *, expected_catalog_revision: int, reason: str
     ) -> ActivationReceipt:
-        """Clear a pointer. Always allowed to a trusted caller, whatever the learning mode:
-        turning a procedure off only removes behaviour (FR-25)."""
-        require_trusted(ctx)
+        """Clear a pointer. Allowed whatever the learning mode short of frozen:
+        turning a procedure off only removes behaviour (FR-25) - but only an owner channel may
+        do it, and a frozen catalog refuses it."""
+        require_owner_channel(ctx)
         _check_reason(reason)
         with self.store.writer.transaction() as conn:
+            refuse_frozen_in(conn, ctx.owner_id)
             pointer = conn.execute(
                 "SELECT family, active_version FROM skill_pointers WHERE owner_id = ? AND name = ?",
                 (ctx.owner_id, name),
@@ -599,6 +627,7 @@ class SkillRegistry:
         self, ctx: TrustedContext, episode_id: str
     ) -> tuple[tuple[SkillVersion, ...], tuple[str, ...]]:
         require_trusted(ctx)
+        marker = (str(ctx.owner_id), episode_id)
         with self.store.writer.transaction() as conn:
             known = conn.execute(
                 "SELECT 1 FROM episodes WHERE owner_id = ? AND episode_id = ?",
@@ -611,16 +640,21 @@ class SkillRegistry:
                 " WHERE owner_id = ? AND episode_id = ? ORDER BY name",
                 (ctx.owner_id, episode_id),
             ).fetchall()
-            marker = (str(ctx.owner_id), episode_id)
             if not pins and marker not in self._pinned_empty:
-                pins = conn.execute(
+                active = conn.execute(
                     "SELECT v.name AS name, v.version AS version, v.content_hash AS content_hash"
                     " FROM skill_pointers p JOIN skill_versions v ON v.owner_id = p.owner_id"
                     " AND v.name = p.name AND v.version = p.active_version"
                     " WHERE p.owner_id = ? AND p.suspended = 0 AND p.active_version IS NOT NULL"
-                    " AND v.state = ? ORDER BY p.name LIMIT ?",
-                    (ctx.owner_id, SkillVersionState.VALIDATED.value, MAX_CATALOG_ITEMS),
+                    " AND v.state = ? ORDER BY p.name",
+                    (ctx.owner_id, SkillVersionState.VALIDATED.value),
                 ).fetchall()
+                pins = active[:MAX_CATALOG_ITEMS]
+                if len(active) > MAX_CATALOG_ITEMS:
+                    # Reported, not silent: these skills exist but this episode cannot hold them.
+                    self._cut[marker] = tuple(
+                        f"{row['name']}@{row['version']}" for row in active[MAX_CATALOG_ITEMS:]
+                    )
                 revision = _head_revision(conn, ctx.owner_id)
                 conn.executemany(
                     "INSERT INTO episode_skill_pins (owner_id, episode_id, name, version,"
@@ -641,28 +675,42 @@ class SkillRegistry:
                 if not pins:
                     self._pinned_empty.add(marker)
             versions: list[SkillVersion] = []
-            omitted: list[str] = []
+            omitted: list[str] = list(self._cut.get(marker, ()))
             for pin in pins:
                 row = conn.execute(
                     "SELECT * FROM skill_versions WHERE owner_id = ? AND name = ? AND version = ?",
                     (ctx.owner_id, pin["name"], pin["version"]),
                 ).fetchone()
-                label = f"{pin['name']}@{pin['version']}"
-                if (
-                    row is None
-                    or row["state"] != SkillVersionState.VALIDATED.value
-                    or row["body"] is None
-                    or row["content_hash"] != pin["content_hash"]
-                ):
-                    omitted.append(label)
-                    continue
-                item = version_from_row(row)
-                digest = hashlib.sha256((item.body or "").encode("utf-8")).hexdigest()
-                if digest != item.manifest.body_sha256:
-                    omitted.append(label)
-                    continue
-                versions.append(item)
+                served = self._servable(ctx, episode_id, pin, row)
+                if served is None:
+                    omitted.append(f"{pin['name']}@{pin['version']}")
+                else:
+                    versions.append(served)
         return tuple(versions), tuple(omitted)
+
+    @staticmethod
+    def _servable(
+        ctx: TrustedContext, episode_id: str, pin: sqlite3.Row, row: sqlite3.Row | None
+    ) -> SkillVersion | None:
+        """The pinned version if it can be served; None (never an error) otherwise, so one bad
+        row cannot break every later episode."""
+        if (
+            row is None
+            or row["state"] != SkillVersionState.VALIDATED.value
+            or row["body"] is None
+            or row["content_hash"] != pin["content_hash"]
+        ):
+            return None
+        try:
+            item = version_from_row(row)
+            digest = hashlib.sha256((item.body or "").encode("utf-8")).hexdigest()
+            if digest != item.manifest.body_sha256:
+                return None
+            # The same checks the episode's SkillContext will make, applied to this one version.
+            SkillContext(ctx.owner_id, episode_id, [_pin(ctx.owner_id, item)])
+        except (PaError, ValueError):
+            return None
+        return item
 
 
 def _pin(owner_id: OwnerId, item: SkillVersion) -> PinnedSkill:
