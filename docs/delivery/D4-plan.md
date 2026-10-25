@@ -1,6 +1,6 @@
 # D4 completion plan and teammate handoff
 
-Updated 24 October 2026. Integration owner: Rodrigo; shared contract/schema review: Andrei.
+Updated 25 October 2026. Integration owner: Rodrigo; shared contract/schema review: Andrei.
 This document is deliberately self-contained. BigBrain is the design authority, but following
 this implementation does not require access to Rodrigo's vault or this chat.
 
@@ -15,18 +15,30 @@ owner corrections/preferences, prepares deterministic linked Markdown views and 
 bounded schedule repair. It does not deliver messages, change a Calendar, close work without
 its receipt, activate skills or connect personal accounts.
 
-Design sources consulted read-only: BigBrain development plan 3.3–3.5, 6–9, 14, 21, 24.4/24.8;
-execution backlog D4.1–D4.7; PRD FR-11–14/21/27/29–32; architecture AD-4/16/17/19 and H-14.
+Design sources: synchronized [development plan](../plan/development-plan.md) 3.3–3.6,
+6–9, 14, 21 and 24 (including 24.9–24.10); [execution backlog](../plan/implementation-backlog.md)
+D4.1–D4.7 and its later continuations; [PRD](../plan/requirements.md) FR-11–14/21/27/29–32;
+[architecture](../plan/architecture.md) AD-4/16/17/19/22 and H-14. The full 13-document
+source inventory and checksums match BigBrain as verified on 25 October.
 Existing code and newest delivery ledger entries override stale top-level progress rows.
+
+The 25 October continuations are integrated fixture slices: D4.4c (`349471e`) improves bounded
+original-evidence selection; D4.2c (`b704c74`) enforces versioned predicate contracts, confirmed
+entity kinds, scalar/set semantics, legacy quarantine and bounded traversal with additive
+schema 9. Their [retrieval](../slices/D4.4c-context-quality.md) and
+[registry](../slices/D4.2c-predicate-contracts.md) reports carry exact acceptance evidence.
+The fresh public diagnostic found incomplete answers and blocked tool requests; it does not
+establish general answer-quality or token savings. D4 remains `in_progress` / `fixture_only`
+until joint review and the personal-storage/live-source gates pass.
 
 ## Task map and acceptance
 
 | ID | Required behavior | Existing evidence / remaining work |
 |---|---|---|
 | D4.1 | Tool-free typed extraction, exact spans, uncertainty, bounded repairs | Existing triage/recovery `563e81b`; measured prompt and owner-commitment safeguard preserved. |
-| D4.2 | Confirmed identity; effective/known-time apply/retract/supersede | Existing `688fc25`; reused FactService. |
+| D4.2 | Confirmed identity; effective/known-time apply/retract/supersede | Existing `688fc25`; D4.2c `b704c74` adds confirmed kinds, versioned scalar/set contracts, legacy quarantine and traversal gating. |
 | D4.3 | Stable obligation IDs, idempotent linking, revision/receipt lifecycle | Existing `f2bdb34`; only ObligationService creates obligations. |
-| D4.4 | Scoped lexical retrieval, condition allowlist, complete prompt admission and stale-output fencing | Existingbdb8c6e/6659aae. Actual vectors are not implemented; optional development comparison and pilot freeze remain an explicit D1/D4 gate. |
+| D4.4 | Scoped lexical retrieval, condition allowlist, complete prompt admission and stale-output fencing | Existing `bdb8c6e`/`6659aae`; D4.4c `349471e` adds phrase priority before the fixed candidate cap and better contiguous excerpt windows. Actual vectors are not implemented; optional development comparison and pilot freeze remain an explicit D1/D4 gate. |
 | D4.5 | Authenticated typed correction/preference path, stale proposal invalidation, hash/revision-checked linked Markdown | Implement feedback, local preparation records and deterministic projections; test stale edits, erasure, mixed support and replay. |
 | D4.6 | Real source→validated facts→obligation→context composition | Extend the existing publication seam and add an executable synthetic demonstration; prove recovery across fact/link interruption, correction, erasure and injected input. |
 | D4.7 | Repair one flexible block after a meeting changes | Pure bounded UTC slot enumeration, legal-current-placement preservation, earliest-fit ranking or explicit infeasibility. Carry target/source revision pins; D6 applies approved changes later. |
@@ -166,5 +178,5 @@ actual notices or Calendar writes. D6 refreshes feasibility/revisions and obtain
 before applying any proposed repair. G1/G2 retain those integration dependencies.
 
 Rollback: disable the new fixture command/caller and retain the previous fact/obligation services.
-Migrations 007/008 have no downgrade; old code refuses newer schema versions. Recreate synthetic
+Migrations 007–009 have no downgrade; old code refuses newer schema versions. Recreate synthetic
 databases. Before a future personal upgrade, use a verified backup; never restore erased content.

@@ -1,5 +1,5 @@
 version = 2
-verified_at_utc = "2026-10-25T08:19:11.734000+00:00"
+verified_at_utc = "2026-10-25T08:31:30.337211+00:00"
 normalization = "Repository hooks normalize line endings and format embedded Python examples; repository SHA256 uses LF bytes."
 
 [[documents]]

@@ -1,8 +1,9 @@
 # Project plan: start here
 
 These checked-in snapshots let Andrei and Rodrigo follow the same project plan without needing
-access to Rodrigo's BigBrain vault or a private chat. Their full inventory/checksums were refreshed on 25 October 2026;
-source-relative paths, UTC verification time and source/repository SHA-256 values are in
+access to Rodrigo's BigBrain vault or a private chat. All 13 source documents were rechecked
+against BigBrain on 25 October 2026, with no missing documents or source drift.
+Source-relative paths, UTC verification time and source/repository SHA-256 values are in
 [manifest.toml](manifest.toml). Repository checksums normalize line endings to LF so verification
 works on Windows and Linux. Repository hooks also format embedded Python examples; source
 checksums preserve their original provenance. These are requirements, not proof
@@ -15,7 +16,9 @@ Read in this order:
 2. [D4 completion plan and handoff](../delivery/D4-plan.md) — current work, rulings, APIs and checks.
    [D5 specialist/browser handoff](../delivery/D5-plan.md) continues the same source-to-preparation loop.
 3. [Development plan](development-plan.md) — scope and sequencing; section 24 overrides earlier
-   sections. Sections 3.3–3.6 carry context/wiki/personal-skill refinements; sections24.9–24.10 specify bounded evidence quality and enforced relationship semantics. Architecture AD-22 and FR-13 match that continuation.
+   sections. Sections 3.3–3.6 carry context/wiki/personal-skill refinements; sections 24.9–24.10
+   specify bounded evidence quality and enforced relationship semantics. Architecture AD-22
+   and FR-13 match that continuation.
 4. [Requirements / PRD](requirements.md) — stable FR-1–FR-32 and NFR-1–NFR-8 acceptance IDs.
 5. [Architecture](architecture.md) — ownership, source/fact/action boundaries and hardening.
 6. [Execution backlog](implementation-backlog.md) — D1–D11 task cards and error-revealing checks.
@@ -23,6 +26,8 @@ Read in this order:
 [Complete imported planning bundle](source-index.md) includes **all 13 source documents**:
 the full project folder, its working notes/reviews, and the complete implementation backlog.
 Andrei does not need BigBrain access to follow these task cards and their decision history.
+`AGENTS.md`, the orchestrator kickoff and the D4 handoff now point to these repository copies
+and the same current sections.
 
 ## Work split and dependencies
 

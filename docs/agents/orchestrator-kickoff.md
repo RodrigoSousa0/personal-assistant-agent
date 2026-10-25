@@ -9,8 +9,11 @@ slices; Haiku subagents look things up. Use this for every implementation sessio
 cd C:\Users\rodri\source\howest\26-27\genai\personal-assistant-agent
 git switch main ; git pull            # once the GitHub remote exists
 claude update                         # 2.1.222 was installed on 22 Oct; agents and settings use newer fields
-claude --model opus --add-dir C:\Users\rodri\source\BigBrain
+claude --model opus
 ```
+
+The complete plan is in `docs/plan/`; BigBrain access is optional. Rodrigo can add
+`--add-dir C:\Users\rodri\source\BigBrain` when checking the authored sources.
 
 Then paste the prompt below (or type: `Read docs/agents/orchestrator-kickoff.md and run the
 prompt in it.`). Any permission mode works: the deny rules in `.claude/settings.json` apply in
@@ -31,13 +34,17 @@ condition below, then report.
 ### 1. Pull context before acting
 
 1. Read `AGENTS.md`, `README.md`, `docs/delivery/status.md` and `docs/probes/results.md`.
-2. Read from BigBrain (read-only; do not open other vault folders):
-   - `C:\Users\rodri\source\BigBrain\30-projects\genai-connected-life-assistant\personal-assistant-agent-development-plan.md`:
-     sections 1.1–1.3, 4–9, 11–14, 21 and 24. Section 24 overrides earlier sections.
-   - `...\genai-connected-life-assistant-architecture.md`: AD-1–AD-17 and H-1–H-17.
-   - `...\genai-connected-life-assistant-prd.md`: FR/NFR IDs for acceptance wording.
-   - `C:\Users\rodri\source\BigBrain\_bmad-output\implementation-artifacts\personal-assistant-2026-10-19\implementation-backlog.md`:
-     D1–D11 tasks plus the two "22 October" delta tables.
+2. Read the synchronized repository plan, starting at `docs/plan/README.md`:
+   - `docs/plan/development-plan.md`: sections 1.1–1.3, 3.3–3.6, 4–9, 11–14, 21 and 24.
+     Section 24 overrides earlier sections; 24.9–24.10 cover context quality and predicate
+     contracts, their implemented scope and evaluation limits.
+   - `docs/plan/architecture.md`: AD-1–AD-22 and H-1–H-17.
+   - `docs/plan/requirements.md`: FR/NFR IDs for acceptance wording.
+   - `docs/plan/implementation-backlog.md`: D1–D11 tasks and later dated continuations.
+   - `docs/plan/source-index.md` and `manifest.toml`: complete 13-document inventory and
+     provenance. Run `uv run python scripts/verify_plan_snapshot.py`. BigBrain access is
+     optional; when available, consult only these listed source documents read-only and
+     report any source drift before implementation.
 3. Run `uv sync --locked`, `uv run pa doctor --load`, the four checks from `AGENTS.md` and
    `uv run pytest -m local_model`. Fix the foundation before anything else if one fails.
 4. Summarise for yourself: current gate status, the next three slices, and which shared contracts
@@ -74,7 +81,7 @@ name. Use only these agent definitions for repository work.
    `docs/delivery/status.md` → remove the worktree (`git worktree remove`) → push `main` if a remote
    exists. A green branch or an agent's "done" is not evidence; the integrated commit is.
 5. **Tests first** for the failure cases the plan names for that task (plan section 14, the
-   section 24.8 counterexamples, the backlog's "checks that expose errors").
+   sections 24.8–24.10 counterexamples, the backlog's "checks that expose errors").
 6. **Model calls**: count the rendered prompt before every call (Ollama truncates silently above
    8,192 tokens and keeps only the last ~4,098); input ≤ 6,144, output ≤ 1,024; thinking set per
    role, off for triage and extraction; one shared episode budget (8 calls, 120 s).
@@ -89,7 +96,7 @@ name. Use only these agent definitions for repository work.
    provider waits. After the **second completed vertical slice**, write the calibration note in
    `docs/delivery/status.md` (plan section 12) and stop for Rodrigo's review.
 
-### 4. First slices (adjust to what the backlog and the code show)
+### 4. Historical first slices (continue from the current delivery ledger)
 
 - **S1 — D2.2 core contracts v1 (you).** Only what the first vertical needs: `TrustedContext`,
   `SourceEvent` with temporal anchor and provenance, `EvidenceRef`, `Obligation` with its state
@@ -129,5 +136,8 @@ contradicts itself or the code; the calibration point is reached.
 1. `docs/delivery/status.md` is current; the working tree is clean; `main` passes all checks.
 2. Report to Rodrigo: what passed (with evidence), what is blocked and why, the next slice, and
    decisions he or Andrei must make.
-3. Push distillates to BigBrain following its `AGENTS.md`: one dated log entry and a short status
-   or lessons update in the project hub. Never copy slice briefs or the ledger into the wiki.
+3. When BigBrain is available, push distillates following its `AGENTS.md`: one dated log entry
+   and a short status or lessons update in the project hub. Otherwise record agreed design
+   changes in the repository handoff for Rodrigo to reconcile with the authored plan. Never
+   claim the vault or manifest was synchronized without checking its sources; never copy
+   slice briefs or the ledger into the wiki.

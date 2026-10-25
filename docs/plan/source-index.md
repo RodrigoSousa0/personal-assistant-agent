@@ -2,6 +2,10 @@
 
 Imported 24 October; full inventory/checksums refreshed 25 October 2026: every Markdown note in the BigBrain project folder, including its working notes, plus the full D1-D11 implementation backlog. No runtime data or hidden evaluation gold is included.
 
+On 25 October, all 13 current source hashes and all repository checksums were reverified;
+the inventory exactly matches the project folder plus its backlog. Repository entry points
+include development-plan 24.9–24.10 and architecture AD-22.
+
 Current implementation evidence is in [delivery status](../delivery/status.md). These design snapshots include historical decisions and proposals; later dated decisions and development-plan section 24 govern conflicts.
 
 | Repository document | Original BigBrain source |

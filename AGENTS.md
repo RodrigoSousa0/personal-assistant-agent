@@ -1,9 +1,9 @@
 # AGENTS.md — Personal Assistant Agent
 
 Project context for AI coding agents (Claude Code, Codex). Read it before changing code. It lists
-the rules an agent would otherwise miss; the full plan lives outside this repository (see
-[Sources of truth](#sources-of-truth)). If a task brief conflicts with this file, stop and ask the
-integration owner instead of choosing.
+the rules an agent would otherwise miss; the complete shared plan is checked in under
+[`docs/plan/`](docs/plan/README.md) (see [Sources of truth](#sources-of-truth)). If a task brief
+conflicts with this file, stop and ask the integration owner instead of choosing.
 
 ## What this is
 
@@ -148,11 +148,19 @@ uv run pa probe runtime|context|thinking --out docs/probes
 
 ## Sources of truth
 
-- Plan, in Rodrigo's BigBrain vault (read-only for coding agents):
-  `30-projects/genai-connected-life-assistant/` — development plan sections 4–9, 11–14, 21, 24
-  (24 overrides earlier sections); architecture AD-1–AD-17 and H-1–H-17; PRD FR-1–FR-32,
-  NFR-1–NFR-8. Execution backlog D1–D11:
+- Shared plan: start at [`docs/plan/README.md`](docs/plan/README.md). Read
+  `docs/plan/development-plan.md` sections 3.3–3.6, 4–9, 11–14, 21 and 24
+  (24 overrides earlier sections; 24.9–24.10 cover context quality and predicate contracts);
+  `docs/plan/architecture.md` AD-1–AD-22 and H-1–H-17; `docs/plan/requirements.md`
+  FR-1–FR-32 and NFR-1–NFR-8; and `docs/plan/implementation-backlog.md` D1–D11.
+  The complete 13-document inventory and provenance are in `docs/plan/source-index.md` and
+  `docs/plan/manifest.toml`; verify with `uv run python scripts/verify_plan_snapshot.py`.
+- Rodrigo's BigBrain vault is the authored design authority (read-only for coding agents):
+  `30-projects/genai-connected-life-assistant/`, plus
   `_bmad-output/implementation-artifacts/personal-assistant-2026-10-19/implementation-backlog.md`.
+  The repository bundle is synchronized from those sources and is sufficient without vault
+  access. If an available source has changed, report the difference and synchronize the agreed
+  documents and manifest together; do not silently choose conflicting requirements.
 - In this repository: `docs/probes/` (measured runtime evidence), `docs/delivery/status.md`
   (package and slice ledger), `docs/slices/` (briefs and reports),
   `docs/agents/orchestrator-kickoff.md` (how implementation sessions run).
