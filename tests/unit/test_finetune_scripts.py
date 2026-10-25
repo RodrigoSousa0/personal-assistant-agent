@@ -134,7 +134,7 @@ def test_loopback_urls_are_accepted(url: str) -> None:
         "http://localhost.example.com:11434",
         "http://127.0.0.1.example.com:11434",
         "http://127.0.0.1@example.com:11434",  # the host is example.com
-        "http://user:pw@127.0.0.1:11434",
+        "http://user:pw@127.0.0.1:11434",  # pragma: allowlist secret (synthetic userinfo case)
         "http://0.0.0.0:11434",
         "http://192.168.1.20:11434",
         "http://10.0.0.5:11434",
