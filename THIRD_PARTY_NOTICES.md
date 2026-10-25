@@ -38,6 +38,27 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 | pre-commit | MIT |
 | detect-secrets (pre-commit hook) | Apache-2.0 |
 
+## Separate training environment (`finetune/`, optional `train` extra, not in `uv.lock`)
+
+Candidate packages for the D10 route probe. Nothing here is installed by the runtime project;
+versions are unresolved until Rodrigo runs `uv lock` in `finetune/`. Licences are the projects'
+published licences and must be rechecked against the resolved versions.
+
+| Package | Licence |
+|---|---|
+| torch | BSD-3-Clause |
+| transformers | Apache-2.0 |
+| peft | Apache-2.0 |
+| bitsandbytes | MIT |
+| accelerate | Apache-2.0 |
+| safetensors | Apache-2.0 |
+| gguf (from llama.cpp) | MIT |
+| numpy | BSD-3-Clause |
+| sentencepiece | Apache-2.0 |
+| protobuf | BSD-3-Clause |
+| llama.cpp `convert_hf_to_gguf.py` (used, not vendored) | MIT |
+| Qwen3-4B-Instruct-2507 (candidate base checkpoint, downloaded at training time) | Apache-2.0 |
+
 ## Models and runtimes (not distributed in this repository)
 
 | Item | Licence | Notes |
