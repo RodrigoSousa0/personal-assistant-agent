@@ -16,7 +16,7 @@ from typing import Protocol
 
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
-from pa.core.ids import ActionId, OwnerId
+from pa.core.ids import ActionId, ConnectionId, OwnerId
 from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
 
@@ -68,16 +68,24 @@ _BARE_CONFIRMATIONS = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class OwnerChannelConfig:
-    """Trusted runtime configuration: who the owner is and which chat is the control chat."""
+    """Trusted runtime configuration: who the owner is and which chat, on which connection, is
+    the control chat. A chat ID and handle are only unique within one provider connection, so
+    the same strings arriving over another connection are never commands."""
 
     owner_id: OwnerId
     owner_handle: str
     control_chat_id: str
+    control_connection_id: ConnectionId
     channel: TrustedChannel = TrustedChannel.OWNER_CHAT
 
     def __post_init__(self) -> None:
         # An empty handle would match any message with an empty sender.
-        if not (self.owner_id and self.owner_handle and self.control_chat_id):
+        if not (
+            self.owner_id
+            and self.owner_handle
+            and self.control_chat_id
+            and self.control_connection_id
+        ):
             raise PaError(ErrorCategory.INVALID_INPUT, "owner channel config is incomplete")
 
 
@@ -125,7 +133,8 @@ class OwnerRouter:
     def route(self, message: InboundMessage) -> OwnerCommand | SourceContent:
         config = self._config
         if (
-            message.chat_id != config.control_chat_id
+            message.connection_id != config.control_connection_id
+            or message.chat_id != config.control_chat_id
             or message.sender_handle != config.owner_handle
         ):
             return SourceContent(message)
