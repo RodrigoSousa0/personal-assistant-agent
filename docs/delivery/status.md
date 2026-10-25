@@ -17,7 +17,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner authentication/router and bounded windows verified. [Subtask audit and operation rows](D1-D3-audit.md) | Provider staging/cursors, live WhatsApp/echo/reconnect, Gmail and Calendar adapters, command execution and D6-gated live write/readback |
 | D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Reviewed D4/D5 work integrated at `c5adf29`; ancestry of D4 completion `10839a2` verified 25 Oct. D4.4c improves bounded evidence selection; [slice evidence](../slices/D4.4c-context-quality.md). Current integrated-check results are recorded below. | Joint contract/schema review, protected personal storage, selected live-source acceptance and remaining full-package gates |
 | D5 | Bounded next-step preparation and specialist | Rodrigo | in_progress | fixture_only | Reviewed replay/calendar/cancellation safeguards integrated at `c5adf29`; browser fixture `b6549b0` is an ancestor. [Handoff](D5-plan.md). Current offline evidence is recorded below; historical GPU results remain separately dated. | Live-site admission/coverage and real source/storage/effect gates; no full-package or live acceptance claim |
-| D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
+| D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D4/D5 preparations are available; D6 implements approval, dispatch, receipts and actual owner delivery |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
 | D8 | Data, harness, gold custody | Andrei | not_started | — | — | D2 (dev assertions), D7 for freeze |
 | D9 | Experiment and analysis | Andrei (method review: Rodrigo) | not_started | — | — | G3, G4 |
@@ -40,6 +40,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D4.6 atomic source→fact→task demonstration | **Complete — integrated fixture slice** | `a4036bd`, `100c78b`; `pa fixture d4` passed |
 | D4.7 deterministic one-block schedule repair | **Complete — integrated fixture slice** | `a4036bd`; busy/deadline/DST/boundary tests passed |
 | D5 browser fixture and typed outbound offers | **Complete — integrated fixture slice** | `b6549b0`; 29 independent browser checks |
+| D5 separate specialist, actual MCP reads and durable preparation | **Complete — integrated fixture slice** | `c5adf29`; source-pinned context, cumulative budgets, replay/expiry/cancellation fences, schedule/deadline and travel constraint regressions; [handoff](D5-plan.md) |
 | Full portable plan for Andrei | **Complete — committed** | `de5cc94`, `88251e9`; [start here](../plan/README.md), source checksums verified |
 
 The [D1–D3 subtask audit](D1-D3-audit.md) covers **all 18 task cards**, not just D4/D5.

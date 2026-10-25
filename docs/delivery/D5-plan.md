@@ -1,6 +1,6 @@
 # D5 completion and teammate handoff
 
-Updated 24 October 2026. Rodrigo owns this package. Andrei retains shared contract/schema review
+Updated 25 October 2026. Rodrigo owns this package. Andrei retains shared contract/schema review
 and his paused source, delivery, data and evaluation packages. The complete shared design and
 D1–D11 backlog are in [the portable plan](../plan/README.md).
 
@@ -90,5 +90,5 @@ FR-8's promised travel trace, D7 personalized-skill validation and D8/D9 freeze/
 separate. No project-wide G1/G2 completion or model performance result follows from these fixtures.
 
 Rollback: disable the affected specialist/browser caller without disabling source intake or
-canonical memory. Schema 008 is forward-only; old code refuses it. Recreate fixture databases;
+canonical memory. Migrations 008–009 are forward-only; old code refuses newer schema versions. Recreate fixture databases;
 future personal upgrades require a verified backup that cannot resurrect erased content.
