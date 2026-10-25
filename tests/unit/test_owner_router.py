@@ -374,7 +374,7 @@ def test_an_empty_owner_config_is_refused(field: str) -> None:
     values = {"owner_id": OWNER, "owner_handle": OWNER_HANDLE, "control_chat_id": CONTROL_CHAT}
     values[field] = ""
     with pytest.raises(PaError) as caught:
-        OwnerChannelConfig(**values)  # pyright: ignore[reportArgumentType]
+        OwnerChannelConfig(**values)  # pyright: ignore[reportArgumentType] - invalid values on purpose
     assert caught.value.category is ErrorCategory.INVALID_INPUT
 
 

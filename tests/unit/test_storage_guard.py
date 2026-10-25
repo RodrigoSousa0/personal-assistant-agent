@@ -92,7 +92,7 @@ OLD_SQLITE = SqliteProfile(
 
 def personal_settings(tmp_path: Path) -> Settings:
     return Settings(
-        _env_file=None,  # pyright: ignore[reportCallIssue]
+        _env_file=None,  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
         mode=RuntimeMode.PERSONAL,
         data_dir=tmp_path / "data",
     )
@@ -151,7 +151,7 @@ def test_the_encryption_probe_is_asked_about_the_data_directory(tmp_path: Path) 
 def test_data_directory_inside_the_repository_fails(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     settings = Settings(
-        _env_file=None,  # pyright: ignore[reportCallIssue]
+        _env_file=None,  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
         mode=RuntimeMode.PERSONAL,
         data_dir=repo / "var" / "data",
     )
@@ -315,7 +315,7 @@ def test_fixture_mode_is_never_admitted_as_personal_and_probes_are_not_called(
         sqlite_probe=lambda: (_ for _ in ()).throw(AssertionError("sqlite called")),
         repo_root=tmp_path / "repo",
     )
-    fixture = Settings(_env_file=None, data_dir=tmp_path / "data")  # pyright: ignore[reportCallIssue]
+    fixture = Settings(_env_file=None, data_dir=tmp_path / "data")  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     with pytest.raises(PaError) as caught:
         guard.require_personal_admission(fixture)
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED

@@ -292,7 +292,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.triage:
                 # BaseSettings 2.16 accepts _env_file; Pyright's synthesized field signature
                 # omits it. Fixture commands must not open a developer's .env file.
-                settings = Settings(_env_file=None, mode=RuntimeMode.FIXTURE)  # pyright: ignore[reportCallIssue]
+                settings = Settings(_env_file=None, mode=RuntimeMode.FIXTURE)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
                 host = check_ollama_host(settings)
                 if host.status is Status.FAIL:
                     print(host.detail)

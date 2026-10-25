@@ -79,7 +79,7 @@ def build_agent_model(settings: Settings) -> OllamaModel:
     return _AdmittedOllamaModel(
         settings.agent_model,
         provider=provider,
-        profile=profile,  # pyright: ignore[reportArgumentType]
+        profile=profile,  # pyright: ignore[reportArgumentType] - TypedDict built from the provider dict above
         settings=role_settings(thinking=False, max_tokens=1024, timeout_s=120.0),
     )
 

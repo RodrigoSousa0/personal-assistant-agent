@@ -116,7 +116,7 @@ def store(tmp_path: Path) -> Iterator[Store]:
 def count(store: Store, table: str) -> int:
     # Table names come from this file's literals, never from input.
     with store.db.reader() as conn:
-        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608
+        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608 - table names come from a fixed tuple in this test
 
 
 # --- 1. Migration -------------------------------------------------------------------------------

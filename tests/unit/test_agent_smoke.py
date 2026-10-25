@@ -16,7 +16,7 @@ class Reply(BaseModel):
 
 
 def settings() -> Settings:
-    return Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+    return Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
 
 
 def test_agent_model_targets_local_openai_endpoint() -> None:

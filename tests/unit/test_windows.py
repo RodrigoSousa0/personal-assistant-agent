@@ -64,7 +64,7 @@ def event(
 def feed(
     window: ConversationWindow | None, n: int, at: datetime, **kwargs: object
 ) -> tuple[ConversationWindow, ConversationWindow | None]:
-    ev, size = event(n, at, **kwargs)  # pyright: ignore[reportArgumentType]
+    ev, size = event(n, at, **kwargs)  # pyright: ignore[reportArgumentType] - kwargs forwards typed event fields
     return admit(window, ev, size, LIMITS)
 
 

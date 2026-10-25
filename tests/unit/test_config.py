@@ -11,7 +11,7 @@ from pa.ops.config import APP_DIR_NAME, Settings, default_data_dir
 
 
 def make_settings(**overrides: Any) -> Settings:
-    return Settings(_env_file=None, **overrides)  # pyright: ignore[reportCallIssue]
+    return Settings(_env_file=None, **overrides)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
 
 
 def test_defaults_point_at_local_ollama_and_pinned_model() -> None:
