@@ -61,8 +61,11 @@ def test_default_seed_output_is_pinned() -> None:
     label review, never to make the test pass."""
     files = ds.render_files(ds.build_dataset())
     assert {n: ds.sha256_hex(files[n]) for n in ds.HASHED_FILES} == {
+        # pragma: allowlist nextline secret
         "train.jsonl": "e17f8158be205b90bd0033d6a6f92ffd7610f1f90efc23111206bfc7b042f9b5",
+        # pragma: allowlist nextline secret
         "checks.inputs.jsonl": "2a2e96cb3a9870fcce01b07a2e2a113598bcc39b661615b4f3442091ab904f66",
+        # pragma: allowlist nextline secret
         "checks.labels.jsonl": "a970e9c6243f748e7888aabd378dcc671d83f20539f02700be218bd56d4d94d9",
     }
 

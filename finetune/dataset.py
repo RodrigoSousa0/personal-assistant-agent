@@ -72,6 +72,11 @@ CHECK_LABELS_FILE = "checks.labels.jsonl"
 MANIFEST_FILE = "manifest.json"
 HASHED_FILES = (TRAIN_FILE, CHECK_INPUTS_FILE, CHECK_LABELS_FILE)
 
+
+class ShotCountError(ValueError):
+    """More few-shot examples were requested than the training file holds."""
+
+
 N_TRAIN = 20
 N_CHECK = 8
 
@@ -795,7 +800,12 @@ def load_check_requests(data_dir: Path, n_shots: int = 0) -> list[dict[str, Any]
     `n_shots` rows of `train.jsonl`), and never `checks.labels.jsonl`."""
     verify_manifest(data_dir, (CHECK_INPUTS_FILE, TRAIN_FILE) if n_shots else (CHECK_INPUTS_FILE,))
     inputs = read_jsonl(data_dir / CHECK_INPUTS_FILE)
-    shots = read_jsonl(data_dir / TRAIN_FILE)[:n_shots] if n_shots else []
+    shots: list[dict[str, Any]] = []
+    if n_shots:
+        available = read_jsonl(data_dir / TRAIN_FILE)
+        if n_shots > len(available):
+            raise ShotCountError(f"--shots {n_shots} exceeds the {len(available)} training rows")
+        shots = available[:n_shots]
     return build_check_requests(inputs, shots)
 
 

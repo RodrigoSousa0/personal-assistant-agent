@@ -22,6 +22,12 @@ package access). Every stage in
 - A finished run is evidence about the route, not about the assistant. Declining loss is not
   evidence of improvement. A worse tuned model is a valid finding. An incomplete stage does not
   satisfy the submitted fine-tuning commitment (see the stage report).
+- **Read the 8 scores accordingly (for Andrei).** Four of the six check families are renamed scenario
+  types of training families (`review_meeting`/`meeting_invite`, `utility_bill`/`bill_invoice`,
+  `report_deadline`/`deadline_form`, `chitchat`/`small_talk`): new names, places, dates and wording,
+  same kind of task. `conference_trip` is a close variant of `flight_search`; only `easter_plan` is a
+  held-out shape. A good score therefore shows that the tuned model handles fresh surface details,
+  not new task types.
 - 20 examples and 8 checks cannot support a population claim. The 200/40/60 study (X1) is out of
   scope here.
 
@@ -39,15 +45,20 @@ anything else on the GPU).
 
 ```powershell
 cd finetune
+# One checkpoint for both sides of the comparison (plan 15.3). $Base is what train.py fine-tunes;
+# $OllamaBase is the Ollama tag of that SAME checkpoint (template source for export, and the
+# base/few-shot conditions below). Confirm the pairing; do not mix qwen3.5 with Qwen3-Instruct.
+$Base       = "Qwen/Qwen3-4B-Instruct-2507"   # train.py default
+$OllamaBase = "<ollama tag of that checkpoint>"  # unverified: pull it first, check `ollama show`
 uv lock                                   # creates finetune/uv.lock (first time only)
 uv sync --extra train                     # see "torch on Windows" below
 uv run python dataset.py --out runs/data  # prints the three file hashes; same seed, same bytes
-uv run python train.py  --data runs/data --out runs/train-01
-uv run python export.py --run runs/train-01 --out runs/export-01 --llama-cpp C:\src\llama.cpp --create
+uv run python train.py  --data runs/data --out runs/train-01 --base $Base
+uv run python export.py --run runs/train-01 --out runs/export-01 --llama-cpp C:\src\llama.cpp --ollama-base $OllamaBase --create
 # restart Ollama now (quit it from the tray, start it again), then:
 uv run python evaluate.py --data runs/data --model pa-triage-ft:8k --label tuned  --out runs/eval-tuned --confirm-restarted
-uv run python evaluate.py --data runs/data --model qwen3.5:4b      --label base-zero-shot --shots 0 --out runs/eval-base0 --confirm-restarted --allow-warm
-uv run python evaluate.py --data runs/data --model qwen3.5:4b      --label base-few-shot  --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
+uv run python evaluate.py --data runs/data --model $OllamaBase --label base-zero-shot --shots 0 --out runs/eval-base0 --confirm-restarted --allow-warm
+uv run python evaluate.py --data runs/data --model $OllamaBase --label base-few-shot  --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
 ```
 
 `evaluate.py --format schema` (the default) sends the JSON schema as constrained decoding, which
@@ -68,9 +79,9 @@ the record.
   text-only option. The operational model is the Ollama `qwen3.5:4b` family; its Hugging Face
   counterpart (for example `Qwen/Qwen3.5-4B`) may need a newer `transformers` and a different Auto
   class, and neither fits on 8 GB until the first forward pass says so. The tuned model must be
-  compared with the **same base checkpoint** it was tuned from, so choose `export.py
-  --ollama-base` and the `evaluate.py` base condition to match `--base`, and say which pairing
-  was used in the stage report.
+  compared with the **same base checkpoint** it was tuned from, so `export.py
+  --ollama-base` (now required) and the `evaluate.py` base conditions must name the Ollama tag of
+  the `--base` checkpoint, and the stage report says which pairing was used.
 - **Chat template.** Training renders the prompt with the tokenizer's chat template, thinking off,
   then appends the answer and the end token. `export.py` copies the serving template from
   `ollama show <base> --modelfile` instead of writing one. Compare the two renderings (the

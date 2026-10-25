@@ -168,6 +168,9 @@ def score_case(
     result["exact"] = False
     if error is not None:
         return {**result, "status": "error", "reason": error}
+    # `prompt_tokens` is the pre-send estimate for a refused request. For a sent one it is
+    # Ollama's own count, which is advisory only: after a silent truncation the server reports
+    # the kept tokens, so this branch cannot prove a sent prompt was intact.
     if prompt_tokens is not None and prompt_tokens > MAX_PROMPT_TOKENS:
         return {**result, "status": "oversized", "reason": f"prompt {prompt_tokens} tokens"}
     if done_reason != "stop":
@@ -329,6 +332,84 @@ def chat_payload(
     return payload
 
 
+def estimate_prompt_tokens(messages: Sequence[Mapping[str, str]]) -> int:
+    """Conservative upper bound on the rendered prompt: one token per UTF-8 byte plus framing.
+
+    The application's own admission estimate uses the same rule. It runs before the request is
+    sent, because Ollama truncates an over-long prompt silently with HTTP 200.
+    """
+    return sum(len(m["content"].encode("utf-8")) for m in messages) + 256
+
+
+def read_reply(reply: Any) -> dict[str, Any]:
+    """The fields of an `/api/chat` reply, or ValueError when the shape is wrong.
+
+    A malformed reply is a failed check (recorded as an error), never a crash that loses the
+    outputs captured so far.
+    """
+    if not isinstance(reply, dict):
+        raise ValueError("reply is not a JSON object")
+    message = reply.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("reply has no message object")
+    content = message.get("content")
+    if not isinstance(content, str):
+        raise ValueError("message content is not text")
+    reason = reply.get("done_reason")
+    if reason is not None and not isinstance(reason, str):
+        raise ValueError("done_reason is not text")
+
+    def count(key: str) -> int | None:
+        value = reply.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    return {
+        "raw": content,
+        "done_reason": reason,
+        "prompt_tokens": count("prompt_eval_count"),
+        "output_tokens": count("eval_count"),
+        "thinking_returned": bool(message.get("thinking")),
+    }
+
+
+def query_model(args: argparse.Namespace, request: Mapping[str, Any]) -> dict[str, Any]:
+    """One check's captured answer. Every failure is data in the entry, none escapes."""
+    started = time.monotonic()
+    messages = request["messages"]
+    entry: dict[str, Any] = {
+        "id": request["id"],
+        "raw": "",
+        "done_reason": None,
+        "error": None,
+        "prompt_tokens": None,
+        "prompt_estimate": estimate_prompt_tokens(messages),
+        "sent": False,
+        "user_content": messages[-1]["content"],
+    }
+    if entry["prompt_estimate"] > MAX_PROMPT_TOKENS:
+        # Refused before sending: scored as `oversized`, never silently truncated by the server.
+        entry["prompt_tokens"] = entry["prompt_estimate"]
+    else:
+        entry["sent"] = True
+        try:
+            reply = http_json(
+                args.base_url,
+                "/api/chat",
+                chat_payload(args.model, messages, args.seed, args.format),
+                args.timeout,
+            )
+            entry.update(read_reply(reply))
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
+            entry["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    entry["milliseconds"] = round((time.monotonic() - started) * 1000)
+    return entry
+
+
+def write_json(path: Path, record: Mapping[str, Any]) -> None:
+    text = json.dumps(record, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def model_is_loaded(ps: Mapping[str, Any], model: str) -> bool:
     loaded = {str(m.get("name", "")) for m in ps.get("models", [])}
     loaded |= {str(m.get("model", "")) for m in ps.get("models", [])}
@@ -339,7 +420,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     ds = load_dataset_module()
     # Requests first, from source windows only. The labels file is opened further down.
-    requests = ds.load_check_requests(args.data, args.shots)
+    try:
+        requests = ds.load_check_requests(args.data, args.shots)
+    except ds.ShotCountError as exc:
+        sys.stderr.write(f"evaluate.py: error: {exc}\n")
+        raise SystemExit(2) from exc
     version = http_json(args.base_url, "/api/version", None, args.timeout).get("version", "unknown")
     if not args.allow_warm and model_is_loaded(
         http_json(args.base_url, "/api/ps", None, args.timeout), args.model
@@ -360,28 +445,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dataset_files": ds.read_manifest(args.data)["files"],  # recorded hashes, no file read
         "request_sha256": ds.sha256_hex(ds.serialize_requests(requests)),
     }
+    args.out.mkdir(parents=True, exist_ok=True)
     captured: list[dict[str, Any]] = []
     for request in requests:
-        started = time.monotonic()
-        entry: dict[str, Any] = {"id": request["id"], "raw": "", "done_reason": None, "error": None}
-        entry["prompt_tokens"] = None
-        try:
-            reply = http_json(
-                args.base_url,
-                "/api/chat",
-                chat_payload(args.model, request["messages"], args.seed, args.format),
-                args.timeout,
-            )
-            entry["raw"] = reply.get("message", {}).get("content", "")
-            entry["done_reason"] = reply.get("done_reason")
-            entry["prompt_tokens"] = reply.get("prompt_eval_count")
-            entry["output_tokens"] = reply.get("eval_count")
-            entry["thinking_returned"] = bool(reply.get("message", {}).get("thinking"))
-        except (OSError, RuntimeError, ValueError) as exc:  # a failed request is a failed check
-            entry["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        entry["milliseconds"] = round((time.monotonic() - started) * 1000)
-        entry["user_content"] = request["messages"][-1]["content"]
-        captured.append(entry)
+        captured.append(query_model(args, request))
+        # Rewritten after every answer so a late crash keeps what was captured (no labels in it).
+        write_json(args.out / "captured.json", {"meta": meta, "captured": captured})
     # Only now are the expected fields read.
     labels = ds.load_check_labels(args.data)
     cases: list[dict[str, Any]] = []
@@ -398,11 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parsed, _ = validate_output(entry["raw"])
         cases.append({**entry, "label": label, "result": result, "output": parsed})
     summary = summarize(cases, [c["label"] for c in cases])
-    args.out.mkdir(parents=True, exist_ok=True)
-    record = {"meta": meta, "summary": summary, "cases": cases}
-    (args.out / "results.json").write_text(
-        json.dumps(record, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    write_json(args.out / "results.json", {"meta": meta, "summary": summary, "cases": cases})
     table = render_table(meta, cases, summary)
     (args.out / "results.md").write_text(table, encoding="utf-8", newline="\n")
     sys.stdout.write(table)

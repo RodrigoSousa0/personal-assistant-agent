@@ -32,14 +32,18 @@ Run in `finetune/` (full instructions and caveats in `finetune/README.md`). Stop
 model first; one GPU job at a time.
 
 ```powershell
+# Same checkpoint on both sides of the comparison (plan 15.3): $Base is fine-tuned, $OllamaBase is
+# the Ollama tag of that SAME checkpoint (unverified until pulled and compared).
+$Base       = "Qwen/Qwen3-4B-Instruct-2507"
+$OllamaBase = "<ollama tag of that checkpoint>"
 uv lock; uv sync --extra train                       # stage 1; record `uv pip list` and `nvidia-smi`
 uv run python dataset.py --out runs/data             # prints the three file hashes (same on every run)
-uv run python train.py  --data runs/data --out runs/train-01                       # stage 2
-uv run python export.py --run runs/train-01 --out runs/export-01 --llama-cpp <llama.cpp> --create   # stages 3 and 4
+uv run python train.py  --data runs/data --out runs/train-01 --base $Base          # stage 2
+uv run python export.py --run runs/train-01 --out runs/export-01 --llama-cpp <llama.cpp> --ollama-base $OllamaBase --create   # stages 3 and 4
 # restart Ollama, then (tuned scored cold; base conditions may use --allow-warm):
 uv run python evaluate.py --data runs/data --model pa-triage-ft:8k --label tuned --out runs/eval-tuned --confirm-restarted
-uv run python evaluate.py --data runs/data --model qwen3.5:4b --label base-zero-shot --shots 0 --out runs/eval-base0 --confirm-restarted --allow-warm
-uv run python evaluate.py --data runs/data --model qwen3.5:4b --label base-few-shot --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
+uv run python evaluate.py --data runs/data --model $OllamaBase --label base-zero-shot --shots 0 --out runs/eval-base0 --confirm-restarted --allow-warm
+uv run python evaluate.py --data runs/data --model $OllamaBase --label base-few-shot --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
 ```
 
 The default `--format schema` mirrors the application's constrained `NativeOutput` call. If time
@@ -50,6 +54,12 @@ rows; the output format is part of each result's metadata.
 
 - The checks share no template family and no synthetic identity with the training windows; the
   manifest lists both per window and a root test re-checks it against the window text.
+- **For Andrei, when reading the 8 scores:** four of the six check families are renamed scenario
+  types of training families (`review_meeting`/`meeting_invite`, `utility_bill`/`bill_invoice`,
+  `report_deadline`/`deadline_form`, `chitchat`/`small_talk`): new names, places, dates and wording,
+  same kind of task. `conference_trip` is a close variant of `flight_search`; only `easter_plan` is a
+  held-out shape. A good score therefore shows that the tuned model handles fresh surface details,
+  not new task types.
 - Requests contain the declared system prompt and source windows (plus training examples for
   few-shot) only. The result JSON stores the SHA-256 of the request bytes, so two runs can be shown
   to have received identical input.
@@ -82,7 +92,9 @@ rows; the output format is part of each result's metadata.
 ## Open decisions for Rodrigo and Andrei
 
 - Which base checkpoint is the comparison base (the operational `qwen3.5:4b` family or the earlier
-  text-only Qwen3-4B-Instruct-2507); both are unverified for 8 GB.
+  text-only Qwen3-4B-Instruct-2507); both are unverified for 8 GB. The commands above use one
+  `$Base`/`$OllamaBase` pair so the base and tuned conditions share a checkpoint; changing it
+  means changing both.
 - Andrei's review of the 28 synthetic labels (`finetune/dataset.py`) before any score is quoted.
 - Whether a failed or partial attempt is reported as a feasibility finding and the 200/40/60
   study (X1) is rescoped, per plan 15.3.

@@ -6,6 +6,7 @@ installed in the root environment and the Ollama calls are replaced by in-proces
 from __future__ import annotations
 
 import ast
+import http.client
 import importlib.util
 import json
 import py_compile
@@ -302,7 +303,15 @@ def test_chat_payload_is_buffered_cold_deterministic_and_thinking_off() -> None:
 class _FakeOllama:
     """Stands in for `evaluate.http_json`; answers from the labels of a dataset directory."""
 
-    def __init__(self, data_dir: Path, *, loaded: bool = False, fail_on: str | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        loaded: bool = False,
+        fail_on: str | None = None,
+        faults: dict[str, BaseException] | None = None,
+        bad_reply: dict[str, Any] | None = None,
+    ) -> None:
         self.labels = ds.load_check_labels(data_dir)
         self.users = {
             row["messages"][-1]["content"]: row["id"]
@@ -310,6 +319,8 @@ class _FakeOllama:
         }
         self.loaded = loaded
         self.fail_on = fail_on
+        self.faults = faults or {}
+        self.bad_reply = bad_reply or {}
         self.events: list[str] = []
         self.payloads: list[dict[str, Any]] = []
 
@@ -327,6 +338,10 @@ class _FakeOllama:
         check_id = self.users[payload["messages"][-1]["content"]]
         if check_id == self.fail_on:
             raise OSError("connection reset")
+        if check_id in self.faults:
+            raise self.faults[check_id]
+        if check_id in self.bad_reply:
+            return self.bad_reply[check_id]
         return {
             "message": {"content": json.dumps(self.labels[check_id])},
             "done_reason": "length" if check_id == "check-002" else "stop",
@@ -527,3 +542,139 @@ def test_the_rendered_modelfile_serves_the_gguf_with_the_base_template_and_8k_co
         export.render_modelfile("FROM x\n", "./x.gguf", kept)
     with pytest.raises(ValueError, match="exactly once"):
         export.render_modelfile(template + export.GGUF_MARKER, "./x.gguf", kept)
+
+
+# --- evaluate.py: review hardening -----------------------------------------------------------
+
+
+def _run_argv(tmp_path: Path, data: Path, *extra: str) -> list[str]:
+    argv = ["--data", str(data), "--out", str(tmp_path / "out"), "--model", "m:1"]
+    return [*argv, "--label", "tuned", "--confirm-restarted", *extra]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        [],
+        "text",
+        {},
+        {"message": "oops"},
+        {"message": None},
+        {"message": {"content": None}},
+        {"message": {"content": 5}},
+        {"message": {"content": "{}"}, "done_reason": 3},
+    ],
+)
+def test_a_malformed_reply_is_rejected_by_read_reply(reply: Any) -> None:
+    with pytest.raises(ValueError):
+        evaluate.read_reply(reply)
+
+
+def test_read_reply_keeps_only_well_typed_fields() -> None:
+    good = {
+        "message": {"content": "{}", "thinking": "hmm"},
+        "done_reason": "stop",
+        "prompt_eval_count": True,  # a bool is not a token count
+        "eval_count": 7,
+    }
+    assert evaluate.read_reply(good) == {
+        "raw": "{}",
+        "done_reason": "stop",
+        "prompt_tokens": None,
+        "output_tokens": 7,
+        "thinking_returned": True,
+    }
+
+
+def test_transport_and_shape_failures_are_failed_checks_not_crashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _write_data(tmp_path)
+    fake = _FakeOllama(
+        data,
+        faults={
+            "check-001": http.client.RemoteDisconnected("closed"),
+            "check-003": http.client.IncompleteRead(b"par", 10),
+            "check-004": TimeoutError("slow"),
+        },
+        bad_reply={"check-005": {"message": "oops"}, "check-006": ["not", "an", "object"]},
+    )
+    monkeypatch.setattr(evaluate, "http_json", fake)
+    assert evaluate.main(_run_argv(tmp_path, data)) == 0
+    record = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    statuses = {c["id"]: c["result"]["status"] for c in record["cases"]}
+    assert [statuses[f"check-00{n}"] for n in (1, 3, 4, 5, 6)] == ["error"] * 5
+    assert record["summary"]["cases"] == 8 and record["summary"]["errors"] == 5
+    assert record["summary"]["valid"] == 2 and record["summary"]["truncated"] == 1
+
+
+class _Crash(Exception):
+    pass
+
+
+def test_a_late_crash_keeps_the_outputs_captured_so_far(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _write_data(tmp_path)
+    monkeypatch.setattr(evaluate, "http_json", _FakeOllama(data, faults={"check-005": _Crash()}))
+    with pytest.raises(_Crash):
+        evaluate.main(_run_argv(tmp_path, data))
+    kept = json.loads((tmp_path / "out" / "captured.json").read_text(encoding="utf-8"))
+    assert [c["id"] for c in kept["captured"]] == [f"check-00{n}" for n in (1, 2, 3, 4)]
+    assert all(c["raw"] or c["done_reason"] for c in kept["captured"])
+    assert all("label" not in c for c in kept["captured"])  # no expected fields in the capture
+    assert not (tmp_path / "out" / "results.json").exists()
+
+
+def test_the_prompt_bound_is_checked_before_sending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = [{"content": "x" * 100}]
+    assert evaluate.estimate_prompt_tokens(small) == 100 + 256
+    assert evaluate.estimate_prompt_tokens([{"content": "é" * 10}]) == 20 + 256  # bytes, not chars
+    data = _write_data(tmp_path)
+    requests = ds.load_check_requests(data, 20)
+    assert all(
+        evaluate.estimate_prompt_tokens(r["messages"]) > evaluate.MAX_PROMPT_TOKENS
+        for r in requests
+    ), "20 shots must exceed the 6,144-token input budget for this test to mean anything"
+    fake = _FakeOllama(data)
+    monkeypatch.setattr(evaluate, "http_json", fake)
+    assert evaluate.main(_run_argv(tmp_path, data, "--shots", "20")) == 0
+    assert fake.payloads == []  # nothing was sent
+    record = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    assert record["summary"]["oversized"] == 8 and record["summary"]["valid"] == 0
+    assert all(c["sent"] is False for c in record["cases"])
+    # A normal 3-shot request is under the bound and is sent.
+    normal = ds.load_check_requests(data, 3)
+    assert all(evaluate.estimate_prompt_tokens(r["messages"]) < 6144 for r in normal)
+
+
+def test_more_shots_than_training_rows_is_refused_not_clipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _write_data(tmp_path)
+    with pytest.raises(ds.ShotCountError, match="exceeds the 20 training rows"):
+        ds.load_check_requests(data, 21)
+    assert len(ds.load_check_requests(data, 20)) == 8  # the boundary itself is allowed
+    fake = _FakeOllama(data)
+    monkeypatch.setattr(evaluate, "http_json", fake)
+    with pytest.raises(SystemExit) as caught:
+        evaluate.main(_run_argv(tmp_path, data, "--shots", "21"))
+    assert caught.value.code == 2
+    assert "exceeds the 20 training rows" in capsys.readouterr().err
+    assert fake.payloads == [] and not (tmp_path / "out").exists()
+
+
+def test_result_files_use_lf_line_endings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = _write_data(tmp_path)
+    monkeypatch.setattr(evaluate, "http_json", _FakeOllama(data))
+    evaluate.main(_run_argv(tmp_path, data))
+    for name in ("results.json", "results.md", "captured.json"):
+        assert b"\r" not in (tmp_path / "out" / name).read_bytes()
+
+
+def test_export_needs_the_ollama_counterpart_of_the_trained_checkpoint() -> None:
+    with pytest.raises(SystemExit) as caught:
+        export.parse_args(["--run", "r", "--out", "o", "--llama-cpp", "l"])
+    assert caught.value.code == 2  # no silent default that could pair the wrong base

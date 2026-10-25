@@ -94,7 +94,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out", type=Path, required=True, help="export directory (created)")
     parser.add_argument("--llama-cpp", type=Path, required=True, help="llama.cpp checkout")
     parser.add_argument("--outtype", choices=OUTTYPES, default="q8_0")
-    parser.add_argument("--ollama-base", default="qwen3.5:4b", help="Ollama model to copy from")
+    parser.add_argument(
+        "--ollama-base",
+        required=True,
+        help="Ollama tag of the SAME checkpoint train.py --base fine-tuned (template source)",
+    )
     parser.add_argument("--name", default="pa-triage-ft:8k", help="Ollama tag for --create")
     parser.add_argument(
         "--template", type=Path, default=Path(__file__).with_name("Modelfile.template")

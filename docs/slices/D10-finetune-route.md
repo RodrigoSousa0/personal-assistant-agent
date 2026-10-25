@@ -159,6 +159,36 @@ transformers, peft, bitsandbytes, llama.cpp or Ollama.
   disagrees, RUF100 or an S-rule error names the line.
 - No shared contract changes requested.
 
+**Review round 1 fixes**
+
+1. The three pinned SHA-256 strings in `test_default_seed_output_is_pinned` each have
+   `# pragma: allowlist nextline secret` on the line above (`.secrets.baseline` untouched). A grep of
+   `finetune/`, the three test files and both docs found no other 32+ hex literal.
+2. `evaluate.py`: `query_model` catches `OSError`, `RuntimeError`, `ValueError` and
+   `http.client.HTTPException`; `read_reply` rejects a non-object reply, a non-object `message`,
+   non-text content or `done_reason`, and ignores non-integer token counts; each is an `error` case
+   inside the 8. `captured.json` (outputs and metadata, no labels) is rewritten after every answer, so
+   a late crash keeps them. Tests: `test_a_malformed_reply_is_rejected_by_read_reply`,
+   `test_read_reply_keeps_only_well_typed_fields`,
+   `test_transport_and_shape_failures_are_failed_checks_not_crashes`,
+   `test_a_late_crash_keeps_the_outputs_captured_so_far`.
+3. `evaluate.py` refuses to send a request whose conservative estimate (UTF-8 bytes plus 256) exceeds
+   6,144, and scores it `oversized`. The post-send `prompt_eval_count` check stays, with a comment that
+   it is advisory (after silent truncation the server reports the kept tokens). Test:
+   `test_the_prompt_bound_is_checked_before_sending` (20 shots, nothing sent, 8 oversized).
+4. `--shots` above the training rows raises `ShotCountError`; `evaluate.py` prints it and exits 2
+   before contacting the server. Test: `test_more_shots_than_training_rows_is_refused_not_clipped`.
+5. README and stage report commands use one `$Base` / `$OllamaBase` pair for train, export and the
+   base conditions; `export.py --ollama-base` is now required (no default that could pair the wrong
+   checkpoint; `test_export_needs_the_ollama_counterpart_of_the_trained_checkpoint`). The open
+   decision about which checkpoint stays.
+6. README and stage report carry the note for Andrei about renamed scenario types (I describe
+   `conference_trip` as a close variant of `flight_search`).
+7. Result files are written with `newline="\n"` (`test_result_files_use_lf_line_endings`).
+
+Local run after the fixes: ruff check and format clean; the preinstalled pytest on the dataset and
+scripts files gave 93 passed (five new mutations each caught). Parity file still CI only.
+
 ## Review
 
 ## Integration (orchestrator)
