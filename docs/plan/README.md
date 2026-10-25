@@ -1,7 +1,7 @@
 # Project plan: start here
 
 These checked-in snapshots let Andrei and Rodrigo follow the same project plan without needing
-access to Rodrigo's BigBrain vault or a private chat. They were copied on 24 October 2026;
+access to Rodrigo's BigBrain vault or a private chat. Their full inventory/checksums were refreshed on 25 October 2026;
 source-relative paths, UTC verification time and source/repository SHA-256 values are in
 [manifest.toml](manifest.toml). Repository checksums normalize line endings to LF so verification
 works on Windows and Linux. Repository hooks also format embedded Python examples; source
@@ -15,7 +15,7 @@ Read in this order:
 2. [D4 completion plan and handoff](../delivery/D4-plan.md) — current work, rulings, APIs and checks.
    [D5 specialist/browser handoff](../delivery/D5-plan.md) continues the same source-to-preparation loop.
 3. [Development plan](development-plan.md) — scope and sequencing; section 24 overrides earlier
-   sections. Sections 3.3–3.6 carry the latest context/wiki/personal-skill refinements.
+   sections. Sections 3.3–3.6 carry context/wiki/personal-skill refinements; section24.9 specifies bounded evidence quality and relationship semantics. Architecture AD-22 and FR-13 match that continuation.
 4. [Requirements / PRD](requirements.md) — stable FR-1–FR-32 and NFR-1–NFR-8 acceptance IDs.
 5. [Architecture](architecture.md) — ownership, source/fact/action boundaries and hardening.
 6. [Execution backlog](implementation-backlog.md) — D1–D11 task cards and error-revealing checks.

@@ -12,12 +12,12 @@ related: ["[[genai-connected-life-assistant-prd]]", "[[genai-connected-life-assi
 confidence: medium
 created: 2026-10-16
 last_verified: 2026-10-22
-updated: 2026-10-23
+updated: 2026-10-25
 ---
 
 # Personal Assistant Agent — complete development plan
 
-**Revision: 23 October 2026.** Audience: Rodrigo and Andrei implementing and defending the Generative AI course project. This plan covers the proactive assistant concept; BigBrain's semantic-search pilot is separate. The foundation and local-model measurements recorded in section 23.6 now exist; connected workflows, successful training and final experimental results are not established. This revision changes delivery priorities and evaluation design, not application code. `last_verified` means document/documentation review, not a runtime certificate. **The 23 October capability sequence and dataset allocation below supersede earlier travel-first instructions. Section 24 and the linked 22 October audit retain authority for technical, safety and experimental controls.**
+**Revision: 25 October 2026.** Audience: Rodrigo and Andrei implementing and defending the Generative AI course project. This plan covers the proactive assistant concept; BigBrain's semantic-search pilot is separate. The foundation and local-model measurements recorded in section 23.6 now exist; connected workflows, successful training and final experimental results are not established. The 23 October replan changes delivery priorities and evaluation design; the 25 October continuation adds bounded context-quality contracts in 24.9, with application evidence recorded separately. `last_verified` means document/documentation review, not a runtime certificate. **The 23 October capability sequence and dataset allocation below supersede earlier travel-first instructions. Section 24 and the linked 22 October audit retain authority for technical, safety and experimental controls.**
 
 **Build a local assistant that notices relevant changes, maintains current personal context, prepares useful next steps, uses permitted tools and follows responsibilities through to evidenced outcomes.** The same core should handle a changed meeting, a course deadline, an invoice or a travel discussion. A user can also ask questions, correct memory and direct work through chat.
 
@@ -154,6 +154,8 @@ The inspected memory/skill paths also have optional or best-effort guards/audits
 
 ### 3.3. Context database, linked wiki and skill library
 
+**25 October continuation:** section 24.9 turns the graph/token research into bounded retrieval acceptance and a small relationship contract. Keep SQLite authoritative; larger graph/embedding adoption still requires development evidence. [[knowledge-graphs-bigbrain-review-2026-10-summary]] separates source research from local implementation results.
+
 **23 October research recommendation:** [[assistant-context-memory-and-skills-research-2026-10-summary]] compares current primary sources for Graphiti/Zep, Mem0, Letta/MemGPT, OpenViking, qmd, LLM wikis and Agent Skills. Keep the existing SQLite authority and R1 seams. Borrow temporal lineage, layered discovery and compilation patterns; no additional graph/vector service, hosted memory platform, automatic curator or skill marketplace is a prerequisite. Framework installation/compatibility, retrieval gains and development savings remain unverified. [ext, 2026]
 
 | Layer | Contract and first delivery |
@@ -198,14 +200,14 @@ Use development cases for a small retrieval comparison and selection diagnostics
 
 **PersonalSkill specification:** trusted owner/skill/version; the user's workflow goal, public applicability and relevant style/decision/notification preferences; authenticated feedback and successful trace references; relevant preference/source revisions; parent/body/resource hashes; existing capability requirements, risk class and independent validation report. Explain what was tailored and why. Keep changing dates/accounts/obligations as runtime parameters; only evidenced standing preferences belong in the versioned procedure. Do not invent preferences from third-party text. A relevant correction invalidates affected adaptations until refreshed/validated; unrelated profile changes do not rebuild the whole catalog.
 
-| Stage | Intended autonomous behavior / acceptance |
-|---|---|
-| Detect a lesson | A verified useful workflow or authenticated owner style/workflow correction creates a finite trusted learning event. No save command is required; unchanged/no-useful-lesson yields no candidate. Failed experiments are not saved as reliable procedures. |
-| Queue bounded review | Existing durable jobs coalesce pending work by owner/workflow while retaining unprocessed event IDs/high-watermark and original enqueue age. The single model queue gives foreground work priority. Age alone never permits concurrent GPU work or publication after cancellation/forget. |
-| Adapt or create | Read the exact current personal version; prefer a new version of the relevant procedure over a near-duplicate. A restricted learning role returns a typed inactive candidate with personalization rationale/evidence; it cannot edit the active body, policy or instructions, dispatch effects or activate itself. |
+| Stage                 | Intended autonomous behavior / acceptance                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Detect a lesson       | A verified useful workflow or authenticated owner style/workflow correction creates a finite trusted learning event. No save command is required; unchanged/no-useful-lesson yields no candidate. Failed experiments are not saved as reliable procedures.                                                                                                                                                                                             |
+| Queue bounded review  | Existing durable jobs coalesce pending work by owner/workflow while retaining unprocessed event IDs/high-watermark and original enqueue age. The single model queue gives foreground work priority. Age alone never permits concurrent GPU work or publication after cancellation/forget.                                                                                                                                                              |
+| Adapt or create       | Read the exact current personal version; prefer a new version of the relevant procedure over a near-duplicate. A restricted learning role returns a typed inactive candidate with personalization rationale/evidence; it cannot edit the active body, policy or instructions, dispatch effects or activate itself.                                                                                                                                     |
 | Validate and activate | Trusted validation checks user fit, public preconditions, changed facts, policy/regressions, budget and provenance. Under a standing learning policy, an eligible non-effect candidate may activate automatically with exact report/hash/CAS/audit. Action-bearing activation retains explicit owner consent; external effects retain their own approval rules. No per-use save/load confirmation is needed for an already active permitted procedure. |
-| Use without prompting | Ordinary source/obligation intake automatically consults only that user's active compatible catalog, checks public preconditions and loads the selected body via R1 before planning. If none applies, abstain or use that user's validated authored fallback; never silently borrow another user's skill. |
-| Learn from outcomes | Record selected/admitted/executed/independently verified outcomes and authenticated corrections. Success self-report or frequent loading is not evidence of improvement. Suspend on relevant preference/tool changes or failed checks; retain rollback and explicit disable/inspect controls. Rarely used procedures do not expire from inactivity alone. |
+| Use without prompting | Ordinary source/obligation intake automatically consults only that user's active compatible catalog, checks public preconditions and loads the selected body via R1 before planning. If none applies, abstain or use that user's validated authored fallback; never silently borrow another user's skill.                                                                                                                                              |
+| Learn from outcomes   | Record selected/admitted/executed/independently verified outcomes and authenticated corrections. Success self-report or frequent loading is not evidence of improvement. Suspend on relevant preference/tool changes or failed checks; retain rollback and explicit disable/inspect controls. Rarely used procedures do not expire from inactivity alone.                                                                                              |
 
 The trusted capability registry and policy compute non-effect eligibility from the actual declared procedure/tool scope; a model-written risk label cannot grant it. Missing/paused learning policy, incompatible versions or unavailable required validator/audit leave the candidate inactive. The generator can propose fields but cannot assign trusted ownership, validation status or activation authority.
 
@@ -223,20 +225,20 @@ These refine D4 feedback, D5 selection and D7 generation/registry/validation/act
 
 The PRD retains the complete proposal. The base envelope below is a **recommendation**, not permission to erase hard requirements or call blocked sources complete.
 
-| Capability | Base delivery recommendation | Full-target work still owed if not demonstrated |
-|---|---|---|
-| Proactive monitoring | Selected WhatsApp events plus Gmail/Calendar change intake | Broad archive/backfill and every listed source in continuous operation |
-| Temporal memory/RAG | Source-backed facts, corrections, task ledger, bounded evidence retrieval; vector adoption gate in 3.3 | Broad ontology and many cross-domain relations |
-| WhatsApp | Selected context, owner channel, approved test reply, restart/loop checks | Account-specific history completeness and wider production resilience |
-| Google | Own Gmail read/draft; Calendar reads and one exact approved write | Approved Gmail send integration if not included after the initial probe |
-| Travel | One search contract, mock site, named live read-only site if the gate passes | General booking sites, forms and checkout handover |
-| Plan change | One changed-meeting case reusing the same ledger/gateway | A general scheduling optimizer |
-| Study/admin deadline | One dated obligation, contextual next-step/study-slot proposal, correction and reminder using an existing source contract | Live Leho intake/recovery remains X3; a Gmail/fixture deadline does not pass FR-5 |
-| Bills/documents | One reviewed invoice example and synthetic transaction reconciliation | General photo extraction, robust live bank reconciliation and payment QR features |
-| Leho/bank | Early real-access probes and explicitly reported status | Working live browser/bank adapter if the probe or implementation remains blocked |
-| Skills | One procedure family, personal versions per evaluated user, automatic candidate creation/selection, validation/activation/rollback (3.6) | Broad multi-family learning, automatic consolidation or marketplace |
-| Fine-tuning | Bounded full-cycle feasibility spike with 1–2 h human supervision | Complete base/few-shot/tuned held-out study and deployed extractor |
-| Evaluation | 40 unique cases × five conditions × one final execution =200, subject to the human-effort pilot | Three repeats =600 executions, instability study, wider real-user evidence |
+| Capability           | Base delivery recommendation                                                                                                             | Full-target work still owed if not demonstrated                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Proactive monitoring | Selected WhatsApp events plus Gmail/Calendar change intake                                                                               | Broad archive/backfill and every listed source in continuous operation            |
+| Temporal memory/RAG  | Source-backed facts, corrections, task ledger, bounded evidence retrieval; vector adoption gate in 3.3                                   | Broad ontology and many cross-domain relations                                    |
+| WhatsApp             | Selected context, owner channel, approved test reply, restart/loop checks                                                                | Account-specific history completeness and wider production resilience             |
+| Google               | Own Gmail read/draft; Calendar reads and one exact approved write                                                                        | Approved Gmail send integration if not included after the initial probe           |
+| Travel               | One search contract, mock site, named live read-only site if the gate passes                                                             | General booking sites, forms and checkout handover                                |
+| Plan change          | One changed-meeting case reusing the same ledger/gateway                                                                                 | A general scheduling optimizer                                                    |
+| Study/admin deadline | One dated obligation, contextual next-step/study-slot proposal, correction and reminder using an existing source contract                | Live Leho intake/recovery remains X3; a Gmail/fixture deadline does not pass FR-5 |
+| Bills/documents      | One reviewed invoice example and synthetic transaction reconciliation                                                                    | General photo extraction, robust live bank reconciliation and payment QR features |
+| Leho/bank            | Early real-access probes and explicitly reported status                                                                                  | Working live browser/bank adapter if the probe or implementation remains blocked  |
+| Skills               | One procedure family, personal versions per evaluated user, automatic candidate creation/selection, validation/activation/rollback (3.6) | Broad multi-family learning, automatic consolidation or marketplace               |
+| Fine-tuning          | Bounded full-cycle feasibility spike with 1–2 h human supervision                                                                        | Complete base/few-shot/tuned held-out study and deployed extractor                |
+| Evaluation           | 40 unique cases × five conditions × one final execution =200, subject to the human-effort pilot                                          | Three repeats =600 executions, instability study, wider real-user evidence        |
 
 **Scope decisions after evidence:** first remove extra agents, 9B comparisons, UI polish, arbitrary sites and broad photo ingestion. If a required live source or compulsory full fine-tuning still does not fit, record the requirement as unmet and bring a concrete tradeoff to the teachers/team. Adding it requires measured spare capacity, named work replacement or more hours. Protect the recorded allowance for validation and repair before adding features.
 
@@ -1123,3 +1125,38 @@ These are **R design rules and pending tests**, not dependency guarantees. They 
 **Current research evidence:** Google Calendar [recurrence](https://developers.google.com/workspace/calendar/api/guides/recurringevents) and [event resource](https://developers.google.com/workspace/calendar/api/v3/reference/events), SQLite [transactions](https://www.sqlite.org/lang_transaction.html) and [backup](https://www.sqlite.org/backup.html), Pydantic AI [limits](https://pydantic.dev/docs/ai/core-concepts/agent/#usage-limits). Context7 resolve→query was used for Calendar, SQLite and Pydantic AI; upstream docs are mechanism evidence, not a certification of the locked runtime. The range queue, generations, effect keys and upgrade policy are our proposed application controls. [ext, 2026]
 
 **Completion test for this plan:** every final-pass finding has a task and observable counterexample; current tables agree; prior forecasts are explicitly historical. Application implementation, live account/site behavior and experiment outcomes remain evidence to obtain. Stop expanding the specification when these checks are mapped: the next risk reduction is executing the first integrated slice.
+
+### 24.9. Research-backed context quality — 25 October 2026
+
+This continuation implements small retrieval improvements and specifies the remaining relationship semantics. It preserves D4/D5/D7/D10 ownership, current action/output fences and the five-condition experiment. The research record is [[knowledge-graphs-bigbrain-review-2026-10-summary]]; reusable distinctions are in [[knowledge-graphs-and-graph-retrieval]]. Design requirements below are not claims that every graph feature is implemented.
+
+#### Evidence selection before more graph machinery
+
+D4.4c improves the existing source-evidence reader without changing the schema, shared contracts, model or dependency lock. Explicit owned event IDs retain priority. For multi-term lexical queries, prioritize contiguous phrase membership before the existing bounded candidate cap, then deterministic recency/ID ties. All owner, selected-source, generation, retention and cutoff predicates still apply before admission. This addresses an observed code limitation: ranking the newest 64 matches cannot recover an older strong phrase match that was already excluded. The heuristic does not solve semantic paraphrases or more than 64 strong phrase matches.
+
+Within each canonical body, select an original contiguous excerpt that covers the most distinct query terms within the existing character and UTF-8 budget. Keep original offsets and nearby qualifiers; never paraphrase evidence to make it fit. Hash validation, exact source references, index coverage and retention/output epoch checks remain mandatory. Excerpt relevance does not authorize a fact or establish that all decisive evidence was retrieved. Test older strong evidence behind more than 64 newer weak matches, early common-word distractors, nearby negation, Unicode/combining marks, wrong owner, future cutoff, inactive source and exact-read priority.
+
+**Delivery record:** code/check evidence is recorded in the application slice `docs/slices/D4.4c-context-quality.md` and the delivery ledger after integration. These are synthetic regression claims; current performance, end-to-end answer quality and model token savings require separate measurements. The application source inspected for this continuation starts at clean `c5adf29`.
+
+#### Relationship semantics before multi-target facts
+
+The inspected fact projection treats two distinct simultaneously supported values in one subject/predicate slot as a conflict. That is appropriate for a scalar slot, but not a general set-membership rule. Do not simply relax conflict detection: it would hide real contradictions. Before broadening this path, D4 proposes a small code-owned predicate registry for joint integration review; shared types/schema changes remain with the integration owner.
+
+| Required predicate contract | Minimum acceptance |
+|---|---|
+| Stable predicate ID, subject kind, object/value type and trusted scope dimensions | Reject unknown/mismatched kinds; do not infer confirmation from similarity or an alias |
+| Cardinality: scalar per scope, or set-valued membership | Two active scalar values conflict; two valid project memberships coexist; changing one member leaves unrelated memberships intact |
+| Valid-time and known-time semantics; scoped supersession/retraction | A retroactive correction changes the current view without rewriting what was knowable earlier; retraction targets only the evidenced assertion/member |
+| Allowed authority and exact support revisions/spans | Model-extracted candidates remain candidates; current canonical support and owner/source admission are required |
+| Traversal direction and explicit expansion eligibility | Navigation links are not factual support; `related` and `supported_by` are not interchangeable |
+| Bounded fanout, depth, cycles, output size and truthful coverage | At most one permitted hop initially; exceeding a cap exposes incompleteness rather than silently claiming exhaustive results |
+
+Freeze only predicates needed by existing workflows. Illustrative contracts for review: a preferred departure airport may be scalar **per travel context**; a person may belong to several projects. Do not invent a preference, create new domain scope or implement an unrestricted ontology because these examples exist. `supersedes` must identify the prior assertion and relevant scope/member; generated backlinks cannot count as independent corroboration. Candidate-to-fact confirmation, correction/forget and in-flight publication remain the existing canonical service paths.
+
+#### Measure useful evidence and total cost
+
+Before the pilot, choose and freeze the same actual source-evidence retrieval configuration for B0–B3 as required by 3.3/24.4. If this slice is adopted, record its exact revision, normalization, candidate ordering and limits in that freeze. Current typed temporal facts/relationship expansion remain the B1/B3 treatment; baseline lexical phrase ordering must not leak those projections. Semantic wiki text stays outside all five initial final-study model inputs. Counts, splits, hidden-gold custody and primary endpoints are unchanged.
+
+Use public development fixtures to record **candidate discovery → hash-valid selection → actually admitted spans → evidence sufficiency → supported answer/abstention** separately. A note hit or a small packet alone is not success. Track all follow-up reads and retries, complete rendered input/tool-schema tokens, output tokens, model calls, time and resource use. Keep byte caps distinct from model-specific token counts. Label reused diagnostic questions as development; obtain fresh independently authored questions for any new holdout claim. Do not tune against the final gold or claim prior holdout misses are still unseen.
+
+Do not add an embedding model, graph service, automatic summarizer or wider traversal until named development misses and matched-budget comparisons justify its cost. For correction/erasure tests include mixed-support and sole-support derivatives, stale queued reads and publication after forget. Existing SQLite authority, source hashes, generation fences and full request admission are acceptance requirements, not optional optimization trade-offs.

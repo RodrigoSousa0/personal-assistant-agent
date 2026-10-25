@@ -1,7 +1,8 @@
 """Bounded lexical projection reads always hydrate the owned canonical source revision.
 
-FTS only supplies lexical membership. Ranking uses the selected owner's bounded candidate
-bodies, never global corpus statistics. Coverage compares SQL metadata and derived copies;
+FTS supplies lexical membership and phrase priority before the candidate cap. Subsequent
+ranking uses only the selected owner's bounded bodies, never global corpus statistics.
+Coverage compares SQL metadata and derived copies;
 canonical body hashes are checked only for at most 64 selected candidates (20 direct reads).
 Unseen body hash defects and arbitrary FTS posting corruption are outside that coverage claim.
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import unicodedata
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from datetime import datetime
@@ -167,6 +169,44 @@ def _checked(rows: Sequence[sqlite3.Row]) -> tuple[list[sqlite3.Row], list[sqlit
     return valid, rejected
 
 
+def _window_start(body: str, keys: set[str], *, chars: int, max_bytes: int) -> int:
+    """Maximize distinct complete terms without spending their space on optional context.
+
+    The sliding window visits each matching token once. Byte-prefix offsets constrain the
+    winning original span before final clipping, including for multibyte/combining text.
+    Equal coverage keeps the earliest span; left context remains when both budgets permit.
+    """
+    matches = [(_key(word), start, end) for word, start, end in _words(body) if _key(word) in keys]
+    if not matches:
+        return 0
+    byte_offsets = [0]
+    for char in body:
+        byte_offsets.append(byte_offsets[-1] + len(char.encode("utf-8")))
+    left = 0
+    counts: Counter[str] = Counter()
+    best_count = 0
+    best_start = 0
+    context = min(64, chars // 4)
+    for right, (key, _, end) in enumerate(matches):
+        counts[key] += 1
+        minimum = max(0, end - chars, bisect_left(byte_offsets, byte_offsets[end] - max_bytes))
+        while left <= right and matches[left][1] < minimum:
+            previous = matches[left][0]
+            counts[previous] -= 1
+            if not counts[previous]:
+                del counts[previous]
+            left += 1
+        if left > right:
+            continue
+        start = max(minimum, matches[left][1] - context)
+        if len(counts) > best_count or (len(counts) == best_count and start < best_start):
+            best_count = len(counts)
+            best_start = start
+    # Tiny budgets may not contain even one whole query word. Keep the original
+    # deterministic partial excerpt behavior rather than fabricating an empty match.
+    return best_start if best_count else max(0, matches[0][1] - context)
+
+
 def _excerpts(
     rows: Sequence[sqlite3.Row], *, terms: tuple[str, ...], chars: int, max_bytes: int
 ) -> tuple[tuple[EvidenceExcerpt, ...], bool]:
@@ -177,8 +217,7 @@ def _excerpts(
     for row in rows:
         event: SourceEvent = event_from_row(row)
         body: str = row["canonical_body"]
-        location = next((start for word, start, _ in _words(body) if _key(word) in keys), 0)
-        start = max(0, location - min(64, chars // 4))
+        start = _window_start(body, keys, chars=chars, max_bytes=remaining) if keys else 0
         text = body[start : start + chars]
         clipped = text.encode("utf-8")[:remaining].decode("utf-8", errors="ignore")
         if not clipped:
@@ -225,6 +264,7 @@ class EvidenceRetriever:
 
     def search(self, ctx: TrustedContext, query: RetrievalQuery) -> EvidenceSearchResult:
         terms = _terms(query.query, exact=bool(query.exact_event_ids))
+        phrase_terms = tuple(word for word, _, _ in _words(query.query))
         epoch = self.epoch(ctx)
         where, params = _scope(ctx, query.connection_ids, query.cutoff, query.since)
         with self._store.db.reader() as conn:
@@ -255,6 +295,16 @@ class EvidenceRetriever:
                 if exact:
                     exclusions = f" AND e.event_id NOT IN ({','.join('?' for _ in exact)})"
                     lexical_params.extend(row["event_id"] for row in exact)
+                priority = ""
+                if len(phrase_terms) > 1:
+                    # This is membership, not a global FTS relevance score. Authorization
+                    # and canonical-copy checks still precede the fixed candidate cap.
+                    priority = (
+                        "(e.seq IN (SELECT rowid FROM evidence_fts WHERE evidence_fts MATCH ?)) "
+                        "DESC,"
+                    )
+                    phrase = '"' + " ".join(phrase_terms) + '"'
+                    lexical_params.append(phrase)
                 lexical_params.append(remaining)
                 lexical = conn.execute(
                     "SELECT e.*,b.body AS canonical_body,"  # noqa: S608 - SQL is code-owned; all caller values are bound
@@ -265,7 +315,9 @@ class EvidenceRetriever:
                     + f" AND {_BODY_BOUNDED} AND {_COPY_VALID} "  # noqa: S608 - fixed validation predicates, no caller SQL
                     "AND e.seq IN (SELECT rowid FROM evidence_fts WHERE evidence_fts MATCH ?)"
                     + exclusions
-                    + " ORDER BY e.observed_at DESC,e.event_id ASC LIMIT ?",
+                    + " ORDER BY "
+                    + priority
+                    + "e.observed_at DESC,e.event_id ASC LIMIT ?",
                     lexical_params,
                 ).fetchall()
         cap_reached = bool(terms) and len(lexical) == remaining

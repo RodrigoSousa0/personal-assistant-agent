@@ -8,7 +8,7 @@ projects: ["[[genai-connected-life-assistant]]"]
 courses: ["[[generative-ai-2026-2027]]"]
 related: ["[[personal-assistant-agent-development-plan]]", "[[genai-connected-life-assistant-architecture]]"]
 created: 2026-10-16
-updated: 2026-10-23
+updated: 2026-10-25
 ---
 
 # Personal Assistant Agent — requirements
@@ -59,7 +59,7 @@ Stable IDs are retained from the raw PRD. Each acceptance statement is an intend
 | FR-10 | Obligations have explicit revisioned states, next steps and closure predicates; preparation alone does not close responsibility. |
 | FR-11 | Temporal facts retain effective/observed time and correction history; late arrivals and then/now queries use appropriate evidence or abstain. |
 | FR-12 | Identity uses confirmed handles; same-name contacts remain separate and personas do not exchange facts, tools or approvals. |
-| FR-13 | Retrieval returns source evidence and current structured facts; conflicting/missing evidence yields uncertainty; temporal augmentation is independently switchable. |
+| FR-13 | Retrieval returns bounded original source spans and condition-permitted structured facts; scope precedes candidate limits, provenance survives excerpt selection, and conflicting/missing/incomplete evidence yields uncertainty. Scalar conflicts and valid set memberships require distinct predicate semantics (plan 24.9). Temporal augmentation remains independently switchable. |
 | FR-14 | Explicit corrections/preferences affect subsequent proposals; stale proposals are invalidated; silence is not a training label or permission. |
 | FR-15 | Main agent invokes a separately scoped specialist with a typed handoff/shared budget; actual MCP discovery/call is observable and permission-scoped. Serial use of one model is allowed; role labels alone do not prove delegation. |
 | FR-16 | Code enforces automatic/approval/never policy; approval binds exact owner/resource/content/price/revisions/expiry; wrong, changed, expired or reused consent is rejected. |

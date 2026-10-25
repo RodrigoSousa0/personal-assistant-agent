@@ -243,6 +243,117 @@ def test_newest_prefilter_is_bounded_and_since_is_applied(world: World) -> None:
     assert narrow.eligible_count == 2
 
 
+def test_phrase_candidate_survives_newer_scattered_matches_without_bypassing_scope(
+    world: World,
+) -> None:
+    exact = world.source("direct_priority", "exact original", observed=T0 - timedelta(days=2))
+    expected = world.source("older_phrase", "alpha beta", observed=T0 - timedelta(days=1))
+    for index in range(70):
+        world.source(f"scattered_{index:03}", "alpha unrelated beta")
+    foreign = world.source(
+        "foreign_phrase", "alpha beta", owner=OTHER, cid=ConnectionId("other_connection")
+    )
+    future = world.source("future_phrase", "alpha beta", observed=T0 + timedelta(seconds=1))
+    paused = ConnectionId("paused_phrase_connection")
+    world.connection(paused)
+    inactive = world.source("inactive_phrase", "alpha beta", cid=paused)
+    world.store.connections.set_connection_state(context(), paused, ConnectionState.PAUSED, T0)
+
+    result = retriever(world).search(
+        context(),
+        world.query(
+            "alpha beta",
+            exact_event_ids=(exact.event_id,),
+            connection_ids=(CID, paused, ConnectionId("other_connection")),
+            limit=2,
+        ),
+    )
+    assert len(result.candidate_ids) == 64
+    assert result.candidate_ids[:2] == (exact.event_id, expected.event_id)
+    assert [item.evidence.source_event_id for item in result.excerpts] == [
+        exact.event_id,
+        expected.event_id,
+    ]
+    assert not {foreign.event_id, future.event_id, inactive.event_id} & set(result.candidate_ids)
+    assert result.index_status is IndexStatus.INCOMPLETE
+    assert result.truncated
+    since = retriever(world).search(
+        context(), world.query("alpha beta", since=T0 - timedelta(hours=1))
+    )
+    assert expected.event_id not in since.candidate_ids
+
+
+def test_excerpt_selects_later_complete_query_with_original_negation(world: World) -> None:
+    body = "alpha opening " + "unrelated padding " * 50
+    body += "do not allow alpha beta gamma until verified."
+    world.source("later_complete_query", body)
+    result = retriever(world).search(context(), world.query("alpha beta gamma", excerpt_chars=96))
+    excerpt = result.excerpts[0]
+    assert excerpt.evidence.span_start > 700
+    assert "do not allow alpha beta gamma" in excerpt.text
+    assert excerpt.evidence.quote(body) == excerpt.text
+    assert len(excerpt.text) <= 96
+    assert result.truncated
+
+
+def test_repeated_query_phrase_keeps_priority_independent_of_case(world: World) -> None:
+    expected = world.source("repeated_phrase", "alpha alpha", observed=T0 - timedelta(days=1))
+    for index in range(70):
+        world.source(f"single_alpha_{index:03}", "alpha")
+    service = retriever(world)
+    repeated = service.search(context(), world.query("alpha alpha", limit=1))
+    mixed_case = service.search(context(), world.query("alpha ALPHA", limit=1))
+    assert repeated.candidate_ids[0] == expected.event_id
+    assert repeated.excerpts[0].evidence.source_event_id == expected.event_id
+    assert len(repeated.candidate_ids) == 64
+    assert repeated.candidate_ids == mixed_case.candidate_ids
+    assert repeated.truncated
+
+
+def test_excerpt_uses_available_width_before_optional_left_context(world: World) -> None:
+    body = "intro " * 10 + "alpha " + "x" * 27 + " beta ending"
+    world.source("wide_terms", body)
+    result = retriever(world).search(context(), world.query("alpha beta", excerpt_chars=40))
+    excerpt = result.excerpts[0]
+    assert "alpha " + "x" * 27 + " beta" in excerpt.text
+    assert excerpt.evidence.quote(body) == excerpt.text
+    assert len(excerpt.text) <= 40
+
+
+def test_excerpt_best_window_respects_utf8_budget_and_combining_offsets(world: World) -> None:
+    body = "cafe opening " + "unrelated padding " * 40
+    body += "😀" * 20 + " not ca\u0301fe 東京 ending"
+    world.source("byte_window", body)
+    result = retriever(world).search(
+        context(), world.query("cafe 東京", excerpt_chars=96, max_excerpt_bytes=31)
+    )
+    excerpt = result.excerpts[0]
+    assert "ca\u0301fe 東京" in excerpt.text
+    assert excerpt.evidence.span_start > 700
+    assert excerpt.evidence.quote(body) == excerpt.text
+    assert len(excerpt.text.encode("utf-8")) <= 31
+    assert len(excerpt.text) <= 96
+    assert result.truncated
+
+
+def test_excerpt_equal_coverage_prefers_earliest_original_passage(world: World) -> None:
+    body = "prefix alpha beta first ending " + "padding " * 30 + "alpha beta second ending"
+    world.source("equal_windows", body)
+    result = retriever(world).search(context(), world.query("alpha beta", excerpt_chars=40))
+    assert result.excerpts[0].evidence.span_start == 0
+    assert "alpha beta first" in result.excerpts[0].text
+
+
+def test_exact_only_search_keeps_beginning_when_query_has_no_terms(world: World) -> None:
+    body = "original beginning " * 50 + "unrelated ending"
+    event = world.source("exact_beginning", body)
+    result = retriever(world).search(
+        context(), world.query("", exact_event_ids=(event.event_id,), excerpt_chars=40)
+    )
+    assert result.excerpts[0].evidence.span_start == 0
+    assert result.excerpts[0].text == body[:40]
+
+
 def test_exact_read_order_and_no_index_requirement(world: World) -> None:
     first = world.source("first", "first trigger")
     second = world.source("second", "second trigger")

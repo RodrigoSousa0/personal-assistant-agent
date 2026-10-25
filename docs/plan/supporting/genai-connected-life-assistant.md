@@ -23,7 +23,7 @@ use_cases:
   - ecosystem-integration
   - adaptive-scheduling
   - evaluation
-updated: 2026-10-24
+updated: 2026-10-25
 ---
 
 A proposed **local proactive personal assistant**: it monitors selected context sources, notices obligations without a direct request, remembers changes, prepares useful next steps and verifies follow-through. Owner chat supports questions, corrections and exact approvals. Flight research following a WhatsApp conversation is one illustrative use case alongside schedule changes, bills and school obligations. The complete target remains proposed; a synthetic source-to-obligation implementation is verified below. Connected workflows and usefulness remain unverified.
@@ -51,6 +51,22 @@ The reusable capability loop is **notice relevant context → retrieve current m
 **Assessment and filed replan:** the requirements already cover several domains, but the delivery narrative overweighted flight search. At Rodrigo's request to improve the plan, the 23 October revision changes the critical path/gates, D5 specialist, D7 candidate selection and D8 allocation. The proposed main demo uses schedule change plus a study/admin deadline through existing contracts; the final 40 cases are equally split across schedule/deadline/bill/research-travel. These are bounded engineering choices for the requested revision, not a user-selected exclusive use-case list. The submitted live travel demonstration/FR-8 remains separately tracked. No integration promise, requirement waiver, revised productivity estimate or teacher acceptance follows from this replan.
 
 ## Context, wiki and skill-library research — 23 October 2026
+
+**Context-quality continuation — 25 October:** plan section 24.9, architecture AD-22 and FR-13 now specify bounded original-span selection, scalar-versus-set relationship contracts and evidence-sufficiency/cost measurement. D4.4c implements phrase priority before the fixed candidate cap and better contiguous excerpt windows in the existing SQLite evidence reader; integration/check evidence belongs to the application delivery ledger. This does not implement the proposed predicate registry or establish model-token savings. The research remains [[knowledge-graphs-bigbrain-review-2026-10-summary]]; five-condition inputs and Rodrigo/Andrei ownership are preserved.
+
+**Graph-focused follow-up — 24 October:**
+[[knowledge-graphs-bigbrain-review-2026-10-summary]] reviews the vault and
+current application source. The assistant already has temporal assertions,
+evidence/supersession links and bounded one-hop entity traversal in SQLite.
+Proposed improvements are predicate cardinality, measured retrieval-miss
+diagnostics, explainable support paths and dependency views. Branch source,
+reported integrated evidence and proposed work remain distinct; no graph
+platform or runtime change was introduced by this review.
+
+Repository publication and initial hosted CI results are recorded separately
+in [[personal-assistant-github-repository]]. This dated record supersedes
+earlier current-summary wording that no remote exists; historical entries
+remain unchanged.
 
 At Rodrigo's request, [[assistant-context-memory-and-skills-research-2026-10-summary]] reviews current context-store alternatives, LLM-wiki compilation, skill-library design and further pinned Hermes mechanisms. The proposed architecture keeps **canonical SQLite facts/responsibilities → bounded evidence retrieval → linked knowledge projections → separately validated procedures**. Graphiti/OpenViking/Letta supply useful patterns; no new memory platform or marketplace is required. Existing R1 remains the actual code-reuse credit; this research adds no new application code or runtime claim. [ext, 2026]
 
@@ -658,13 +674,14 @@ Independent review of `cc0d19b` found no P0-P2 defects and independently passed 
 This is a synthetic local boundary, not a new autonomous planner loop, physical external-channel draining, citation entailment proof, personalized skill activation or measured retrieval improvement. Existing source-body lifecycle/protected-storage/live-source gates and Andrei's joint contract/schema review remain open; D4/G1/G2 remain incomplete. Next is Rodrigo-owned D4.5 correction/preference paths and deterministic linked projections, then D4.7/D5 as dependencies permit. Authored planning edits are preserved; authority stays [[personal-assistant-agent-development-plan]], [[genai-connected-life-assistant-architecture]], [[genai-connected-life-assistant-prd]] and the execution backlog. Detailed proof and rollback live in application docs/slices/D4.4b-prompt-admission.md and docs/delivery/status.md.
 
 <!-- bigbrain:generated:project-notes:start -->
-**Project notes (5)**
+**Project notes (6)**
 
 - [[genai-assistant-research-and-evaluation-2026-10-14]] — October 2026 evidence and proposed scope for the local GenAI personal assistant: prior art, memory, skill learning, models, integration risks, evaluation and delivery.
 - [[genai-concept-research-prompt]] — Reusable deep-research prompt to research and improve the Personal Assistant Agent concept (GenAI project): context database, skills, browser actions, personalisation, local models, evaluation, scope.
 - [[genai-connected-life-assistant-architecture]] — Personal Assistant architecture: owner-scoped modular core, temporal state, sync generations, bounded local agents, exact approvals, durable effects and validated skills.
 - [[genai-connected-life-assistant-prd]] — Personal Assistant target requirements: proactive local memory, learned skills and governed actions; AI-supervised delivery with explicit live/evaluation gates.
 - [[personal-assistant-agent-development-plan]] — GenAI AI-built delivery plan: proactive local assistant, precise safety contracts, supervised timeline, source gates and reproducible evaluation.
+- [[personal-assistant-github-repository]] — Dated record of the private assistant repository publication, remote setup, local checks and initial hosted CI failures.
 
 **Working notes, newest first (5)**
 
@@ -674,7 +691,9 @@ This is a synthetic local boundary, not a new autonomous planner loop, physical 
 - [[personal-assistant-hermes-source-review-2026-10-16]] — Pinned Hermes source inspection for Personal Assistant planning: memory, skills, context limits, monitoring, approvals, delivery, adoption choices and runtime caveats.
 - [[genai-proposal-gap-review-2026-10-14]] — Second research/review of Personal Assistant proposal v2: 28 gaps, v3 fixes, recovery and retention contracts, focused evaluation budget and remaining feasibility gates.
 
-**Notes elsewhere that list this project (1)**
+**Notes elsewhere that list this project (3)**
 
+- [[knowledge-graphs-and-graph-retrieval]] — Knowledge-graph layers, typed relations, temporal provenance and graph-guided retrieval; when a lightweight derived graph helps a wiki or assistant.
 - [[assistant-context-memory-and-skills-research-2026-10-summary]] — Primary-source comparison of assistant context stores, linked wikis and skill libraries; ownership, temporal lineage, retrieval, reuse choices and concrete development gates.
+- [[knowledge-graphs-bigbrain-review-2026-10-summary]] — Knowledge-graph research, BigBrain/assistant review and implemented budgeted wiki retrieval; reference token measurements, evidence limits and graph adoption gates.
 <!-- bigbrain:generated:project-notes:end -->

@@ -1,3 +1,13 @@
+---
+type: project-session-handoff
+description: "Dated record of the private assistant repository publication, remote setup, local checks and initial hosted CI failures."
+area: [programming-and-software-engineering]
+status: complete
+projects: ["[[genai-connected-life-assistant]]"]
+related: ["[[personal-assistant-agent-development-plan]]"]
+updated: 2026-10-24
+---
+
 # Personal Assistant Agent — GitHub repository
 
 Verified 24 October 2026 (Europe/Brussels).

@@ -1,5 +1,5 @@
 version = 2
-verified_at_utc = "2026-10-24T06:52:32.995244+00:00"
+verified_at_utc = "2026-10-25T02:58:39.092391+00:00"
 normalization = "Repository hooks normalize line endings and format embedded Python examples; repository SHA256 uses LF bytes."
 
 [[documents]]
@@ -17,32 +17,32 @@ repository_lf_sha256 = "720db8e9e3996f7cd915124bc74e249f1f0daacedc572431396d0a2b
 [[documents]]
 file = "architecture.md"
 source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant-architecture.md"
-source_raw_sha256 = "8c01b15580d81b7df771cf27dd3ea69347cacd5c266551eccfe72fd56d55688f" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "edc84162fba8c49895acd2c16d6ecdfa982fa2f06398682ccaca1b580187a161" # pragma: allowlist secret (document checksum)
+source_raw_sha256 = "869d1fe62f09045d35ef950616a6d2bec7cd96b0b45e3e4361286ecc26aa5ab7" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "869d1fe62f09045d35ef950616a6d2bec7cd96b0b45e3e4361286ecc26aa5ab7" # pragma: allowlist secret (document checksum)
 
 [[documents]]
 file = "requirements.md"
 source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant-prd.md"
-source_raw_sha256 = "f2cacaf520104b827bdf4a4b48a0b40b5fe8d518052507e7dddb66a8c6583439" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "f2cacaf520104b827bdf4a4b48a0b40b5fe8d518052507e7dddb66a8c6583439" # pragma: allowlist secret (document checksum)
+source_raw_sha256 = "55fd02c526530c84f18b8feadede7963005c38180a0a950933967fe9fd535203" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "55fd02c526530c84f18b8feadede7963005c38180a0a950933967fe9fd535203" # pragma: allowlist secret (document checksum)
 
 [[documents]]
 file = "supporting/genai-connected-life-assistant.md"
 source = "30-projects/genai-connected-life-assistant/genai-connected-life-assistant.md"
-source_raw_sha256 = "04872b040c76de616b98b1ea06c98dd46929bc0a83ed0c3f463213403d48ec00" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "cacc988a1d46d915d16de42c971dbf10e0d43cb127c850c1f5e271a62ebf79dd" # pragma: allowlist secret (document checksum)
+source_raw_sha256 = "8c10aa2fd908a5e4f003b4123b8b7747a8a2a703274a8308d8ca8e4e6d1f0c32" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "8c10aa2fd908a5e4f003b4123b8b7747a8a2a703274a8308d8ca8e4e6d1f0c32" # pragma: allowlist secret (document checksum)
 
 [[documents]]
 file = "development-plan.md"
 source = "30-projects/genai-connected-life-assistant/personal-assistant-agent-development-plan.md"
-source_raw_sha256 = "e700bef1c14b653f1615db991c66961daf94e8e66fc5439b562337a71990257c" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "4f9fb85c052c014ea3633ecedc5855425c47cb4e5fe83a031e1ae5276b788f32" # pragma: allowlist secret (document checksum)
+source_raw_sha256 = "3e81fc88a027f029cca424a46e08899b2ba612ad2d35539f26d627f8de4b537f" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "f366c7b52ca7470a3984704ebb34640e7a79f40d45be325d0453dea5fb29ee0e" # pragma: allowlist secret (document checksum)
 
 [[documents]]
 file = "supporting/personal-assistant-github-repository.md"
 source = "30-projects/genai-connected-life-assistant/personal-assistant-github-repository.md"
-source_raw_sha256 = "56389d7162a9c8643dba11140859069bf619bfaa767852acb659c0223105afa0" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "5418daba42b3fd62cbd97b492f3b43d84e86022ebefe892d921f44132a330e2d" # pragma: allowlist secret (document checksum)
+source_raw_sha256 = "0a9d0afcefe90be04a3128296ad13b069e527ac1399edddb763f1a7a3f061a4a" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "fb2e65362c78a354bcd93e634081cc377888a1918f257b11359adbd2efd29ff0" # pragma: allowlist secret (document checksum)
 
 [[documents]]
 file = "supporting/genai-plan-adversarial-review-2026-10-22.md"
@@ -77,5 +77,5 @@ repository_lf_sha256 = "620278862b6fba95019695bc4a4ef4cd334c7d7f95e59047a474950a
 [[documents]]
 file = "implementation-backlog.md"
 source = "_bmad-output/implementation-artifacts/personal-assistant-2026-10-19/implementation-backlog.md"
-source_raw_sha256 = "43495dbe6bf9d53a39daa4f0d53859371fa5f8337f10c5584b021dec43afd43a" # pragma: allowlist secret (document checksum)
-repository_lf_sha256 = "d0aefba339d9a3524225e04f0b1f44da84543d6d1b96e12d0750471da9724ad2" # pragma: allowlist secret (document checksum)
+source_raw_sha256 = "beee9401da345db1f4473c26b4bd05e742464afe9679b77fbb2ccf680d8c23ce" # pragma: allowlist secret (document checksum)
+repository_lf_sha256 = "beee9401da345db1f4473c26b4bd05e742464afe9679b77fbb2ccf680d8c23ce" # pragma: allowlist secret (document checksum)

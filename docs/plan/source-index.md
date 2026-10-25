@@ -1,6 +1,6 @@
 # Complete planning bundle
 
-Imported 24 October 2026: every Markdown note in the BigBrain project folder, including its working notes, plus the full D1-D11 implementation backlog. No runtime data or hidden evaluation gold is included.
+Imported 24 October; full inventory/checksums refreshed 25 October 2026: every Markdown note in the BigBrain project folder, including its working notes, plus the full D1-D11 implementation backlog. No runtime data or hidden evaluation gold is included.
 
 Current implementation evidence is in [delivery status](../delivery/status.md). These design snapshots include historical decisions and proposals; later dated decisions and development-plan section 24 govern conflicts.
 

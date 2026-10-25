@@ -15,8 +15,8 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | **Reverified 24 Oct:** locked sync and fixture doctor with GPU load passed (Ollama 0.40.8, 8k, fully on GPU); actual MCP/local structured output pass. [D1–D3 audit](D1-D3-audit.md) | 30-minute workload/vision/stability, selected live-source/OAuth probes, personal storage and remaining-capacity calibration |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | Fixture package/store/queue/modes/clocks complete; **432 foundation checks passed / 1 skipped** on 24 Oct, including 1,001/10,000-event drain/rollback tests. [Subtask audit](D1-D3-audit.md) | Joint current contract/schema review, actual personal admission, remote/hosted CI; later effect/capability contracts remain explicit |
 | D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner authentication/router and bounded windows verified. [Subtask audit and operation rows](D1-D3-audit.md) | Provider staging/cursors, live WhatsApp/echo/reconnect, Gmail and Calendar adapters, command execution and D6-gated live write/readback |
-| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Implementation and independent review complete on completion branch through `10839a2`: corrections/preferences, retained linked pages, atomic source→fact→task publication, preparations and bounded schedule repair. Full branch checks: 1,086 offline passed / 1 skipped; 5 local-model passed. [Handoff](D4-plan.md) | Final integration and checks on main; Andrei's core/schema review and live source/storage gates remain separate |
-| D5 | Bounded next-step preparation and specialist | Rodrigo | in_progress | fixture_only | Real Edge browser fixtures reviewed at `b6549b0` (29 checks); separate orchestrator→specialist→MCP path at `d444a97`, real-model episode passed in 8.28 s; cumulative budget/replay and proactive travel tests. [Handoff](D5-plan.md) | Finish review fixes for cached fact expiry, final cancellation/time fence and research calendar constraints; independent final review and integrated checks |
+| D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Reviewed D4/D5 work integrated at `c5adf29`; ancestry of D4 completion `10839a2` verified 25 Oct. D4.4c improves bounded evidence selection; [slice evidence](../slices/D4.4c-context-quality.md). Current integrated-check results are recorded below. | Joint contract/schema review, protected personal storage, selected live-source acceptance and remaining full-package gates |
+| D5 | Bounded next-step preparation and specialist | Rodrigo | in_progress | fixture_only | Reviewed replay/calendar/cancellation safeguards integrated at `c5adf29`; browser fixture `b6549b0` is an ancestor. [Handoff](D5-plan.md). Current offline evidence is recorded below; historical GPU results remain separately dated. | Live-site admission/coverage and real source/storage/effect gates; no full-package or live acceptance claim |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D5 notify |
 | D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
 | D8 | Data, harness, gold custody | Andrei | not_started | — | — | D2 (dev assertions), D7 for freeze |
@@ -34,10 +34,10 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D4.2 identity aliases and temporal facts | **Complete — integrated** | `688fc25`; 716 offline and 4 local-model checks at integration |
 | D4.3 obligation lifecycle and derived reminders | **Complete — integrated** | `f2bdb34`; owner-commitment and cancellation safeguards |
 | D4.4 retrieval, full request admission and local output fencing | **Complete — integrated** | `bdb8c6e`, `6659aae`; detailed evidence below |
-| D4.5 corrections, preparations and linked Markdown | **Implementation/review complete — final integration pending** | `0aeddb9`, `20af68e`, `b1899bb`, `7fdd1a9`, `10839a2`; independent review clear |
-| D4.6 atomic source→fact→task demonstration | **Implementation/review complete — final integration pending** | `a4036bd`, `100c78b`; `pa fixture d4` passed |
-| D4.7 deterministic one-block schedule repair | **Implementation/review complete — final integration pending** | `a4036bd`; busy/deadline/DST/boundary tests passed |
-| D5 browser fixture and typed outbound offers | **Implementation/review complete — final integration pending** | `b6549b0`; 29 independent browser checks |
+| D4.5 corrections, preparations and linked Markdown | **Complete — integrated fixture slice** | `0aeddb9`, `20af68e`, `b1899bb`, `7fdd1a9`, `10839a2`; integrated in `c5adf29`; independent review clear |
+| D4.6 atomic source→fact→task demonstration | **Complete — integrated fixture slice** | `a4036bd`, `100c78b`; `pa fixture d4` passed |
+| D4.7 deterministic one-block schedule repair | **Complete — integrated fixture slice** | `a4036bd`; busy/deadline/DST/boundary tests passed |
+| D5 browser fixture and typed outbound offers | **Complete — integrated fixture slice** | `b6549b0`; 29 independent browser checks |
 | Full portable plan for Andrei | **Complete — committed** | `de5cc94`, `88251e9`; [start here](../plan/README.md), source checksums verified |
 
 The [D1–D3 subtask audit](D1-D3-audit.md) covers **all 18 task cards**, not just D4/D5.
@@ -46,11 +46,34 @@ now includes all 12 project-folder notes (including working reviews) plus the fu
 **13 imported source documents**, checked against the BigBrain folder inventory. Andrei does
 not need access to the vault. Current status remains separate from historical design snapshots.
 
-**Current completion boundary:** D4 implementation is finished and reviewed. D5 runtime/research
-still needs its remaining review fixes. Final integration verification will promote the completed
-branch milestones to integrated status; this ledger does not treat a branch result as a main result.
+**Current completion boundary (25 October):** the reviewed D4/D5 branch is integrated locally
+at `c5adf29`, verified against clean main and commit ancestry. The older branch-handoff section
+below is historical; its “integration pending” and “no remote” statements are superseded.
+`origin` is configured. No fresh hosted-CI or live-provider result was obtained in this slice.
+D4/D5 packages remain `in_progress` / `fixture_only` pending their separate gates.
 
-## Current session — 24 October 2026
+## Current session — 25 October 2026
+
+User scope: continue research-backed BigBrain improvements, improve the existing assistant
+context database and refine its plan. D4.4c keeps the canonical SQLite authority and changes
+only bounded evidence selection/excerpts, with synthetic regressions. No shared schema/core
+contract, dependency lock, policy, model or provider changes. The [slice report](../slices/D4.4c-context-quality.md)
+records regression-first evidence and precise limitations.
+
+The synchronized plan adds section 24.9, architecture AD-22 and FR-13 clarification: define
+scalar-per-scope versus set-valued predicates before broader relationships, preserve temporal
+support/correction/forget, and measure decisive admitted evidence plus all follow-up/request
+costs. This predicate registry remains a design gate for joint integration review, not an
+implemented migration. Existing five-condition inputs/counts and ownership remain unchanged.
+
+Two independent reviews are clear after the repeated-query-word regression fix. The reviewed
+branch passed lint, formatting (185files), pyright (0errors/warnings), plan integrity and the full
+offline suite: **1,153 passed, 1 skipped, 6 local-model tests deselected in260.85s**. Local
+main integration/acceptance is recorded in the slice report; no model/GPU, hosted-CI or live-account
+checks are part of this continuation.
+
+## Historical branch handoff — 24 October 2026 (superseded by the integration record above)
+
 
 **User scope:** finish D4 and D5, and keep the full plan in the repository for Andrei.
 Rodrigo authorized GPU use again on 24 October. Model checks run only in the integration
