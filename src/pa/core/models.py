@@ -414,6 +414,15 @@ class EvidenceRef(Record):
 # --- Records ---------------------------------------------------------------------------------
 
 
+class EntityKind(StrEnum):
+    """Confirmed semantic roles; legacy identities are never inferred from their names."""
+
+    GENERIC = "generic"
+    PERSON = "person"
+    PROJECT = "project"
+    CONTEXT = "context"
+
+
 class Entity(Record):
     """Owner-confirmed identity; a display name is never an identity key."""
 
@@ -421,6 +430,7 @@ class Entity(Record):
     owner_id: OwnerId
     display_name: Annotated[str, Field(min_length=1, max_length=100)]
     created_at: UtcDatetime
+    kind: EntityKind = EntityKind.GENERIC
 
 
 class EntityReference(Record):

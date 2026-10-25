@@ -52,6 +52,8 @@ from pa.memory.identity import IdentityService
 if TYPE_CHECKING:
     from pa.memory.retrieval import EvidenceRetriever
 
+pytestmark = pytest.mark.usefixtures("fixture_relation_predicates")
+
 T0 = datetime(2026, 10, 23, 10, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 OWNER = OwnerId("owner_context_a")

@@ -383,7 +383,9 @@ def test_mixed_page_refresh_drops_erased_owned_link_and_retains_surviving_facts(
 ) -> None:
     with world(tmp_path) as w:
         first = w.delta()
-        style = w.delta("style", predicate="style.response", value="concise")
+        style = w.delta(
+            "style", predicate="style.response", value="concise", authority=FactAuthority.OWNER
+        )
         facts = FactService(w.store, w.clock)
         facts.apply(ctx(), first)
         receipt = facts.apply(ctx(), style)
@@ -488,6 +490,7 @@ def test_page_json_utf8_budget_rejects_shorter_multibyte_markdown(tmp_path: Path
         assert w.service().get(ctx(), "travel") is None
 
 
+@pytest.mark.usefixtures("fixture_projection_predicates")
 def test_support_fanout_above_128_cannot_commit_a_partial_view(tmp_path: Path) -> None:
     with world(tmp_path) as w:
         for slot in range(3):

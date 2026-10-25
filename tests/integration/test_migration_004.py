@@ -33,7 +33,11 @@ def seed_source(conn: sqlite3.Connection, owner: str) -> None:
 
 
 def seed_memory(conn: sqlite3.Connection, owner: str) -> None:
-    conn.execute("INSERT INTO entities VALUES (?, 'entity', 'Synthetic Entity', ?)", (owner, STAMP))
+    conn.execute(
+        "INSERT INTO entities (owner_id,entity_id,display_name,created_at) "
+        "VALUES (?, 'entity', 'Synthetic Entity', ?)",
+        (owner, STAMP),
+    )
     conn.execute("INSERT INTO fact_slots VALUES (?, 'entity', 'place', 1, ?)", (owner, STAMP))
     conn.execute(
         "INSERT INTO fact_changes (fact_id, owner_id, subject_id, predicate, revision,"

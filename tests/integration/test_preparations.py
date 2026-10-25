@@ -9,8 +9,6 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from test_feedback import CID, NOW, OTHER, OWNER, World, context
-from test_feedback import world as feedback_world
 
 from pa.core.canonical import canonical_json, content_hash
 from pa.core.ids import FactId, ObligationId
@@ -25,6 +23,8 @@ from pa.core.results import PaError
 from pa.db.codec import to_text
 from pa.db.store import open_store
 from pa.memory.facts import FactService
+from tests.integration.test_feedback import CID, NOW, OTHER, OWNER, World, context
+from tests.integration.test_feedback import world as feedback_world
 
 world = feedback_world
 
@@ -407,6 +407,7 @@ def test_canonical_projection_never_hydrates_oversized_unpinned_source(world: Wo
     assert service(world).get(context(), proposal.proposal_id) == proposal
 
 
+@pytest.mark.usefixtures("fixture_support_quota_predicates")
 def test_pinned_fact_support_counts_towards_evidence_work_limit(world: World) -> None:
     add_obligation(world)
     facts = FactService(world.store, world.clock)

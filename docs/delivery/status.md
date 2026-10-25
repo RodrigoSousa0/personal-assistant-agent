@@ -32,6 +32,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 | Synthetic chat intake, trusted owner routing and bounded windows | **Complete — integrated** | `b2528c1`; S4 acceptance below |
 | D4.1 typed triage and durable crash recovery | **Complete — integrated** | `563e81b`; offline and real-model checks |
 | D4.2 identity aliases and temporal facts | **Complete — integrated** | `688fc25`; 716 offline and 4 local-model checks at integration |
+| D4.2c predicate contracts and typed traversal | **Reviewed — integration acceptance below** | Additive schema9, immutable registry, legacy quarantine; [slice report](../slices/D4.2c-predicate-contracts.md) |
 | D4.3 obligation lifecycle and derived reminders | **Complete — integrated** | `f2bdb34`; owner-commitment and cancellation safeguards |
 | D4.4 retrieval, full request admission and local output fencing | **Complete — integrated** | `bdb8c6e`, `6659aae`; detailed evidence below |
 | D4.4c bounded evidence quality | **Complete — integrated fixture slice** | `349471e`; full integrated offline suite1,153 passed/1 skip/6 local-model deselected; [report](../slices/D4.4c-context-quality.md) |
@@ -64,8 +65,8 @@ records regression-first evidence and precise limitations.
 The synchronized plan adds section 24.9, architecture AD-22 and FR-13 clarification: define
 scalar-per-scope versus set-valued predicates before broader relationships, preserve temporal
 support/correction/forget, and measure decisive admitted evidence plus all follow-up/request
-costs. This predicate registry remains a design gate for joint integration review, not an
-implemented migration. Existing five-condition inputs/counts and ownership remain unchanged.
+costs. The later D4.2c continuation implements the registry and additive schema 9; see its slice
+report and plan 24.10. Automated review does not impersonate human partner sign-off. Existing five-condition inputs/counts and ownership remain unchanged.
 
 Two independent reviews are clear after the repeated-query-word regression fix. The reviewed
 branch passed lint, formatting (185 files), pyright (0 errors/warnings), plan integrity and the full
@@ -78,6 +79,20 @@ pyright(0 errors/warnings), full 13-document plan integrity and **1,153 passed,1
 6 deselected in 247.87 s**. The initial temporary-folder setup error was corrected and the
 full suite rerun; see the slice report. The documentation follow-up changes no application code.
 
+
+## Context remaining-work continuation — 25 October 2026
+
+D4.2c implements code-owned predicate contracts, confirmed entity kinds, scalar/set/scope
+semantics, legacy version quarantine and registry-gated bounded traversal. Migration 009 keeps
+retained payload JSON/hashes and exact receipts, while invalidating stale derived contexts.
+Independent reviews found and corrected unknown-legacy and incompatible-retraction gaps;
+focused compatibility passed 233 tests. Full integrated acceptance is recorded in
+[the slice report](../slices/D4.2c-predicate-contracts.md). No personal database was opened.
+
+A separate BigBrain/local-model diagnostic froze 8 answerable + 2 negative general-knowledge
+questions, outside protected study data. It measured full wire costs and incomplete answers;
+exposed retests and blocked requests remain separate. It does not establish general answer
+quality or token savings, and does not change the five-condition experiment.
 
 ## Historical branch handoff — 24 October 2026 (superseded by the integration record above)
 

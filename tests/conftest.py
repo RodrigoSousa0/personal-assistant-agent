@@ -68,3 +68,41 @@ def _isolated_env(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureReques
     for name in list(os.environ):
         if name.startswith("PA_"):
             monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def fixture_relation_predicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finite synthetic relation declarations, opted into only by legacy builder tests.
+
+    Production remains strict. The original builder fixtures intentionally use generic
+    identity names to isolate graph quotas and dedup, rather than new domain semantics.
+    """
+    from pa.core.models import EntityReference
+    from pa.memory import predicates
+
+    specs = dict(predicates.PRODUCTION_REGISTRY.specs)
+    for name in ("related", "self", "employer", *(f"relation_{i}" for i in range(5))):
+        specs[name] = predicates.PredicateSpec((EntityReference,), traversable=True)
+    specs["city"] = predicates.PredicateSpec((str,))
+    specs["deadline"] = predicates.PredicateSpec((str,))
+    monkeypatch.setattr(predicates, "DEFAULT_REGISTRY", predicates.PredicateRegistry(specs))
+
+
+@pytest.fixture
+def fixture_projection_predicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three explicit synthetic slots exercise support fanout, not arbitrary namespaces."""
+    from pa.memory import predicates
+
+    specs = dict(predicates.PRODUCTION_REGISTRY.specs)
+    specs.update({f"slot{index}": predicates.PredicateSpec((str,)) for index in range(3)})
+    monkeypatch.setattr(predicates, "DEFAULT_REGISTRY", predicates.PredicateRegistry(specs))
+
+
+@pytest.fixture
+def fixture_support_quota_predicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four declared fixture slots isolate the preparation support-work cap."""
+    from pa.memory import predicates
+
+    specs = dict(predicates.PRODUCTION_REGISTRY.specs)
+    specs.update({f"predicate_{index}": predicates.PredicateSpec((str,)) for index in range(4)})
+    monkeypatch.setattr(predicates, "DEFAULT_REGISTRY", predicates.PredicateRegistry(specs))

@@ -317,6 +317,8 @@ class ContextBuilder:
             for assertion in slot.assertions:
                 if not isinstance(assertion.value, EntityReference):
                     continue
+                if not service.can_traverse(ctx, assertion):
+                    continue
                 target = assertion.value.entity_id
                 if target in visited:
                     continue

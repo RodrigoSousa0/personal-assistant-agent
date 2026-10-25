@@ -34,7 +34,8 @@ def test_upgrade_from_005_preserves_epochs_and_reopens(tmp_path: Path) -> None:
     conn.close()
     for _ in range(2):
         with open_store(path) as store, store.db.reader() as reader:
-            assert reader.execute("SELECT epoch FROM context_versions").fetchone()[0] == 12
+            # Contract migration009 invalidates old contexts once; reopening does not bump again.
+            assert reader.execute("SELECT epoch FROM context_versions").fetchone()[0] == 13
             assert reader.execute("SELECT count(*) FROM context_buffers").fetchone()[0] == 0
             assert reader.execute("PRAGMA foreign_key_check").fetchall() == []
 

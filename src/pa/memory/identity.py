@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from pa.core.canonical import canonical_json
 from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, new_id
-from pa.core.models import Entity, EvidenceRef, TrustedContext
+from pa.core.models import Entity, EntityKind, EvidenceRef, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
@@ -21,7 +21,9 @@ class IdentityService:
         self._store = store
         self._clock = clock
 
-    def create_entity(self, ctx: TrustedContext, display_name: str) -> Entity:
+    def create_entity(
+        self, ctx: TrustedContext, display_name: str, *, kind: EntityKind = EntityKind.GENERIC
+    ) -> Entity:
         require_owner_channel(ctx)
         try:
             entity = Entity(
@@ -29,6 +31,7 @@ class IdentityService:
                 owner_id=ctx.owner_id,
                 display_name=display_name,
                 created_at=ensure_utc(self._clock.now()),
+                kind=kind,
             )
         except (ValidationError, ValueError) as exc:
             raise PaError(ErrorCategory.INVALID_INPUT, "invalid entity fields") from exc
@@ -40,9 +43,15 @@ class IdentityService:
                 (ctx.owner_id, to_text(entity.created_at)),
             )
             conn.execute(
-                "INSERT INTO entities (owner_id, entity_id, display_name, created_at)"
-                " VALUES (?, ?, ?, ?)",
-                (ctx.owner_id, entity.entity_id, entity.display_name, to_text(entity.created_at)),
+                "INSERT INTO entities (owner_id, entity_id, display_name, created_at, kind)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    entity.entity_id,
+                    entity.display_name,
+                    to_text(entity.created_at),
+                    entity.kind.value,
+                ),
             )
         return entity
 

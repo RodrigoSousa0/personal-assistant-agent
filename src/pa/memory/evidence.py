@@ -13,6 +13,7 @@ from pa.core.ids import ConnectionId, EntityId
 from pa.core.models import (
     ConnectionState,
     Entity,
+    EntityKind,
     EvidenceRef,
     RetentionState,
     RuntimeMode,
@@ -44,6 +45,7 @@ def entity_in(conn: sqlite3.Connection, ctx: TrustedContext, entity_id: EntityId
         owner_id=ctx.owner_id,
         display_name=row["display_name"],
         created_at=from_text(row["created_at"]),
+        kind=EntityKind(row["kind"]),
     )
 
 
