@@ -32,7 +32,7 @@ This table tracks whole packages. The completed milestones below show delivered 
 | Synthetic chat intake, trusted owner routing and bounded windows | **Complete — integrated** | `b2528c1`; S4 acceptance below |
 | D4.1 typed triage and durable crash recovery | **Complete — integrated** | `563e81b`; offline and real-model checks |
 | D4.2 identity aliases and temporal facts | **Complete — integrated** | `688fc25`; 716 offline and 4 local-model checks at integration |
-| D4.2c predicate contracts and typed traversal | **Reviewed — integration acceptance below** | Additive schema9, immutable registry, legacy quarantine; [slice report](../slices/D4.2c-predicate-contracts.md) |
+| D4.2c predicate contracts and typed traversal | **Complete — integrated fixture slice** | `b704c74`; additive schema 9, immutable registry, legacy quarantine; [slice report](../slices/D4.2c-predicate-contracts.md) |
 | D4.3 obligation lifecycle and derived reminders | **Complete — integrated** | `f2bdb34`; owner-commitment and cancellation safeguards |
 | D4.4 retrieval, full request admission and local output fencing | **Complete — integrated** | `bdb8c6e`, `6659aae`; detailed evidence below |
 | D4.4c bounded evidence quality | **Complete — integrated fixture slice** | `349471e`; full integrated offline suite1,153 passed/1 skip/6 local-model deselected; [report](../slices/D4.4c-context-quality.md) |
@@ -81,6 +81,8 @@ full suite rerun; see the slice report. The documentation follow-up changes no a
 
 
 ## Context remaining-work continuation — 25 October 2026
+
+**Integrated acceptance:** `b704c74`; lint, format (192 files), types and 13-document integrity passed. Full offline suite: **1,175 passed, 1 skipped, 6 local-model deselected in 206.78 s**. [Exact evidence](../slices/D4.2c-predicate-contracts.md). This closes the bounded registry slice, not the entire D4/live package.
 
 D4.2c implements code-owned predicate contracts, confirmed entity kinds, scalar/set/scope
 semantics, legacy version quarantine and registry-gated bounded traversal. Migration 009 keeps
