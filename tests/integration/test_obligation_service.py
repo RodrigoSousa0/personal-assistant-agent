@@ -1009,7 +1009,12 @@ def test_connection_revocation_before_publication_blocks_pending_inference(
     with pytest.raises(PaError) as caught:
         service.create_or_link(ctx(), pending_result)
 
-    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    # Forget erases the connection's sources (migration 010), so the pending result's evidence
+    # is gone before the connection check is reached; paused or revoked sources still exist.
+    expected = ErrorCategory.PERMISSION_DENIED
+    if state == "forgotten":
+        expected = ErrorCategory.SOURCE_UNAVAILABLE
+    assert caught.value.category is expected
     assert counts(store) == (0, 0, 0, 0)
 
 

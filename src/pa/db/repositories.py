@@ -88,7 +88,8 @@ class ConnectionRepository:
         """Change state. A real change bumps the generation and, in the same transaction,
         cancels the connection's pending and leased jobs, so work created under the old
         generation can neither start nor commit its result (AD-3, plan 24.8): a worker still
-        running one gets STALE_REVISION from `complete`. Setting the same state changes nothing."""
+        running one gets STALE_REVISION from `complete`. Setting the same state changes nothing.
+        Forgetting also erases the connection's sources and their derivatives (migration 010)."""
         with self._db.writer.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
@@ -118,6 +119,8 @@ class ConnectionRepository:
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
                 (ctx.owner_id, connection_id),
             ).fetchone()
+        if state is ConnectionState.FORGOTTEN:
+            self._db.writer.checkpoint()
         return connection_from_row(updated)
 
 

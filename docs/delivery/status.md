@@ -13,8 +13,8 @@ This table tracks whole packages. The completed milestones below show delivered 
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
 | D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | **Reverified 24 Oct:** locked sync and fixture doctor with GPU load passed (Ollama 0.40.8, 8k, fully on GPU); actual MCP/local structured output pass. [D1–D3 audit](D1-D3-audit.md) | 30-minute workload/vision/stability, selected live-source/OAuth probes, personal storage and remaining-capacity calibration |
-| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | Fixture package/store/queue/modes/clocks complete; **432 foundation checks passed / 1 skipped** on 24 Oct, including 1,001/10,000-event drain/rollback tests. [Subtask audit](D1-D3-audit.md) | Joint current contract/schema review, actual personal admission, remote/hosted CI; later effect/capability contracts remain explicit |
-| D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner authentication/router and bounded windows verified. [Subtask audit and operation rows](D1-D3-audit.md) | Provider staging/cursors, live WhatsApp/echo/reconnect, Gmail and Calendar adapters, command execution and D6-gated live write/readback |
+| D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | Fixture package/store/queue/modes/clocks complete; **432 foundation checks passed / 1 skipped** on 24 Oct, including 1,001/10,000-event drain/rollback tests. [Subtask audit](D1-D3-audit.md) | Joint current contract/schema review and actual personal admission; later effect/capability contracts remain explicit. **Hosted CI green on Windows and Ubuntu since 25 Oct** (see review below) |
+| D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner authentication/router and bounded windows verified. [Subtask audit and operation rows](D1-D3-audit.md) | Provider staging/cursors, live WhatsApp/echo/reconnect, Gmail and Calendar adapters, command execution and D6-gated live write/readback. Before D6 executes approvals: durable replay store and assistant-sent echo suppression (router is connection-scoped since 25 Oct) |
 | D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Reviewed D4/D5 work integrated at `c5adf29`; ancestry of D4 completion `10839a2` verified 25 Oct. D4.4c improves bounded evidence selection; [slice evidence](../slices/D4.4c-context-quality.md). Current integrated-check results are recorded below. | Joint contract/schema review, protected personal storage, selected live-source acceptance and remaining full-package gates |
 | D5 | Bounded next-step preparation and specialist | Rodrigo | in_progress | fixture_only | Reviewed replay/calendar/cancellation safeguards integrated at `c5adf29`; browser fixture `b6549b0` is an ancestor. [Handoff](D5-plan.md). Current offline evidence is recorded below; historical GPU results remain separately dated. | Live-site admission/coverage and real source/storage/effect gates; no full-package or live acceptance claim |
 | D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D4/D5 preparations are available; D6 implements approval, dispatch, receipts and actual owner delivery |
@@ -52,8 +52,55 @@ not need access to the vault. Current status remains separate from historical de
 **Current completion boundary (25 October):** the reviewed D4/D5 branch is integrated locally
 at `c5adf29`, verified against clean main and commit ancestry. The older branch-handoff section
 below is historical; its “integration pending” and “no remote” statements are superseded.
-`origin` is configured. No fresh hosted-CI or live-provider result was obtained in this slice.
-D4/D5 packages remain `in_progress` / `fixture_only` pending their separate gates.
+`origin` is configured. D4/D5 packages remain `in_progress` / `fixture_only` pending their
+separate gates. The whole-project review below supersedes this section's CI statement.
+
+## Whole-project review and fixes — 25 October 2026 (Claude Code orchestrator)
+
+Scope: Rodrigo asked to review the project's standing, fix every problem found, finish anything
+incomplete and check it against the plan. Evidence in this section is from this session.
+
+**Found and fixed (all on `main`, pushed):**
+
+| Problem | Fix | Evidence |
+|---|---|---|
+| Hosted CI had failed on its only run (24 Oct, `1882631`, Windows and Ubuntu), unrecorded here: two doctor tests depended on the laptop's patched SQLite 3.53.1; runners ship 3.45.1/3.49.1 | Tests inject a fixed engine profile; product behaviour (unpatched engine refuses personal mode) unchanged | `84bb18d`; hosted run 40187051950 **success** on both OSes |
+| `main` was 35 commits ahead of `origin`; D4/D5 had never been through CI | Pushed after verification | `origin/main` = `main` |
+| Erasing a source left its text in `obligations.title`, the due label and cached `runs.output_json`; forgetting a connection left its events retained and bodies readable; erased bytes stayed in the SQLite file | Migration 010 triggers redact obligation text and clear the chat's cached output on erasure; forget erases the connection's events and unshared bodies (firing every per-event purge); `secure_delete`, FTS secure-delete and a WAL checkpoint after erase/forget | regression tests scan every table **and the raw `.db`/`-wal` bytes** for a marker word |
+| Owner router accepted a command with the right chat ID and handle from **any** connection | `OwnerChannelConfig.control_connection_id`; other connections are source content | router tests |
+| Triage prompt: a contact could write `owner 19:06:` inside a message; the renderer accepted raw strings | In-text author labels are defused; the renderer refuses lines not produced by `message_line`; `triage-v1.1` so older cached answers are not reused | measured messages render byte-for-byte as before |
+| Triage accepted any model object (could skip the wire guard); `ContextDraft` was model output without the `ModelOutput` field guard | Same model guard as the specialist; `ContextDraft(ModelOutput)` | unit/integration tests |
+| ~30 lint/type suppressions without the reason AGENTS.md requires; an uncommitted doc closeout in a Codex checkout; 15 stale local slice branches | Reasons added; closeout committed after ancestry checks; merged or patch-equivalent branches deleted (IDs recorded in the session) | — |
+
+**Checks on the final reviewed head before merge:** ruff and format clean, pyright 0 errors, plan
+integrity (13 documents, no drift from BigBrain sources), **1,187 passed, 1 skipped, 6 local-model
+deselected**; separate serialized local-model suite **6 passed** (GPU use under Rodrigo's 24 Oct
+D4/D5 verification authorization). Independent read-only audit (Sonnet) of the whole codebase:
+owner scoping, transactions, model-call settings, time and money found clean; its three major
+findings are the erasure, secure-delete and router rows above.
+
+**Open follow-ups found by the audit (not fixed here):** a durable replay store for owner
+commands and assistant-sent echo suppression before D6 executes approvals; global single-column
+IDs allow a cross-owner existence oracle (only if multi-owner is ever supported); a hard-killed
+specialist leaves a `pending` claim with no lease or recovery path; obligation redaction on
+erasure does not bump the revision or write a history row (the context epoch bump does invalidate
+every cache); `Writer.checkpoint()` reports a busy result that erase/forget ignore, so pre-erasure
+WAL frames can survive until the next checkpoint while a reader is open; an obligation citing an
+erased event can no longer be linked or cancelled (`require_evidence` fails closed, pre-existing);
+a database upgraded from v9 needs one `VACUUM` to scrub pages freed before `secure_delete`.
+Independent review of the fixes (Sonnet, v9→v10 upgrade with synthetic data reproduced):
+**approve**; its uncited-lead-in finding was fixed (redaction covers the whole chat).
+
+**Against the plan's dates (13.1/13.3):** D4/D5 are ahead of plan as fixtures. **G0** (target
+25 Oct) remains partial: the D1.3 30-minute workload, the D10 training stage report and all
+live-source probes are missing. **D10** (gate 26 Oct) has not started. **G1** (26–29 Oct) needs
+the owner notice, which is D6 — Andrei's paused package — so it cannot pass under the current
+Rodrigo-only instruction. G2 additionally needs D6 effects, D3 live sources and D8 fixtures.
+Remaining Codex worktrees (`d4-4b-review` on `slice/d4-completion`, four `.codex/worktrees/*`
+on patch-equivalent slice branches) are clean or hold the committed closeout; they belong to
+Codex chats and were left in place.
+
+**Cloud continuation:** `docs/agents/cloud-orchestrator-prompt.md` (scope switch for Rodrigo).
 
 ## Current session — 25 October 2026
 
@@ -172,8 +219,8 @@ of the application.
 
 | Gate | Status | Evidence |
 |---|---|---|
-| G0 | partial | Runtime, model, context, thinking, SQLite engine, tz, contracts: pass (`docs/probes/results.md`, G0 gate report). Storage admission now has a working fail-closed gate (`pa doctor` in personal mode); on this laptop it refuses because volume encryption reads `0` (not verified). Sources, OAuth lifecycle, bank, flight route, training route: not checked |
-| G1 | partial | Source/window/triage → one uncertain obligation, cancellation and replay pass at `d3dad7d`; offline identity/fact services pass at `688fc25`. Integrated current-fact/context/next-step/owner-notice and remaining backlog/lifecycle acceptance still required; a flight-site dependency is not a core gate |
+| G0 | partial (target 25 Oct missed: D1.3 workload, D10 report, live sources) | Runtime, model, context, thinking, SQLite engine, tz, contracts: pass (`docs/probes/results.md`, G0 gate report). Storage admission now has a working fail-closed gate (`pa doctor` in personal mode); on this laptop it refuses because volume encryption reads `0` (not verified). Sources, OAuth lifecycle, bank, flight route, training route: not checked |
+| G1 | partial — owner notice blocked on D6 (Andrei, paused) | Source/window/triage → one uncertain obligation, cancellation and replay pass at `d3dad7d`; offline identity/fact services pass at `688fc25`. Integrated current-fact/context/next-step/owner-notice and remaining backlog/lifecycle acceptance still required; a flight-site dependency is not a core gate |
 | G2–G6 | not started | — |
 
 ## Calibration (after the first completed implementer slices, plan section 12)

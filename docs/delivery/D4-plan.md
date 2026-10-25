@@ -170,6 +170,8 @@ erasure cannot retract copies already delivered outside the database.
 Use [the full checked-in plan](../plan/README.md) for D1–D11 sequencing. This closeout starts
 no further package; Andrei retains D3/D6/D8/D9 work and shared contract/schema review.
 
+**Erasure coverage (25 October review):** the D4 fixture covered facts, aliases, pages and preparations only. Migration 010 extends erasure to obligation titles and due labels and to cached triage output, makes connection forget erase its sources, and enables secure delete plus a WAL checkpoint so erased bytes leave the database file. Delivered copies outside the database still cannot be retracted.
+
 Retrieval is exact/FTS, without vectors. Plan 3.3 permits freezing bounded FTS; a measured optional
 embedding comparison and the formal shared pre-pilot retrieval/profile freeze remain D1/D8
 gates. No vector-specific submitted commitment is claimed fulfilled. D4's fixture implementation

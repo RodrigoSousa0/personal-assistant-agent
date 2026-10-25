@@ -41,6 +41,7 @@ from pa.db.windows import WindowRepository
 from pa.ingest.triage import build_triage_context, fit_context
 from pa.ingest.triage_job import process_triage_jobs
 from pa.ingest.triage_prompt import render_user_prompt
+from pa.obligations.service import ObligationService
 
 T0 = datetime(2026, 10, 24, 17, 2, tzinfo=UTC)
 OWNER = OwnerId("owner_a")
@@ -142,9 +143,9 @@ async def run(
     responses: Sequence[str | Exception],
     *,
     clock: VirtualClock | None = None,
-    linker: Linker | None = None,
+    linker: Any = None,
     during: Callable[[], None] | None = None,
-) -> tuple[Any, Linker, list[Any]]:
+) -> tuple[Any, Any, list[Any]]:
     clock = clock or VirtualClock(T0 + timedelta(hours=1))
     linker = linker or Linker()
     calls: list[Any] = []
@@ -593,3 +594,134 @@ async def test_interrupted_terminal_schema_failure_cannot_restart_initial_attemp
     assert failure.failure.category == "budget_exhausted"
     assert failure.model_calls == 0
     assert repo.get(ctx(), persisted.episode_id) == persisted
+
+
+# --- erasure reaches every derivative (audit of 25 October) ------------------------------------
+
+MARKER = "Zebraquote"
+
+
+def _marker_answer() -> str:
+    fields = json.loads(answer(when=MARKER))
+    return json.dumps(fields | {"title": f"Trip to {MARKER}"})
+
+
+def _cells_with_marker(store: Store) -> list[str]:
+    found: list[str] = []
+    with store.db.reader() as conn:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        for table in tables:
+            rows = conn.execute(f'SELECT * FROM "{table}"').fetchall()  # noqa: S608 - names from sqlite_master
+            found += [table for row in rows if MARKER.lower() in str(tuple(row)).lower()]
+    return found
+
+
+async def _triaged(store: Store) -> ObligationService:
+    service = ObligationService(store)
+    add(store, f"Vens cá no {MARKER}?")
+    await run(store, [answer("none")], linker=service)
+    add(store, "Sim, vejo voos amanhã.", 3, handle="owner_handle")
+    await run(store, [_marker_answer()], linker=service)
+    (obligation,) = service.list_obligations(ctx())
+    assert MARKER in obligation.title and obligation.due.label == MARKER
+    assert any(r.output and MARKER in r.output.title for r in records(store))
+    return service
+
+
+@pytest.mark.anyio
+async def test_erasing_sources_removes_their_text_from_obligations_and_cached_runs(
+    store: Store,
+) -> None:
+    service = await _triaged(store)
+    other_chat = add(store, "Outro assunto sem plano.", 9, chat="chat_b")
+    await run(store, [answer("none")], linker=service)
+    for event in store.events.list_events(ctx()):
+        if event.resource_id == "chat_a":
+            erase_event_body(store, ctx(), event.event_id)
+
+    (obligation,) = service.list_obligations(ctx())
+    assert MARKER not in obligation.title
+    assert obligation.due.label is None and obligation.due.uncertain
+    assert _cells_with_marker(store) == []
+    kept = [r for r in records(store) if r.window_id == other_chat.window_id]
+    assert kept and kept[0].output is not None  # another chat's cached output is untouched
+
+
+@pytest.mark.anyio
+async def test_forgetting_a_connection_erases_its_events_bodies_and_derivatives(
+    store: Store,
+) -> None:
+    await _triaged(store)
+    store.connections.set_connection_state(
+        ctx(), ConnectionId(f"conn_{OWNER}"), ConnectionState.FORGOTTEN, T0 + timedelta(hours=2)
+    )
+    events = store.events.list_events(ctx())
+    assert events and all(e.retention == "erased" for e in events)
+    assert all(store.events.get_body(ctx(), e.event_id) is None for e in events)
+    assert _cells_with_marker(store) == []
+
+
+@pytest.mark.anyio
+async def test_erased_text_does_not_remain_in_the_database_files(tmp_path: Path) -> None:
+    path = tmp_path / "erase.db"
+    with open_store(path) as opened:
+        opened.connections.register_connection(
+            ctx(),
+            Connection(
+                owner_id=OWNER,
+                connection_id=ConnectionId(f"conn_{OWNER}"),
+                provider="fixture",
+                provider_principal="synthetic",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            T0,
+        )
+        await _triaged(opened)
+        for event in opened.events.list_events(ctx()):
+            erase_event_body(opened, ctx(), event.event_id)
+        with opened.db.reader() as conn:
+            assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+    assert _files_containing_marker(tmp_path, "erase.db*") == []
+
+
+def _files_containing_marker(folder: Path, pattern: str) -> list[str]:
+    needle = MARKER.lower().encode("utf-8")
+    return [f.name for f in folder.glob(pattern) if needle in f.read_bytes().lower()]
+
+
+@pytest.mark.anyio
+async def test_triage_refuses_a_model_without_the_request_guard(store: Store) -> None:
+    from pydantic_ai.models.ollama import OllamaModel
+    from pydantic_ai.providers.ollama import OllamaProvider
+
+    from pa.core.results import ErrorCategory, PaError
+
+    add(store, "Vens cá a casa no Natal?")
+    raw = OllamaModel("raw", provider=OllamaProvider(base_url="http://127.0.0.1:9/v1"))
+    with pytest.raises(PaError) as caught:
+        await process_triage_jobs(
+            ctx(), store, raw, Linker(), frozenset(), VirtualClock(T0), "w", timedelta(minutes=1)
+        )
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert store.jobs.list_jobs(ctx(), JobState.LEASED) == ()  # refused before leasing
+
+
+@pytest.mark.anyio
+async def test_erasing_an_uncited_lead_in_still_redacts_text_derived_from_it(
+    store: Store,
+) -> None:
+    service = ObligationService(store)
+    question = add(store, f"Vens cá no {MARKER}?")
+    await run(store, [answer("none")], linker=service)
+    add(store, "Sim, vejo voos amanhã.", 3, handle="owner_handle")
+    titled = json.dumps(json.loads(answer(when=None)) | {"title": f"Trip to {MARKER}"})
+    await run(store, [titled], linker=service)
+    (obligation,) = service.list_obligations(ctx())
+    cited = {e.source_event_id for e in obligation.evidence}
+    assert question.event_ids[0] not in cited and MARKER in obligation.title
+
+    erase_event_body(store, ctx(), question.event_ids[0])
+    (obligation,) = service.list_obligations(ctx())
+    assert MARKER not in obligation.title
+    assert _cells_with_marker(store) == []

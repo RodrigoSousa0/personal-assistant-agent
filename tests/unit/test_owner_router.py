@@ -25,6 +25,7 @@ OWNER = OwnerId("owner_fixture")
 OWNER_HANDLE = "+00 000 000 002"
 CONTACT_HANDLE = "+00 000 000 001"
 CONTROL_CHAT = "chat_owner_control"
+CONTROL_CONNECTION = ConnectionId("conn_fixture_chat")
 FAMILY_CHAT = "chat_family_demo"
 NOW = datetime(2026, 10, 24, 17, 10, tzinfo=UTC)
 HASH = "sha256:" + "ab12" * 16
@@ -35,7 +36,10 @@ _ids = itertools.count(1)
 
 def config() -> OwnerChannelConfig:
     return OwnerChannelConfig(
-        owner_id=OWNER, owner_handle=OWNER_HANDLE, control_chat_id=CONTROL_CHAT
+        owner_id=OWNER,
+        owner_handle=OWNER_HANDLE,
+        control_chat_id=CONTROL_CHAT,
+        control_connection_id=CONTROL_CONNECTION,
     )
 
 
@@ -369,9 +373,14 @@ def test_the_rejection_message_does_not_echo_the_message_text() -> None:
 # --- Trusted configuration ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("field", ["owner_handle", "control_chat_id"])
+@pytest.mark.parametrize("field", ["owner_handle", "control_chat_id", "control_connection_id"])
 def test_an_empty_owner_config_is_refused(field: str) -> None:
-    values = {"owner_id": OWNER, "owner_handle": OWNER_HANDLE, "control_chat_id": CONTROL_CHAT}
+    values = {
+        "owner_id": OWNER,
+        "owner_handle": OWNER_HANDLE,
+        "control_chat_id": CONTROL_CHAT,
+        "control_connection_id": CONTROL_CONNECTION,
+    }
     values[field] = ""
     with pytest.raises(PaError) as caught:
         OwnerChannelConfig(**values)  # pyright: ignore[reportArgumentType] - invalid values on purpose
@@ -385,3 +394,10 @@ def test_message_flags_are_transport_facts_the_text_cannot_change() -> None:
         sender_handle=CONTACT_HANDLE,
     )
     assert isinstance(router().route(message), SourceContent)
+
+
+def test_the_same_chat_and_handle_on_another_connection_is_not_a_command() -> None:
+    # Chat IDs and handles are only unique within one provider connection (audit, 25 Oct).
+    for text in ("/status", APPROVE):
+        routed = router().route(msg(text, connection_id=ConnectionId("conn_other_provider")))
+        assert isinstance(routed, SourceContent)

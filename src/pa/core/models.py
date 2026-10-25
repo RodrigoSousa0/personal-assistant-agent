@@ -893,8 +893,9 @@ class DraftStatus(StrEnum):
     ABSTAIN = "abstain"
 
 
-class ContextDraft(Record):
-    """Untrusted read-only model output; no action or completion authority."""
+class ContextDraft(ModelOutput):
+    """Untrusted read-only model output; no action or completion authority. A ModelOutput, so
+    its schema can never gain an owner, approval or policy field (audit, 25 October)."""
 
     status: DraftStatus
     text: Annotated[str, Field(min_length=1, max_length=2048)]
@@ -1641,7 +1642,7 @@ QuoteText = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class TriageExtraction(ModelOutput):
-    """The triage model's whole answer for one window (prompt `triage-v1`). Untrusted data.
+    """The triage model's whole answer for one window (prompt `triage-v1.1`). Untrusted data.
 
     Field order is the order the model writes them in; keep it. Quotes are copied words that code
     must find verbatim in the window or its lead-in, or they are dropped. Nothing here names an

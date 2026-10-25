@@ -56,6 +56,16 @@ class Writer:
                 raise TypeError("a write transaction cannot return an awaitable")
             return result
 
+    def checkpoint(self) -> bool:
+        """Copy the WAL into the database and truncate it, outside any transaction, so erased
+        text does not linger in the -wal file. Returns False when an open reader kept it busy;
+        the next checkpoint (or closing the database) finishes the job."""
+        if self._holder == threading.get_ident():
+            raise RuntimeError("checkpoint cannot run inside a write transaction")
+        with self._lock:
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        return busy == 0
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

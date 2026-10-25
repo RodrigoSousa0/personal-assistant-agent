@@ -121,7 +121,9 @@ def run_fixture(
     clock = clock or VirtualClock(messages[0].sent_at)
     limits = WindowLimits()
     router = OwnerRouter(
-        OwnerChannelConfig(FIXTURE_OWNER, fixture.owner_handle, fixture.control_chat_id),
+        OwnerChannelConfig(
+            FIXTURE_OWNER, fixture.owner_handle, fixture.control_chat_id, fixture.connection_id
+        ),
         InMemorySeenMessages(),
         clock,
     )

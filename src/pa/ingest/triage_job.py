@@ -13,7 +13,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from pa.agents.context_budget import TRIAGE_BUDGET
-from pa.agents.llm import role_settings
+from pa.agents.llm import is_guarded_model, role_settings
 from pa.core.clock import Clock
 from pa.core.ids import RunId, new_id
 from pa.core.models import (
@@ -256,7 +256,12 @@ async def process_triage_jobs(
     worker_id: str,
     lease_for: timedelta,
 ) -> tuple[Job, ...]:
-    """Drain only this owner's due triage-window jobs, serially; no tool/provider dispatch."""
+    """Drain only this owner's due triage-window jobs, serially; no tool/provider dispatch.
+
+    Only the guarded local model (request admission, no retries, no streaming) or an offline
+    test model may run triage; a hand-built OllamaModel would skip the wire guard."""
+    if not is_guarded_model(model):
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "triage requires the guarded local model")
     completed: list[Job] = []
     while True:
         job = store.jobs.lease_next(
