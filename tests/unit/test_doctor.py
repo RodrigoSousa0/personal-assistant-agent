@@ -64,7 +64,7 @@ def fake_ollama(
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return Settings(_env_file=None, data_dir=tmp_path / "data")  # pyright: ignore[reportCallIssue]
+    return Settings(_env_file=None, data_dir=tmp_path / "data")  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
 
 
 def by_name(checks: list[Check]) -> dict[str, Check]:
@@ -120,14 +120,14 @@ def test_unreachable_server_fails(settings: Settings, tmp_path: Path) -> None:
 
 
 def test_remote_ollama_host_is_refused(tmp_path: Path) -> None:
-    remote = Settings(_env_file=None, ollama_url="http://192.168.1.20:11434")  # pyright: ignore[reportCallIssue]
+    remote = Settings(_env_file=None, ollama_url="http://192.168.1.20:11434")  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     checks = by_name(run_checks(remote, repo_root=tmp_path, transport=fake_ollama()))
     assert checks["ollama host"].status is Status.FAIL
     assert "ollama server" not in checks
 
 
 def test_data_dir_inside_repo_fails(tmp_path: Path) -> None:
-    inside = Settings(_env_file=None, data_dir=tmp_path / "data")  # pyright: ignore[reportCallIssue]
+    inside = Settings(_env_file=None, data_dir=tmp_path / "data")  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     checks = by_name(run_checks(inside, repo_root=tmp_path, transport=fake_ollama()))
     assert checks["data dir"].status is Status.FAIL
 
@@ -223,7 +223,7 @@ def _personal_guard(
 
 def _personal(tmp_path: Path) -> Settings:
     return Settings(
-        _env_file=None,  # pyright: ignore[reportCallIssue]
+        _env_file=None,  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
         mode=RuntimeMode.PERSONAL,
         data_dir=tmp_path / "data",
     )

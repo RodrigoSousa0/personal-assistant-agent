@@ -39,9 +39,9 @@ until joint review and the personal-storage/live-source gates pass.
 | D4.2 | Confirmed identity; effective/known-time apply/retract/supersede | Existing `688fc25`; D4.2c `b704c74` adds confirmed kinds, versioned scalar/set contracts, legacy quarantine and traversal gating. |
 | D4.3 | Stable obligation IDs, idempotent linking, revision/receipt lifecycle | Existing `f2bdb34`; only ObligationService creates obligations. |
 | D4.4 | Scoped lexical retrieval, condition allowlist, complete prompt admission and stale-output fencing | Existing `bdb8c6e`/`6659aae`; D4.4c `349471e` adds phrase priority before the fixed candidate cap and better contiguous excerpt windows. Actual vectors are not implemented; optional development comparison and pilot freeze remain an explicit D1/D4 gate. |
-| D4.5 | Authenticated typed correction/preference path, stale proposal invalidation, hash/revision-checked linked Markdown | Implement feedback, local preparation records and deterministic projections; test stale edits, erasure, mixed support and replay. |
-| D4.6 | Real source→validated facts→obligation→context composition | Extend the existing publication seam and add an executable synthetic demonstration; prove recovery across fact/link interruption, correction, erasure and injected input. |
-| D4.7 | Repair one flexible block after a meeting changes | Pure bounded UTC slot enumeration, legal-current-placement preservation, earliest-fit ranking or explicit infeasibility. Carry target/source revision pins; D6 applies approved changes later. |
+| D4.5 | Authenticated typed correction/preference path, stale proposal invalidation, hash/revision-checked linked Markdown | Integrated in `c5adf29`: feedback, local preparations and deterministic projections; stale edits, erasure, mixed support and replay have regression coverage. |
+| D4.6 | Real source→validated facts→obligation→context composition | Integrated in `c5adf29`: atomic publication and executable synthetic demonstration cover rollback/replay, correction, erasure and injected input. |
+| D4.7 | Repair one flexible block after a meeting changes | Integrated in `c5adf29`: bounded UTC enumeration preserves a legal placement, otherwise proposes the earliest legal slot or explicit infeasibility. Target/source pins remain required; D6 applies approved changes later. |
 
 ## Decisions for this implementation
 
@@ -166,9 +166,9 @@ erasure cannot retract copies already delivered outside the database.
 
 ## Continuation and limits
 
-The next implementation is [D5's bounded specialist/browser brief](../slices/D5-specialist-browser.md).
-Use [the full checked-in plan](../plan/README.md) for D1–D11 sequencing. Scope remains Rodrigo's
-packages; Andrei retains paused D3/D6/D8/D9 work and shared contract/schema review.
+[D5's bounded specialist/browser implementation](D5-plan.md) is integrated in `c5adf29`.
+Use [the full checked-in plan](../plan/README.md) for D1–D11 sequencing. This closeout starts
+no further package; Andrei retains D3/D6/D8/D9 work and shared contract/schema review.
 
 Retrieval is exact/FTS, without vectors. Plan 3.3 permits freezing bounded FTS; a measured optional
 embedding comparison and the formal shared pre-pilot retrieval/profile freeze remain D1/D8

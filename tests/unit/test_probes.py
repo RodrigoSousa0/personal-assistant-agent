@@ -80,7 +80,7 @@ def client() -> httpx.Client:
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+    return Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
 
 
 def test_context_probe_detects_front_truncation(client: httpx.Client, settings: Settings) -> None:

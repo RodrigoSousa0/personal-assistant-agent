@@ -444,7 +444,7 @@ def test_finishing_a_job_changes_nothing_outside_the_jobs_table(store: Store) ->
     def snapshot() -> dict[str, list[tuple[Any, ...]]]:
         with store.db.reader() as conn:
             return {
-                t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608
+                t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608 - table names come from a fixed tuple in this test
                 for t in (
                     "owners",
                     "connections",

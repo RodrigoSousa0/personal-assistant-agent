@@ -30,7 +30,7 @@ async def test_real_orchestrator_invokes_specialist_and_bound_mcp_reads(
     handoff = await seed_d5_workflow(path)
     ctx = issue_trusted_context(handoff.owner_id, TrustedChannel.FIXTURE, RuntimeMode.FIXTURE)
     # BaseSettings supports _env_file; its synthesized signature omits that private option.
-    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     model = build_agent_model(settings)
     try:
         with open_store(path) as store:
