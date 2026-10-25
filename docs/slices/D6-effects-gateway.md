@@ -254,9 +254,9 @@ missing, so type checking of the new modules is effectively **not verified**.
   reference beside it; the action becomes `confirmed`.
 - A stale ETag is a normal `known_not_sent` dispatch result; `retry_known_not_sent` then raises
   `stale_revision` because the capability forbids retry.
-- `known_not_sent` keeps the effect reservation (it is in the unique index). A caller therefore
-  puts the ETag into `intent_key` for calendar moves, so a re-plan is a new intent (documented in
-  `proposals.py`; tested). Nothing cancels a stale `known_not_sent` action yet.
+- `known_not_sent` keeps the effect reservation while the action can still be retried. A refused
+  retry (capability forbids it) now cancels the action in the same claim transaction, which
+  releases the reservation, so the same payload can be proposed again (review round 1, item 3).
 - Signature additions, all keyword/optional: `receipts.verify(..., *, action_id)` (the receipt needs
   it), `AdapterAck.connection_id/chat_id` (owner notices say where they went, which is how the
   outbox writes `sent_messages`), `FakeOwnerChannel(..., *, owner_handle=...)`,
@@ -280,6 +280,38 @@ status/tasks/why execution, bill allocation, startup expiry sweep of stale appro
 - `INSERT OR IGNORE` also ignores CHECK failures, so `DurableSeenMessages` rejects keys over 512
   characters itself instead of reporting them as replays.
 - `ObligationRepository.get` is a static method taking a connection; used as such.
+
+### Review round 1 fixes (head after this round: see the commit log)
+
+1. `previews._local` now appends the zone abbreviation (CEST/CET), so 00:30Z and 01:30Z on
+   25 Oct 2026 no longer read alike; the move preview reads "A until B". Tests:
+   `test_previews::test_the_repeated_hour_on_the_day_the_clocks_go_back_reads_differently`,
+   `test_a_window_straddling_the_fold_reads_as_ending_after_it_starts`,
+   `test_an_expiry_across_the_fold_reads_after_the_proposal_time`; expected constants updated.
+2. `propose` first expires this effect's `awaiting_approval`/`ready` rows whose `expires_at <= now`,
+   so an expired same-hash row is never linked. Tests (`test_gateway_approvals`):
+   `test_an_expired_awaiting_proposal_is_replaced_by_a_fresh_one_not_linked`,
+   `test_an_approved_but_undispatched_move_that_expired_is_replaced_not_linked`,
+   `test_a_proposal_before_expiry_still_links`.
+3. Refused retry cancels the action: `test_gateway_dispatch::test_a_refused_retry_releases_the_reservation_for_the_same_payload`
+   (and the stale-ETag test asserts `cancelled`).
+4. The claim requires `payload.target == adapter.chat_id` for owner notices (no attempt row
+   otherwise): `test_a_notice_for_another_chat_than_the_adapters_is_refused_before_any_attempt`.
+5. `_safe_verify` maps any verifier exception to `verifier_failed` after the accept, used by
+   dispatch and reconcile: `test_a_verifier_that_raises_is_a_failed_check_and_the_send_stays_confirmed`.
+6. `deliver_due_reminders` handles each job in isolation: a `PaError` is counted `failed`, the job is
+   completed failed if still leased to this worker (a lost lease is ignored), the pass continues:
+   `test_gateway_reminders::test_a_reminder_that_fails_is_counted_and_the_next_one_is_still_delivered`.
+7. A linked proposal keeps the first row's evidence (documented in `_linked`, no merge):
+   `test_a_linked_proposal_keeps_the_first_evidence_and_does_not_merge`.
+8. `test_a_reminder_released_after_a_crash_is_unknown_after_recovery_and_not_resent`,
+   `test_a_reminder_released_while_the_action_is_still_dispatching_is_not_resent`,
+   `test_an_acknowledgement_without_a_provider_reference_is_unknown`.
+9. The restart tests and the in-flight erasure and recovery tests now use the closing `w` fixture
+   (a second `close()` is a no-op), so stores close even when an assertion fails.
+
+Same limits as before: ruff check and format clean, py_compile clean, the new SQL statements run
+against the real migrations in the scratch script; no test has been executed.
 
 ## Review
 
