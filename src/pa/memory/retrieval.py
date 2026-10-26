@@ -21,6 +21,7 @@ from pydantic import TypeAdapter
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId
 from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
     EvidenceExcerpt,
     EvidenceRef,
     EvidenceSearchResult,
@@ -105,6 +106,8 @@ def _scope(
     cutoff: datetime,
     since: datetime | None = None,
     event_ids: tuple[EventId, ...] | None = None,
+    *,
+    search: bool = True,
 ) -> tuple[str, list[object]]:
     clauses = [
         "e.owner_id=?",
@@ -116,6 +119,10 @@ def _scope(
         "e.observed_at<=?",
     ]
     params: list[object] = [ctx.owner_id, *connection_ids, to_text(cutoff)]
+    if search:
+        # Owner command text is evidence for its own fact only, never a search hit.
+        clauses.append("e.provider_id NOT GLOB ?")
+        params.append(OWNER_COMMAND_PROVIDER_PREFIX + "*")
     if since is not None:
         clauses.append("e.observed_at>=?")
         params.append(to_text(since))
@@ -370,7 +377,7 @@ class EvidenceRetriever:
                 ErrorCategory.INVALID_INPUT, "excerpt byte budget is outside fixed limits"
             )
         epoch = self.epoch(ctx)
-        where, params = _scope(ctx, connections, cutoff, event_ids=ids)
+        where, params = _scope(ctx, connections, cutoff, event_ids=ids, search=False)
         with self._store.db.reader() as conn:
             unavailable = _unavailable(conn, ctx, connections)
             eligible, readable, stale = _coverage(conn, where, params, direct=True)

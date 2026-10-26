@@ -595,3 +595,20 @@ def test_the_database_rejects_a_timestamp_in_another_spelling(store: Store) -> N
         conn.execute(
             "INSERT INTO owners (owner_id, created_at) VALUES ('owner_t', '2026-10-25 01:30:00')"
         )
+
+
+def test_expected_state_makes_a_connection_change_a_compare_and_set(store: Store) -> None:
+    # An owner's /resume read "paused"; a revoke landed before the write. The resume must not
+    # overwrite it.
+    store.connections.set_connection_state(ctx(), CHAT, ConnectionState.PAUSED, T0)
+    store.connections.set_connection_state(ctx(), CHAT, ConnectionState.REVOKED, T0)
+    before = store.connections.get_connection(ctx(), CHAT)
+    with pytest.raises(PaError) as caught:
+        store.connections.set_connection_state(
+            ctx(), CHAT, ConnectionState.ACTIVE, T0, expected=ConnectionState.PAUSED
+        )
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert store.connections.get_connection(ctx(), CHAT) == before
+    # Without an expectation, trusted re-consent from revoked stays possible.
+    resumed = store.connections.set_connection_state(ctx(), CHAT, ConnectionState.ACTIVE, T0)
+    assert resumed.state is ConnectionState.ACTIVE

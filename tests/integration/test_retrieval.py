@@ -70,13 +70,14 @@ class World:
         observed: datetime = T0,
         generation: int = 1,
         kind: EventKind = EventKind.MESSAGE,
+        provider_id: str | None = None,
     ) -> SourceEvent:
         event = SourceEvent(
             event_id=EventId(f"event_{key}"),
             owner_id=owner,
             connection_id=cid,
             connection_generation=generation,
-            provider_id=f"object_{key}",
+            provider_id=provider_id or f"object_{key}",
             revision="revision_one",
             revision_authority=RevisionAuthority.PROVIDER_ORDERED,
             event_kind=kind,
@@ -654,3 +655,22 @@ def test_unicode_fts_membership_preserves_greek_and_indic_self_matches(
     assert excerpt.evidence.span_start > 12000
     assert word in excerpt.text
     assert excerpt.evidence.quote(body) == excerpt.text
+
+
+def test_owner_command_text_is_never_a_search_hit_but_stays_hydratable(world: World) -> None:
+    # A /correct argument is stored as an event on the control connection so its fact has
+    # evidence; free-text search must not return it as if it were a source message.
+    command = world.source(
+        "command", "needle in an owner correction", provider_id="owner_command:msg_1"
+    )
+    message = world.source("message", "needle in a source message")
+    found = retriever(world).search(context(), world.query())
+    ids = [item.evidence.source_event_id for item in found.excerpts]
+    assert ids == [message.event_id]
+    assert found.eligible_count == 1
+    exact = retriever(world).search(context(), world.query(exact_event_ids=(command.event_id,)))
+    assert command.event_id not in [item.evidence.source_event_id for item in exact.excerpts]
+    supports = retriever(world).read(
+        context(), (command.event_id,), connection_ids=(CID,), cutoff=T0
+    )
+    assert [item.evidence.source_event_id for item in supports.excerpts] == [command.event_id]

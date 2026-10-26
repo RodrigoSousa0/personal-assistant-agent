@@ -139,6 +139,12 @@ class TrustedChannel(StrEnum):
     WORKER = "worker"
 
 
+# Provider IDs of events that store an owner command's own text (for example a /correct
+# argument) on the control connection. They stay valid evidence for the fact they support,
+# but free-text retrieval never returns them as if they were source messages.
+OWNER_COMMAND_PROVIDER_PREFIX = "owner_command:"
+
+
 class EventKind(StrEnum):
     MESSAGE = "message"
     EDIT = "edit"

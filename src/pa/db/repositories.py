@@ -84,12 +84,18 @@ class ConnectionRepository:
         connection_id: ConnectionId,
         state: ConnectionState,
         now: datetime,
+        *,
+        expected: ConnectionState | None = None,
     ) -> Connection:
         """Change state. A real change bumps the generation and, in the same transaction,
         cancels the connection's pending and leased jobs, so work created under the old
         generation can neither start nor commit its result (AD-3, plan 24.8): a worker still
         running one gets STALE_REVISION from `complete`. Setting the same state changes nothing.
-        Forgetting also erases the connection's sources and their derivatives (migration 010)."""
+        Forgetting also erases the connection's sources and their derivatives (migration 010).
+
+        `expected` makes the change a compare-and-set on the stored state: an owner command
+        that read "paused" must not resume a connection revoked in the meantime, so a
+        different stored state is `stale_revision` and nothing changes."""
         with self._db.writer.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
@@ -97,6 +103,11 @@ class ConnectionRepository:
             ).fetchone()
             if row is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection")
+            if expected is not None and row["state"] != expected.value:
+                raise PaError(
+                    ErrorCategory.STALE_REVISION,
+                    f"connection is {row['state']}, not {expected.value}",
+                )
             if row["state"] == state.value:
                 return connection_from_row(row)
             conn.execute(
