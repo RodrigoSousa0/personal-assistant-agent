@@ -110,7 +110,7 @@ class OwnerCommandServices:
     owner_entity: EntityId
 
 
-def _clean(text: str, limit: int) -> str:
+def clean_line(text: str, limit: int) -> str:
     """One line of printable text: line breaks and other control characters become spaces or
     vanish (bidi overrides and zero-width characters hide text), then clip to `limit`."""
     kept: list[str] = []
@@ -124,7 +124,7 @@ def _clean(text: str, limit: int) -> str:
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
 
 
-def _local(value: datetime) -> str:
+def local_time(value: datetime) -> str:
     """Brussels wall time with its zone abbreviation, which tells the two 02:30s of 25 October
     2026 apart."""
     return to_owner_local(value).strftime("%Y-%m-%d %H:%M %Z")
@@ -151,11 +151,11 @@ def _due_instant(window: TimeWindow) -> datetime | None:
 def _due_text(window: TimeWindow) -> str:
     """The due date as known, never invented: a date-only due stays date-only."""
     if window.start is not None:
-        text = _local(window.start)
+        text = local_time(window.start)
     elif window.start_day is not None:
         text = window.start_day.isoformat()
     elif window.end is not None:
-        text = f"by {_local(window.end)}"
+        text = f"by {local_time(window.end)}"
     elif window.end_day is not None:
         text = f"by {window.end_day.isoformat()}"
     else:
@@ -222,7 +222,7 @@ class OwnerCommandHandler:
             published = (
                 "never"
                 if connection.last_published_at is None
-                else _local(connection.last_published_at)
+                else local_time(connection.last_published_at)
             )
             lines.append(
                 f"- {connection.connection_id}: {connection.state.value}, generation "
@@ -273,7 +273,7 @@ class OwnerCommandHandler:
         seen: dict[str, datetime] = {}
         for ref in obligation.evidence:
             seen.setdefault(ref.source_event_id, ref.observed_at)
-        evidence = [f"{event} observed {_local(at)}" for event, at in seen.items()]
+        evidence = [f"{event} observed {local_time(at)}" for event, at in seen.items()]
         shown = "; ".join(evidence[:MAX_EVIDENCE_SHOWN])
         if len(evidence) > MAX_EVIDENCE_SHOWN:
             shown += f"; +{len(evidence) - MAX_EVIDENCE_SHOWN} more"
@@ -282,7 +282,9 @@ class OwnerCommandHandler:
         if len(found) > MAX_ACTIONS_SHOWN:
             actions += f"; +{len(found) - MAX_ACTIONS_SHOWN} more"
         next_action = (
-            _clean(obligation.next_action, MAX_NEXT_ACTION_CHARS) if obligation.next_action else ""
+            clean_line(obligation.next_action, MAX_NEXT_ACTION_CHARS)
+            if obligation.next_action
+            else ""
         )
         return "\n".join(
             (
@@ -456,7 +458,7 @@ def _connection_summary(snapshot: StatusSnapshot) -> str:
 def _task_line(obligation: Obligation) -> str:
     return (
         f"{obligation.obligation_id} [{obligation.state.value}] "
-        f"{_clean(obligation.title, MAX_TITLE_CHARS)} - due {_due_text(obligation.due)}"
+        f"{clean_line(obligation.title, MAX_TITLE_CHARS)} - due {_due_text(obligation.due)}"
     )
 
 

@@ -457,7 +457,7 @@ def test_a_key_is_gone_after_thirty_days_so_the_table_stays_bounded(w: World) ->
     assert count(w.store, "owner_command_receipts") == 1
 
     w.clock.advance(timedelta(days=31))
-    loop.process(msg("/status", provider_message_id="pm_new_2"))
+    loop.process(msg("/status", provider_message_id="pm_new_2", sent_at=w.clock.now()))
 
     keys = [
         r["message_key"] for r in rows(w.store, "SELECT message_key FROM owner_command_receipts")
@@ -481,3 +481,112 @@ def test_no_production_code_calls_the_private_event_writer_outside_its_two_owner
     assert "def record_owner_command_event" in (root / "db" / "repositories.py").read_text(
         encoding="utf-8"
     )
+
+
+# --- security review patches ---------------------------------------------------------------
+
+
+def test_an_owner_message_older_than_the_retention_is_not_routed_and_gets_fixed_text(
+    w: World,
+) -> None:
+    loop = make_loop(w)
+    # A history re-delivery of an old /pause whose replay key was pruned long ago.
+    old = msg(f"/pause {SOURCE_CONN}", sent_at=w.clock.now() - timedelta(days=30, seconds=1))
+
+    result = loop.process(old)
+
+    assert result.outcome is LoopOutcome.REPLIED and result.refused is True
+    assert w.channel.log[0].text == REFUSAL_TEXT[ErrorCategory.PERMISSION_DENIED]
+    state = w.store.connections.get_connection(owner_ctx(), SOURCE_CONN)
+    assert state is not None and state.state is ConnectionState.ACTIVE  # nothing ran
+    assert count(w.store, "owner_command_receipts") == 0  # it never reached the router
+    # Redelivered again: still one reply.
+    assert loop.process(old).outcome is LoopOutcome.DUPLICATE
+    assert len(w.channel.log) == 1
+
+
+def test_a_message_just_inside_the_retention_is_still_a_command(w: World) -> None:
+    loop = make_loop(w)
+    recent = msg("/status", sent_at=w.clock.now() - timedelta(days=29))
+
+    assert loop.process(recent).outcome is LoopOutcome.REPLIED
+    assert w.channel.log[0].text.startswith("Status")
+
+
+def test_an_old_echo_of_the_assistants_own_message_is_still_an_echo(w: World) -> None:
+    loop = make_loop(w)
+    loop.process(msg("/status"))
+    (echo,) = w.channel.inbound_echoes()
+    old_echo = echo.model_copy(update={"sent_at": w.clock.now() - timedelta(days=40)})
+
+    assert loop.process(old_echo).outcome is LoopOutcome.IGNORED
+    assert len(w.channel.log) == 1
+
+
+def test_an_old_message_from_a_contact_is_source_content_not_a_refusal(w: World) -> None:
+    loop = make_loop(w)
+    old = msg("/pause x", sender_handle=CONTACT_HANDLE, sent_at=w.clock.now() - timedelta(days=90))
+
+    assert loop.process(old).outcome is LoopOutcome.IGNORED
+    assert w.channel.log == []
+
+
+def test_no_reply_can_fullmatch_the_command_grammar(w: World) -> None:
+    proposed = propose_move(w)
+    loop = make_loop(w)
+    texts = ["/status", "/tasks", f"/why {w.obligation_id}", "yes", "/unknown"]
+    texts.append(f"/pause {SOURCE_CONN}")
+    texts.append(
+        f"/approve {proposed.proposal.action_id} {proposed.proposal.payload_hash} {proposed.nonce}"
+    )
+
+    for text in texts:
+        loop.process(msg(text))
+
+    assert len(w.channel.log) == len(texts)
+    assert all(not sent.text.startswith("/") for sent in w.channel.log)
+
+
+def test_a_worker_context_cannot_write_an_owner_command_event(w: World) -> None:
+    from pa.core.canonical import content_hash
+    from pa.core.ids import ConnectionId, EventId
+    from pa.core.models import (
+        OWNER_COMMAND_PROVIDER_PREFIX,
+        AnchorProvenance,
+        EventKind,
+        RevisionAuthority,
+        SourceEvent,
+        TemporalAnchor,
+        TemporalPrecision,
+    )
+
+    body = "Synthetic correction text"
+    event = SourceEvent(
+        event_id=EventId("evt_ownercmd_worker"),
+        owner_id=OWNER,
+        connection_id=ConnectionId(CONTROL_CONN),
+        connection_generation=1,
+        provider_id=f"{OWNER_COMMAND_PROVIDER_PREFIX}pm_worker",
+        revision="1",
+        revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+        event_kind=EventKind.MESSAGE,
+        provider_principal="principal_1",
+        resource_id=CONTROL_CHAT,
+        anchor=TemporalAnchor(
+            precision=TemporalPrecision.INSTANT,
+            provenance=AnchorProvenance.TRANSPORT_RECEIVED,
+            at=T0,
+            zone="Europe/Brussels",
+        ),
+        observed_at=T0,
+        content_hash=content_hash(body),
+    )
+    worker = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+
+    with pytest.raises(PaError) as caught, w.store.writer.transaction() as conn:
+        w.store.events.record_owner_command_event(conn, worker, event, body)
+
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 0
+    with w.store.writer.transaction() as conn:  # an owner channel still can
+        assert w.store.events.record_owner_command_event(conn, owner_ctx(), event, body) is True

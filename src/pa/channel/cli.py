@@ -31,8 +31,8 @@ from pa.channel.commands import (
     CommandResult,
     OwnerCommandHandler,
     OwnerCommandServices,
-    _clean,
-    _local,
+    clean_line,
+    local_time,
 )
 from pa.channel.owner_router import InMemorySeenMessages, OwnerChannelConfig, OwnerRouter
 from pa.connectors.base import InboundMessage
@@ -53,6 +53,10 @@ from pa.db.store import Store, open_store
 from pa.memory.feedback import FeedbackService
 
 CLI_VERBS = ("inbox", "status", "tasks", "why", "approve", "deny")
+APPROVE_NOTE = (
+    "The nonce is one-use, bound to the payload hash and valid for 10 minutes. It appears in "
+    "your shell history."
+)
 MAX_INBOX_ITEMS = 10
 MAX_PREVIEW_CHARS = 200
 
@@ -133,7 +137,7 @@ def read_inbox(store: Store, ctx: TrustedContext, now: datetime) -> Inbox:
         items=tuple(
             InboxItem(
                 action_id=action.action_id,
-                preview=_clean(action.preview or "", MAX_PREVIEW_CHARS),
+                preview=clean_line(action.preview or "", MAX_PREVIEW_CHARS),
                 expires_at=action.expires_at,
                 approve_line=_verified_line(action, lines.get(action.action_id, ())),
             )
@@ -177,7 +181,7 @@ def render_inbox(inbox: Inbox) -> str:
         lines = [f"Awaiting approval ({len(inbox.items) + inbox.hidden}):"]
         for item in inbox.items:
             lines.append(f"{item.action_id}: {item.preview}")
-            lines.append(f"  valid until {_local(item.expires_at)}")
+            lines.append(f"  valid until {local_time(item.expires_at)}")
             if item.approve_line is None:
                 lines.append(
                     "  the one-use nonce is not stored; use the approval request already sent"
@@ -281,7 +285,11 @@ def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.Argument
         "deny": "deny one action",
     }
     for verb in CLI_VERBS:
-        sub = commands.add_parser(verb, help=helps[verb])
+        sub = commands.add_parser(
+            verb,
+            help=helps[verb],
+            description=helps[verb] + (f". {APPROVE_NOTE}" if verb == "approve" else ""),
+        )
         sub.add_argument("--db", type=Path, required=True, help="SQLite file to use")
         sub.add_argument("--owner", required=True, help="owner ID")
         if verb == "why":
@@ -290,7 +298,9 @@ def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.Argument
             sub.add_argument("action_id")
         if verb == "approve":
             sub.add_argument("payload_hash", help="sha256:... from the preview")
-            sub.add_argument("nonce", help="the one-use nonce from the preview")
+            sub.add_argument(
+                "nonce", help="the one-use nonce from the preview (kept in shell history)"
+            )
 
 
 def run_owner_cli(

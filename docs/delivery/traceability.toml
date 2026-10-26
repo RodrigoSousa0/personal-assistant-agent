@@ -116,7 +116,7 @@ gap = "read adapter proven against FakeCalendarApi only (sync token and 410 rebu
 status = "fixture_done"
 code = ["src/pa/channel/owner_router.py", "src/pa/channel/commands.py", "src/pa/channel/status.py", "src/pa/channel/inbound.py", "src/pa/channel/cli.py"]
 tests = ["tests/unit/test_owner_router.py", "tests/integration/test_gateway_owner_channel.py", "tests/integration/test_owner_commands.py", "tests/integration/test_owner_channel_loop.py", "tests/integration/test_owner_cli.py"]
-gap = "D3.8 fixture slice: the loop and CLI run against fakes only; the live WhatsApp transport and send seam (bridge slice), the pairing ritual and the runtime supervisor that drives the loop (D3.7) are not built; the CLI inbox can show the exact approve line only while the approval-request notice is unsent, because the database keeps only the nonce hash"
+gap = "D3.8 fixture slice: the loop and CLI run against fakes only; the live WhatsApp transport and send seam (bridge slice), the pairing ritual and the runtime supervisor that drives the loop (D3.7) are not built; the CLI inbox can show the exact approve line only while the approval-request notice is unsent, because the database keeps only the nonce hash; deferred from the D3.8 security review: production wiring must give the router the sent-message lookup (D3.7), the supervisor must catch PaError from propose and throttle the receipt prune, owner and mode must come from settings, and a pa reissue <action_id> command should issue a fresh nonce and invalidate the old one"
 
 [tasks."D3.6"]
 status = "later"

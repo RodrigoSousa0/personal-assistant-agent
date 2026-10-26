@@ -10,8 +10,16 @@ Rules the loop keeps:
 
 - The reply's intent key is built from the message's own transport IDs, so the same message
   delivered again finds the same intent and never sends a second reply.
-- A refusal gets fixed text chosen by its category. It never echoes the message, so a hostile
-  sender cannot make the assistant repeat attacker text.
+- A refusal gets fixed text chosen by its category. It never echoes the owner's message, so
+  nothing typed in the control chat comes back verbatim.
+- A command reply is built by the handler from stored records. `/tasks` and `/why` carry titles
+  and next actions that derive from source text; the handler cleans and bounds them. Every reply
+  starts with a fixed prefix of its own ("Status", "Open tasks", "Obligation", "Approved", ...)
+  and none begins with "/", so a reply can never fullmatch the command grammar even if it comes
+  back as an echo whose provider ID was not recorded.
+- A control-chat message from the owner's handle sent before the receipt retention is not routed
+  at all: its replay key may already be pruned, so a re-delivered old `/pause` (history sync
+  after re-pairing) must not run again. It gets the fixed permission-denied text.
 - Replies are capped per window. A command beyond the cap still runs, because the owner asked
   for it; only its reply is skipped and counted, so no feedback loop can form.
 - The assistant's own echoes and ordinary source content get no reply and no work.
@@ -39,6 +47,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerRouter,
     SourceContent,
+    StoredSentMessages,
 )
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
@@ -139,6 +148,7 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._outbox = Outbox(store)
+        self._sent = StoredSentMessages(store, ctx.owner_id)
         self._recent: deque[datetime] = deque()
         self.stats = LoopStats()
 
@@ -146,6 +156,14 @@ class OwnerChannelLoop:
         """Handle one inbound message. Refusals of the command are replies, not exceptions."""
         now = self._clock.now()
         self.stats.pruned_receipts += self.prune_receipts(now)
+        if self._is_stale_owner_message(message, now):
+            if self._sent.find(message.connection_id, message.chat_id, message.provider_message_id):
+                # An old echo of the assistant's own message is still an echo.
+                self.stats.ignored += 1
+                return LoopResult(LoopOutcome.IGNORED)
+            return self._reply(
+                message, _refusal_text(ErrorCategory.PERMISSION_DENIED), now, refused=True
+            )
         try:
             routed = self._router.route(message)
         except PaError as exc:
@@ -158,6 +176,15 @@ class OwnerChannelLoop:
         except PaError as exc:
             return self._reply(message, _refusal_text(exc.category), now, refused=True)
         return self._reply(message, result.reply, now, refused=False)
+
+    def _is_stale_owner_message(self, message: InboundMessage, now: datetime) -> bool:
+        config = self._config
+        return (
+            message.connection_id == config.control_connection_id
+            and message.chat_id == config.control_chat_id
+            and message.sender_handle == config.owner_handle
+            and now - message.sent_at > RECEIPT_RETENTION
+        )
 
     def prune_receipts(self, now: datetime) -> int:
         """Delete replay keys older than the retention. A replay inside it is still refused."""
