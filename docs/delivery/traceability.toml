@@ -94,8 +94,10 @@ tests = ["tests/contract/test_gmail_adapter.py", "tests/integration/test_gmail_s
 gap = "Gmail read adapter, GmailApi protocol and FakeGmailApi done (rebuild, history with page splitting, deletion, expired-history 404, label filter, strict IDs and history IDs, forged-owner From rule, poison-message handling, empty-page loop bound); the live HTTP GmailApi with OAuth is owner-gated (D1.4/D3.6); deferred: replaying labelsAdded and labelsRemoved history records, empty-page cycles longer than one token (a runner-level cap), a rebuild after expired history cannot report deletions made while history was unavailable, and a message with unusable provider data still ends its batch (INVALID_INPUT) and is met again on the next run"
 
 [tasks."D3.4"]
-status = "not_started"
-gap = "Calendar adapter against a fake: sync token, recurrence and occurrence identity, ETag, availability"
+status = "fixture_done"
+code = ["src/pa/connectors/calendar.py", "src/pa/connectors/fake_calendar.py"]
+tests = ["tests/contract/test_calendar_adapter.py", "tests/integration/test_calendar_sync.py"]
+gap = "read adapter proven against FakeCalendarApi only (sync token and 410 rebuild, pagination with fixed parameters, ETag revisions, series exceptions keyed by originalStartTime, cancellations, all-day dates, source zones, bounded empty pages); the live HTTP client and OAuth are owner-gated; free/busy availability projection is a later D4.7/D5 consumer; conditional writes and readback are D6.4"
 
 [tasks."D3.5"]
 status = "fixture_done"

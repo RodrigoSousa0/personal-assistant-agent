@@ -1,0 +1,359 @@
+"""Read-only Google Calendar adapter over a narrow `CalendarApi` protocol (D3.4; AD-3, H-14).
+
+The adapter turns one calendar's change feed into provider-normalized `StagedEvent`s for
+`SyncRunner`. It decides nothing about obligations and never writes to the calendar. Everything
+that varies by provider lives in `CalendarApi`, so the live HTTP client (owner-gated) is one
+small class that returns the models below; this slice proves the behaviour against
+`FakeCalendarApi`.
+
+Identity rules that the rest of the system relies on:
+
+- `provider_id` is the event ID and `revision` is the ETag, which is opaque and never ordered
+  lexically (`PROVIDER_ORDERED`: the provider says which revision is current).
+- A recurring series is kept as its master event (RRULE text, never expanded here). An exception
+  instance is identified by the series it belongs to and the slot it replaced
+  (`originalStartTime`), so moving an instance does not change its identity.
+- A date-only value is never turned into an instant or given a zone.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from typing import Annotated, Protocol
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic.alias_generators import to_camel
+
+from pa.core.canonical import content_hash, payload_hash
+from pa.core.clock import UtcDatetime, ZoneKey
+from pa.core.ids import BatchId, EventId, new_id
+from pa.core.models import (
+    SYNC_PAGE_MAX_ITEMS,
+    AnchorProvenance,
+    CursorExpired,
+    EventKind,
+    ProviderPage,
+    RevisionAuthority,
+    SourceEvent,
+    StagedEvent,
+    SyncBatch,
+    TemporalAnchor,
+    TemporalPrecision,
+)
+from pa.core.results import ErrorCategory, PaError
+
+CALENDAR_PROVIDER = "google_calendar"
+DESCRIPTION_MAX_BYTES = 16 * 1024
+SUMMARY_MAX_BYTES = 1024
+RECURRENCE_MAX_LINES = 20
+RECURRENCE_LINE_MAX_CHARS = 512
+
+
+class CalendarSyncTokenExpired(Exception):
+    """The provider no longer accepts the sync token (HTTP 410 Gone)."""
+
+
+class CalendarBadRequest(Exception):
+    """The provider rejected the request (HTTP 400), for example a page token that is used with
+    parameters different from the ones that produced it."""
+
+
+# Strict shapes, not `fromisoformat`: it accepts any separator character (a newline, a bidi
+# override) and compact or week forms, and these strings end up in the body header verbatim.
+# `[0-9]` and `fullmatch` because `\d` matches non-ASCII digits and `$` matches before a newline.
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_INSTANT_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})"
+)
+_SAFE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+ID_MAX_CHARS = 1024
+
+
+def _check_instant_text(value: str) -> str:
+    if _INSTANT_RE.fullmatch(value) is None:
+        raise ValueError("dateTime must be RFC 3339 with an explicit UTC offset")
+    datetime.fromisoformat(value)  # also rejects impossible dates and offsets
+    return value
+
+
+def _check_date_text(value: str) -> str:
+    if _DATE_RE.fullmatch(value) is None:
+        raise ValueError("date must be YYYY-MM-DD")
+    date.fromisoformat(value)
+    return value
+
+
+def _check_event_id(value: str) -> str:
+    # Event IDs become provider IDs and occurrence keys. Letters, digits, `_` and `-` cover the
+    # provider's own IDs and keep reserved prefixes such as `owner_command:` out.
+    if _SAFE_ID_RE.fullmatch(value) is None:
+        raise ValueError("event id may only use letters, digits, underscore and hyphen")
+    return value
+
+
+CalendarEventId = Annotated[
+    str, Field(min_length=1, max_length=ID_MAX_CHARS), AfterValidator(_check_event_id)
+]
+
+
+class _Wire(BaseModel):
+    """Mirrors the REST resource: camelCase on the wire, snake_case here. Fields the adapter
+    does not read (kind, creator, attendees, htmlLink, ...) are ignored, not errors."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="ignore", alias_generator=to_camel, populate_by_name=True
+    )
+
+
+class CalendarTime(_Wire):
+    """`start`, `end` or `originalStartTime`: a dated instant with an optional zone name, or a
+    date alone. The text is kept as the provider wrote it."""
+
+    date_time: Annotated[str, AfterValidator(_check_instant_text)] | None = None
+    date: Annotated[str, AfterValidator(_check_date_text)] | None = None
+    time_zone: ZoneKey | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> CalendarTime:
+        if (self.date_time is None) == (self.date is None):
+            raise ValueError("a calendar time has dateTime or date, not both and not neither")
+        if self.date is not None and self.time_zone is not None:
+            raise ValueError("a date-only value has no time zone")
+        return self
+
+    @property
+    def as_written(self) -> str:
+        return self.date_time if self.date_time is not None else str(self.date)
+
+
+class CalendarEvent(_Wire):
+    """The subset of an events resource that this adapter reads. A cancelled tombstone may carry
+    little more than `id`, `etag` and `status`, so everything else is optional."""
+
+    id: CalendarEventId
+    etag: Annotated[str, Field(min_length=1, max_length=ID_MAX_CHARS)]
+    status: str = "confirmed"
+    summary: str | None = None
+    description: str | None = None
+    start: CalendarTime | None = None
+    end: CalendarTime | None = None
+    recurrence: tuple[str, ...] = ()
+    recurring_event_id: CalendarEventId | None = None
+    original_start_time: CalendarTime | None = None
+    updated: UtcDatetime | None = None
+
+
+class CalendarEventsPage(_Wire):
+    """One `events.list` response. `next_sync_token` appears only on the last page."""
+
+    items: tuple[CalendarEvent, ...] = ()
+    next_page_token: str | None = None
+    next_sync_token: str | None = None
+
+
+class CalendarApi(Protocol):
+    """The one read the adapter needs. A page request repeats the parameters of the first
+    request of its listing; the provider rejects a page token used with other parameters."""
+
+    async def list_events(
+        self,
+        calendar_id: str,
+        *,
+        sync_token: str | None,
+        page_token: str | None,
+        show_deleted: bool = True,
+        single_events: bool = False,
+        max_results: int = SYNC_PAGE_MAX_ITEMS,
+    ) -> CalendarEventsPage:
+        """Raises `CalendarSyncTokenExpired` for HTTP 410 and `CalendarBadRequest` for 400."""
+        ...
+
+
+_STATUSES = frozenset({"confirmed", "tentative", "cancelled"})
+
+
+class CalendarAdapter:
+    """Satisfies `SourceAdapter` for one calendar of one connection."""
+
+    provider = CALENDAR_PROVIDER
+
+    def __init__(
+        self,
+        api: CalendarApi,
+        calendar_id: str,
+        *,
+        principal: str,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        if not calendar_id:
+            raise ValueError("calendar_id is required")
+        if not principal:
+            raise ValueError("principal is required")
+        self._api = api
+        self._calendar_id = calendar_id
+        self._principal = principal
+        self._now = now
+        # Page tokens that empty middle pages of the current batch handed out. A provider that
+        # keeps answering "nothing here, ask again" must not keep a batch (and a run) alive.
+        self._empty_tokens: tuple[BatchId, set[str]] | None = None
+
+    def query_fingerprint(self) -> str:
+        # `single_events` is part of the query: expanded instances would be a different stream.
+        return payload_hash(
+            {
+                "provider": CALENDAR_PROVIDER,
+                "calendar_id": self._calendar_id,
+                "single_events": False,
+            }
+        )
+
+    async def fetch_page(
+        self, batch: SyncBatch, token: str | None, page: str | None
+    ) -> ProviderPage | CursorExpired:
+        try:
+            response = await self._api.list_events(
+                self._calendar_id,
+                sync_token=token,
+                page_token=page,
+                show_deleted=True,
+                single_events=False,
+                max_results=SYNC_PAGE_MAX_ITEMS,
+            )
+        except CalendarSyncTokenExpired:
+            return CursorExpired(provider_status=410)
+        self._bound_empty_pages(batch.batch_id, page, response)
+        observed_at = self._now()
+        try:
+            items = tuple(self._normalize(batch, event, observed_at) for event in response.items)
+            return ProviderPage(
+                items=items,
+                next_page=response.next_page_token,
+                final_token=response.next_sync_token,
+            )
+        except ValidationError as exc:
+            # The provider's own content is not echoed: it may carry event text.
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"calendar page is not a valid listing ({len(exc.errors())} problems)",
+            ) from None
+
+    def _bound_empty_pages(
+        self, batch_id: BatchId, requested: str | None, response: CalendarEventsPage
+    ) -> None:
+        next_page = response.next_page_token
+        if response.items or next_page is None:
+            self._empty_tokens = None
+            return
+        if next_page == requested:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "calendar keeps repeating one page")
+        if self._empty_tokens is None or self._empty_tokens[0] != batch_id:
+            self._empty_tokens = (batch_id, set())
+        seen = self._empty_tokens[1]
+        if next_page in seen:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "calendar keeps repeating empty pages")
+        seen.add(next_page)
+
+    def _normalize(
+        self, batch: SyncBatch, event: CalendarEvent, observed_at: datetime
+    ) -> StagedEvent:
+        if event.status not in _STATUSES:
+            # Fixed text: the provider's own value is not echoed.
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown calendar event status")
+        body = render_body(event)
+        if event.updated is None:
+            anchor = TemporalAnchor(
+                precision=TemporalPrecision.UNKNOWN, provenance=AnchorProvenance.UNKNOWN
+            )
+        else:
+            anchor = TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                at=event.updated,
+                # The author's zone is unknown: the event's own start zone is where the event
+                # happens, not where it was edited. That zone stays in the body header.
+            )
+        source_event = SourceEvent(
+            event_id=EventId(new_id("evt")),
+            owner_id=batch.owner_id,
+            connection_id=batch.connection_id,
+            connection_generation=batch.connection_generation,
+            provider_id=event.id,
+            revision=event.etag,
+            revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+            event_kind=EventKind.CALENDAR_CHANGE,
+            provider_principal=self._principal,
+            resource_id=self._calendar_id,
+            occurrence_key=self._occurrence_key(event),
+            source_revision_at=event.updated,
+            anchor=anchor,
+            observed_at=observed_at,
+            content_hash=content_hash(body),
+        )
+        return StagedEvent(event=source_event, body=body)
+
+    def _occurrence_key(self, event: CalendarEvent) -> str:
+        if event.recurring_event_id is None:
+            return f"{self._calendar_id}|{event.id}|"
+        if event.original_start_time is None:
+            # Without the replaced slot an exception has no identity; inventing one would merge
+            # or split occurrences silently.
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "recurring exception without originalStartTime"
+            )
+        return (
+            f"{self._calendar_id}|{event.recurring_event_id}|{event.original_start_time.as_written}"
+        )
+
+
+def _one_line(text: str, max_bytes: int) -> str:
+    """Collapse line breaks so event text can never start a header line of its own."""
+    return _cap_bytes(" ".join(text.split()), max_bytes, "summary", " ")
+
+
+def _cap_bytes(text: str, max_bytes: int, label: str, separator: str = "\n") -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    kept = raw[:max_bytes].decode("utf-8", errors="ignore")
+    return f"{kept}{separator}[{label} truncated at {max_bytes} bytes]"
+
+
+def render_body(event: CalendarEvent) -> str:
+    """A deterministic, line-based header, a blank line, then the event's own text.
+
+    Header values come from validated fields or are reduced to one line, so text written by an
+    event's author (summary, description, RRULE) cannot add or change a header line. A
+    cancellation keeps its header but has no text."""
+    header = [f"status: {event.status}"]
+    if event.start is not None:
+        header.append(f"start: {event.start.as_written}")
+    if event.end is not None:
+        header.append(f"end: {event.end.as_written}")
+        if event.end.date is not None:
+            header.append("end_exclusive: true")  # the provider's all-day end is the next day
+    if event.start is not None:
+        header.append(f"zone: {event.start.time_zone or 'none'}")
+        all_day = event.start.date is not None
+        header.append(f"all_day: {'true' if all_day else 'false'}")
+        header.append(
+            f"precision: {(TemporalPrecision.DATE if all_day else TemporalPrecision.INSTANT).value}"
+        )
+    for line in event.recurrence[:RECURRENCE_MAX_LINES]:
+        header.append(f"recurrence: {' '.join(line.split())[:RECURRENCE_LINE_MAX_CHARS]}")
+    if len(event.recurrence) > RECURRENCE_MAX_LINES:
+        header.append(f"recurrence: [{len(event.recurrence) - RECURRENCE_MAX_LINES} more omitted]")
+    if event.recurring_event_id is not None:
+        header.append(f"recurring_event_id: {' '.join(event.recurring_event_id.split())}")
+    if event.original_start_time is not None:
+        header.append(f"original_start: {event.original_start_time.as_written}")
+    if event.status == "cancelled":
+        return "\n".join(header) + "\n"
+    text = [
+        "",
+        f"summary: {_one_line(event.summary or '', SUMMARY_MAX_BYTES)}",
+        "description:",
+        _cap_bytes(event.description or "", DESCRIPTION_MAX_BYTES, "description"),
+    ]
+    return "\n".join([*header, *text]) + "\n"
