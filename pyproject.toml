@@ -23,6 +23,11 @@ dependencies = [
 [project.scripts]
 pa = "pa.app:main"
 
+[project.optional-dependencies]
+whatsapp = [
+    "neonize==0.5.2",
+]
+
 [dependency-groups]
 dev = [
     "pre-commit>=4.3",

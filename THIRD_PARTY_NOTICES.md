@@ -14,6 +14,12 @@ See [reuse decisions and modifications](docs/upstream-reuse.md) and the pinned f
 `docs/upstream-provenance.toml`. Neither full upstream application is a dependency. User authorized
 the Odysseus source adaptation on 23 October 2026; its original license remains attached to it.
 
+## Optional extras (not installed by default; `uv sync --extra <name>`)
+
+| Package | Extra | Licence | Used for |
+|---|---|---|---|
+| [neonize](https://pypi.org/project/neonize/) 0.5.2 ([licence](https://github.com/krypton-byte/neonize/blob/master/LICENSE)) | `whatsapp` | Apache-2.0 | Linked-device WhatsApp bridge for the owner-present D1.4 read probe; its own dependencies (requests, pillow, protobuf, phonenumbers, segno, python-magic-bin, linkpreview, tqdm) are pinned in `uv.lock` |
+
 ## Python packages (runtime)
 
 | Package | Licence | Used for |
