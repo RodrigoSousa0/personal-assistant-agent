@@ -1,0 +1,466 @@
+"""WhatsApp adapter: a `SourceAdapter` over a narrow `ChatBridge` event log (D3.2; AD-3, H-5).
+
+A linked-device bridge (Neonize or similar) pushes events; it has no query cursor. The seam is
+therefore a bridge-side, append-only log with a rising sequence number. The live bridge process
+appends its callbacks to that log and is owner-gated (D1.4); this module only reads the log. The
+adapter's cursor token is the last sequence it published, so the D3.1 batch, publication and
+rebuild machinery applies unchanged: a first sync reads the retained history, an incremental
+sync reads after the token, and a token the bridge no longer holds is `CursorExpired(410)`.
+
+The adapter reports and never decides. It never sends, never pairs, never routes owner commands
+(the router does that) and never touches the database. Message text is untrusted. The kind,
+author, chat and time come from bridge fields, which the linked session authenticates, never
+from text; the body is stored as text and nothing in it is read as an instruction.
+
+Selection comes before content: an event from a chat that is not selected is skipped before its
+text is read, and so is an assistant echo and a revoke. The echo check uses the assistant's own
+stored send IDs, not `from_me`, because the owner's own typing (and a note in their self-chat)
+carries `from_me` too and is real source content.
+
+Flags that the router and triage must still see (`from_me`, forwarded, quoted) have no event
+column, so every staged message and edit starts with one header line the adapter writes from the
+bridge fields. The header is always present, so a text that imitates a header sits below the real
+one and cannot change what `split_message_header` reports. That reader is told the provider and
+returns None (flags unknown, fail closed) for anything that is not a WhatsApp body.
+
+Identity: `provider_id` is `<chat_id>/<message_id>` (`/` is outside the ID alphabet), because
+message IDs are only unique within a chat. A message's revision is `msg:` plus the full hex digest
+of its body, so an identical redelivery is a duplicate and one with other text or flags is a new
+revision instead of two contents under one identity. An edit is `edit:<edit_id>:<digest>` for the
+same reason; a revoke is `revoked`. The echo lookup uses the raw message ID with the chat and
+connection, and only for events from the owner's own account (`from_me`, or the sender is the
+principal): a contact cannot suppress their own message by reusing an assistant ID.
+
+Not covered: media, reactions, receipts and group membership events (the bridge does not log
+them here), and a bridge whose sequence restarts at a number above the stored token (undetectable
+without a bridge epoch; a restart below the token is caught and rebuilt).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import Protocol
+
+from pa.channel.owner_router import SentMessageLookup
+from pa.core.canonical import content_hash, payload_hash, stable_key
+from pa.core.clock import Clock, SystemClock, check_zone, ensure_utc
+from pa.core.ids import ConnectionId, EventId, OwnerId
+from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
+    SYNC_PAGE_MAX_ITEMS,
+    AnchorProvenance,
+    CursorExpired,
+    EventKind,
+    ProviderPage,
+    RevisionAuthority,
+    SourceEvent,
+    StagedEvent,
+    SyncBatch,
+    TemporalAnchor,
+    TemporalPrecision,
+)
+from pa.core.results import ErrorCategory, PaError
+
+WHATSAPP_PROVIDER = "whatsapp"
+WHATSAPP_BODY_MAX_BYTES = 64 * 1024
+WHATSAPP_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
+# A revision is derived from the stored body (the full 64-hex SHA-256, so a collision cannot make
+# two contents share an identity), so an identical redelivery is the same event (a duplicate)
+# while one with other text or flags is a new revision of the same message instead of two
+# contents under one identity, which the event store refuses.
+REVISION_MESSAGE_PREFIX = "msg:"
+PROVIDER_ID_SEPARATOR = "/"
+REVISION_REVOKED = "revoked"
+REVISION_EDIT_PREFIX = "edit:"
+_ID = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
+_SURROGATES = re.compile("[\ud800-\udfff]")
+_SEQ_MAX_DIGITS = 18
+_HEADER = re.compile(r"\[wa from_me=(yes|no) forwarded=(yes|no) quoted=([^\s\]]*)\]\n?")
+
+
+# --- the narrow bridge this adapter reads through ----------------------------------------------
+
+
+class BridgeError(Exception):
+    """Any failure of the bridge call itself (the adapter reports it as source_unavailable)."""
+
+
+class BridgeHistoryGone(BridgeError):
+    """`after_seq` is older than the bridge's retained history: events in between are lost."""
+
+
+class BridgeDisconnected(BridgeError):
+    """The linked-device session is down; the bridge cannot be read until it reconnects."""
+
+
+class BridgeEventKind(StrEnum):
+    MESSAGE = "message"
+    EDIT = "edit"
+    REVOKE = "revoke"
+
+
+@dataclass(frozen=True)
+class BridgeEvent:
+    """One entry of the bridge's log. Every field except `text` is a transport fact.
+
+    `sent_at` is the time the original message was sent (an edit does not move it); it may be
+    None only on a revoke, whose own time is not the message's. `sender_zone` is the sender's
+    zone when the bridge knows it and is never defaulted. `text` is untrusted content and is
+    read only for a message or edit in a selected chat.
+    """
+
+    seq: int
+    kind: BridgeEventKind
+    message_id: str
+    chat_id: str
+    sender_handle: str
+    from_me: bool
+    sent_at: datetime | None
+    sender_zone: str | None = None
+    text: str = ""
+    edit_id: str | None = None
+    forwarded: bool = False
+    quoted_message_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BridgeEvents:
+    """One read of the log: events with `seq > after_seq` in ascending order, at most `limit`.
+
+    `last_seq` is the highest sequence the bridge has appended (0 when it has none) and
+    `history_floor` the oldest sequence it still holds (1 on a log that never pruned), so
+    `last_seq >= history_floor - 1` always.
+    """
+
+    events: tuple[BridgeEvent, ...]
+    last_seq: int
+    history_floor: int
+
+
+class ChatBridge(Protocol):
+    """The one read call the adapter needs. The live implementation is owner-gated (D1.4)."""
+
+    async def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
+        """`after_seq` None reads from the oldest retained event. Raises `BridgeHistoryGone`
+        when events after `after_seq` were pruned (`after_seq + 1 < history_floor`) and
+        `BridgeDisconnected` while the session is down."""
+        ...
+
+
+# --- normalization -----------------------------------------------------------------------------
+
+
+def clean_text(text: str) -> str:
+    """Replace lone surrogates with U+FFFD. They cannot be encoded as UTF-8, so one in a body
+    would otherwise fail the hash or the insert for the whole batch; replacing keeps the
+    message and shows the damage instead of dropping it silently."""
+    return _SURROGATES.sub("�", text)
+
+
+def message_header(*, from_me: bool, forwarded: bool, quoted_message_id: str | None) -> str:
+    """The first line of every staged message and edit, written from bridge fields only."""
+    return (
+        f"[wa from_me={'yes' if from_me else 'no'} forwarded={'yes' if forwarded else 'no'}"
+        f" quoted={quoted_message_id or ''}]"
+    )
+
+
+def message_body(header: str, text: str) -> str:
+    """Header, a newline, then the text; the whole body is capped at `WHATSAPP_BODY_MAX_BYTES`.
+    A cut text ends with `WHATSAPP_TRUNCATION_MARKER` so the truncation is visible."""
+    full = f"{header}\n{clean_text(text)}"
+    encoded = full.encode("utf-8")
+    if len(encoded) <= WHATSAPP_BODY_MAX_BYTES:
+        return full
+    room = WHATSAPP_BODY_MAX_BYTES - len(WHATSAPP_TRUNCATION_MARKER.encode("utf-8"))
+    # errors="ignore" drops a code point cut in half by the byte limit.
+    return encoded[:room].decode("utf-8", errors="ignore") + WHATSAPP_TRUNCATION_MARKER
+
+
+@dataclass(frozen=True, slots=True)
+class MessageHeader:
+    from_me: bool
+    forwarded: bool
+    quoted_message_id: str | None
+
+
+def split_message_header(body: str, *, provider: str) -> tuple[MessageHeader, str] | None:
+    """The bridge flags and the message text of a stored WhatsApp body.
+
+    None means "flags unknown: fail closed", never "no flags". It is returned for a body of
+    another provider (an email that starts with a header-looking line is just text), for a
+    revoke's empty body, and for a body that does not start with the adapter's header, which
+    includes any excerpt that does not begin at offset 0 of the stored body. Only the first
+    line counts: a header typed inside the text is just text.
+    """
+    if provider != WHATSAPP_PROVIDER:
+        return None
+    match = _HEADER.match(body)
+    if match is None:
+        return None
+    from_me, forwarded, quoted = match.groups()
+    header = MessageHeader(from_me == "yes", forwarded == "yes", quoted or None)
+    return header, body[match.end() :]
+
+
+def _invalid(what: str) -> PaError:
+    # Never echoes the offending value: it is bridge or chat content.
+    return PaError(ErrorCategory.INVALID_INPUT, f"whatsapp {what} is invalid")
+
+
+def _unavailable(what: str) -> PaError:
+    return PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"whatsapp bridge {what}")
+
+
+def _check_id(value: object, what: str) -> str:
+    """Every ID is checked before it can become a `provider_id`, whose reserved prefix
+    (`owner_command:`) must never be reachable from chat data."""
+    if (
+        not isinstance(value, str)
+        or _ID.fullmatch(value) is None
+        or value.casefold().startswith(OWNER_COMMAND_PROVIDER_PREFIX)
+    ):
+        raise _invalid(what)
+    return value
+
+
+def _check_seq(value: object, what: str, *, minimum: int = 0) -> int:
+    if type(value) is not int or not minimum <= value <= 10**_SEQ_MAX_DIGITS:
+        raise _invalid(what)
+    return value
+
+
+def _parse_seq(value: str | None, what: str) -> int | None:
+    """A cursor or page token is this module's own decimal sequence."""
+    if value is None:
+        return None
+    if not value.isascii() or not value.isdecimal() or len(value) > _SEQ_MAX_DIGITS:
+        raise _invalid(what)
+    return int(value)
+
+
+class WhatsAppAdapter:
+    """Satisfies `SourceAdapter` for one owner, one connection and a fixed set of chats.
+
+    Built by trusted code: `principal` is the linked account's handle and `selected_chats` the
+    chat IDs the owner chose. Nothing in a message can add a chat to the selection.
+    """
+
+    provider = WHATSAPP_PROVIDER
+
+    def __init__(
+        self,
+        bridge: ChatBridge,
+        *,
+        owner_id: OwnerId,
+        connection_id: ConnectionId,
+        principal: str,
+        selected_chats: Collection[str],
+        sent_messages: SentMessageLookup,
+        clock: Clock | None = None,
+    ) -> None:
+        if not selected_chats:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a WhatsApp adapter needs selected chats")
+        self._selected = frozenset(_check_id(chat, "chat id") for chat in selected_chats)
+        self._bridge = bridge
+        self._owner_id = owner_id
+        self._connection_id = connection_id
+        self._principal = principal
+        self._sent = sent_messages
+        self._clock = clock or SystemClock()
+
+    def query_fingerprint(self) -> str:
+        return payload_hash({"provider": WHATSAPP_PROVIDER, "chats": sorted(self._selected)})
+
+    async def fetch_page(
+        self, batch: SyncBatch, token: str | None, page: str | None
+    ) -> ProviderPage | CursorExpired:
+        if batch.owner_id != self._owner_id or batch.connection_id != self._connection_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "batch belongs to another connection")
+        try:
+            # A resumed page token is the sequence the previous page reached; it replaces the
+            # cursor token as the place to read after.
+            after = _parse_seq(page if page is not None else token, "sequence token")
+            return await self._read_page(batch, after)
+        except BridgeHistoryGone:
+            return CursorExpired(provider_status=410)
+        except BridgeDisconnected:
+            raise _unavailable("is disconnected") from None  # the cause can carry chat text
+        except PaError:
+            raise
+        except Exception as exc:
+            # Bridge and lookup text can carry chat content, so only the type is kept and the
+            # cause is not chained.
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, f"whatsapp adapter failed ({type(exc).__name__})"
+            ) from None
+
+    async def _read_page(self, batch: SyncBatch, after: int | None) -> ProviderPage | CursorExpired:
+        result = await self._bridge.read(after, SYNC_PAGE_MAX_ITEMS)
+        head = _check_seq(result.last_seq, "last sequence")
+        floor = _check_seq(result.history_floor, "history floor", minimum=1)
+        # A bridge that does not raise still tells the truth in its floor. A head below the
+        # token means the log restarted: events were lost, so rebuild instead of trusting it.
+        if after is not None and (after + 1 < floor or head < after):
+            return CursorExpired(provider_status=410)
+        start = after if after is not None else floor - 1
+        events = result.events
+        if len(events) > SYNC_PAGE_MAX_ITEMS or head < start:
+            raise _unavailable("returned an inconsistent page")
+        reached = start
+        for event in events:
+            seq = _check_seq(event.seq, "sequence", minimum=1)
+            if seq <= reached:
+                # The same or an earlier sequence again would be read forever.
+                raise _unavailable("returned a page that makes no progress")
+            reached = seq
+        if reached > head:
+            raise _unavailable("returned an event beyond its last sequence")
+        more = reached < head
+        if more and not events:
+            raise _unavailable("returned an empty page before its last sequence")
+
+        staged: list[StagedEvent] = []
+        for event in events:
+            item = self._staged(batch, event)
+            if item is not None:
+                staged.append(item)
+        if more:
+            return ProviderPage(items=tuple(staged), next_page=str(reached))
+        return ProviderPage(items=tuple(staged), final_token=str(reached))
+
+    # --- selection and normalization -------------------------------------------------------
+
+    def _staged(self, batch: SyncBatch, event: BridgeEvent) -> StagedEvent | None:
+        # Selection before content: nothing below reads `text` until the event is wanted.
+        if not isinstance(event.chat_id, str) or event.chat_id not in self._selected:
+            return None
+        try:
+            kind = BridgeEventKind(event.kind)
+            message_id = _check_id(event.message_id, "message id")
+            # An echo is the assistant's own send coming back, so it comes from the owner's linked
+            # account: `from_me`, or the sender is the account itself (a bridge that misreports
+            # `from_me` on that send is still suppressed). A contact who reuses a sent message ID
+            # has neither and is kept.
+            from_owner_account = event.from_me is True or event.sender_handle == self._principal
+            if from_owner_account and self._sent.find(
+                self._connection_id, event.chat_id, message_id
+            ):
+                return None
+            return self._normalized(batch, event, kind, message_id)
+        except PaError:
+            raise
+        except (ValueError, TypeError, OverflowError):
+            # One malformed event (bad kind, date or zone) must not surface the bridge's text
+            # or chain a cause that carries it; the batch ends as invalid input.
+            raise _invalid("event") from None
+
+    def _normalized(
+        self, batch: SyncBatch, event: BridgeEvent, kind: BridgeEventKind, message_id: str
+    ) -> StagedEvent:
+        author = _check_id(event.sender_handle, "sender handle")
+        # The chat is part of the identity: the same message ID in two chats is two messages. `/`
+        # is outside the ID alphabet, so the pair cannot be confused with another pair.
+        provider_id = f"{event.chat_id}{PROVIDER_ID_SEPARATOR}{message_id}"
+        if kind is BridgeEventKind.REVOKE:
+            # A revoke carries no message text and its own time is not the message's, so it
+            # has an empty body and an unknown anchor, as a deletion does for Gmail.
+            return self._staged_event(
+                batch,
+                provider_id=provider_id,
+                revision=REVISION_REVOKED,
+                kind=EventKind.DELETE,
+                chat_id=event.chat_id,
+                author=author,
+                sent_at=None,
+                zone=None,
+                body="",
+            )
+        if not isinstance(event.sent_at, datetime):
+            raise _invalid("sent time")
+        sent_at = ensure_utc(event.sent_at)
+        zone = None if event.sender_zone is None else check_zone(event.sender_zone)
+        text = event.text  # the one read of the untrusted text
+        flags = (event.from_me, event.forwarded)
+        if not all(type(flag) is bool for flag in flags) or not isinstance(text, str):
+            raise _invalid("flags or text")
+        quoted = (
+            None
+            if event.quoted_message_id is None
+            else _check_id(event.quoted_message_id, "quoted message id")
+        )
+        header = message_header(
+            from_me=event.from_me, forwarded=event.forwarded, quoted_message_id=quoted
+        )
+        body = message_body(header, text)
+        digest = content_hash(body).removeprefix("sha256:")
+        if kind is BridgeEventKind.EDIT:
+            revision = f"{REVISION_EDIT_PREFIX}{_check_id(event.edit_id, 'edit id')}:{digest}"
+            event_kind = EventKind.EDIT
+        else:
+            revision = REVISION_MESSAGE_PREFIX + digest
+            event_kind = EventKind.MESSAGE
+        return self._staged_event(
+            batch,
+            provider_id=provider_id,
+            revision=revision,
+            kind=event_kind,
+            chat_id=event.chat_id,
+            author=author,
+            sent_at=sent_at,
+            zone=zone,
+            body=body,
+        )
+
+    def _staged_event(
+        self,
+        batch: SyncBatch,
+        *,
+        provider_id: str,
+        revision: str,
+        kind: EventKind,
+        chat_id: str,
+        author: str,
+        sent_at: datetime | None,
+        zone: str | None,
+        body: str,
+    ) -> StagedEvent:
+        # The ID is a function of the event identity, so a replayed message is the same event.
+        digest = stable_key(
+            "event", batch.owner_id, batch.connection_id, provider_id, revision
+        )  # fmt: skip
+        if sent_at is None:
+            anchor = TemporalAnchor(
+                precision=TemporalPrecision.UNKNOWN, provenance=AnchorProvenance.UNKNOWN
+            )
+        else:
+            anchor = TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                at=sent_at,
+                zone=zone,
+            )
+        return StagedEvent(
+            event=SourceEvent(
+                event_id=EventId("evt_" + digest[7:39]),
+                owner_id=batch.owner_id,
+                connection_id=batch.connection_id,
+                connection_generation=batch.connection_generation,
+                provider_id=provider_id,
+                revision=revision,
+                revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+                event_kind=kind,
+                provider_principal=self._principal,
+                resource_id=chat_id,
+                author_handle=author,
+                source_created_at=sent_at,
+                anchor=anchor,
+                observed_at=self._clock.now(),
+                content_hash=content_hash(body),
+            ),
+            body=body,
+        )
