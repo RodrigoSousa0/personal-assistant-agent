@@ -15,7 +15,7 @@ import anyio.lowlevel
 import pytest
 
 from pa.connectors.fake_provider import FakeItem, FakePage, FakeProvider
-from pa.connectors.sync import SyncRunner
+from pa.connectors.sync import SYNC_STAGING_MAX_AGE, SyncRunner
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
     SYNC_SLICE_MAX_PAGES,
@@ -463,3 +463,18 @@ async def test_no_page_is_fetched_inside_a_write_transaction(
     assert len(holders) == 2
     assert all(holder != threading.get_ident() for holder in holders)
     assert probes == ["free", "free"]
+
+
+@pytest.mark.anyio
+async def test_empty_middle_pages_do_not_keep_a_batch_alive_past_its_age_out(
+    store: Store, runner: SyncRunner
+) -> None:
+    # A provider that only ever answers with an empty page pointing to itself makes no
+    # progress; the batch ages out from its last real activity and its next run starts over.
+    stuck = FakeProvider({None: FakePage(next_page="p1"), "p1": FakePage(next_page="p1")})
+    assert await runner.run_once(CTX, stuck, CONN, T1) is None
+    later = T1 + SYNC_STAGING_MAX_AGE + timedelta(minutes=1)
+    assert await runner.run_once(CTX, stuck, CONN, later - timedelta(hours=1)) is None
+    assert batch_states(store) == ["staging"]  # still within the age-out window
+    assert await runner.run_once(CTX, stuck, CONN, later) is None
+    assert batch_states(store) == ["abandoned", "staging"]  # aged out, then a fresh batch began

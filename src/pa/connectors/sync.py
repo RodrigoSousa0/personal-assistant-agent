@@ -8,7 +8,7 @@ leaves the cursor where it was; a failure is a typed `PaError`, never an empty s
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pa.core.ids import ConnectionId
 from pa.core.models import (
@@ -28,6 +28,9 @@ from pa.db.sync import SyncRepository
 # Failures that make a batch unpublishable on its own: end it. Everything else (rate limits,
 # an unavailable provider, a lost race) leaves the batch for the next run or for `recover`.
 _ABANDONING = frozenset({ErrorCategory.PERMISSION_DENIED, ErrorCategory.INVALID_INPUT})
+# An open batch with no progress for this long is ended (and its staged text deleted) at the
+# start of the next run, so text kept for resumption after a transient failure cannot linger.
+SYNC_STAGING_MAX_AGE = timedelta(hours=24)
 
 
 class SyncRunner:
@@ -47,6 +50,7 @@ class SyncRunner:
         STAGING for the next run) or when the provider expired the cursor (the next run
         rebuilds). Jobs are materialized after publication, in their own transaction."""
         fingerprint = adapter.query_fingerprint()
+        self._sync.recover(ctx, now, SYNC_STAGING_MAX_AGE)
         batch = self._sync.resume_batch(ctx, connection_id, fingerprint, now)
         if batch is None:
             batch = self._sync.begin_batch(ctx, connection_id, fingerprint, now)

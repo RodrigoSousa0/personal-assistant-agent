@@ -547,3 +547,31 @@ def test_an_incremental_batch_cannot_publish_over_a_cursor_that_needs_a_rebuild(
     assert event_ids(store) == ["msg_a"]
     cursor = store.sync.get_cursor(ctx, CONN, FP)
     assert cursor is not None and cursor.version == 1
+
+
+def test_erasure_is_per_message_redelivery_cannot_revive_it(store: Store) -> None:
+    # Migration 014 keys staged erasure on event identity. The erased message itself can never
+    # come back: a redelivery is the same identity, so it is a duplicate and no body is stored.
+    # A different message that happens to carry the same text is new data the owner has not
+    # erased, and is stored like any other (source_bodies keeps shared text the same way).
+    ctx = ctx_for()
+    first = complete_batch(store, "secret", final="tok-1")
+    store.sync.publish_batch(ctx, first.batch_id, T0)
+    erased = next(e for e in store.events.list_events(ctx) if e.provider_id == "msg_secret")
+    erase_event_body(store, ctx, erased.event_id)
+
+    again = store.sync.begin_batch(ctx, CONN, FP, T1)
+    redelivered = FakeProvider.stage_item(again, FakeItem(provider_id="msg_secret", text="secret"))
+    other = FakeProvider.stage_item(again, FakeItem(provider_id="msg_other", text="secret"))
+    store.sync.stage_page(
+        ctx,
+        again.batch_id,
+        ProviderPage(items=(redelivered, other), final_token="tok-2"),
+        T1,
+        requested_page=None,
+    )
+    receipt = store.sync.publish_batch(ctx, again.batch_id, T1)
+    assert (receipt.events_new, receipt.events_duplicate) == (1, 1)
+    assert store.events.get_body(ctx, erased.event_id) is None
+    kept = next(e for e in store.events.list_events(ctx) if e.provider_id == "msg_other")
+    assert store.events.get_body(ctx, kept.event_id) == "secret"

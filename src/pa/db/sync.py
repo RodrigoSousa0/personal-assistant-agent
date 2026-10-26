@@ -221,7 +221,9 @@ class SyncRepository:
                         (BatchState.COMPLETE if last else BatchState.STAGING).value,
                         None if last else page.next_page,
                         page.final_token,
-                        stamp,
+                        # Only progress refreshes the batch: a provider that keeps sending empty
+                        # middle pages must not keep it alive past `recover`'s age-out.
+                        stamp if rows or last else to_text(batch.updated_at),
                         ctx.owner_id,
                         batch_id,
                     ),
