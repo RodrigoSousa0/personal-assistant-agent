@@ -235,8 +235,10 @@ async def test_an_event_zone_survives_storage_and_a_zoneless_event_has_none(
     api.put(event("floating", start=timed("2026-12-01T09:00:00+00:00")))
     await runner.run_once(CTX, adapter_for(api), CONN, T1)
 
-    assert stored(store, "lisbon")[0].anchor.zone == "Europe/Lisbon"
-    assert stored(store, "floating")[0].anchor.zone is None
+    lisbon, floating = stored(store, "lisbon")[0], stored(store, "floating")[0]
+    assert "zone: Europe/Lisbon\n" in body_of(store, lisbon)
+    assert "zone: none\n" in body_of(store, floating)
+    assert lisbon.anchor.zone is None  # the author's zone is not the event's zone
 
 
 # --- acceptance 7 ---------------------------------------------------------------------------

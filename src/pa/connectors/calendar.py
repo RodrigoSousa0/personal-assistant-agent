@@ -18,6 +18,7 @@ Identity rules that the rest of the system relies on:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Annotated, Protocol
@@ -59,23 +60,50 @@ class CalendarBadRequest(Exception):
     parameters different from the ones that produced it."""
 
 
+# Strict shapes, not `fromisoformat`: it accepts any separator character (a newline, a bidi
+# override) and compact or week forms, and these strings end up in the body header verbatim.
+# `[0-9]` and `fullmatch` because `\d` matches non-ASCII digits and `$` matches before a newline.
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_INSTANT_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})"
+)
+_SAFE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+ID_MAX_CHARS = 1024
+
+
 def _check_instant_text(value: str) -> str:
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("dateTime needs an explicit UTC offset")
+    if _INSTANT_RE.fullmatch(value) is None:
+        raise ValueError("dateTime must be RFC 3339 with an explicit UTC offset")
+    datetime.fromisoformat(value)  # also rejects impossible dates and offsets
     return value
 
 
 def _check_date_text(value: str) -> str:
+    if _DATE_RE.fullmatch(value) is None:
+        raise ValueError("date must be YYYY-MM-DD")
     date.fromisoformat(value)
     return value
 
 
+def _check_event_id(value: str) -> str:
+    # Event IDs become provider IDs and occurrence keys. Letters, digits, `_` and `-` cover the
+    # provider's own IDs and keep reserved prefixes such as `owner_command:` out.
+    if _SAFE_ID_RE.fullmatch(value) is None:
+        raise ValueError("event id may only use letters, digits, underscore and hyphen")
+    return value
+
+
+CalendarEventId = Annotated[
+    str, Field(min_length=1, max_length=ID_MAX_CHARS), AfterValidator(_check_event_id)
+]
+
+
 class _Wire(BaseModel):
-    """Mirrors the REST resource: camelCase on the wire, snake_case here, no unknown fields."""
+    """Mirrors the REST resource: camelCase on the wire, snake_case here. Fields the adapter
+    does not read (kind, creator, attendees, htmlLink, ...) are ignored, not errors."""
 
     model_config = ConfigDict(
-        frozen=True, extra="forbid", alias_generator=to_camel, populate_by_name=True
+        frozen=True, extra="ignore", alias_generator=to_camel, populate_by_name=True
     )
 
 
@@ -104,15 +132,15 @@ class CalendarEvent(_Wire):
     """The subset of an events resource that this adapter reads. A cancelled tombstone may carry
     little more than `id`, `etag` and `status`, so everything else is optional."""
 
-    id: Annotated[str, Field(min_length=1)]
-    etag: Annotated[str, Field(min_length=1)]
+    id: CalendarEventId
+    etag: Annotated[str, Field(min_length=1, max_length=ID_MAX_CHARS)]
     status: str = "confirmed"
     summary: str | None = None
     description: str | None = None
     start: CalendarTime | None = None
     end: CalendarTime | None = None
     recurrence: tuple[str, ...] = ()
-    recurring_event_id: str | None = None
+    recurring_event_id: CalendarEventId | None = None
     original_start_time: CalendarTime | None = None
     updated: UtcDatetime | None = None
 
@@ -161,6 +189,8 @@ class CalendarAdapter:
     ) -> None:
         if not calendar_id:
             raise ValueError("calendar_id is required")
+        if not principal:
+            raise ValueError("principal is required")
         self._api = api
         self._calendar_id = calendar_id
         self._principal = principal
@@ -229,11 +259,9 @@ class CalendarAdapter:
         self, batch: SyncBatch, event: CalendarEvent, observed_at: datetime
     ) -> StagedEvent:
         if event.status not in _STATUSES:
-            raise PaError(
-                ErrorCategory.INVALID_INPUT, f"unknown calendar event status {event.status!r}"
-            )
+            # Fixed text: the provider's own value is not echoed.
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown calendar event status")
         body = render_body(event)
-        zone = event.start.time_zone if event.start is not None else None
         if event.updated is None:
             anchor = TemporalAnchor(
                 precision=TemporalPrecision.UNKNOWN, provenance=AnchorProvenance.UNKNOWN
@@ -243,7 +271,8 @@ class CalendarAdapter:
                 precision=TemporalPrecision.INSTANT,
                 provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
                 at=event.updated,
-                zone=zone,
+                # The author's zone is unknown: the event's own start zone is where the event
+                # happens, not where it was edited. That zone stays in the body header.
             )
         source_event = SourceEvent(
             event_id=EventId(new_id("evt")),
@@ -280,15 +309,15 @@ class CalendarAdapter:
 
 def _one_line(text: str, max_bytes: int) -> str:
     """Collapse line breaks so event text can never start a header line of its own."""
-    return _cap_bytes(" ".join(text.split()), max_bytes, "summary")
+    return _cap_bytes(" ".join(text.split()), max_bytes, "summary", " ")
 
 
-def _cap_bytes(text: str, max_bytes: int, label: str) -> str:
+def _cap_bytes(text: str, max_bytes: int, label: str, separator: str = "\n") -> str:
     raw = text.encode("utf-8")
     if len(raw) <= max_bytes:
         return text
     kept = raw[:max_bytes].decode("utf-8", errors="ignore")
-    return f"{kept}\n[{label} truncated at {max_bytes} bytes]"
+    return f"{kept}{separator}[{label} truncated at {max_bytes} bytes]"
 
 
 def render_body(event: CalendarEvent) -> str:
@@ -302,6 +331,8 @@ def render_body(event: CalendarEvent) -> str:
         header.append(f"start: {event.start.as_written}")
     if event.end is not None:
         header.append(f"end: {event.end.as_written}")
+        if event.end.date is not None:
+            header.append("end_exclusive: true")  # the provider's all-day end is the next day
     if event.start is not None:
         header.append(f"zone: {event.start.time_zone or 'none'}")
         all_day = event.start.date is not None

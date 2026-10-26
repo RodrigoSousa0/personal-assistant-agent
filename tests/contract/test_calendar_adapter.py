@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import ValidationError
 
 from pa.connectors.calendar import (
     DESCRIPTION_MAX_BYTES,
@@ -110,7 +111,9 @@ async def test_a_single_event_is_normalized_and_stamped_from_the_batch() -> None
     assert ev.observed_at == T0 and ev.source_revision_at == UPDATED
     assert ev.anchor.precision is TemporalPrecision.INSTANT
     assert ev.anchor.provenance is AnchorProvenance.PROVIDER_TIMESTAMP
-    assert ev.anchor.at == UPDATED and ev.anchor.zone == "Europe/Brussels"
+    assert ev.anchor.at == UPDATED
+    assert ev.anchor.zone is None  # the author's zone is unknown; the event's zone is in the header
+    assert header_of(staged)["zone"] == ["Europe/Brussels"]
     header = header_of(staged)
     assert header["status"] == ["confirmed"] and header["all_day"] == ["false"]
     assert header["start"] == ["2026-12-01T10:00:00+01:00"]
@@ -124,9 +127,8 @@ async def test_the_zone_is_the_events_own_and_absent_when_the_event_has_none() -
     api.put(event("offset_only", start=timed("2026-12-01T09:00:00+00:00")))
     lisbon, offset_only = (await fetch(api)).items
 
-    assert lisbon.event.anchor.zone == "Europe/Lisbon"
     assert header_of(lisbon)["zone"] == ["Europe/Lisbon"]
-    assert offset_only.event.anchor.zone is None
+    assert lisbon.event.anchor.zone is None and offset_only.event.anchor.zone is None
     assert header_of(offset_only)["zone"] == ["none"]
 
 
@@ -143,7 +145,19 @@ async def test_an_all_day_event_keeps_its_date_and_invents_no_instant_or_zone(da
     assert header["precision"] == [TemporalPrecision.DATE.value]
     assert header["zone"] == ["none"]
     assert "T00:00" not in staged.body and "T" not in header["start"][0]
+    assert header["end_exclusive"] == ["true"]  # an all-day end is the day after the last day
     assert staged.event.anchor.zone is None  # no zone was invented from the date
+    # The anchor stays the provider's `updated` instant, not a date made from the event.
+    assert staged.event.anchor.precision is TemporalPrecision.INSTANT
+    assert staged.event.anchor.at == UPDATED
+
+
+@pytest.mark.anyio
+async def test_a_timed_event_has_no_exclusive_end_line() -> None:
+    api = FakeCalendarApi()
+    api.put(event("e1"))
+    (staged,) = (await fetch(api)).items
+    assert "end_exclusive" not in header_of(staged)
 
 
 @pytest.mark.anyio
@@ -509,3 +523,138 @@ async def test_a_page_with_both_or_neither_continuation_is_source_unavailable(
     with pytest.raises(PaError) as err:
         await adapter_for(api).fetch_page(make_batch(), None, None)
     assert err.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+# --- wire models: real payloads, strict text, safe identifiers ------------------------------
+
+
+REAL_EVENT = {
+    "kind": "calendar#event",
+    "etag": '"3181161784712000"',
+    "id": "4eahs9ghkhrvkld72hogu9ph3e",
+    "status": "confirmed",
+    "htmlLink": "https://calendar.example.test/event?eid=abc",
+    "created": "2026-10-01T08:00:00.000Z",
+    "updated": "2026-10-20T09:30:00.123Z",
+    "summary": "Planning",
+    "description": "Agenda",
+    "creator": {"email": "owner@example.test", "self": True},
+    "organizer": {"email": "owner@example.test", "self": True},
+    "start": {"dateTime": "2026-12-01T10:00:00+01:00", "timeZone": "Europe/Brussels"},
+    "end": {"dateTime": "2026-12-01T11:00:00+01:00", "timeZone": "Europe/Brussels"},
+    "recurringEventId": "series0abc",
+    "originalStartTime": {"dateTime": "2026-12-01T09:00:00+01:00", "timeZone": "Europe/Brussels"},
+    "iCalUID": "4eahs9ghkhrvkld72hogu9ph3e@example.test",
+    "sequence": 2,
+    "attendees": [{"email": "guest@example.test", "responseStatus": "accepted"}],
+    "reminders": {"useDefault": True},
+    "eventType": "default",
+}
+
+
+@pytest.mark.anyio
+async def test_a_realistically_shaped_payload_with_extra_fields_parses_and_normalizes() -> None:
+    payload = {
+        "kind": "calendar#events",
+        "etag": '"p3-page-etag"',
+        "summary": "Main",
+        "timeZone": "Europe/Brussels",
+        "accessRole": "owner",
+        "defaultReminders": [],
+        "nextSyncToken": "CLiZ-sync-token",
+        "items": [REAL_EVENT],
+    }
+    page = CalendarEventsPage.model_validate(payload)
+    api = scripted_api({None: page})
+    result = await adapter_for(api).fetch_page(make_batch(), None, None)
+
+    assert isinstance(result, ProviderPage) and result.final_token == "CLiZ-sync-token"
+    (staged,) = result.items
+    assert staged.event.revision == '"3181161784712000"'
+    assert staged.event.occurrence_key == f"{CAL}|series0abc|2026-12-01T09:00:00+01:00"
+    assert staged.event.source_revision_at == datetime(2026, 10, 20, 9, 30, 0, 123000, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-12-01\n",
+        "2026-12-01T10:00:00+01:00\nstatus: cancelled",
+        "2026-12-01T10:00:00\u202e+01:00",
+        "2026-12-01\u202e",
+        "20261201",
+        "2026-12-01\n10:00:00+01:00",  # fromisoformat takes any separator character
+        "2026-12-01" + chr(0x202E) + "10:00:00+01:00",
+        "2026-W49-2",
+        "2026-12-01 10:00:00+01:00",
+        "2026-12-01T10:00:00",
+        "2026-12-01T1000:00+01:00",
+        "\u0662\u0660\u0662\u0666-12-01",
+        "2026-13-01",
+        "2026-12-01T10:00:00+25:00",
+    ],
+)
+def test_calendar_times_refuse_anything_but_strict_dates_and_instants(value: str) -> None:
+    for field in ("date", "date_time"):
+        with pytest.raises(ValidationError):
+            CalendarTime.model_validate({field: value})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"date": "2026-12-01"},
+        {"date_time": "2026-12-01T10:00:00Z"},
+        {"date_time": "2026-12-01T10:00:00.5-05:30", "time_zone": "America/Toronto"},
+    ],
+)
+def test_calendar_times_accept_strict_forms(payload: dict[str, str]) -> None:
+    written = CalendarTime.model_validate(payload).as_written
+    assert written in (payload.get("date"), payload.get("date_time"))
+
+
+@pytest.mark.anyio
+async def test_an_unknown_status_message_does_not_echo_the_provider_value() -> None:
+    api = FakeCalendarApi()
+    api.put(event("e1", status="SECRET-STATUS-TEXT"))
+    with pytest.raises(PaError) as err:
+        await adapter_for(api).fetch_page(make_batch(), None, None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert "SECRET" not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["owner_command:x", "a b", "a|b", "a\nb", "a/b", "\u00e9", "", "x" * 1025],
+)
+def test_event_and_series_ids_are_refused_before_anything_is_staged(bad_id: str) -> None:
+    with pytest.raises(ValidationError):
+        CalendarEvent.model_validate({"id": bad_id, "etag": "e"})
+    with pytest.raises(ValidationError):
+        CalendarEvent.model_validate({"id": "ok", "etag": "e", "recurringEventId": bad_id})
+    for good in ("abc_20261109T090000Z", "A-b_9", "x" * 1024):
+        CalendarEvent.model_validate({"id": good, "etag": "e"})
+
+
+def test_an_etag_is_capped() -> None:
+    CalendarEvent.model_validate({"id": "ok", "etag": "e" * 1024})
+    with pytest.raises(ValidationError):
+        CalendarEvent.model_validate({"id": "ok", "etag": "e" * 1025})
+
+
+@pytest.mark.anyio
+async def test_a_huge_summary_stays_one_line_with_an_inline_marker() -> None:
+    api = FakeCalendarApi()
+    api.put(event("e1", summary="s" * 5000, description="d"))
+    (staged,) = (await fetch(api)).items
+    (line,) = [ln for ln in staged.body.splitlines() if ln.startswith("summary:")]
+    assert line.endswith("[summary truncated at 1024 bytes]")
+    assert staged.body.split("\n\n", 1)[1].splitlines()[0] == line  # no stray lines before it
+
+
+def test_the_adapter_needs_a_calendar_and_a_principal() -> None:
+    api = FakeCalendarApi()
+    with pytest.raises(ValueError, match="calendar_id"):
+        CalendarAdapter(api, "", principal="p")
+    with pytest.raises(ValueError, match="principal"):
+        CalendarAdapter(api, CAL, principal="")
