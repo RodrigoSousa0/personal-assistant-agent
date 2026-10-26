@@ -255,7 +255,7 @@ class WorkflowStore:
         with self._store.db.reader() as conn:
             rows = conn.execute(
                 "SELECT * FROM workflow_runs WHERE owner_id = ? AND workflow_id = ?"
-                " ORDER BY started_at, run_id",
+                " ORDER BY started_at, rowid",
                 (ctx.owner_id, workflow_id),
             ).fetchall()
         return tuple(
