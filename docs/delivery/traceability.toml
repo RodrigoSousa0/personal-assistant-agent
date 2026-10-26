@@ -61,9 +61,20 @@ tests = ["tests/integration/test_store.py", "tests/integration/test_job_queue.py
 
 [tasks."D2.4"]
 status = "partial"
-code = ["src/pa/ops/storage.py", "src/pa/ops/secrets.py", "src/pa/db/retention.py"]
-tests = ["tests/integration/test_retention_smoke.py", "tests/unit/test_storage_guard.py"]
-gap = "restore/recovery fencing (plan 24.7, H-10); personal admission is an owner gate"
+code = [
+    "src/pa/ops/storage.py",
+    "src/pa/ops/secrets.py",
+    "src/pa/db/retention.py",
+    "src/pa/ops/recovery.py",
+    "src/pa/db/migrations/015_recovery.sql",
+]
+tests = [
+    "tests/integration/test_retention_smoke.py",
+    "tests/unit/test_storage_guard.py",
+    "tests/integration/test_recovery_fencing.py",
+    "tests/integration/test_migration_015.py",
+]
+gap = "personal admission is an owner gate; restore/recovery fencing is implemented (D2.7), see D11.1 for what it leaves out"
 
 [tasks."D2.5"]
 status = "fixture_done"
@@ -293,9 +304,12 @@ gap = "comparison after D10.3"
 
 [tasks."D11.1"]
 status = "partial"
-code = ["src/pa/db/retention.py"]
-tests = ["tests/integration/test_erasure_followups.py"]
-gap = "backup/restore authority and startup reconciliation (shares D2 recovery fencing)"
+code = ["src/pa/db/retention.py", "src/pa/ops/recovery.py"]
+tests = [
+    "tests/integration/test_erasure_followups.py",
+    "tests/integration/test_recovery_fencing.py",
+]
+gap = "recovery fencing (instance identity, holds, release) is done; still open: the external deletion manifest (plan 24.7 deletion authority outside the database), provider catch-up reconciliation after restore, the backup command itself, the per-obligation recovery uncertainty window beyond holds, and detecting a snapshot restored over the same data directory (same instance ID)"
 
 [tasks."D11.2"]
 status = "partial"

@@ -51,6 +51,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
+from pa.ops.recovery import approval_expired_by_recovery, hold_refusal
 
 _FAILURE_CATEGORY = {
     DispatchOutcome.KNOWN_NOT_SENT: ErrorCategory.KNOWN_NOT_SENT,
@@ -158,6 +159,11 @@ class Outbox:
         action = load_action(conn, ctx.owner_id, action_id)
         if action is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "unknown action")
+        # Recovery fence (plan 24.7): first, so a held action never reaches any other check and
+        # nothing here writes while the instance is held.
+        held = hold_refusal(conn, action.owner_id, action.obligation_id)
+        if held is not None:
+            raise held
         expected = ActionState.KNOWN_NOT_SENT if retry else ActionState.READY
         if action.state is not expected:
             raise PaError(
@@ -177,6 +183,13 @@ class Outbox:
             )
         if action.redacted:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the action content was erased")
+        if approval_expired_by_recovery(conn, action.owner_id, action.action_id):
+            # A restored approval is dead for good (one-use): close the action so its effect
+            # reservation is released and a new proposal needs a new approval.
+            set_state(conn, action, expected, ActionState.EXPIRED, now)
+            return PaError(
+                ErrorCategory.APPROVAL_EXPIRED, "the approval was expired by restore recovery"
+            )
         if now >= action.expires_at:
             set_state(conn, action, expected, ActionState.EXPIRED, now)
             return PaError(ErrorCategory.APPROVAL_EXPIRED, "the action expired before dispatch")

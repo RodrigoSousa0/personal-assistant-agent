@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -61,6 +61,7 @@ from pa.ops.probes import (
     workload_probe,
     write_report,
 )
+from pa.ops.recovery import HoldScope
 
 PROBES = ("runtime", "context", "thinking", "workload")
 
@@ -84,6 +85,21 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument(
         "--minutes", type=float, default=30.0, help="duration of the workload probe (D1.3)"
     )
+
+    recovery = commands.add_parser(
+        "recovery", help="review a restored or copied database and release its holds"
+    )
+    recovery_commands = recovery.add_subparsers(dest="recovery_command", required=True)
+    for name, text in (
+        ("status", "show the recovery state and the open holds"),
+        ("release", "release the hold on one obligation or connection"),
+    ):
+        sub = recovery_commands.add_parser(name, help=text)
+        sub.add_argument("--db", type=Path, required=True, help="SQLite file to review")
+        sub.add_argument("--owner", required=True, help="owner ID the holds belong to")
+        if name == "release":
+            sub.add_argument("scope", choices=[scope.value for scope in HoldScope])
+            sub.add_argument("scope_id", help="obligation or connection ID to release")
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -283,9 +299,39 @@ def _probe(settings: Settings, name: str, runs: int, minutes: float) -> dict[str
         return thinking_probe(client, settings, runs=runs)
 
 
+def run_recovery(args: argparse.Namespace) -> int:
+    """`pa recovery status|release`: the owner's CLI is the only release channel. Prints IDs and
+    counts only, never message text."""
+    ctx = issue_trusted_context(OwnerId(args.owner), TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    try:
+        with open_store(args.db) as store:
+            if args.recovery_command == "release":
+                result = store.recovery.release(
+                    ctx, HoldScope(args.scope), args.scope_id, datetime.now(UTC)
+                )
+                print(f"released {result.released} hold(s); instance is {result.state.value}")
+                return 0
+            status = store.recovery.status(ctx)
+            reason = status.reason.value if status.reason else "-"
+            print(f"state {status.state.value} reason {reason} generation {status.generation}")
+            print(
+                f"holds open {status.holds_open} released {status.holds_released}; "
+                f"approvals expired {status.approvals_expired}; actions held "
+                f"{status.actions_held}; notices skipped {status.notices_skipped}"
+            )
+            for hold in store.recovery.open_holds(ctx):
+                print(f"  hold {hold.scope.value} {hold.scope_id} generation {hold.generation}")
+            return 0
+    except PaError as exc:
+        print(f"{exc.category.value}: {exc}")
+        return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     args = build_parser().parse_args(argv)
+    if args.command == "recovery":
+        return run_recovery(args)
     if args.command == "fixture":
         if args.fixture_command == "d5":
             from pa.ops.d5_fixture import run_d5_demo
