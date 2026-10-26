@@ -53,6 +53,7 @@ class ReminderReport:
     unknown: int = 0
     verifier_failed: int = 0
     failed: int = 0
+    skipped_recovery: int = 0
 
 
 def notify_owner_payload(
@@ -93,6 +94,12 @@ def deliver_due_reminders(
     `failed`, the job is completed as failed if this worker still holds its lease, and the next
     job is tried. An action left `unknown` is never sent again from here.
     """
+    # Recovery fence (plan 24.7): while the instance is in recovery no reminder is leased or
+    # sent. Due reminders are recorded as skipped and stay pending for after the release.
+    skipped = store.recovery.skip_due_reminders(ctx, clock.now())
+    if skipped is not None:
+        return ReminderReport(skipped_recovery=skipped)
+
     actions = ActionService(store)
     outbox = Outbox(store)
     obligations = ObligationRepository(store.db)

@@ -6,6 +6,7 @@ later CLI or worker slice) decides where the file lives.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 
@@ -14,6 +15,7 @@ from pa.db.jobs import JobRepository
 from pa.db.repositories import ConnectionRepository, EventRepository
 from pa.db.sync import SyncRepository
 from pa.db.writer import Writer
+from pa.ops.recovery import RecoveryService
 
 
 class Store:
@@ -23,6 +25,7 @@ class Store:
         self.events = EventRepository(db)
         self.jobs = JobRepository(db)
         self.sync = SyncRepository(db, self.events)
+        self.recovery = RecoveryService(db)
 
     @property
     def writer(self) -> Writer:
@@ -43,6 +46,20 @@ class Store:
         self.close()
 
 
-def open_store(path: Path) -> Store:
-    """Open (creating if needed) and migrate the database at `path`."""
-    return Store(Database(path))
+def open_store(path: Path, *, now: datetime | None = None) -> Store:
+    """Open (creating if needed) and migrate the database at `path`.
+
+    Before returning, the database's instance ID is compared with `<name>.instance.id` in the same
+    folder; a database that is not this instance's live one is in recovery (plan 24.7) before
+    any caller can lease a job or dispatch. `now` is for tests; the default is the wall clock.
+    """
+    existing = path.exists() and path.stat().st_size > 0
+    store = Store(Database(path))
+    try:
+        store.recovery.verify_identity(
+            existing=existing, now=now if now is not None else datetime.now(UTC)
+        )
+    except BaseException:
+        store.close()
+        raise
+    return store

@@ -24,6 +24,44 @@ This table tracks whole packages. The completed milestones below show delivered 
 | D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
 | D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
 
+## Foundation push — 26 October 2026 (afternoon, Claude Code orchestrator)
+
+Rodrigo asked to finish the foundation (D1–D4) before D10, review the plan, improve RAG, skills
+and agents, and make the code easy to change. The review and decisions are in
+[plan-review-2026-10-26.md](plan-review-2026-10-26.md); learned workflows are decision
+[AD-25](../decisions/AD-25-learned-workflows.md) (adopted, built after D4).
+
+### Integrated on `main` (each slice: implementer, then blind, edge or acceptance, and security review)
+
+| Commit | What | Review |
+|---|---|---|
+| `4fee96a` | Role cards (`src/pa/agents/roles.py`), plan-to-code map `docs/delivery/traceability.toml` with its test, AD-25 | orchestrator |
+| `d7cfc87` | Agents `plan-reviewer`, `test-architect`, `security-reviewer`; three-layer `slice-reviewer`; skills `slice-cycle`, `integrated-verify`, `plan-sync`, `correct-course`; `docs/agents/lessons.md` | orchestrator |
+| `ca63a83`, `f20bf93` | D3.1 contract v1.6 (`SyncBatch`, `SourceCursor`, `SourceAdapter`), migration 013 with bounded, erasable staged text | automated security review fixed |
+| `a84b2f4` | D3.1b sync repository and runner: staged pages, atomic CAS publication, rebuild on expiry, resume, recover | edge review found a concurrent-run defect, fixed (page-position CAS) |
+| `af1433c`, `f908f0f`, `7eb073c` | Migration 014 erases staged copies by identity; stalled batches age out; reserved owner-command prefix refused at staging | orchestrator + automated security review |
+| `5e20461`, `13aff14`, `03245bf` | D3.5 owner commands `/status /tasks /why /correct /pause /resume`; correction text excluded from search; connection changes are a compare-and-set; owner-command prefix reserved | security review found two medium issues, fixed |
+| `61e152e` | D3.4 Calendar adapter against a fake API (ETag revisions, occurrence keys, all-day dates, 410 rebuild, strict wire models) | approve after 8 patches |
+| `0664fb7` | D3.3 Gmail adapter against a fake API (history, 404 rebuild, forged-From guard, strict IDs, page splitting, poison messages) | security review found a forged-owner-author issue, fixed |
+
+**Verified:** `main` `e123c71`: ruff 0, format 0, pyright 0 errors, pytest **2,146 passed** /
+1 skipped / 6 local-model deselected. Pushed. No local-model run: no prompt or role behaviour
+changed (the role cards keep the same settings).
+
+**Running:**
+
+- D3.2 WhatsApp bridge seam against a fake bridge ([brief](../slices/D3.2-whatsapp-bridge-seam.md));
+- D2.7 restore and recovery fencing ([brief](../slices/D2.7-recovery-fencing.md)).
+
+**Follow-ups recorded (not done):**
+
+- quarantine of a poison batch or a single malformed item (the runner fails closed, loudly);
+- a runner-level cap on pages per batch (multi-token empty-page cycles);
+- replaying Gmail `labelsAdded`/`labelsRemoved`;
+- triage should trust an email author as owner only on SENT mail (alias handles);
+- a public repository method for owner-command events instead of `_record_in`;
+- a dedicated owner-note evidence type for `/correct`.
+
 ## Current standing — 26 October 2026
 
 **Rough completion: about 45–50% of the whole project** (orchestrator estimate, not a measurement):
