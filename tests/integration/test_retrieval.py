@@ -13,6 +13,7 @@ import pytest
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
     AnchorProvenance,
     Connection,
     ConnectionState,
@@ -92,7 +93,12 @@ class World:
             observed_at=observed,
             content_hash=content_hash(body),
         )
-        self.store.events.record_source_event(context(owner), event, body)
+        if event.provider_id.startswith(OWNER_COMMAND_PROVIDER_PREFIX):
+            # Only the owner-command path may write the reserved prefix.
+            with self.store.writer.transaction() as conn:
+                self.store.events._record_in(conn, context(owner), event, body, owner_command=True)
+        else:
+            self.store.events.record_source_event(context(owner), event, body)
         return event
 
     def query(self, text: str = "needle", **changes: object) -> RetrievalQuery:
