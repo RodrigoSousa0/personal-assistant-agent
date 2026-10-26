@@ -24,11 +24,12 @@ one and cannot change what `split_message_header` reports. That reader is told t
 returns None (flags unknown, fail closed) for anything that is not a WhatsApp body.
 
 Identity: `provider_id` is `<chat_id>/<message_id>` (`/` is outside the ID alphabet), because
-message IDs are only unique within a chat. A message's revision is `msg:` plus 16 hex characters
-of its body hash, so an identical redelivery is a duplicate and one with other text or flags is a
-new revision instead of two contents under one identity. Edits are `edit:<edit_id>`, revokes
-`revoked`. The echo lookup still uses the raw message ID with the chat and connection, and only
-for `from_me` events: a contact cannot suppress their own message by reusing an assistant ID.
+message IDs are only unique within a chat. A message's revision is `msg:` plus the full hex digest
+of its body, so an identical redelivery is a duplicate and one with other text or flags is a new
+revision instead of two contents under one identity. An edit is `edit:<edit_id>:<digest>` for the
+same reason; a revoke is `revoked`. The echo lookup uses the raw message ID with the chat and
+connection, and only for events from the owner's own account (`from_me`, or the sender is the
+principal): a contact cannot suppress their own message by reusing an assistant ID.
 
 Not covered: media, reactions, receipts and group membership events (the bridge does not log
 them here), and a bridge whose sequence restarts at a number above the stored token (undetectable
@@ -67,11 +68,11 @@ from pa.core.results import ErrorCategory, PaError
 WHATSAPP_PROVIDER = "whatsapp"
 WHATSAPP_BODY_MAX_BYTES = 64 * 1024
 WHATSAPP_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
-# A message's revision is derived from its stored body, so an identical redelivery is the same
-# event (a duplicate) while one with other text or flags is a new revision of the same message
-# instead of two contents under one identity, which the event store refuses.
+# A revision is derived from the stored body (the full 64-hex SHA-256, so a collision cannot make
+# two contents share an identity), so an identical redelivery is the same event (a duplicate)
+# while one with other text or flags is a new revision of the same message instead of two
+# contents under one identity, which the event store refuses.
 REVISION_MESSAGE_PREFIX = "msg:"
-REVISION_HASH_CHARS = 16
 PROVIDER_ID_SEPARATOR = "/"
 REVISION_REVOKED = "revoked"
 REVISION_EDIT_PREFIX = "edit:"
@@ -341,9 +342,12 @@ class WhatsAppAdapter:
         try:
             kind = BridgeEventKind(event.kind)
             message_id = _check_id(event.message_id, "message id")
-            # An echo is the assistant's own send coming back, so it is from the owner's linked
-            # account. A contact who reuses a sent message ID has `from_me` False and is kept.
-            if event.from_me is True and self._sent.find(
+            # An echo is the assistant's own send coming back, so it comes from the owner's linked
+            # account: `from_me`, or the sender is the account itself (a bridge that misreports
+            # `from_me` on that send is still suppressed). A contact who reuses a sent message ID
+            # has neither and is kept.
+            from_owner_account = event.from_me is True or event.sender_handle == self._principal
+            if from_owner_account and self._sent.find(
                 self._connection_id, event.chat_id, message_id
             ):
                 return None
@@ -393,12 +397,12 @@ class WhatsAppAdapter:
             from_me=event.from_me, forwarded=event.forwarded, quoted_message_id=quoted
         )
         body = message_body(header, text)
+        digest = content_hash(body).removeprefix("sha256:")
         if kind is BridgeEventKind.EDIT:
-            revision = REVISION_EDIT_PREFIX + _check_id(event.edit_id, "edit id")
+            revision = f"{REVISION_EDIT_PREFIX}{_check_id(event.edit_id, 'edit id')}:{digest}"
             event_kind = EventKind.EDIT
         else:
-            digest = content_hash(body).removeprefix("sha256:")
-            revision = REVISION_MESSAGE_PREFIX + digest[:REVISION_HASH_CHARS]
+            revision = REVISION_MESSAGE_PREFIX + digest
             event_kind = EventKind.MESSAGE
         return self._staged_event(
             batch,

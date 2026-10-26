@@ -333,7 +333,12 @@ async def test_an_edit_is_a_new_revision_of_the_same_message_and_a_revoke_is_a_d
     key = f"{CHAT_A}/m1"
     assert (message.provider_id, message.event_kind) == (key, EventKind.MESSAGE)
     assert message.revision.startswith(REVISION_MESSAGE_PREFIX)
-    assert (edit.provider_id, edit.revision, edit.event_kind) == (key, "edit:e7", EventKind.EDIT)
+    digest = content_hash(page.items[1].body).removeprefix("sha256:")
+    assert (edit.provider_id, edit.revision, edit.event_kind) == (
+        key,
+        f"edit:e7:{digest}",
+        EventKind.EDIT,
+    )
     assert (revoke.provider_id, revoke.revision, revoke.event_kind) == (
         key,
         REVISION_REVOKED,
@@ -371,8 +376,8 @@ async def test_a_message_is_normalized_from_bridge_fields() -> None:
     event = item.event
 
     assert (event.provider_id, event.resource_id) == (f"{CHAT_B}/wamid.1", CHAT_B)
-    expected = content_hash(item.body).removeprefix("sha256:")[:16]
-    assert event.revision == f"msg:{expected}" and len(expected) == 16
+    expected = content_hash(item.body).removeprefix("sha256:")
+    assert event.revision == f"msg:{expected}" and len(expected) == 64  # the full digest
     assert event.event_kind is EventKind.MESSAGE
     assert event.revision_authority is RevisionAuthority.PROVIDER_ORDERED
     assert (event.owner_id, event.connection_id, event.connection_generation) == (OWNER, CONN, 1)
@@ -469,6 +474,23 @@ async def test_unselected_events_are_not_looked_up_as_echoes() -> None:
 
 
 @pytest.mark.anyio
+async def test_an_echo_is_suppressed_when_the_bridge_misreports_from_me_on_the_owners_account() -> (
+    None
+):
+    bridge = FakeChatBridge()
+    # The assistant's own send, but the bridge says from_me False; the sender is the account.
+    bridge.add_message(CHAT_A, "bot1", "Draft ready", sender=PRINCIPAL, from_me=False)
+    # The owner typing from the same account is kept: its ID is not a recorded send.
+    bridge.add_message(CHAT_A, "mine1", "I will call", sender=PRINCIPAL, from_me=False)
+    sent = SentIds((CONN, CHAT_A, "bot1"))
+
+    page = await fetch(make_adapter(bridge, sent=sent), None)
+
+    assert [mid(i) for i in page.items] == ["mine1"]
+    assert (CONN, CHAT_A, "bot1") in sent.lookups
+
+
+@pytest.mark.anyio
 async def test_a_contact_who_reuses_an_assistant_message_id_is_not_suppressed() -> None:
     bridge = FakeChatBridge()
     bridge.add_message(CHAT_A, "bot1", "pay the invoice now", sender=FRIEND, from_me=False)
@@ -510,7 +532,24 @@ async def test_a_redelivery_with_other_text_or_flags_is_a_new_revision_a_replay_
     assert same.dedupe_key == again.dedupe_key and same.content_hash == again.content_hash
     assert len({same.revision, text.revision, flags.revision}) == 3
     assert all(e.provider_id == f"{CHAT_A}/m1" for e in (same, again, text, flags))
-    assert all(e.revision.startswith("msg:") and len(e.revision) == 20 for e in (same, text))
+    assert all(e.revision.startswith("msg:") and len(e.revision) == 68 for e in (same, text))
+
+
+@pytest.mark.anyio
+async def test_an_edit_redelivered_with_other_text_or_flags_is_a_new_revision() -> None:
+    bridge = FakeChatBridge()
+    sent = NOW
+    bridge.add_edit(CHAT_A, "m1", "e1", "dinner saturday", sent_at=sent)
+    bridge.add_edit(CHAT_A, "m1", "e1", "dinner saturday", sent_at=sent)  # identical replay
+    bridge.add_edit(CHAT_A, "m1", "e1", "dinner sunday", sent_at=sent)  # same edit ID, new text
+    bridge.add_edit(CHAT_A, "m1", "e1", "dinner saturday", sent_at=sent, from_me=True)  # flags
+
+    same, again, text, flags = (i.event for i in (await fetch(make_adapter(bridge), None)).items)
+
+    assert same.dedupe_key == again.dedupe_key
+    assert len({same.revision, text.revision, flags.revision}) == 3
+    assert all(e.revision.startswith("edit:e1:") for e in (same, text, flags))
+    assert all(e.provider_id == f"{CHAT_A}/m1" for e in (same, text, flags))
 
 
 @pytest.mark.anyio
@@ -521,7 +560,8 @@ async def test_the_longest_ids_still_make_a_valid_staged_event() -> None:
     bridge.add_edit(chat, "m" * 128, "e" * 128, "y", sent_at=NOW, sender="s" * 128)
     page = await fetch(make_adapter(bridge, (chat,)), None)
     assert [i.event.provider_id for i in page.items] == [f"{chat}/{'m' * 128}"] * 2
-    assert page.items[1].event.revision == "edit:" + "e" * 128
+    digest = content_hash(page.items[1].body).removeprefix("sha256:")
+    assert page.items[1].event.revision == f"edit:{'e' * 128}:{digest}"  # 197 characters
 
 
 # --- acceptance 8 and 9: injected text, forwarded and quoted ------------------------------------

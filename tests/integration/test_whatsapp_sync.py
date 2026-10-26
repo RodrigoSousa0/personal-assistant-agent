@@ -117,12 +117,13 @@ def cursor_of(store: Store, adapter: WhatsAppAdapter):
 def body_of(
     store: Store, message_id: str, revision: str | None = None, chat: str = CHAT_A
 ) -> str | None:
-    """The body of the one stored event for a message; `revision` None means its `msg:` one."""
+    """The body of the one stored event for a message; `revision` is a revision prefix and None
+    means its `msg:` one."""
     found = [
         e
         for e in events(store)
         if e.provider_id == f"{chat}/{message_id}"
-        and (e.revision.startswith("msg:") if revision is None else e.revision == revision)
+        and e.revision.startswith("msg:" if revision is None else revision)
     ]
     (event,) = found
     return store.events.get_body(CTX, event.event_id)
@@ -253,12 +254,14 @@ async def test_an_edit_keeps_both_revisions_and_a_revoke_is_a_delete_even_for_an
 
     shape = [(e.provider_id, e.revision, e.event_kind) for e in events(store)]
     assert (shape[0][0], shape[0][2]) == (f"{CHAT_A}/m1", EventKind.MESSAGE)
-    assert shape[0][1].startswith("msg:")
+    assert shape[0][1].startswith("msg:") and len(shape[0][1]) == 4 + 64
+    edit_revision = shape[1][1]
     assert shape[1:] == [
-        (f"{CHAT_A}/m1", "edit:e7", EventKind.EDIT),
+        (f"{CHAT_A}/m1", edit_revision, EventKind.EDIT),
         (f"{CHAT_B}/never_seen", "revoked", EventKind.DELETE),
         (f"{CHAT_A}/m1", "revoked", EventKind.DELETE),
     ]
+    assert edit_revision.startswith("edit:e7:") and len(edit_revision) == len("edit:e7:") + 64
     assert body_of(store, "m1") == "[wa from_me=no forwarded=no quoted=]\ndinner friday?"
     assert (
         body_of(store, "m1", "edit:e7") == "[wa from_me=no forwarded=no quoted=]\ndinner saturday?"
@@ -366,6 +369,27 @@ async def test_a_redelivery_with_other_text_publishes_as_a_new_revision_not_a_we
     assert batch_states(store) == ["published", "published"]
     bodies = {store.events.get_body(CTX, e.event_id) for e in stored}
     assert {(b or "").partition("\n")[2] for b in bodies} == {"dinner friday", "dinner saturday"}
+
+
+@pytest.mark.anyio
+async def test_an_edit_redelivered_with_other_text_publishes_as_a_new_revision(
+    store: Store, runner: SyncRunner
+) -> None:
+    bridge = FakeChatBridge()
+    sent = datetime(2026, 10, 20, 12, tzinfo=UTC)
+    bridge.add_message(CHAT_A, "m1", "dinner friday", sent_at=sent)
+    bridge.add_edit(CHAT_A, "m1", "e1", "dinner saturday", sent_at=sent)
+    adapter = adapter_for(bridge, store)
+    await runner.run_once(CTX, adapter, CONN, T1)
+
+    bridge.add_edit(CHAT_A, "m1", "e1", "dinner saturday", sent_at=sent)  # identical replay
+    bridge.add_edit(CHAT_A, "m1", "e1", "dinner sunday", sent_at=sent)  # same edit ID, new text
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert receipt is not None and (receipt.events_new, receipt.events_duplicate) == (1, 1)
+    edits = [e for e in events(store) if e.event_kind is EventKind.EDIT]
+    assert len(edits) == 2 and len({e.revision for e in edits}) == 2
+    assert batch_states(store) == ["published", "published"]
 
 
 # --- acceptance 5: reconnect --------------------------------------------------------------------
