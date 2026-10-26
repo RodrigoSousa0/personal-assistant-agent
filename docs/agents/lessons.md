@@ -56,3 +56,8 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   the same commit.
 - **Claims follow evidence.** The ledger and demo text once overclaimed what G1/G2 showed. Write
   what ran, on which commit, with which counts.
+- **Erase by identity, not by text.** Bodies are shared per (owner, content hash), so a trigger
+  keyed on the hash alone erases other messages that happen to say the same thing (migration
+  014 fixed the staged-copy trigger from 013).
+- **Concurrency needs a compare-and-set on position, not only on version.** Two runs that resume
+  one batch double-staged a page until `stage_page` checked the requested page token (D3.1b).

@@ -77,10 +77,12 @@ def _batch(conn: sqlite3.Connection, batch_id: str, state: str = "staging", **co
     )
 
 
-def _stage(conn: sqlite3.Connection, batch_id: str) -> None:
+def _stage(
+    conn: sqlite3.Connection, batch_id: str, event_json: str = "{}", ordinal: int = 0
+) -> None:
     conn.execute(
-        "INSERT INTO sync_staged_events VALUES (?, ?, 0, ?, '{}', ?)",
-        (OWNER, batch_id, STAGED_HASH, STAGED_TEXT),
+        "INSERT INTO sync_staged_events VALUES (?, ?, ?, ?, ?, ?)",
+        (OWNER, batch_id, ordinal, STAGED_HASH, event_json, STAGED_TEXT),
     )
 
 
@@ -206,12 +208,17 @@ def test_erasing_an_event_removes_staged_copies_of_its_text(store: Store) -> Non
     ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
     event = _event()
     store.events.record_source_event(ctx, event, STAGED_TEXT)
+    other = event.model_copy(update={"event_id": EventId("evt_other"), "provider_id": "msg_x"})
     with store.writer.transaction() as conn:
         _batch(conn, "batch_open")
-        _stage(conn, "batch_open")
+        _stage(conn, "batch_open", event.model_dump_json(), 0)
+        _stage(conn, "batch_open", other.model_dump_json(), 1)
     erase_event_body(store, ctx, event.event_id)
     with store.db.reader() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM sync_staged_events").fetchone()[0] == 0
+        left = conn.execute("SELECT event_json FROM sync_staged_events").fetchall()
+    # Migration 014: only the erased revision's own staged copy goes; a different message
+    # with the same text stays in the batch, as its body would in source_bodies.
+    assert [SourceEvent.model_validate_json(r[0]).provider_id for r in left] == ["msg_x"]
 
 
 def test_oversize_staged_text_is_rejected(store: Store) -> None:
