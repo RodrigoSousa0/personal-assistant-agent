@@ -8,8 +8,9 @@ write transaction re-checks that a personal event is still eligible (an erasure 
 in between), so a chunk is never written for erased text.
 
 Search. Every filter (owner, corpus, selected connections, retention, connection state and
-generation, cutoff, expiry, owner-command exclusion) is part of the SQL that selects candidates,
-so nothing outside the scope can occupy a candidate slot or influence a score. FTS5 answers
+generation, cutoff, expiry against `now`, owner-command exclusion) is part of the SQL that
+selects candidates, so nothing outside the scope can occupy a candidate slot or influence a
+score. FTS5 answers
 membership only. The ranking is Okapi BM25 over the header and text, computed here from the
 owner-scoped counts of the same filtered scope, because FTS5's own `bm25()` takes its document
 frequencies and average length from the whole index, which holds every owner's chunks: another
@@ -95,14 +96,17 @@ def _unique_corpora(values: tuple[Corpus, ...]) -> tuple[Corpus, ...]:
 
 class ChunkQuery(Record):
     """`connection_ids` narrows the personal corpus only; None means every active connection of
-    the owner. `cutoff` is the as-of time: a personal event must have been observed by then, other
-    chunks created by then, and anything expiring at or before it is gone."""
+    the owner. `cutoff` is the as-of time: a personal event must have been observed by then and
+    other chunks created by then. `now` is the wall time of the request and alone decides expiry:
+    a chunk expiring at or before `now` is never returned, whatever the cutoff, so an old cutoff
+    cannot bring back an expired offer or page."""
 
     corpora: Annotated[
         tuple[Corpus, ...], Field(min_length=1, max_length=4), AfterValidator(_unique_corpora)
     ]
     query: Annotated[str, Field(max_length=256)]
     cutoff: UtcDatetime
+    now: UtcDatetime
     connection_ids: SelectedConnections | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=CANDIDATE_LIMIT)] = 8
 
@@ -456,7 +460,8 @@ class ChunkIndex:
             conn.execute("BEGIN")  # one snapshot for the counts and the candidates
             try:
                 total, average = conn.execute(
-                    f"SELECT count(*), avg(c.token_count) FROM retrieval_chunks c {_JOINS} {scope}",  # noqa: S608 - code-owned SQL, bound values
+                    "SELECT count(*), avg(c.lexical_length) FROM retrieval_chunks c "  # noqa: S608 - code-owned SQL, bound values
+                    f"{_JOINS} {scope}",
                     params,
                 ).fetchone()
                 if not total:
@@ -472,7 +477,7 @@ class ChunkIndex:
                 rows = conn.execute(
                     "SELECT c.seq, c.chunk_id, c.corpus, c.source_kind, c.source_ref, c.event_id, "  # noqa: S608 - code-owned SQL, bound values
                     "c.connection_id, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
-                    f"c.token_count FROM retrieval_chunks_fts {_FTS_JOIN} {_JOINS} "
+                    f"c.lexical_length FROM retrieval_chunks_fts {_FTS_JOIN} {_JOINS} "
                     f"{scope} AND retrieval_chunks_fts MATCH ? ORDER BY c.seq DESC LIMIT ?",
                     [*params, match_all, SCAN_LIMIT + 1],
                 ).fetchall()
@@ -510,7 +515,12 @@ def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
         "(c.corpus='personal' OR c.created_at<=?)",
     ]
     cutoff = to_text(query.cutoff)
-    params: list[Any] = [ctx.owner_id, *(corpus.value for corpus in query.corpora), cutoff, cutoff]
+    params: list[Any] = [
+        ctx.owner_id,
+        *(corpus.value for corpus in query.corpora),
+        to_text(query.now),
+        cutoff,
+    ]
     personal = [
         "e.retention='retained'",
         "k.state='active'",
@@ -531,7 +541,7 @@ def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
 def _bm25(row: sqlite3.Row, frequencies: dict[str, int], total: int, average: float) -> float:
     in_header = _term_counts(row["header"])
     in_text = _term_counts(row["text"])
-    length = row["token_count"]
+    length = row["lexical_length"]
     score = 0.0
     for key, frequency in frequencies.items():
         weighted = HEADER_WEIGHT * in_header[key] + in_text[key]
@@ -612,7 +622,7 @@ def _store_source(
         conn.execute(
             "INSERT INTO retrieval_chunks (chunk_id, owner_id, corpus, source_kind, source_ref, "
             "event_id, connection_id, connection_generation, ordinal, span_start, span_end, "
-            "header, text, content_hash, token_count, scan_flags, chunker_version, created_at, "
+            "header, text, content_hash, lexical_length, scan_flags, chunker_version, created_at, "
             "expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 _chunk_id(owner_id, corpus, source_ref, draft.span.ordinal),

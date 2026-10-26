@@ -106,7 +106,7 @@ def chunk_row(**changes: object) -> dict[str, object]:
         "header": "[reference | site.test]",
         "text": TEXT,
         "content_hash": content_hash(TEXT),
-        "token_count": 4,
+        "lexical_length": 4,
         "scan_flags": "[]",
         "chunker_version": CHUNKER_VERSION,
         "created_at": STAMP,
@@ -162,7 +162,7 @@ def test_the_corpus_check_matches_the_code_vocabulary_exactly(store: Store) -> N
         {"text": "", "span_end": 0},
         {"text": "nul\x00inside", "span_end": 10},
         {"content_hash": "md5:abc"},
-        {"token_count": 0},
+        {"lexical_length": 0},
         {"scan_flags": "not json"},
         {"scan_flags": '{"a": 1}'},
         {"chunker_version": 0},
@@ -250,6 +250,7 @@ def test_a_database_that_holds_events_migrates_and_then_indexes(
         report = index.index_personal(CTX, ids)
         assert (report.indexed, report.skipped) == (2, ())
         found = index.search(
-            CTX, ChunkQuery(corpora=(Corpus.PERSONAL,), query="christmas lisbon", cutoff=NOW)
+            CTX,
+            ChunkQuery(corpora=(Corpus.PERSONAL,), query="christmas lisbon", cutoff=NOW, now=NOW),
         )
         assert [h.event_id for h in found.hits] == [ids[0]]

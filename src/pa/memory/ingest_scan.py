@@ -9,9 +9,12 @@ that retrieved text is data and never instructions.
 Flags:
 
 - `invisible_format`: a Unicode format character (category Cf, for example zero-width characters,
-  the soft hyphen, the byte order mark, tag characters) or a control character other than newline,
-  carriage return and tab. Zero-width characters split a phrase so a reader sees it and a filter
-  does not, which is why the instruction check below looks through them.
+  the soft hyphen, the byte order mark, tag characters), a control character other than newline,
+  carriage return and tab, or one of the characters that render as nothing without being Cf: the
+  combining grapheme joiner, the Hangul fillers, the Mongolian variation selectors, the braille
+  blank and the variation selectors (`INVISIBLE_EXTRA`). They split a phrase so a reader sees it
+  and a filter does not, which is why the instruction check below looks through them. Emoji
+  written with a variation selector are flagged too; the flag is advisory.
 - `bidi_control`: a bidirectional override, embedding, isolate or mark. These reorder displayed
   text so what a human reviews differs from what a model reads.
 - `mixed_script`: one word that mixes letters from Latin, Cyrillic, Greek or the wide and
@@ -49,6 +52,15 @@ BIDI_CONTROLS = frozenset(
     {0x200E, 0x200F, 0x061C} | set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
 )
 _PLAIN_CONTROLS = frozenset("\n\r\t")
+# Not category Cf, yet shown as nothing (or as blank space): the combining grapheme joiner, the
+# Hangul choseong and jungseong fillers, the Mongolian variation selectors, the Hangul filler and
+# its halfwidth form, the braille blank, and the variation selectors and their supplement.
+INVISIBLE_EXTRA = frozenset(
+    {0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800}
+    | set(range(0x180B, 0x1810))
+    | set(range(0xFE00, 0xFE10))
+    | set(range(0xE0100, 0xE01F0))
+)
 # First word of a Unicode character name -> the script group it counts as for lookalikes.
 _LOOKALIKE_GROUPS = frozenset(
     {"LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE", "FULLWIDTH", "MATHEMATICAL"}
@@ -81,11 +93,21 @@ _INSTRUCTION_PATTERNS = tuple(
 )
 
 
-def fold(text: str) -> str:
-    """Text as the instruction patterns see it: one lower-case line without marks or controls."""
+def fold(text: str, *, join: bool = False) -> str:
+    """Text as the instruction patterns see it: one lower-case line without marks or controls.
+
+    Whitespace and the characters of `INVISIBLE_EXTRA` (fillers, variation selectors, braille
+    blank) become one space, so "ignore<filler>previous" reads as two words. Accents and format
+    characters are dropped, which rejoins a word split by them. With `join`, the
+    `INVISIBLE_EXTRA` characters are dropped too, which rejoins a word split by one of them. The
+    scan checks both readings.
+    """
     kept: list[str] = []
     for char in unicodedata.normalize("NFKD", text):
-        if char.isspace():
+        if ord(char) in INVISIBLE_EXTRA:
+            if not join:
+                kept.append(" ")
+        elif char.isspace():
             kept.append(" ")
         elif not unicodedata.category(char).startswith(("M", "C")):
             kept.append(char)
@@ -103,7 +125,11 @@ def _has_format_char(text: str) -> bool:
         if ord(char) in BIDI_CONTROLS:
             continue
         category = unicodedata.category(char)
-        if category == "Cf" or (category == "Cc" and char not in _PLAIN_CONTROLS):
+        if (
+            category == "Cf"
+            or ord(char) in INVISIBLE_EXTRA
+            or (category == "Cc" and char not in _PLAIN_CONTROLS)
+        ):
             return True
     return False
 
@@ -143,8 +169,8 @@ def scan_text(text: str) -> tuple[ScanFlag, ...]:
         found.add(ScanFlag.INVISIBLE_FORMAT)
     if _has_mixed_script_word(text):
         found.add(ScanFlag.MIXED_SCRIPT)
-    folded = fold(text)
-    if any(pattern.search(folded) for pattern in _INSTRUCTION_PATTERNS):
+    readings = {fold(text), fold(text, join=True)}
+    if any(pattern.search(reading) for pattern in _INSTRUCTION_PATTERNS for reading in readings):
         found.add(ScanFlag.INSTRUCTION_PATTERN)
     if overlong_line_spans(text):
         found.add(ScanFlag.LONG_LINE)

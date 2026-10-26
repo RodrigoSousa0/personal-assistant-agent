@@ -185,7 +185,7 @@ decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
 status = "fixture_done"
 code = ["src/pa/db/migrations/016_retrieval_chunks.sql", "src/pa/memory/chunks.py", "src/pa/memory/ingest_scan.py", "src/pa/memory/chunk_index.py", "src/pa/memory/fusion.py"]
 tests = ["tests/unit/test_chunks.py", "tests/unit/test_ingest_scan.py", "tests/unit/test_fusion.py", "tests/integration/test_chunk_index.py", "tests/integration/test_migration_016.py"]
-gap = "not wired into the context builder and no dense lane (D4.9); integrated-commit verification and security review pending"
+gap = "not wired into the context builder and no dense lane (D4.9); integrated-commit verification pending. Carry into D4.9: treat truncated membership (scan cap) as a degraded result; give an email from-owner role no owner weight unless the connector authenticates it; when wiring, bump the context epoch and delete vectors and caches with the chunks; checkpoint after replacing reference chunks; optionally add a BEFORE INSERT guard against personal chunks of non-retained events"
 
 [tasks."D4.9"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"

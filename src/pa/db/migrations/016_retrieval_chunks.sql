@@ -30,7 +30,9 @@ CREATE TABLE retrieval_chunks (
     text                  TEXT NOT NULL
         CHECK (length(text) BETWEEN 1 AND 16384 AND instr(text, char(0)) = 0),
     content_hash          TEXT NOT NULL CHECK (content_hash GLOB 'sha256:*'),
-    token_count           INTEGER NOT NULL CHECK (token_count >= 1),
+    -- Word count of header plus text: the document length BM25 normalises by. Not a model token
+    -- count and never used to size a prompt.
+    lexical_length        INTEGER NOT NULL CHECK (lexical_length >= 1),
     scan_flags            TEXT NOT NULL DEFAULT '[]'
         CHECK (json_valid(scan_flags) AND json_type(scan_flags) = 'array'),
     chunker_version       INTEGER NOT NULL CHECK (chunker_version >= 1),

@@ -25,7 +25,7 @@ from pa.memory.chunks import (
     build_header,
     chunk_text,
     clean_field,
-    estimate_tokens,
+    estimate_chunk_tokens,
 )
 
 RLO = chr(0x202E)  # right-to-left override
@@ -64,12 +64,12 @@ def test_an_oversized_message_is_split_instead_of_one_huge_chunk() -> None:
 
 def test_a_two_thousand_token_email_splits_into_bounded_overlapping_chunks() -> None:
     text = email()
-    assert 1900 <= estimate_tokens(text) <= 2300
+    assert 1900 <= estimate_chunk_tokens(text) <= 2300
     chunks = chunk_text(text, Structure.DOCUMENT)
     assert len(chunks) >= 8
     assert [c.ordinal for c in chunks] == list(range(len(chunks)))
     # At most 256 tokens each, by the same estimate the chunker uses.
-    assert all(estimate_tokens(c.text) <= CHUNK_TOKENS for c in chunks)
+    assert all(estimate_chunk_tokens(c.text) <= CHUNK_TOKENS for c in chunks)
     for left, right in itertools.pairwise(chunks):
         shared = overlap(left, right)
         # About 32 tokens of overlap, snapped back to a word start, never more than 32.

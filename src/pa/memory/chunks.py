@@ -76,8 +76,13 @@ class ChunkSpan:
     text: str
 
 
-def estimate_tokens(text: str) -> int:
-    """A size estimate (see the module note), at least 1 for non-empty text."""
+def estimate_chunk_tokens(text: str) -> int:
+    """A chunk-size target (see the module note), at least 1 for non-empty text.
+
+    It decides where this index cuts text and nothing else. It is never used for prompt
+    admission: the admission estimate for prompts is `pa.ingest.triage.estimate_tokens`, which
+    counts the full rendered request.
+    """
     return max(1, -(-len(text) // CHARS_PER_TOKEN)) if text else 0
 
 

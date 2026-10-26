@@ -162,8 +162,16 @@ class World:
             ).fetchone()[0]
 
     def query(self, text: str, *corpora: Corpus, **changes: object) -> ChunkQuery:
+        # `now` follows the cutoff unless a test sets it, so an as-of query is also "as of now".
+        cutoff = changes.get("cutoff", LATER)
         return ChunkQuery.model_validate(
-            {"corpora": corpora or (Corpus.PERSONAL,), "query": text, "cutoff": LATER, **changes}
+            {
+                "corpora": corpora or (Corpus.PERSONAL,),
+                "query": text,
+                "cutoff": cutoff,
+                "now": cutoff,
+                **changes,
+            }
         )
 
     def hits(
@@ -620,6 +628,26 @@ def test_an_expired_observation_is_never_returned_and_purge_deletes_it(world: Wo
     assert [r["source_ref"] for r in world.chunks()] == ["offer_2"]
     assert world.fts_matches("fare") == 1
     assert world.index.purge_expired(ctx(), expires + timedelta(hours=1)) == 0
+
+
+def test_an_old_cutoff_cannot_bring_back_an_expired_chunk(world: World) -> None:
+    expires = T0 + timedelta(minutes=30)
+    world.index.index_texts(
+        ctx(),
+        Corpus.OBSERVATION,
+        [world.item("offer_1", "zqxstaleoffer fare", source_kind="offer", expires_at=expires)],
+    )
+    early = T0 + timedelta(minutes=5)
+    assert len(world.hits("zqxstaleoffer", Corpus.OBSERVATION, cutoff=early, now=early)) == 1
+    # Replaying as of an early cutoff, but the request is made after the offer expired.
+    assert world.hits("zqxstaleoffer", Corpus.OBSERVATION, cutoff=early, now=LATER) == []
+    # The cutoff still hides chunks created after it.
+    assert world.hits("zqxstaleoffer", Corpus.OBSERVATION, cutoff=T0 - timedelta(hours=1)) == []
+
+
+def test_now_is_required() -> None:
+    with pytest.raises(ValueError, match="now"):
+        ChunkQuery.model_validate({"corpora": (Corpus.PERSONAL,), "query": "x", "cutoff": LATER})
 
 
 def test_an_expired_reference_chunk_is_excluded_too(world: World) -> None:
