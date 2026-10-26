@@ -182,8 +182,10 @@ tests = ["tests/integration/test_assistant_workflows.py"]
 
 [tasks."D4.8"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
-status = "not_started"
-gap = "retrieval core: corpus model, structure-aware chunker, deterministic contextual headers, ingestion scan, corpus-scoped lexical retrieval with RRF-ready ranking"
+status = "fixture_done"
+code = ["src/pa/db/migrations/016_retrieval_chunks.sql", "src/pa/memory/chunks.py", "src/pa/memory/ingest_scan.py", "src/pa/memory/chunk_index.py", "src/pa/memory/fusion.py"]
+tests = ["tests/unit/test_chunks.py", "tests/unit/test_ingest_scan.py", "tests/unit/test_fusion.py", "tests/integration/test_chunk_index.py", "tests/integration/test_migration_016.py"]
+gap = "not wired into the context builder and no dense lane (D4.9); integrated-commit verification and security review pending"
 
 [tasks."D4.9"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
