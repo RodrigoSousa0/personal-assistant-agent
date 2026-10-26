@@ -154,3 +154,57 @@ expired or revoked; run pa google consent" (also what a Testing-status project c
 seven days, because Google then expires the refresh token); `rate_limited`; `source_unavailable`.
 Nothing retries on its own. To revoke access, remove the app in your Google account and delete the
 four `google_*` entries for service `personal-assistant-agent` in the Credential Manager.
+
+## WhatsApp bridge probe (owner steps, D1.4)
+
+What it does: links one spare test number as a WhatsApp linked device (Neonize), listens
+read-only and reports facts about the connection. It sends nothing: no message, read receipt,
+presence or typing signal. The bridge log stores no message text in this mode. This is not the
+control channel yet; sending to the control chat is disabled until the owner-channel loop (D3.8).
+
+Needs the optional extra and the spare number's phone in hand:
+
+```powershell
+uv sync --locked --extra whatsapp
+uv run pa whatsapp pair
+```
+
+1. `pa whatsapp pair` draws a QR code in the terminal. On the phone: WhatsApp, Linked devices,
+   Link a device, scan it. Use the **spare test number**, never the personal one.
+2. It prints `paired` and a hashed account reference (`acct_...`, never a phone number), then
+   stays up for `--linger-seconds` (default 60). WhatsApp sends the initial history right after
+   linking and never again, so do not interrupt it: the history depth the probe reports comes
+   from this moment. `--timeout-seconds` (default 240) bounds the wait for the scan.
+3. The session is kept by Neonize in `<data_dir>/whatsapp/session.db`. Nothing else reads it. The
+   keyed hash secret is a `whatsapp_id_hash_key` entry for service `personal-assistant-agent` in
+   the Credential Manager; delete both the entry and the `whatsapp` folder to unlink locally, and
+   remove the linked device on the phone.
+4. Run the probe with the phone nearby:
+
+   ```powershell
+   uv run pa probe whatsapp --minutes 30
+   ```
+
+   During the window: send a few known messages to the test number from another phone (note how
+   many), edit and delete one, and toggle the laptop's network off and on once. The probe is
+   passive, so a reconnect only shows up if you cause one. It never starts a pairing: without a
+   session it says to run `pa whatsapp pair`.
+
+What the report holds (written to `<data_dir>/probes`, outside the repository; an `--out` inside
+the working tree is refused): connection, disconnection and reconnect events with times; the
+number of chats seen and, for the busiest 50, a keyed short hash and event counts by kind (live
+and history); whether a history sync arrived, how many conversations and messages it held and
+how far back the oldest message goes; whether the self-chat was seen; the age of the newest live
+message; the duplicate-delivery count (the AD-27 fallback evidence: compare the message counts
+with what you sent); the bridge epoch. Hashes are keyed HMACs with a secret in the keyring, so
+they cannot be turned back into numbers by trying numbers.
+
+Expected failures, typed and without provider text: `source_unavailable` with
+`not_paired` (the session needs a QR: run `pa whatsapp pair`), `logged_out` (the device was
+removed on the phone), `stream_replaced` (the account was opened elsewhere), or a connect
+timeout.
+
+Not yet verified, because it needs the live run: that the session database path works as a
+Windows path, the unit of `Info.Timestamp`, what an edit event holds in `Info.ID`, and whether
+the library sends its own delivery acknowledgements (it is a library behaviour this code cannot
+switch off; the bridge itself sends nothing).

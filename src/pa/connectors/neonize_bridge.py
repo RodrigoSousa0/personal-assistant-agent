@@ -475,20 +475,14 @@ class BridgeLog:
             " GROUP BY chat_ref, kind, origin",
             (since_seq,),
         ).fetchall()
-        by_chat: dict[str, tuple[dict[str, int], dict[str, int], bool]] = {}
+        tallies: dict[str, ChatTally] = {}
         for row in counts:
-            live, history, group = by_chat.setdefault(row["chat_ref"], ({}, {}, False))
-            (live if row["origin"] == Origin.LIVE else history)[row["kind"]] = int(row["n"])
-            by_chat[row["chat_ref"]] = (live, history, group or bool(row["grp"]))
-        chats = tuple(
-            sorted(
-                (
-                    ChatTally(ref, group, live, history)
-                    for ref, (live, history, group) in by_chat.items()
-                ),
-                key=lambda tally: (-tally.total, tally.chat_ref),
+            tally = tallies.setdefault(
+                row["chat_ref"], ChatTally(row["chat_ref"], bool(row["grp"]), {}, {})
             )
-        )
+            side = tally.live if row["origin"] == Origin.LIVE else tally.history
+            side[row["kind"]] = int(row["n"])
+        chats = tuple(sorted(tallies.values(), key=lambda t: (-t.total, t.chat_ref)))
         timeline = tuple(
             (row["kind"], _parse_stamp(row["observed_at"]))
             for row in conn.execute(
@@ -778,7 +772,7 @@ class ParsedHistory:
 def parse_history_event(event: Any, own_jid: str) -> ParsedHistory:
     """The messages of one history-sync chunk, as metadata only. `own_jid` names the owner's
     account, which history does not give as the sender of the owner's own messages."""
-    data = _get(event, "Data")
+    data = _sub(event, "Data")
     if data is None:
         raise ValueError("history sync without data")
     own = own_jid or "self@unknown"
@@ -992,6 +986,7 @@ class NeonizeBridge:
         self._connected = False
         self._started = False
         self._ready = asyncio.Event()
+        self.session_ended = asyncio.Event()  # logged out, replaced or failed: wait no longer
         self._connect_task: asyncio.Future[Any] | None = None
         self._failure: str | None = None
         self._fault: str | None = None
@@ -1079,8 +1074,9 @@ class NeonizeBridge:
         client.on(events.connect_failure, self._connection_handler(LogKind.CONNECT_FAILURE))
         client.on(events.keepalive_timeout, self._connection_handler(LogKind.KEEPALIVE_TIMEOUT))
         client.on(events.keepalive_restored, self._connection_handler(LogKind.KEEPALIVE_RESTORED))
-        if on_qr is not None:
-            client.on_qr(on_qr)
+        # A session that needs a QR is not paired. Only `pair` may show one; anything else
+        # fails at once instead of waiting for a scan that nobody is expecting.
+        client.on_qr(on_qr or self._refuse_qr)
         task = await client.connect()
         if isinstance(task, asyncio.Future):
             self._connect_task = task
@@ -1119,6 +1115,11 @@ class NeonizeBridge:
                 task.cancel()
         self._close_control_feed()
 
+    async def _refuse_qr(self, _client: Any, _payload: bytes) -> None:
+        self._failure = "not_paired"
+        self.session_ended.set()
+        self._ready.set()
+
     def _on_connect_task_done(self, task: asyncio.Future[Any]) -> None:
         if task.cancelled():
             return
@@ -1147,13 +1148,14 @@ class NeonizeBridge:
     def _record_connection(self, kind: LogKind) -> None:
         if kind is LogKind.CONNECTED:
             self._connected = True
+            self._failure = None
             self._ready.set()
         elif kind in _CONNECTION_DOWN:
             self._connected = False
             if kind is not LogKind.DISCONNECTED:
                 self._failure = kind.value  # a category, never provider text
-            if not self._ready.is_set():
-                self._ready.set()
+                self.session_ended.set()  # the library does not recover from these on its own
+            self._ready.set()
         self._append(LogRow(kind, Origin.CONNECTION, self._clock.now()))
 
     async def _on_message(self, _client: Any, event: Any) -> None:

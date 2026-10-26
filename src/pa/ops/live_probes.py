@@ -335,6 +335,22 @@ WHATSAPP_MAX_MINUTES = 240.0
 _DAY_S = 86_400
 
 
+async def _listen(
+    bridge: NeonizeBridge, seconds: float, sleep: Callable[[float], Awaitable[None]]
+) -> None:
+    """Wait out the window, or less if the session ends for good (logged out, replaced)."""
+    window = asyncio.ensure_future(sleep(seconds))
+    ended = asyncio.ensure_future(bridge.session_ended.wait())
+    try:
+        await asyncio.wait({window, ended}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (window, ended):
+            task.cancel()
+        await asyncio.gather(window, ended, return_exceptions=True)
+    if window.done() and not window.cancelled() and window.exception() is not None:
+        window.result()  # the window itself failed: let that surface
+
+
 async def whatsapp_probe(
     bridge: NeonizeBridge,
     *,
@@ -353,7 +369,7 @@ async def whatsapp_probe(
     baseline = bridge.log.last_allocated_seq()
     try:
         await bridge.start(connect_timeout_s=WHATSAPP_CONNECT_TIMEOUT_S)
-        await sleep(minutes * 60)
+        await _listen(bridge, minutes * 60, sleep)
     finally:
         await bridge.stop()
     now = clock.now()
@@ -363,12 +379,13 @@ async def whatsapp_probe(
     oldest = [sync.detail["oldest"] for sync in syncs if sync.detail.get("oldest")]
     oldest_at = min(datetime.fromisoformat(str(stamp)) for stamp in oldest) if oldest else None
     shown = summary.chats[:WHATSAPP_PROBE_CHAT_LIMIT]
+    account = bridge.account_ref()
     report: dict[str, object] = {"probe": "whatsapp", "recorded_at": now.isoformat()}
     report.update(
         minutes=minutes,
         mode=BridgeMode.PROBE.value,
         bridge_epoch=bridge.epoch,
-        account_ref=None if bridge.account_ref() is None else short_ref(str(bridge.account_ref())),
+        account_ref=None if account is None else short_ref(account),
         connection={
             "connected_events": kinds.count(LogKind.CONNECTED),
             "disconnected_events": kinds.count(LogKind.DISCONNECTED),

@@ -753,6 +753,52 @@ def test_the_read_path_holds_a_client_without_any_write_method(tmp_path: Path) -
         bridge.close()
 
 
+@pytest.mark.anyio
+async def test_a_session_that_needs_a_qr_is_not_paired_and_fails_at_once(tmp_path: Path) -> None:
+    client = FakeNeonize(auto_connect=False)
+    client.qr_payload = b"2@would-need-a-scan"
+    clock = VirtualClock(NOW)
+    bridge, _ = make_bridge(tmp_path, client, clock=clock)
+
+    async def never(seconds: float) -> None:
+        raise AssertionError("must not listen on an unpaired session")
+
+    async with asyncio.timeout(5):  # far below the 120 s connect timeout it would otherwise wait
+        report = await run_whatsapp_probe(bridge, minutes=1, clock=clock, sleep=never)
+    bridge.close()
+    assert report["error"] == ErrorCategory.SOURCE_UNAVAILABLE.value
+    assert "not_paired" in str(report["detail"])
+    assert client.stops == 1
+
+
+@pytest.mark.anyio
+async def test_the_probe_stops_listening_when_the_session_ends_for_good(tmp_path: Path) -> None:
+    clock = VirtualClock(NOW)
+    bridge, client = make_bridge(tmp_path, clock=clock)
+
+    async def logged_out_mid_window(seconds: float) -> None:
+        await client.fire(EvLoggedOut, SimpleNamespace())
+        await asyncio.Event().wait()  # would sleep for the whole window
+
+    async with asyncio.timeout(5):
+        report = await run_whatsapp_probe(
+            bridge, minutes=30, clock=clock, sleep=logged_out_mid_window
+        )
+    bridge.close()
+    connection: dict[str, Any] = report["connection"]  # type: ignore[assignment]
+    assert connection["logged_out_events"] == 1 and connection["session_ended"] == "logged_out"
+
+
+@pytest.mark.anyio
+async def test_a_recovered_session_clears_its_failure(tmp_path: Path) -> None:
+    bridge, client = await started(tmp_path)
+    await client.fire(EvConnectFailure, SimpleNamespace())
+    assert bridge.failure == "connect_failure"
+    await client.fire(EvConnected, SimpleNamespace(status=True))
+    assert bridge.failure is None
+    bridge.close()
+
+
 # --- 6: live mode is refused -------------------------------------------------------------------
 
 
@@ -1196,7 +1242,18 @@ def test_history_parsing_gives_counts_and_times_and_skips_unusable_entries() -> 
     assert parsed.detail["messages"] == 2 and parsed.detail["conversations"] == 2
     assert parsed.detail["sync_type"] == "RECENT"
     assert [m.message_id for m in parsed.messages] == ["H1", "H3"]
-    assert repr(parsed.messages[0]).find("text") == -1 or "a" not in repr(parsed.messages[0].text)
+    assert all(m.text == "" for m in parsed.messages)  # history text is never even carried
+
+
+@pytest.mark.anyio
+async def test_a_history_event_without_data_is_malformed_not_an_empty_success(
+    tmp_path: Path,
+) -> None:
+    bridge, client = await started(tmp_path)
+    await client.fire(EvHistory, SimpleNamespace(Data=None))
+    assert bridge.malformed_events == 1
+    assert bridge.log.summary().history_syncs == ()
+    bridge.close()
 
 
 def test_parsed_text_is_kept_out_of_the_repr() -> None:
