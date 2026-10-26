@@ -32,6 +32,16 @@
    URL. The runtime tracks consent age, warns the owner before the 7-day expiry and marks the
    sources stale after it; `pa google consent` renews.
 
+**Update, 27 October (Rodrigo):** there is no spare WhatsApp number.
+
+- **Telegram (official Bot API) is the control channel now.** CLI remains the fallback.
+- **WhatsApp is linked to Rodrigo's main account as a read-only source.** It is used for the probe
+  first, with replies disabled, never as the control channel.
+- **Minimal-reply mode.** Bot-chat content is not end-to-end encrypted, so the Telegram channel
+  offers a mode that sends counts and IDs only.
+- **Telegram pairing** binds one Telegram user ID and one private chat with a one-time code,
+  which implements item 2's pairing ritual for this channel without a schema change (slice D3.13).
+
 ## Adopted improvements
 
 | # | Change | Why |
