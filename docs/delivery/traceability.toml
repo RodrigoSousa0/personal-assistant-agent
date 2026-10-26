@@ -77,9 +77,9 @@ gap = "joint contract/schema review with Andrei; CI is green on both operating s
 
 [tasks."D3.1"]
 status = "partial"
-code = ["src/pa/core/models.py", "src/pa/core/ports.py", "src/pa/db/migrations/013_sync_batches.sql"]
-tests = ["tests/unit/test_sync_contracts.py", "tests/integration/test_migration_013.py"]
-gap = "contract v1.6 and schema done; sync repository (stage/publish CAS) and runner (slice D3.1b)"
+code = ["src/pa/core/models.py", "src/pa/core/ports.py", "src/pa/db/migrations/013_sync_batches.sql", "src/pa/db/sync.py", "src/pa/connectors/sync.py", "src/pa/connectors/fake_provider.py"]
+tests = ["tests/unit/test_sync_contracts.py", "tests/integration/test_migration_013.py", "tests/integration/test_sync_publication.py", "tests/contract/test_sync_runner.py"]
+gap = "contract v1.6, schema, SyncRepository (stage/publish compare-and-set) and SyncRunner done against a fake provider; owner commands (D3.5) and the real Gmail/Calendar adapters (D3.3, D3.4) remain; deferred: quarantine of poison batches with conflicting content (such a batch stays COMPLETE and fails again on every run); a bound for empty non-final pages that loop; returning the receipt when materialize_jobs fails after publication; counting repeated expiries during a rebuild"
 
 [tasks."D3.2"]
 status = "partial"

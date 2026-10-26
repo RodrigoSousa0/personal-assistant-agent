@@ -12,6 +12,7 @@ from types import TracebackType
 from pa.db.connection import Database
 from pa.db.jobs import JobRepository
 from pa.db.repositories import ConnectionRepository, EventRepository
+from pa.db.sync import SyncRepository
 from pa.db.writer import Writer
 
 
@@ -21,6 +22,7 @@ class Store:
         self.connections = ConnectionRepository(db)
         self.events = EventRepository(db)
         self.jobs = JobRepository(db)
+        self.sync = SyncRepository(db, self.events)
 
     @property
     def writer(self) -> Writer:
