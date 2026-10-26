@@ -53,8 +53,9 @@ G1 and G2 pass as fixture replays only; G3–G6 not started.
 the PR head passed hosted CI on Windows and Ubuntu (run 40246134909) and, locally, 1,822 offline and
 6 local-model tests. The merged commit differs from that head only in this ledger; on it,
 ruff, format, pyright and plan integrity passed locally and hosted CI reruns the offline
-suite. The **local-model rerun on merged `main` is pending**: Rodrigo paused GPU use on
-26 October before it ran. Hosted Windows CI had been flaky on real-Edge tests because a 1 s per-step page limit is
+suite. **Merged `main` (`7de5a75`) verified 26 October:** hosted CI run 40251032107 green
+(Windows 1,822 passed / 1 skipped; Ubuntu 1,798 passed / 25 platform skips; hygiene), and the
+local-model suite **6 passed** with `pa doctor --load` ready (100% GPU). Hosted Windows CI had been flaky on real-Edge tests because a 1 s per-step page limit is
 tight for the runner; the production limits are now named constants, and tests raise them only
 when `CI=true`. **Andrei's review of the D3/D6/D8/D9 parts implemented for him is still pending**:
 merging does not make those packages `verified`.
