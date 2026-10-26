@@ -26,9 +26,9 @@ tests = ["tests/contract/test_mcp_smoke.py", "tests/unit/test_agent_smoke.py", "
 
 [tasks."D1.3"]
 status = "partial"
-code = ["src/pa/ops/probes.py"]
+code = ["src/pa/ops/probes.py", "src/pa/ops/probe_samples.py", "src/pa/app.py", "models/Modelfile.4k"]
 tests = ["tests/unit/test_probes.py"]
-gap = "vision samples, 4k/8k comparison, embedding model comparison for the dense lane (GPU)"
+gap = "the vision, contexts (4k/8k) and embeddings probes exist and are tested offline against a fake Ollama; they have not been run on the GPU, so no vision accuracy, 4k/8k truncation or embedding recall is measured yet (orchestrator runs `pa probe vision|contexts|embeddings`)"
 
 [tasks."D1.4"]
 status = "owner_gate"

@@ -17,7 +17,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from pa.connectors import gmail_http
+from pa import app
+from pa.connectors import gmail_http, google_auth
 from pa.connectors.calendar import (
     CalendarAdapter,
     CalendarBadRequest,
@@ -42,6 +43,7 @@ from pa.core.models import (
     SyncMode,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.ops import live_probes
 from pa.ops.live_probes import calendar_probe, gmail_probe, run_live_probe
 
 pytestmark = pytest.mark.anyio
@@ -696,7 +698,10 @@ async def test_the_gmail_probe_reports_facts_and_no_content() -> None:
         assert marker not in text
     assert report["probe"] == "gmail"
     assert report["granted_scopes"] == sorted(SCOPES)
-    assert report["mailbox_hash"] == payload_hash(MAILBOX)
+    # no account identifier of any kind, not even a hash (an address hash is guessable)
+    assert "mailbox_hash" not in report
+    assert payload_hash(MAILBOX) not in text
+    assert not any("hash" in key for key in report)
     assert report["pages_read"] == 2
     assert report["messages_counted"] == 2
     assert report["last_page_reached"] is True
@@ -757,7 +762,9 @@ async def test_the_calendar_probe_reports_facts_and_no_content() -> None:
     for marker in MARKERS:
         assert marker not in text
     assert report["probe"] == "calendar"
-    assert report["calendar_hash"] == payload_hash(MAILBOX)
+    assert "calendar_hash" not in report
+    assert payload_hash(MAILBOX) not in text
+    assert not any("hash" in key for key in report)
     assert report["pages_read"] == 1
     assert report["events_counted"] == 3
     assert report["last_page_reached"] is True
@@ -849,40 +856,98 @@ async def test_run_live_probe_turns_a_revoked_consent_into_an_error_entry() -> N
     assert set(report) == {"probe", "recorded_at", "error", "detail"}
 
 
-def test_the_probe_command_prints_the_report_and_signals_failure(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from pa import app
-    from pa.connectors import google_auth
-    from pa.ops import live_probes
+# --- where reports go: outside the repository ----------------------------------------------------
 
-    async def failing(name: str, store: object, **kwargs: object) -> dict[str, object]:
-        return {
-            "probe": name,
-            "recorded_at": NOW.isoformat(),
-            "error": "permission_denied",
-            "detail": "x",
-        }
+
+def repo_root() -> Path:
+    return Path(live_probes.__file__).resolve().parents[3]
+
+
+def stub_probe(monkeypatch: pytest.MonkeyPatch, report: dict[str, object]) -> list[str]:
+    calls: list[str] = []
+
+    async def fake(name: str, store: object, **kwargs: object) -> dict[str, object]:
+        calls.append(name)
+        return {"probe": name, "recorded_at": NOW.isoformat(), **report}
 
     monkeypatch.setattr(google_auth, "_open_store", consented_store)
-    monkeypatch.setattr(live_probes, "run_live_probe", failing)
+    monkeypatch.setattr(live_probes, "run_live_probe", fake)
+    return calls
+
+
+def test_a_failed_probe_is_printed_and_not_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
+    stub_probe(monkeypatch, {"error": "permission_denied", "detail": "x"})
     assert app.main(["probe", "gmail"]) == 1
     assert json.loads(capsys.readouterr().out)["error"] == "permission_denied"
+    assert not (tmp_path / "probes").exists()  # an error never replaces the day's good report
 
 
-def test_the_probe_command_writes_a_report_file(
+def test_the_default_report_folder_is_the_data_dir_not_the_repository(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
+    stub_probe(monkeypatch, {"pages_read": 1})
+    assert app.main(["probe", "gmail"]) == 0
+    written = tmp_path / "probes" / "gmail-2026-10-26.json"
+    assert json.loads(written.read_text(encoding="utf-8"))["pages_read"] == 1
+    assert repo_root() not in written.resolve().parents
+    assert "wrote" in capsys.readouterr().out
+
+
+def test_an_explicit_out_outside_the_repository_is_used(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from pa import app
-    from pa.connectors import google_auth
-    from pa.ops import live_probes
-
-    async def fine(name: str, store: object, **kwargs: object) -> dict[str, object]:
-        return {"probe": name, "recorded_at": NOW.isoformat(), "pages_read": 1}
-
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "data"))
+    stub_probe(monkeypatch, {"pages_read": 1})
     out = tmp_path / "reports"
-    monkeypatch.setattr(google_auth, "_open_store", consented_store)
-    monkeypatch.setattr(live_probes, "run_live_probe", fine)
     assert app.main(["probe", "calendar", "--out", str(out)]) == 0
-    written = json.loads((out / "calendar-2026-10-26.json").read_text(encoding="utf-8"))
-    assert written["pages_read"] == 1
+    assert (out / "calendar-2026-10-26.json").is_file()
+    assert not (tmp_path / "data" / "probes").exists()
+
+
+@pytest.mark.parametrize("inside", ["docs/probes", "docs/probes/sub", "."])
+def test_an_out_inside_the_repository_is_refused_before_anything_runs(
+    inside: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
+    calls = stub_probe(monkeypatch, {"pages_read": 1})
+    target = repo_root() / inside
+    existed = target.exists()
+    assert app.main(["probe", "gmail", "--out", str(target)]) == 1
+    assert "invalid_input" in capsys.readouterr().out
+    assert calls == []  # no keyring read, no network
+    assert target.exists() == existed
+    assert not list((repo_root() / "docs" / "probes").glob("gmail-*.json"))
+
+
+def test_a_relative_out_that_resolves_into_the_repository_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(repo_root())
+    with pytest.raises(PaError) as caught:
+        live_probes.ensure_outside_repository(Path("docs/probes"))
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_an_out_inside_any_other_git_working_tree_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "clone" / ".git").mkdir(parents=True)
+    with pytest.raises(PaError) as caught:
+        live_probes.ensure_outside_repository(tmp_path / "clone" / "reports")
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    # a worktree's `.git` is a file, not a folder
+    (tmp_path / "wt").mkdir()
+    (tmp_path / "wt" / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+    with pytest.raises(PaError):
+        live_probes.ensure_outside_repository(tmp_path / "wt" / "x")
+
+
+def test_gitignore_keeps_live_probe_reports_out_as_a_second_guard() -> None:
+    lines = (repo_root() / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "docs/probes/gmail-*.json" in lines
+    assert "docs/probes/calendar-*.json" in lines

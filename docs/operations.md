@@ -128,14 +128,20 @@ passes, so the probes store no message or event text anywhere.
    scopes (for example because you unticked one on the consent screen, or a write scope appears).
    If that happens, remove the app's access at your Google account's third-party access page and
    consent again.
-7. Run the probes (no Ollama or GPU involved; add `--out docs/probes` to write the JSON file):
+7. Run the probes (no Ollama or GPU involved):
 
    ```powershell
    uv run pa probe gmail
    uv run pa probe calendar
    ```
 
-What the report holds: granted scopes; a hash of the mailbox or calendar ID; items counted in the
+   A successful run writes its JSON report to `<data_dir>/probes` (outside the repository) and
+   prints it. `--out <folder>` picks another folder, but one inside the repository working tree is
+   refused, and `docs/probes/gmail-*.json` and `docs/probes/calendar-*.json` are git-ignored as a
+   second guard. A failed run is printed and not written.
+
+What the report holds: granted scopes (no account identifier, not even a hash: a hash of an
+address is guessable); items counted in the
 first two pages (Gmail pages are 25 messages to bound the fetches); whether an incremental token
 was obtained; the deliberate expired-cursor check (`history_expired` for Gmail `startHistoryId=1`,
 `sync_token_expired` for a made-up Calendar sync token; `no_error` means the provider still

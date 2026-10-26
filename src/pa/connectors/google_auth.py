@@ -31,7 +31,7 @@ import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Protocol, cast
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -58,6 +58,7 @@ REFRESH_TOKEN_KEY = "google_refresh_token"  # noqa: S105  # pragma: allowlist se
 GRANTED_SCOPES_KEY = "google_granted_scopes"
 
 CONSENT_TIMEOUT_S = 180.0
+HANDLER_TIMEOUT_S = 5
 _REQUEST_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 _EXPIRY_MARGIN = timedelta(seconds=60)
 _CODE_MAX_CHARS = 2048
@@ -337,6 +338,14 @@ class GoogleTokenSource:
             return self._scopes
         return frozenset(_scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or ())
 
+    def _forget_grant(self) -> None:
+        self.invalidate()
+        self._scopes = None
+        # Deleting is best effort: the permission error that follows is raised either way.
+        for key in (REFRESH_TOKEN_KEY, GRANTED_SCOPES_KEY):
+            with contextlib.suppress(PaError):
+                self._store.delete(key)
+
     def invalidate(self) -> None:
         self._token = None
         self._expires_at = None
@@ -367,7 +376,13 @@ class GoogleTokenSource:
             raise _token_failure(response, refreshing=True)
         reply = _parse_token_reply(response)
         granted = _scopes_of(reply.scope)
-        if granted is not None:  # Google states the grant on every refresh; verify it each time
+        # A refresh reply may omit `scope`. Then the grant verified at consent is the best
+        # evidence there is, so `scopes` keeps returning the stored value.
+        if granted is not None:
+            if granted - set(GOOGLE_SCOPES):
+                # An over-scoped grant (a write scope above all) must not be usable again, by
+                # this process or the next one.
+                self._forget_grant()
             self._scopes = frozenset(check_granted_scopes(granted))
         self._token = reply.access_token
         self._expires_at = now + timedelta(seconds=reply.expires_in)
@@ -409,9 +424,13 @@ def build_authorization_url(
     return f"{AUTH_URL}?{query}"
 
 
-class _CallbackServer(HTTPServer):
+class _CallbackServer(ThreadingHTTPServer):
     """A one-shot loopback listener. Only a callback that carries the expected state counts, so
-    a stray or forged request to the port can neither end the wait nor inject a code."""
+    a stray or forged request to the port can neither end the wait nor inject a code. Each
+    request runs on its own daemon thread, so a connection that stays silent cannot hold up
+    the real callback or the shutdown."""
+
+    daemon_threads = True
 
     def __init__(self, state: str) -> None:
         super().__init__(("127.0.0.1", 0), _CallbackHandler)
@@ -436,6 +455,10 @@ class _CallbackServer(HTTPServer):
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
+    # A client that connects and sends nothing is dropped after this many seconds instead of
+    # holding its thread (and, on shutdown, the process) indefinitely.
+    timeout = HANDLER_TIMEOUT_S
+
     def log_message(self, format: str, *args: object) -> None:  # signature of the base class
         """The default logs the request line, which holds the authorization code."""
 

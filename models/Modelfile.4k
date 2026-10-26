@@ -1,0 +1,10 @@
+# 4k-context twin of models/Modelfile, used only by `pa probe contexts` (D1.3) to reproduce and
+# measure the silent truncation of a 4,096-token context against the 8k agent model. The agent
+# never runs on it (architecture rule H-1).
+#
+# Same base as models/Modelfile: qwen3.5:4b, Ollama digest d8b0f5e9760c (Apache-2.0).
+#
+# Build:  ollama create pa-qwen3.5-4b:4k -f models/Modelfile.4k
+# Verify: ollama show pa-qwen3.5-4b:4k   (parameters must list num_ctx 4096)
+FROM qwen3.5:4b
+PARAMETER num_ctx 4096

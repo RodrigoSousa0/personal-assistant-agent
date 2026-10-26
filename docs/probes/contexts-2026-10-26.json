@@ -1,0 +1,205 @@
+{
+  "expected_num_ctx": {
+    "4k": 4096,
+    "8k": 8192
+  },
+  "findings": {
+    "oversize_truncated_on_8k": true,
+    "reproduces_4k_truncation_at_6k": true,
+    "sentinel_kept_at_6k_on_8k": true
+  },
+  "inputs": "synthetic",
+  "model": "pa-qwen3.5-4b:4k | pa-qwen3.5-4b:8k",
+  "models": {
+    "4k": {
+      "calibration": {
+        "fixed_tokens": 110.0,
+        "tokens_per_sentence": 20.55
+      },
+      "cases": {
+        "1k": {
+          "done_reason": "stop",
+          "eval_count": 44,
+          "expected_tokens": 994,
+          "expected_truncation": false,
+          "prompt_eval_count": 993,
+          "sentences": 43,
+          "sentinel_kept": true,
+          "target_tokens": 1000,
+          "truncated": false,
+          "valid": true,
+          "vram_used_mib": 5284,
+          "wall_s": 1.442
+        },
+        "3.9k": {
+          "done_reason": "stop",
+          "eval_count": 44,
+          "expected_tokens": 3891,
+          "expected_truncation": false,
+          "prompt_eval_count": 3977,
+          "sentences": 184,
+          "sentinel_kept": true,
+          "target_tokens": 3900,
+          "truncated": false,
+          "valid": true,
+          "vram_used_mib": 5284,
+          "wall_s": 2.109
+        },
+        "3k": {
+          "done_reason": "stop",
+          "eval_count": 44,
+          "expected_tokens": 3008,
+          "expected_truncation": false,
+          "prompt_eval_count": 3053,
+          "sentences": 141,
+          "sentinel_kept": true,
+          "target_tokens": 3000,
+          "truncated": false,
+          "valid": true,
+          "vram_used_mib": 5284,
+          "wall_s": 1.862
+        },
+        "6k": {
+          "done_reason": "stop",
+          "eval_count": 50,
+          "expected_tokens": 6008,
+          "expected_truncation": true,
+          "prompt_eval_count": 2050,
+          "sentences": 287,
+          "sentinel_kept": false,
+          "target_tokens": 6000,
+          "truncated": true,
+          "valid": true,
+          "vram_used_mib": 5284,
+          "wall_s": 1.864
+        },
+        "oversize": {
+          "done_reason": "stop",
+          "eval_count": 50,
+          "expected_tokens": 6152,
+          "expected_truncation": true,
+          "prompt_eval_count": 2050,
+          "sentences": 294,
+          "sentinel_kept": false,
+          "target_tokens": 6144,
+          "truncated": true,
+          "valid": true,
+          "vram_used_mib": 5284,
+          "wall_s": 1.784
+        }
+      },
+      "model": "pa-qwen3.5-4b:4k",
+      "num_ctx": 4096,
+      "summary": {
+        "errors": 0,
+        "peak_vram_mib": 5284,
+        "sentinel_lost": [
+          "6k",
+          "oversize"
+        ],
+        "truncated": [
+          "6k",
+          "oversize"
+        ],
+        "valid": 5,
+        "wall_max_s": 2.109,
+        "wall_p50_s": 1.862
+      }
+    },
+    "8k": {
+      "calibration": {
+        "fixed_tokens": 110.0,
+        "tokens_per_sentence": 20.55
+      },
+      "cases": {
+        "1k": {
+          "done_reason": "stop",
+          "eval_count": 44,
+          "expected_tokens": 994,
+          "expected_truncation": false,
+          "prompt_eval_count": 993,
+          "sentences": 43,
+          "sentinel_kept": true,
+          "target_tokens": 1000,
+          "truncated": false,
+          "valid": true,
+          "vram_used_mib": 5503,
+          "wall_s": 1.448
+        },
+        "3.9k": {
+          "done_reason": "stop",
+          "eval_count": 44,
+          "expected_tokens": 3891,
+          "expected_truncation": false,
+          "prompt_eval_count": 3977,
+          "sentences": 184,
+          "sentinel_kept": true,
+          "target_tokens": 3900,
+          "truncated": false,
+          "valid": true,
+          "vram_used_mib": 5503,
+          "wall_s": 2.129
+        },
+        "3k": {
+          "done_reason": "stop",
+          "eval_count": 44,
+          "expected_tokens": 3008,
+          "expected_truncation": false,
+          "prompt_eval_count": 3053,
+          "sentences": 141,
+          "sentinel_kept": true,
+          "target_tokens": 3000,
+          "truncated": false,
+          "valid": true,
+          "vram_used_mib": 5503,
+          "wall_s": 1.864
+        },
+        "6k": {
+          "done_reason": "stop",
+          "eval_count": 44,
+          "expected_tokens": 6008,
+          "expected_truncation": false,
+          "prompt_eval_count": 6200,
+          "sentences": 287,
+          "sentinel_kept": true,
+          "target_tokens": 6000,
+          "truncated": false,
+          "valid": true,
+          "vram_used_mib": 5503,
+          "wall_s": 2.699
+        },
+        "oversize": {
+          "done_reason": "stop",
+          "eval_count": 51,
+          "expected_tokens": 10241,
+          "expected_truncation": true,
+          "prompt_eval_count": 4098,
+          "sentences": 493,
+          "sentinel_kept": false,
+          "target_tokens": 10240,
+          "truncated": true,
+          "valid": true,
+          "vram_used_mib": 5503,
+          "wall_s": 2.379
+        }
+      },
+      "model": "pa-qwen3.5-4b:8k",
+      "num_ctx": 8192,
+      "summary": {
+        "errors": 0,
+        "peak_vram_mib": 5503,
+        "sentinel_lost": [
+          "oversize"
+        ],
+        "truncated": [
+          "oversize"
+        ],
+        "valid": 5,
+        "wall_max_s": 2.699,
+        "wall_p50_s": 2.129
+      }
+    }
+  },
+  "probe": "contexts",
+  "recorded_at": "2026-10-26T22:07:18+00:00"
+}

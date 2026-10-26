@@ -1,15 +1,19 @@
 """Owner-present read-only probes for Gmail and Calendar (D1.4; H-4 egress, H-7 scopes).
 
 `pa probe gmail` and `pa probe calendar` run the real adapters against the real accounts and
-report facts about the connection: the granted scopes, a hash of the mailbox or calendar ID, how
+report facts about the connection: the granted scopes, how
 many items the first two pages hold, whether an incremental token was obtained, whether the
 provider's expired-cursor answer maps to the typed signal, how long a page took and how old the
 newest item is.
 
 Nothing about the content survives. Each probe stages into a throwaway in-memory `SyncBatch`,
 counts and measures, then drops the events: no subject, body, sender, summary, address or ID
-reaches the report, a file or a database. Personal mode stays refused until encryption passes, so
-storing synced content is out of scope here by design.
+reaches the report, a file or a database. The report carries no account identifier either: a
+plain hash of an address is guessable, so none is written. Personal mode stays refused until
+encryption passes, so storing synced content is out of scope here by design.
+
+Reports are written outside the repository (`<data_dir>/probes`) and an `--out` inside the working
+tree is refused.
 """
 
 from __future__ import annotations
@@ -28,7 +32,6 @@ from pa.connectors.calendar_http import HttpCalendarApi
 from pa.connectors.gmail import GmailAdapter, GmailHistoryExpired, GmailMessageList
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import GoogleTokenSource, build_google_client
-from pa.core.canonical import payload_hash
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import BatchId, ConnectionId, OwnerId, new_id
 from pa.core.models import (
@@ -174,7 +177,6 @@ async def gmail_probe(
     )
     tally = await _first_pages(adapter, lambda staged: staged.event.source_created_at, timer)
     report.update(
-        mailbox_hash=payload_hash(profile.email_address),
         pages_read=tally.pages,
         messages_counted=tally.items,
         last_page_reached=tally.last_page_reached,
@@ -209,7 +211,6 @@ async def calendar_probe(
     adapter = CalendarAdapter(api, CALENDAR_ID, principal=identity, now=clock.now)
     tally = await _first_pages(adapter, lambda staged: staged.event.source_revision_at, timer)
     report.update(
-        calendar_hash=payload_hash(identity),
         pages_read=tally.pages,
         events_counted=tally.items,
         last_page_reached=tally.last_page_reached,
@@ -271,19 +272,46 @@ async def run_live_probe(
             }
 
 
-def run_live_probe_command(name: str, out: Path | None, emit: Callable[[str], None]) -> int:
-    """`pa probe gmail|calendar`. The report holds no content, so it is safe to print or write."""
+def _repo_root() -> Path:
+    """The working tree this code runs from (src/pa/ops/live_probes.py is three levels down)."""
+    return Path(__file__).resolve().parents[3]
+
+
+def ensure_outside_repository(out: Path) -> Path:
+    """Refuse an output folder inside any git working tree.
+
+    Two checks, because neither alone is enough: the tree this module was loaded from (also covers
+    a worktree whose `.git` is a file) and any ancestor of `out` that holds a `.git` entry.
+    """
+    resolved = out.expanduser().resolve()
+    candidates = [resolved, *resolved.parents]
+    inside_this_tree = _repo_root() in candidates
+    inside_a_tree = any((folder / ".git").exists() for folder in candidates)
+    if inside_this_tree or inside_a_tree:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            "live probe reports must stay outside the repository; choose another --out folder",
+        )
+    return resolved
+
+
+def run_live_probe_command(
+    name: str, out: Path | None, default_out: Path, emit: Callable[[str], None]
+) -> int:
+    """`pa probe gmail|calendar`. The report holds no content and no account identifier. It is
+    written to `out`, or to `default_out` (`<data_dir>/probes`), never into the repository. A
+    failed probe is printed but not written, so it cannot replace the day's good report."""
     from pa.connectors.google_auth import _open_store
     from pa.ops.probes import write_report
 
     try:
+        folder = ensure_outside_repository(out if out is not None else default_out)
         store = _open_store()
     except PaError as exc:
         emit(str(exc))
         return 1
     report = asyncio.run(run_live_probe(name, store))
-    if out is not None:
-        emit(f"wrote {write_report(report, out)}")
-    else:
-        emit(json.dumps(report, indent=2, sort_keys=True))
+    if "error" not in report:
+        emit(f"wrote {write_report(report, folder)}")
+    emit(json.dumps(report, indent=2, sort_keys=True))
     return 1 if "error" in report else 0

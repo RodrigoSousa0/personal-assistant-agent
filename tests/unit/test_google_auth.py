@@ -11,6 +11,8 @@ import base64
 import hashlib
 import http.client
 import json
+import socket
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -418,6 +420,64 @@ async def test_consent_without_an_imported_client_says_how_to_import() -> None:
     assert browser.urls == []  # no browser is opened without a client
 
 
+def test_the_callback_handler_drops_a_silent_connection_after_five_seconds() -> None:
+    assert google_auth._CallbackHandler.timeout == 5  # pins the documented bound
+
+
+async def test_a_silent_local_connection_neither_blocks_the_callback_nor_the_timeout() -> None:
+    """A socket that connects and sends nothing must not hold up the real callback."""
+    endpoint, silent = TokenEndpoint(), []
+
+    def opener(url: str) -> bool:
+        params = url_params(url)
+        parts = urlsplit(params["redirect_uri"])
+        sock = socket.create_connection((parts.hostname or "", parts.port or 0), timeout=5)
+        silent.append(sock)  # stays open and silent for the whole test
+        callback(params["redirect_uri"], f"code=after-silence&state={params['state']}")
+        return True
+
+    try:
+        started = time.monotonic()
+        await run_consent(
+            seeded_store(),
+            transport=endpoint.transport,
+            opener=opener,
+            timeout_s=5.0,
+            clock=VirtualClock(NOW),
+        )
+        assert time.monotonic() - started < 4  # not delayed by the 5 s handler timeout
+    finally:
+        for sock in silent:
+            sock.close()
+    assert endpoint.form()["code"] == "after-silence"
+
+
+async def test_a_silent_connection_still_gives_the_typed_timeout_without_hanging() -> None:
+    silent: list[socket.socket] = []
+
+    def opener(url: str) -> bool:
+        parts = urlsplit(url_params(url)["redirect_uri"])
+        silent.append(socket.create_connection((parts.hostname or "", parts.port or 0), timeout=5))
+        return True
+
+    try:
+        started = time.monotonic()
+        with pytest.raises(PaError) as caught:
+            await run_consent(
+                seeded_store(),
+                transport=TokenEndpoint().transport,
+                opener=opener,
+                timeout_s=0.4,
+                clock=VirtualClock(NOW),
+            )
+        assert time.monotonic() - started < 4  # shutdown did not wait for the silent socket
+    finally:
+        for sock in silent:
+            sock.close()
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "timed out" in str(caught.value)
+
+
 async def test_a_failing_opener_does_not_end_the_wait() -> None:
     """A browser that cannot be started must not lose a consent the owner completes by hand."""
     endpoint = TokenEndpoint()
@@ -546,6 +606,63 @@ async def test_a_refresh_that_grants_a_write_scope_is_refused() -> None:
     with pytest.raises(PaError) as caught:
         await source.access_token()
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+
+
+async def test_a_refresh_without_a_scope_field_keeps_the_scopes_verified_at_consent() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"access_token": ACCESS_TOKEN, "expires_in": 3599})
+
+    store = refresh_store()
+    source, _ = source_with(handler, store=store)
+    assert await source.access_token() == ACCESS_TOKEN
+    assert source.scopes == frozenset(GOOGLE_SCOPES)  # the consent-time grant, not a guess
+    assert store.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN
+
+
+async def test_an_over_scoped_refresh_deletes_the_stored_grant() -> None:
+    """A write scope on a refresh reply means the grant can no longer be trusted, so the refresh
+    token is removed and neither this process nor the next can use it again."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "access_token": ACCESS_TOKEN,
+                "expires_in": 3599,
+                "scope": f"{GMAIL_SCOPE} {CALENDAR_SCOPE} {WRITE_SCOPE}",
+            },
+        )
+
+    store = refresh_store()
+    source, _ = source_with(handler, store=store)
+    with pytest.raises(PaError) as caught:
+        await source.access_token()
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert store.get(REFRESH_TOKEN_KEY) is None
+    assert store.get(GRANTED_SCOPES_KEY) is None
+    assert store.get(CLIENT_SECRET_KEY) == CLIENT_SECRET  # only the grant goes
+    # the over-scoped access token was not kept, and a second try cannot refresh at all
+    with pytest.raises(PaError) as again:
+        await source.access_token()
+    assert "pa google consent" in str(again.value)
+    assert len(seen) == 1
+
+
+async def test_a_missing_scope_on_refresh_is_refused_but_keeps_the_token() -> None:
+    """Fewer scopes is not more power: the grant stays, the probe just cannot run."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"access_token": ACCESS_TOKEN, "expires_in": 3599, "scope": GMAIL_SCOPE}
+        )
+
+    store = refresh_store()
+    source, _ = source_with(handler, store=store)
+    with pytest.raises(PaError):
+        await source.access_token()
+    assert store.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN
 
 
 async def test_refresh_without_stored_consent_says_to_consent() -> None:

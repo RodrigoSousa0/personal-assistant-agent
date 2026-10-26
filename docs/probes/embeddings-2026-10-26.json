@@ -1,0 +1,197 @@
+{
+  "dimension": 768,
+  "expected_num_ctx": 8192,
+  "generator_model": "pa-qwen3.5-4b:8k",
+  "gpu_before_embedding": {
+    "temp_c": 53,
+    "util_pct": 11,
+    "vram_total_mib": 8188,
+    "vram_used_mib": 5620
+  },
+  "inputs": "synthetic",
+  "latency": {
+    "batches": [
+      {
+        "kind": "documents",
+        "size": 50,
+        "vram": 5617,
+        "wall_s": 0.841
+      },
+      {
+        "kind": "documents",
+        "size": 50,
+        "vram": 5617,
+        "wall_s": 0.578
+      },
+      {
+        "kind": "documents",
+        "size": 50,
+        "vram": 5617,
+        "wall_s": 0.489
+      },
+      {
+        "kind": "documents",
+        "size": 50,
+        "vram": 5617,
+        "wall_s": 0.541
+      },
+      {
+        "kind": "queries",
+        "size": 20,
+        "vram": 5617,
+        "wall_s": 13.681
+      }
+    ],
+    "max_s": 13.681,
+    "ms_per_text": 73.32,
+    "p50_s": 0.578
+  },
+  "model": "nomic-embed-text",
+  "peak_vram_mib": 5620,
+  "per_query": [
+    {
+      "query_id": "q01",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q02",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q03",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q04",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q05",
+      "recall_at_10": 0.2,
+      "recall_at_5": 0.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q06",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q07",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q08",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q09",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q10",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q11",
+      "recall_at_10": 1.0,
+      "recall_at_5": 0.8,
+      "relevant": 5
+    },
+    {
+      "query_id": "q12",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q13",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q14",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q15",
+      "recall_at_10": 1.0,
+      "recall_at_5": 0.8,
+      "relevant": 5
+    },
+    {
+      "query_id": "q16",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q17",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q18",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q19",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    },
+    {
+      "query_id": "q20",
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "relevant": 5
+    }
+  ],
+  "prefixes": {
+    "document": "search_document: ",
+    "documented": true,
+    "query": "search_query: "
+  },
+  "probe": "embeddings",
+  "queries": 20,
+  "recall_at_10": 0.96,
+  "recall_at_5": 0.93,
+  "recorded_at": "2026-10-26T22:09:31+00:00",
+  "residency": {
+    "both_resident": true,
+    "resident": [
+      {
+        "gpu_fraction": 1.0,
+        "model": "nomic-embed-text:latest"
+      },
+      {
+        "gpu_fraction": 1.0,
+        "model": "pa-qwen3.5-4b:8k"
+      }
+    ]
+  },
+  "windows": 200
+}

@@ -55,9 +55,12 @@ from pa.ops.doctor import (
 )
 from pa.ops.fixture import fixture_replay_lock
 from pa.ops.probes import (
+    context_compare_probe,
     context_probe,
+    embeddings_probe,
     runtime_probe,
     thinking_probe,
+    vision_probe,
     workload_probe,
     write_report,
 )
@@ -67,7 +70,7 @@ NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
     " through status, enters the recovery fence; that is intended."
 )
-PROBES = ("runtime", "context", "thinking", "workload")
+PROBES = ("runtime", "context", "thinking", "workload", "vision", "contexts", "embeddings")
 LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model involved
 
 
@@ -90,6 +93,11 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument(
         "--minutes", type=float, default=30.0, help="duration of the workload probe (D1.3)"
     )
+    probe.add_argument(
+        "--model", help="Ollama model for the vision (default: agent) or embeddings probe"
+    )
+    probe.add_argument("--model-4k", help="the 4k-context model of the contexts probe")
+    probe.add_argument("--model-8k", help="the 8k-context model of the contexts probe")
 
     google = commands.add_parser("google", help="Google OAuth for the read-only probes (D1.4)")
     google_commands = google.add_subparsers(dest="google_command", required=True)
@@ -301,15 +309,25 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
         )
 
 
-def _probe(settings: Settings, name: str, runs: int, minutes: float) -> dict[str, object]:
+def _probe(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
     with httpx.Client(base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S) as client:
-        if name == "workload":
-            return workload_probe(client, settings, minutes=minutes)
-        if name == "runtime":
-            return runtime_probe(client, settings)
-        if name == "context":
-            return context_probe(client, settings)
-        return thinking_probe(client, settings, runs=runs)
+        match args.name:
+            case "workload":
+                return workload_probe(client, settings, minutes=args.minutes)
+            case "runtime":
+                return runtime_probe(client, settings)
+            case "context":
+                return context_probe(client, settings)
+            case "vision":
+                return vision_probe(client, settings, model=args.model)
+            case "contexts":
+                return context_compare_probe(
+                    client, settings, model_4k=args.model_4k, model_8k=args.model_8k
+                )
+            case "embeddings":
+                return embeddings_probe(client, settings, model=args.model)
+            case _:
+                return thinking_probe(client, settings, runs=args.runs)
 
 
 def run_recovery(args: argparse.Namespace) -> int:
@@ -413,11 +431,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pa.connectors.google_auth import run_google_command
 
         return run_google_command(args, print)
+    settings = Settings()
     if args.command == "probe" and args.name in LIVE_PROBES:
         from pa.ops.live_probes import run_live_probe_command
 
-        return run_live_probe_command(args.name, args.out, print)
-    settings = Settings()
+        return run_live_probe_command(args.name, args.out, settings.data_dir / "probes", print)
     if args.command == "doctor":
         checks = run_checks(settings, load=args.load)
         print(format_report(checks))
@@ -427,7 +445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if host.status is Status.FAIL:
             print(host.detail)
             return 1
-        report = _probe(settings, args.name, args.runs, args.minutes)
+        report = _probe(settings, args)
         if args.out is not None:
             print(f"wrote {write_report(report, args.out)}")
         else:
