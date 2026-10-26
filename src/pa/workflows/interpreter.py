@@ -1,0 +1,506 @@
+"""The closed-step interpreter: replays an approved workflow on the fixture browser, no model.
+
+Control flow is the approved workflow and nothing else. Page text is only ever read into the
+fields of a typed record that code then validates; it never becomes a step, a host or a field
+name (CaMeL). URLs are built here from the approved host and template with typed inputs. The
+browser is the `FixtureBrowser` extension, so allow-listed routes, no downloads, no extra tabs and
+the step limits hold exactly as for the named read workflows; this module adds the rule that any
+boundary event, any host outside approval, or any location outside an approved path fails the run
+closed with no records.
+
+Failures are typed: `permission_denied` (host, path or boundary), `source_unavailable` (every
+rung failed or the page did not load), `budget_exhausted` (step or time limit). A run that fails
+carries no records, so a partial read can never pass as success.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import datetime
+from urllib.parse import urlsplit
+
+from anyio import fail_after, sleep
+from playwright.async_api import Error, Locator, Page
+from pydantic import ValidationError
+
+from pa.browser.driver import FixtureBrowser, SiteResponder
+from pa.core.clock import Clock
+from pa.core.ids import new_id
+from pa.core.models import FlightOption, FlightSearch, TrustedContext
+from pa.core.results import ErrorCategory, Failure, PaError
+from pa.workflows import locators
+from pa.workflows.locators import Resolution
+from pa.workflows.model import (
+    FLIGHT_FIELDS,
+    MAX_RECORDS,
+    MAX_STEPS,
+    MAX_TEXT,
+    RUNG_COUNT,
+    AssertStep,
+    ClickStep,
+    EffectKind,
+    ExtractListStep,
+    FieldBinding,
+    FillStep,
+    FingerprintState,
+    GotoStep,
+    Postcondition,
+    SelectStep,
+    Step,
+    StepOutcome,
+    StopBeforeEffectStep,
+    UseStep,
+    WaitForStep,
+    Workflow,
+    WorkflowRole,
+    WorkflowRunResult,
+    WorkflowStop,
+    build_flight_option,
+    build_url,
+    input_values,
+    path_allowed,
+    validate_workflow,
+)
+from pa.workflows.store import WorkflowStore
+
+_GOTO_TIMEOUT_MS = 5000
+_FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*")
+
+
+@dataclass(frozen=True, slots=True)
+class _Planned:
+    step: Step
+    via: str | None
+
+
+class _Run:
+    """Mutable state of one replay; never leaves this module."""
+
+    def __init__(self) -> None:
+        self.outcomes: list[StepOutcome] = []
+        self.records: list[FlightOption] = []
+        self.dropped = 0
+        self.dropped_fields: set[str] = set()
+        self.effect: EffectKind | None = None
+        self.rung_hits = [0] * RUNG_COUNT
+        self.drift: list[int] = []
+
+
+class WorkflowInterpreter:
+    def __init__(self, store: WorkflowStore, clock: Clock) -> None:
+        self._store = store
+        self._clock = clock
+
+    async def run(
+        self,
+        ctx: TrustedContext,
+        workflow_id: str,
+        search: FlightSearch,
+        *,
+        browser: FixtureBrowser,
+        site: SiteResponder,
+    ) -> WorkflowRunResult:
+        """Replay the owner's approved workflow. Refusals before a browser opens are raised;
+        everything after is returned as a typed, recorded result."""
+        stored = self._store.load_runnable(ctx, workflow_id, role=WorkflowRole.WORKFLOW)
+        workflow = validate_workflow(stored.workflow)
+        plan = self._plan(ctx, workflow)
+        values = input_values(search, frozenset(workflow.outbound_fields))
+        started = self._clock.now()
+        began = time.perf_counter()
+        run = _Run()
+        failure: Failure | None = None
+        page: Page | None = None
+        try:
+            with fail_after(browser.active_timeout_seconds):
+                page = await browser.open_site_page(site, frozenset(workflow.approved_hosts))
+                for position, planned in enumerate(plan):
+                    if await self._step(run, position, planned, workflow, values, page, browser):
+                        break
+                await self._settle(page, browser)
+                self._check_boundary(browser, workflow)
+        except PaError as exc:
+            failure = exc.failure
+        except TimeoutError:
+            failure = Failure(
+                category=ErrorCategory.BUDGET_EXHAUSTED, message="active-time cap reached"
+            )
+            await browser.close()
+        finally:
+            if page is not None:
+                await browser.close_site_page(page)
+        elapsed = int((time.perf_counter() - began) * 1000)
+        result = self._result(
+            workflow, run, failure, browser, started, elapsed, now=self._clock.now()
+        )
+        self._store.record_run(ctx, result)
+        return result
+
+    # --- planning -----------------------------------------------------------------------------
+
+    def _plan(self, ctx: TrustedContext, workflow: Workflow) -> list[_Planned]:
+        """Flatten `use` steps. A fragment must be approved, for the same owner and site, and may
+        not widen what the parent approved: its hosts and outbound fields are subsets."""
+        plan: list[_Planned] = []
+        for step in workflow.steps:
+            if not isinstance(step, UseStep):
+                plan.append(_Planned(step, None))
+                continue
+            fragment = validate_workflow(
+                self._store.load_runnable(
+                    ctx, step.sub_workflow_id, role=WorkflowRole.FRAGMENT
+                ).workflow
+            )
+            if (
+                fragment.site_key != workflow.site_key
+                or fragment.input_schema != workflow.input_schema
+                or not set(fragment.approved_hosts) <= set(workflow.approved_hosts)
+                or not set(fragment.outbound_fields) <= set(workflow.outbound_fields)
+            ):
+                raise PaError(
+                    ErrorCategory.PERMISSION_DENIED, "a fragment may not widen its parent"
+                )
+            plan.extend(_Planned(inner, fragment.workflow_id) for inner in fragment.steps)
+        if len(plan) > MAX_STEPS:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "workflow exceeds the step limit")
+        return plan
+
+    # --- one step -----------------------------------------------------------------------------
+
+    async def _step(
+        self,
+        run: _Run,
+        position: int,
+        planned: _Planned,
+        workflow: Workflow,
+        values: dict[str, str],
+        page: Page,
+        browser: FixtureBrowser,
+    ) -> bool:
+        """Execute one step. Returns True when the run should stop (stop_before_effect)."""
+        step = planned.step
+        began = time.perf_counter()
+        outcome = StepOutcome(index=position, op=step.op, via=planned.via)
+        timeout = browser.step_timeout_ms
+        try:
+            stop = False
+            match step:
+                case GotoStep():
+                    await self._goto(step, workflow, values, page, browser)
+                case FillStep():
+                    target, outcome = await self._target(step, page, browser, outcome)
+                    await target.fill(values[step.input_field], timeout=timeout)
+                case SelectStep():
+                    target, outcome = await self._target(step, page, browser, outcome)
+                    chosen = values[step.input_field] if step.input_field else step.constant
+                    if chosen is None:  # the model guarantees exactly one source
+                        raise PaError(ErrorCategory.INVALID_INPUT, "select has no value")
+                    await target.select_option(value=chosen, timeout=timeout)
+                case ClickStep():
+                    target, outcome = await self._target(step, page, browser, outcome)
+                    await target.click(timeout=timeout)
+                case WaitForStep():
+                    outcome = await self._postcondition(
+                        step.postcondition, step, page, browser, outcome, wait=True
+                    )
+                case AssertStep():
+                    outcome = await self._postcondition(
+                        step.postcondition, step, page, browser, outcome, wait=False
+                    )
+                case ExtractListStep():
+                    outcome = await self._extract(step, run, page, browser, outcome)
+                case StopBeforeEffectStep():
+                    run.effect = step.kind
+                    stop = True
+                case UseStep():  # flattened away by _plan; reaching here is a bug
+                    raise PaError(ErrorCategory.INVALID_INPUT, "unresolved use step")
+            if isinstance(step, GotoStep | ClickStep | FillStep | SelectStep):
+                await self._settle(page, browser)
+            self._check_boundary(browser, workflow)
+            self._check_location(page, workflow)
+        except PaError as exc:
+            self._finish(run, outcome, began, ok=False, category=exc.category)
+            raise
+        except Error as exc:
+            self._finish(run, outcome, began, ok=False, category=ErrorCategory.SOURCE_UNAVAILABLE)
+            # An aborted request or closed page may be a boundary hit; that takes precedence.
+            self._check_boundary(browser, workflow)
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "the page did not respond as the step expects"
+            ) from exc
+        self._finish(run, outcome, began, ok=True)
+        return stop
+
+    @staticmethod
+    def _finish(
+        run: _Run,
+        outcome: StepOutcome,
+        began: float,
+        *,
+        ok: bool,
+        category: ErrorCategory | None = None,
+    ) -> None:
+        final = outcome.model_copy(
+            update={
+                "ok": ok,
+                "category": category,
+                "elapsed_ms": int((time.perf_counter() - began) * 1000),
+            }
+        )
+        run.outcomes.append(final)
+        if ok and final.rung is not None:
+            run.rung_hits[final.rung] += 1
+        if final.fingerprint is FingerprintState.DRIFT:
+            run.drift.append(final.index)
+
+    async def _goto(
+        self,
+        step: GotoStep,
+        workflow: Workflow,
+        values: dict[str, str],
+        page: Page,
+        browser: FixtureBrowser,
+    ) -> None:
+        # Re-checked here, not only at load: a hand-built workflow must not reach the browser.
+        if step.host not in workflow.approved_hosts:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "goto host is not approved")
+        if step.path_template not in workflow.approved_path_templates:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "goto path is not approved")
+        url = build_url(step.host, step.path_template, values)
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=_GOTO_TIMEOUT_MS)
+        except Error as exc:
+            self._check_boundary(browser, workflow)
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the page did not load") from exc
+
+    async def _target(
+        self,
+        step: FillStep | SelectStep | ClickStep,
+        page: Page,
+        browser: FixtureBrowser,
+        outcome: StepOutcome,
+    ) -> tuple[Locator, StepOutcome]:
+        found = await locators.resolve(
+            page, step.locators, exactly_one=True, visible=True, timeout_ms=browser.step_timeout_ms
+        )
+        return await self._found(found, step.fingerprint, False, browser, outcome)
+
+    async def _found(
+        self,
+        found: Resolution,
+        stored: str | None,
+        structural: bool,
+        browser: FixtureBrowser,
+        outcome: StepOutcome,
+    ) -> tuple[Locator, StepOutcome]:
+        if found.locator is None or found.rung is None:
+            hint = "ambiguous match" if found.ambiguous else "no locator matched"
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"every rung failed: {hint}")
+        digest = await locators.fingerprint(
+            found.locator, structural=structural, timeout_ms=browser.step_timeout_ms
+        )
+        state = _compare(stored, digest)
+        return found.locator, outcome.model_copy(
+            update={
+                "rung": found.rung,
+                "rungs_tried": found.tried,
+                "fingerprint": state,
+                "observed_fingerprint": digest,
+            }
+        )
+
+    async def _postcondition(
+        self,
+        condition: Postcondition,
+        step: WaitForStep | AssertStep,
+        page: Page,
+        browser: FixtureBrowser,
+        outcome: StepOutcome,
+        *,
+        wait: bool,
+    ) -> StepOutcome:
+        needed = condition.count or 1
+        found = await _with_count(
+            page, condition, needed, timeout_ms=browser.step_timeout_ms if wait else 0
+        )
+        _, outcome = await self._found(found, step.fingerprint, True, browser, outcome)
+        return outcome
+
+    async def _extract(
+        self,
+        step: ExtractListStep,
+        run: _Run,
+        page: Page,
+        browser: FixtureBrowser,
+        outcome: StepOutcome,
+    ) -> StepOutcome:
+        found = await locators.resolve(
+            page,
+            step.container_locators,
+            exactly_one=False,
+            visible=True,
+            timeout_ms=browser.step_timeout_ms,
+        )
+        rows, outcome = await self._found(found, step.fingerprint, True, browser, outcome)
+        total = await rows.count()
+        if total > MAX_RECORDS:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "too many result rows")
+        worst = outcome.rung or 0
+        seen: set[str] = set()
+        for index in range(total):
+            raw, used = await _read_row(rows.nth(index), step.fields, browser.step_timeout_ms)
+            worst = max(worst, used)
+            try:
+                record = build_flight_option(raw, observed_at=self._clock.now(), page_url=page.url)
+            except (ValueError, ValidationError) as exc:
+                run.dropped += 1
+                run.dropped_fields.update(_bad_fields(exc))
+                continue
+            if record.offer_id in seen:
+                run.dropped += 1
+                run.dropped_fields.add("offer_id")
+                continue
+            seen.add(record.offer_id)
+            run.records.append(record)
+        return outcome.model_copy(update={"rung": worst})
+
+    # --- boundaries ---------------------------------------------------------------------------
+
+    async def _settle(self, page: Page, browser: FixtureBrowser) -> None:
+        # A page that never idles is judged by what it did, not by the wait.
+        with suppress(Error):
+            await page.wait_for_load_state("networkidle", timeout=browser.settle_timeout_ms)
+
+    @staticmethod
+    def _check_boundary(browser: FixtureBrowser, workflow: Workflow) -> None:
+        if browser.boundary_events:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "page attempted an operation outside the approved routes",
+            )
+        if not set(browser.hosts_seen) <= set(workflow.approved_hosts):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "page contacted an unapproved host")
+
+    @staticmethod
+    def _check_location(page: Page, workflow: Workflow) -> None:
+        """After every step the tab must still be on an approved host and path."""
+        url = urlsplit(page.url)
+        if (
+            url.scheme != "https"
+            or url.hostname not in workflow.approved_hosts
+            or url.port is not None
+            or url.username is not None
+            or not path_allowed(workflow.approved_path_templates, url.path)
+        ):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "location is outside the approval")
+
+    # --- result -------------------------------------------------------------------------------
+
+    def _result(
+        self,
+        workflow: Workflow,
+        run: _Run,
+        failure: Failure | None,
+        browser: FixtureBrowser,
+        started: datetime,
+        elapsed_ms: int,
+        *,
+        now: datetime,
+    ) -> WorkflowRunResult:
+        failed = failure is not None
+        stop = (
+            WorkflowStop.FAILED
+            if failed
+            else WorkflowStop.STOPPED_BEFORE_EFFECT
+            if run.effect is not None
+            else WorkflowStop.COMPLETED
+        )
+        return WorkflowRunResult.model_validate(
+            {
+                "run_id": new_id("wfrun"),
+                "workflow_id": workflow.workflow_id,
+                "version": workflow.version,
+                "stop": stop,
+                "effect_kind": None if failed else run.effect,
+                "failure": failure,
+                "records": () if failed else tuple(run.records),
+                "records_dropped": run.dropped,
+                "dropped_fields": tuple(sorted(run.dropped_fields)),
+                "steps": tuple(run.outcomes),
+                "rung_hits": tuple(run.rung_hits),
+                "drift_steps": tuple(run.drift),
+                "navigations": browser.navigations,
+                "hosts_contacted": tuple(h for h in browser.hosts_seen if h),
+                "started_at": started,
+                "finished_at": now,
+                "elapsed_ms": elapsed_ms,
+            }
+        )
+
+
+def _compare(stored: str | None, observed: str | None) -> FingerprintState:
+    if observed is None:
+        return FingerprintState.UNAVAILABLE
+    if stored is None:
+        return FingerprintState.UNRECORDED
+    return FingerprintState.MATCH if stored == observed else FingerprintState.DRIFT
+
+
+async def _with_count(
+    page: Page, condition: Postcondition, needed: int, *, timeout_ms: int
+) -> Resolution:
+    """A postcondition holds when some rung finds `needed` elements (the first one visible)."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        for rung, spec in enumerate(condition.locators):
+            try:
+                found = locators.build(page, spec)
+                if await found.count() >= needed and await found.first.is_visible():
+                    return Resolution(found, rung, rung + 1)
+            except Error:
+                continue
+        if time.monotonic() >= deadline:
+            return Resolution(None, None, len(condition.locators))
+        await sleep(0.05)
+
+
+async def _read_row(
+    row: Locator, bindings: tuple[FieldBinding, ...], timeout_ms: int
+) -> tuple[dict[str, str | None], int]:
+    """Raw text for each bound field of one record, and the highest rung any field needed."""
+    raw: dict[str, str | None] = {}
+    worst = 0
+    for binding in bindings:
+        target = row
+        if binding.locators:
+            found = await locators.resolve(
+                row, binding.locators, exactly_one=True, visible=False, timeout_ms=0
+            )
+            if found.locator is None or found.rung is None:
+                raw[binding.field] = None
+                continue
+            worst = max(worst, found.rung)
+            target = found.locator
+        try:
+            if binding.attribute is not None:
+                text = await target.get_attribute(binding.attribute, timeout=timeout_ms)
+            else:
+                text = await target.inner_text(timeout=timeout_ms)
+        except Error:
+            text = None
+        raw[binding.field] = None if text is None else text[:MAX_TEXT]
+    return raw, worst
+
+
+def _bad_fields(exc: ValueError) -> set[str]:
+    """Names of the fields that made a row invalid. Names only: the values are not recorded."""
+    if isinstance(exc, ValidationError):
+        names = {str(err["loc"][-1]) for err in exc.errors() if err["loc"]}
+    else:
+        match = _FIELD_NAME.match(str(exc))
+        names = {match.group(0)} if match else set()
+    # Money reports its own member names; the page field behind them is the price.
+    return {"price_minor" if name == "amount_minor" else name for name in names} & FLIGHT_FIELDS

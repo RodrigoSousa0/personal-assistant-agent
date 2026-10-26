@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
-from urllib.parse import urlencode
+from typing import Literal, Protocol
+from urllib.parse import urlencode, urlsplit
 
 from anyio import fail_after
 from playwright.async_api import (
@@ -45,6 +45,14 @@ _ACTIVE_TIMEOUT_SECONDS = 15
 # hosted runners may raise them (tests/conftest.py); production keeps these values.
 _STEP_TIMEOUT_MS = 1000
 _SETTLE_TIMEOUT_MS = 1500
+# A routed-site session may navigate this many times (goto, link or form submit) and no more.
+_MAX_SITE_NAVIGATIONS = 8
+
+
+class SiteResponder(Protocol):
+    """The route map of one synthetic site: an exact URL in, the page body out, or None to block."""
+
+    def respond(self, url: str) -> str | None: ...
 
 
 def live_smoke_status(clock: Clock) -> BrowserReadResult:
@@ -74,12 +82,37 @@ class FixtureBrowser:
         self._executable = executable_path or _EDGE
         self._playwright: Playwright | None = None
         self._context: BrowserContext | None = None
-        self._workflow: Literal["flights", "leho"] | None = None
+        self._workflow: Literal["flights", "leho", "site"] | None = None
         self._events: list[str] = []
         self._pages = 0
         self._served = 0
         self._expected_url = ""
         self._snapshot = ""
+        self._responder: SiteResponder | None = None
+        self._approved_hosts: frozenset[str] = frozenset()
+        self._hosts: set[str] = set()
+        self._navigations = 0
+
+    @property
+    def hosts_seen(self) -> tuple[str, ...]:
+        """Hostnames the page asked for in the current site session (names only, no content)."""
+        return tuple(sorted(self._hosts))
+
+    @property
+    def navigations(self) -> int:
+        return self._navigations
+
+    @property
+    def step_timeout_ms(self) -> int:
+        return _STEP_TIMEOUT_MS
+
+    @property
+    def settle_timeout_ms(self) -> int:
+        return _SETTLE_TIMEOUT_MS
+
+    @property
+    def active_timeout_seconds(self) -> float:
+        return _ACTIVE_TIMEOUT_SECONDS
 
     @property
     def boundary_events(self) -> tuple[str, ...]:
@@ -112,7 +145,60 @@ class FixtureBrowser:
         self._event("websocket_blocked")
         await socket.close(code=1008, reason="fixture-only named workflow")
 
+    async def _site_route(self, route: Route, responder: SiteResponder) -> None:
+        """Serve an exact, approved-host main-frame GET from the route map; abort the rest.
+
+        Subresources, frames, other hosts, other methods, extra tabs and navigations beyond the
+        cap are all blocked and counted, exactly as the named read workflows do.
+        """
+        request = route.request
+        host = urlsplit(request.url).hostname or ""
+        self._hosts.add(host)
+        html: str | None = None
+        if (
+            host in self._approved_hosts
+            and request.method == "GET"
+            and request.is_navigation_request()
+            and request.frame.parent_frame is None
+            and self._pages <= 1
+            and self._navigations < _MAX_SITE_NAVIGATIONS
+        ):
+            html = responder.respond(request.url)
+        if html is None:
+            self._event("download_blocked" if "/download" in request.url else "http_blocked")
+            await route.abort("blockedbyclient")
+            return
+        self._navigations += 1
+        await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+
+    async def open_site_page(
+        self, responder: SiteResponder, approved_hosts: frozenset[str]
+    ) -> Page:
+        """Open one tab on a routed synthetic site, under the boundaries of the named workflows.
+
+        The interpreter drives the returned page with its own approved steps; every request still
+        passes through `_site_route`, so a page cannot reach a host outside `approved_hosts`.
+        """
+        self._events.clear()
+        self._pages = 0
+        self._navigations = 0
+        self._hosts = set()
+        self._approved_hosts = approved_hosts
+        self._responder = responder
+        context = await self._start("site")
+        page = await context.new_page()
+        page.set_default_timeout(_STEP_TIMEOUT_MS)
+        return page
+
+    async def close_site_page(self, page: Page) -> None:
+        if not page.is_closed():
+            await page.close()
+        self._responder = None
+
     async def _route(self, route: Route) -> None:
+        if self._responder is not None:
+            await self._site_route(route, self._responder)
+            return
         request = route.request
         if (
             request.url == self._expected_url
@@ -140,9 +226,9 @@ class FixtureBrowser:
             self._event("popup_blocked")
             await page.close()
 
-    async def _start(self, workflow: Literal["flights", "leho"]) -> BrowserContext:
+    async def _start(self, workflow: Literal["flights", "leho", "site"]) -> BrowserContext:
         if self._workflow is not None and self._workflow != workflow:
-            raise PaError(ErrorCategory.PERMISSION_DENIED, "Leho and flight profiles are separate")
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "workflow profiles are separate")
         if self._context is not None:
             return self._context
         self._workflow = workflow

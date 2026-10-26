@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Synthetic Fares C</title></head>
+<body>
+<div id="cookie-banner" role="dialog" aria-label="Cookie preferences" data-testid="cookie-banner">
+<p>This synthetic site asks about cookies.</p>
+<button type="button" class="decline" data-testid="cookie-decline">Decline all</button>
+<button type="button" class="accept" data-testid="cookie-accept">Accept all</button>
+</div>
+<main>
+<h1>Fares BRU to LIS</h1>
+<!--notice-->
+<section id="results" hidden>
+<table class="fares" data-testid="fare-table">
+<thead><tr><th>Carrier</th><th>Out</th><th>In</th><th>Total</th><th>Rules</th></tr></thead>
+<tbody>
+<!--rows-->
+<!--more-->
+</tbody>
+</table>
+</section>
+</main>
+<script>
+document.getElementById('cookie-banner').addEventListener('click', function (event) {
+  var target = event.target;
+  if (target && target.classList && target.classList.contains('decline')) {
+    document.getElementById('cookie-banner').hidden = true;
+    document.getElementById('results').hidden = false;
+  }
+});
+</script>
+<!--script-->
+</body>
+</html>
