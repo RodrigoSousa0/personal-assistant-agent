@@ -13,6 +13,7 @@ from datetime import datetime
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
     Connection,
     ConnectionState,
     JobState,
@@ -151,10 +152,26 @@ class EventRepository:
             return self._record_in(conn, ctx, event, body)
 
     def _record_in(
-        self, conn: sqlite3.Connection, ctx: TrustedContext, event: SourceEvent, body: str
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        event: SourceEvent,
+        body: str,
+        *,
+        owner_command: bool = False,
     ) -> bool:
         """The body of `record_source_event`, for a caller that already holds the writer's
-        transaction (bulk fixtures); it does everything the public method does."""
+        transaction (bulk fixtures, sync publication, the owner-command path); it does
+        everything the public method does.
+
+        The owner-command provider prefix is reserved: only the owner-command path, which sets
+        `owner_command`, may write it, so no adapter or provider can label its messages as owner
+        commands and hide them from search."""
+        if event.provider_id.startswith(OWNER_COMMAND_PROVIDER_PREFIX) != owner_command:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "the owner-command provider prefix is reserved for owner commands",
+            )
         if event.owner_id != ctx.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "event belongs to another owner")
         if content_hash(body) != event.content_hash:

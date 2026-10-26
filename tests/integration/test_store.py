@@ -612,3 +612,13 @@ def test_expected_state_makes_a_connection_change_a_compare_and_set(store: Store
     # Without an expectation, trusted re-consent from revoked stays possible.
     resumed = store.connections.set_connection_state(ctx(), CHAT, ConnectionState.ACTIVE, T0)
     assert resumed.state is ConnectionState.ACTIVE
+
+
+def test_the_owner_command_provider_prefix_is_reserved(store: Store) -> None:
+    # A provider message must not be able to label itself an owner command: such events are
+    # left out of search, so a forged prefix would hide source evidence.
+    forged, body = make_event("owner_command:forged")
+    with pytest.raises(PaError) as caught:
+        store.events.record_source_event(ctx(), forged, body)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert store.events.list_events(ctx()) == ()

@@ -508,7 +508,7 @@ def _record_correction_event(
     with store.writer.transaction() as conn:
         # `_record_in` is the documented entry for a caller that already holds the writer's
         # transaction; it keeps the event, its body and the job below atomic.
-        store.events._record_in(conn, ctx, event, text)
+        store.events._record_in(conn, ctx, event, text, owner_command=True)
         JobRepository.insert_job(
             conn,
             Job(
