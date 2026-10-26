@@ -36,6 +36,7 @@ from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE, to_owner_local
 from pa.core.ids import ConnectionId, EntityId, EventId, JobId, new_id
 from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
     AnchorProvenance,
     ApprovalDecision,
     ApprovalDecisionKind,
@@ -318,9 +319,20 @@ class OwnerCommandHandler:
                 f"{connection.connection_id} is already {verb}; nothing changed "
                 f"(generation {connection.generation})."
             )
-        changed = services.store.connections.set_connection_state(
-            ctx, connection.connection_id, target, now
-        )
+        try:
+            # Compare-and-set on the state this command read: a revoke that lands in between
+            # is stale_revision, never a resurrection.
+            changed = services.store.connections.set_connection_state(
+                ctx, connection.connection_id, target, now, expected=connection.state
+            )
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                "the connection changed in the meantime and nothing was changed; "
+                "send /status to see its state",
+            ) from exc
         if target is ConnectionState.PAUSED:
             effect = "Queued jobs for it were cancelled and open sync batches abandoned."
             reply = f"Paused {changed.connection_id}; generation {changed.generation}. {effect}"
@@ -477,7 +489,7 @@ def _record_correction_event(
         owner_id=ctx.owner_id,
         connection_id=connection.connection_id,
         connection_generation=connection.generation,
-        provider_id=f"owner_command:{command.provider_message_id}",
+        provider_id=f"{OWNER_COMMAND_PROVIDER_PREFIX}{command.provider_message_id}",
         revision="1",
         revision_authority=RevisionAuthority.PROVIDER_ORDERED,
         event_kind=EventKind.MESSAGE,

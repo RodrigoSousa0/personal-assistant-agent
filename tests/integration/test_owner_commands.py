@@ -775,9 +775,11 @@ def test_a_crash_between_the_event_and_the_fact_is_repaired_by_the_same_message(
     assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 1
     assert count(w.store, "feedback_receipts") == 0
 
-    w.clock.advance(timedelta(minutes=5))  # the retry runs later than the first attempt
-    result = handler_.handle(owner_ctx(), command, w.clock.now())
-    again = handler_.handle(owner_ctx(), command, w.clock.now())
+    w.clock.advance(timedelta(minutes=5))
+    # The retry is stamped later than the first attempt; it must still cite the stored revision.
+    retry = command.model_copy(update={"received_at": w.clock.now()})
+    result = handler_.handle(owner_ctx(), retry, w.clock.now())
+    again = handler_.handle(owner_ctx(), retry, w.clock.now())
 
     assert result.executed is True and result.feedback is not None
     assert again.feedback == result.feedback
@@ -859,3 +861,51 @@ def test_invisible_formatting_characters_stay_refused_in_a_correction(
     assert "invisible formatting characters are not accepted" in str(caught.value)
     assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 0
     assert count(w.store, "feedback_receipts") == 0
+
+
+@pytest.mark.parametrize("verb", ["pause", "resume"])
+def test_a_revoke_between_the_read_and_the_write_is_stale_and_changes_nothing(
+    w: World, s: Session, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    if verb == "resume":
+        w.store.connections.set_connection_state(
+            owner_ctx(), SOURCE_CONN, ConnectionState.PAUSED, T0
+        )
+    snapshot = w.store.connections.get_connection(owner_ctx(), SOURCE_CONN)
+    # The revoke lands after the command read the connection, before it writes.
+    w.store.connections.set_connection_state(owner_ctx(), SOURCE_CONN, ConnectionState.REVOKED, T0)
+    revoked = connection_row(w, SOURCE_CONN)
+    monkeypatch.setattr(w.store.connections, "get_connection", lambda *_args: snapshot)
+
+    with pytest.raises(PaError) as caught:
+        s.run(f"/{verb} {SOURCE_CONN}")
+
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert "/status" in str(caught.value)
+    assert dict(connection_row(w, SOURCE_CONN)) == dict(revoked)
+    assert revoked["state"] == "revoked"
+
+
+def test_correction_text_is_not_returned_by_search_over_the_control_connection(
+    w: World, s: Session
+) -> None:
+    from pa.core.models import OWNER_COMMAND_PROVIDER_PREFIX, RetrievalQuery
+    from pa.memory.retrieval import EvidenceRetriever
+
+    result = s.run(f"/correct {CORRECTION}")
+    assert result.feedback is not None
+    (provider_id,) = [
+        r["provider_id"]
+        for r in rows(
+            w.store, "SELECT provider_id FROM source_events WHERE resource_id = ?", CONTROL_CHAT
+        )
+    ]
+    assert provider_id.startswith(OWNER_COMMAND_PROVIDER_PREFIX)
+    cutoff = w.clock.now() + timedelta(hours=1)
+    retriever = EvidenceRetriever(w.store)
+
+    found = retriever.search(
+        owner_ctx(), RetrievalQuery(connection_ids=(CONTROL_CONN,), cutoff=cutoff, query="flight")
+    )
+
+    assert found.excerpts == ()
