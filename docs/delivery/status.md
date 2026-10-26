@@ -48,15 +48,17 @@ remains needs live accounts, GPU training, the experiment runs, Andrei's reviews
 **Gates:** G0 partial (runtime and workload pass; live sources, D10 report and vision open);
 G1 and G2 pass as fixture replays only; G3–G6 not started.
 
-**Integration:** `main` is at `3c5ef8f` (hosted CI green). The cloud session's work is
-[PR #1](https://github.com/RodrigoSousa0/personal-assistant-agent/pull/1), verified and fixed on
-26 October (see "Verification of the cloud session" below): 1,822 offline and 6 local-model tests
-pass locally. Hosted Windows CI was flaky on real-Edge tests because a 1 s per-step page limit is
+**Integration:** PR #1 (the cloud session's work plus the 26 October review fixes) is
+**merged into `main`** with a merge commit, on Rodrigo's instruction (26 October). Before the merge
+the PR head passed hosted CI on Windows and Ubuntu (run 40246134909) and, locally, 1,822 offline and
+6 local-model tests; the merged commit's own checks are recorded in the verification section
+below. Hosted Windows CI had been flaky on real-Edge tests because a 1 s per-step page limit is
 tight for the runner; the production limits are now named constants, and tests raise them only
-when `CI=true`. PR #1 is not merged.
+when `CI=true`. **Andrei's review of the D3/D6/D8/D9 parts implemented for him is still pending**:
+merging does not make those packages `verified`.
 
-**Decisions waiting:** merging PR #1 (Rodrigo; Andrei's review of D3/D6/D8/D9 still pending);
-D10 training downloads (Rodrigo); encryption at rest and the data-directory ACL (Rodrigo);
+**Decisions waiting:** Andrei's review of the merged D3/D6/D8/D9 work; D10 training downloads
+(Rodrigo); encryption at rest and the data-directory ACL (Rodrigo);
 contract/schema/policy sign-off and hidden gold (Andrei).
 
 ## Completed milestones
@@ -126,7 +128,7 @@ databases. Open reviewer minors are recorded in the slice reports (recovery has 
 caller yet, an approved `ready` action cannot be denied, notices without evidence escape erasure,
 denominators are frozen only if the caller passes a manifest, runner-reported evidence channels).
 Hosted Windows CI on the first pushed review head failed three real-Edge boundary tests (the hostile page's popup/WebSocket/service-worker attempt was observed after the read returned on the slow runner; 45/45 local runs passed); the test now waits a bounded time for the real event. D10 training was not started: it needs multi-gigabyte CUDA packages and a base-model download,
-which waits for Rodrigo's go-ahead. Merging PR #1 remains Rodrigo's decision; Andrei's review of
+which waits for Rodrigo's go-ahead. PR #1 was merged on Rodrigo's instruction; Andrei's review of
 D3/D6/D8/D9 is still pending.
 
 ## Cloud whole-project session — 25 October 2026 (evening, Claude Code orchestrator)
