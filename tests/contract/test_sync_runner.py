@@ -478,3 +478,23 @@ async def test_empty_middle_pages_do_not_keep_a_batch_alive_past_its_age_out(
     assert batch_states(store) == ["staging"]  # still within the age-out window
     assert await runner.run_once(CTX, stuck, CONN, later) is None
     assert batch_states(store) == ["abandoned", "staging"]  # aged out, then a fresh batch began
+
+
+@pytest.mark.anyio
+async def test_a_provider_id_with_the_owner_command_prefix_ends_the_batch(
+    store: Store, runner: SyncRunner
+) -> None:
+    # The prefix is reserved; a provider that sends it must not leave a batch that can never
+    # publish (it would be resumed and fail forever).
+    forged = FakeProvider(
+        {
+            None: FakePage(
+                items=(FakeItem(provider_id="owner_command:x", text="x"),), final_token="t"
+            )
+        }
+    )
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, forged, CONN, T1)
+    assert err.value.category is ErrorCategory.PERMISSION_DENIED
+    assert batch_states(store) == ["abandoned"] and staged_count(store) == 0
+    assert provider_ids(store) == []

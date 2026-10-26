@@ -98,10 +98,9 @@ status = "not_started"
 gap = "Calendar adapter against a fake: sync token, recurrence and occurrence identity, ETag, availability"
 
 [tasks."D3.5"]
-status = "partial"
-code = ["src/pa/channel/owner_router.py", "src/pa/channel/commands.py"]
-tests = ["tests/unit/test_owner_router.py", "tests/integration/test_gateway_owner_channel.py"]
-gap = "execution of /status /tasks /why /pause /resume"
+status = "fixture_done"
+code = ["src/pa/channel/owner_router.py", "src/pa/channel/commands.py", "src/pa/channel/status.py"]
+tests = ["tests/unit/test_owner_router.py", "tests/integration/test_gateway_owner_channel.py", "tests/integration/test_owner_commands.py"]
 
 [tasks."D3.6"]
 status = "later"

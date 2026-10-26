@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 
 from pa.core.ids import BatchId, ConnectionId, new_id
 from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
     SYNC_BATCH_MAX_BYTES,
     SYNC_BATCH_MAX_ITEMS,
     BatchState,
@@ -190,6 +191,13 @@ class SyncRepository:
                         raise PaError(
                             ErrorCategory.PERMISSION_DENIED,
                             "staged item does not belong to this batch's owner and connection",
+                        )
+                    if event.provider_id.startswith(OWNER_COMMAND_PROVIDER_PREFIX):
+                        # Reserved for the owner-command path; refusing it here ends the batch
+                        # instead of leaving one that can never publish.
+                        raise PaError(
+                            ErrorCategory.PERMISSION_DENIED,
+                            "a provider event cannot use the owner-command provider prefix",
                         )
                     if event.connection_generation != batch.connection_generation:
                         raise PaError(
