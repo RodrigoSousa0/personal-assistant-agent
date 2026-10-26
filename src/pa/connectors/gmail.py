@@ -13,8 +13,19 @@ inbound email cannot pass as owner-authored. The body is stored as text and noth
 as an instruction. Every ID is checked against a strict pattern before it can become a
 `provider_id`, and every history ID is decimal before it can become a cursor token.
 
-Not replayed (deferred): `labelsAdded` and `labelsRemoved` history records. A message that gains
-or loses the filter label after the cursor is not seen until the next rebuild.
+Scale and privacy (AD-27 owner decision 3 and item 7). The first sync is bounded to the last
+`window_days` (90 by default) and leaves out the Promotions and Social categories, through a query
+built here from a fixed vocabulary (never from free text). Both are part of the query fingerprint,
+so changing either starts a clean rebuild; `coverage_start` tells the runtime which mail is not
+ingested. The `messages.get` calls of one page run under a bounded semaphore (6 by default, 1 to 8)
+and are staged in listing order. `getProfile` is read once per rebuild: the anchor then travels in
+the page token.
+
+Label replay: history is requested with `labelAdded` and `labelRemoved` as well. A message that
+gains a selected label is fetched and staged as EMAIL (a duplicate when already stored); one that
+loses a selected label is staged as a DELETE revision, which the routing slice treats as a
+retraction (the text stays for audit; it is no longer used). Label changes on a message in an
+excluded category are ignored, and so are added messages in one.
 """
 
 from __future__ import annotations
@@ -26,6 +37,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from typing import Protocol
+
+import anyio
 
 from pa.core.canonical import content_hash, payload_hash, stable_key
 from pa.core.clock import Clock, SystemClock
@@ -59,6 +72,22 @@ _SURROGATES = re.compile("[\ud800-\udfff]")
 _HISTORY_ID_MAX_DIGITS = 20
 _OFFSET_MAX_DIGITS = 9
 _API_TOKEN_MAX_CHARS = 2048
+
+DEFAULT_WINDOW_DAYS = 90
+MAX_WINDOW_DAYS = 3650
+DEFAULT_CONCURRENCY = 6
+MIN_CONCURRENCY = 1
+MAX_CONCURRENCY = 8
+# Gmail inbox-category labels and the `category:` search operator values they correspond to.
+# The query is built from this table only, so no caller text can reach it.
+GMAIL_CATEGORY_OPERATORS: dict[str, str] = {
+    "CATEGORY_PERSONAL": "primary",
+    "CATEGORY_SOCIAL": "social",
+    "CATEGORY_PROMOTIONS": "promotions",
+    "CATEGORY_UPDATES": "updates",
+    "CATEGORY_FORUMS": "forums",
+}
+DEFAULT_EXCLUDE_CATEGORIES = ("CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL")
 
 
 # --- the narrow API this adapter reads through -------------------------------------------------
@@ -94,9 +123,20 @@ class GmailMessageList:
 
 
 @dataclass(frozen=True, slots=True)
+class GmailLabelChange:
+    """`labelsAdded[]` or `labelsRemoved[]` of a history record: the message with its labels
+    after the change, and the labels that were added or removed."""
+
+    message: GmailMessageRef
+    label_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class GmailHistoryRecord:
     messages_added: tuple[GmailMessageRef, ...] = ()
     messages_deleted: tuple[GmailMessageRef, ...] = ()
+    labels_added: tuple[GmailLabelChange, ...] = ()
+    labels_removed: tuple[GmailLabelChange, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,8 +167,17 @@ class GmailApi(Protocol):
     """The three read calls the adapter needs. A live implementation is owner-gated."""
 
     async def list_messages(
-        self, label_ids: Sequence[str], page_token: str | None
-    ) -> GmailMessageList: ...
+        self,
+        label_ids: Sequence[str],
+        page_token: str | None,
+        *,
+        query: str | None = None,
+        need_anchor: bool = True,
+    ) -> GmailMessageList:
+        """`query` is a Gmail search string built by the adapter. `need_anchor=False` lets the
+        implementation skip reading the history anchor (the result's `history_id` is then
+        empty): the adapter asks for it on the first page of a rebuild only."""
+        ...
 
     async def list_history(self, start_history_id: str, page_token: str | None) -> GmailHistoryPage:
         """Raises `GmailHistoryExpired` when Gmail answers 404 for `start_history_id`."""
@@ -259,19 +308,61 @@ class GmailAdapter:
         connection_id: ConnectionId,
         mailbox: str,
         labels: Sequence[str] = ("INBOX",),
+        window_days: int = DEFAULT_WINDOW_DAYS,
+        exclude_categories: Sequence[str] = DEFAULT_EXCLUDE_CATEGORIES,
+        concurrency: int = DEFAULT_CONCURRENCY,
         clock: Clock | None = None,
     ) -> None:
         if not labels:
             raise PaError(ErrorCategory.INVALID_INPUT, "a Gmail adapter needs a label filter")
+        if isinstance(window_days, bool) or not 1 <= window_days <= MAX_WINDOW_DAYS:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"gmail window_days must be between 1 and {MAX_WINDOW_DAYS}",
+            )
+        if isinstance(concurrency, bool) or not MIN_CONCURRENCY <= concurrency <= MAX_CONCURRENCY:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"gmail concurrency must be between {MIN_CONCURRENCY} and {MAX_CONCURRENCY}",
+            )
+        if any(category not in GMAIL_CATEGORY_OPERATORS for category in exclude_categories):
+            # The vocabulary is fixed: a category outside it would be free text in the query.
+            raise PaError(ErrorCategory.INVALID_INPUT, "gmail exclude category is not known")
         self._api = api
         self._owner_id = owner_id
         self._connection_id = connection_id
         self._mailbox = mailbox
         self._labels = tuple(sorted(set(labels)))
+        self._window_days = window_days
+        self._excluded = tuple(sorted(set(exclude_categories)))
+        self._concurrency = concurrency
         self._clock = clock or SystemClock()
 
     def query_fingerprint(self) -> str:
-        return payload_hash({"provider": GMAIL_PROVIDER, "labels": list(self._labels)})
+        """Window and exclusions are part of what was synced, so changing them must not reuse a
+        cursor: a different fingerprint starts a clean rebuild."""
+        return payload_hash(
+            {
+                "provider": GMAIL_PROVIDER,
+                "labels": list(self._labels),
+                "window_days": self._window_days,
+                "exclude_categories": list(self._excluded),
+            }
+        )
+
+    @property
+    def search_query(self) -> str:
+        """The code-built `q` of a rebuild listing, e.g. `newer_than:90d -category:promotions`.
+        It is made of the validated window and the fixed category vocabulary only."""
+        parts = [f"newer_than:{self._window_days}d"]
+        parts.extend(f"-category:{GMAIL_CATEGORY_OPERATORS[c]}" for c in self._excluded)
+        return " ".join(parts)
+
+    @property
+    def coverage_start(self) -> datetime:
+        """The start of the ingested window (aware UTC): mail before it is a visible coverage
+        gap, not ingested. It is measured from the clock now, which is when a rebuild lists."""
+        return self._clock.now().astimezone(UTC) - timedelta(days=self._window_days)
 
     async def fetch_page(
         self, batch: SyncBatch, token: str | None, page: str | None
@@ -296,7 +387,13 @@ class GmailAdapter:
     # --- rebuild: list the mailbox, fetch each kept message --------------------------------
 
     async def _rebuild_page(self, batch: SyncBatch, position: _Position) -> ProviderPage:
-        listing = await self._api.list_messages(self._labels, position.api_token)
+        # The anchor is read with the first page only; later pages carry it in the token.
+        listing = await self._api.list_messages(
+            self._labels,
+            position.api_token,
+            query=self.search_query,
+            need_anchor=position.anchor is None,
+        )
         upcoming = _check_api_token(listing.next_page_token)
         self._require_progress(position.api_token, upcoming, len(listing.messages))
         if len(listing.messages) > SYNC_PAGE_MAX_ITEMS:
@@ -318,15 +415,17 @@ class GmailAdapter:
         history = await self._api.list_history(token, position.api_token)
         history_id = _check_history_id(history.history_id)
         upcoming = _check_api_token(history.next_page_token)
-        added = self._checked(m for record in history.history for m in record.messages_added)
-        deleted = self._checked(m for record in history.history for m in record.messages_deleted)
-        self._require_progress(position.api_token, upcoming, len(added) + len(deleted))
-        # One ordered list of work, cut into pages before any body is fetched. Deletions are
-        # erasure signals, so the label filter never drops one.
-        work: list[tuple[bool, GmailMessageRef]] = [
-            *((True, ref) for ref in self._in_labels(self._unique(added))),
-            *((False, ref) for ref in self._unique(deleted)),
-        ]
+        records = history.history
+        changed = [c for r in records for c in (*r.labels_added, *r.labels_removed)]
+        seen = self._checked(
+            [
+                *(m for r in records for m in (*r.messages_added, *r.messages_deleted)),
+                *(c.message for c in changed),
+            ]
+        )
+        self._require_progress(position.api_token, upcoming, len(seen))
+        # One ordered list of work, cut into pages before any body is fetched.
+        work = self._history_work(records)
         stop = position.offset + SYNC_PAGE_MAX_ITEMS
         window = work[position.offset : stop]
         items = (
@@ -383,21 +482,105 @@ class GmailAdapter:
         """Selection before ingestion: a stub that names labels outside the filter is dropped
         before its body is fetched. Empty labels mean "not said" (a plain listing is already
         filtered server-side), not "outside"."""
-        return [ref for ref in refs if not ref.label_ids or self._in_filter(ref.label_ids)]
+        return [ref for ref in refs if self._added_is_wanted(ref)]
+
+    def _in_excluded_category(self, label_ids: Iterable[str]) -> bool:
+        return not set(self._excluded).isdisjoint(label_ids)
+
+    def _history_work(
+        self, records: Sequence[GmailHistoryRecord]
+    ) -> list[tuple[bool, GmailMessageRef]]:
+        """The final disposition of each message in the replayed window: True fetches and stages
+        it as EMAIL, False stages a DELETE revision. The last change wins, so a message added
+        and then archived or deleted in the same window is never fetched. Adds come first, then
+        deletes, each in order of first appearance, so paging is deterministic.
+
+        A provider deletion is an erasure signal and is never dropped by the label filter. A
+        label change counts only when it touches a selected label, and none counts on a message
+        in an excluded category."""
+        final: dict[str, tuple[bool, GmailMessageRef]] = {}
+        for record in records:
+            for ref in record.messages_added:
+                if self._added_is_wanted(ref):
+                    final[ref.id] = (True, ref)
+            for ref in record.messages_deleted:
+                final[ref.id] = (False, ref)
+            for change in record.labels_added:
+                # An empty `label_ids` on the message means "not said": the fetch decides.
+                if self._touches_selection(change) and self._added_is_wanted(change.message):
+                    final[change.message.id] = (True, change.message)
+            for change in record.labels_removed:
+                # Gmail reports a message with no labels left as an empty list, so empty cannot
+                # mean "not said" here: a removed selected label with the filter unmet is a loss.
+                ref = change.message
+                if (
+                    self._touches_selection(change)
+                    and not self._in_excluded_category(ref.label_ids)
+                    and not self._in_filter(ref.label_ids)
+                ):
+                    final[ref.id] = (False, ref)
+        return [
+            *(entry for entry in final.values() if entry[0]),
+            *(entry for entry in final.values() if not entry[0]),
+        ]
+
+    def _touches_selection(self, change: GmailLabelChange) -> bool:
+        return not set(self._labels).isdisjoint(change.label_ids)
+
+    def _added_is_wanted(self, ref: GmailMessageRef) -> bool:
+        if self._in_excluded_category(ref.label_ids):
+            return False
+        return not ref.label_ids or self._in_filter(ref.label_ids)
+
+    async def _fetch_all(
+        self, refs: Sequence[GmailMessageRef]
+    ) -> list[GmailMessage | GmailMessageNotFound]:
+        """`messages.get` for every ref, at most `concurrency` in flight, results in the order of
+        `refs`. A failure is kept in its slot and stops tasks that have not started; the first
+        failure in listing order is raised, as the sequential loop did, and nothing is retried
+        here. Only `Exception` is caught, so cancellation still propagates."""
+        results: list[GmailMessage | GmailMessageNotFound | Exception | None] = [None] * len(refs)
+        limiter = anyio.Semaphore(self._concurrency)
+        failed = anyio.Event()
+
+        async def fetch(index: int, ref: GmailMessageRef) -> None:
+            async with limiter:
+                if failed.is_set():
+                    return
+                try:
+                    results[index] = await self._api.get_message(ref.id)
+                except GmailMessageNotFound as exc:
+                    results[index] = exc
+                except Exception as exc:
+                    results[index] = exc
+                    failed.set()
+
+        async with anyio.create_task_group() as group:
+            for index, ref in enumerate(refs):
+                group.start_soon(fetch, index, ref)
+        fetched: list[GmailMessage | GmailMessageNotFound] = []
+        for result in results:
+            if isinstance(result, GmailMessageNotFound):
+                fetched.append(result)
+            elif isinstance(result, Exception):
+                raise result
+            elif result is not None:
+                fetched.append(result)
+        return fetched
 
     async def _staged_added(
         self, batch: SyncBatch, refs: Sequence[GmailMessageRef]
     ) -> tuple[StagedEvent, ...]:
         staged: list[StagedEvent] = []
-        for ref in refs:
-            try:
-                message = await self._api.get_message(ref.id)
-            except GmailMessageNotFound:
+        for ref, message in zip(refs, await self._fetch_all(refs), strict=True):
+            if isinstance(message, GmailMessageNotFound):
                 # Deleted since it was listed: history reports the deletion, so skipping the
                 # fetch loses nothing and the batch need not fail on a race.
                 continue
             if not self._in_filter(message.label_ids):
                 continue  # a stub without labels turned out to be outside the filter
+            if self._in_excluded_category(message.label_ids):
+                continue  # the listing's exclusion is server-side; this is the second check
             if message.id != ref.id:
                 raise _invalid("message id")  # the provider answered for another message
             try:

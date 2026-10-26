@@ -32,9 +32,9 @@ gap = "the vision, contexts (4k/8k) and embeddings probes exist and are tested o
 
 [tasks."D1.4"]
 status = "owner_gate"
-code = ["src/pa/connectors/google_auth.py", "src/pa/connectors/gmail_http.py", "src/pa/connectors/calendar_http.py", "src/pa/ops/live_probes.py"]
-tests = ["tests/unit/test_google_auth.py", "tests/contract/test_google_http.py"]
-gap = "Gmail and Calendar: OAuth client import, PKCE loopback consent, read-only HTTP clients and the content-free probes are built and proven offline against httpx MockTransport only; not yet run against a real account (owner-present, orchestrator session: pa google import-client, pa google consent, pa probe gmail|calendar), so the real 404 for startHistoryId=1, the real 410 for a bad sync token and the granted-scope reply are unverified. Still open: WhatsApp test number and pairing probe, and the history/scope/freshness evidence from a real run"
+code = ["src/pa/connectors/google_auth.py", "src/pa/connectors/gmail_http.py", "src/pa/connectors/calendar_http.py", "src/pa/connectors/neonize_bridge.py", "src/pa/ops/live_probes.py", "src/pa/app.py"]
+tests = ["tests/unit/test_google_auth.py", "tests/contract/test_google_http.py", "tests/contract/test_neonize_bridge.py"]
+gap = "Gmail and Calendar: OAuth client import, PKCE loopback consent, read-only HTTP clients and the content-free probes are built and proven offline against httpx MockTransport only; not yet run against a real account (owner-present, orchestrator session: pa google import-client, pa google consent, pa probe gmail|calendar), so the real 404 for startHistoryId=1, the real 410 for a bad sync token and the granted-scope reply are unverified. WhatsApp: NeonizeBridge (ChatBridge over a text-free bridge log with keyed-hash IDs, epoch and pruning), the in-memory control-chat feed for OwnerRouter, the disabled-by-default control-chat reply seam, pa whatsapp pair and pa probe whatsapp are proven offline against a fake client and real Neonize protobuf objects (the live-client tests skip when the whatsapp extra is absent); never paired or connected, so the session path on Windows, the Info.Timestamp unit, the edit event shape, history depth, freshness, reconnect and duplicate delivery are unmeasured (owner-present, orchestrator session: pa whatsapp pair, pa probe whatsapp). The epoch is exposed on the bridge, not on BridgeEvents (contract change reported); probe-mode events carry no text; live mode is refused until personal admission. Deferred from the security review: durable sent-reply IDs and a cancel-to-unknown mapping for the reply seam (D3.8, the echo-suppression set is in memory only); router max-age for commands (D3.8); a text length cap on the in-memory control queue and bridge-log retention (D3.7); wiring the control-versus-selected check at configuration time (the bridge refuses it at construction, nothing composes the configuration yet); at-rest notes for session.db and bridge-log.db (the keyed hashes protect IDs, not the session; WAL is not encryption). The probe report records the Neonize version"
 
 [tasks."D1.5"]
 status = "partial"
@@ -102,9 +102,9 @@ gap = "WhatsApp adapter, ChatBridge protocol and FakeChatBridge done through Syn
 
 [tasks."D3.3"]
 status = "partial"
-code = ["src/pa/connectors/gmail.py", "src/pa/connectors/fake_gmail.py"]
-tests = ["tests/contract/test_gmail_adapter.py", "tests/integration/test_gmail_sync.py"]
-gap = "Gmail read adapter, GmailApi protocol and FakeGmailApi done (rebuild, history with page splitting, deletion, expired-history 404, label filter, strict IDs and history IDs, forged-owner From rule, poison-message handling, empty-page loop bound); the live HTTP GmailApi with OAuth is owner-gated (D1.4/D3.6); deferred: replaying labelsAdded and labelsRemoved history records, empty-page cycles longer than one token (a runner-level cap), a rebuild after expired history cannot report deletions made while history was unavailable, and a message with unusable provider data still ends its batch (INVALID_INPUT) and is met again on the next run"
+code = ["src/pa/connectors/gmail.py", "src/pa/connectors/gmail_http.py", "src/pa/connectors/fake_gmail.py"]
+tests = ["tests/contract/test_gmail_adapter.py", "tests/contract/test_google_http.py", "tests/integration/test_gmail_sync.py"]
+gap = "Gmail read adapter, GmailApi protocol, HttpGmailApi and FakeGmailApi done (rebuild, history with page splitting, deletion, expired-history 404, label filter, strict IDs and history IDs, forged-owner From rule, poison-message handling, empty-page loop bound); D3.10 scale offline against the fake and httpx.MockTransport (90-day window and Promotions/Social exclusion in the fingerprint, coverage_start, semaphore of 6 for messages.get with listing-order staging, one getProfile per rebuild, labelAdded/labelRemoved replay: gain stages EMAIL, loss stages a DELETE revision for the later retraction routing); not run against live Gmail (owner-present run, orchestrator); deferred: HTTP batch requests, a rebuild-start coverage_start (it is measured from the clock when read), a label change in the history window whose message was never stored still stages a DELETE, empty-page cycles longer than one token (a runner-level cap), a rebuild after expired history cannot report deletions made while history was unavailable, and a message with unusable provider data still ends its batch (INVALID_INPUT) and is met again on the next run"
 
 [tasks."D3.4"]
 status = "fixture_done"
@@ -185,8 +185,10 @@ tests = ["tests/integration/test_assistant_workflows.py"]
 
 [tasks."D4.8"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
-status = "not_started"
-gap = "retrieval core: corpus model, structure-aware chunker, deterministic contextual headers, ingestion scan, corpus-scoped lexical retrieval with RRF-ready ranking"
+status = "fixture_done"
+code = ["src/pa/db/migrations/016_retrieval_chunks.sql", "src/pa/memory/chunks.py", "src/pa/memory/ingest_scan.py", "src/pa/memory/chunk_index.py", "src/pa/memory/fusion.py"]
+tests = ["tests/unit/test_chunks.py", "tests/unit/test_ingest_scan.py", "tests/unit/test_fusion.py", "tests/integration/test_chunk_index.py", "tests/integration/test_migration_016.py"]
+gap = "not wired into the context builder and no dense lane (D4.9); integrated-commit verification pending. Carry into D4.9: treat truncated membership (scan cap) as a degraded result; give an email from-owner role no owner weight unless the connector authenticates it; when wiring, bump the context epoch and delete vectors and caches with the chunks; checkpoint after replacing reference chunks; optionally add a BEFORE INSERT guard against personal chunks of non-retained events"
 
 [tasks."D4.9"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
