@@ -145,3 +145,18 @@ def recorded_feedback(store: Store, ctx: TrustedContext, feedback_key: str) -> F
     if row is None:
         return None
     return FactReceipt(fact_id=FactId(row["fact_id"]), revision=row["fact_revision"])
+
+
+def stored_event_identity(
+    store: Store, ctx: TrustedContext, event_id: str
+) -> tuple[str, datetime] | None:
+    """The content hash and observation time of a stored event, or None. Never its text."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT content_hash, observed_at FROM source_events WHERE owner_id = ?"
+            " AND event_id = ?",
+            (ctx.owner_id, event_id),
+        ).fetchone()
+    if row is None:
+        return None
+    return row["content_hash"], from_text(row["observed_at"])

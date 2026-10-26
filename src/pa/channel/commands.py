@@ -30,6 +30,7 @@ from pa.channel.status import (
     pending_actions,
     read_status,
     recorded_feedback,
+    stored_event_identity,
 )
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE, to_owner_local
@@ -210,7 +211,8 @@ class OwnerCommandHandler:
     def _status(ctx: TrustedContext, services: OwnerCommandServices) -> str:
         snapshot = read_status(services.store, ctx)
         lines = [f"Status ({ctx.mode.value} mode)", _connection_summary(snapshot)]
-        # Header and four summary lines are fixed; the rest of the 12 lines go to connections.
+        # The header and the four summary lines (five in all) are fixed; the rest of the 12
+        # lines go to connections.
         room = MAX_STATUS_LINES - 5
         shown = snapshot.connections
         if len(shown) > room:
@@ -321,7 +323,13 @@ class OwnerCommandHandler:
         )
         if target is ConnectionState.PAUSED:
             effect = "Queued jobs for it were cancelled and open sync batches abandoned."
-            return f"Paused {changed.connection_id}; generation {changed.generation}. {effect}"
+            reply = f"Paused {changed.connection_id}; generation {changed.generation}. {effect}"
+            if changed.connection_id == services.channel.control_connection_id:
+                reply += (
+                    " This is the control chat's own connection: its pending jobs are cancelled"
+                    " and /correct is refused until /resume."
+                )
+            return reply
         return f"Resumed {changed.connection_id}; generation {changed.generation}."
 
     # --- corrections -------------------------------------------------------------------------
@@ -331,12 +339,17 @@ class OwnerCommandHandler:
         ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand
     ) -> CommandResult:
         text = command.argument
-        if (
-            not text
-            or len(text) > MAX_CORRECTION_CHARS
-            or any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in text)
-        ):
+        if not text or len(text) > MAX_CORRECTION_CHARS:
             raise PaError(ErrorCategory.INVALID_INPUT, "the correction text is not valid")
+        if any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in text):
+            # Cf stays refused on purpose: bidi marks and zero-width joiners hide text on
+            # display, and a correction is read back to the owner. Emoji sequences that need
+            # a joiner are therefore not accepted either.
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "control characters and invisible formatting characters are not accepted "
+                "in a correction",
+            )
         channel = services.channel
         if channel.owner_id != ctx.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the command is for another owner")
@@ -344,46 +357,78 @@ class OwnerCommandHandler:
         # however many times it reaches the handler.
         digest = hashlib.sha256(command.provider_message_id.encode("utf-8")).hexdigest()[:32]
         key = f"owner_correction:{digest}"
+        event_id = f"evt_ownercmd_{digest}"
+        at = command.received_at
+        stored = stored_event_identity(services.store, ctx, event_id)
+        if stored is not None:
+            if stored[0] != content_hash(text):
+                # The same transport message ID can only ever carry one correction. Neither
+                # the stored nor the new text is echoed.
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "this message ID was already used for a different correction",
+                )
+            # A retry after a crash cites the revision exactly as it was stored.
+            at = stored[1]
         earlier = recorded_feedback(services.store, ctx, key)
         if earlier is not None:
             receipt = FeedbackReceipt(feedback_key=key, fact=earlier)
             return CommandResult(True, _correction_reply(earlier, repeat=True), feedback=receipt)
 
-        event = _record_correction_event(ctx, services, command, text, digest)
-        at = command.received_at
-        feedback = services.feedback.apply(
-            ctx,
-            FeedbackCommand(
-                feedback_key=key,
-                kind=FeedbackKind.PREFERENCE,
-                delta=FactDelta(
-                    mutation_key=key,
-                    subject_id=services.owner_entity,
-                    predicate=CORRECTION_PREDICATE,
-                    operation=FactOperation.ASSERT,
-                    value=text,
-                    effective=TimeWindow(start=at, end=at + _CORRECTION_WINDOW, uncertain=False),
-                    observed_at=at,
-                    evidence=(
-                        EvidenceRef(
-                            source_event_id=event.event_id,
-                            revision=event.revision,
-                            provider_id=event.provider_id,
-                            span_start=0,
-                            span_end=len(text),
-                            observed_at=at,
-                        ),
-                    ),
-                    authority=FactAuthority.OWNER,
-                    expected_revision=fact_slot_revision(
-                        services.store, ctx, services.owner_entity, CORRECTION_PREDICATE
-                    ),
-                ),
-            ),
-        )
+        try:
+            event = _record_correction_event(ctx, services, command, text, event_id)
+            feedback = _apply_correction(ctx, services, key, text, event, at)
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                "something changed while the correction was being recorded; "
+                "it was not recorded, so send the correction again",
+            ) from exc
         return CommandResult(
             True, _correction_reply(feedback.fact, repeat=False), feedback=feedback
         )
+
+
+def _apply_correction(
+    ctx: TrustedContext,
+    services: OwnerCommandServices,
+    key: str,
+    text: str,
+    event: SourceEvent,
+    at: datetime,
+) -> FeedbackReceipt:
+    return services.feedback.apply(
+        ctx,
+        FeedbackCommand(
+            feedback_key=key,
+            kind=FeedbackKind.PREFERENCE,
+            delta=FactDelta(
+                mutation_key=key,
+                subject_id=services.owner_entity,
+                predicate=CORRECTION_PREDICATE,
+                operation=FactOperation.ASSERT,
+                value=text,
+                effective=TimeWindow(start=at, end=at + _CORRECTION_WINDOW, uncertain=False),
+                observed_at=at,
+                evidence=(
+                    EvidenceRef(
+                        source_event_id=event.event_id,
+                        revision=event.revision,
+                        provider_id=event.provider_id,
+                        span_start=0,
+                        span_end=len(text),
+                        observed_at=at,
+                    ),
+                ),
+                authority=FactAuthority.OWNER,
+                expected_revision=fact_slot_revision(
+                    services.store, ctx, services.owner_entity, CORRECTION_PREDICATE
+                ),
+            ),
+        ),
+    )
 
 
 def _connection_summary(snapshot: StatusSnapshot) -> str:
@@ -411,7 +456,7 @@ def _record_correction_event(
     services: OwnerCommandServices,
     command: OwnerCommand,
     text: str,
-    digest: str,
+    event_id: str,
 ) -> SourceEvent:
     """Keep the correction text as the evidence the fact contract requires.
 
@@ -428,7 +473,7 @@ def _record_correction_event(
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the control connection is unavailable")
     at = command.received_at
     event = SourceEvent(
-        event_id=EventId(f"evt_ownercmd_{digest}"),
+        event_id=EventId(event_id),
         owner_id=ctx.owner_id,
         connection_id=connection.connection_id,
         connection_generation=connection.generation,

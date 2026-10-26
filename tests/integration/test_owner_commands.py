@@ -719,3 +719,143 @@ def test_without_services_the_other_commands_stay_recognised_not_executed(w: Wor
     )
     result = OwnerCommandHandler(w.approvals).handle(owner_ctx(), command, T0)
     assert result.executed is False
+
+
+# --- review follow-ups -----------------------------------------------------------------------
+
+
+def test_pausing_the_control_connection_says_plainly_what_that_does(w: World, s: Session) -> None:
+    result = s.run(f"/pause {CONTROL_CONN}")
+
+    assert "control chat's own connection" in result.reply
+    assert "pending jobs are cancelled" in result.reply
+    assert "/correct is refused until /resume" in result.reply
+    # ... and the claim is true: the correction really is refused while it is paused.
+    with pytest.raises(PaError) as caught:
+        s.run(f"/correct {CORRECTION}")
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    # A different connection's reply carries no such warning.
+    assert "control chat" not in s.run(f"/pause {SOURCE_CONN}").reply
+
+
+class ProcessCrashed(Exception):
+    """Stands for the process dying after the event transaction and before the fact commit."""
+
+
+class CrashOnce(FeedbackService):
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.armed = True
+
+    def apply(self, ctx: TrustedContext, command: Any) -> Any:
+        if self.armed:
+            self.armed = False
+            raise ProcessCrashed
+        return super().apply(ctx, command)
+
+
+def crashing_handler(w: World) -> OwnerCommandHandler:
+    services = OwnerCommandServices(
+        store=w.store,
+        feedback=CrashOnce(w.store, w.clock),
+        channel=config(),
+        owner_entity=owner_entity(w),
+    )
+    return OwnerCommandHandler(w.approvals, services)
+
+
+def test_a_crash_between_the_event_and_the_fact_is_repaired_by_the_same_message(
+    w: World, s: Session
+) -> None:
+    handler_ = crashing_handler(w)
+    command = s.command(f"/correct {CORRECTION}", provider_message_id="pm_crash")
+    with pytest.raises(ProcessCrashed):
+        handler_.handle(owner_ctx(), command, w.clock.now())
+    # The event and its cancelled job are committed; no fact or receipt exists yet.
+    assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 1
+    assert count(w.store, "feedback_receipts") == 0
+
+    w.clock.advance(timedelta(minutes=5))  # the retry runs later than the first attempt
+    result = handler_.handle(owner_ctx(), command, w.clock.now())
+    again = handler_.handle(owner_ctx(), command, w.clock.now())
+
+    assert result.executed is True and result.feedback is not None
+    assert again.feedback == result.feedback
+    assert count(w.store, "feedback_receipts") == 1 and len(fact_rows(w)) == 1
+    assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 1
+    w.store.jobs.materialize_jobs(owner_ctx(), w.clock.now())
+    states = [
+        r["state"]
+        for r in rows(
+            w.store,
+            "SELECT j.state FROM jobs j JOIN source_events e ON e.event_id = j.source_event_id"
+            " WHERE e.resource_id = ?",
+            CONTROL_CHAT,
+        )
+    ]
+    assert states == ["cancelled"]  # no runnable triage job, before or after the retry
+
+
+@pytest.mark.parametrize("after_success", [True, False], ids=["after-receipt", "after-crash"])
+def test_a_replay_with_different_text_is_invalid_input_and_echoes_nothing(
+    w: World, after_success: bool
+) -> None:
+    handler_ = handler(w) if after_success else crashing_handler(w)
+    command = Session(w).command(f"/correct {CORRECTION}", provider_message_id="pm_same_id")
+    if after_success:
+        handler_.handle(owner_ctx(), command, w.clock.now())
+    else:
+        with pytest.raises(ProcessCrashed):
+            handler_.handle(owner_ctx(), command, w.clock.now())
+    other_text = "a completely different correction"
+
+    with pytest.raises(PaError) as caught:
+        handler_.handle(
+            owner_ctx(), command.model_copy(update={"argument": other_text}), w.clock.now()
+        )
+
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert other_text not in str(caught.value) and CORRECTION not in str(caught.value)
+    assert count(w.store, "feedback_receipts") == (1 if after_success else 0)
+    assert len(fact_rows(w)) == (1 if after_success else 0)
+
+
+def test_a_concurrent_change_during_a_correction_asks_the_owner_to_send_it_again(
+    w: World, s: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another correction landed first: the slot revision the handler read is already behind.
+    monkeypatch.setattr("pa.channel.commands.fact_slot_revision", lambda *_args: 7)
+
+    with pytest.raises(PaError) as caught:
+        s.run(f"/correct {CORRECTION}")
+
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert "send the correction again" in str(caught.value)
+    assert CORRECTION not in str(caught.value)
+    assert count(w.store, "feedback_receipts") == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["family \U0001f468‍\U0001f469‍\U0001f467 trip", "arriving ‏10:00 tomorrow"],
+    ids=["zwj-emoji", "rtl-mark"],
+)
+def test_invisible_formatting_characters_stay_refused_in_a_correction(
+    w: World, s: Session, text: str
+) -> None:
+    command = OwnerCommand(
+        owner_id=OWNER,
+        kind=OwnerCommandKind.CORRECT,
+        channel=TrustedChannel.OWNER_CHAT,
+        provider_message_id="pm_cf",
+        received_at=w.clock.now(),
+        argument=text,
+    )
+
+    with pytest.raises(PaError) as caught:
+        s.handler.handle(owner_ctx(), command, w.clock.now())
+
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert "invisible formatting characters are not accepted" in str(caught.value)
+    assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 0
+    assert count(w.store, "feedback_receipts") == 0
