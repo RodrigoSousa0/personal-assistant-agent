@@ -194,8 +194,10 @@ gap = "dense lane (nomic-embed-text, exact cosine, index generations) and RRF fu
 
 [tasks."D5.6a"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
-status = "not_started"
-gap = "workflow store, closed-step interpreter, route-first steps, locator ladders, model-free replay on three synthetic travel sites"
+status = "partial"
+code = ["src/pa/workflows/model.py", "src/pa/workflows/store.py", "src/pa/workflows/interpreter.py", "src/pa/workflows/locators.py", "src/pa/browser/fixtures/sites/__init__.py", "src/pa/browser/driver.py", "src/pa/db/migrations/017_workflows.sql"]
+tests = ["tests/unit/test_workflow_model.py", "tests/contract/test_workflow_replay.py", "tests/policy/test_workflow_boundaries.py", "tests/integration/test_migration_017.py"]
+gap = "fixture-only: the store, closed-step interpreter, route-first and form-filling replay, locator ladders with structural fingerprints and typed extraction are proven offline on three synthetic sites in a real headless Edge; no model, no live site. Not yet integrated on main (migration 017 needs D4.8's 016 first). Discovery and distill (D5.6b) and honing and drift repair (D5.6c) are not built; workflows are authored by tests"
 
 [tasks."D5.6b"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"

@@ -293,6 +293,17 @@ Step = Annotated[
     | StopBeforeEffectStep,
     Field(discriminator="op"),
 ]
+STEP_TYPES = (
+    GotoStep,
+    FillStep,
+    SelectStep,
+    ClickStep,
+    WaitForStep,
+    ExtractListStep,
+    AssertStep,
+    UseStep,
+    StopBeforeEffectStep,
+)
 FRAGMENT_OPS = frozenset({"fill", "select", "click", "wait_for", "assert"})
 
 
@@ -436,7 +447,10 @@ def input_values(search: FlightSearch, fields: set[str] | frozenset[str]) -> dic
         checked = FlightSearch.model_validate(search.model_dump())
     except ValidationError as exc:
         raise PaError(ErrorCategory.INVALID_INPUT, "invalid typed flight search") from exc
-    return {name: render_input(getattr(checked, name)) for name in sorted(fields)}
+    typed = checked.model_dump()
+    if not set(fields) <= typed.keys():
+        raise PaError(ErrorCategory.INVALID_INPUT, "an outbound field is not a typed input")
+    return {name: render_input(typed[name]) for name in sorted(fields)}
 
 
 def build_url(host: str, template: str, values: Mapping[str, str]) -> str:

@@ -103,6 +103,10 @@ class FixtureBrowser:
         return self._navigations
 
     @property
+    def max_navigations(self) -> int:
+        return _MAX_SITE_NAVIGATIONS
+
+    @property
     def step_timeout_ms(self) -> int:
         return _STEP_TIMEOUT_MS
 

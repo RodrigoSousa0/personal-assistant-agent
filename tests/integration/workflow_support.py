@@ -91,7 +91,7 @@ def label(text: str) -> Locator:
     return Locator(kind=LocatorKind.LABEL, value=text)
 
 
-def testid(value: str) -> Locator:
+def by_testid(value: str) -> Locator:
     return Locator(kind=LocatorKind.TEST_ID, value=value)
 
 
@@ -118,17 +118,17 @@ def workflow_a(version: int = 1, parent: int | None = None) -> Workflow:
     """Route-first: a templated search URL, then the list. Two steps."""
     fields = (
         bind("offer_id", attribute="data-offer-id", on_container=True),
-        bind("provider", testid("provider"), css(".provider")),
-        bind("departure_airport", testid("departure-airport"), css(".from")),
-        bind("arrival_airport", testid("arrival-airport"), css(".to")),
-        bind("departure_at", testid("departure"), css("time.dep"), attribute="datetime"),
-        bind("arrival_at", testid("arrival"), css("time.arr"), attribute="datetime"),
-        bind("price_minor", testid("price"), css(".price"), attribute="data-minor"),
-        bind("currency", testid("currency"), css(".ccy")),
-        bind("stops", testid("stops"), css(".stops")),
-        bind("duration_minutes", testid("duration-minutes"), css(".mins")),
-        bind("fare_conditions", testid("fare"), css(".fare")),
-        bind("baggage", testid("baggage"), css(".bag")),
+        bind("provider", by_testid("provider"), css(".provider")),
+        bind("departure_airport", by_testid("departure-airport"), css(".from")),
+        bind("arrival_airport", by_testid("arrival-airport"), css(".to")),
+        bind("departure_at", by_testid("departure"), css("time.dep"), attribute="datetime"),
+        bind("arrival_at", by_testid("arrival"), css("time.arr"), attribute="datetime"),
+        bind("price_minor", by_testid("price"), css(".price"), attribute="data-minor"),
+        bind("currency", by_testid("currency"), css(".ccy")),
+        bind("stops", by_testid("stops"), css(".stops")),
+        bind("duration_minutes", by_testid("duration-minutes"), css(".mins")),
+        bind("fare_conditions", by_testid("fare"), css(".fare")),
+        bind("baggage", by_testid("baggage"), css(".bag")),
     )
     template = (
         "/search?from={departure_airport}&to={arrival_airport}"
@@ -146,7 +146,7 @@ def workflow_a(version: int = 1, parent: int | None = None) -> Workflow:
         steps=(
             GotoStep(host=SITE_A_HOST, path_template=template),
             ExtractListStep(
-                container_locators=(testid("flight-offer"), css("li.offer")), fields=fields
+                container_locators=(by_testid("flight-offer"), css("li.offer")), fields=fields
             ),
         ),
     )
@@ -175,26 +175,29 @@ def workflow_b(
     )
     steps: list[GotoStep | FillStep | SelectStep | ClickStep | WaitForStep | ExtractListStep] = [
         GotoStep(host=SITE_B_HOST, path_template="/"),
-        FillStep(locators=(label("From"), testid("origin")), input_field="departure_airport"),
-        FillStep(locators=(label("To"), testid("destination")), input_field="arrival_airport"),
-        FillStep(locators=(label("Departure date"), testid("depart")), input_field="outbound_date"),
+        FillStep(locators=(label("From"), by_testid("origin")), input_field="departure_airport"),
+        FillStep(locators=(label("To"), by_testid("destination")), input_field="arrival_airport"),
+        FillStep(
+            locators=(label("Departure date"), by_testid("depart")), input_field="outbound_date"
+        ),
     ]
     if with_select:
         steps.append(
             SelectStep(
-                locators=(label("Currency"), testid("currency-select")), input_field="currency"
+                locators=(label("Currency"), by_testid("currency-select")), input_field="currency"
             )
         )
     steps += [
-        ClickStep(locators=(role("button", "Search flights"), testid("search-submit"))),
+        ClickStep(locators=(role("button", "Search flights"), by_testid("search-submit"))),
         WaitForStep(
             postcondition=Postcondition(
                 kind=PostconditionKind.VISIBLE,
-                locators=(testid("results-table"), css("table.results")),
+                locators=(by_testid("results-table"), css("table.results")),
             )
         ),
         ExtractListStep(
-            container_locators=(testid("offer-row"), css("table.results tbody tr")), fields=fields
+            container_locators=(by_testid("offer-row"), css("table.results tbody tr")),
+            fields=fields,
         ),
     ]
     return Workflow(
@@ -212,7 +215,7 @@ def workflow_b(
 
 COOKIE_DECLINE = (
     role("button", "Decline all"),
-    testid("cookie-decline"),
+    by_testid("cookie-decline"),
     css("#cookie-banner button.decline"),
 )
 
@@ -264,7 +267,7 @@ def workflow_c(version: int = 1, parent: int | None = None) -> Workflow:
             WaitForStep(
                 postcondition=Postcondition(
                     kind=PostconditionKind.VISIBLE,
-                    locators=(testid("fare-table"), css("table.fares")),
+                    locators=(by_testid("fare-table"), css("table.fares")),
                 )
             ),
             ExtractListStep(container_locators=(css("table.fares tbody tr.row"),), fields=fields),

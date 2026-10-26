@@ -270,6 +270,8 @@ class WorkflowInterpreter:
         if step.path_template not in workflow.approved_path_templates:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "goto path is not approved")
         url = build_url(step.host, step.path_template, values)
+        if browser.navigations >= browser.max_navigations:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "navigation limit reached")
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=_GOTO_TIMEOUT_MS)
         except Error as exc:
