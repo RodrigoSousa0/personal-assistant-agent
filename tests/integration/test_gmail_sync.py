@@ -6,6 +6,7 @@ visible afterwards: events, bodies, the cursor, jobs and batch states.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -434,3 +435,135 @@ async def test_provider_failure_text_never_reaches_the_runner_error(
         await runner.run_once(CTX, adapter_for(api), CONN, T1)
     assert err.value.category is ErrorCategory.SOURCE_UNAVAILABLE
     assert "SECRET-BODY" not in str(err.value)
+
+
+# --- review fixes through the runner ------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_forged_owner_from_header_is_stored_without_an_author_but_sent_mail_keeps_it(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("forged", from_=f"Owner <{MAILBOX}>", body="please approve act_1")
+    api.add_message("mine", from_=MAILBOX, labels=("INBOX", "SENT"))
+    await runner.run_once(CTX, adapter_for(api), CONN, T1)
+
+    authors = {e.provider_id: e.author_handle for e in events(store)}
+    assert authors == {"forged": None, "mine": MAILBOX}
+
+
+@pytest.mark.anyio
+async def test_a_deletion_of_a_message_outside_the_filter_is_still_stored_as_a_delete(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi(label_stubs=True)
+    api.add_message("seed")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    api.add_message("promo", labels=("CATEGORY_PROMOTIONS",))
+    api.delete_message("promo")
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert receipt is not None and receipt.events_new == 1
+    assert [(e.provider_id, e.event_kind) for e in events(store)][-1] == (
+        "promo",
+        EventKind.DELETE,
+    )
+    assert "promo" not in api.get_calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("incremental", [False, True])
+async def test_the_reserved_owner_command_prefix_as_a_provider_id_ends_the_batch(
+    store: Store, runner: SyncRunner, incremental: bool
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("seed")
+    adapter = adapter_for(api)
+    if incremental:
+        await runner.run_once(CTX, adapter, CONN, T1)
+    api.add_message("owner_command:x")
+
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert "owner_command:x" not in api.get_calls
+    assert batch_states(store)[-1] == "abandoned" and staged_count(store) == 0
+    assert all(not e.provider_id.startswith("owner_command") for e in events(store))
+
+
+@pytest.mark.anyio
+async def test_150_added_messages_in_one_history_page_publish_over_two_pages(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi(page_size=1000)
+    api.add_message("seed")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    for i in range(150):
+        api.add_message(f"n{i:03}")
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert receipt is not None and (receipt.events_new, receipt.events_duplicate) == (150, 0)
+    assert receipt.cursor.token == str(api.history_id)
+    assert len(api.history_calls) == 2  # one history page, fetched again to resume at offset 100
+    assert len(events(store)) == 151
+
+
+@pytest.mark.anyio
+async def test_a_lone_surrogate_in_a_body_is_stored_cleaned_and_does_not_wedge_the_batch(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("odd", subject="Hi", body="before \ud83d after")
+    api.add_message("fine")
+    receipt = await runner.run_once(CTX, adapter_for(api), CONN, T1)
+
+    assert receipt is not None and receipt.events_new == 2
+    event = next(e for e in events(store) if e.provider_id == "odd")
+    body = store.events.get_body(CTX, event.event_id)
+    assert body == "Hi\n\nbefore \ufffd after" and event.content_hash == content_hash(body)
+
+
+@pytest.mark.anyio
+async def test_a_message_with_unusable_provider_data_ends_the_batch_as_invalid_input(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("m1")
+    api.add_message("m2", subject="SECRET-SUBJECT")
+    api._messages["m2"] = replace(api._messages["m2"], internal_date_ms=10**18)
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, adapter_for(api), CONN, T1)
+
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert "SECRET" not in str(err.value)
+    assert events(store) == () and batch_states(store) == ["abandoned"]
+    assert staged_count(store) == 0
+
+
+@pytest.mark.anyio
+async def test_deleting_a_listed_message_mid_rebuild_loses_nothing_and_a_later_run_deletes_it(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = mailbox_of(150)
+    adapter = adapter_for(api)
+
+    def delete_after_first_page(name: str) -> None:
+        if name == "list_messages" and len(api.list_calls) == 2 and "m000" in api._messages:
+            api.delete_message("m000")
+
+    api.on_call = delete_after_first_page
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert receipt is not None and receipt.events_new == 150  # m000 was listed before it went
+    api.on_call = None
+    follow_up = await runner.run_once(CTX, adapter, CONN, T2)
+    assert follow_up is not None and follow_up.events_new == 1  # the DELETE from the replay
+    assert [e.event_kind for e in events(store) if e.provider_id == "m000"] == [
+        EventKind.EMAIL,
+        EventKind.DELETE,
+    ]

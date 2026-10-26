@@ -54,6 +54,7 @@ class FakeGmailApi:
         self._messages: dict[str, GmailMessage] = {}
         self._log: list[tuple[int, GmailHistoryRecord]] = []
         self._count = 0
+        self._order: list[str] = []
 
     # --- mailbox changes (test setup) ------------------------------------------------------
 
@@ -86,6 +87,8 @@ class FakeGmailApi:
             zone=zone,
         )
         self._messages[message_id] = message
+        if message_id not in self._order:
+            self._order.append(message_id)
         self._log.append(
             (self.history_id, GmailHistoryRecord(messages_added=(self._ref(message),)))
         )
@@ -110,17 +113,21 @@ class FakeGmailApi:
         self.list_calls.append((tuple(label_ids), page_token))
         self._enter("list_messages")
         wanted = set(label_ids)
-        matching = [
-            m
-            for m in self._messages.values()
-            if self.ignore_label_filter or wanted <= set(m.label_ids)
+        # The token is the last message ID listed, like a key cursor: a message deleted after
+        # it was listed does not shift the next page. `_order` keeps deleted IDs, so a token
+        # naming a deleted message still has a position.
+        after = 0 if page_token is None else self._order.index(page_token) + 1
+        eligible = [
+            self._messages[i]
+            for i in self._order[after:]
+            if i in self._messages
+            and (self.ignore_label_filter or wanted <= set(self._messages[i].label_ids))
         ]
-        start = int(page_token or 0)
-        window = matching[start : start + self.page_size]
-        more = start + self.page_size < len(matching)
+        window = eligible[: self.page_size]
+        more = len(eligible) > self.page_size
         return GmailMessageList(
             messages=tuple(self._ref(m, force_labels=False) for m in window),
-            next_page_token=str(start + self.page_size) if more else None,
+            next_page_token=window[-1].id if more else None,
             history_id=str(self.history_id),
         )
 

@@ -7,6 +7,7 @@ same adapter through the runner and the stores.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -21,6 +22,7 @@ from pa.connectors.gmail import (
     GmailApiError,
     GmailHistoryPage,
     GmailHistoryRecord,
+    GmailMessage,
     GmailMessageRef,
     instant_from_ms,
     message_text,
@@ -82,7 +84,7 @@ async def fetch(adapter: GmailAdapter, token: str | None, page: str | None = Non
     return result
 
 
-# --- fingerprint ------------------------------------------------------------------------------
+# --- fingerprint --------------------------------------------------------------------------------
 
 
 def test_the_fingerprint_is_the_payload_hash_of_provider_and_labels() -> None:
@@ -106,7 +108,7 @@ def test_an_adapter_without_a_label_filter_is_refused() -> None:
     assert err.value.category is ErrorCategory.INVALID_INPUT
 
 
-# --- rebuild ----------------------------------------------------------------------------------
+# --- rebuild ------------------------------------------------------------------------------------
 
 
 @pytest.mark.anyio
@@ -161,7 +163,7 @@ async def test_a_message_deleted_between_listing_and_fetch_is_skipped() -> None:
     assert [i.event.provider_id for i in page.items] == ["m1"]
 
 
-# --- incremental ------------------------------------------------------------------------------
+# --- incremental --------------------------------------------------------------------------------
 
 
 @pytest.mark.anyio
@@ -250,7 +252,12 @@ async def test_a_message_outside_the_label_filter_is_never_fetched_incrementally
     page = await fetch(make_adapter(api), start)
 
     assert api.get_calls == ["in1", "in2"]
-    assert [i.event.provider_id for i in page.items] == ["in1", "in2"]  # promo's delete too
+    # A deletion is an erasure signal, so the label filter never drops it (see the next tests).
+    assert [(i.event.provider_id, i.event.event_kind) for i in page.items] == [
+        ("in1", EventKind.EMAIL),
+        ("in2", EventKind.EMAIL),
+        ("promo", EventKind.DELETE),
+    ]
 
 
 @pytest.mark.anyio
@@ -402,10 +409,10 @@ def test_an_oversize_body_is_truncated_with_a_marker_within_the_cap() -> None:
 
 
 def test_truncation_never_splits_a_multibyte_character() -> None:
-    text = message_text("S", "é" * GMAIL_BODY_MAX_BYTES)  # two bytes each
+    text = message_text("S", "\u00e9" * GMAIL_BODY_MAX_BYTES)  # two bytes each
     assert text.endswith(GMAIL_TRUNCATION_MARKER)
     assert len(text.encode("utf-8")) <= GMAIL_BODY_MAX_BYTES
-    assert "�" not in text and text.removesuffix(GMAIL_TRUNCATION_MARKER).endswith("é")
+    assert "\ufffd" not in text and text.removesuffix(GMAIL_TRUNCATION_MARKER).endswith("\u00e9")
 
 
 def test_a_text_exactly_at_the_cap_is_not_truncated() -> None:
@@ -436,7 +443,7 @@ def test_internal_date_is_aware_utc_and_exact_at_the_dst_boundary() -> None:
     assert instant_from_ms(ms + 1).microsecond == 1000  # milliseconds are not rounded away
 
 
-# --- failures (no retries inside the adapter) --------------------------------------------------
+# --- failures (no retries inside the adapter) ---------------------------------------------------
 
 
 @pytest.mark.anyio
@@ -535,3 +542,343 @@ async def test_a_page_larger_than_the_sync_page_limit_is_source_unavailable() ->
         await make_adapter(api).fetch_page(make_batch(), None, None)
     assert err.value.category is ErrorCategory.SOURCE_UNAVAILABLE
     assert api.get_calls == []  # refused before any body was fetched
+
+
+# --- review fixes: forged owner, erasure, strict IDs, tokens, paging, poison --------------------
+
+
+@pytest.mark.anyio
+async def test_a_forged_owner_from_header_in_the_inbox_gives_no_author() -> None:
+    api = FakeGmailApi()
+    api.add_message("forged", from_=f"The Owner <{MAILBOX}>")
+    api.add_message("forged_case", from_="OWNER@Example.TEST")
+    page = await fetch(make_adapter(api), None)
+    assert [i.event.author_handle for i in page.items] == [None, None]
+
+
+@pytest.mark.anyio
+async def test_a_message_the_owner_sent_keeps_the_owners_handle() -> None:
+    api = FakeGmailApi()
+    api.add_message("mine", from_=f"Me <{MAILBOX}>", labels=("INBOX", "SENT"))
+    page = await fetch(make_adapter(api), None)
+    assert page.items[0].event.author_handle == MAILBOX
+
+
+@pytest.mark.anyio
+async def test_another_sender_is_unchanged_by_the_sent_rule() -> None:
+    api = FakeGmailApi()
+    api.add_message("other", from_="Pat <pat@example.test>", labels=("INBOX", "SENT"))
+    page = await fetch(make_adapter(api), None)
+    assert page.items[0].event.author_handle == "pat@example.test"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "x <ow\u202ener@example.test>",  # right-to-left override
+        "x <o\u200bwner@example.test>",  # zero-width space (Cf)
+        "x <own\x00er@example.test>",  # control character
+        "x <own\u2028er@example.test>",  # line separator
+    ],
+)
+def test_an_address_with_control_format_or_bidi_characters_gives_no_author(header: str) -> None:
+    assert sender_address(header) is None
+
+
+@pytest.mark.anyio
+async def test_a_bidi_sender_gives_no_author_on_the_staged_event() -> None:
+    api = FakeGmailApi()
+    api.add_message("bidi", from_="x <ow\u202ener@example.test>")
+    page = await fetch(make_adapter(api), None)
+    assert page.items[0].event.author_handle is None
+
+
+@pytest.mark.anyio
+async def test_a_deletion_is_reported_whatever_its_labels_and_once_per_id() -> None:
+    api = FakeGmailApi(label_stubs=True)
+    api.add_message("seed")
+    start = str(api.history_id)
+    api.add_message("promo", labels=("CATEGORY_PROMOTIONS",))
+    api.delete_message("promo")
+    api.add_message("spam1", labels=("SPAM",))
+    api.delete_message("spam1")
+
+    page = await fetch(make_adapter(api), start)
+
+    assert [(i.event.provider_id, i.event.event_kind) for i in page.items] == [
+        ("promo", EventKind.DELETE),
+        ("spam1", EventKind.DELETE),
+    ]
+    assert api.get_calls == []
+
+
+@pytest.mark.anyio
+async def test_the_same_deleted_id_in_two_records_is_one_delete() -> None:
+    stub = GmailMessageRef("gone", "thr_gone", ("SPAM",))
+    api = FakeGmailApi(
+        history_script={
+            None: GmailHistoryPage(
+                history=(
+                    GmailHistoryRecord(messages_deleted=(stub,)),
+                    GmailHistoryRecord(messages_deleted=(stub,)),
+                ),
+                next_page_token=None,
+                history_id="1500",
+            )
+        }
+    )
+    page = await fetch(make_adapter(api), "1000")
+    assert [i.event.provider_id for i in page.items] == ["gone"]
+
+
+BAD_IDS = ["owner_command:x", "a b", "", "x" * 129, "caf\u00e9", "a/b", "a\nb"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", BAD_IDS)
+async def test_a_bad_message_id_in_a_listing_is_invalid_input_before_any_fetch(bad: str) -> None:
+    api = FakeGmailApi()
+    api.add_message("ok1")
+    api.add_message(bad)
+    with pytest.raises(PaError) as err:
+        await make_adapter(api).fetch_page(make_batch(), None, None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert api.get_calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", BAD_IDS)
+async def test_a_bad_message_id_in_history_is_invalid_input_for_adds_and_deletes(bad: str) -> None:
+    for record in (
+        GmailHistoryRecord(messages_added=(GmailMessageRef(bad, "thr_x", ("INBOX",)),)),
+        GmailHistoryRecord(messages_deleted=(GmailMessageRef(bad, "thr_x"),)),
+    ):
+        api = FakeGmailApi(
+            history_script={
+                None: GmailHistoryPage(history=(record,), next_page_token=None, history_id="1500")
+            }
+        )
+        with pytest.raises(PaError) as err:
+            await make_adapter(api).fetch_page(make_batch(), "1000", None)
+        assert err.value.category is ErrorCategory.INVALID_INPUT
+        assert api.get_calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", ["", "owner_command:x", "a b", "t" * 129])
+async def test_a_bad_thread_id_is_invalid_input(bad: str) -> None:
+    api = FakeGmailApi(
+        history_script={
+            None: GmailHistoryPage(
+                history=(GmailHistoryRecord(messages_deleted=(GmailMessageRef("m1", bad),)),),
+                next_page_token=None,
+                history_id="1500",
+            )
+        }
+    )
+    with pytest.raises(PaError) as err:
+        await make_adapter(api).fetch_page(make_batch(), "1000", None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.anyio
+async def test_a_fetched_message_that_answers_for_another_id_is_invalid_input() -> None:
+    class Confused(FakeGmailApi):
+        async def get_message(self, message_id: str) -> GmailMessage:
+            message = await super().get_message(message_id)
+            return replace(message, id="owner_command_x")
+
+    api = Confused()
+    api.add_message("m1")
+    with pytest.raises(PaError) as err:
+        await make_adapter(api).fetch_page(make_batch(), None, None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+BAD_HISTORY_IDS = ["", "12a", "\u0661\u0662\u0663", "1" * 21, "-5", "1.5", " 12", "owner_command:1"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", BAD_HISTORY_IDS)
+async def test_a_non_decimal_history_id_from_a_listing_is_invalid_input(bad: str) -> None:
+    api = FakeGmailApi()
+    api.add_message("m1")
+    api.history_id = bad  # type: ignore[assignment]  # a hostile provider answer
+    with pytest.raises(PaError) as err:
+        await make_adapter(api).fetch_page(make_batch(), None, None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", BAD_HISTORY_IDS)
+async def test_a_non_decimal_history_id_from_history_or_the_cursor_is_invalid_input(
+    bad: str,
+) -> None:
+    api = FakeGmailApi(history_script={None: empty_history(None, history_id=bad)})
+    with pytest.raises(PaError) as err:
+        await make_adapter(api).fetch_page(make_batch(), "1000", None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError) as err:  # the stored token is checked too
+        await make_adapter(FakeGmailApi()).fetch_page(make_batch(), bad, None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.anyio
+async def test_the_largest_history_id_of_20_digits_is_accepted() -> None:
+    api = FakeGmailApi(history_script={None: empty_history(None, history_id="9" * 20)})
+    page = await fetch(make_adapter(api), "1000")
+    assert page.final_token == "9" * 20
+
+
+BAD_PAGE_TOKENS = [
+    "1000.0.ab\x00c",
+    "1000.0.ab\ncd",
+    "1000.0.\u202eab",
+    "x.0.tok",
+    "1000.-1.tok",
+    "1000.x.tok",
+    "1000." + "9" * 12 + ".tok",
+    "1000.0." + "t" * 3000,
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", BAD_PAGE_TOKENS)
+async def test_a_page_token_with_control_characters_or_bad_fields_is_invalid_input(
+    bad: str,
+) -> None:
+    adapter = make_adapter(FakeGmailApi())
+    for token in (None, "1000"):
+        with pytest.raises(PaError) as err:
+            await adapter.fetch_page(make_batch(), token, bad)
+        assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.anyio
+async def test_a_next_page_token_with_control_characters_from_the_api_is_invalid_input() -> None:
+    api = FakeGmailApi(history_script={None: empty_history("bad\ntoken")})
+    with pytest.raises(PaError) as err:
+        await make_adapter(api).fetch_page(make_batch(), "1000", None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+# --- an oversized history page is split ---------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_history_page_of_150_added_messages_is_emitted_as_two_pages() -> None:
+    api = FakeGmailApi(page_size=1000)  # one history page holds every record
+    api.add_message("seed")
+    start = str(api.history_id)
+    for i in range(150):
+        api.add_message(f"n{i:03}")
+    adapter = make_adapter(api)
+
+    first = await fetch(adapter, start)
+    assert len(first.items) == 100 and first.final_token is None and first.next_page is not None
+    assert len(api.get_calls) == 100  # the second half was not fetched yet
+    second = await fetch(adapter, start, first.next_page)
+
+    assert len(second.items) == 50 and second.next_page is None
+    assert second.final_token == str(api.history_id)
+    ids = [i.event.provider_id for i in (*first.items, *second.items)]
+    assert ids == [f"n{i:03}" for i in range(150)]
+
+
+@pytest.mark.anyio
+async def test_a_split_page_with_a_following_history_page_continues_with_the_api_token() -> None:
+    api = FakeGmailApi(page_size=120)
+    api.add_message("seed")
+    start = str(api.history_id)
+    for i in range(130):
+        api.add_message(f"n{i:03}")
+    adapter = make_adapter(api)
+
+    pages = [await fetch(adapter, start)]
+    while pages[-1].next_page is not None:
+        pages.append(await fetch(adapter, start, pages[-1].next_page))
+
+    assert [len(p.items) for p in pages] == [100, 20, 10]
+    ids = [i.event.provider_id for p in pages for i in p.items]
+    assert ids == [f"n{i:03}" for i in range(130)]
+
+
+@pytest.mark.anyio
+async def test_a_split_page_orders_deletions_after_additions_without_loss() -> None:
+    api = FakeGmailApi(page_size=1000)
+    for i in range(60):
+        api.add_message(f"old{i:02}")
+    start = str(api.history_id)
+    for i in range(60):
+        api.add_message(f"n{i:02}")
+    for i in range(60):
+        api.delete_message(f"old{i:02}")
+    adapter = make_adapter(api)
+
+    first = await fetch(adapter, start)
+    second = await fetch(adapter, start, first.next_page)
+
+    seen = [(i.event.provider_id, i.event.event_kind) for i in (*first.items, *second.items)]
+    assert len(seen) == 120 and len(set(seen)) == 120
+    assert sum(1 for _, k in seen if k is EventKind.DELETE) == 60
+
+
+# --- poison messages ----------------------------------------------------------------------------
+
+
+def test_a_lone_surrogate_is_replaced_not_dropped() -> None:
+    text = message_text("Sub\ud800ject", "bo\udfffdy")
+    assert text == "Sub\ufffdject\n\nbo\ufffddy"
+    text.encode("utf-8")  # encodable, so it can be hashed and stored
+
+
+@pytest.mark.anyio
+async def test_a_message_with_a_lone_surrogate_is_staged_with_a_hash_of_the_cleaned_text() -> None:
+    api = FakeGmailApi()
+    api.add_message(
+        "odd", subject="Hi", body="before \ud83d after", from_="A <a\ud800@example.test>"
+    )
+    page = await fetch(make_adapter(api), None)
+    staged = page.items[0]
+    assert staged.body == "Hi\n\nbefore \ufffd after"
+    assert staged.event.content_hash == content_hash(staged.body)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "poison",
+    [
+        {"internal_date_ms": 10**18},  # out of range for a datetime
+        {"internal_date_ms": -(10**18)},
+        {"internal_date_ms": "soon"},  # not a number
+        {"zone": "Mars/Olympus_Mons"},  # not an IANA zone
+    ],
+)
+async def test_a_message_with_bad_provider_data_is_invalid_input_without_echoing_it(
+    poison: dict[str, object],
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("m1", subject="SECRET-SUBJECT", body="SECRET-BODY")
+    api._messages["m1"] = replace(api._messages["m1"], **poison)  # type: ignore[arg-type]  # poison
+    with pytest.raises(PaError) as err:
+        await make_adapter(api).fetch_page(make_batch(), None, None)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert "SECRET" not in str(err.value) and "Mars" not in str(err.value)
+
+
+# --- the fake's listing cursor ------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_deleting_an_already_listed_message_mid_rebuild_loses_nothing_still_present() -> None:
+    api = FakeGmailApi(page_size=100)
+    for i in range(150):
+        api.add_message(f"m{i:03}")
+    adapter = make_adapter(api)
+
+    first = await fetch(adapter, None)
+    api.delete_message("m099")  # the very message the next-page token names
+    api.delete_message("m000")  # and an earlier, already listed one
+    second = await fetch(adapter, None, first.next_page)
+
+    assert [i.event.provider_id for i in second.items] == [f"m{i:03}" for i in range(100, 150)]
