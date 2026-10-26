@@ -1,0 +1,107 @@
+"""Static boundaries of the personal-procedure modules (H-3: skills are data, never authority).
+
+These read the source of `pa.skills` and fail if a module gains a way to run code, reach the
+network, add a tool or hand a model more than one typed output.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+SKILLS = Path(__file__).resolve().parents[2] / "src" / "pa" / "skills"
+MODULES = sorted(p for p in SKILLS.glob("*.py") if p.name != "__init__.py")
+NEW_MODULES = [p for p in MODULES if p.name != "context.py"]
+FORBIDDEN_IMPORTS = {
+    "subprocess",
+    "os",
+    "importlib",
+    "socket",
+    "httpx",
+    "urllib",
+    "playwright",
+    "fastmcp",
+    "shutil",
+    "ctypes",
+    "pickle",
+    "runpy",
+}
+FORBIDDEN_PREFIXES = ("pa.browser", "pa.connectors", "pa.mcp_servers", "pa.ops", "pa.channel")
+FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "open"}
+
+
+def tree_of(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def imported_names(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+    return names
+
+
+def test_the_skill_modules_exist() -> None:
+    assert {p.name for p in NEW_MODULES} >= {
+        "importer.py",
+        "learning.py",
+        "registry.py",
+        "selection.py",
+        "skillmd.py",
+        "validation.py",
+    }
+
+
+@pytest.mark.parametrize("path", MODULES, ids=lambda p: p.name)
+def test_no_skill_module_runs_code_reaches_out_or_touches_a_provider(path: Path) -> None:
+    tree = tree_of(path)
+    for name in imported_names(tree):
+        assert name.split(".")[0] not in FORBIDDEN_IMPORTS, f"{path.name} imports {name}"
+        assert not name.startswith(FORBIDDEN_PREFIXES), f"{path.name} imports {name}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            assert node.func.id not in FORBIDDEN_CALLS, f"{path.name} calls {node.func.id}"
+
+
+@pytest.mark.parametrize("path", MODULES, ids=lambda p: p.name)
+def test_no_skill_module_defines_a_tool_or_toolset(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    for marker in ("@agent.tool", "toolsets", "Tool(", "FunctionToolset", "MCPToolset"):
+        assert marker not in text, f"{path.name} mentions {marker}"
+
+
+def test_the_learning_role_is_tool_free_and_typed() -> None:
+    calls = [
+        node
+        for node in ast.walk(tree_of(SKILLS / "learning.py"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Agent"
+    ]
+    assert len(calls) == 1
+    assert {k.arg for k in calls[0].keywords} == {"output_type", "instructions", "retries"}
+    retries = next(k.value for k in calls[0].keywords if k.arg == "retries")
+    assert isinstance(retries, ast.Constant) and retries.value == 0
+
+
+def test_selection_and_validation_involve_no_model() -> None:
+    for name in ("selection.py", "validation.py", "registry.py", "importer.py", "skillmd.py"):
+        assert not any(
+            n.startswith(("pydantic_ai", "openai", "pa.agents"))
+            for n in imported_names(tree_of(SKILLS / name))
+        ), name
+
+
+def test_only_the_registry_writes_the_catalog_tables() -> None:
+    owned = ("skill_pointers", "skill_catalog_heads", "skill_activation_audit")
+    for path in NEW_MODULES:
+        if path.name == "registry.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for table in owned:
+            assert f"INTO {table}" not in text and f"UPDATE {table}" not in text, path.name

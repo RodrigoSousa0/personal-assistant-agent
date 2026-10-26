@@ -1,0 +1,23 @@
+{
+  "connection_id": "conn_dev_c02",
+  "provider": "fixture_chat",
+  "owner_channel": {
+    "owner_handle": "+00 000 000 002",
+    "control_chat_id": "chat_dev_c02_owner"
+  },
+  "chats": [
+    {
+      "chat_id": "chat_dev_c02_group",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "dev_msg_c02_001",
+          "sender_handle": "+00 000 000 012",
+          "sent_at": "2026-11-04T10:00:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Reminder: the data structures report is due Friday 20 November. Upload it to the course portal before midnight."
+        }
+      ]
+    }
+  ]
+}

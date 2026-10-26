@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import anyio
 import pytest
 from playwright.async_api import Error, Locator
 
@@ -85,6 +86,13 @@ async def test_real_browser_blocks_egress_navigation_and_download_paths(
     )
     async with FixtureBrowser(tmp_path / "profile", VirtualClock(T0), fixture_html=html) as browser:
         result = await browser.read_leho()
+        # The hostile script's popup/WebSocket/service-worker attempt is asynchronous and can be
+        # observed just after the read returns on a slow runner (hosted Windows CI, 26 Oct):
+        # wait a bounded time for the real event instead of racing it. Nothing is inferred.
+        for _ in range(50):
+            if browser.boundary_events:
+                break
+            await anyio.sleep(0.1)
         audit = browser.boundary_events
     assert result.stop is not BrowserStop.COMPLETED and not result.items
     assert audit, "actual boundary activity must be observed, not inferred from settings"

@@ -14,6 +14,7 @@ import sqlite3
 import zoneinfo
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 from pa.core.canonical import stable_key
@@ -21,6 +22,9 @@ from pa.core.clock import OWNER_TIMEZONE
 from pa.core.ids import JobId, ObligationId, new_id
 from pa.core.models import (
     CLOSURE_FOR_KIND,
+    ActionState,
+    CapabilityId,
+    ClosurePredicate,
     EvidenceRef,
     Job,
     JobKind,
@@ -31,16 +35,33 @@ from pa.core.models import (
     Obligation,
     ObligationLinkCommand,
     ObligationState,
+    ReceiptOrigin,
+    ReceiptPhase,
     TransitionCommand,
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
-from pa.db.obligations import ObligationEvent, ObligationRepository, StoredLink
+from pa.db.obligations import (
+    ObligationEvent,
+    ObligationRedaction,
+    ObligationRepository,
+    StoredLink,
+)
 from pa.db.store import Store
 from pa.obligations.reminders import next_digest_time
 
 _CLOSED_STATES = frozenset({ObligationState.CLOSED, ObligationState.CANCELLED})
+
+
+# The provider receipt (capability, phase) that closes each predicate. Only verifiers that
+# exist are listed; the others keep their obligations open rather than accept a weaker proof.
+_RECEIPT_FOR_CLOSURE: dict[ClosurePredicate, tuple[str, str]] = {
+    ClosurePredicate.CALENDAR_READBACK: (
+        CapabilityId.CALENDAR_MOVE_EVENT.value,
+        ReceiptPhase.DOMAIN_COMPLETED.value,
+    ),
+}
 
 
 def is_open(state: ObligationState) -> bool:
@@ -205,7 +226,14 @@ class ObligationService:
             ),
         )
         if decision.target is not None:
-            repo.require_evidence(conn, command, decision.target.evidence)
+            # Cancelling may rest on support that was since erased: it removes work and cannot
+            # resurrect content. Link and reopen keep failing closed (plan 24.8).
+            repo.require_evidence(
+                conn,
+                command,
+                decision.target.evidence,
+                allow_erased=decision.action is Action.CANCEL,
+            )
         return self._apply(conn, ctx, command, decision)
 
     def _replay(
@@ -355,6 +383,74 @@ class ObligationService:
             ),
         )
 
+    # --- receipt-driven closure (D6.4) ------------------------------------------------------
+
+    def close_on_receipt(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        expected_revision: int,
+        receipt_id: str,
+        now: datetime,
+    ) -> Obligation:
+        """Close an obligation only on the phase receipt its kind requires (plan section 8).
+
+        The receipt must be this owner's, recorded by the gateway's verifier for a confirmed
+        action pinned to this obligation, with the capability and phase the closure predicate
+        names, pinned to the obligation's current revision. A finished run, a sent message or
+        a model claim is never a receipt. Kinds whose
+        verifier does not exist yet (booking, payment, submission) stay open: `verifier_failed`.
+        """
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if current is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+            expected = _RECEIPT_FOR_CLOSURE.get(current.closure)
+            if expected is None:
+                raise PaError(
+                    ErrorCategory.VERIFIER_FAILED,
+                    "no verified receipt can close this kind of obligation yet",
+                )
+            if current.state is ObligationState.CLOSED and current.receipt_id == receipt_id:
+                return current  # a retry after a crash: already closed on this very receipt
+            row = conn.execute(
+                "SELECT r.capability, r.phase, r.origin, r.payload_hash, a.state,"
+                " a.obligation_id, a.obligation_revision, a.payload_hash AS action_hash"
+                " FROM action_receipts r"
+                " JOIN actions a ON a.owner_id = r.owner_id AND a.action_id = r.action_id"
+                " WHERE r.owner_id = ? AND r.receipt_id = ?",
+                (ctx.owner_id, receipt_id),
+            ).fetchone()
+            if (
+                row is None
+                or (row["capability"], row["phase"]) != expected
+                or row["origin"] != ReceiptOrigin.ACTION_CAUSED.value
+                or row["payload_hash"] != row["action_hash"]
+                or row["state"] != ActionState.CONFIRMED.value
+                or row["obligation_id"] != current.obligation_id
+                # The effect must have been planned against the obligation as it is now: a move
+                # approved for revision 1 is no proof for a meeting revised since (review, 26 Oct).
+                or row["obligation_revision"] != current.revision
+            ):
+                raise PaError(
+                    ErrorCategory.VERIFIER_FAILED, "the receipt does not establish this closure"
+                )
+            closed = current.transitioned(
+                TransitionCommand(
+                    obligation_id=current.obligation_id,
+                    expected_revision=expected_revision,
+                    to_state=ObligationState.CLOSED,
+                    reason="receipt verified",
+                    receipt_id=receipt_id,
+                    requested_at=max(now, current.updated_at),
+                )
+            )
+            self._repo.update(conn, closed, current.revision)
+            self._repo.insert_event(conn, closed, current.state, "receipt_verified", None, ())
+            self._repo.cancel_reminders(conn, ctx.owner_id, closed.obligation_id, None)
+            return closed
+
     # --- reads -----------------------------------------------------------------------------
 
     def get_obligation(self, ctx: TrustedContext, obligation_id: str) -> Obligation | None:
@@ -370,3 +466,8 @@ class ObligationService:
 
     def link_for_window(self, ctx: TrustedContext, window_id: str) -> StoredLink | None:
         return self._repo.link_for_window(ctx, window_id)
+
+    def redactions(
+        self, ctx: TrustedContext, obligation_id: str
+    ) -> tuple[ObligationRedaction, ...]:
+        return self._repo.redactions(ctx, obligation_id)

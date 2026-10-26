@@ -54,9 +54,15 @@ from pa.ops.doctor import (
     run_checks,
 )
 from pa.ops.fixture import fixture_replay_lock
-from pa.ops.probes import context_probe, runtime_probe, thinking_probe, write_report
+from pa.ops.probes import (
+    context_probe,
+    runtime_probe,
+    thinking_probe,
+    workload_probe,
+    write_report,
+)
 
-PROBES = ("runtime", "context", "thinking")
+PROBES = ("runtime", "context", "thinking", "workload")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("name", choices=PROBES)
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
+    probe.add_argument(
+        "--minutes", type=float, default=30.0, help="duration of the workload probe (D1.3)"
+    )
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -82,6 +91,14 @@ def build_parser() -> argparse.ArgumentParser:
     d4.add_argument("--db", type=Path, help="new SQLite file (default: a fresh temporary folder)")
     d5 = fixture_commands.add_parser("d5", help="verify D5 with CPU-only specialist/MCP workflows")
     d5.add_argument("--db", type=Path, help="new SQLite file (default: a fresh temporary folder)")
+    for gate, text in (
+        ("g1", "replay gate G1: source to obligation, next step and owner notice (fakes)"),
+        ("g2", "replay gate G2: schedule change and deadline with approval and readback (fakes)"),
+    ):
+        replay = fixture_commands.add_parser(gate, help=text)
+        replay.add_argument(
+            "--db", type=Path, help="new SQLite file (default: a fresh temporary folder)"
+        )
     run = fixture_commands.add_parser("run", help="load the Christmas chat into a database")
     run.add_argument("--db", type=Path, help="SQLite file to use (default: a temp-folder file)")
     run.add_argument("--triage", action="store_true", help="triage with the local model")
@@ -255,8 +272,10 @@ async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path
         )
 
 
-def _probe(settings: Settings, name: str, runs: int) -> dict[str, object]:
+def _probe(settings: Settings, name: str, runs: int, minutes: float) -> dict[str, object]:
     with httpx.Client(base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S) as client:
+        if name == "workload":
+            return workload_probe(client, settings, minutes=minutes)
         if name == "runtime":
             return runtime_probe(client, settings)
         if name == "context":
@@ -277,6 +296,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(exc)
                 return 1
             print("D5_DEMO " + json.dumps(report, sort_keys=True))
+            return 0
+        if args.fixture_command in {"g1", "g2"}:
+            from pa.ops.g_fixture import run_g1_demo, run_g2_demo
+
+            demo = run_g1_demo if args.fixture_command == "g1" else run_g2_demo
+            try:
+                report = asyncio.run(demo(args.db))
+            except PaError as exc:
+                print(exc)
+                return 1
+            print(f"{args.fixture_command.upper()}_DEMO " + json.dumps(report, sort_keys=True))
             return 0
         if args.fixture_command == "d4":
             from pa.ops.d4_fixture import run_d4_demo
@@ -322,7 +352,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if host.status is Status.FAIL:
             print(host.detail)
             return 1
-        report = _probe(settings, args.name, args.runs)
+        report = _probe(settings, args.name, args.runs, args.minutes)
         if args.out is not None:
             print(f"wrote {write_report(report, args.out)}")
         else:

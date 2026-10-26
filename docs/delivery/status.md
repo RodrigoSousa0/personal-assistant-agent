@@ -12,17 +12,52 @@ This table tracks whole packages. The completed milestones below show delivered 
 
 | ID | Package | Owner / reviewer | Status | Mode | Evidence (commit, tests, docs) | Next dependency |
 |---|---|---|---|---|---|---|
-| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | **Reverified 24 Oct:** locked sync and fixture doctor with GPU load passed (Ollama 0.40.8, 8k, fully on GPU); actual MCP/local structured output pass. [D1–D3 audit](D1-D3-audit.md) | 30-minute workload/vision/stability, selected live-source/OAuth probes, personal storage and remaining-capacity calibration |
+| D1 | Runtime and account gates | Rodrigo (model), Andrei (sources) | in_progress | fixture_only | Runtime, MCP and local structured output pass (24 Oct). **D1.3 30-minute workload passed 26 Oct:** 1,070/1,070 valid, 0 errors, 100% GPU, p95 2.6 s (`docs/probes/results.md`). [D1–D3 audit](D1-D3-audit.md) | Vision samples, 4k/8k comparison, selected live-source/OAuth probes, personal storage (encryption, ACL) |
 | D2 | Shared core, storage, safe fixture | both | in_progress | fixture_only | Fixture package/store/queue/modes/clocks complete; **432 foundation checks passed / 1 skipped** on 24 Oct, including 1,001/10,000-event drain/rollback tests. [Subtask audit](D1-D3-audit.md) | Joint current contract/schema review and actual personal admission; later effect/capability contracts remain explicit. **Hosted CI green on Windows and Ubuntu since 25 Oct** (see review below) |
-| D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner authentication/router and bounded windows verified. [Subtask audit and operation rows](D1-D3-audit.md) | Provider staging/cursors, live WhatsApp/echo/reconnect, Gmail and Calendar adapters, command execution and D6-gated live write/readback. Before D6 executes approvals: durable replay store and assistant-sent echo suppression (router is connection-scoped since 25 Oct) |
+| D3 | Sources and owner channel | Andrei | in_progress | fixture_only | Synthetic selected-chat adapter, strict owner router, bounded windows verified. **25 Oct cloud (for Andrei's review):** durable owner-command replay store and assistant-sent echo suppression by stored provider IDs, `/approve` `/deny` execution through the gateway (`bc21ea8`, CI run 40231264080). [Audit](D1-D3-audit.md), [D6 slice](../slices/D6-effects-gateway.md) | Provider staging/cursors, live WhatsApp/Gmail/Calendar adapters, `/status` `/tasks` `/why` `/correct` `/pause` execution, live receive/write/readback (D3.6) |
 | D4 | Triage, memory, obligations | Rodrigo | in_progress | fixture_only | Reviewed D4/D5 work integrated at `c5adf29`; ancestry of D4 completion `10839a2` verified 25 Oct. D4.4c improves bounded evidence selection; [slice evidence](../slices/D4.4c-context-quality.md). Current integrated-check results are recorded below. | Joint contract/schema review, protected personal storage, selected live-source acceptance and remaining full-package gates |
 | D5 | Bounded next-step preparation and specialist | Rodrigo | in_progress | fixture_only | Reviewed replay/calendar/cancellation safeguards integrated at `c5adf29`; browser fixture `b6549b0` is an ancestor. [Handoff](D5-plan.md). Current offline evidence is recorded below; historical GPU results remain separately dated. | Live-site admission/coverage and real source/storage/effect gates; no full-package or live acceptance claim |
-| D6 | Effects, receipts, reminders | Andrei (policy: both) | not_started | — | — | D4/D5 preparations are available; D6 implements approval, dispatch, receipts and actual owner delivery |
-| D7 | Learned procedure | Rodrigo | not_started | — | — | D6, D8 dev data |
-| D8 | Data, harness, gold custody | Andrei | not_started | — | — | D2 (dev assertions), D7 for freeze |
-| D9 | Experiment and analysis | Andrei (method review: Rodrigo) | not_started | — | — | G3, G4 |
-| D10 | Training route probe | Rodrigo | not_started | — | — | Separate environment |
-| D11 | Integration, report, defence | both | not_started | — | — | All |
+| D6 | Effects, receipts, reminders | Andrei (policy: both) | in_progress | fixture_only | **Implemented for Andrei's review, 25 Oct cloud:** policy v1, canonical proposals with logical-effect reservation, exact one-use approvals, atomic dispatch claim, `confirmed`/`known_not_sent`/`unknown` outcomes, reconciliation, receipts, semantic refusal, reminder delivery to a fake owner channel, receipt-driven closure (calendar readback). `bc21ea8`, `4c1d3f4`; CI 40232829217. [Slice](../slices/D6-effects-gateway.md) | Andrei's review; real adapters; nonce-not-stored delivery; MCP action server; quiet hours/digest; bill allocation; recovery generation (H-10) |
+| D7 | Learned procedure | Rodrigo | in_progress | fixture_only | Strict SKILL.md import, owner catalog with pointer+head+audit CAS, episode pinning, structured preconditions, deterministic selection, R1 admission/reset, learning events → coalesced reviews → restricted `FunctionModel` generator, synthetic development validation, guarded auto-activation, rollback, erasure suspension; two personas get different repaired slots. `9648f6d`; CI 40232829217. [Slice](../slices/D7-personal-procedures.md) | D8 independent promotion cases (Andrei), planner wiring into the specialist prompt, real-model generator check, pin-marker schema follow-up |
+| D8 | Data, harness, gold custody | Andrei | in_progress | fixture_only | **Implemented for Andrei's review (code only):** manifest/gold schemas, split validator, freeze, gold custody, reveal clock, harness, verifiers; four synthetic development cases. Independent review: changes required → fixed (`e3acb04`) → approve with 9 minor follow-ups; merged `a5518b0`, CI 40235468886. No hidden gold. [Slice](../slices/D8-D9-evaluation-harness.md) | Andrei: review, gold custody root, promotion/pilot/final authoring outside the repo, label review, 9 minor review follow-ups (slice report) |
+| D9 | Experiment and analysis | Andrei (method review: Rodrigo) | in_progress | fixture_only | **Implemented for Andrei's review (code only):** plan 15.2 metrics with explicit denominators, paired contrasts, descriptive report; merged `a5518b0`, CI 40235468886. No pilot or final run. [Slice](../slices/D8-D9-evaluation-harness.md) | G3 readiness, pilot (G4), frozen protocol, final runs |
+| D10 | Training route probe | Rodrigo | in_progress | fixture_only | Separate `finetune/` project (not in the runtime lock): deterministic 20/8 synthetic dataset, leakage and label-permutation tests, train/export/evaluate scripts, stage-report template (all `not_run`). `f483046`, `8097b66`; CI 40232829217. [Slice](../slices/D10-finetune-route.md) | Rodrigo's GPU: lock, train, export, Ollama import, post-restart checks; Andrei: label review |
+| D11 | Integration, report, defence | both | in_progress | fixture_only | Operations guide (`docs/operations.md`), gate replays `pa fixture g1`/`g2`, demo and limitations docs, handoff table below | Clean-checkout replay on both partners' machines, backup/restore drill, report, defence |
+
+## Current standing — 26 October 2026
+
+**Rough completion: about 45–50% of the whole project** (orchestrator estimate, not a measurement):
+each package D1–D11 weighted by the plan's own supervision forecast (section 12) and judged by
+evidenced acceptance, not by files. Offline fixture code is about 75–80% done; most of what
+remains needs live accounts, GPU training, the experiment runs, Andrei's reviews or the report.
+
+| Package | Est. | Evidenced | Main gap |
+|---|---:|---|---|
+| D1 | ~50% | runtime, context, 30-min workload | live-source probes, vision, storage encryption |
+| D2 | ~85% | fixture core, store, modes, gate | Andrei's review, personal admission |
+| D3 | ~30% | synthetic chat, owner router, replay store, echo suppression | Gmail/Calendar/WhatsApp adapters, live reads |
+| D4 | ~80% | fixture triage, memory, obligations; real-model checks | live sources, protected storage |
+| D5 | ~75% | fixture specialist, MCP reads, browser fixture | live site (blocked) |
+| D6 | ~55% | offline gateway, approvals, receipts (fake adapters) | Andrei's review, real adapters |
+| D7 | ~60% | offline personal-procedure loop | independent promotion cases (D8) |
+| D8 | ~35% | harness, verifiers, 4 development cases | hidden gold, 40 case families |
+| D9 | ~15% | analysis code | pilot and final runs |
+| D10 | ~20% | dataset and scripts | training, export, reload (needs GPU go-ahead and downloads) |
+| D11 | ~20% | operations, demo and limitations docs | report, clean-machine replay, defence |
+
+**Gates:** G0 partial (runtime and workload pass; live sources, D10 report and vision open);
+G1 and G2 pass as fixture replays only; G3–G6 not started.
+
+**Integration:** `main` is at `3c5ef8f` (hosted CI green). The cloud session's work is
+[PR #1](https://github.com/RodrigoSousa0/personal-assistant-agent/pull/1), verified and fixed on
+26 October (see "Verification of the cloud session" below): 1,822 offline and 6 local-model tests
+pass locally. Hosted Windows CI was flaky on real-Edge tests because a 1 s per-step page limit is
+tight for the runner; the production limits are now named constants, and tests raise them only
+when `CI=true`. PR #1 is not merged.
+
+**Decisions waiting:** merging PR #1 (Rodrigo; Andrei's review of D3/D6/D8/D9 still pending);
+D10 training downloads (Rodrigo); encryption at rest and the data-directory ACL (Rodrigo);
+contract/schema/policy sign-off and hidden gold (Andrei).
 
 ## Completed milestones
 
@@ -54,6 +89,116 @@ at `c5adf29`, verified against clean main and commit ancestry. The older branch-
 below is historical; its “integration pending” and “no remote” statements are superseded.
 `origin` is configured. D4/D5 packages remain `in_progress` / `fixture_only` pending their
 separate gates. The whole-project review below supersedes this section's CI statement.
+
+## Verification of the cloud session (PR #1) — 26 October 2026 (Claude Code orchestrator)
+
+Rodrigo asked to verify all of the cloud session's work and permitted GPU use. The cloud
+container could not run any test (PyPI unreachable), so this is the first local and first
+real-model evidence for PR #1 (head `fdd3457` as delivered).
+
+**Delivered head, unchanged:** ruff, format (271 files), pyright 0 errors, plan integrity, full
+offline suite **1,806 passed, 1 skipped** (matches its hosted Windows run); local-model suite
+**6 passed** with `pa doctor --load` ready (8k context, 100% GPU).
+
+**Independent review** (three read-only Sonnet reviewers, each with reproductions): no blocking
+defects. Approval is exact and one-use, the effect reservation prevents double dispatch, `unknown`
+is never retried, skills cannot grant capabilities or run code, no hidden gold is in the
+repository, and the G1/G2 replays run from fresh state with fake adapters only. Findings fixed on
+`review/pr1-gateway-fixes` (each new test seen failing first):
+
+| Finding | Fix |
+|---|---|
+| Approval-request notice stored the clear nonce in `actions.payload_json` | redacted in the settling transaction (confirmed/unknown); test scans every table for the nonce |
+| `close_on_receipt` accepted a receipt for an action planned against an older obligation revision | receipt's action must be pinned to the current revision |
+| Erased skill versions kept private values in `manifest_json` | erasure writes a scrubbed tombstone (migration 012 amended before it reached `main`) |
+| A worker context could activate or roll back a skill without standing consent | worker needs `auto_activate_non_effect` |
+| Multi-line markdown links bypassed the SKILL.md importer | pattern matches across lines |
+| Applying a preference turned a schedulable case into `blocked` | `repair_with_procedure` falls back and reports "preference not met" |
+| A contaminated evaluation run still earned probe credit | probe credit requires verified credit |
+| `demo.md`/ledger overclaimed G2 ("facts alter the proposal") and G1 ("unprompted") | wording corrected; limitations note held-out-by-name D10 checks |
+
+**Added:** `pa probe workload` (D1.3) and its 30-minute GPU run (see `docs/probes/results.md`);
+the probe resolves `nvidia-smi` from system paths only (automated security finding).
+
+**Final review head:** ruff, format, pyright and plan integrity clean; **1,822 passed, 1 skipped**
+offline; **6 passed** local-model; `pa fixture d4`, `d5`, `g1`, `g2` and `run` all pass on fresh
+databases. Open reviewer minors are recorded in the slice reports (recovery has no production
+caller yet, an approved `ready` action cannot be denied, notices without evidence escape erasure,
+denominators are frozen only if the caller passes a manifest, runner-reported evidence channels).
+Hosted Windows CI on the first pushed review head failed three real-Edge boundary tests (the hostile page's popup/WebSocket/service-worker attempt was observed after the read returned on the slow runner; 45/45 local runs passed); the test now waits a bounded time for the real event. D10 training was not started: it needs multi-gigabyte CUDA packages and a base-model download,
+which waits for Rodrigo's go-ahead. Merging PR #1 remains Rodrigo's decision; Andrei's review of
+D3/D6/D8/D9 is still pending.
+
+## Cloud whole-project session — 25 October 2026 (evening, Claude Code orchestrator)
+
+Scope `WHOLE_PROJECT`, set by Rodrigo: implement offline fixture code for Andrei's packages too,
+for his review. Ownership does not move; D3/D6/D8/D9 slices are "implemented for Andrei's
+review". Pull request: [RodrigoSousa0/personal-assistant-agent#1](https://github.com/RodrigoSousa0/personal-assistant-agent/pull/1).
+
+**Environment limits (this session):** Linux cloud container, no GPU, no Ollama, no accounts or
+personal data. PyPI is unreachable (the egress proxy denies `files.pythonhosted.org`; direct
+DNS fails), so `uv sync --locked` could not complete and **no test ran locally**. Every slice is
+verified by hosted CI on the pull request (Windows and Ubuntu). SQL was additionally checked
+against the stdlib SQLite 3.45.1 here. No `-m local_model` run or probe happened.
+
+**Starting state (trusted only from integrated evidence on `main` = `3c5ef8f`, hosted CI run
+40219732857 green on both OSes):**
+
+| Area | State at session start |
+|---|---|
+| D1 | partial: runtime/context/thinking probes and doctor pass; 30-minute workload, vision, embeddings, live-source/OAuth probes, personal storage open |
+| D2 | fixture contracts/store/queue/modes/clocks integrated; joint schema review and personal admission open |
+| D3 | synthetic chat, owner router (connection-scoped), windows integrated; provider adapters, durable replay store, echo suppression, command execution open |
+| D4, D5 | fixture slices integrated (`c5adf29` and later); package gates (joint review, personal storage, live sources) open |
+| D6, D7, D8, D9, D10, D11 | not started |
+| Gates | G0 partial (D1.3 workload, D10 report, live sources missing); G1 partial (owner notice needs D6); G2–G6 not started |
+
+**Offline-completable here:** review follow-ups, D6 minimal gateway/notice/receipts with fakes,
+D7 procedures with synthetic development reports, G1/G2 fixture replays, D8/D9 code with
+synthetic development cases, D10 dataset/scripts (no training, no lock), D11 docs.
+**Not completable here:** anything needing the GPU, Ollama, accounts, personal storage, hidden
+gold, Andrei's human review, a `finetune/uv.lock` (needs PyPI) or a live provider.
+
+### Results of this session (integrated on the session branch, verified by hosted CI)
+
+| Slice | What it adds | Integrated | Review | Hosted CI on the integrated commit |
+|---|---|---|---|---|
+| Contracts v1.5 | D6/D7 core records, migrations 011–012, action policy v1 | `5365024`, `6a7ed85` | orchestrator-owned; SQL checked on stdlib SQLite | run 40228770128: Ubuntu 1176 passed / 25 skipped |
+| F1 | specialist claim recovery, redaction audit, busy-checkpoint flag, cancel on erased evidence | `d1f89be`, `1ec9515` | approve (2 minor fixed) | run 40229478002: 1202 passed |
+| D6 (for Andrei's review) | effects gateway, approvals, outbox, receipts, reminders, replay store, echo suppression | `bc21ea8` | changes required → fixed → approve | run 40231264080: 1328 passed |
+| G1/G2 | gate replays, receipt-driven closure | `c23845a`, `4c1d3f4` | changes required → fixed by orchestrator | run 40232829217: 1590 passed |
+| D7 | personal procedures | `9648f6d` | changes required → fixed → approve | run 40232829217 |
+| D10 | separate training-route project, dataset and checks | `f483046`, `8097b66` | changes required → fixed | run 40232829217 |
+| D8/D9 (for Andrei's review) | evaluation manifests, splits, gold custody, reveal clock, harness, independent verifiers, plan 15.2 metrics, report; four synthetic development cases | `a5518b0` (slice `e3acb04`) | changes required (13) → fixed → approve, 9 minor follow-ups | run 40235468886: Ubuntu 1782 passed / 25 skipped; Windows 1806 passed / 1 skipped |
+| D11 | operations guide, ledger, demo/limitations docs | `95fd80e` and later | orchestrator-owned | run 40233961233 on `95fd80e`; final state in the D8/D9 run and the docs commit after it |
+
+All runs: ruff, format, pyright and pytest on Windows and Ubuntu plus the pre-commit hygiene job.
+Skips are Windows-only (installed Edge browser, Windows ACL). `-m local_model` was never run (no
+GPU or Ollama here). Every review layer found real defects that tests would not have caught
+(DST-ambiguous approval previews, expired proposals linked forever, a disabled skill revived by
+auto-activation, a learning model call under a frozen policy, vacuous replay assertions).
+
+### Handoff — what this session could not do
+
+| Item | Owner | Why not here | Exact steps | Unblocks |
+|---|---|---|---|---|
+| Local-model suite on the integrated commit | Rodrigo (laptop/GPU) | **done 26 Oct** on the review head (6 passed); rerun after merge | `uv run pytest -m local_model` | D4/D5 model evidence for the new head |
+| Real-model gate replays | Rodrigo (GPU) | same | inject the local model into `run_d5_demo`/`seed_d5_workflow` as the D5 handoff describes; the G replays use scripted models only | G1/G2 beyond scripted models |
+| D1.3 30-minute representative workload, VRAM/TDR, vision samples | Rodrigo (GPU) | **workload done 26 Oct** (`pa probe workload`, see `docs/probes/results.md`); vision samples and 4k/8k comparison still open | add vision fixtures; compare a 4k Modelfile | G0 |
+| D10 training, export, reload, checks | Rodrigo (GPU) | no GPU, no PyPI (no `finetune/uv.lock`) | `cd finetune ; uv lock ; uv sync --extra train`, then the command block in `docs/probes/training-roundtrip.md` (choose one base checkpoint for both `$Base` and `$OllamaBase`) | G0 training report, X1 decision |
+| Encryption at rest for the data directory | Rodrigo (laptop) | Windows-only, personal device | enable Device Encryption/BitLocker; `uv run pa doctor` in personal mode must pass the storage check | personal mode, all live gates |
+| Data-directory ACL check | Rodrigo (laptop) | personal device | inspect `%LOCALAPPDATA%\personal-assistant-agent` ACL; decide on `OWNER RIGHTS` | personal mode |
+| OAuth / WhatsApp / Calendar read probes | Rodrigo (accounts) + Andrei (adapters) | no accounts, no live APIs allowed | build D3.1–D3.4 adapters against the existing fakes first; then owner-present read-only probes per D1.4 (test number for WhatsApp, read-only scopes) | D3 live, G2 live parts |
+| Contract/schema review (core v1.5, migrations 001–012, policy v1) | Andrei (+ Rodrigo) | human sign-off | review `src/pa/core/models.py` (D6/D7 sections), migrations 011–012, `src/pa/actions/policy.py`, D6 slice report | D2/D6 verification |
+| Nonce-not-stored approval delivery | Andrei (D6 owner) | **post-send redaction implemented 26 Oct** (review fix); the clear nonce stays in the DB only while the notice is `ready`/`dispatching` or `known_not_sent` | decide whether an adapter-side template should remove that window too | G3 |
+| Exogenous receipt path and bill verifier | Andrei + integration owner | schema decision | nullable `action_id` for exogenous receipts or a separate table; `payment_match` verifier | bill workflow, D9 exogenous recognition |
+| D8/D9 review follow-ups (episode budget from harness-observed calls so approval resumes share it, narrower C0 `search` marker, approval stamp time, `last_step` leak, exogenous amount/reference check, per-condition contamination, missing provider log reported) | Andrei (D8/D9 owner) | owner review and design choices | see `docs/slices/D8-D9-evaluation-harness.md` Review | G3 harness sign-off |
+| Episode "pinned nothing" marker (D7) | integration owner | schema change, one at a time | add a pin-marker row so the state survives a restart (D7 slice report) | D7 restart fidelity |
+| `finetune/uv.lock` and the cloud environment's PyPI access | Rodrigo | PyPI unreachable from this container | `cd finetune ; uv lock` on the laptop; optionally allow `pypi.org`/`files.pythonhosted.org` in the cloud environment's network policy | local test runs in future cloud sessions |
+| Hidden gold, promotion/pilot/final cases | Andrei (gold custodian) | must stay outside coding contexts | author in a custodian root outside the repo; validate with `python -m pa.evaluation validate` | G3, G4 |
+| Pilot and final experiment runs | both | needs G3, gold and GPU | per plan 15 and D9 after the protocol freeze | G4, G5 |
+| Labels and family-overlap review for D10 | Andrei | human review | `finetune/README.md` notes four renamed families | D10 result interpretation |
+| Human active minutes for this session | Rodrigo | not observable here | record in this table | calibration (plan 12) |
 
 ## Whole-project review and fixes — 25 October 2026 (Claude Code orchestrator)
 
@@ -219,9 +364,11 @@ of the application.
 
 | Gate | Status | Evidence |
 |---|---|---|
-| G0 | partial (target 25 Oct missed: D1.3 workload, D10 report, live sources) | Runtime, model, context, thinking, SQLite engine, tz, contracts: pass (`docs/probes/results.md`, G0 gate report). Storage admission now has a working fail-closed gate (`pa doctor` in personal mode); on this laptop it refuses because volume encryption reads `0` (not verified). Sources, OAuth lifecycle, bank, flight route, training route: not checked |
-| G1 | partial — owner notice blocked on D6 (Andrei, paused) | Source/window/triage → one uncertain obligation, cancellation and replay pass at `d3dad7d`; offline identity/fact services pass at `688fc25`. Integrated current-fact/context/next-step/owner-notice and remaining backlog/lifecycle acceptance still required; a flight-site dependency is not a core gate |
-| G2–G6 | not started | — |
+| G0 | partial (target 25 Oct missed) | Runtime, model, context, thinking, SQLite engine, tz, contracts pass; **D1.3 30-minute workload passed 26 Oct** (1,070/1,070 valid, no errors, 100% GPU, p95 2.6 s). Still open: D10 training report, vision samples, all live-source probes |
+| G1 | **fixture replay passes** (25 Oct cloud); live parts open | `pa fixture g1` + `tests/integration/test_gate_replays.py` on `b06d257` (CI 40232829217): one obligation despite duplicate delivery, a next step via the separate specialist without an owner request (triggered by the replay script; no scheduler exists yet), owner notice through the gateway with receipt and echo suppression, one reminder at its due time, cancellation, owner correction as current answer. Fake owner channel; no live source or transport; human review pending |
+| G2 | **fixture replay passes** (25 Oct cloud); live parts open | `pa fixture g2` on `b06d257`: changed meeting and study deadline through the same services, specialist/MCP trace, exact owner approval via the router (replay refused), fake-calendar move with readback receipt closing the meeting, deadline honestly open. **Not shown by the replay:** current facts or constraints altering a proposal (plan 13.3); see the D7 persona tests. Fake calendar/owner channel; FR-8 live travel trace and live sources still separate |
+| G3 | partial (code only) | D6 effect tests, D7 candidate/report/activation mechanics and D8/D9 harness, verifiers, contamination audit and metrics code (`a5518b0`) exist with synthetic development data; no independent promotion fixtures, no frozen manifests, no gold custody root |
+| G4–G6 | not started | Pilot, final runs and hand-in package need G3, Andrei's gold and Rodrigo's GPU |
 
 ## Calibration (after the first completed implementer slices, plan section 12)
 

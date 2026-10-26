@@ -106,3 +106,21 @@ def fixture_support_quota_predicates(monkeypatch: pytest.MonkeyPatch) -> None:
     specs = dict(predicates.PRODUCTION_REGISTRY.specs)
     specs.update({f"predicate_{index}": predicates.PredicateSpec((str,)) for index in range(4)})
     monkeypatch.setattr(predicates, "DEFAULT_REGISTRY", predicates.PredicateRegistry(specs))
+
+
+# GitHub sets CI=true. Hosted Windows runners are slower than a developer laptop, and the real-Edge
+# fixture tests occasionally overran the 1 s per-step page limit and stopped as "layout changed"
+# (26 Oct). Those tests check boundary logic, not speed, so CI gives each page step more time.
+# Production limits are unchanged; tests that monkeypatch a limit themselves still win.
+_CI_BROWSER_STEP_MS = 5000
+_CI_BROWSER_SETTLE_MS = 5000
+
+
+@pytest.fixture(autouse=True)
+def _browser_limits_for_slow_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.environ.get("CI", "").lower() != "true":
+        return
+    from pa.browser import driver
+
+    monkeypatch.setattr(driver, "_STEP_TIMEOUT_MS", _CI_BROWSER_STEP_MS)
+    monkeypatch.setattr(driver, "_SETTLE_TIMEOUT_MS", _CI_BROWSER_SETTLE_MS)

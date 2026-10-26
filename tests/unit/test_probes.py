@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -113,3 +114,75 @@ def test_runtime_probe_records_versions_without_host_data(
     path = write_report(report, tmp_path)
     assert path.name.startswith("runtime-")
     assert json.loads(path.read_text(encoding="utf-8"))["inputs"] == "synthetic"
+
+
+def test_workload_probe_counts_valid_invalid_errors_and_gpu_samples(settings: Settings) -> None:
+    from pa.ops.probes import INPUT_BUDGET, workload_probe
+
+    answer = {
+        "kind": "travel",
+        "commitment": "tentative",
+        "owner_must_act": True,
+        "when_quote": "Natal",
+        "destination_quote": None,
+        "origin_airport_quote": None,
+        "title": "Christmas travel",
+    }
+    replies = [json.dumps(answer), "not json", None]
+    calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": settings.agent_model,
+                            "size": 100,
+                            "size_vram": 100,
+                            "context_length": 8192,
+                        }
+                    ]
+                },
+            )
+        body = json.loads(request.content)
+        calls.append(body)
+        assert body["think"] is False and body["format"]["title"] == "TriageExtraction"
+        reply = replies[(len(calls) - 1) % len(replies)]
+        if reply is None:
+            return httpx.Response(500, json={"error": "synthetic"})
+        return httpx.Response(
+            200,
+            json={
+                "message": {"content": reply},
+                "prompt_eval_count": 400,
+                "eval_count": 70,
+                "done_reason": "stop",
+            },
+        )
+
+    ticks = iter(range(0, 10_000, 5))
+    report = workload_probe(
+        httpx.Client(base_url="http://127.0.0.1:11434", transport=httpx.MockTransport(handler)),
+        settings,
+        minutes=5,
+        sample_every_s=10,
+        now=lambda: float(next(ticks)),
+        gpu=lambda: {"vram_used_mib": 3500, "vram_total_mib": 8188, "temp_c": 61, "util_pct": 90},
+    )
+    summary = report["summary"]
+    assert summary["valid_outputs"] >= 1 and summary["completed"] > summary["valid_outputs"]
+    # valid / invalid JSON / server error repeat in that order: each kind is counted separately,
+    # and a server error is an error, not an invalid answer.
+    errors = summary["requests"] - summary["completed"]
+    assert errors >= 1 and summary["errors"] == {"ollama_error": errors}
+    assert summary["valid_outputs"] >= 1
+    assert summary["completed"] - summary["valid_outputs"] >= 1  # the invalid JSON answers
+    assert summary["max_prompt_tokens"] == 400 and summary["over_input_budget"] == 0
+    assert summary["peak_vram_mib"] == 3500 and summary["always_resident"] is True
+    assert summary["min_gpu_fraction"] == 1.0
+    assert INPUT_BUDGET == 6144
+    # The prompts are the real triage prompt and rendered message lines, never raw text.
+    user_turns = [m["content"] for body in calls for m in body["messages"] if m["role"] == "user"]
+    assert all(turn.startswith("EARLIER messages (context only):") for turn in user_turns)

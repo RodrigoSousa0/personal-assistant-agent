@@ -1,0 +1,17 @@
+{
+  "note": "Synthetic development personas for D7. No real people, accounts or chats.",
+  "personas": [
+    {
+      "label": "persona_a",
+      "owner_id": "owner_persona_a",
+      "study_window": "07:00-12:00",
+      "reply_style": "short"
+    },
+    {
+      "label": "persona_b",
+      "owner_id": "owner_persona_b",
+      "study_window": "18:00-22:00",
+      "reply_style": "detailed"
+    }
+  ]
+}

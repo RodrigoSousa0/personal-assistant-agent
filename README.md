@@ -120,23 +120,30 @@ attribution.
 
 ```
 src/pa/
-  app.py          `pa` command line (doctor, probe)
-  agents/llm.py   agent model factory (Ollama via Pydantic AI)
-  ops/config.py   PA_* settings; data directory outside the repo
-  ops/doctor.py   environment checks
-  ops/engine.py   SQLite engine and time-zone facts
-  ops/probes.py   runtime, context and thinking probes (gate G0)
-models/Modelfile  agent model with a fixed context size
-docs/             probes, delivery status, slice briefs, agent kickoff
-tests/unit/       fast tests, run in CI
-tests/contract/   cross-module contracts (MCP list/call)
-tests/local/      real-model tests (marker: local_model)
+  app.py          `pa` command line (doctor, probe, fixture run|d4|d5|g1|g2)
+  core/           shared records, ids, clocks, canonical hashing, typed failures
+  db/             migrations 001-012, single writer, repositories, retention
+  connectors/     synthetic chat adapter (live adapters are later D3 work)
+  channel/        owner router, previews, reminder delivery, approve/deny commands
+  ingest/         windows, tool-free triage, publication
+  memory/         identity, temporal facts, retrieval, feedback, linked Markdown
+  obligations/    obligation service, preparations, schedule repair, reminders
+  agents/         context builder, prompt admission, specialist runtime, model guard
+  mcp_servers/    first-party in-process context server
+  actions/        policy, proposals, approvals, outbox, receipts, fake adapters
+  skills/         R1 skill context, SKILL.md import, registry, selection, learning, validation
+  browser/        named synthetic browser workflows (flights, Leho)
+  evaluation/     harness, manifests, verifiers, metrics (development cases only)
+  ops/            settings, doctor, storage gate, probes, fixture demonstrations
+finetune/         separate training-route project (own pyproject, not in uv.lock)
+sim/              synthetic fixtures (chat, browser pages, skills, development cases)
+docs/             plan, delivery ledger, slice briefs, probes, operations, demo, limitations
+tests/            unit, contract, integration, policy, local (real model)
 ```
 
-Later packages add `core/`, `db/`, `connectors/`, `ingest/`, `memory/`,
-`obligations/`, `skills/`, `browser/`, `actions/`, `mcp_servers/`, `channel/`
-and `worker/` under `src/pa/`, plus `sim/`, `eval/` and a separate `finetune/`
-environment. Create a module when its package starts, not before.
+More: [operations](docs/operations.md) (start-up recovery, erasure, the one-time VACUUM after
+upgrading an older database), [demonstration and clean-checkout replay](docs/demo.md),
+[limitations and feature ledger](docs/limitations.md).
 
 ## Rules
 

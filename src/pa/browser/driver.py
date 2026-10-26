@@ -41,6 +41,10 @@ _MARKER = ".pa-fixture-browser"
 _SNAPSHOT_BYTES = 8192
 _SCREENSHOT_BYTES = 262144
 _ACTIVE_TIMEOUT_SECONDS = 15
+# Per-step page limits: a slow or stalled page stops the read instead of waiting. Tests on slow
+# hosted runners may raise them (tests/conftest.py); production keeps these values.
+_STEP_TIMEOUT_MS = 1000
+_SETTLE_TIMEOUT_MS = 1500
 
 
 def live_smoke_status(clock: Clock) -> BrowserReadResult:
@@ -220,10 +224,10 @@ class FixtureBrowser:
         self._expected_url = url
         context = await self._start(workflow)
         page = await context.new_page()
-        page.set_default_timeout(1000)
+        page.set_default_timeout(_STEP_TIMEOUT_MS)
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=5000)
-            await page.wait_for_load_state("networkidle", timeout=1500)
+            await page.wait_for_load_state("networkidle", timeout=_SETTLE_TIMEOUT_MS)
         except Error:
             return page, self._boundary(workflow) or self._result(
                 workflow,
@@ -240,10 +244,10 @@ class FixtureBrowser:
             if await page.get_by_test_id(name).count():
                 return page, self._result(workflow, stop, "Named page requires owner handover.")
         try:
-            snapshot = await page.locator("body").aria_snapshot(timeout=1000)
+            snapshot = await page.locator("body").aria_snapshot(timeout=_STEP_TIMEOUT_MS)
         except Error:
             # No vision model/tool exists here: take a bounded in-memory checkpoint, then stop.
-            screenshot = await page.screenshot(timeout=1000, animations="disabled")
+            screenshot = await page.screenshot(timeout=_STEP_TIMEOUT_MS, animations="disabled")
             reason = "Accessibility snapshot unavailable; screenshot checkpoint requires review."
             if len(screenshot) > _SCREENSHOT_BYTES:
                 reason = "Accessibility and screenshot checkpoints exceed the read budget."
@@ -374,11 +378,13 @@ class FixtureBrowser:
                 "fare",
                 "baggage",
             ):
-                text[name] = await row.get_by_test_id(name).inner_text(timeout=1000)
+                text[name] = await row.get_by_test_id(name).inner_text(timeout=_STEP_TIMEOUT_MS)
             departure = await row.get_by_test_id("departure").get_attribute(
-                "datetime", timeout=1000
+                "datetime", timeout=_STEP_TIMEOUT_MS
             )
-            arrival = await row.get_by_test_id("arrival").get_attribute("datetime", timeout=1000)
+            arrival = await row.get_by_test_id("arrival").get_attribute(
+                "datetime", timeout=_STEP_TIMEOUT_MS
+            )
             if key is None or departure is None or arrival is None:
                 raise ValueError("flight identity/time unavailable")
             result.append(

@@ -101,3 +101,24 @@ repository. Personal data, secrets and live providers were not accessed.
 Core contracts v1.4 and migrations 001–003 still await Andrei's review. Full output summaries,
 the existing D4.3 worktree and the continuation checkpoint are recorded in
 `docs/delivery/status.md`.
+
+## D1.3 representative workload — 26 October 2026
+
+`uv run pa probe workload --minutes 30 --out docs/probes` (report `workload-2026-10-25.json`, UTC
+recording date), run by the integration owner on Rodrigo's laptop with GPU use authorized. The
+triage role (prompt `triage-v1.1`, `TriageExtraction` schema, thinking off, 1,024-token output
+cap) ran continuously, one request at a time, on synthetic windows rotating from a two-message
+chat to a lead-in near the input budget.
+
+| Measure | Result |
+|---|---|
+| Requests in 30 min | 1,070; **1,070 valid structured outputs**, 0 errors, every one `done_reason: stop` |
+| Thinking | never emitted (0 of 1,070) |
+| Prompt size (Ollama count) | 378–5,701 tokens; 0 above the 6,144 input budget |
+| Latency per request | p50 1.50 s, p95 2.61 s, max 2.87 s |
+| Residency | `pa-qwen3.5-4b:8k` loaded in all 61 samples, 100% on GPU, context 8192, the only model |
+| GPU (whole device, `nvidia-smi`) | peak 6,065 / 8,188 MiB in use; max 79 °C; no driver reset or dropout observed |
+
+**Not covered:** vision samples, a 4k-versus-8k comparison, CPU-versus-Ollama embeddings and
+other machines (Andrei's). Synthetic text; one laptop at one time, not a guarantee. The GPU
+memory figure includes everything else using the GPU at the time.
