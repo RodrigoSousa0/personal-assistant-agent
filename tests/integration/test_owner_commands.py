@@ -625,6 +625,14 @@ def test_the_correction_text_never_becomes_a_triage_job(w: World, s: Session) ->
     }
     assert len(event_ids) == 1
     assert all(job.source_event_id not in event_ids for job in created)
+    # Not only "none created now": no runnable job exists for it at all, so the worker cannot
+    # lease one either.
+    (event_id,) = event_ids
+    states = [
+        r["state"]
+        for r in rows(w.store, "SELECT state FROM jobs WHERE source_event_id = ?", event_id)
+    ]
+    assert states == ["cancelled"]
 
 
 def test_a_correction_on_a_paused_control_connection_is_refused_with_a_typed_error(
