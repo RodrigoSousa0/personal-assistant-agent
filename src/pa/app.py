@@ -71,6 +71,7 @@ NOTE_OPEN_FENCES = (
     " through status, enters the recovery fence; that is intended."
 )
 PROBES = ("runtime", "context", "thinking", "workload", "vision", "contexts", "embeddings")
+LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model involved
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -86,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     probe = commands.add_parser("probe", help="measure the runtime or local model (gate G0)")
-    probe.add_argument("name", choices=PROBES)
+    probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES))
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
     probe.add_argument(
@@ -97,6 +98,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     probe.add_argument("--model-4k", help="the 4k-context model of the contexts probe")
     probe.add_argument("--model-8k", help="the 8k-context model of the contexts probe")
+
+    google = commands.add_parser("google", help="Google OAuth for the read-only probes (D1.4)")
+    google_commands = google.add_subparsers(dest="google_command", required=True)
+    import_client = google_commands.add_parser(
+        "import-client", help="store a downloaded desktop OAuth client in the keyring"
+    )
+    import_client.add_argument("path", type=Path, help="path to the downloaded client JSON")
+    google_commands.add_parser("consent", help="consent to read-only Gmail and Calendar access")
 
     recovery = commands.add_parser(
         "recovery", help="review a restored or copied database and release its holds"
@@ -418,7 +427,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(exc)
             return 1
         return 0
+    if args.command == "google":
+        from pa.connectors.google_auth import run_google_command
+
+        return run_google_command(args, print)
     settings = Settings()
+    if args.command == "probe" and args.name in LIVE_PROBES:
+        from pa.ops.live_probes import run_live_probe_command
+
+        return run_live_probe_command(args.name, args.out, settings.data_dir / "probes", print)
     if args.command == "doctor":
         checks = run_checks(settings, load=args.load)
         print(format_report(checks))
