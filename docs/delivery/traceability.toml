@@ -88,8 +88,10 @@ tests = ["tests/contract/test_fixture_chat.py", "tests/unit/test_windows.py"]
 gap = "WhatsApp bridge adapter seam against a fake (reconnect, edits/deletes, history); live pairing is an owner gate"
 
 [tasks."D3.3"]
-status = "not_started"
-gap = "Gmail read adapter against a fake API: history, catch-up, expired-history rebuild"
+status = "partial"
+code = ["src/pa/connectors/gmail.py", "src/pa/connectors/fake_gmail.py"]
+tests = ["tests/contract/test_gmail_adapter.py", "tests/integration/test_gmail_sync.py"]
+gap = "Gmail read adapter, GmailApi protocol and FakeGmailApi done (rebuild, history with page splitting, deletion, expired-history 404, label filter, strict IDs and history IDs, forged-owner From rule, poison-message handling, empty-page loop bound); the live HTTP GmailApi with OAuth is owner-gated (D1.4/D3.6); deferred: replaying labelsAdded and labelsRemoved history records, empty-page cycles longer than one token (a runner-level cap), a rebuild after expired history cannot report deletions made while history was unavailable, and a message with unusable provider data still ends its batch (INVALID_INPUT) and is met again on the next run"
 
 [tasks."D3.4"]
 status = "fixture_done"
