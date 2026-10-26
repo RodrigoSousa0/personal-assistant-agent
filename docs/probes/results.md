@@ -162,3 +162,23 @@ the D4 evaluation. **Observed issues:** the first run failed with an Ollama erro
 embedding (`source_unavailable`), and the rerun succeeded unchanged. In the rerun the 20-query
 batch took 13.7 s against about 0.5 s for document batches, which suggests a model reload.
 Both are to be watched in the D4 dense-lane work, together with a retry-free latency budget.
+
+## D1.4 live read probes, Gmail and Calendar — 26 October 2026
+
+Owner-present, read-only (`pa probe gmail`, `pa probe calendar`), after Rodrigo imported his
+desktop OAuth client and consented in his browser. The raw reports stay in the owner's data
+directory (refused inside the repository). This summary contains no identifiers.
+
+| | Gmail | Calendar |
+|---|---|---|
+| Granted scopes | exactly `gmail.readonly` and `calendar.readonly` | same |
+| Pages read (probe limit 2) | 2 (50 messages, 25 per page) | 2 (159 events, last page reached) |
+| Incremental token obtained | yes (mailbox `historyId` from getProfile) | yes (`nextSyncToken` on the last page) |
+| Expired-position behaviour | `startHistoryId=1` gives HTTP 404, mapped to `GmailHistoryExpired`, as the D3.3 fake modelled | a bogus sync token gives HTTP 410, mapped to `CalendarSyncTokenExpired`, as the D3.4 fake modelled |
+| Newest item age | about 0.9 h | about 176 h |
+| Page latency | 4.57 s and 4.69 s (one `messages.get` per message) | 0.35 s and 0.15 s |
+
+Findings for D3.3: a full Gmail rebuild costs one request per message (about 0.18 s each), so a
+large mailbox rebuild needs batching or a bounded first-sync window. This is recorded as a
+follow-up. Message and event content was neither stored nor printed. The consent is in Testing
+mode (expires after 7 days). D1.4 for WhatsApp, Leho, bank and flights remains open.
