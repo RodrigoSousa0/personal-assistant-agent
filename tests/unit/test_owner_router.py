@@ -401,3 +401,25 @@ def test_the_same_chat_and_handle_on_another_connection_is_not_a_command() -> No
     for text in ("/status", APPROVE):
         routed = router().route(msg(text, connection_id=ConnectionId("conn_other_provider")))
         assert isinstance(routed, SourceContent)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/tasks",
+        "/why obl_123",
+        "/correct the flight is on the 26th",
+        "/pause conn_fixture_chat",
+        "/resume conn_fixture_chat",
+    ],
+)
+@pytest.mark.parametrize(
+    "flags",
+    [{"forwarded": True}, {"quoted_message_id": "pm_original"}, {"edited": True}],
+    ids=["forwarded", "quoted", "edited"],
+)
+def test_no_state_or_read_command_survives_a_forwarded_quoted_or_edited_message(
+    text: str, flags: dict[str, Any]
+) -> None:
+    # D3.5: the commands that now execute are refused for the same transport reasons as approve.
+    assert category_of(router(), msg(text, **flags)) is ErrorCategory.PERMISSION_DENIED

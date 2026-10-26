@@ -1,28 +1,91 @@
-"""Owner commands that decide actions: `/approve` and `/deny` (plan sections 6 and 9).
+"""Owner commands (plan sections 6, 9 and 24.2; D3.5).
 
 The router has already established that the text is a strict command from the configured owner
-on the control chat. This module maps an approve or deny command to an `ApprovalDecision` and
-the approval service, nothing more. Other command kinds stay "recognised, not executed" here;
-`/status`, `/tasks`, `/why`, `/correct`, `/pause` and `/resume` execution is a later slice.
-Replies never repeat the nonce or any message text.
+on the control chat. This module executes it:
+
+- `/approve` and `/deny` map to an `ApprovalDecision` and the approval service;
+- `/status`, `/tasks` and `/why` read counts, identifiers and times through `pa.channel.status`;
+- `/pause` and `/resume` change a connection's state through the connection repository, which
+  bumps the generation, cancels queued work and (migration 013) abandons open sync batches;
+- `/correct` records the owner's free-text correction through `FeedbackService`.
+
+The handler returns reply text; delivering it is the notify path's job. Replies are short and
+bounded, and never carry source text, tokens, nonces or the correction text itself. A refusal
+raises a typed `PaError`, as approve and deny do.
 """
 
 from __future__ import annotations
 
+import hashlib
+import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from pa.actions.approvals import ApprovalService
+from pa.channel.owner_router import MAX_CORRECTION_CHARS, OwnerChannelConfig
+from pa.channel.status import (
+    StatusSnapshot,
+    fact_slot_revision,
+    pending_actions,
+    read_status,
+    recorded_feedback,
+    stored_event_identity,
+)
+from pa.core.canonical import content_hash, stable_key
+from pa.core.clock import OWNER_TIMEZONE, to_owner_local
+from pa.core.ids import ConnectionId, EntityId, EventId, JobId, new_id
 from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
+    AnchorProvenance,
     ApprovalDecision,
     ApprovalDecisionKind,
     ApprovalReceipt,
+    ConnectionState,
+    EventKind,
+    EvidenceRef,
+    FactAuthority,
+    FactDelta,
+    FactOperation,
+    FactReceipt,
+    FeedbackCommand,
+    FeedbackKind,
+    FeedbackReceipt,
+    Job,
+    JobKind,
+    JobState,
+    Obligation,
     OwnerCommand,
     OwnerCommandKind,
+    RevisionAuthority,
+    SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
+    TimeWindow,
     TrustedContext,
 )
+from pa.core.results import ErrorCategory, PaError
+from pa.db.jobs import JobRepository
+from pa.db.store import Store
+from pa.memory.evidence import require_owner_channel
+from pa.memory.feedback import FeedbackService
+from pa.obligations.service import ObligationService, is_open
 
 _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
+
+MAX_STATUS_LINES = 12
+MAX_TASKS_SHOWN = 10
+MAX_TITLE_CHARS = 80
+MAX_NEXT_ACTION_CHARS = 120
+MAX_EVIDENCE_SHOWN = 5
+MAX_ACTIONS_SHOWN = 5
+
+# A correction is free text, and the memory contract keys facts by a name, not by text. The
+# `preference.` family is the owner-authority free-text family `FeedbackService` accepts.
+CORRECTION_PREDICATE = "preference.owner_correction"
+# The correction is an event at one instant, not a standing value: a short window keeps two
+# corrections from being read as two conflicting values of one scalar slot.
+_CORRECTION_WINDOW = timedelta(seconds=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,19 +93,441 @@ class CommandResult:
     executed: bool
     reply: str
     receipt: ApprovalReceipt | None = None
+    feedback: FeedbackReceipt | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerCommandServices:
+    """What the read and state commands need beyond the approval service.
+
+    `owner_entity` is the owner's own entity: the subject a correction is recorded about. The
+    control chat and connection come from trusted runtime configuration, never from the command.
+    """
+
+    store: Store
+    feedback: FeedbackService
+    channel: OwnerChannelConfig
+    owner_entity: EntityId
+
+
+def _clean(text: str, limit: int) -> str:
+    """One line of printable text: line breaks and other control characters become spaces or
+    vanish (bidi overrides and zero-width characters hide text), then clip to `limit`."""
+    kept: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category in {"Cc", "Zl", "Zp"}:
+            kept.append(" ")
+        elif category[0] != "C":
+            kept.append(char)
+    cleaned = " ".join("".join(kept).split())
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
+
+
+def _local(value: datetime) -> str:
+    """Brussels wall time with its zone abbreviation, which tells the two 02:30s of 25 October
+    2026 apart."""
+    return to_owner_local(value).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _day_start(value: date, zone: str | None) -> datetime:
+    return datetime.combine(value, time.min, tzinfo=ZoneInfo(zone or OWNER_TIMEZONE)).astimezone(
+        UTC
+    )
+
+
+def _due_instant(window: TimeWindow) -> datetime | None:
+    if window.start is not None:
+        return window.start
+    if window.start_day is not None:
+        return _day_start(window.start_day, window.zone)
+    if window.end is not None:
+        return window.end
+    if window.end_day is not None:
+        return _day_start(window.end_day, window.zone)
+    return None
+
+
+def _due_text(window: TimeWindow) -> str:
+    """The due date as known, never invented: a date-only due stays date-only."""
+    if window.start is not None:
+        text = _local(window.start)
+    elif window.start_day is not None:
+        text = window.start_day.isoformat()
+    elif window.end is not None:
+        text = f"by {_local(window.end)}"
+    elif window.end_day is not None:
+        text = f"by {window.end_day.isoformat()}"
+    else:
+        return "not set"
+    return f"{text} (uncertain)" if window.uncertain else text
 
 
 class OwnerCommandHandler:
-    def __init__(self, approvals: ApprovalService) -> None:
+    def __init__(
+        self, approvals: ApprovalService, services: OwnerCommandServices | None = None
+    ) -> None:
         self._approvals = approvals
+        self._services = services
 
     def handle(self, ctx: TrustedContext, command: OwnerCommand, now: datetime) -> CommandResult:
-        """Run an approve or deny command; a refusal raises the approval service's `PaError`."""
-        if command.kind not in _DECIDING:
+        """Run one command; a refusal raises a typed `PaError`."""
+        if command.kind in _DECIDING:
+            receipt = self._approvals.record(ctx, ApprovalDecision.from_command(command), now)
+            if receipt.decision is ApprovalDecisionKind.APPROVE:
+                reply = f"Approved {receipt.action_id}; it is ready to send."
+            else:
+                reply = f"Denied {receipt.action_id}; it will not be proposed again unchanged."
+            return CommandResult(executed=True, reply=reply, receipt=receipt)
+        # The router bound the command to the configured owner; confirm it is also this
+        # context's owner, on an owner channel, before anything is read or changed.
+        require_owner_channel(ctx)
+        if command.owner_id != ctx.owner_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "the command is for another owner")
+        services = self._services
+        if services is None:
             return CommandResult(executed=False, reply="Command recognised; not available yet.")
-        receipt = self._approvals.record(ctx, ApprovalDecision.from_command(command), now)
-        if receipt.decision is ApprovalDecisionKind.APPROVE:
-            reply = f"Approved {receipt.action_id}; it is ready to send."
-        else:
-            reply = f"Denied {receipt.action_id}; it will not be proposed again unchanged."
-        return CommandResult(executed=True, reply=reply, receipt=receipt)
+        match command.kind:
+            case OwnerCommandKind.STATUS:
+                return CommandResult(True, self._status(ctx, services))
+            case OwnerCommandKind.TASKS:
+                return CommandResult(True, self._tasks(ctx, services))
+            case OwnerCommandKind.WHY:
+                return CommandResult(True, self._why(ctx, services, command))
+            case OwnerCommandKind.PAUSE:
+                return CommandResult(
+                    True, self._set_state(ctx, services, command, ConnectionState.PAUSED, now)
+                )
+            case OwnerCommandKind.RESUME:
+                return CommandResult(
+                    True, self._set_state(ctx, services, command, ConnectionState.ACTIVE, now)
+                )
+            case OwnerCommandKind.CORRECT:
+                return self._correct(ctx, services, command)
+        raise PaError(ErrorCategory.INVALID_INPUT, "unsupported command")
+
+    # --- reads -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _status(ctx: TrustedContext, services: OwnerCommandServices) -> str:
+        snapshot = read_status(services.store, ctx)
+        lines = [f"Status ({ctx.mode.value} mode)", _connection_summary(snapshot)]
+        # The header and the four summary lines (five in all) are fixed; the rest of the 12
+        # lines go to connections.
+        room = MAX_STATUS_LINES - 5
+        shown = snapshot.connections
+        if len(shown) > room:
+            shown = shown[: room - 1]
+        for connection in shown:
+            published = (
+                "never"
+                if connection.last_published_at is None
+                else _local(connection.last_published_at)
+            )
+            lines.append(
+                f"- {connection.connection_id}: {connection.state.value}, generation "
+                f"{connection.generation}, last publication {published}"
+            )
+        hidden = len(snapshot.connections) - len(shown)
+        if hidden:
+            lines.append(f"- +{hidden} more connections")
+        lines.append(f"Jobs: {snapshot.pending_jobs} pending, {snapshot.leased_jobs} leased")
+        lines.append(f"Open obligations: {snapshot.open_obligations}")
+        lines.append(
+            f"Actions: {snapshot.awaiting_approval} awaiting approval, "
+            f"{snapshot.unknown_actions} unknown"
+        )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _tasks(ctx: TrustedContext, services: OwnerCommandServices) -> str:
+        open_ones = [
+            obligation
+            for obligation in ObligationService(services.store).list_obligations(ctx)
+            if is_open(obligation.state)
+        ]
+        if not open_ones:
+            return "No open tasks."
+        latest = datetime.max.replace(tzinfo=UTC)
+        open_ones.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
+        lines = [f"Open tasks ({len(open_ones)}):"]
+        for obligation in open_ones[:MAX_TASKS_SHOWN]:
+            lines.append(_task_line(obligation))
+        if len(open_ones) > MAX_TASKS_SHOWN:
+            lines.append(f"+{len(open_ones) - MAX_TASKS_SHOWN} more")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _why(ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand) -> str:
+        argument = command.argument
+        obligation = (
+            None
+            if not argument
+            else ObligationService(services.store).get_obligation(ctx, argument)
+        )
+        if obligation is None:
+            # The same reply for an unknown ID and another owner's: it does not echo the ID.
+            return "Obligation not found."
+        seen: dict[str, datetime] = {}
+        for ref in obligation.evidence:
+            seen.setdefault(ref.source_event_id, ref.observed_at)
+        evidence = [f"{event} observed {_local(at)}" for event, at in seen.items()]
+        shown = "; ".join(evidence[:MAX_EVIDENCE_SHOWN])
+        if len(evidence) > MAX_EVIDENCE_SHOWN:
+            shown += f"; +{len(evidence) - MAX_EVIDENCE_SHOWN} more"
+        found = pending_actions(services.store, ctx, obligation.obligation_id)
+        actions = "; ".join(f"{a} ({s.value})" for a, s in found[:MAX_ACTIONS_SHOWN]) or "none"
+        if len(found) > MAX_ACTIONS_SHOWN:
+            actions += f"; +{len(found) - MAX_ACTIONS_SHOWN} more"
+        next_action = (
+            _clean(obligation.next_action, MAX_NEXT_ACTION_CHARS) if obligation.next_action else ""
+        )
+        return "\n".join(
+            (
+                f"Obligation {obligation.obligation_id}: {obligation.state.value}, "
+                f"revision {obligation.revision}",
+                f"Evidence ({len(evidence)}): {shown}",
+                f"Next action: {next_action or 'none'}",
+                f"Pending actions: {actions}",
+            )
+        )
+
+    # --- connection state --------------------------------------------------------------------
+
+    @staticmethod
+    def _set_state(
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        command: OwnerCommand,
+        target: ConnectionState,
+        now: datetime,
+    ) -> str:
+        if not command.argument:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the command needs a connection ID")
+        connection = services.store.connections.get_connection(ctx, ConnectionId(command.argument))
+        if connection is None:
+            # Another owner's connection looks the same as one that does not exist.
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection")
+        if connection.state in {ConnectionState.REVOKED, ConnectionState.FORGOTTEN}:
+            # Pausing a revoked connection would let a later /resume bring it back.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, f"connection is {connection.state.value}"
+            )
+        verb = "paused" if target is ConnectionState.PAUSED else "active"
+        if connection.state is target:
+            return (
+                f"{connection.connection_id} is already {verb}; nothing changed "
+                f"(generation {connection.generation})."
+            )
+        try:
+            # Compare-and-set on the state this command read: a revoke that lands in between
+            # is stale_revision, never a resurrection.
+            changed = services.store.connections.set_connection_state(
+                ctx, connection.connection_id, target, now, expected=connection.state
+            )
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                "the connection changed in the meantime and nothing was changed; "
+                "send /status to see its state",
+            ) from exc
+        if target is ConnectionState.PAUSED:
+            effect = "Queued jobs for it were cancelled and open sync batches abandoned."
+            reply = f"Paused {changed.connection_id}; generation {changed.generation}. {effect}"
+            if changed.connection_id == services.channel.control_connection_id:
+                reply += (
+                    " This is the control chat's own connection: its pending jobs are cancelled"
+                    " and /correct is refused until /resume."
+                )
+            return reply
+        return f"Resumed {changed.connection_id}; generation {changed.generation}."
+
+    # --- corrections -------------------------------------------------------------------------
+
+    @staticmethod
+    def _correct(
+        ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand
+    ) -> CommandResult:
+        text = command.argument
+        if not text or len(text) > MAX_CORRECTION_CHARS:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the correction text is not valid")
+        if any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in text):
+            # Cf stays refused on purpose: bidi marks and zero-width joiners hide text on
+            # display, and a correction is read back to the owner. Emoji sequences that need
+            # a joiner are therefore not accepted either.
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "control characters and invisible formatting characters are not accepted "
+                "in a correction",
+            )
+        channel = services.channel
+        if channel.owner_id != ctx.owner_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "the command is for another owner")
+        # Keys come from the transport message ID, so the same message is the same correction
+        # however many times it reaches the handler.
+        digest = hashlib.sha256(command.provider_message_id.encode("utf-8")).hexdigest()[:32]
+        key = f"owner_correction:{digest}"
+        event_id = f"evt_ownercmd_{digest}"
+        at = command.received_at
+        stored = stored_event_identity(services.store, ctx, event_id)
+        if stored is not None:
+            if stored[0] != content_hash(text):
+                # The same transport message ID can only ever carry one correction. Neither
+                # the stored nor the new text is echoed.
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "this message ID was already used for a different correction",
+                )
+            # A retry after a crash cites the revision exactly as it was stored.
+            at = stored[1]
+        earlier = recorded_feedback(services.store, ctx, key)
+        if earlier is not None:
+            receipt = FeedbackReceipt(feedback_key=key, fact=earlier)
+            return CommandResult(True, _correction_reply(earlier, repeat=True), feedback=receipt)
+
+        try:
+            event = _record_correction_event(ctx, services, command, text, event_id)
+            feedback = _apply_correction(ctx, services, key, text, event, at)
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                "something changed while the correction was being recorded; "
+                "it was not recorded, so send the correction again",
+            ) from exc
+        return CommandResult(
+            True, _correction_reply(feedback.fact, repeat=False), feedback=feedback
+        )
+
+
+def _apply_correction(
+    ctx: TrustedContext,
+    services: OwnerCommandServices,
+    key: str,
+    text: str,
+    event: SourceEvent,
+    at: datetime,
+) -> FeedbackReceipt:
+    return services.feedback.apply(
+        ctx,
+        FeedbackCommand(
+            feedback_key=key,
+            kind=FeedbackKind.PREFERENCE,
+            delta=FactDelta(
+                mutation_key=key,
+                subject_id=services.owner_entity,
+                predicate=CORRECTION_PREDICATE,
+                operation=FactOperation.ASSERT,
+                value=text,
+                effective=TimeWindow(start=at, end=at + _CORRECTION_WINDOW, uncertain=False),
+                observed_at=at,
+                evidence=(
+                    EvidenceRef(
+                        source_event_id=event.event_id,
+                        revision=event.revision,
+                        provider_id=event.provider_id,
+                        span_start=0,
+                        span_end=len(text),
+                        observed_at=at,
+                    ),
+                ),
+                authority=FactAuthority.OWNER,
+                expected_revision=fact_slot_revision(
+                    services.store, ctx, services.owner_entity, CORRECTION_PREDICATE
+                ),
+            ),
+        ),
+    )
+
+
+def _connection_summary(snapshot: StatusSnapshot) -> str:
+    counts = {
+        state: sum(1 for c in snapshot.connections if c.state is state) for state in ConnectionState
+    }
+    parts = [f"{n} {state.value}" for state, n in counts.items() if n]
+    return "Connections: " + (", ".join(parts) if parts else "none")
+
+
+def _task_line(obligation: Obligation) -> str:
+    return (
+        f"{obligation.obligation_id} [{obligation.state.value}] "
+        f"{_clean(obligation.title, MAX_TITLE_CHARS)} - due {_due_text(obligation.due)}"
+    )
+
+
+def _correction_reply(fact: FactReceipt, *, repeat: bool) -> str:
+    prefix = "Correction already recorded" if repeat else "Correction recorded"
+    return f"{prefix}; receipt {fact.fact_id} (revision {fact.revision})."
+
+
+def _record_correction_event(
+    ctx: TrustedContext,
+    services: OwnerCommandServices,
+    command: OwnerCommand,
+    text: str,
+    event_id: str,
+) -> SourceEvent:
+    """Keep the correction text as the evidence the fact contract requires.
+
+    Facts cite a retained source revision, and an owner command has none, so the text is stored
+    once as a revision on the control connection. It must not be triaged as source content
+    (`materialize_jobs` would create a triage job for any new event), so a cancelled triage job
+    with the dedupe key it would use is written in the same transaction: it keeps the
+    watermark path from ever creating a runnable one. A replay finds the event and the job
+    already there and changes nothing.
+    """
+    channel = services.channel
+    connection = services.store.connections.get_connection(ctx, channel.control_connection_id)
+    if connection is None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the control connection is unavailable")
+    at = command.received_at
+    event = SourceEvent(
+        event_id=EventId(event_id),
+        owner_id=ctx.owner_id,
+        connection_id=connection.connection_id,
+        connection_generation=connection.generation,
+        provider_id=f"{OWNER_COMMAND_PROVIDER_PREFIX}{command.provider_message_id}",
+        revision="1",
+        revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+        event_kind=EventKind.MESSAGE,
+        provider_principal=connection.provider_principal,
+        resource_id=channel.control_chat_id,
+        anchor=TemporalAnchor(
+            precision=TemporalPrecision.INSTANT,
+            provenance=AnchorProvenance.TRANSPORT_RECEIVED,
+            at=at,
+            zone=OWNER_TIMEZONE,
+        ),
+        observed_at=at,
+        content_hash=content_hash(text),
+    )
+    store = services.store
+    with store.writer.transaction() as conn:
+        # `_record_in` is the documented entry for a caller that already holds the writer's
+        # transaction; it keeps the event, its body and the job below atomic.
+        store.events._record_in(conn, ctx, event, text)
+        JobRepository.insert_job(
+            conn,
+            Job(
+                job_id=JobId(new_id("job")),
+                owner_id=ctx.owner_id,
+                kind=JobKind.TRIAGE_SOURCE_EVENT,
+                dedupe_key=stable_key(
+                    JobKind.TRIAGE_SOURCE_EVENT,
+                    ctx.owner_id,
+                    event.connection_id,
+                    event.provider_id,
+                    event.revision,
+                ),
+                source_event_id=event.event_id,
+                connection_id=event.connection_id,
+                connection_generation=event.connection_generation,
+                run_at=at,
+                state=JobState.CANCELLED,
+                created_at=at,
+            ),
+        )
+    return event
