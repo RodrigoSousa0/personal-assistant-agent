@@ -20,6 +20,7 @@ RunId = NewType("RunId", str)
 ActionId = NewType("ActionId", str)
 EntityId = NewType("EntityId", str)
 FactId = NewType("FactId", str)
+BatchId = NewType("BatchId", str)
 
 
 def new_id(prefix: str) -> str:

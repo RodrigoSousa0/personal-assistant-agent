@@ -34,6 +34,7 @@ from pa.core.canonical import stable_key
 from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import (
     ActionId,
+    BatchId,
     ConnectionId,
     EntityId,
     EpisodeId,
@@ -2188,3 +2189,119 @@ class SkillCandidateDraft(ModelOutput):
     stop_conditions: Annotated[tuple[ShortText, ...], Field(min_length=1, max_length=4)]
     rationale: Annotated[str, Field(min_length=1, max_length=500)]
     cited_preference_ids: Annotated[tuple[Text, ...], Field(max_length=8)] = ()
+
+
+# --- Provider synchronization (D3.1; AD-3, H-15; plan section 6 SyncBatch) -------------------
+# Contract v1.6, implemented for Andrei's review. Adapters fetch pages outside any transaction;
+# each page is staged in its own short transaction; publication is one transaction guarded by a
+# compare-and-set on the connection generation and the cursor version, so a paused, revoked,
+# stale or competing batch cannot publish and the cursor never moves on a partial batch.
+
+SYNC_PAGE_MAX_ITEMS = 100
+SYNC_SLICE_MAX_PAGES = 10  # pages one scheduled run may fetch before yielding
+SYNC_BATCH_MAX_ITEMS = 10_000
+SYNC_BATCH_MAX_BYTES = 100 * 1024 * 1024
+
+
+class SyncMode(StrEnum):
+    INCREMENTAL = "incremental"  # from the published cursor token
+    REBUILD = "rebuild"  # full listing after an expired cursor or on first sync
+
+
+class CursorCoverage(StrEnum):
+    COMPLETE = "complete"
+    REBUILD_REQUIRED = "rebuild_required"  # the provider expired the token; history is intact
+
+
+class SourceCursor(Record):
+    """The published sync position for one (connection, query). `version` grows by one per
+    publication and is the compare-and-set base for the next batch. The token is the
+    provider's opaque position; its order is never inferred from arrival or text."""
+
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    connection_generation: NonNegativeInt
+    query_fingerprint: Sha256
+    version: Annotated[StrictInt, Field(ge=1)]
+    token: Text | None
+    coverage: CursorCoverage
+    published_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _complete_has_token(self) -> Self:
+        if self.coverage is CursorCoverage.COMPLETE and self.token is None:
+            raise ValueError("a complete cursor carries the provider token")
+        return self
+
+
+class SyncBatch(Record):
+    """One staging attempt for one (connection, query), published at most once."""
+
+    batch_id: BatchId
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    connection_generation: NonNegativeInt
+    query_fingerprint: Sha256
+    mode: SyncMode
+    base_version: NonNegativeInt  # cursor version this batch extends; 0 when none existed
+    state: BatchState
+    staged_items: Annotated[StrictInt, Field(ge=0, le=SYNC_BATCH_MAX_ITEMS)]
+    staged_bytes: Annotated[StrictInt, Field(ge=0, le=SYNC_BATCH_MAX_BYTES)]
+    next_page: Text | None = None
+    final_token: Text | None = None
+    published_version: Annotated[StrictInt, Field(ge=1)] | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _state_shape(self) -> Self:
+        finished = self.state in {BatchState.COMPLETE, BatchState.PUBLISHED}
+        if finished and (self.final_token is None or self.next_page is not None):
+            raise ValueError("a complete batch has a final token and no next page")
+        if (self.state is BatchState.PUBLISHED) != (self.published_version is not None):
+            raise ValueError("only a published batch has a published version")
+        if self.published_version is not None and self.published_version != self.base_version + 1:
+            raise ValueError("publication advances the cursor by exactly one version")
+        return self
+
+
+class StagedEvent(Record):
+    """One provider-normalized event revision and its text, as an adapter stages it."""
+
+    event: SourceEvent
+    body: str
+
+    @model_validator(mode="after")
+    def _body_matches(self) -> Self:
+        if hash_content(self.body) != self.event.content_hash:
+            raise ValueError("body does not match the event content hash")
+        return self
+
+
+class ProviderPage(Record):
+    """One page from an adapter. A middle page names the next page; the last page carries the
+    provider's new sync token instead."""
+
+    items: Annotated[tuple[StagedEvent, ...], Field(max_length=SYNC_PAGE_MAX_ITEMS)]
+    next_page: Text | None = None
+    final_token: Text | None = None
+
+    @model_validator(mode="after")
+    def _one_continuation(self) -> Self:
+        if (self.next_page is None) == (self.final_token is None):
+            raise ValueError("a page has either a next page or a final token, not both")
+        return self
+
+
+class CursorExpired(Record):
+    """The provider no longer accepts the cursor token (Gmail history 404, Calendar sync token
+    410). The runner abandons the batch and the next run rebuilds; local history is kept."""
+
+    provider_status: Annotated[StrictInt, Field(ge=400, le=499)]
+
+
+class PublishReceipt(Record):
+    batch_id: BatchId
+    cursor: SourceCursor
+    events_new: NonNegativeInt
+    events_duplicate: NonNegativeInt
