@@ -1,0 +1,311 @@
+"""The owner-scoped, versioned workflow store (AD-25).
+
+Versions are immutable. The payload hash is computed here from the validated definition, never
+taken from a caller, and recomputed on every load: a row whose stored hash no longer matches its
+definition is refused (`verifier_failed`), as is an approval that names a different hash than the
+one stored. Approval binds the exact payload the owner was shown. Another owner's workflow is
+indistinguishable from a missing one. Callers are trusted runtime code; no model-facing entry
+point exists here (H-3).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+
+from pa.core.canonical import canonical_json, payload_hash
+from pa.core.clock import Clock
+from pa.core.ids import OwnerId
+from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import from_text, opt_from_text, to_text
+from pa.db.store import Store
+from pa.memory.evidence import require_owner_channel
+from pa.workflows.model import (
+    Workflow,
+    WorkflowRole,
+    WorkflowRunResult,
+    WorkflowState,
+    parse_workflow,
+    validate_workflow,
+)
+
+_TRUSTED = frozenset(
+    {TrustedChannel.WORKER, TrustedChannel.OWNER_CHAT, TrustedChannel.CLI, TrustedChannel.FIXTURE}
+)
+
+
+def _require_trusted(ctx: TrustedContext) -> None:
+    if not isinstance(ctx, TrustedContext) or ctx.channel not in _TRUSTED:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "a trusted context is required")
+    if ctx.channel is TrustedChannel.FIXTURE and ctx.mode is not RuntimeMode.FIXTURE:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the fixture channel needs fixture mode")
+
+
+@dataclass(frozen=True, slots=True)
+class StoredWorkflow:
+    workflow: Workflow
+    state: WorkflowState
+    payload_hash: str
+    created_at: datetime
+    approved_at: datetime | None
+    retired_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRun:
+    run_id: str
+    workflow_id: str
+    version: int
+    stop: str
+    failure_category: str | None
+    steps_executed: int
+    records_extracted: int
+    records_dropped: int
+    drift_steps: int
+    model_calls: int
+    step_outcomes_json: str
+
+
+class WorkflowStore:
+    def __init__(self, store: Store, clock: Clock) -> None:
+        self._store = store
+        self._clock = clock
+
+    # --- writes -------------------------------------------------------------------------------
+
+    def save_candidate(self, ctx: TrustedContext, workflow: Workflow) -> StoredWorkflow:
+        """Validate and store a new immutable candidate version; it cannot run until approved."""
+        _require_trusted(ctx)
+        workflow = parse_workflow(workflow.model_dump(mode="json"))
+        digest = payload_hash(workflow)
+        now = to_text(self._clock.now())
+        try:
+            with self._store.writer.transaction() as conn:
+                if workflow.parent_version is not None:
+                    parent = conn.execute(
+                        "SELECT 1 FROM workflows WHERE owner_id = ? AND workflow_id = ?"
+                        " AND version = ?",
+                        (ctx.owner_id, workflow.workflow_id, workflow.parent_version),
+                    ).fetchone()
+                    if parent is None:
+                        raise PaError(ErrorCategory.INVALID_INPUT, "the parent version is unknown")
+                conn.execute(
+                    "INSERT INTO workflows (owner_id, workflow_id, version, role, task_family,"
+                    " site_key, state, definition_json, payload_hash, parent_version, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?)",
+                    (
+                        ctx.owner_id,
+                        workflow.workflow_id,
+                        workflow.version,
+                        workflow.role.value,
+                        workflow.task_family,
+                        workflow.site_key,
+                        canonical_json(workflow).decode("utf-8"),
+                        digest,
+                        workflow.parent_version,
+                        now,
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" in str(exc):
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, "that workflow version already exists"
+                ) from exc
+            raise PaError(ErrorCategory.INVALID_INPUT, "workflow row violates the schema") from exc
+        return self._must_get(ctx, workflow.workflow_id, workflow.version)
+
+    def approve(
+        self, ctx: TrustedContext, workflow_id: str, version: int, *, expected_hash: str
+    ) -> StoredWorkflow:
+        """Approve exactly the payload the owner saw, retiring any previously approved version."""
+        require_owner_channel(ctx)
+        now = to_text(self._clock.now())
+        with self._store.writer.transaction() as conn:
+            row = self._row_in(conn, ctx.owner_id, workflow_id, version)
+            if row is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown workflow version")
+            stored = _load(row)  # recomputes the hash and refuses a mismatch
+            if stored.payload_hash != expected_hash:
+                raise PaError(ErrorCategory.VERIFIER_FAILED, "approval names a different payload")
+            if stored.state is not WorkflowState.CANDIDATE:
+                raise PaError(ErrorCategory.STALE_REVISION, "only a candidate can be approved")
+            conn.execute(
+                "UPDATE workflows SET state = 'retired', retired_at = ? WHERE owner_id = ?"
+                " AND workflow_id = ? AND state = 'approved'",
+                (now, ctx.owner_id, workflow_id),
+            )
+            conn.execute(
+                "UPDATE workflows SET state = 'approved', approved_at = ? WHERE owner_id = ?"
+                " AND workflow_id = ? AND version = ?",
+                (now, ctx.owner_id, workflow_id, version),
+            )
+        return self._must_get(ctx, workflow_id, version)
+
+    def retire(self, ctx: TrustedContext, workflow_id: str, version: int) -> None:
+        require_owner_channel(ctx)
+        with self._store.writer.transaction() as conn:
+            row = self._row_in(conn, ctx.owner_id, workflow_id, version)
+            if row is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown workflow version")
+            if row["state"] == WorkflowState.RETIRED.value:
+                return
+            conn.execute(
+                "UPDATE workflows SET state = 'retired', retired_at = ? WHERE owner_id = ?"
+                " AND workflow_id = ? AND version = ?",
+                (to_text(self._clock.now()), ctx.owner_id, workflow_id, version),
+            )
+
+    def record_run(self, ctx: TrustedContext, result: WorkflowRunResult) -> None:
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO workflow_runs (owner_id, run_id, workflow_id, version, started_at,"
+                " finished_at, stop, failure_category, steps_executed, records_extracted,"
+                " records_dropped, drift_steps, model_calls, elapsed_ms, step_outcomes_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    result.run_id,
+                    result.workflow_id,
+                    result.version,
+                    to_text(result.started_at),
+                    to_text(result.finished_at),
+                    result.stop.value,
+                    result.failure.category.value if result.failure else None,
+                    len(result.steps),
+                    len(result.records),
+                    result.records_dropped,
+                    len(result.drift_steps),
+                    result.model_calls,
+                    result.elapsed_ms,
+                    canonical_json(result.steps).decode("utf-8"),
+                ),
+            )
+
+    # --- reads --------------------------------------------------------------------------------
+
+    def get(self, ctx: TrustedContext, workflow_id: str, version: int) -> StoredWorkflow | None:
+        """One version for the context's owner, or None. The hash is verified on the way out."""
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            row = self._row_in(conn, ctx.owner_id, workflow_id, version)
+        return None if row is None else _load(row)
+
+    def _must_get(self, ctx: TrustedContext, workflow_id: str, version: int) -> StoredWorkflow:
+        stored = self.get(ctx, workflow_id, version)
+        if stored is None:  # written in the transaction that just committed
+            raise PaError(ErrorCategory.STALE_REVISION, "workflow version vanished")
+        return stored
+
+    def versions(self, ctx: TrustedContext, workflow_id: str) -> tuple[StoredWorkflow, ...]:
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflows WHERE owner_id = ? AND workflow_id = ? ORDER BY version",
+                (ctx.owner_id, workflow_id),
+            ).fetchall()
+        return tuple(_load(row) for row in rows)
+
+    def approved_for_family(
+        self, ctx: TrustedContext, task_family: str, site_key: str | None = None
+    ) -> tuple[StoredWorkflow, ...]:
+        """Approved workflows (not fragments) of one family, for the cheapest-first ladder."""
+        _require_trusted(ctx)
+        sql = (
+            "SELECT * FROM workflows WHERE owner_id = ? AND task_family = ? AND state = 'approved'"
+            " AND role = 'workflow'"
+        )
+        args: list[str] = [ctx.owner_id, task_family]
+        if site_key is not None:
+            sql += " AND site_key = ?"
+            args.append(site_key)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(sql + " ORDER BY workflow_id", args).fetchall()
+        return tuple(_load(row) for row in rows)
+
+    def load_runnable(
+        self, ctx: TrustedContext, workflow_id: str, *, role: WorkflowRole | None = None
+    ) -> StoredWorkflow:
+        """The approved version of a workflow for this owner, or a typed refusal.
+
+        A missing workflow and another owner's workflow give the same `invalid_input`; a version
+        that exists but is not approved gives `permission_denied`.
+        """
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflows WHERE owner_id = ? AND workflow_id = ?"
+                " ORDER BY version DESC",
+                (ctx.owner_id, workflow_id),
+            ).fetchall()
+        if not rows:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown workflow")
+        approved = [row for row in rows if row["state"] == WorkflowState.APPROVED.value]
+        if not approved:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "no approved version of this workflow")
+        stored = _load(approved[0])
+        if role is not None and stored.workflow.role is not role:
+            raise PaError(ErrorCategory.INVALID_INPUT, f"that workflow is not a {role.value}")
+        return stored
+
+    def runs(self, ctx: TrustedContext, workflow_id: str) -> tuple[StoredRun, ...]:
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflow_runs WHERE owner_id = ? AND workflow_id = ?"
+                " ORDER BY started_at, rowid",
+                (ctx.owner_id, workflow_id),
+            ).fetchall()
+        return tuple(
+            StoredRun(
+                run_id=row["run_id"],
+                workflow_id=row["workflow_id"],
+                version=row["version"],
+                stop=row["stop"],
+                failure_category=row["failure_category"],
+                steps_executed=row["steps_executed"],
+                records_extracted=row["records_extracted"],
+                records_dropped=row["records_dropped"],
+                drift_steps=row["drift_steps"],
+                model_calls=row["model_calls"],
+                step_outcomes_json=row["step_outcomes_json"],
+            )
+            for row in rows
+        )
+
+    @staticmethod
+    def _row_in(
+        conn: sqlite3.Connection, owner_id: OwnerId, workflow_id: str, version: int
+    ) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = conn.execute(
+            "SELECT * FROM workflows WHERE owner_id = ? AND workflow_id = ? AND version = ?",
+            (owner_id, workflow_id, version),
+        ).fetchone()
+        return row
+
+
+def _load(row: sqlite3.Row) -> StoredWorkflow:
+    """Parse, validate and hash-check a stored row. Tampering is refused, never repaired."""
+    workflow = parse_workflow(row["definition_json"])
+    validate_workflow(workflow)
+    if payload_hash(workflow) != row["payload_hash"]:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "workflow payload hash mismatch")
+    if (
+        workflow.workflow_id != row["workflow_id"]
+        or workflow.version != row["version"]
+        or workflow.role.value != row["role"]
+        or workflow.task_family != row["task_family"]
+        or workflow.site_key != row["site_key"]
+        or workflow.parent_version != row["parent_version"]
+    ):
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "workflow row disagrees with its definition")
+    return StoredWorkflow(
+        workflow=workflow,
+        state=WorkflowState(row["state"]),
+        payload_hash=row["payload_hash"],
+        created_at=from_text(row["created_at"]),
+        approved_at=opt_from_text(row["approved_at"]),
+        retired_at=opt_from_text(row["retired_at"]),
+    )
