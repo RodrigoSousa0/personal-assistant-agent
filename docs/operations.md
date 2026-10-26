@@ -92,3 +92,59 @@ intend to keep; never restore a backup that predates an erasure (plan 24.7).
 No live source adapter (WhatsApp, Gmail, Calendar, Leho, bank), no real owner-channel transport,
 no scheduler process, no backup/restore drill, no recovery generation (H-10), no personal-mode
 admission on any machine. See the handoff table in `docs/delivery/status.md`.
+
+## Google read-only probe (owner steps, D1.4)
+
+`pa probe gmail` and `pa probe calendar` read your own mailbox and calendar once, count and
+measure, and print a report with no content in it. They need a Google Cloud OAuth client that you
+create in **your own** project; nothing account-specific is stored in this repository. Everything
+below uses placeholders: the client, the tokens and your address exist only in the Windows
+Credential Manager and on your command line. Personal mode is still refused until encryption
+passes, so the probes store no message or event text anywhere.
+
+1. In the Google Cloud console, open `<your-google-cloud-project>` (create one if needed).
+2. Enable the **Gmail API** and the **Google Calendar API** for that project.
+3. Configure the OAuth consent screen. Add `<your-gmail-address>` as a test user while the app is
+   in Testing status. Add only the scopes `gmail.readonly` and `calendar.readonly`.
+4. Create credentials: OAuth client ID, application type **Desktop app**. A "Web application" client
+   is refused by the import command. Download the JSON as `<path-to-client_secret.json>`.
+5. Import it (stores the client ID and secret in the Credential Manager, prints only the last six
+   characters of the ID):
+
+   ```powershell
+   uv run pa google import-client <path-to-client_secret.json>
+   ```
+
+   Delete the downloaded file afterwards.
+6. Consent in your browser. The command opens Google's consent page, listens once on
+   `127.0.0.1` on a random port, and stores the refresh token in the Credential Manager. It
+   prints the granted scopes and the first access-token expiry, never a token:
+
+   ```powershell
+   uv run pa google consent
+   ```
+
+   It refuses, and stores nothing, if Google grants anything other than exactly the two read
+   scopes (for example because you unticked one on the consent screen, or a write scope appears).
+   If that happens, remove the app's access at your Google account's third-party access page and
+   consent again.
+7. Run the probes (no Ollama or GPU involved; add `--out docs/probes` to write the JSON file):
+
+   ```powershell
+   uv run pa probe gmail
+   uv run pa probe calendar
+   ```
+
+What the report holds: granted scopes; a hash of the mailbox or calendar ID; items counted in the
+first two pages (Gmail pages are 25 messages to bound the fetches); whether an incremental token
+was obtained; the deliberate expired-cursor check (`history_expired` for Gmail `startHistoryId=1`,
+`sync_token_expired` for a made-up Calendar sync token; `no_error` means the provider still
+accepted it and the mapping was not exercised); page seconds; and the newest item's age in hours.
+Calendar issues its sync token only on the last page, so a long calendar reports
+`incremental_token_obtained: false` with `last_page_reached: false`; that is not a failure.
+
+Expected failures, all typed and without response bodies: `permission_denied` with "consent
+expired or revoked; run pa google consent" (also what a Testing-status project causes after about
+seven days, because Google then expires the refresh token); `rate_limited`; `source_unavailable`.
+Nothing retries on its own. To revoke access, remove the app in your Google account and delete the
+four `google_*` entries for service `personal-assistant-agent` in the Credential Manager.

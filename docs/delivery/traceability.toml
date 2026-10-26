@@ -32,7 +32,9 @@ gap = "vision samples, 4k/8k comparison, embedding model comparison for the dens
 
 [tasks."D1.4"]
 status = "owner_gate"
-gap = "read-only live probes need Rodrigo's accounts (WhatsApp test number, Gmail/Calendar OAuth)"
+code = ["src/pa/connectors/google_auth.py", "src/pa/connectors/gmail_http.py", "src/pa/connectors/calendar_http.py", "src/pa/ops/live_probes.py"]
+tests = ["tests/unit/test_google_auth.py", "tests/contract/test_google_http.py"]
+gap = "Gmail and Calendar: OAuth client import, PKCE loopback consent, read-only HTTP clients and the content-free probes are built and proven offline against httpx MockTransport only; not yet run against a real account (owner-present, orchestrator session: pa google import-client, pa google consent, pa probe gmail|calendar), so the real 404 for startHistoryId=1, the real 410 for a bad sync token and the granted-scope reply are unverified. Still open: WhatsApp test number and pairing probe, and the history/scope/freshness evidence from a real run"
 
 [tasks."D1.5"]
 status = "partial"
