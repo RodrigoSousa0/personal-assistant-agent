@@ -20,7 +20,15 @@ carries `from_me` too and is real source content.
 Flags that the router and triage must still see (`from_me`, forwarded, quoted) have no event
 column, so every staged message and edit starts with one header line the adapter writes from the
 bridge fields. The header is always present, so a text that imitates a header sits below the real
-one and cannot change what `split_message_header` reports.
+one and cannot change what `split_message_header` reports. That reader is told the provider and
+returns None (flags unknown, fail closed) for anything that is not a WhatsApp body.
+
+Identity: `provider_id` is `<chat_id>/<message_id>` (`/` is outside the ID alphabet), because
+message IDs are only unique within a chat. A message's revision is `msg:` plus 16 hex characters
+of its body hash, so an identical redelivery is a duplicate and one with other text or flags is a
+new revision instead of two contents under one identity. Edits are `edit:<edit_id>`, revokes
+`revoked`. The echo lookup still uses the raw message ID with the chat and connection, and only
+for `from_me` events: a contact cannot suppress their own message by reusing an assistant ID.
 
 Not covered: media, reactions, receipts and group membership events (the bridge does not log
 them here), and a bridge whose sequence restarts at a number above the stored token (undetectable
@@ -59,7 +67,12 @@ from pa.core.results import ErrorCategory, PaError
 WHATSAPP_PROVIDER = "whatsapp"
 WHATSAPP_BODY_MAX_BYTES = 64 * 1024
 WHATSAPP_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
-REVISION_MESSAGE = "1"
+# A message's revision is derived from its stored body, so an identical redelivery is the same
+# event (a duplicate) while one with other text or flags is a new revision of the same message
+# instead of two contents under one identity, which the event store refuses.
+REVISION_MESSAGE_PREFIX = "msg:"
+REVISION_HASH_CHARS = 16
+PROVIDER_ID_SEPARATOR = "/"
 REVISION_REVOKED = "revoked"
 REVISION_EDIT_PREFIX = "edit:"
 _ID = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
@@ -174,10 +187,17 @@ class MessageHeader:
     quoted_message_id: str | None
 
 
-def split_message_header(body: str) -> tuple[MessageHeader, str] | None:
-    """The bridge flags and the message text of a staged body, or None when the body does not
-    start with the adapter's header (an empty revoke body, or a body from another source).
-    Only the first line counts: a header typed inside the text is just text."""
+def split_message_header(body: str, *, provider: str) -> tuple[MessageHeader, str] | None:
+    """The bridge flags and the message text of a stored WhatsApp body.
+
+    None means "flags unknown: fail closed", never "no flags". It is returned for a body of
+    another provider (an email that starts with a header-looking line is just text), for a
+    revoke's empty body, and for a body that does not start with the adapter's header, which
+    includes any excerpt that does not begin at offset 0 of the stored body. Only the first
+    line counts: a header typed inside the text is just text.
+    """
+    if provider != WHATSAPP_PROVIDER:
+        return None
     match = _HEADER.match(body)
     if match is None:
         return None
@@ -239,7 +259,7 @@ class WhatsAppAdapter:
         connection_id: ConnectionId,
         principal: str,
         selected_chats: Collection[str],
-        sent_messages: SentMessageLookup | None = None,
+        sent_messages: SentMessageLookup,
         clock: Clock | None = None,
     ) -> None:
         if not selected_chats:
@@ -267,15 +287,16 @@ class WhatsAppAdapter:
             return await self._read_page(batch, after)
         except BridgeHistoryGone:
             return CursorExpired(provider_status=410)
-        except BridgeDisconnected as exc:
-            raise _unavailable("is disconnected") from exc
+        except BridgeDisconnected:
+            raise _unavailable("is disconnected") from None  # the cause can carry chat text
         except PaError:
             raise
         except Exception as exc:
-            # Bridge and lookup text can carry chat content, so only the type is kept.
+            # Bridge and lookup text can carry chat content, so only the type is kept and the
+            # cause is not chained.
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE, f"whatsapp adapter failed ({type(exc).__name__})"
-            ) from exc
+            ) from None
 
     async def _read_page(self, batch: SyncBatch, after: int | None) -> ProviderPage | CursorExpired:
         result = await self._bridge.read(after, SYNC_PAGE_MAX_ITEMS)
@@ -320,28 +341,33 @@ class WhatsAppAdapter:
         try:
             kind = BridgeEventKind(event.kind)
             message_id = _check_id(event.message_id, "message id")
-            if self._sent is not None and self._sent.find(
+            # An echo is the assistant's own send coming back, so it is from the owner's linked
+            # account. A contact who reuses a sent message ID has `from_me` False and is kept.
+            if event.from_me is True and self._sent.find(
                 self._connection_id, event.chat_id, message_id
             ):
-                return None  # the assistant's own send coming back, not source content
+                return None
             return self._normalized(batch, event, kind, message_id)
         except PaError:
             raise
-        except (ValueError, TypeError, OverflowError) as exc:
-            # One malformed event (bad kind, date or zone) must not surface the bridge's text;
-            # the batch ends as invalid input.
-            raise _invalid("event") from exc
+        except (ValueError, TypeError, OverflowError):
+            # One malformed event (bad kind, date or zone) must not surface the bridge's text
+            # or chain a cause that carries it; the batch ends as invalid input.
+            raise _invalid("event") from None
 
     def _normalized(
         self, batch: SyncBatch, event: BridgeEvent, kind: BridgeEventKind, message_id: str
     ) -> StagedEvent:
         author = _check_id(event.sender_handle, "sender handle")
+        # The chat is part of the identity: the same message ID in two chats is two messages. `/`
+        # is outside the ID alphabet, so the pair cannot be confused with another pair.
+        provider_id = f"{event.chat_id}{PROVIDER_ID_SEPARATOR}{message_id}"
         if kind is BridgeEventKind.REVOKE:
             # A revoke carries no message text and its own time is not the message's, so it
             # has an empty body and an unknown anchor, as a deletion does for Gmail.
             return self._staged_event(
                 batch,
-                provider_id=message_id,
+                provider_id=provider_id,
                 revision=REVISION_REVOKED,
                 kind=EventKind.DELETE,
                 chat_id=event.chat_id,
@@ -363,25 +389,27 @@ class WhatsAppAdapter:
             if event.quoted_message_id is None
             else _check_id(event.quoted_message_id, "quoted message id")
         )
+        header = message_header(
+            from_me=event.from_me, forwarded=event.forwarded, quoted_message_id=quoted
+        )
+        body = message_body(header, text)
         if kind is BridgeEventKind.EDIT:
             revision = REVISION_EDIT_PREFIX + _check_id(event.edit_id, "edit id")
             event_kind = EventKind.EDIT
         else:
-            revision = REVISION_MESSAGE
+            digest = content_hash(body).removeprefix("sha256:")
+            revision = REVISION_MESSAGE_PREFIX + digest[:REVISION_HASH_CHARS]
             event_kind = EventKind.MESSAGE
-        header = message_header(
-            from_me=event.from_me, forwarded=event.forwarded, quoted_message_id=quoted
-        )
         return self._staged_event(
             batch,
-            provider_id=message_id,
+            provider_id=provider_id,
             revision=revision,
             kind=event_kind,
             chat_id=event.chat_id,
             author=author,
             sent_at=sent_at,
             zone=zone,
-            body=message_body(header, text),
+            body=body,
         )
 
     def _staged_event(

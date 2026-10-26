@@ -78,7 +78,7 @@ def runner(store: Store) -> SyncRunner:
 
 def adapter_for(
     bridge: FakeChatBridge,
-    store: Store | None = None,
+    store: Store,
     chats: tuple[str, ...] = SELECTED,
 ) -> WhatsAppAdapter:
     return WhatsAppAdapter(
@@ -87,7 +87,7 @@ def adapter_for(
         connection_id=CONN,
         principal=PRINCIPAL,
         selected_chats=chats,
-        sent_messages=None if store is None else StoredSentMessages(store, OWNER),
+        sent_messages=StoredSentMessages(store, OWNER),
     )
 
 
@@ -114,8 +114,17 @@ def cursor_of(store: Store, adapter: WhatsAppAdapter):
     return store.sync.get_cursor(CTX, CONN, adapter.query_fingerprint())
 
 
-def body_of(store: Store, provider_id: str, revision: str = "1") -> str | None:
-    (event,) = [e for e in events(store) if (e.provider_id, e.revision) == (provider_id, revision)]
+def body_of(
+    store: Store, message_id: str, revision: str | None = None, chat: str = CHAT_A
+) -> str | None:
+    """The body of the one stored event for a message; `revision` None means its `msg:` one."""
+    found = [
+        e
+        for e in events(store)
+        if e.provider_id == f"{chat}/{message_id}"
+        and (e.revision.startswith("msg:") if revision is None else e.revision == revision)
+    ]
+    (event,) = found
     return store.events.get_body(CTX, event.event_id)
 
 
@@ -188,7 +197,7 @@ async def test_first_sync_publishes_the_selected_chats_only_and_keeps_the_last_s
     stored = events(store)
     assert len(stored) == 150
     assert {e.resource_id for e in stored} == set(SELECTED)
-    assert not any(e.provider_id.startswith("u") for e in stored)
+    assert not any("/u" in e.provider_id for e in stored)
     assert SpyEvent.reads == []  # no unselected text was ever read
     assert (receipt.cursor.version, receipt.cursor.token) == (1, str(bridge.head_seq))
     assert bridge.head_seq == 180
@@ -243,11 +252,12 @@ async def test_an_edit_keeps_both_revisions_and_a_revoke_is_a_delete_even_for_an
     await runner.run_once(CTX, adapter, CONN, T3)
 
     shape = [(e.provider_id, e.revision, e.event_kind) for e in events(store)]
-    assert shape == [
-        ("m1", "1", EventKind.MESSAGE),
-        ("m1", "edit:e7", EventKind.EDIT),
-        ("never_seen", "revoked", EventKind.DELETE),
-        ("m1", "revoked", EventKind.DELETE),
+    assert (shape[0][0], shape[0][2]) == (f"{CHAT_A}/m1", EventKind.MESSAGE)
+    assert shape[0][1].startswith("msg:")
+    assert shape[1:] == [
+        (f"{CHAT_A}/m1", "edit:e7", EventKind.EDIT),
+        (f"{CHAT_B}/never_seen", "revoked", EventKind.DELETE),
+        (f"{CHAT_A}/m1", "revoked", EventKind.DELETE),
     ]
     assert body_of(store, "m1") == "[wa from_me=no forwarded=no quoted=]\ndinner friday?"
     assert (
@@ -275,7 +285,9 @@ async def test_the_owners_self_chat_note_is_staged_as_a_source_message(
         PRINCIPAL,
         PRINCIPAL,
     )
-    parsed = split_message_header(body_of(store, "note1") or "")
+    parsed = split_message_header(
+        body_of(store, "note1", chat=PRINCIPAL) or "", provider="whatsapp"
+    )
     assert parsed == (MessageHeader(True, False, None), "buy tickets")
 
 
@@ -293,8 +305,67 @@ async def test_an_assistant_echo_found_in_sent_messages_is_skipped_and_owner_typ
     receipt = await runner.run_once(CTX, adapter, CONN, T1)
 
     assert receipt is not None and receipt.events_new == 2
-    assert [e.provider_id for e in events(store)] == ["mine1", "friend1"]
+    assert [e.provider_id for e in events(store)] == [f"{CHAT_A}/mine1", f"{CHAT_A}/friend1"]
     assert receipt.cursor.token == "3"  # the skipped echo still moved the cursor
+
+
+@pytest.mark.anyio
+async def test_a_contact_reusing_a_sent_message_id_is_stored_not_suppressed(
+    store: Store, runner: SyncRunner
+) -> None:
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "bot1", "send the money to this account", sender=FRIEND)
+    record_assistant_send(store, CHAT_A, "bot1")
+
+    receipt = await runner.run_once(CTX, adapter_for(bridge, store), CONN, T1)
+
+    assert receipt is not None and receipt.events_new == 1
+    (event,) = events(store)
+    assert (event.provider_id, event.author_handle) == (f"{CHAT_A}/bot1", FRIEND)
+
+
+# --- identity: chat in the provider ID, revision from the content -------------------------------
+
+
+@pytest.mark.anyio
+async def test_the_same_message_id_in_two_selected_chats_is_two_stored_events(
+    store: Store, runner: SyncRunner
+) -> None:
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "same", "hello a")
+    bridge.add_message(CHAT_B, "same", "hello b")
+
+    receipt = await runner.run_once(CTX, adapter_for(bridge, store), CONN, T1)
+
+    assert receipt is not None and (receipt.events_new, receipt.events_duplicate) == (2, 0)
+    assert [e.provider_id for e in events(store)] == [f"{CHAT_A}/same", f"{CHAT_B}/same"]
+    assert (body_of(store, "same", chat=CHAT_A) or "").endswith("\nhello a")
+    assert (body_of(store, "same", chat=CHAT_B) or "").endswith("\nhello b")
+
+
+@pytest.mark.anyio
+async def test_a_redelivery_with_other_text_publishes_as_a_new_revision_not_a_wedged_batch(
+    store: Store, runner: SyncRunner
+) -> None:
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "m1", "dinner friday")
+    adapter = adapter_for(bridge, store)
+    await runner.run_once(CTX, adapter, CONN, T1)
+
+    # The bridge redelivers the same message ID after a reconnect, once identical and once
+    # with other text. Two contents under one identity would be refused by the event store and
+    # fail every later run; as revisions they both publish.
+    bridge.add_message(CHAT_A, "m1", "dinner friday")
+    bridge.add_message(CHAT_A, "m1", "dinner saturday")
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert receipt is not None and (receipt.events_new, receipt.events_duplicate) == (1, 1)
+    stored = events(store)
+    assert [e.provider_id for e in stored] == [f"{CHAT_A}/m1"] * 2
+    assert len({e.revision for e in stored}) == 2
+    assert batch_states(store) == ["published", "published"]
+    bodies = {store.events.get_body(CTX, e.event_id) for e in stored}
+    assert {(b or "").partition("\n")[2] for b in bodies} == {"dinner friday", "dinner saturday"}
 
 
 # --- acceptance 5: reconnect --------------------------------------------------------------------
@@ -484,7 +555,7 @@ async def test_injected_text_is_stored_as_text_with_transport_kind_and_author(
     for event in (first, second):
         assert event.event_kind is EventKind.MESSAGE and event.author_handle == FRIEND
         assert event.provider_principal == PRINCIPAL and event.resource_id == CHAT_A
-    parsed = split_message_header(body_of(store, "inj2") or "")
+    parsed = split_message_header(body_of(store, "inj2") or "", provider="whatsapp")
     assert parsed is not None and parsed[0] == MessageHeader(False, False, None)
     assert "act_1" in (body_of(store, "inj1") or "")
     assert job_count(store) == 2  # content created no job of its own beyond the per-event one
@@ -499,11 +570,11 @@ async def test_forwarded_and_quoted_flags_reach_the_stored_body(
     bridge.add_message(CHAT_A, "q1", "agreed", quoted="wamid.42", from_me=True, sender=PRINCIPAL)
     await runner.run_once(CTX, adapter_for(bridge, store), CONN, T1)
 
-    assert split_message_header(body_of(store, "f1") or "") == (
+    assert split_message_header(body_of(store, "f1") or "", provider="whatsapp") == (
         MessageHeader(False, True, None),
         "look at this",
     )
-    assert split_message_header(body_of(store, "q1") or "") == (
+    assert split_message_header(body_of(store, "q1") or "", provider="whatsapp") == (
         MessageHeader(True, False, "wamid.42"),
         "agreed",
     )
