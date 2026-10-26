@@ -10,17 +10,32 @@ import sqlite3
 from datetime import UTC, datetime
 
 from pa.core.clock import ensure_utc
-from pa.core.ids import ActionId, ConnectionId, EpisodeId, EventId, JobId, ObligationId, OwnerId
+from pa.core.ids import (
+    ActionId,
+    BatchId,
+    ConnectionId,
+    EpisodeId,
+    EventId,
+    JobId,
+    ObligationId,
+    OwnerId,
+)
 from pa.core.models import (
+    BatchState,
     Connection,
     ConnectionState,
+    CursorCoverage,
     EventKind,
     Job,
     JobKind,
     JobState,
     RetentionState,
     RevisionAuthority,
+    SourceCursor,
     SourceEvent,
+    StagedEvent,
+    SyncBatch,
+    SyncMode,
     TemporalAnchor,
 )
 
@@ -103,3 +118,41 @@ def job_from_row(row: sqlite3.Row) -> Job:
         obligation_revision=row["obligation_revision"],
         created_at=from_text(row["created_at"]),
     )
+
+
+def cursor_from_row(row: sqlite3.Row) -> SourceCursor:
+    return SourceCursor(
+        owner_id=OwnerId(row["owner_id"]),
+        connection_id=ConnectionId(row["connection_id"]),
+        connection_generation=row["connection_generation"],
+        query_fingerprint=row["query_fingerprint"],
+        version=row["version"],
+        token=row["token"],
+        coverage=CursorCoverage(row["coverage"]),
+        published_at=from_text(row["published_at"]),
+    )
+
+
+def batch_from_row(row: sqlite3.Row) -> SyncBatch:
+    return SyncBatch(
+        batch_id=BatchId(row["batch_id"]),
+        owner_id=OwnerId(row["owner_id"]),
+        connection_id=ConnectionId(row["connection_id"]),
+        connection_generation=row["connection_generation"],
+        query_fingerprint=row["query_fingerprint"],
+        mode=SyncMode(row["mode"]),
+        base_version=row["base_version"],
+        state=BatchState(row["state"]),
+        staged_items=row["staged_items"],
+        staged_bytes=row["staged_bytes"],
+        next_page=row["next_page"],
+        final_token=row["final_token"],
+        published_version=row["published_version"],
+        created_at=from_text(row["created_at"]),
+        updated_at=from_text(row["updated_at"]),
+    )
+
+
+def staged_event_from_row(row: sqlite3.Row) -> StagedEvent:
+    """Rebuilds the staged revision; `StagedEvent` re-checks that the body matches its hash."""
+    return StagedEvent(event=SourceEvent.model_validate_json(row["event_json"]), body=row["body"])

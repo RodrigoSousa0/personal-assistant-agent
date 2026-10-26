@@ -1,0 +1,376 @@
+"""SyncRunner against a scripted fake provider: slices, resumption, expiry and failures.
+
+Synthetic data only. Each test drives `run_once` the way a scheduler would and checks the
+visible result (events, cursor, jobs, batch states) rather than the runner's call sequence.
+"""
+
+from __future__ import annotations
+
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from pa.connectors.fake_provider import FakeItem, FakePage, FakeProvider
+from pa.connectors.sync import SyncRunner
+from pa.core.ids import ConnectionId, OwnerId
+from pa.core.models import (
+    SYNC_SLICE_MAX_PAGES,
+    BatchState,
+    Connection,
+    ConnectionState,
+    CursorCoverage,
+    CursorExpired,
+    ProviderPage,
+    RuntimeMode,
+    SyncBatch,
+    SyncMode,
+    TrustedChannel,
+    issue_trusted_context,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import Store, open_store
+
+OWNER = OwnerId("owner_sync")
+CONN = ConnectionId("conn_sync")
+T0 = datetime(2026, 10, 26, 8, tzinfo=UTC)
+T1 = T0 + timedelta(minutes=5)
+T2 = T0 + timedelta(minutes=10)
+CTX = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+
+TWO_PAGES = {
+    None: FakePage((FakeItem("m1", "first"), FakeItem("m2", "second")), next_page="p2"),
+    "p2": FakePage((FakeItem("m3", "third"),), final_token="tok-1"),
+}
+
+
+@pytest.fixture
+def store(tmp_path: Path):
+    with open_store(tmp_path / "runner.db") as opened:
+        opened.connections.register_connection(
+            CTX,
+            Connection(
+                connection_id=CONN,
+                owner_id=OWNER,
+                provider="fake_mail",
+                provider_principal="principal_fake",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            T0,
+        )
+        yield opened
+
+
+@pytest.fixture
+def runner(store: Store) -> SyncRunner:
+    return SyncRunner(store.sync, store.jobs)
+
+
+def provider_ids(store: Store) -> list[str]:
+    return [e.provider_id for e in store.events.list_events(CTX)]
+
+
+def job_count(store: Store) -> int:
+    with store.db.reader() as conn:
+        return conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+
+
+def batch_states(store: Store) -> list[str]:
+    with store.db.reader() as conn:
+        return [r[0] for r in conn.execute("SELECT state FROM sync_batches ORDER BY rowid")]
+
+
+def staged_count(store: Store) -> int:
+    with store.db.reader() as conn:
+        return conn.execute("SELECT COUNT(*) FROM sync_staged_events").fetchone()[0]
+
+
+# --- acceptance 1 ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_two_pages_publish_then_jobs_are_materialized(
+    store: Store, runner: SyncRunner
+) -> None:
+    seen_before_publication: list[tuple[int, int]] = []
+
+    def watch(batch: SyncBatch, token: str | None, page: str | None) -> None:
+        seen_before_publication.append((len(provider_ids(store)), job_count(store)))
+
+    provider = FakeProvider(TWO_PAGES, on_fetch=watch)
+    receipt = await runner.run_once(CTX, provider, CONN, T1)
+
+    assert receipt is not None
+    assert (receipt.events_new, receipt.events_duplicate) == (3, 0)
+    assert (receipt.cursor.version, receipt.cursor.token) == (1, "tok-1")
+    assert provider_ids(store) == ["m1", "m2", "m3"]
+    assert job_count(store) == 3
+    assert seen_before_publication == [(0, 0), (0, 0)]  # nothing visible while staging
+    assert provider.calls == [(None, None), (None, "p2")]  # first sync is a rebuild
+    assert staged_count(store) == 0
+
+
+# --- acceptance 2 ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_redelivery_counts_duplicates_makes_no_jobs_and_advances_the_cursor(
+    store: Store, runner: SyncRunner
+) -> None:
+    await runner.run_once(CTX, FakeProvider(TWO_PAGES), CONN, T1)
+    again = FakeProvider(
+        {None: FakePage((FakeItem("m1", "first"), FakeItem("m3", "third")), final_token="tok-2")}
+    )
+    receipt = await runner.run_once(CTX, again, CONN, T2)
+
+    assert receipt is not None
+    assert (receipt.events_new, receipt.events_duplicate) == (0, 2)
+    assert (receipt.cursor.version, receipt.cursor.token) == (2, "tok-2")
+    assert again.calls == [("tok-1", None)]  # incremental from the published token
+    assert job_count(store) == 3
+
+
+# --- acceptance 3 ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_crash_after_page_one_publishes_nothing_and_the_restart_resumes(
+    store: Store, runner: SyncRunner
+) -> None:
+    # The "crash": page one was staged, then the process died before page two.
+    batch = store.sync.begin_batch(CTX, CONN, FakeProvider(TWO_PAGES).query_fingerprint(), T0)
+    seed = FakeProvider(TWO_PAGES)
+    first = await seed.fetch_page(batch, None, None)
+    assert isinstance(first, ProviderPage)
+    store.sync.stage_page(CTX, batch.batch_id, first, T0)
+    assert provider_ids(store) == []
+    assert store.sync.get_cursor(CTX, CONN, seed.query_fingerprint()) is None
+
+    restarted = FakeProvider(TWO_PAGES)
+    receipt = await runner.run_once(CTX, restarted, CONN, T1)
+
+    assert restarted.calls == [(None, "p2")]  # resumed from next_page, page one not refetched
+    assert receipt is not None and receipt.batch_id == batch.batch_id
+    assert provider_ids(store) == ["m1", "m2", "m3"]
+    assert batch_states(store) == ["published"]
+
+
+@pytest.mark.anyio
+async def test_a_batch_from_an_older_generation_is_abandoned_and_the_sync_restarts(
+    store: Store, runner: SyncRunner
+) -> None:
+    provider = FakeProvider(TWO_PAGES)
+    old = store.sync.begin_batch(CTX, CONN, provider.query_fingerprint(), T0)
+    first = await provider.fetch_page(old, None, None)
+    assert isinstance(first, ProviderPage)
+    store.sync.stage_page(CTX, old.batch_id, first, T0)
+    store.connections.set_connection_state(CTX, CONN, ConnectionState.PAUSED, T1)
+    store.connections.set_connection_state(CTX, CONN, ConnectionState.ACTIVE, T1)
+
+    restarted = FakeProvider(TWO_PAGES)
+    receipt = await runner.run_once(CTX, restarted, CONN, T2)
+
+    assert restarted.calls == [(None, None), (None, "p2")]  # from the first page again
+    assert receipt is not None and receipt.batch_id != old.batch_id
+    assert batch_states(store) == ["abandoned", "published"]
+    assert receipt.cursor.connection_generation == 3
+
+
+@pytest.mark.anyio
+async def test_a_complete_but_unpublished_batch_publishes_without_fetching(
+    store: Store, runner: SyncRunner
+) -> None:
+    provider = FakeProvider(TWO_PAGES)
+    batch = store.sync.begin_batch(CTX, CONN, provider.query_fingerprint(), T0)
+    for page_token in (None, "p2"):
+        page = await provider.fetch_page(batch, None, page_token)
+        assert isinstance(page, ProviderPage)
+        batch = store.sync.stage_page(CTX, batch.batch_id, page, T0)
+    assert batch.state is BatchState.COMPLETE  # crash between the last page and publication
+
+    restarted = FakeProvider(TWO_PAGES)
+    receipt = await runner.run_once(CTX, restarted, CONN, T1)
+    assert restarted.calls == []
+    assert receipt is not None and receipt.events_new == 3 and job_count(store) == 3
+
+
+@pytest.mark.anyio
+async def test_a_slice_stops_after_the_page_budget_and_the_next_run_resumes(
+    store: Store, runner: SyncRunner
+) -> None:
+    last = SYNC_SLICE_MAX_PAGES  # one page more than a slice may fetch
+    pages: dict[str | None, FakePage | CursorExpired] = {
+        None if i == 0 else f"p{i}": FakePage(
+            (FakeItem(f"m{i}", f"text {i}"),),
+            next_page=f"p{i + 1}",
+        )
+        for i in range(last + 1)
+    }
+    pages[f"p{last}"] = FakePage((FakeItem(f"m{last}", f"text {last}"),), final_token="tok-1")
+    provider = FakeProvider(pages)
+
+    assert await runner.run_once(CTX, provider, CONN, T1) is None
+    assert len(provider.calls) == SYNC_SLICE_MAX_PAGES
+    assert provider_ids(store) == [] and batch_states(store) == ["staging"]
+    assert store.sync.get_cursor(CTX, CONN, provider.query_fingerprint()) is None
+
+    receipt = await runner.run_once(CTX, provider, CONN, T2)
+    assert receipt is not None and receipt.events_new == last + 1
+    assert len(provider.calls) == SYNC_SLICE_MAX_PAGES + 1
+    assert provider.calls[-1] == (None, f"p{last}")
+    assert batch_states(store) == ["published"]
+
+
+# --- acceptance 5 ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_pausing_between_pages_publishes_nothing(store: Store, runner: SyncRunner) -> None:
+    def pause(batch: SyncBatch, token: str | None, page: str | None) -> None:
+        if page == "p2":
+            store.connections.set_connection_state(CTX, CONN, ConnectionState.PAUSED, T1)
+
+    provider = FakeProvider(TWO_PAGES, on_fetch=pause)
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, provider, CONN, T1)
+
+    assert err.value.category is ErrorCategory.STALE_REVISION
+    assert provider_ids(store) == [] and job_count(store) == 0
+    assert store.sync.get_cursor(CTX, CONN, provider.query_fingerprint()) is None
+    assert batch_states(store) == ["abandoned"] and staged_count(store) == 0
+
+
+# --- acceptance 6 ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [410, 404])
+async def test_an_expired_cursor_marks_rebuild_and_the_next_run_rebuilds_from_none(
+    store: Store, runner: SyncRunner, status: int
+) -> None:
+    await runner.run_once(CTX, FakeProvider(TWO_PAGES), CONN, T1)
+    provider = FakeProvider(
+        {None: CursorExpired(provider_status=status)},
+        rebuild_pages={
+            None: FakePage((FakeItem("m1", "first"), FakeItem("m4", "fourth")), final_token="tok-9")
+        },
+        expired_tokens=() if status == 404 else ("tok-1",),
+    )
+    fingerprint = provider.query_fingerprint()
+
+    assert await runner.run_once(CTX, provider, CONN, T2) is None
+    cursor = store.sync.get_cursor(CTX, CONN, fingerprint)
+    assert cursor is not None
+    assert (cursor.coverage, cursor.token, cursor.version) == (
+        CursorCoverage.REBUILD_REQUIRED,
+        "tok-1",
+        1,
+    )
+    assert provider_ids(store) == ["m1", "m2", "m3"]  # published history untouched
+    assert provider.calls == [("tok-1", None)]
+
+    receipt = await runner.run_once(CTX, provider, CONN, T2)
+    assert provider.calls[-1] == (None, None)  # a rebuild starts from no token
+    assert receipt is not None and (receipt.events_new, receipt.events_duplicate) == (1, 1)
+    assert (receipt.cursor.coverage, receipt.cursor.version) == (CursorCoverage.COMPLETE, 2)
+    assert receipt.cursor.token == "tok-9"
+    batch = store.sync.get_batch(CTX, receipt.batch_id)
+    assert batch is not None and batch.mode is SyncMode.REBUILD
+    assert provider_ids(store) == ["m1", "m2", "m3", "m4"]
+
+
+# --- failures: adapter errors, bad items, conflicts --------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_an_adapter_exception_is_source_unavailable_with_the_cursor_unchanged(
+    store: Store, runner: SyncRunner
+) -> None:
+    await runner.run_once(CTX, FakeProvider(TWO_PAGES), CONN, T1)
+    failing = FakeProvider(TWO_PAGES, fail_with=ConnectionError("provider said: SECRET-BODY"))
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, failing, CONN, T2)
+
+    assert err.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "SECRET-BODY" not in str(err.value)  # source and provider text is not echoed
+    cursor = store.sync.get_cursor(CTX, CONN, failing.query_fingerprint())
+    assert cursor is not None and (cursor.version, cursor.token) == (1, "tok-1")
+    assert batch_states(store) == ["published", "abandoned"] and staged_count(store) == 0
+
+
+@pytest.mark.anyio
+async def test_a_typed_adapter_failure_keeps_its_category(store: Store, runner: SyncRunner) -> None:
+    limited = FakeProvider(
+        TWO_PAGES, fail_with=PaError(ErrorCategory.RATE_LIMITED, "provider asked to slow down")
+    )
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, limited, CONN, T1)
+    assert err.value.category is ErrorCategory.RATE_LIMITED
+    assert batch_states(store) == ["abandoned"]
+
+
+@pytest.mark.anyio
+async def test_an_item_for_another_owner_is_refused_and_the_batch_ended(
+    store: Store, runner: SyncRunner
+) -> None:
+    class Wrong(FakeProvider):
+        async def fetch_page(
+            self, batch: SyncBatch, token: str | None, page: str | None
+        ) -> ProviderPage | CursorExpired:
+            result = await super().fetch_page(batch, token, page)
+            assert isinstance(result, ProviderPage)
+            item = result.items[0]
+            moved = item.model_copy(
+                update={"event": item.event.model_copy(update={"owner_id": OwnerId("owner_x")})}
+            )
+            return result.model_copy(update={"items": (moved, *result.items[1:])})
+
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, Wrong(TWO_PAGES), CONN, T1)
+    assert err.value.category is ErrorCategory.PERMISSION_DENIED
+    assert batch_states(store) == ["abandoned"] and staged_count(store) == 0
+    assert provider_ids(store) == []
+
+
+@pytest.mark.anyio
+async def test_conflicting_content_fails_loudly_and_moves_nothing(
+    store: Store, runner: SyncRunner
+) -> None:
+    await runner.run_once(CTX, FakeProvider(TWO_PAGES), CONN, T1)
+    changed = FakeProvider(
+        {None: FakePage((FakeItem("m1", "rewritten"), FakeItem("m5", "x")), final_token="tok-2")}
+    )
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, changed, CONN, T2)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    cursor = store.sync.get_cursor(CTX, CONN, changed.query_fingerprint())
+    assert cursor is not None and cursor.version == 1
+    assert provider_ids(store) == ["m1", "m2", "m3"]
+
+
+# --- acceptance 11 --------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_no_page_is_fetched_inside_a_write_transaction(
+    store: Store, runner: SyncRunner
+) -> None:
+    holders: list[int | None] = []
+    probes: list[str] = []
+
+    def check(batch: SyncBatch, token: str | None, page: str | None) -> None:
+        holders.append(store.writer._holder)
+        try:
+            with store.writer.transaction():  # raises "nested" if this thread is inside one
+                probes.append("free")
+        except RuntimeError:
+            probes.append("inside a transaction")
+
+    provider = FakeProvider(TWO_PAGES, on_fetch=check)
+    await runner.run_once(CTX, provider, CONN, T1)
+
+    assert len(holders) == 2
+    assert all(holder != threading.get_ident() for holder in holders)
+    assert probes == ["free", "free"]
