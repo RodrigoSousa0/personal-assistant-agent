@@ -10,3 +10,4 @@ plan change can then see which decision it overturns. Status is one of `proposed
 |---|---|---|
 | [AD-25](AD-25-learned-workflows.md) | adopted by Rodrigo 26 Oct 2026, refined by AD-26 | learned browser workflows stored as data and run by fixed code |
 | [AD-26](AD-26-retrieval-and-workflow-memory.md) | adopted by Rodrigo 26 Oct 2026, in progress | one retrieval core for personal, observation, reference and workflow corpora; workflow memory, routes over clicks, quarantined extraction |
+| [AD-27](AD-27-runtime-owner-channel-and-sources.md) | adopted by Rodrigo 26 Oct 2026, in progress | `pa run` supervisor, owner channel (CLI for tests, WhatsApp first, Telegram fallback), poison quarantine, retraction, Gmail 90-day window, backup and deletion manifest |
