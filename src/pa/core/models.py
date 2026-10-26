@@ -2201,6 +2201,8 @@ SYNC_PAGE_MAX_ITEMS = 100
 SYNC_SLICE_MAX_PAGES = 10  # pages one scheduled run may fetch before yielding
 SYNC_BATCH_MAX_ITEMS = 10_000
 SYNC_BATCH_MAX_BYTES = 100 * 1024 * 1024
+SYNC_PAGE_MAX_BYTES = 10 * 1024 * 1024
+SYNC_ITEM_MAX_BYTES = 1024 * 1024  # adapters truncate longer text with a marker first
 
 
 class SyncMode(StrEnum):
@@ -2273,6 +2275,8 @@ class StagedEvent(Record):
 
     @model_validator(mode="after")
     def _body_matches(self) -> Self:
+        if len(self.body.encode("utf-8")) > SYNC_ITEM_MAX_BYTES:
+            raise ValueError("staged body is larger than SYNC_ITEM_MAX_BYTES")
         if hash_content(self.body) != self.event.content_hash:
             raise ValueError("body does not match the event content hash")
         return self
@@ -2290,6 +2294,8 @@ class ProviderPage(Record):
     def _one_continuation(self) -> Self:
         if (self.next_page is None) == (self.final_token is None):
             raise ValueError("a page has either a next page or a final token, not both")
+        if sum(len(item.body.encode("utf-8")) for item in self.items) > SYNC_PAGE_MAX_BYTES:
+            raise ValueError("page text is larger than SYNC_PAGE_MAX_BYTES")
         return self
 
 

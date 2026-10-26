@@ -8,20 +8,30 @@ from pathlib import Path
 
 import pytest
 
-from pa.core.ids import ConnectionId, OwnerId
+from pa.core.canonical import content_hash
+from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    AnchorProvenance,
     BatchState,
     Connection,
     ConnectionState,
     CursorCoverage,
+    EventKind,
+    RevisionAuthority,
     RuntimeMode,
+    SourceEvent,
     SyncMode,
+    TemporalAnchor,
+    TemporalPrecision,
     TrustedChannel,
     issue_trusted_context,
 )
+from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 
 STAMP = "2026-10-26T08:00:00.000000Z"
+STAGED_TEXT = "synthetic staged text"
+STAGED_HASH = content_hash(STAGED_TEXT)
 FP = "sha256:" + "a" * 64
 OWNER = OwnerId("owner_sync")
 CONN = ConnectionId("conn_sync")
@@ -69,8 +79,8 @@ def _batch(conn: sqlite3.Connection, batch_id: str, state: str = "staging", **co
 
 def _stage(conn: sqlite3.Connection, batch_id: str) -> None:
     conn.execute(
-        "INSERT INTO sync_staged_events VALUES (?, ?, 0, '{}', 'synthetic staged text')",
-        (OWNER, batch_id),
+        "INSERT INTO sync_staged_events VALUES (?, ?, 0, ?, '{}', ?)",
+        (OWNER, batch_id, STAGED_HASH, STAGED_TEXT),
     )
 
 
@@ -150,5 +160,65 @@ def test_staged_rows_cannot_point_at_another_owners_batch(store: Store) -> None:
     with pytest.raises(sqlite3.IntegrityError), store.writer.transaction() as conn:
         conn.execute("INSERT INTO owners VALUES ('owner_other', ?)", (STAMP,))
         conn.execute(
-            "INSERT INTO sync_staged_events VALUES ('owner_other', 'batch_open', 0, '{}', 'x')"
+            "INSERT INTO sync_staged_events VALUES ('owner_other', 'batch_open', 0, ?, '{}', 'x')",
+            (STAGED_HASH,),
+        )
+
+
+def _event() -> SourceEvent:
+    return SourceEvent(
+        event_id=EventId("evt_sync"),
+        owner_id=OWNER,
+        connection_id=CONN,
+        connection_generation=1,
+        provider_id="msg_sync",
+        revision="1",
+        revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+        event_kind=EventKind.EMAIL,
+        provider_principal="principal_sync",
+        resource_id="thread_sync",
+        anchor=TemporalAnchor(
+            precision=TemporalPrecision.INSTANT,
+            provenance=AnchorProvenance.CONVENTION,
+            at=NOW,
+            zone="Europe/Brussels",
+        ),
+        observed_at=NOW,
+        content_hash=STAGED_HASH,
+    )
+
+
+def test_generation_change_drops_staged_text_left_on_ended_batches(store: Store) -> None:
+    # Defence in depth: the repository deletes staged rows when a batch ends, but text left
+    # behind by a crash between the two steps must not outlive the next generation change.
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    with store.writer.transaction() as conn:
+        _batch(conn, "batch_old", "abandoned")
+        _stage(conn, "batch_old")
+        _batch(conn, "batch_pub", "published", final_token="t0", published_version=1)
+        _stage(conn, "batch_pub")
+    store.connections.set_connection_state(ctx, CONN, ConnectionState.PAUSED, NOW)
+    with store.db.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sync_staged_events").fetchone()[0] == 0
+
+
+def test_erasing_an_event_removes_staged_copies_of_its_text(store: Store) -> None:
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    event = _event()
+    store.events.record_source_event(ctx, event, STAGED_TEXT)
+    with store.writer.transaction() as conn:
+        _batch(conn, "batch_open")
+        _stage(conn, "batch_open")
+    erase_event_body(store, ctx, event.event_id)
+    with store.db.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sync_staged_events").fetchone()[0] == 0
+
+
+def test_oversize_staged_text_is_rejected(store: Store) -> None:
+    with store.writer.transaction() as conn:
+        _batch(conn, "batch_open")
+    with pytest.raises(sqlite3.IntegrityError), store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO sync_staged_events VALUES (?, 'batch_open', 0, ?, '{}', ?)",
+            (OWNER, STAGED_HASH, "x" * (1024 * 1024 + 1)),
         )

@@ -10,6 +10,8 @@ from pydantic import ValidationError
 from pa.core.canonical import content_hash
 from pa.core.ids import BatchId, ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    SYNC_ITEM_MAX_BYTES,
+    SYNC_PAGE_MAX_BYTES,
     SYNC_PAGE_MAX_ITEMS,
     AnchorProvenance,
     BatchState,
@@ -136,3 +138,18 @@ def test_cursor_expiry_is_a_client_error_status() -> None:
     assert CursorExpired(provider_status=410).provider_status == 410
     with pytest.raises(ValidationError):
         CursorExpired(provider_status=500)
+
+
+def test_item_and_page_text_are_bounded() -> None:
+    big = "x" * (SYNC_ITEM_MAX_BYTES + 1)
+    with pytest.raises(ValidationError):
+        StagedEvent(event=_event(big), body=big)
+    # Eleven items of just under 1 MiB each exceed the 10 MiB page bound.
+    near = SYNC_ITEM_MAX_BYTES - 64
+    items = tuple(
+        StagedEvent(event=_event(f"{n:02d}" + "y" * near, n), body=f"{n:02d}" + "y" * near)
+        for n in range(11)
+    )
+    assert sum(len(i.body) for i in items) > SYNC_PAGE_MAX_BYTES
+    with pytest.raises(ValidationError):
+        ProviderPage(items=items, final_token="t9")
