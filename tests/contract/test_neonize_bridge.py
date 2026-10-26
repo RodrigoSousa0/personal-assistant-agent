@@ -16,8 +16,11 @@ import dataclasses
 import importlib
 import inspect
 import json
+import logging
 import re
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,10 +51,13 @@ from pa.connectors.neonize_bridge import (
     jid_text,
     load_or_create_hash_key,
     log_path,
+    neonize_version,
     normalize_jid,
     pair_account,
     parse_history_event,
     parse_message_event,
+    quiet_neonize_logging,
+    run_whatsapp_pair_command,
     short_ref,
 )
 from pa.connectors.whatsapp import (
@@ -176,6 +182,7 @@ class FakeNeonize:
         self.qr_payload: bytes | None = None
         self.forbidden_calls: list[str] = []
         self.sent: list[tuple[Any, str]] = []
+        self.link_previews: list[Any] = []
         self.allowed_recipient: Any = None
         self.send_error: Exception | None = None
         self.send_id = "FAKEOUT0001"
@@ -210,13 +217,14 @@ class FakeNeonize:
             self.up = False
         await self.handlers[event_class](self, event)
 
-    async def send_message(self, to: Any, message: str) -> Any:
+    async def send_message(self, to: Any, message: str, link_preview: Any = "unset") -> Any:
         if self.allowed_recipient is None or to != self.allowed_recipient:
             self.forbidden_calls.append("send_message")
             raise AssertionError("send_message to a recipient that is not the control chat")
         if self.send_error is not None:
             raise self.send_error
         self.sent.append((to, message))
+        self.link_previews.append(link_preview)
         return SimpleNamespace(ID=self.send_id)
 
     def __getattr__(self, name: str) -> Any:
@@ -1072,6 +1080,7 @@ async def test_a_reply_goes_to_the_control_chat_only_and_its_id_is_recorded(
     await bridge.start()
     reply = await bridge.reply_to_control_chat("approval needed: act_1")
     assert client.sent == [(("jid", SELF_CHAT), "approval needed: act_1")]
+    assert client.link_previews == [False]  # explicit: no preview fetch means no outbound request
     assert reply.provider_message_id == "FAKEOUT0001"
     assert reply.chat_id == SELF_CHAT and reply.connection_id == CONN
     assert client.forbidden_calls == []
@@ -1518,6 +1527,12 @@ class TestRealProtobufs:
         assert parsed.message_id == "TARGET01" and parsed.text == "new"
         assert parsed.edit_id == f"TARGET01:{(TS + 5) * 1000}"
 
+    def test_a_protocol_message_with_an_unset_type_is_not_a_revoke(
+        self, pb: SimpleNamespace
+    ) -> None:
+        unset = pb.e.Message(protocolMessage=pb.e.ProtocolMessage(key=pb.c.MessageKey(ID="T1")))
+        assert parse_message_event(self.event(pb, unset)) is None
+
     def test_other_protocol_messages_and_reactions_are_ignored(self, pb: SimpleNamespace) -> None:
         other = pb.e.Message(
             protocolMessage=pb.e.ProtocolMessage(
@@ -1574,3 +1589,105 @@ def test_origin_and_kind_enums_match_the_sql_constraints(tmp_path: Path) -> None
     for source in TimeSource:
         log.append(LogRow(LogKind.MESSAGE, Origin.HISTORY, NOW, sent_at=NOW, time_source=source))
     log.close()
+
+
+# --- security review patches ---------------------------------------------------------------------
+
+
+def test_library_logging_is_held_at_error_so_no_account_or_traffic_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    quiet_neonize_logging()
+    names = ("neonize.utils.log", "whatsmeow", "whatsmeow.Client", "Whatsmeow.Database")
+    for name in names:
+        assert logging.getLogger(name).level == logging.ERROR
+    caplog.set_level(logging.INFO)  # the root as Neonize's basicConfig would have left it
+    logging.getLogger("whatsmeow.Client").info("Successfully paired %s", ME_NUMBER)
+    logging.getLogger("whatsmeow.Socket").info("frame for %s", FRIEND_NUMBER)  # child inherits
+    logging.getLogger("neonize.utils.log").info("connected as %s", ME_NUMBER)
+    assert caplog.records == []
+    logging.getLogger("whatsmeow.Client").error("a real failure")
+    assert [r.message for r in caplog.records] == ["a real failure"]  # errors still come through
+
+
+def test_importing_neonize_leaves_no_info_handler_on_the_root_logger() -> None:
+    pytest.importorskip("neonize")
+    code = (
+        "import logging;"
+        "from pa.connectors.neonize_bridge import _import_neonize;"
+        "root = logging.getLogger();"
+        "before = (root.level, len(root.handlers));"
+        "_import_neonize();"
+        "after = (root.level, len(root.handlers));"
+        "print(before == after, logging.getLogger('whatsmeow.Client').level)"
+    )
+    done = subprocess.run(  # noqa: S603  # fixed argv: this interpreter and a constant script
+        [sys.executable, "-W", "ignore", "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-300:]
+    assert done.stdout.split() == ["True", str(logging.ERROR)]
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "linger_s"),
+    [
+        (9.9, 60),
+        (601, 60),
+        (float("nan"), 60),
+        (float("inf"), 60),
+        (240, -1),
+        (240, 601),
+        (240, float("nan")),
+        (240, float("inf")),
+    ],
+)
+def test_pair_timeouts_must_be_finite_and_bounded(
+    tmp_path: Path, timeout_s: float, linger_s: float
+) -> None:
+    lines: list[str] = []
+    code = run_whatsapp_pair_command(tmp_path, lines.append, timeout_s=timeout_s, linger_s=linger_s)
+    assert code == 1
+    assert "--timeout-seconds" in lines[0] or "--linger-seconds" in lines[0]
+    assert not (tmp_path / "whatsapp").exists()  # refused before anything was opened
+
+
+@pytest.mark.parametrize(("timeout_s", "linger_s"), [(10, 0), (600, 600)])
+def test_pair_timeout_bounds_are_inclusive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timeout_s: float, linger_s: float
+) -> None:
+    import pa.connectors.neonize_bridge as bridge_module
+
+    def stop_here(*args: Any, **kwargs: Any) -> Any:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "stopped after validation")
+
+    monkeypatch.setattr(bridge_module, "open_windows_secret_store", stop_here)
+    lines: list[str] = []
+    assert (
+        run_whatsapp_pair_command(tmp_path, lines.append, timeout_s=timeout_s, linger_s=linger_s)
+        == 1
+    )
+    assert "stopped after validation" in lines[0]  # got past the bounds check
+
+
+def test_an_unset_protocol_type_is_not_a_revoke_when_the_message_can_say_so() -> None:
+    class Proto:
+        """A protobuf stand-in with field presence: `type` was never set."""
+
+        type = 0
+        key = SimpleNamespace(ID="TARGET01")
+
+        def HasField(self, name: str) -> bool:  # protobuf API name
+            return False
+
+    event = text_message(GROUP_CHAT, "U1", "")
+    event.Message = SimpleNamespace(protocolMessage=Proto())
+    assert parse_message_event(event) is None
+
+
+def test_the_neonize_version_is_a_string_or_none() -> None:
+    version = neonize_version()
+    assert version is None or re.fullmatch(r"\d+\.\d+\.\d+", version)

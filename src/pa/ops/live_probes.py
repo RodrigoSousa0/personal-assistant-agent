@@ -38,6 +38,7 @@ from pa.connectors.neonize_bridge import (
     LogKind,
     NeonizeBridge,
     load_or_create_hash_key,
+    neonize_version,
     open_neonize,
     session_path,
     short_ref,
@@ -385,6 +386,7 @@ async def whatsapp_probe(
         minutes=minutes,
         mode=BridgeMode.PROBE.value,
         bridge_epoch=bridge.epoch,
+        neonize_version=neonize_version(),
         account_ref=None if account is None else short_ref(account),
         connection={
             "connected_events": kinds.count(LogKind.CONNECTED),

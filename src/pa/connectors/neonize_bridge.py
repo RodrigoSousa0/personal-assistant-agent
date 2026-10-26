@@ -35,8 +35,13 @@ Neonize facts this module relies on, checked against the installed 0.5.2 (see th
 
 Not verified without a live session, and reported as open: whether `Info.Timestamp` is seconds
 (a value above 1e11 is treated as milliseconds), and what `Info.ID` holds on an edit (both shapes
-are handled). The bridge never calls a send, receipt or presence method: with replies disabled
-(the default) it holds only a narrow proxy that does not have them.
+are handled).
+
+What the bridge code sends: nothing. It never calls a send, read-receipt or presence method; with
+replies disabled (the default) it holds only a narrow proxy that does not have them. What the
+library itself does is a separate fact: whatsmeow acknowledges delivery to the server and to
+senders (the sender sees "delivered" ticks) but sends no read receipts and no presence. That is
+the expected behaviour, not yet confirmed, and it is probe evidence to confirm on the live run.
 """
 
 from __future__ import annotations
@@ -45,7 +50,10 @@ import asyncio
 import hashlib
 import hmac
 import importlib
+import importlib.metadata
 import json
+import logging
+import math
 import secrets
 import sqlite3
 from collections import deque
@@ -86,6 +94,14 @@ SHORT_REF_CHARS = 12
 _MS_THRESHOLD = 10**11  # an epoch above this is milliseconds (seconds stay below until year 5138)
 _PROTO_REVOKE = 0
 _PROTO_EDIT = 14
+
+
+def neonize_version() -> str | None:
+    """The installed Neonize version, recorded in the probe report (None when absent)."""
+    try:
+        return importlib.metadata.version("neonize")
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 def whatsapp_dir(data_dir: Path) -> Path:
@@ -592,6 +608,15 @@ def _epoch(value: Any) -> datetime | None:
 
 
 def _protocol_kind(proto: Any) -> str:
+    # An unset enum reads as 0, which is REVOKE: when the message can say whether `type` was
+    # set, an unset one is not a revoke.
+    has_field = getattr(proto, "HasField", None)
+    if callable(has_field):
+        try:
+            if not has_field("type"):
+                return "other"
+        except ValueError:
+            pass  # no presence for this field: the value is all there is
     kind = _get(proto, "type")
     if isinstance(kind, str):
         return {"REVOKE": "revoke", "MESSAGE_EDIT": "edit"}.get(kind, "other")
@@ -881,9 +906,32 @@ class ReadOnlyClient:
         return bool(self._client.is_connected)
 
 
-def open_neonize(session_db: Path) -> tuple[Any, EventClasses]:
-    """The real async client and its event classes. Imported lazily: CI does not install the
-    extra, and importing the module loads the Go library (it does not connect)."""
+_QUIET_LOGGERS = (
+    "neonize",
+    "neonize.utils.log",
+    "whatsmeow",
+    "whatsmeow.Client",
+    "Whatsmeow.Database",
+)
+
+
+def quiet_neonize_logging() -> None:
+    """Keep the library from logging account identifiers and message traffic.
+
+    whatsmeow logs lines such as "Successfully paired <jid>" at INFO, and Neonize forwards them
+    to Python logging. Level ERROR drops them here, and `neonize.utils.log` is also the level
+    handed to the Go side, so it does not even produce them.
+    """
+    for name in _QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.ERROR)
+
+
+def _import_neonize() -> tuple[Any, Any]:
+    """Import the async client and quiet its logging, without Neonize's import-time
+    `logging.basicConfig` leaving an INFO handler on the root logger (it would print the
+    application's own INFO records, and the library's, to stderr)."""
+    root = logging.getLogger()
+    level, handlers = root.level, list(root.handlers)
     try:
         client_module = importlib.import_module("neonize.aioze.client")
         events_module = importlib.import_module("neonize.aioze.events")
@@ -892,6 +940,19 @@ def open_neonize(session_db: Path) -> tuple[Any, EventClasses]:
             ErrorCategory.SOURCE_UNAVAILABLE,
             "the WhatsApp client is not installed; run: uv sync --extra whatsapp",
         ) from None
+    finally:
+        for handler in list(root.handlers):
+            if handler not in handlers:
+                root.removeHandler(handler)
+        root.setLevel(level)
+    quiet_neonize_logging()
+    return client_module, events_module
+
+
+def open_neonize(session_db: Path) -> tuple[Any, EventClasses]:
+    """The real async client and its event classes. Imported lazily: CI does not install the
+    extra, and importing the module loads the Go library (it does not connect)."""
+    client_module, events_module = _import_neonize()
     session_db.parent.mkdir(parents=True, exist_ok=True)
     client = client_module.NewAClient(str(session_db), uuid=CLIENT_UUID)
     classes = EventClasses(
@@ -1337,7 +1398,7 @@ class NeonizeBridge:
                 ErrorCategory.KNOWN_NOT_SENT, "the recipient could not be built"
             ) from None
         try:
-            response = await client.send_message(recipient, text)
+            response = await client.send_message(recipient, text, link_preview=False)
         except Exception as exc:  # after the call began, the outcome is unknown
             raise PaError(
                 ErrorCategory.UNKNOWN_AFTER_DISPATCH,
@@ -1396,6 +1457,16 @@ async def pair_account(
     return 0
 
 
+PAIR_TIMEOUT_RANGE = (10.0, 600.0)
+PAIR_LINGER_RANGE = (0.0, 600.0)
+
+
+def _check_seconds(flag: str, value: float, bounds: tuple[float, float]) -> None:
+    low, high = bounds
+    if not (math.isfinite(value) and low <= value <= high):
+        raise PaError(ErrorCategory.INVALID_INPUT, f"{flag} must be between {low:g} and {high:g}")
+
+
 def run_whatsapp_pair_command(
     data_dir: Path, emit: Callable[[str], None], *, timeout_s: float, linger_s: float
 ) -> int:
@@ -1407,6 +1478,8 @@ def run_whatsapp_pair_command(
     from pa.ops.live_probes import ensure_outside_repository
 
     try:
+        _check_seconds("--timeout-seconds", timeout_s, PAIR_TIMEOUT_RANGE)
+        _check_seconds("--linger-seconds", linger_s, PAIR_LINGER_RANGE)
         ensure_outside_repository(data_dir)
         key = load_or_create_hash_key(open_windows_secret_store())
         client, classes = open_neonize(session_path(data_dir))

@@ -158,8 +158,12 @@ four `google_*` entries for service `personal-assistant-agent` in the Credential
 ## WhatsApp bridge probe (owner steps, D1.4)
 
 What it does: links one spare test number as a WhatsApp linked device (Neonize), listens
-read-only and reports facts about the connection. It sends nothing: no message, read receipt,
-presence or typing signal. The bridge log stores no message text in this mode. This is not the
+read-only and reports facts about the connection. The bridge code sends nothing: no message,
+read receipt, presence or typing call. The library underneath does acknowledge delivery to the
+server and to senders, so a sender sees "delivered" ticks for messages the test number receives;
+no read receipts and no presence are expected (to confirm on the live run, below). The bridge log
+stores no message text in this mode, and the library's own logging is held at ERROR so account
+identifiers and message traffic do not reach the terminal. This is not the
 control channel yet; sending to the control chat is disabled until the owner-channel loop (D3.8).
 
 Needs the optional extra and the spare number's phone in hand:
@@ -205,6 +209,9 @@ removed on the phone), `stream_replaced` (the account was opened elsewhere), or 
 timeout.
 
 Not yet verified, because it needs the live run: that the session database path works as a
-Windows path, the unit of `Info.Timestamp`, what an edit event holds in `Info.ID`, and whether
-the library sends its own delivery acknowledgements (it is a library behaviour this code cannot
-switch off; the bridge itself sends nothing).
+Windows path, the unit of `Info.Timestamp`, and what an edit event holds in `Info.ID`. Also probe
+evidence to confirm: the library acknowledges delivery (delivered ticks on the sender's phone)
+and sends no read receipt (no blue ticks) and no presence ("online"). This is library behaviour
+the code cannot switch off, so check it from the second phone during the probe window. The probe
+report records the installed Neonize version. `--timeout-seconds` must be 10 to 600 and
+`--linger-seconds` 0 to 600.
