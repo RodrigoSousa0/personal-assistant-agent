@@ -96,7 +96,7 @@ class World:
         if event.provider_id.startswith(OWNER_COMMAND_PROVIDER_PREFIX):
             # Only the owner-command path may write the reserved prefix.
             with self.store.writer.transaction() as conn:
-                self.store.events._record_in(conn, context(owner), event, body, owner_command=True)
+                self.store.events.record_owner_command_event(conn, context(owner), event, body)
         else:
             self.store.events.record_source_event(context(owner), event, body)
         return event

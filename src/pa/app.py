@@ -17,6 +17,7 @@ from pydantic_ai.models.ollama import OllamaModel
 
 from pa import __version__
 from pa.agents.llm import build_agent_model
+from pa.channel.cli import CLI_VERBS, add_owner_subcommands, run_owner_cli
 from pa.channel.owner_router import (
     InMemorySeenMessages,
     OwnerChannelConfig,
@@ -130,6 +131,8 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "release":
             sub.add_argument("scope", choices=[scope.value for scope in HoldScope])
             sub.add_argument("scope_id", help="obligation or connection ID to release")
+
+    add_owner_subcommands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -380,6 +383,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "recovery":
         return run_recovery(args)
+    if args.command in CLI_VERBS:
+        return run_owner_cli(args, print)
     if args.command == "fixture":
         if args.fixture_command == "d5":
             from pa.ops.d5_fixture import run_d5_demo
