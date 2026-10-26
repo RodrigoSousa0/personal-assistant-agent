@@ -49,7 +49,7 @@ class Store:
 def open_store(path: Path, *, now: datetime | None = None) -> Store:
     """Open (creating if needed) and migrate the database at `path`.
 
-    Before returning, the database's instance ID is compared with `instance.id` in the same
+    Before returning, the database's instance ID is compared with `<name>.instance.id` in the same
     folder; a database that is not this instance's live one is in recovery (plan 24.7) before
     any caller can lease a job or dispatch. `now` is for tests; the default is the wall clock.
     """
@@ -57,7 +57,7 @@ def open_store(path: Path, *, now: datetime | None = None) -> Store:
     store = Store(Database(path))
     try:
         store.recovery.verify_identity(
-            path.parent, existing=existing, now=now if now is not None else datetime.now(UTC)
+            existing=existing, now=now if now is not None else datetime.now(UTC)
         )
     except BaseException:
         store.close()

@@ -4,13 +4,18 @@ A database that was restored, cloned, imported or copied by hand cannot cause an
 until the owner reviews it. This module owns three things:
 
 * **Detection.** `open_store` calls `RecoveryService.verify_identity`. The database holds an
-  instance ID; the data directory holds the same ID in `instance.id`. A difference, or one side
-  missing for an existing database, means the database is not this instance's live one. The file
-  is not a secret: it detects copies, not attackers.
+  instance ID; the folder holds the same ID in `<database file name>.instance.id`, one file per
+  database, so a copy detected for one database cannot fence another in the same folder. A
+  difference, or one side missing for an existing database, means the database is not this
+  instance's live one. The file is not a secret: it detects copies, not attackers.
 * **Entry.** `enter` is one short transaction: bump the generation, expire restored approvals,
-  hold ready and in-flight actions, cancel pending and leased jobs, and write one hold per
-  non-terminal obligation and per non-forgotten connection. Action states are not rewritten
-  (except an action still awaiting approval, which expires); the holds are separate records.
+  hold ready, known-not-sent and in-flight actions, clear job leases (they belonged to the
+  snapshot's process; the jobs go back to pending), and write one hold per non-terminal
+  obligation and per non-forgotten connection. Action states are not rewritten (except an
+  action still awaiting approval, which expires); the holds are separate records. Jobs are not
+  cancelled: triage and context are read-only and keep running, and reminder jobs stay pending
+  behind the notice gate. With nothing to hold, the instance returns to `normal` at once; the
+  reason and generation stay recorded.
 * **Release.** The owner releases one named obligation or connection at a time, from the CLI
   only. A fresh approval never clears a hold, and a release never makes an `unknown` action
   dispatchable.
@@ -23,6 +28,7 @@ gated.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import sqlite3
 import uuid
@@ -36,7 +42,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.connection import Database
 
-INSTANCE_FILE = "instance.id"
+INSTANCE_FILE_SUFFIX = ".instance.id"
 _INSTANCE_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -73,6 +79,7 @@ class RecoveryStatus:
     holds_released: int
     approvals_expired: int
     actions_held: int
+    leases_cleared: int
     notices_skipped: int
 
 
@@ -146,25 +153,31 @@ class RecoveryService:
 
     # Identity ----------------------------------------------------------------------------
 
-    def verify_identity(self, data_dir: Path, *, existing: bool, now: datetime) -> bool:
-        """Compare the database's instance ID with `instance.id` in `data_dir`; enter recovery
+    def verify_identity(self, *, existing: bool, now: datetime) -> bool:
+        """Compare the database's instance ID with its `<name>.instance.id` file; enter recovery
         with reason `unverified_copy` when they disagree. Returns True when recovery was entered.
 
         `existing` says the database file was there before this open. A new database takes the
-        ID already in the directory (several databases may share one data directory) or makes
-        one. A database that predates migration 015 has no ID and no file: it is adopted, since
-        nothing exists to compare. After a detection the pair is rebound to a fresh ID so the
-        copy no longer matches the original and the next open does not enter recovery again.
+        ID of a leftover identity file or makes one. A database that predates migration 015 has
+        no ID and no file: it is adopted, since nothing exists to compare. After a detection the
+        pair is rebound to a fresh ID so the copy no longer matches the original and the next
+        open does not enter recovery again.
+
+        The file is read, compared and rewritten inside the writer transaction: another process
+        opening the same copy waits for the lock and then finds the rebound pair, so a copy
+        enters recovery once. (A small local file write inside the transaction is deliberate;
+        writing it after the commit would let the second process see a new ID in the database
+        and the old file.) The file is written before the commit: a crash between the two leaves
+        a mismatch, which fails safe by entering recovery again.
         """
         with self._db.reader() as conn:
             if not _has_recovery_schema(conn):
                 # `open_store` always migrates to the newest schema, so this is only a test that
                 # pins an older migration list to build a legacy database. Nothing to compare.
                 return False
-        id_file = data_dir / INSTANCE_FILE
-        file_id = _read_id(id_file)
-        file_raw_exists = id_file.exists()
+        id_file = instance_file(self._db.path)
         with self._db.writer.transaction() as conn:
+            file_id = _read_id(id_file)
             row = conn.execute("SELECT instance_id FROM instance_identity").fetchone()
             db_id = None if row is None else row["instance_id"]
             if db_id is not None and db_id == file_id:
@@ -174,7 +187,7 @@ class RecoveryService:
                 new_id = file_id or _new_instance_id()
             else:
                 new_id = _new_instance_id()
-                adopt = db_id is None and not file_raw_exists
+                adopt = db_id is None and not id_file.exists()
                 if not adopt:
                     _enter_in(conn, RecoveryReason.UNVERIFIED_COPY, now)
                     entered = True
@@ -184,8 +197,8 @@ class RecoveryService:
                 " instance_id = excluded.instance_id, created_at = excluded.created_at",
                 (new_id, to_text(now)),
             )
-        if file_id != new_id:
-            _write_id(id_file, new_id)
+            if file_id != new_id:
+                _write_id(id_file, new_id)
         return entered
 
     # Entry -------------------------------------------------------------------------------
@@ -231,8 +244,7 @@ class RecoveryService:
             ).fetchone()[0]
             if remaining == 0:
                 conn.execute(
-                    "UPDATE recovery_state SET state = ?, reason = NULL, entered_at = NULL"
-                    " WHERE singleton = 1",
+                    "UPDATE recovery_state SET state = ? WHERE singleton = 1",
                     (RecoveryState.NORMAL.value,),
                 )
             _release_cleared_actions(conn, stamp, normal=remaining == 0)
@@ -271,6 +283,7 @@ class RecoveryService:
                     "SELECT COUNT(*) FROM recovery_action_holds WHERE owner_id = ?"
                     " AND released_at IS NULL"
                 ),
+                leases_cleared=state["leases_cleared"],
                 notices_skipped=one(
                     "SELECT COUNT(*) FROM recovery_skipped_notices WHERE owner_id = ?"
                 ),
@@ -347,13 +360,23 @@ def _read_id(path: Path) -> str | None:
     return text if _INSTANCE_ID.fullmatch(text) else None
 
 
+def instance_file(db_path: Path) -> Path:
+    """The identity file of one database, next to it: `pa.db` has `pa.db.instance.id`."""
+    return db_path.with_name(db_path.name + INSTANCE_FILE_SUFFIX)
+
+
 def _write_id(path: Path, instance_id: str) -> None:
-    """Replace the file atomically so a crash never leaves a half-written ID."""
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(instance_id + "\n", encoding="ascii")
+    """Replace the file atomically: a uniquely named temp file, flushed and fsynced, then
+    renamed over the target, so a crash never leaves a half-written ID and two writers never
+    share a temp file."""
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
+        with temporary.open("wb") as handle:
+            handle.write((instance_id + "\n").encode("ascii"))
+            handle.flush()
+            os.fsync(handle.fileno())
         temporary.replace(path)
-    except OSError:
+    except BaseException:
         with contextlib.suppress(OSError):
             temporary.unlink()
         raise
@@ -375,7 +398,7 @@ def _enter_in(conn: sqlite3.Connection, reason: RecoveryReason, now: datetime) -
         " prior_state, approval_expired, open_attempt, obligation_id, connection_id, created_at,"
         " released_at)"
         " SELECT a.owner_id, a.action_id, :gen, a.state,"
-        " a.state = 'awaiting_approval' OR (a.state = 'ready' AND EXISTS ("
+        " a.state = 'awaiting_approval' OR (a.state IN ('ready', 'known_not_sent') AND EXISTS ("
         "   SELECT 1 FROM approval_decisions d WHERE d.owner_id = a.owner_id"
         "   AND d.action_id = a.action_id AND d.decision = 'approve')),"
         " EXISTS (SELECT 1 FROM dispatch_attempts t WHERE t.owner_id = a.owner_id"
@@ -384,7 +407,7 @@ def _enter_in(conn: sqlite3.Connection, reason: RecoveryReason, now: datetime) -
         " CASE WHEN a.state = 'awaiting_approval' THEN :now END"
         " FROM actions a LEFT JOIN obligations o ON o.owner_id = a.owner_id"
         " AND o.obligation_id = a.obligation_id"
-        " WHERE a.state IN ('awaiting_approval', 'ready', 'dispatching')",
+        " WHERE a.state IN ('awaiting_approval', 'ready', 'dispatching', 'known_not_sent')",
         {"gen": generation, "now": stamp},
     )
     conn.execute(
@@ -392,10 +415,16 @@ def _enter_in(conn: sqlite3.Connection, reason: RecoveryReason, now: datetime) -
         (stamp,),
     )
 
-    # Pending and leased work, of every kind: nothing created before the copy may start.
+    # A lease belonged to the snapshot's process, which is not running: hand the job back.
+    # Nothing else about jobs changes. Triage and context are read-only, and a reminder job
+    # stays pending behind the notice gate until the owner has reviewed its scope.
+    cleared = conn.execute(
+        "UPDATE jobs SET state = 'pending', lease_owner = NULL, lease_until = NULL"
+        " WHERE state = 'leased'"
+    ).rowcount
     conn.execute(
-        "UPDATE jobs SET state = 'cancelled', lease_owner = NULL, lease_until = NULL"
-        " WHERE state IN ('pending', 'leased')"
+        "UPDATE recovery_state SET leases_cleared = leases_cleared + ? WHERE singleton = 1",
+        (cleared,),
     )
 
     conn.execute(
@@ -410,6 +439,14 @@ def _enter_in(conn: sqlite3.Connection, reason: RecoveryReason, now: datetime) -
         " WHERE state <> 'forgotten'",
         (generation, stamp),
     )
+    open_holds = conn.execute(
+        "SELECT COUNT(*) FROM recovery_holds WHERE released_at IS NULL"
+    ).fetchone()[0]
+    if open_holds == 0:
+        # Nothing for the owner to review: a recovery with no hold could never be released.
+        # The fence is still logged (generation, reason, expired approvals).
+        conn.execute("UPDATE recovery_state SET state = 'normal' WHERE singleton = 1")
+        _release_cleared_actions(conn, stamp, normal=True)
     return generation
 
 

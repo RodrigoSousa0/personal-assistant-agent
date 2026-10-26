@@ -118,6 +118,14 @@ def test_holds_reject_invalid_rows(w: World, changes: dict[str, object]) -> None
         hold(conn, **changes)
 
 
+def test_entering_with_nothing_to_hold_stays_normal_and_keeps_the_reason(tmp_path: Path) -> None:
+    with open_store(tmp_path / "pa.db") as store:
+        store.recovery.enter(RecoveryReason.IMPORT, NOW)
+    with open_store(tmp_path / "pa.db") as store, store.db.reader() as conn:
+        row = conn.execute("SELECT state, reason, recovery_generation FROM recovery_state")
+        assert tuple(row.fetchone()) == ("normal", "import", 1)
+
+
 def test_a_hold_is_unique_per_scope_and_generation(w: World) -> None:
     with w.store.writer.transaction() as conn:
         hold(conn)
@@ -158,9 +166,10 @@ def test_foreign_keys_pass_after_entering_recovery_with_real_rows(w: World) -> N
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
-def test_reopening_a_database_keeps_the_recovery_state(tmp_path: Path) -> None:
-    with open_store(tmp_path / "pa.db") as store:
-        store.recovery.enter(RecoveryReason.IMPORT, NOW)
+def test_reopening_a_database_keeps_the_recovery_state(w: World) -> None:
+    w.store.recovery.enter(RecoveryReason.IMPORT, NOW)
+    w.store.close()
+    tmp_path = w.store.db.path.parent
     with open_store(tmp_path / "pa.db") as store, store.db.reader() as conn:
         row = conn.execute("SELECT state, reason, recovery_generation FROM recovery_state")
         assert tuple(row.fetchone()) == ("recovery", "import", 1)

@@ -63,6 +63,10 @@ from pa.ops.probes import (
 )
 from pa.ops.recovery import HoldScope
 
+NOTE_OPEN_FENCES = (
+    ". The database must already exist. Opening a copied or restored database, including"
+    " through status, enters the recovery fence; that is intended."
+)
 PROBES = ("runtime", "context", "thinking", "workload")
 
 
@@ -94,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("status", "show the recovery state and the open holds"),
         ("release", "release the hold on one obligation or connection"),
     ):
-        sub = recovery_commands.add_parser(name, help=text)
+        sub = recovery_commands.add_parser(name, help=text + NOTE_OPEN_FENCES)
         sub.add_argument("--db", type=Path, required=True, help="SQLite file to review")
         sub.add_argument("--owner", required=True, help="owner ID the holds belong to")
         if name == "release":
@@ -303,6 +307,9 @@ def run_recovery(args: argparse.Namespace) -> int:
     """`pa recovery status|release`: the owner's CLI is the only release channel. Prints IDs and
     counts only, never message text."""
     ctx = issue_trusted_context(OwnerId(args.owner), TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    if not args.db.is_file():
+        print("recovery: no database at that path; nothing was created")  # never creates one
+        return 1
     try:
         with open_store(args.db) as store:
             if args.recovery_command == "release":
@@ -317,13 +324,18 @@ def run_recovery(args: argparse.Namespace) -> int:
             print(
                 f"holds open {status.holds_open} released {status.holds_released}; "
                 f"approvals expired {status.approvals_expired}; actions held "
-                f"{status.actions_held}; notices skipped {status.notices_skipped}"
+                f"{status.actions_held}; leases cleared {status.leases_cleared}; "
+                f"notices skipped {status.notices_skipped}"
             )
             for hold in store.recovery.open_holds(ctx):
                 print(f"  hold {hold.scope.value} {hold.scope_id} generation {hold.generation}")
             return 0
     except PaError as exc:
         print(f"{exc.category.value}: {exc}")
+        return 1
+    except OSError:
+        # The identity file could not be read or written; the message never carries a path.
+        print("recovery: the instance identity file could not be read or written")
         return 1
 
 

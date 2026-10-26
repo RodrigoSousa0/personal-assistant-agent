@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import threading
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -15,18 +16,21 @@ import pytest
 from pa.app import main
 from pa.channel.notifications import ReminderReport, deliver_due_reminders
 from pa.core.ids import ActionId
-from pa.core.models import ActionState, JobKind, JobState, TrustedChannel
+from pa.core.models import ActionState, Job, JobKind, JobState, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import open_store
 from pa.ops.recovery import (
-    INSTANCE_FILE,
     HoldScope,
     RecoveryReason,
     RecoveryState,
+    instance_file,
 )
 from tests.integration.d6_support import (
     CONTROL_CONN,
     DUE,
+    EVENT_END,
+    EVENT_ID,
+    EVENT_START,
     OTHER,
     OTHER_CONN,
     OWNER,
@@ -90,32 +94,40 @@ def test_a_fresh_database_creates_its_identity_file_and_starts_normal(tmp_path: 
             0,
             0,
         )
-    first = (data / INSTANCE_FILE).read_text(encoding="ascii")
+    first = instance_file(data / "pa.db").read_text(encoding="ascii")
     assert len(first.strip()) == 32
 
     with open_store(data / "pa.db") as again:  # reopening is not a restore
         status = again.recovery.status(ctx())
         assert (status.state, status.generation) == (RecoveryState.NORMAL, 0)
-    assert (data / INSTANCE_FILE).read_text(encoding="ascii") == first
+    assert instance_file(data / "pa.db").read_text(encoding="ascii") == first
 
 
-def test_two_databases_in_one_data_directory_share_the_identity(tmp_path: Path) -> None:
+def test_a_copy_detected_for_one_database_does_not_fence_another_in_the_same_folder(
+    tmp_path: Path,
+) -> None:
     with open_store(tmp_path / "a.db"):
         pass
-    with open_store(tmp_path / "b.db") as second:  # new database: no recovery
+    with open_store(tmp_path / "b.db") as second:  # a new database is not a copy
         assert second.recovery.status(ctx()).state is RecoveryState.NORMAL
-    with open_store(tmp_path / "a.db") as first:
-        assert first.recovery.status(ctx()).state is RecoveryState.NORMAL
+    assert instance_file(tmp_path / "a.db") != instance_file(tmp_path / "b.db")
+    shutil.copy2(tmp_path / "a.db", tmp_path / "c.db")  # a hand copy beside its original
+
+    with open_store(tmp_path / "c.db") as copy:
+        assert copy.recovery.status(ctx()).reason is RecoveryReason.UNVERIFIED_COPY
+    for name in ("a.db", "b.db"):
+        with open_store(tmp_path / name) as untouched:
+            assert untouched.recovery.status(ctx()).generation == 0
 
 
 def test_a_database_from_before_migration_015_is_adopted_not_fenced(tmp_path: Path) -> None:
     with open_store(tmp_path / "pa.db") as store, store.writer.transaction() as conn:
         conn.execute("DELETE FROM instance_identity")
-    (tmp_path / INSTANCE_FILE).unlink()
+    instance_file(tmp_path / "pa.db").unlink()
 
     with open_store(tmp_path / "pa.db") as store:
         assert store.recovery.status(ctx()).state is RecoveryState.NORMAL
-    assert (tmp_path / INSTANCE_FILE).exists()
+    assert instance_file(tmp_path / "pa.db").exists()
 
 
 # --- 2. a copied database ---------------------------------------------------------------------
@@ -132,18 +144,22 @@ def copy_database(w: World, destination: Path) -> Path:
 def test_a_database_copied_to_a_new_directory_opens_in_recovery_before_any_job_is_leased(
     w: World, tmp_path: Path
 ) -> None:
-    (pending,) = (j for j in w.store.jobs.list_jobs(w.ctx) if j.state is JobState.PENDING)
+    (queued,) = (j for j in w.store.jobs.list_jobs(w.ctx) if j.state is JobState.PENDING)
+    leased = w.store.jobs.lease_next(w.ctx, "snapshot_worker", DUE, timedelta(hours=1))
+    assert leased is not None and leased.job_id == queued.job_id  # leased in the snapshot
     copied = copy_database(w, tmp_path / "elsewhere")
 
     with open_store(copied) as store:
         status = store.recovery.status(w.ctx)
         assert status.state is RecoveryState.RECOVERY
         assert status.reason is RecoveryReason.UNVERIFIED_COPY
-        assert status.generation == 1
-        # The job queued before the copy is cancelled and nothing can lease it.
-        job = store.jobs.get_job(w.ctx, pending.job_id)
-        assert job is not None and job.state is JobState.CANCELLED
-        assert store.jobs.lease_next(w.ctx, "worker", DUE + timedelta(days=1), timedelta(1)) is None
+        assert (status.generation, status.leases_cleared) == (1, 1)
+        # The lease belonged to the snapshot's process: the job is pending again, not cancelled,
+        # and nothing was leased between opening the copy and now.
+        job = store.jobs.get_job(w.ctx, queued.job_id)
+        assert job is not None and job.state is JobState.PENDING
+        assert job.lease_owner is None and job.lease_until is None
+        assert job.attempt == leased.attempt
         assert {h.scope_id for h in store.recovery.open_holds(w.ctx)} == {
             w.obligation_id,
             SOURCE_CONN,
@@ -151,6 +167,67 @@ def test_a_database_copied_to_a_new_directory_opens_in_recovery_before_any_job_i
         }
 
     # The copy was rebound to a fresh identity, so opening it again does not re-enter recovery.
+    with open_store(copied) as store:
+        assert store.recovery.status(w.ctx).generation == 1
+
+
+def test_a_queued_job_in_a_copy_stays_pending_and_unleased(w: World, tmp_path: Path) -> None:
+    (queued,) = (j for j in w.store.jobs.list_jobs(w.ctx) if j.state is JobState.PENDING)
+    copied = copy_database(w, tmp_path / "elsewhere")
+
+    with open_store(copied) as store:
+        job = store.jobs.get_job(w.ctx, queued.job_id)
+        assert job is not None and (job.state, job.attempt) == (JobState.PENDING, 0)
+        assert store.recovery.status(w.ctx).leases_cleared == 0
+
+
+def test_a_copy_with_nothing_to_hold_opens_normal_after_the_fence_is_logged(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "live").mkdir()
+    with open_store(tmp_path / "live" / "pa.db"):
+        pass
+    (tmp_path / "copy").mkdir()
+    shutil.copy2(tmp_path / "live" / "pa.db", tmp_path / "copy" / "pa.db")
+
+    with open_store(tmp_path / "copy" / "pa.db") as store:
+        status = store.recovery.status(ctx())
+        assert status.state is RecoveryState.NORMAL  # no hold could ever be released
+        assert (status.generation, status.reason) == (1, RecoveryReason.UNVERIFIED_COPY)
+        assert status.holds_open == 0
+
+
+def test_two_opens_of_the_same_copy_enter_recovery_once(w: World, tmp_path: Path) -> None:
+    copied = copy_database(w, tmp_path / "elsewhere")
+
+    with open_store(copied) as first:
+        assert first.recovery.status(w.ctx).generation == 1
+        with open_store(copied) as second:  # a second process opening the same copy
+            assert second.recovery.status(w.ctx).generation == 1
+
+
+def test_concurrent_opens_of_the_same_copy_enter_recovery_once(w: World, tmp_path: Path) -> None:
+    copied = copy_database(w, tmp_path / "elsewhere")
+    barrier = threading.Barrier(2)
+    generations: list[int] = []
+    errors: list[BaseException] = []
+
+    def opener() -> None:
+        try:
+            barrier.wait(timeout=10)
+            with open_store(copied) as store:
+                generations.append(store.recovery.status(w.ctx).generation)
+        except BaseException as exc:  # reported below, never swallowed
+            errors.append(exc)
+
+    threads = [threading.Thread(target=opener) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert errors == []
+    assert generations == [1, 1]
     with open_store(copied) as store:
         assert store.recovery.status(w.ctx).generation == 1
 
@@ -164,12 +241,12 @@ def test_a_missing_or_different_instance_file_is_an_unverified_copy(
         assert store.recovery.status(w.ctx).reason is RecoveryReason.UNVERIFIED_COPY
 
     other = copy_database(w, tmp_path / "different_file")
-    (other.parent / INSTANCE_FILE).write_text("0" * 32 + "\n", encoding="ascii")
+    instance_file(other).write_text("0" * 32 + "\n", encoding="ascii")
     with open_store(other) as store:
         assert store.recovery.status(w.ctx).state is RecoveryState.RECOVERY
 
     garbage = copy_database(w, tmp_path / "garbage_file")
-    (garbage.parent / INSTANCE_FILE).write_text("not an id", encoding="ascii")
+    instance_file(garbage).write_text("not an id", encoding="ascii")
     with open_store(garbage) as store:
         assert store.recovery.status(w.ctx).state is RecoveryState.RECOVERY
 
@@ -180,7 +257,7 @@ def test_a_missing_or_different_instance_file_is_an_unverified_copy(
 def test_a_deleted_instance_file_fences_the_existing_database(w: World) -> None:
     path = w.store.db.path
     w.store.close()
-    (path.parent / INSTANCE_FILE).unlink()
+    instance_file(path).unlink()
 
     with open_store(path) as store:
         assert store.recovery.status(w.ctx).reason is RecoveryReason.UNVERIFIED_COPY
@@ -292,6 +369,31 @@ def test_an_in_flight_dispatch_keeps_its_history_is_held_and_never_retries(w: Wo
     assert count(w.store, "dispatch_attempts") == 1  # no second attempt was claimed
 
 
+def test_a_restored_known_not_sent_action_cannot_be_retried_on_its_snapshot_approval(
+    w: World,
+) -> None:
+    action_id = approved_move(w)
+    w.calendar.change_externally(EVENT_ID, EVENT_START, EVENT_END)  # a stale ETag: provably unsent
+    w.outbox.dispatch(w.ctx, action_id, w.calendar, w.clock.now())
+    assert action_state(w.store, action_id) == "known_not_sent"
+
+    w.store.recovery.enter(RecoveryReason.RESTORE, w.clock.now())
+
+    (held,) = rows(w.store, "SELECT * FROM recovery_action_holds")
+    assert (held["prior_state"], held["approval_expired"]) == ("known_not_sent", 1)
+    with pytest.raises(PaError) as during:
+        w.outbox.retry_known_not_sent(w.ctx, action_id, w.calendar, w.clock.now())
+    assert during.value.category is ErrorCategory.PERMISSION_DENIED
+
+    release_all(w)
+    with pytest.raises(PaError) as after:
+        w.outbox.retry_known_not_sent(w.ctx, action_id, w.calendar, w.clock.now())
+    assert after.value.category is ErrorCategory.APPROVAL_EXPIRED
+    assert w.calendar.moves == 0
+    assert count(w.store, "dispatch_attempts") == 1  # only the pre-restore attempt exists
+    assert action_state(w.store, action_id) == "expired"
+
+
 # --- 5. release ----------------------------------------------------------------------------
 
 
@@ -338,7 +440,7 @@ def test_the_last_release_returns_the_instance_to_normal_and_releases_action_hol
     status = w.store.recovery.status(w.ctx)
     assert (status.state, status.reason, status.holds_open, status.actions_held) == (
         RecoveryState.NORMAL,
-        None,
+        RecoveryReason.CLONE,  # the fence stays recorded after the review
         0,
         0,
     )
@@ -386,33 +488,22 @@ def test_an_unknown_action_stays_unknown_and_undispatchable_after_release(w: Wor
 # --- 7. notices paused -------------------------------------------------------------------------
 
 
-def add_due_reminder(w: World, key: str) -> str:
-    with w.store.writer.transaction() as conn:
-        conn.execute(
-            "INSERT INTO jobs (job_id, owner_id, kind, dedupe_key, run_at, state, attempt,"
-            " obligation_id, obligation_revision, created_at)"
-            " VALUES (?, ?, 'obligation_reminder', ?, ?, 'pending', 0, ?, 1, ?)",
-            (
-                f"job_{key}",
-                OWNER,
-                key,
-                "2026-10-25T07:00:00.000000Z",
-                w.obligation_id,
-                "2026-10-24T17:05:00.000000Z",
-            ),
-        )
-    return f"job_{key}"
-
-
 def deliver(w: World) -> ReminderReport:
     return deliver_due_reminders(w.ctx, w.store, w.channel, w.clock, "worker_1")
+
+
+def reminder_job(w: World) -> Job:
+    (job,) = (j for j in w.store.jobs.list_jobs(w.ctx) if j.kind is JobKind.OBLIGATION_REMINDER)
+    return job
 
 
 def test_a_due_reminder_is_skipped_and_recorded_in_recovery_then_delivered_after_release(
     w: World,
 ) -> None:
+    before = reminder_job(w)
+    assert before.state is JobState.PENDING
     w.store.recovery.enter(RecoveryReason.RESTORE, w.clock.now())
-    job_id = add_due_reminder(w, "after_restore")
+    assert reminder_job(w).state is JobState.PENDING  # recovery does not cancel it
 
     report = deliver(w)
     again = deliver(w)  # a second pass records nothing new
@@ -420,26 +511,27 @@ def test_a_due_reminder_is_skipped_and_recorded_in_recovery_then_delivered_after
     assert report == again == ReminderReport(skipped_recovery=1)
     assert w.channel.log == []
     (skipped,) = rows(w.store, "SELECT * FROM recovery_skipped_notices")
-    assert (skipped["job_id"], skipped["recovery_generation"]) == (job_id, 1)
-    job = next(j for j in w.store.jobs.list_jobs(w.ctx) if j.job_id == job_id)
+    assert (skipped["job_id"], skipped["recovery_generation"]) == (before.job_id, 1)
+    job = reminder_job(w)
     assert job.state is JobState.PENDING and job.attempt == 0  # never leased
     assert w.store.recovery.status(w.ctx).notices_skipped == 1
 
     release_all(w)
-    assert deliver(w) == ReminderReport(delivered=1)
+    assert deliver(w) == ReminderReport(delivered=1)  # the very same reminder
     assert len(w.channel.log) == 1
+    assert reminder_job(w).job_id == before.job_id
+    assert reminder_job(w).state is JobState.SUCCEEDED
 
 
-def test_jobs_cancelled_by_recovery_include_the_reminder_that_existed_before(w: World) -> None:
-    reminder = next(
-        j for j in w.store.jobs.list_jobs(w.ctx) if j.kind is JobKind.OBLIGATION_REMINDER
-    )
+def test_a_leased_job_is_handed_back_when_recovery_is_entered(w: World) -> None:
+    leased = w.store.jobs.lease_next(w.ctx, "snapshot_worker", DUE, timedelta(hours=1))
+    assert leased is not None
+
     w.store.recovery.enter(RecoveryReason.IMPORT, w.clock.now())
 
-    cancelled = next(j for j in w.store.jobs.list_jobs(w.ctx) if j.job_id == reminder.job_id)
-    assert cancelled.state is JobState.CANCELLED
-    assert deliver(w) == ReminderReport()  # nothing due: nothing skipped, nothing sent
-    assert w.channel.log == []
+    job = reminder_job(w)
+    assert (job.state, job.lease_owner, job.lease_until) == (JobState.PENDING, None, None)
+    assert w.store.recovery.status(w.ctx).leases_cleared == 1
 
 
 # --- 8. release authority ---------------------------------------------------------------------
@@ -485,9 +577,8 @@ def test_entering_twice_bumps_the_generation_without_duplicating_holds(w: World)
         "SELECT scope, scope_id, recovery_generation, COUNT(*) AS n FROM recovery_holds"
         " GROUP BY scope, scope_id, recovery_generation",
     )
-    assert (
-        len(per_scope) == 8
-    )  # four scopes, two generations and {r["n"] for r in per_scope} == {1}
+    assert len(per_scope) == 8  # four scopes, two generations
+    assert {r["n"] for r in per_scope} == {1}  # one hold per scope and generation
     assert {r["recovery_generation"] for r in per_scope} == {1, 2}
     status = w.store.recovery.status(w.ctx)
     assert (status.generation, status.reason) == (2, RecoveryReason.CLONE)
@@ -501,6 +592,7 @@ def test_entering_twice_bumps_the_generation_without_duplicating_holds(w: World)
 
 def test_entry_is_atomic_when_it_fails_midway(w: World) -> None:
     approved_move(w)
+    assert w.store.jobs.lease_next(w.ctx, "snapshot_worker", DUE, timedelta(hours=1)) is not None
     # Break the last statement of `enter` (the connection holds) and see nothing was kept.
     with w.store.writer.transaction() as conn:
         conn.execute("ALTER TABLE recovery_holds RENAME TO recovery_holds_gone")
@@ -512,10 +604,38 @@ def test_entry_is_atomic_when_it_fails_midway(w: World) -> None:
     status = w.store.recovery.status(w.ctx)
     assert status.state is RecoveryState.NORMAL and status.generation == 0
     assert count(w.store, "recovery_action_holds") == 0
-    assert count(w.store, "jobs", "state = 'cancelled'") == 0
+    assert count(w.store, "jobs", "state = 'leased'") == 1  # the lease was not cleared
+    assert status.leases_cleared == 0
 
 
 # --- the CLI ---------------------------------------------------------------------------------
+
+
+def test_the_cli_never_creates_a_database(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "nope.db"
+
+    assert main(["recovery", "status", "--db", str(missing), "--owner", OWNER]) == 1
+
+    assert "nothing was created" in capsys.readouterr().out
+    assert not missing.exists() and not instance_file(missing).exists()
+
+
+def test_the_cli_reports_an_identity_file_error_without_a_path(
+    w: World, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copied = copy_database(w, tmp_path / "elsewhere")
+
+    def refuse(path: Path, instance_id: str) -> None:
+        raise OSError(f"disk full at {path}")
+
+    monkeypatch.setattr("pa.ops.recovery._write_id", refuse)
+    assert main(["recovery", "status", "--db", str(copied), "--owner", OWNER]) == 1
+
+    shown = capsys.readouterr().out
+    assert "identity file could not be read or written" in shown
+    assert str(tmp_path) not in shown
 
 
 def test_the_cli_shows_status_and_releases_one_scope(
@@ -528,6 +648,7 @@ def test_the_cli_shows_status_and_releases_one_scope(
     assert main(["recovery", "status", "--db", db, "--owner", OWNER]) == 0
     shown = capsys.readouterr().out
     assert "state recovery reason restore generation 1" in shown
+    assert "leases cleared 0; notices skipped 0" in shown
     assert f"hold obligation {w.obligation_id}" in shown
 
     assert main(["recovery", "release", "--db", db, "--owner", OWNER, "obligation", "nope"]) == 1

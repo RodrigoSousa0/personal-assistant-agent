@@ -172,6 +172,14 @@ class Outbox:
                 if retry
                 else "the action is not ready to dispatch",
             )
+        if approval_expired_by_recovery(conn, action.owner_id, action.action_id):
+            # A restored approval is dead for good (one-use), and a retry would reuse it: close
+            # the action so its effect reservation is released and a new proposal needs a new
+            # approval.
+            set_state(conn, action, expected, ActionState.EXPIRED, now)
+            return PaError(
+                ErrorCategory.APPROVAL_EXPIRED, "the approval was expired by restore recovery"
+            )
         spec = spec_for(action.capability)
         if retry and not spec.retry_known_not_sent:
             # Nothing was sent, and a repeat would need fresh consent: close this intent so its
@@ -183,13 +191,6 @@ class Outbox:
             )
         if action.redacted:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the action content was erased")
-        if approval_expired_by_recovery(conn, action.owner_id, action.action_id):
-            # A restored approval is dead for good (one-use): close the action so its effect
-            # reservation is released and a new proposal needs a new approval.
-            set_state(conn, action, expected, ActionState.EXPIRED, now)
-            return PaError(
-                ErrorCategory.APPROVAL_EXPIRED, "the approval was expired by restore recovery"
-            )
         if now >= action.expires_at:
             set_state(conn, action, expected, ActionState.EXPIRED, now)
             return PaError(ErrorCategory.APPROVAL_EXPIRED, "the action expired before dispatch")
