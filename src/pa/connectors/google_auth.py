@@ -51,6 +51,8 @@ AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
 ALLOWED_HOSTS = frozenset({"gmail.googleapis.com", "www.googleapis.com", "oauth2.googleapis.com"})
 
+CLIENT_ID_DOMAIN = ".apps.googleusercontent.com"  # the suffix of every Google client ID
+
 # Fixed keyring names: the only place these values live.
 CLIENT_ID_KEY = "google_client_id"
 CLIENT_SECRET_KEY = "google_client_secret"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
@@ -193,9 +195,9 @@ def _credential(section: dict[str, object], key: str) -> str:
 def import_client(path: Path, store: SecretStore) -> str:
     """Store a downloaded desktop-client file's ID and secret in the keyring.
 
-    Returns the last 6 characters of the client ID, the only part ever shown. The file stays
-    where the owner put it; deleting it is the owner's step. Every refusal is fixed text, since
-    the file holds a secret.
+    Returns the last 6 characters of the part before `.apps.googleusercontent.com`, the only
+    part of the ID ever shown. The file stays where the owner put it; deleting it is the owner's
+    step. Every refusal is fixed text, since the file holds a secret.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -224,7 +226,14 @@ def import_client(path: Path, store: SecretStore) -> str:
         raise PaError(ErrorCategory.INVALID_INPUT, "client file names an unexpected token endpoint")
     store.set(CLIENT_ID_KEY, client_id)
     store.set(CLIENT_SECRET_KEY, client_secret)
-    return client_id[-6:]
+    return client_id_fragment(client_id)
+
+
+def client_id_fragment(client_id: str) -> str:
+    """The last 6 characters of the client ID's own part. Every Google client ID ends in the
+    same `.apps.googleusercontent.com`, so the plain tail would identify nothing."""
+    own = client_id.removesuffix(CLIENT_ID_DOMAIN)
+    return own[-6:]
 
 
 def _client_credentials(store: SecretStore) -> tuple[str, str]:

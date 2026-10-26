@@ -110,7 +110,7 @@ class OwnerCommandServices:
     owner_entity: EntityId
 
 
-def _clean(text: str, limit: int) -> str:
+def clean_line(text: str, limit: int) -> str:
     """One line of printable text: line breaks and other control characters become spaces or
     vanish (bidi overrides and zero-width characters hide text), then clip to `limit`."""
     kept: list[str] = []
@@ -124,7 +124,7 @@ def _clean(text: str, limit: int) -> str:
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
 
 
-def _local(value: datetime) -> str:
+def local_time(value: datetime) -> str:
     """Brussels wall time with its zone abbreviation, which tells the two 02:30s of 25 October
     2026 apart."""
     return to_owner_local(value).strftime("%Y-%m-%d %H:%M %Z")
@@ -151,11 +151,11 @@ def _due_instant(window: TimeWindow) -> datetime | None:
 def _due_text(window: TimeWindow) -> str:
     """The due date as known, never invented: a date-only due stays date-only."""
     if window.start is not None:
-        text = _local(window.start)
+        text = local_time(window.start)
     elif window.start_day is not None:
         text = window.start_day.isoformat()
     elif window.end is not None:
-        text = f"by {_local(window.end)}"
+        text = f"by {local_time(window.end)}"
     elif window.end_day is not None:
         text = f"by {window.end_day.isoformat()}"
     else:
@@ -189,11 +189,11 @@ class OwnerCommandHandler:
             return CommandResult(executed=False, reply="Command recognised; not available yet.")
         match command.kind:
             case OwnerCommandKind.STATUS:
-                return CommandResult(True, self._status(ctx, services))
+                return CommandResult(True, self._status(ctx, services, now))
             case OwnerCommandKind.TASKS:
                 return CommandResult(True, self._tasks(ctx, services))
             case OwnerCommandKind.WHY:
-                return CommandResult(True, self._why(ctx, services, command))
+                return CommandResult(True, self._why(ctx, services, command, now))
             case OwnerCommandKind.PAUSE:
                 return CommandResult(
                     True, self._set_state(ctx, services, command, ConnectionState.PAUSED, now)
@@ -209,8 +209,8 @@ class OwnerCommandHandler:
     # --- reads -------------------------------------------------------------------------------
 
     @staticmethod
-    def _status(ctx: TrustedContext, services: OwnerCommandServices) -> str:
-        snapshot = read_status(services.store, ctx)
+    def _status(ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> str:
+        snapshot = read_status(services.store, ctx, now)
         lines = [f"Status ({ctx.mode.value} mode)", _connection_summary(snapshot)]
         # The header and the four summary lines (five in all) are fixed; the rest of the 12
         # lines go to connections.
@@ -222,7 +222,7 @@ class OwnerCommandHandler:
             published = (
                 "never"
                 if connection.last_published_at is None
-                else _local(connection.last_published_at)
+                else local_time(connection.last_published_at)
             )
             lines.append(
                 f"- {connection.connection_id}: {connection.state.value}, generation "
@@ -235,7 +235,7 @@ class OwnerCommandHandler:
         lines.append(f"Open obligations: {snapshot.open_obligations}")
         lines.append(
             f"Actions: {snapshot.awaiting_approval} awaiting approval, "
-            f"{snapshot.unknown_actions} unknown"
+            f"{snapshot.unknown_actions} unknown, {snapshot.expired_approvals} expired"
         )
         return "\n".join(lines)
 
@@ -258,7 +258,9 @@ class OwnerCommandHandler:
         return "\n".join(lines)
 
     @staticmethod
-    def _why(ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand) -> str:
+    def _why(
+        ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand, now: datetime
+    ) -> str:
         argument = command.argument
         obligation = (
             None
@@ -271,16 +273,18 @@ class OwnerCommandHandler:
         seen: dict[str, datetime] = {}
         for ref in obligation.evidence:
             seen.setdefault(ref.source_event_id, ref.observed_at)
-        evidence = [f"{event} observed {_local(at)}" for event, at in seen.items()]
+        evidence = [f"{event} observed {local_time(at)}" for event, at in seen.items()]
         shown = "; ".join(evidence[:MAX_EVIDENCE_SHOWN])
         if len(evidence) > MAX_EVIDENCE_SHOWN:
             shown += f"; +{len(evidence) - MAX_EVIDENCE_SHOWN} more"
-        found = pending_actions(services.store, ctx, obligation.obligation_id)
+        found = pending_actions(services.store, ctx, obligation.obligation_id, now)
         actions = "; ".join(f"{a} ({s.value})" for a, s in found[:MAX_ACTIONS_SHOWN]) or "none"
         if len(found) > MAX_ACTIONS_SHOWN:
             actions += f"; +{len(found) - MAX_ACTIONS_SHOWN} more"
         next_action = (
-            _clean(obligation.next_action, MAX_NEXT_ACTION_CHARS) if obligation.next_action else ""
+            clean_line(obligation.next_action, MAX_NEXT_ACTION_CHARS)
+            if obligation.next_action
+            else ""
         )
         return "\n".join(
             (
@@ -454,7 +458,7 @@ def _connection_summary(snapshot: StatusSnapshot) -> str:
 def _task_line(obligation: Obligation) -> str:
     return (
         f"{obligation.obligation_id} [{obligation.state.value}] "
-        f"{_clean(obligation.title, MAX_TITLE_CHARS)} - due {_due_text(obligation.due)}"
+        f"{clean_line(obligation.title, MAX_TITLE_CHARS)} - due {_due_text(obligation.due)}"
     )
 
 
@@ -506,9 +510,8 @@ def _record_correction_event(
     )
     store = services.store
     with store.writer.transaction() as conn:
-        # `_record_in` is the documented entry for a caller that already holds the writer's
-        # transaction; it keeps the event, its body and the job below atomic.
-        store.events._record_in(conn, ctx, event, text, owner_command=True)
+        # Atomic with the cancelled triage job below.
+        store.events.record_owner_command_event(conn, ctx, event, text)
         JobRepository.insert_job(
             conn,
             Job(

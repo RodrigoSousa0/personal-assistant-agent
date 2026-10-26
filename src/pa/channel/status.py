@@ -20,7 +20,7 @@ from pa.core.models import (
     ObligationState,
     TrustedContext,
 )
-from pa.db.codec import from_text
+from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.obligations.service import is_open
 
@@ -51,9 +51,12 @@ class StatusSnapshot:
     open_obligations: int
     awaiting_approval: int
     unknown_actions: int
+    # Approvals still in `awaiting_approval` whose window has passed: nothing can approve them
+    # any more, so they are counted apart and never shown as waiting.
+    expired_approvals: int = 0
 
 
-def read_status(store: Store, ctx: TrustedContext) -> StatusSnapshot:
+def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnapshot:
     open_states = tuple(state.value for state in _open_obligation_states())
     marks = ",".join("?" for _ in open_states)
     with store.db.reader() as conn:
@@ -80,14 +83,20 @@ def read_status(store: Store, ctx: TrustedContext) -> StatusSnapshot:
         actions = dict(
             conn.execute(
                 "SELECT state, COUNT(*) FROM actions WHERE owner_id = ? AND state IN (?, ?)"
-                " GROUP BY state",
+                " AND (state <> ? OR expires_at > ?) GROUP BY state",
                 (
                     ctx.owner_id,
                     ActionState.AWAITING_APPROVAL.value,
                     ActionState.UNKNOWN.value,
+                    ActionState.AWAITING_APPROVAL.value,
+                    to_text(now),
                 ),
             ).fetchall()
         )
+        expired = conn.execute(
+            "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND state = ? AND expires_at <= ?",
+            (ctx.owner_id, ActionState.AWAITING_APPROVAL.value, to_text(now)),
+        ).fetchone()[0]
     return StatusSnapshot(
         connections=tuple(
             ConnectionStatus(
@@ -103,6 +112,7 @@ def read_status(store: Store, ctx: TrustedContext) -> StatusSnapshot:
         open_obligations=obligations,
         awaiting_approval=actions.get(ActionState.AWAITING_APPROVAL.value, 0),
         unknown_actions=actions.get(ActionState.UNKNOWN.value, 0),
+        expired_approvals=expired,
     )
 
 
@@ -111,15 +121,23 @@ def _open_obligation_states() -> tuple[ObligationState, ...]:
 
 
 def pending_actions(
-    store: Store, ctx: TrustedContext, obligation_id: str
+    store: Store, ctx: TrustedContext, obligation_id: str, now: datetime
 ) -> tuple[tuple[ActionId, ActionState], ...]:
-    """Actions pinned to this obligation that are not finished, in creation order."""
+    """Actions pinned to this obligation that are not finished, in creation order. An approval
+    whose window has passed is not waiting any more and is left out."""
     marks = ",".join("?" for _ in PENDING_ACTION_STATES)
     with store.db.reader() as conn:
         found = conn.execute(
             f"SELECT action_id, state FROM actions WHERE owner_id = ? AND obligation_id = ?"  # noqa: S608 - placeholders only
-            f" AND state IN ({marks}) ORDER BY created_at, action_id",
-            (ctx.owner_id, obligation_id, *(s.value for s in PENDING_ACTION_STATES)),
+            f" AND state IN ({marks}) AND (state <> ? OR expires_at > ?)"
+            f" ORDER BY created_at, action_id",
+            (
+                ctx.owner_id,
+                obligation_id,
+                *(s.value for s in PENDING_ACTION_STATES),
+                ActionState.AWAITING_APPROVAL.value,
+                to_text(now),
+            ),
         ).fetchall()
     return tuple((ActionId(row["action_id"]), ActionState(row["state"])) for row in found)
 
