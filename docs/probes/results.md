@@ -122,3 +122,43 @@ chat to a lead-in near the input budget.
 **Not covered:** vision samples, a 4k-versus-8k comparison, CPU-versus-Ollama embeddings and
 other machines (Andrei's). Synthetic text; one laptop at one time, not a guarantee. The GPU
 memory figure includes everything else using the GPU at the time.
+
+## D1.3 vision, 4k/8k context and embedding probes — 26 October 2026
+
+Run by the orchestrator on the RTX 4070 Laptop (8 GB), Ollama 0.40.11, after merging `31cbdd1`.
+Synthetic inputs only. Reports: `vision-2026-10-26.json`, `contexts-2026-10-26.json`,
+`embeddings-2026-10-26.json`.
+
+**Vision (`pa probe vision`, model `pa-qwen3.5-4b:8k`, thinking off, JSON schema per sample).**
+Six Playwright-rendered images (two flight offers, a study deadline with a date-only due date, a
+receipt with integer minor-unit money, a calendar screenshot on 25 Oct 2026, and a noise image).
+Result: 6/6 valid JSON and schema, **27/27 fields exact**, the noise image produced no invented
+values. Image prompts cost 405–427 tokens. Wall time p50 1.07 s; the 36.4 s maximum is the first
+call loading the model. Peak VRAM 5,527/8,188 MiB. Six samples is a capability check, not an
+accuracy estimate.
+
+**Context 4k vs 8k (`pa probe contexts`, `pa-qwen3.5-4b:4k` built from `models/Modelfile.4k`).**
+
+| Target prompt | 4k: evaluated tokens / sentinel | 8k: evaluated tokens / sentinel |
+|---|---|---|
+| 1k | 993 / kept | 993 / kept |
+| 3k | 3,053 / kept | 3,053 / kept |
+| 3.9k | 3,977 / kept | 3,977 / kept |
+| 6k | **2,050 / lost**, output still valid JSON | 6,200 / kept |
+| over context (+2,048) | 2,050 / lost | **4,098 / lost** |
+
+Peak VRAM 5,284 MiB (4k) vs 5,503 MiB (8k); p50 1.86 s vs 2.13 s. Decision input for D1.6:
+keep 8k. It costs about 0.2 GB and 0.3 s more and holds the 6,144-token input budget, while 4k
+silently discards two thirds of a 6k prompt and still returns valid-looking output. The
+over-context row reproduces the known silent truncation, so the pre-call budget check stays
+mandatory.
+
+**Embeddings (`pa probe embeddings`, `nomic-embed-text`, 768 dimensions, prefixes
+`search_document: ` / `search_query: `).** With the generator loaded first, **both models stay
+100% on the GPU** (peak VRAM 5,620/8,188 MiB), so one generator plus one embedder fits (plan
+review decision 1). 200 synthetic windows embed in batches of 50 in 0.49–0.84 s (about 11 ms per
+text). Recall@5 0.93 and recall@10 0.96 on the synthetic labelled queries: a sanity screen, not
+the D4 evaluation. **Observed issues:** the first run failed with an Ollama error during
+embedding (`source_unavailable`), and the rerun succeeded unchanged. In the rerun the 20-query
+batch took 13.7 s against about 0.5 s for document batches, which suggests a model reload.
+Both are to be watched in the D4 dense-lane work, together with a retry-free latency budget.

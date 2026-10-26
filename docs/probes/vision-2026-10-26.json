@@ -1,0 +1,169 @@
+{
+  "expected_num_ctx": 8192,
+  "gpu_before": {
+    "temp_c": 54,
+    "util_pct": 0,
+    "vram_total_mib": 8188,
+    "vram_used_mib": 1492
+  },
+  "inputs": "synthetic",
+  "model": "pa-qwen3.5-4b:8k",
+  "probe": "vision",
+  "recorded_at": "2026-10-26T22:06:17+00:00",
+  "samples": [
+    {
+      "done_reason": "stop",
+      "fields": {
+        "currency": true,
+        "date": true,
+        "departure_time": true,
+        "destination": true,
+        "origin": true,
+        "price_minor": true,
+        "stops": true
+      },
+      "image_bytes": 21518,
+      "kind": "flight_offer",
+      "matched": 7,
+      "output_tokens": 78,
+      "prompt_tokens": 405,
+      "sample_id": "flight_a",
+      "schema_valid": true,
+      "thinking_chars": 0,
+      "total": 7,
+      "valid_json": true,
+      "vram_used_mib": 5520,
+      "wall_s": 36.415
+    },
+    {
+      "done_reason": "stop",
+      "fields": {
+        "currency": true,
+        "date": true,
+        "departure_time": true,
+        "destination": true,
+        "origin": true,
+        "price_minor": true,
+        "stops": true
+      },
+      "image_bytes": 23620,
+      "kind": "flight_offer",
+      "matched": 7,
+      "output_tokens": 79,
+      "prompt_tokens": 405,
+      "sample_id": "flight_b",
+      "schema_valid": true,
+      "thinking_chars": 0,
+      "total": 7,
+      "valid_json": true,
+      "vram_used_mib": 5520,
+      "wall_s": 1.742
+    },
+    {
+      "done_reason": "stop",
+      "fields": {
+        "assignment": true,
+        "course": true,
+        "due_date": true,
+        "due_time": true
+      },
+      "image_bytes": 24869,
+      "kind": "study_deadline",
+      "matched": 4,
+      "output_tokens": 45,
+      "prompt_tokens": 416,
+      "sample_id": "deadline_notice",
+      "schema_valid": true,
+      "thinking_chars": 0,
+      "total": 4,
+      "valid_json": true,
+      "vram_used_mib": 5526,
+      "wall_s": 1.073
+    },
+    {
+      "done_reason": "stop",
+      "fields": {
+        "currency": true,
+        "date": true,
+        "merchant": true,
+        "total_minor": true
+      },
+      "image_bytes": 20373,
+      "kind": "receipt",
+      "matched": 4,
+      "output_tokens": 55,
+      "prompt_tokens": 411,
+      "sample_id": "receipt",
+      "schema_valid": true,
+      "thinking_chars": 0,
+      "total": 4,
+      "valid_json": true,
+      "vram_used_mib": 5527,
+      "wall_s": 1.323
+    },
+    {
+      "done_reason": "stop",
+      "fields": {
+        "end": true,
+        "start": true,
+        "title": true
+      },
+      "image_bytes": 25142,
+      "kind": "calendar_event",
+      "matched": 3,
+      "output_tokens": 46,
+      "prompt_tokens": 427,
+      "sample_id": "calendar_dst_day",
+      "schema_valid": true,
+      "thinking_chars": 0,
+      "total": 3,
+      "valid_json": true,
+      "vram_used_mib": 5527,
+      "wall_s": 1.019
+    },
+    {
+      "done_reason": "stop",
+      "fields": {
+        "fields": true,
+        "has_fields": true
+      },
+      "image_bytes": 76751,
+      "invented": false,
+      "kind": "noise",
+      "matched": 2,
+      "output_tokens": 18,
+      "prompt_tokens": 426,
+      "sample_id": "noise",
+      "schema_valid": true,
+      "thinking_chars": 0,
+      "total": 2,
+      "valid_json": true,
+      "vram_used_mib": 5527,
+      "wall_s": 0.561
+    }
+  ],
+  "summary": {
+    "accuracy_by_kind": {
+      "calendar_event": 1.0,
+      "flight_offer": 1.0,
+      "noise": 1.0,
+      "receipt": 1.0,
+      "study_deadline": 1.0
+    },
+    "errors": 0,
+    "field_accuracy": 1.0,
+    "fields_matched": 27,
+    "fields_total": 27,
+    "gpu_samples": 7,
+    "max_prompt_tokens": 427,
+    "noise_invented": 0,
+    "over_input_budget": 0,
+    "peak_vram_mib": 5527,
+    "samples": 6,
+    "schema_valid": 6,
+    "thinking_seen": 0,
+    "valid_json": 6,
+    "wall_max_s": 36.415,
+    "wall_p50_s": 1.073
+  }
+}
