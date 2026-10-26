@@ -92,8 +92,10 @@ status = "not_started"
 gap = "Gmail read adapter against a fake API: history, catch-up, expired-history rebuild"
 
 [tasks."D3.4"]
-status = "not_started"
-gap = "Calendar adapter against a fake: sync token, recurrence and occurrence identity, ETag, availability"
+status = "fixture_done"
+code = ["src/pa/connectors/calendar.py", "src/pa/connectors/fake_calendar.py"]
+tests = ["tests/contract/test_calendar_adapter.py", "tests/integration/test_calendar_sync.py"]
+gap = "read adapter proven against FakeCalendarApi only (sync token and 410 rebuild, pagination with fixed parameters, ETag revisions, series exceptions keyed by originalStartTime, cancellations, all-day dates, source zones, bounded empty pages); the live HTTP client and OAuth are owner-gated; free/busy availability projection is a later D4.7/D5 consumer; conditional writes and readback are D6.4"
 
 [tasks."D3.5"]
 status = "fixture_done"
