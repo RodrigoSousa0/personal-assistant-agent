@@ -56,13 +56,19 @@ condition below, then report.
 |---|---|---|
 | you (main session) | Opus | plan, briefs, **all shared contracts** (`src/pa/core/`, DB schema and migrations, `pyproject.toml`/`uv.lock`, action policy), merges, integrated checks, local-model runs and probes, gate reports |
 | `slice-implementer` | Sonnet | one briefed slice, test-first, in its own worktree |
-| `slice-reviewer` | Sonnet | independent review of every slice before you merge |
+| `slice-reviewer` | Sonnet | independent review of every slice before you merge, as three parallel layers: `blind`, `edge`, `acceptance` |
+| `test-architect` | Sonnet | ranked failure cases for a brief before implementation |
+| `security-reviewer` | Sonnet | OWASP LLM/RAG and trust-boundary review for ingestion, retrieval, prompt, browser, skill, connector and action slices |
+| `plan-reviewer` | Sonnet | impact and readiness of a plan change, decision record or brief against the code and `docs/delivery/traceability.toml` |
 | `repo-scout` | Haiku | where is X, what calls Y, what changed |
 | `api-verifier` | Haiku | how to call an API in the installed version, before a brief relies on it |
 
 Subagents do not see this conversation. Every brief must stand alone: write it to
 `docs/slices/<ID>.md` from `docs/slices/TEMPLATE.md` and pass the path, base commit and branch
-name. Use only these agent definitions for repository work.
+name. Use only these agent definitions for repository work. Every agent reads
+`docs/agents/lessons.md` after `AGENTS.md`. The project skills `slice-cycle` (with its checklist),
+`integrated-verify`, `plan-sync` and `correct-course` in `.claude/skills/` describe the procedures
+step by step.
 
 ### 3. Rules for every slice
 
@@ -75,7 +81,8 @@ name. Use only these agent definitions for repository work.
 3. **Parallelism**: at most two implementers at once, on disjoint paths, consuming frozen
    contracts, each in its own worktree. Never two agents on one checkout or database. GPU work
    (`-m local_model`, `pa probe`, model evaluation) runs only in your session, one at a time.
-4. **Cycle**: brief → `slice-implementer` → `slice-reviewer` → you read the diff yourself → fix or
+4. **Cycle** (skill `slice-cycle`): brief → `test-architect` where it applies →
+   `slice-implementer` → three `slice-reviewer` layers (+ `security-reviewer`) → you read the diff yourself → fix or
    send back → merge into `main` (`git merge --no-ff slice/...`) → on the integrated commit run the
    four checks plus `-m local_model` when the slice touches model calls → update
    `docs/delivery/status.md` → remove the worktree (`git worktree remove`) → push `main` if a remote

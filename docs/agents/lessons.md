@@ -1,0 +1,58 @@
+# Lessons (persistent facts for every agent)
+
+Every agent reads this after `AGENTS.md`. It holds mistakes that already happened in this
+repository. Every entry was learned the hard way. The orchestrator adds an entry after a
+retrospective or a review finding that could recur. Keep each entry to one rule and one reason.
+
+## Verification
+
+- **Gate on exit codes, not on piped output.** `uv run pytest | tail` hides a failure (a red
+  migration was once merged this way). Use `echo $?` or `${PIPESTATUS[0]}`, or run the command
+  unpiped.
+- **A green branch is not evidence.** Acceptance counts only when it is re-run on the
+  integrated commit on `main`.
+- **Tests must be hermetic across operating systems.**
+  - Do not depend on the host's SQLite build or on real-browser timing: inject the profile.
+  - Hosted-CI relaxations live only in `tests/conftest.py`, keyed on `CI=true`; production
+    limits stay unchanged.
+- **Wait for asynchronous events with a bounded loop** (e.g. 50 × 0.1 s with `anyio.sleep`)
+  before asserting, not a single check.
+
+## Editing files
+
+- **Never write over a file you have not read.** Append tests to an existing test file; a
+  `Write` once replaced a whole gate-replay suite.
+- **Replace text only with an anchor that matches exactly once**, and assert that count. A
+  replacement of `timeout=1000` once also hit `timeout=10000`.
+- **In Git Bash, avoid heredocs with nested quotes and escape sequences.**
+  - GNU `sed` reads `\u` as "uppercase the next character", and Python string literals decode
+    `\u`.
+  - Use the Edit tool, or a Python script that writes bytes with `\n` line endings, to avoid
+    CRLF.
+- **Stage explicit paths.** Rodrigo often has uncommitted plan edits in `docs/plan/`; never
+  stage or overwrite them unless the brief says so.
+- **`git rev-parse` takes one revision per call** when you need short IDs.
+
+## Libraries and runtime
+
+- **Pydantic AI 2.59 is not 2.0 or v1.**
+  - Check `inspect.signature` before use.
+  - Use `MCPToolset`, not `MCPServerStdio`.
+  - Use `NativeOutput` with `retries=0` and `ModelSettings(max_retries=0)`.
+- **Ollama truncates silently above 8,192 tokens.** Count the full prompt before calling the
+  model. Thinking stays off for structured roles: the settings live in
+  `src/pa/agents/roles.py`.
+- **`nvidia-smi` on Windows needs the inherited environment.** With a minimal environment, NVML
+  reports "Unknown Error". Resolve the binary from a trusted absolute path.
+- **The GPU belongs to Rodrigo.**
+  - Only the orchestrator runs `-m local_model` or `pa probe`, and only when Rodrigo allows it.
+  - When he asks, stop at once: stop the task and run `ollama stop pa-qwen3.5-4b:8k`.
+
+## Plan and traceability
+
+- **Not every backlog table row is a task.** Review rows like `| D4.4b / Rodrigo |` share the
+  prefix. `tests/unit/test_traceability.py` parses only rows of the form `| D<n>.<m> |`.
+- **A slice that implements a task updates its entry** in `docs/delivery/traceability.toml` in
+  the same commit.
+- **Claims follow evidence.** The ledger and demo text once overclaimed what G1/G2 showed. Write
+  what ran, on which commit, with which counts.

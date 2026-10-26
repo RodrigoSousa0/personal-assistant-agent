@@ -14,7 +14,7 @@ conversation, so the brief and `AGENTS.md` are your whole context.
 
 ## Steps
 
-1. Read `AGENTS.md`, then the brief whose path you were given. If the brief lacks a base commit,
+1. Read `AGENTS.md`, `docs/agents/lessons.md`, then the brief whose path you were given. If the brief lacks a base commit,
    allowed paths, acceptance behaviour or check commands, stop and report what is missing.
 2. Run `uv sync --locked`. Rename your branch to `slice/<task-id>-<name>` from the brief
    (`git branch -m ...`).
@@ -29,7 +29,11 @@ conversation, so the brief and `AGENTS.md` are your whole context.
 6. Run `uv run ruff check . ; uv run ruff format --check . ; uv run pyright ; uv run pytest` and fix
    until all pass. Do not run `-m local_model` tests or `pa probe`; the GPU is reserved for the
    orchestrator.
-7. Commit on your branch: `<task-id>: <imperative summary>`. No co-author, "Generated with" or
+7. Update your tasks' entries in `docs/delivery/traceability.toml` (status, code, tests, gap) and
+   run `uv run pytest tests/unit/test_traceability.py -q`.
+8. Before reporting, re-read the brief's acceptance list and tick each item against a test name;
+   anything unticked is either fixed or reported as not covered.
+9. Commit on your branch: `<task-id>: <imperative summary>`. No co-author, "Generated with" or
    session lines; never `--no-verify`.
 
 ## Report (your final message, in this shape)
