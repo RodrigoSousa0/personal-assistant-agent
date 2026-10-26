@@ -1,0 +1,1424 @@
+"""Live WhatsApp bridge over a Neonize linked-device client (D1.4; AD-3, AD-27, H-5).
+
+`NeonizeBridge` implements the `ChatBridge` read seam of `whatsapp.py` over an append-only
+SQLite log, and exposes one more thing: the control-chat feed that `OwnerRouter` consumes.
+
+Two data paths leave the Neonize callbacks, and they never meet:
+
+* **The bridge log** (`<data_dir>/whatsapp/bridge-log.db`). In probe mode, the only mode that
+  exists, a row holds a sequence, the kind, keyed hashes of the chat, sender and message IDs,
+  `from_me` and the other transport flags, and times. The table has no text column, so message
+  text cannot reach the file by any code path; the callbacks do not even pass it to the log.
+  Personal mode is refused until the storage gate (D3.6), so storing text is a typed refusal,
+  not a switch.
+* **The control feed** (`control_messages()`). Messages from exactly one configured control chat
+  are turned into `InboundMessage`s in memory and handed to the router. They are not logged,
+  staged or stored here (AD-27); the router's replay keys are the only trace. The control chat
+  may not also be a selected source chat.
+
+The session database (`session.db`) belongs to Neonize alone: this module passes its path to the
+client and never opens it.
+
+Neonize facts this module relies on, checked against the installed 0.5.2 (see the slice report):
+
+* `neonize.aioze.client.NewAClient(name, jid=None, props=None, uuid=None, new_device=False)`;
+  `name` is the session database path and `uuid` the Go-side client key.
+* Handlers are registered with `client.event(EventClass)(async_handler)` **before** `connect()`
+  and are called as `handler(client, event)` on the loop that called `connect()`. `connect()` is
+  a coroutine that returns the task running the blocking Go call.
+* `client.qr(async_callback)` receives the QR payload bytes; `client.get_me()` returns a
+  `Device` with `JID` and `LID`; `client.stop()` ends the Go client.
+* A `Message` event has `Info` (`MessageSource` with `Chat`, `Sender`, `IsFromMe`, `IsGroup`;
+  `ID`, `Timestamp`), `Message` (the E2E message), `IsEdit` and `Raw`. Edits and revokes arrive
+  as `protocolMessage` (`MESSAGE_EDIT` = 14, `REVOKE` = 0). A `HistorySync` event holds
+  `Data.conversations[].messages[].message` (a `WebMessageInfo`).
+
+Not verified without a live session, and reported as open: whether `Info.Timestamp` is seconds
+(a value above 1e11 is treated as milliseconds), and what `Info.ID` holds on an edit (both shapes
+are handled). The bridge never calls a send, receipt or presence method: with replies disabled
+(the default) it holds only a narrow proxy that does not have them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import importlib
+import json
+import secrets
+import sqlite3
+from collections import deque
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from pa.connectors.base import InboundMessage
+from pa.connectors.whatsapp import (
+    BridgeDisconnected,
+    BridgeError,
+    BridgeEvent,
+    BridgeEventKind,
+    BridgeEvents,
+    BridgeHistoryGone,
+)
+from pa.core.clock import Clock, SystemClock, ensure_utc
+from pa.core.ids import ConnectionId
+from pa.core.results import ErrorCategory, PaError
+from pa.ops.secrets import SecretStore, open_windows_secret_store
+
+WHATSAPP_DIR_NAME = "whatsapp"
+SESSION_FILE_NAME = "session.db"
+LOG_FILE_NAME = "bridge-log.db"
+HASH_KEY_SECRET = "whatsapp_id_hash_key"  # noqa: S105  # pragma: allowlist secret  (keyring entry name)
+CLIENT_UUID = "pa-whatsapp"
+LOG_SCHEMA_VERSION = "1"
+CONTROL_QUEUE_MAX = 1000
+SENT_ID_MEMORY = 1024
+REPLY_MAX_CHARS = 4000
+REF_HEX_CHARS = 32
+SHORT_REF_CHARS = 12
+_MS_THRESHOLD = 10**11  # an epoch above this is milliseconds (seconds stay below until year 5138)
+_PROTO_REVOKE = 0
+_PROTO_EDIT = 14
+
+
+def whatsapp_dir(data_dir: Path) -> Path:
+    return data_dir / WHATSAPP_DIR_NAME
+
+
+def session_path(data_dir: Path) -> Path:
+    return whatsapp_dir(data_dir) / SESSION_FILE_NAME
+
+
+def log_path(data_dir: Path) -> Path:
+    return whatsapp_dir(data_dir) / LOG_FILE_NAME
+
+
+class BridgeMode(StrEnum):
+    PROBE = "probe"  # log holds hashed IDs, flags and times; no text
+    LIVE = "live"  # would store text; refused until personal admission (D3.6)
+
+
+class LogKind(StrEnum):
+    MESSAGE = "message"
+    EDIT = "edit"
+    REVOKE = "revoke"
+    HISTORY_SYNC = "history_sync"
+    CONNECTED = "connected"
+    DISCONNECTED = "disconnected"
+    LOGGED_OUT = "logged_out"
+    STREAM_REPLACED = "stream_replaced"
+    CONNECT_FAILURE = "connect_failure"
+    KEEPALIVE_TIMEOUT = "keepalive_timeout"
+    KEEPALIVE_RESTORED = "keepalive_restored"
+
+
+_READABLE = frozenset({LogKind.MESSAGE, LogKind.EDIT, LogKind.REVOKE})
+_CONNECTION_DOWN = frozenset(
+    {LogKind.DISCONNECTED, LogKind.LOGGED_OUT, LogKind.STREAM_REPLACED, LogKind.CONNECT_FAILURE}
+)
+_TO_BRIDGE_KIND = {
+    LogKind.MESSAGE: BridgeEventKind.MESSAGE,
+    LogKind.EDIT: BridgeEventKind.EDIT,
+    LogKind.REVOKE: BridgeEventKind.REVOKE,
+}
+
+
+class Origin(StrEnum):
+    LIVE = "live"
+    HISTORY = "history"
+    CONNECTION = "connection"
+
+
+class TimeSource(StrEnum):
+    PROVIDER = "provider"  # the message's own timestamp
+    EDIT_EVENT = "edit_event"  # an edit whose original is not in the log: the edit's time
+    OBSERVED = "observed"  # the provider gave no usable time: when the bridge saw it
+
+
+# --- identity hashing ------------------------------------------------------------------------
+
+
+def normalize_jid(raw: str) -> str:
+    """`user[.agent][:device]@server` as `user@server`: the same chat whatever device wrote."""
+    user, separator, server = raw.strip().partition("@")
+    user = user.split(":", 1)[0].split(".", 1)[0]
+    if not separator or not user or not server:
+        raise ValueError("not a JID")
+    return f"{user}@{server.lower()}"
+
+
+def _checked_chat(raw: str, what: str) -> str:
+    try:
+        return normalize_jid(raw)
+    except (ValueError, AttributeError):
+        raise PaError(ErrorCategory.INVALID_INPUT, f"{what} is not a WhatsApp chat ID") from None
+
+
+class IdHasher:
+    """Keyed hashes of chat, sender, message and account IDs.
+
+    The key lives in the keyring, so a hash in the log or a report cannot be turned back into a
+    phone number by trying numbers (a plain hash of a number is guessable).
+    """
+
+    def __init__(self, key: bytes) -> None:
+        if len(key) < 16:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the hash key is too short")
+        self._key = key
+
+    def ref(self, label: str, value: str) -> str:
+        digest = hmac.new(self._key, f"{label}\x1f{value}".encode(), hashlib.sha256).hexdigest()
+        return f"{label}_{digest[:REF_HEX_CHARS]}"
+
+    def chat(self, jid: str) -> str:
+        return self.ref("chat", jid)
+
+    def sender(self, jid: str) -> str:
+        return self.ref("snd", jid)
+
+    def message(self, message_id: str) -> str:
+        return self.ref("msg", message_id)
+
+    def edit(self, edit_id: str) -> str:
+        return self.ref("edit", edit_id)
+
+    def account(self, jid: str) -> str:
+        return self.ref("acct", jid)
+
+
+def short_ref(ref: str) -> str:
+    """The form used in reports and on the terminal: the label and 12 hex characters."""
+    label, _, digest = ref.partition("_")
+    return f"{label}_{digest[:SHORT_REF_CHARS]}"
+
+
+def load_or_create_hash_key(store: SecretStore) -> bytes:
+    existing = store.get(HASH_KEY_SECRET)
+    if existing:
+        try:
+            return bytes.fromhex(existing)
+        except ValueError:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "the stored WhatsApp hash key is unreadable"
+            ) from None
+    key = secrets.token_bytes(32)
+    store.set(HASH_KEY_SECRET, key.hex())
+    return key
+
+
+# --- the bridge log --------------------------------------------------------------------------
+
+
+def _stamp(moment: datetime) -> str:
+    """Fixed-precision UTC text, so string order is time order."""
+    return ensure_utc(moment).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+
+
+def _parse_stamp(text: str) -> datetime:
+    return ensure_utc(datetime.fromisoformat(text))
+
+
+@dataclass(frozen=True, slots=True)
+class LogRow:
+    """One row to append. There is deliberately no text field."""
+
+    kind: LogKind
+    origin: Origin
+    observed_at: datetime
+    chat_ref: str | None = None
+    sender_ref: str | None = None
+    message_ref: str | None = None
+    edit_ref: str | None = None
+    quoted_ref: str | None = None
+    from_me: bool | None = None
+    forwarded: bool | None = None
+    has_text: bool | None = None
+    is_group: bool | None = None
+    sent_at: datetime | None = None
+    time_source: TimeSource | None = None
+    detail: dict[str, object] | None = None  # counts and times only
+
+
+@dataclass(frozen=True, slots=True)
+class ChatTally:
+    chat_ref: str
+    is_group: bool
+    live: dict[str, int]
+    history: dict[str, int]
+
+    @property
+    def total(self) -> int:
+        return sum(self.live.values()) + sum(self.history.values())
+
+
+@dataclass(frozen=True, slots=True)
+class HistorySyncRecord:
+    seq: int
+    observed_at: datetime
+    detail: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class LogSummary:
+    """What the probe may say about a window of the log: counts, hashed IDs and times."""
+
+    events_logged: int
+    chats: tuple[ChatTally, ...]
+    connection_timeline: tuple[tuple[str, datetime], ...]
+    history_syncs: tuple[HistorySyncRecord, ...]
+    duplicate_deliveries: int
+    newest_live_sent_at: datetime | None
+    inexact_times: int
+
+
+_SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE bridge_log (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN (
+        'message','edit','revoke','history_sync','connected','disconnected','logged_out',
+        'stream_replaced','connect_failure','keepalive_timeout','keepalive_restored')),
+    origin TEXT NOT NULL CHECK (origin IN ('live','history','connection')),
+    observed_at TEXT NOT NULL,
+    chat_ref TEXT, sender_ref TEXT, message_ref TEXT, edit_ref TEXT, quoted_ref TEXT,
+    from_me INTEGER CHECK (from_me IN (0, 1)),
+    forwarded INTEGER CHECK (forwarded IN (0, 1)),
+    has_text INTEGER CHECK (has_text IN (0, 1)),
+    is_group INTEGER CHECK (is_group IN (0, 1)),
+    sent_at TEXT,
+    time_source TEXT CHECK (time_source IN ('provider','edit_event','observed')),
+    detail TEXT
+);
+CREATE INDEX bridge_log_message ON bridge_log (chat_ref, message_ref, kind);
+"""
+
+_INSERT = (
+    "INSERT INTO bridge_log (kind, origin, observed_at, chat_ref, sender_ref, message_ref,"
+    " edit_ref, quoted_ref, from_me, forwarded, has_text, is_group, sent_at, time_source, detail)"
+    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+
+def _flag(value: bool | None) -> int | None:
+    return None if value is None else int(value)
+
+
+class BridgeLog:
+    """The append-only event log. One writer (this process); every append is one short
+    transaction. The sequence never reuses a number, even after a prune."""
+
+    def __init__(self, path: Path, clock: Clock | None = None) -> None:
+        self._clock = clock or SystemClock()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(path, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        tables = {
+            row[0]
+            for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        if not tables:
+            self._create()
+        elif "meta" not in tables or "bridge_log" not in tables:
+            self._conn.close()
+            raise PaError(ErrorCategory.INVALID_INPUT, "the bridge log file is not a bridge log")
+        self._epoch = self._meta("epoch")
+        if self._meta("schema") != LOG_SCHEMA_VERSION or self._meta("mode") != BridgeMode.PROBE:
+            self._conn.close()
+            raise PaError(ErrorCategory.INVALID_INPUT, "the bridge log has another schema or mode")
+
+    def _create(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for statement in _SCHEMA.strip().split(";\n"):
+                if statement.strip():
+                    self._conn.execute(statement)
+            for key, value in (
+                ("schema", LOG_SCHEMA_VERSION),
+                ("mode", BridgeMode.PROBE.value),
+                ("epoch", secrets.token_hex(8)),
+                ("floor", "1"),
+                ("created_at", _stamp(self._clock.now())),
+            ):
+                self._conn.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (key, value))
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+
+    def _meta(self, key: str) -> str:
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the bridge log is incomplete")
+        return str(row[0])
+
+    @property
+    def epoch(self) -> str:
+        """A random ID made when the log file was created: a restarted or replaced log shows
+        up as a different epoch even when its numbering passes an old cursor token."""
+        return self._epoch
+
+    @property
+    def history_floor(self) -> int:
+        return int(self._meta("floor"))
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # --- writing -----------------------------------------------------------------------------
+
+    def append(self, row: LogRow) -> int:
+        return self.append_many([row])[-1]
+
+    def append_many(self, rows: Sequence[LogRow]) -> list[int]:
+        """All rows in one transaction, so a history sync is all in or all out."""
+        seqs: list[int] = []
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for row in rows:
+                cursor = self._conn.execute(
+                    _INSERT,
+                    (
+                        row.kind.value,
+                        row.origin.value,
+                        _stamp(row.observed_at),
+                        row.chat_ref,
+                        row.sender_ref,
+                        row.message_ref,
+                        row.edit_ref,
+                        row.quoted_ref,
+                        _flag(row.from_me),
+                        _flag(row.forwarded),
+                        _flag(row.has_text),
+                        _flag(row.is_group),
+                        None if row.sent_at is None else _stamp(row.sent_at),
+                        None if row.time_source is None else row.time_source.value,
+                        None if row.detail is None else json.dumps(row.detail, sort_keys=True),
+                    ),
+                )
+                if cursor.lastrowid is None:
+                    raise sqlite3.DatabaseError("no row ID")
+                seqs.append(cursor.lastrowid)
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+        return seqs
+
+    def prune_through(self, seq: int) -> None:
+        """Drop every row up to and including `seq`; a reader behind it gets
+        `BridgeHistoryGone`. The floor only moves forward."""
+        if seq < 0:
+            raise PaError(ErrorCategory.INVALID_INPUT, "prune position is negative")
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute("DELETE FROM bridge_log WHERE seq <= ?", (seq,))
+            self._conn.execute(
+                "UPDATE meta SET value = ? WHERE key = 'floor'",
+                (str(max(self.history_floor, seq + 1)),),
+            )
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+
+    # --- reading -----------------------------------------------------------------------------
+
+    def last_allocated_seq(self) -> int:
+        """The highest sequence ever allocated (any kind): a probe's starting point."""
+        row = self._conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'bridge_log'"
+        ).fetchone()
+        return 0 if row is None else int(row[0])
+
+    def original_sent_at(self, chat_ref: str, message_ref: str) -> datetime | None:
+        row = self._conn.execute(
+            "SELECT sent_at FROM bridge_log WHERE chat_ref = ? AND message_ref = ?"
+            " AND kind = 'message' AND sent_at IS NOT NULL ORDER BY seq LIMIT 1",
+            (chat_ref, message_ref),
+        ).fetchone()
+        return None if row is None else _parse_stamp(row[0])
+
+    def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
+        floor = self.history_floor
+        if after_seq is not None and after_seq + 1 < floor:
+            raise BridgeHistoryGone
+        head_row = self._conn.execute(
+            "SELECT MAX(seq) FROM bridge_log WHERE kind IN ('message','edit','revoke')"
+        ).fetchone()
+        last_seq = max(0 if head_row[0] is None else int(head_row[0]), floor - 1)
+        start = floor - 1 if after_seq is None else after_seq
+        rows = self._conn.execute(
+            "SELECT * FROM bridge_log WHERE seq > ? AND kind IN ('message','edit','revoke')"
+            " ORDER BY seq LIMIT ?",
+            (start, limit),
+        ).fetchall()
+        return BridgeEvents(
+            events=tuple(_to_bridge_event(row) for row in rows),
+            last_seq=last_seq,
+            history_floor=floor,
+        )
+
+    def summary(self, since_seq: int = 0) -> LogSummary:
+        conn = self._conn
+        counts = conn.execute(
+            "SELECT chat_ref, kind, origin, COUNT(*) AS n, MAX(is_group) AS grp FROM bridge_log"
+            " WHERE seq > ? AND kind IN ('message','edit','revoke')"
+            " GROUP BY chat_ref, kind, origin",
+            (since_seq,),
+        ).fetchall()
+        by_chat: dict[str, tuple[dict[str, int], dict[str, int], bool]] = {}
+        for row in counts:
+            live, history, group = by_chat.setdefault(row["chat_ref"], ({}, {}, False))
+            (live if row["origin"] == Origin.LIVE else history)[row["kind"]] = int(row["n"])
+            by_chat[row["chat_ref"]] = (live, history, group or bool(row["grp"]))
+        chats = tuple(
+            sorted(
+                (
+                    ChatTally(ref, group, live, history)
+                    for ref, (live, history, group) in by_chat.items()
+                ),
+                key=lambda tally: (-tally.total, tally.chat_ref),
+            )
+        )
+        timeline = tuple(
+            (row["kind"], _parse_stamp(row["observed_at"]))
+            for row in conn.execute(
+                "SELECT kind, observed_at FROM bridge_log WHERE seq > ? AND origin = 'connection'"
+                " ORDER BY seq",
+                (since_seq,),
+            )
+        )
+        syncs = tuple(
+            HistorySyncRecord(
+                int(row["seq"]), _parse_stamp(row["observed_at"]), json.loads(row["detail"])
+            )
+            for row in conn.execute(
+                "SELECT seq, observed_at, detail FROM bridge_log WHERE kind = 'history_sync'"
+                " ORDER BY seq"
+            )
+        )
+        duplicates = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM bridge_log WHERE seq > ? AND origin = 'live'"
+            " AND kind IN ('message','edit','revoke')"
+            " GROUP BY kind, chat_ref, message_ref, COALESCE(edit_ref, '') HAVING COUNT(*) > 1)",
+            (since_seq,),
+        ).fetchone()[0]
+        newest = conn.execute(
+            "SELECT MAX(sent_at) FROM bridge_log WHERE seq > ? AND origin = 'live'"
+            " AND kind = 'message'",
+            (since_seq,),
+        ).fetchone()[0]
+        inexact = conn.execute(
+            "SELECT COUNT(*) FROM bridge_log WHERE seq > ? AND kind IN ('message','edit')"
+            " AND time_source != 'provider'",
+            (since_seq,),
+        ).fetchone()[0]
+        return LogSummary(
+            events_logged=sum(tally.total for tally in chats),
+            chats=chats,
+            connection_timeline=timeline,
+            history_syncs=syncs,
+            duplicate_deliveries=int(duplicates),
+            newest_live_sent_at=None if newest is None else _parse_stamp(newest),
+            inexact_times=int(inexact),
+        )
+
+
+def _to_bridge_event(row: sqlite3.Row) -> BridgeEvent:
+    kind = _TO_BRIDGE_KIND[LogKind(row["kind"])]
+    needed = (row["chat_ref"], row["sender_ref"], row["message_ref"])
+    if not all(needed) or (kind is not BridgeEventKind.REVOKE and row["sent_at"] is None):
+        raise BridgeError("the bridge log holds an incomplete row")
+    return BridgeEvent(
+        seq=int(row["seq"]),
+        kind=kind,
+        message_id=row["message_ref"],
+        chat_id=row["chat_ref"],
+        sender_handle=row["sender_ref"],
+        from_me=bool(row["from_me"]),
+        sent_at=None if row["sent_at"] is None else _parse_stamp(row["sent_at"]),
+        text="",  # probe mode: the log has no text
+        edit_id=row["edit_ref"],
+        forwarded=bool(row["forwarded"]),
+        quoted_message_id=row["quoted_ref"],
+    )
+
+
+# --- reading Neonize events (duck-typed: protobuf objects or test doubles) --------------------
+
+
+def _get(obj: Any, name: str) -> Any:
+    return None if obj is None else getattr(obj, name, None)
+
+
+def _sub(obj: Any, name: str) -> Any:
+    """A sub-message that is actually set. An unset protobuf sub-message reads as an empty
+    default object, so presence is asked of the message itself when it can answer."""
+    value = _get(obj, name)
+    if value is None:
+        return None
+    has_field = getattr(obj, "HasField", None)
+    if callable(has_field):
+        try:
+            if not has_field(name):
+                return None
+        except ValueError:
+            return value  # not a singular message field: the value is what there is
+    return value
+
+
+def jid_text(jid: Any) -> str:
+    """`user@server` of a Neonize JID, or '' when it is unset."""
+    user, server = _get(jid, "User"), _get(jid, "Server")
+    if not isinstance(user, str) or not isinstance(server, str) or not user or not server:
+        return ""
+    try:
+        return normalize_jid(f"{user}@{server}")
+    except ValueError:
+        return ""
+
+
+def _epoch(value: Any) -> datetime | None:
+    if type(value) is not int or value <= 0:
+        return None
+    seconds = value / 1000 if value >= _MS_THRESHOLD else value
+    try:
+        return datetime.fromtimestamp(seconds, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _protocol_kind(proto: Any) -> str:
+    kind = _get(proto, "type")
+    if isinstance(kind, str):
+        return {"REVOKE": "revoke", "MESSAGE_EDIT": "edit"}.get(kind, "other")
+    if type(kind) is int:
+        return {_PROTO_REVOKE: "revoke", _PROTO_EDIT: "edit"}.get(kind, "other")
+    return "other"
+
+
+_WRAPPERS = (
+    "ephemeralMessage",
+    "viewOnceMessage",
+    "viewOnceMessageV2",
+    "documentWithCaptionMessage",
+    "editedMessage",
+)
+_CAPTIONS = (
+    ("extendedTextMessage", "text"),
+    ("imageMessage", "caption"),
+    ("videoMessage", "caption"),
+    ("documentMessage", "caption"),
+)
+_MEDIA = (
+    "imageMessage",
+    "videoMessage",
+    "audioMessage",
+    "documentMessage",
+    "stickerMessage",
+    "contactMessage",
+    "locationMessage",
+    "pollCreationMessage",
+)
+_CONTEXT_CARRIERS = (
+    "extendedTextMessage",
+    "imageMessage",
+    "videoMessage",
+    "documentMessage",
+    "audioMessage",
+)
+
+
+def _unwrap(message: Any) -> Any:
+    for _ in range(4):
+        for wrapper in _WRAPPERS:
+            inner = _sub(_sub(message, wrapper), "message")
+            if inner is not None:
+                message = inner
+                break
+        else:
+            return message
+    return message
+
+
+def _text_of(message: Any) -> str:
+    for carrier, name in _CAPTIONS:
+        value = _get(_sub(message, carrier), name)
+        if isinstance(value, str) and value:
+            return value
+    value = _get(message, "conversation")
+    return value if isinstance(value, str) else ""
+
+
+def _context_flags(message: Any) -> tuple[bool, str | None]:
+    for carrier in _CONTEXT_CARRIERS:
+        context = _sub(_sub(message, carrier), "contextInfo")
+        if context is not None:
+            score = _get(context, "forwardingScore")
+            forwarded = bool(_get(context, "isForwarded")) or (type(score) is int and score > 0)
+            quoted = _get(context, "stanzaID")
+            return forwarded, quoted if isinstance(quoted, str) and quoted else None
+    return False, None
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedMessage:
+    """A message, edit or revoke read from a Neonize event. `text` is the only content field; it
+    is used for the control feed and is never given to the log."""
+
+    kind: LogKind
+    chat: str
+    sender: str
+    message_id: str
+    from_me: bool
+    is_group: bool
+    forwarded: bool
+    quoted_id: str | None
+    has_text: bool
+    event_at: datetime | None  # the provider's time of this event
+    edit_id: str | None = None
+    text: str = field(default="", repr=False)
+
+
+def parse_message_event(event: Any) -> ParsedMessage | None:
+    """None for anything that is not a message, edit or revoke worth logging (a reaction, a
+    key exchange, another protocol message). Raises `ValueError` on a malformed event."""
+    info = _get(event, "Info")
+    source = _get(info, "MessageSource")
+    chat = jid_text(_get(source, "Chat"))
+    sender = jid_text(_get(source, "Sender"))
+    message_id = _get(info, "ID")
+    if not chat or not sender or not isinstance(message_id, str) or not message_id:
+        raise ValueError("event lacks a chat, sender or message ID")
+    from_me = bool(_get(source, "IsFromMe"))
+    is_group = bool(_get(source, "IsGroup")) or chat.endswith("@g.us")
+    event_at = _epoch(_get(info, "Timestamp"))
+    outer = _get(event, "Message")
+    outer_proto = _sub(outer, "protocolMessage")
+    raw_proto = _sub(_get(event, "Raw"), "protocolMessage")
+
+    edit_proto = next((p for p in (outer_proto, raw_proto) if _protocol_kind(p) == "edit"), None)
+    if bool(_get(event, "IsEdit")) or edit_proto is not None:
+        target = _get(_sub(edit_proto, "key"), "ID") or message_id
+        edited = _sub(edit_proto, "editedMessage")
+        content = outer if edited is None else edited
+        stamp = _get(edit_proto, "timestampMS") or _get(info, "Timestamp") or 0
+        text = _text_of(_unwrap(content))
+        forwarded, quoted = _context_flags(_unwrap(content))
+        return ParsedMessage(
+            LogKind.EDIT,
+            chat,
+            sender,
+            target,
+            from_me,
+            is_group,
+            forwarded,
+            quoted,
+            bool(text),
+            event_at,
+            edit_id=f"{target}:{stamp}",
+            text=text,
+        )
+
+    if outer_proto is not None:
+        if _protocol_kind(outer_proto) != "revoke":
+            return None
+        target = _get(_sub(outer_proto, "key"), "ID")
+        if not isinstance(target, str) or not target:
+            return None
+        return ParsedMessage(
+            LogKind.REVOKE, chat, sender, target, from_me, is_group, False, None, False, event_at
+        )
+
+    content = _unwrap(outer)
+    text = _text_of(content)
+    if not text and not any(_sub(content, name) is not None for name in _MEDIA):
+        return None  # a reaction, a key distribution or an empty shell
+    forwarded, quoted = _context_flags(content)
+    return ParsedMessage(
+        LogKind.MESSAGE,
+        chat,
+        sender,
+        message_id,
+        from_me,
+        is_group,
+        forwarded,
+        quoted,
+        bool(text),
+        event_at,
+        text=text,
+    )
+
+
+def _enum_name(parent: Any, field_name: str, value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        descriptor = parent.DESCRIPTOR.fields_by_name[field_name].enum_type
+        return str(descriptor.values_by_number[value].name)
+    except (AttributeError, KeyError, TypeError):
+        return str(value)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedHistory:
+    detail: dict[str, object]
+    messages: tuple[ParsedMessage, ...]
+
+
+def parse_history_event(event: Any, own_jid: str) -> ParsedHistory:
+    """The messages of one history-sync chunk, as metadata only. `own_jid` names the owner's
+    account, which history does not give as the sender of the owner's own messages."""
+    data = _get(event, "Data")
+    if data is None:
+        raise ValueError("history sync without data")
+    own = own_jid or "self@unknown"
+    parsed: list[ParsedMessage] = []
+    conversations = list(_get(data, "conversations") or ())
+    for conversation in conversations:
+        for entry in _get(conversation, "messages") or ():
+            web = _get(entry, "message")
+            key = _get(web, "key")
+            message_id = _get(key, "ID")
+            chat_raw = _get(key, "remoteJID") or _get(conversation, "ID")
+            if not isinstance(message_id, str) or not message_id or not isinstance(chat_raw, str):
+                continue
+            try:
+                chat = normalize_jid(chat_raw)
+            except ValueError:
+                continue
+            from_me = bool(_get(key, "fromMe"))
+            participant = _get(key, "participant") or _get(web, "participant")
+            if from_me:
+                sender = own
+            elif isinstance(participant, str) and participant:
+                try:
+                    sender = normalize_jid(participant)
+                except ValueError:
+                    sender = chat
+            else:
+                sender = chat
+            content = _unwrap(_sub(web, "message"))
+            text = _text_of(content)
+            if not text and not any(_sub(content, name) is not None for name in _MEDIA):
+                continue
+            forwarded, quoted = _context_flags(content)
+            parsed.append(
+                ParsedMessage(
+                    LogKind.MESSAGE,
+                    chat,
+                    sender,
+                    message_id,
+                    from_me,
+                    chat.endswith("@g.us"),
+                    forwarded,
+                    quoted,
+                    bool(text),
+                    _epoch(_get(web, "messageTimestamp")),
+                )
+            )
+    stamps = [m.event_at for m in parsed if m.event_at is not None]
+    detail: dict[str, object] = {
+        "sync_type": _enum_name(data, "syncType", _get(data, "syncType")),
+        "conversations": len(conversations),
+        "messages": len(parsed),
+        "oldest": None if not stamps else _stamp(min(stamps)),
+        "newest": None if not stamps else _stamp(max(stamps)),
+        "progress": _get(data, "progress") if type(_get(data, "progress")) is int else None,
+    }
+    return ParsedHistory(detail, tuple(parsed))
+
+
+# --- the client seam -------------------------------------------------------------------------
+
+Handler = Callable[[Any, Any], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class EventClasses:
+    """The Neonize event classes the bridge subscribes to (handlers are keyed by class)."""
+
+    message: type
+    history_sync: type
+    connected: type
+    disconnected: type
+    logged_out: type
+    stream_replaced: type
+    connect_failure: type
+    keepalive_timeout: type
+    keepalive_restored: type
+
+
+class ReadOnlyClient:
+    """The only face of the Neonize client that the bridge's read path holds. It has no send,
+    receipt, presence or typing method, so those calls are impossible rather than avoided."""
+
+    __slots__ = ("_client",)
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def on(self, event_class: type, handler: Handler) -> None:
+        self._client.event(event_class)(handler)
+
+    def on_qr(self, callback: Callable[[Any, bytes], Awaitable[None]]) -> None:
+        self._client.qr(callback)
+
+    async def connect(self) -> Any:
+        return await self._client.connect()
+
+    async def stop(self) -> None:
+        await self._client.stop()
+
+    async def get_me(self) -> Any:
+        return await self._client.get_me()
+
+    @property
+    def is_connected(self) -> bool:
+        return bool(self._client.is_connected)
+
+
+def open_neonize(session_db: Path) -> tuple[Any, EventClasses]:
+    """The real async client and its event classes. Imported lazily: CI does not install the
+    extra, and importing the module loads the Go library (it does not connect)."""
+    try:
+        client_module = importlib.import_module("neonize.aioze.client")
+        events_module = importlib.import_module("neonize.aioze.events")
+    except (ImportError, OSError):
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            "the WhatsApp client is not installed; run: uv sync --extra whatsapp",
+        ) from None
+    session_db.parent.mkdir(parents=True, exist_ok=True)
+    client = client_module.NewAClient(str(session_db), uuid=CLIENT_UUID)
+    classes = EventClasses(
+        message=events_module.MessageEv,
+        history_sync=events_module.HistorySyncEv,
+        connected=events_module.ConnectedEv,
+        disconnected=events_module.DisconnectedEv,
+        logged_out=events_module.LoggedOutEv,
+        stream_replaced=events_module.StreamReplacedEv,
+        connect_failure=events_module.ConnectFailureEv,
+        keepalive_timeout=events_module.KeepAliveTimeoutEv,
+        keepalive_restored=events_module.KeepAliveRestoredEv,
+    )
+    return client, classes
+
+
+def _neonize_jid(chat_id: str) -> Any:
+    jid_module = importlib.import_module("neonize.utils.jid")
+    user, _, server = chat_id.partition("@")
+    return jid_module.build_jid(user, server)
+
+
+# --- the bridge ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ControlChat:
+    """The one chat that carries owner commands. `aliases` are other IDs of the same chat (the
+    phone and LID forms of a self-chat); messages carry `chat_id` either way."""
+
+    chat_id: str
+    aliases: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class SentReply:
+    provider_message_id: str
+    chat_id: str
+    connection_id: str
+    sent_at: datetime
+
+
+class NeonizeBridge:
+    """`ChatBridge` over the bridge log, plus the control feed and the reply seam."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        client: Any,
+        events: EventClasses,
+        hasher: IdHasher,
+        connection_id: ConnectionId,
+        control_chat: ControlChat | None = None,
+        selected_chats: Collection[str] = (),
+        mode: BridgeMode = BridgeMode.PROBE,
+        control_replies_enabled: bool = False,
+        clock: Clock | None = None,
+        jid_factory: Callable[[str], Any] | None = None,
+    ) -> None:
+        if mode is not BridgeMode.PROBE:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "live mode stores message text and is refused until personal admission (D3.6)",
+            )
+        self._control_ids: frozenset[str] = frozenset()
+        self._control: ControlChat | None = None
+        if control_chat is not None:
+            primary = _checked_chat(control_chat.chat_id, "the control chat")
+            aliases = frozenset(
+                _checked_chat(a, "a control chat alias") for a in control_chat.aliases
+            )
+            selected = {_checked_chat(chat, "a selected chat") for chat in selected_chats}
+            if selected & ({primary} | aliases):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "the control chat cannot also be a selected source chat",
+                )
+            self._control = ControlChat(primary, aliases)
+            self._control_ids = frozenset({primary}) | aliases
+        elif control_replies_enabled:
+            raise PaError(ErrorCategory.INVALID_INPUT, "replies need a control chat")
+        self._clock = clock or SystemClock()
+        self._hasher = hasher
+        self._connection_id = connection_id
+        self._events = events
+        self._client = ReadOnlyClient(client)
+        # The raw client is kept only to send to the control chat, and only when enabled.
+        self._reply_client = client if control_replies_enabled else None
+        self._jid_factory = jid_factory or _neonize_jid
+        self._log = BridgeLog(log_path(data_dir), self._clock)
+        self._connected = False
+        self._started = False
+        self._ready = asyncio.Event()
+        self._connect_task: asyncio.Future[Any] | None = None
+        self._failure: str | None = None
+        self._fault: str | None = None
+        self._own_jids: frozenset[str] = frozenset()
+        self._account_jid = ""
+        self._stopped = False
+        self._self_chat_seen = False
+        self._control_queue: asyncio.Queue[InboundMessage | None] = asyncio.Queue(CONTROL_QUEUE_MAX)
+        self._sent_ids: deque[str] = deque(maxlen=SENT_ID_MEMORY)
+        self.control_events_seen = 0
+        self.control_dropped = 0
+        self.control_echoes_suppressed = 0
+        self.malformed_events = 0
+        self.ignored_events = 0
+
+    # --- state -------------------------------------------------------------------------------
+
+    @property
+    def epoch(self) -> str:
+        return self._log.epoch
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected and self._client.is_connected
+
+    @property
+    def self_chat_seen(self) -> bool:
+        return self._self_chat_seen
+
+    @property
+    def own_jids(self) -> frozenset[str]:
+        return self._own_jids
+
+    @property
+    def log(self) -> BridgeLog:
+        return self._log
+
+    @property
+    def failure(self) -> str | None:
+        """The category-level reason the session ended, or None. Never provider text."""
+        return self._failure
+
+    def account_ref(self) -> str | None:
+        """Hashed identity of the linked account (its phone JID when known), or None."""
+        return self._hasher.account(self._account_jid) if self._account_jid else None
+
+    def prune(self, through_seq: int) -> None:
+        self._log.prune_through(through_seq)
+
+    def close(self) -> None:
+        self._close_control_feed()
+        self._log.close()
+
+    # --- the ChatBridge seam -----------------------------------------------------------------
+
+    async def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
+        if type(limit) is not int or limit < 1:
+            raise PaError(ErrorCategory.INVALID_INPUT, "read limit must be a positive integer")
+        if self._fault is not None:
+            raise BridgeError(f"the bridge log could not be written ({self._fault})")
+        if not self.is_connected:
+            raise BridgeDisconnected
+        return self._log.read(after_seq, limit)
+
+    # --- lifecycle ---------------------------------------------------------------------------
+
+    async def start(
+        self,
+        *,
+        on_qr: Callable[[Any, bytes], Awaitable[None]] | None = None,
+        connect_timeout_s: float = 60.0,
+    ) -> None:
+        """Subscribe, connect with the existing (or a new, QR-paired) session and wait until the
+        session is up. Raises `PaError(source_unavailable)` on a timeout or a failed session."""
+        if self._started:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the bridge was already started")
+        self._started = True
+        events, client = self._events, self._client
+        client.on(events.message, self._on_message)
+        client.on(events.history_sync, self._on_history)
+        client.on(events.connected, self._connection_handler(LogKind.CONNECTED))
+        client.on(events.disconnected, self._connection_handler(LogKind.DISCONNECTED))
+        client.on(events.logged_out, self._connection_handler(LogKind.LOGGED_OUT))
+        client.on(events.stream_replaced, self._connection_handler(LogKind.STREAM_REPLACED))
+        client.on(events.connect_failure, self._connection_handler(LogKind.CONNECT_FAILURE))
+        client.on(events.keepalive_timeout, self._connection_handler(LogKind.KEEPALIVE_TIMEOUT))
+        client.on(events.keepalive_restored, self._connection_handler(LogKind.KEEPALIVE_RESTORED))
+        if on_qr is not None:
+            client.on_qr(on_qr)
+        task = await client.connect()
+        if isinstance(task, asyncio.Future):
+            self._connect_task = task
+            task.add_done_callback(self._on_connect_task_done)
+        try:
+            async with asyncio.timeout(connect_timeout_s):
+                await self._ready.wait()
+        except TimeoutError:
+            await self.stop()
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "the WhatsApp session did not come up in time"
+            ) from None
+        if not self._connected:
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"the WhatsApp session failed ({self._failure or 'unknown'})",
+            )
+        await self._load_identity()
+
+    async def stop(self) -> None:
+        """End the session and the control feed. Best-effort: it runs in cleanup paths."""
+        self._connected = False
+        if self._stopped:
+            return
+        self._stopped = True
+        try:
+            await self._client.stop()
+        except Exception as exc:  # teardown must not mask the real error
+            self._failure = self._failure or f"stop failed ({type(exc).__name__})"
+        task = self._connect_task
+        if task is not None and not task.done():
+            try:
+                async with asyncio.timeout(10):
+                    await asyncio.shield(task)
+            except Exception:  # a timeout or the task's own error: either way it is cancelled
+                task.cancel()
+        self._close_control_feed()
+
+    def _on_connect_task_done(self, task: asyncio.Future[Any]) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None and not self._connected:
+            self._failure = f"connect failed ({type(error).__name__})"  # type only: no text
+            self._ready.set()
+
+    async def _load_identity(self) -> None:
+        try:
+            me = await self._client.get_me()
+        except Exception:  # identity is evidence, not a requirement to read
+            return
+        self._account_jid = jid_text(_get(me, "JID"))
+        own = {self._account_jid, jid_text(_get(me, "LID"))}
+        self._own_jids = frozenset(own - {""})
+
+    # --- Neonize callbacks -------------------------------------------------------------------
+
+    def _connection_handler(self, kind: LogKind) -> Handler:
+        async def handle(_client: Any, _event: Any) -> None:
+            self._record_connection(kind)
+
+        return handle
+
+    def _record_connection(self, kind: LogKind) -> None:
+        if kind is LogKind.CONNECTED:
+            self._connected = True
+            self._ready.set()
+        elif kind in _CONNECTION_DOWN:
+            self._connected = False
+            if kind is not LogKind.DISCONNECTED:
+                self._failure = kind.value  # a category, never provider text
+            if not self._ready.is_set():
+                self._ready.set()
+        self._append(LogRow(kind, Origin.CONNECTION, self._clock.now()))
+
+    async def _on_message(self, _client: Any, event: Any) -> None:
+        try:
+            parsed = parse_message_event(event)
+        except (ValueError, TypeError, AttributeError):
+            self.malformed_events += 1  # counted, never logged: it may carry chat content
+            return
+        if parsed is None:
+            self.ignored_events += 1
+            return
+        self._note_chat(parsed.chat, parsed.from_me, parsed.sender)
+        if parsed.chat in self._control_ids:
+            self.control_events_seen += 1
+            self._offer_control(parsed)
+            return
+        self._append(self._live_row(parsed))
+
+    async def _on_history(self, _client: Any, event: Any) -> None:
+        try:
+            history = parse_history_event(event, self._account_jid)
+        except (ValueError, TypeError, AttributeError):
+            self.malformed_events += 1
+            return
+        now = self._clock.now()
+        rows = [LogRow(LogKind.HISTORY_SYNC, Origin.HISTORY, now, detail=history.detail)]
+        for parsed in history.messages:
+            self._note_chat(parsed.chat, parsed.from_me, parsed.sender)
+            if parsed.chat in self._control_ids:
+                continue  # an old command must never replay as a new one
+            rows.append(self._history_row(parsed, now))
+        self._append_all(rows)
+
+    # --- rows --------------------------------------------------------------------------------
+
+    def _live_row(self, parsed: ParsedMessage) -> LogRow:
+        now = self._clock.now()
+        chat_ref = self._hasher.chat(parsed.chat)
+        message_ref = self._hasher.message(parsed.message_id)
+        sent_at: datetime | None
+        source: TimeSource | None
+        if parsed.kind is LogKind.REVOKE:
+            sent_at, source = None, None
+        elif parsed.kind is LogKind.EDIT:
+            # The contract wants the original send time; the edit event only has its own.
+            original = self._log.original_sent_at(chat_ref, message_ref)
+            sent_at = original or parsed.event_at or now
+            source = (
+                TimeSource.PROVIDER
+                if original
+                else TimeSource.EDIT_EVENT
+                if parsed.event_at
+                else TimeSource.OBSERVED
+            )
+        else:
+            sent_at = parsed.event_at or now
+            source = TimeSource.PROVIDER if parsed.event_at else TimeSource.OBSERVED
+        return LogRow(
+            parsed.kind,
+            Origin.LIVE,
+            now,
+            chat_ref=chat_ref,
+            sender_ref=self._hasher.sender(parsed.sender),
+            message_ref=message_ref,
+            edit_ref=None if parsed.edit_id is None else self._hasher.edit(parsed.edit_id),
+            quoted_ref=None if parsed.quoted_id is None else self._hasher.message(parsed.quoted_id),
+            from_me=parsed.from_me,
+            forwarded=parsed.forwarded,
+            has_text=parsed.has_text,
+            is_group=parsed.is_group,
+            sent_at=sent_at,
+            time_source=source,
+        )
+
+    def _history_row(self, parsed: ParsedMessage, now: datetime) -> LogRow:
+        return LogRow(
+            LogKind.MESSAGE,
+            Origin.HISTORY,
+            now,
+            chat_ref=self._hasher.chat(parsed.chat),
+            sender_ref=self._hasher.sender(parsed.sender),
+            message_ref=self._hasher.message(parsed.message_id),
+            quoted_ref=None if parsed.quoted_id is None else self._hasher.message(parsed.quoted_id),
+            from_me=parsed.from_me,
+            forwarded=parsed.forwarded,
+            has_text=parsed.has_text,
+            is_group=parsed.is_group,
+            sent_at=parsed.event_at or now,
+            time_source=TimeSource.PROVIDER if parsed.event_at else TimeSource.OBSERVED,
+        )
+
+    def _append(self, row: LogRow) -> None:
+        self._append_all([row])
+
+    def _append_all(self, rows: Sequence[LogRow]) -> None:
+        try:
+            self._log.append_many(rows)
+        except sqlite3.Error as exc:
+            # A callback cannot raise to anyone, so a lost event would be silent. Remember it:
+            # `read` then fails loudly instead of serving a log with a hole in it.
+            self._fault = type(exc).__name__
+
+    def _note_chat(self, chat: str, from_me: bool, sender: str) -> None:
+        if chat in self._own_jids or (from_me and not chat.endswith("@g.us") and chat == sender):
+            self._self_chat_seen = True
+
+    # --- control feed ------------------------------------------------------------------------
+
+    def _offer_control(self, parsed: ParsedMessage) -> None:
+        control = self._control
+        if control is None:
+            return
+        if parsed.message_id in self._sent_ids:
+            self.control_echoes_suppressed += 1  # our own reply coming back
+            return
+        revision = {LogKind.EDIT: f"edit:{parsed.edit_id}", LogKind.REVOKE: "revoked"}.get(
+            parsed.kind, "1"
+        )
+        try:
+            message = InboundMessage(
+                connection_id=self._connection_id,
+                provider_message_id=parsed.message_id,
+                revision=revision,
+                chat_id=control.chat_id,
+                sender_handle=parsed.sender,
+                sent_at=parsed.event_at or self._clock.now(),
+                text=parsed.text,
+                forwarded=parsed.forwarded,
+                quoted_message_id=parsed.quoted_id,
+                edited=parsed.kind is LogKind.EDIT,
+                deleted=parsed.kind is LogKind.REVOKE,
+                from_me=parsed.from_me,
+            )
+        except ValidationError:
+            self.malformed_events += 1
+            return
+        try:
+            self._control_queue.put_nowait(message)
+        except asyncio.QueueFull:
+            self.control_dropped += 1  # counted; a flood on the owner's own chat is a fault
+
+    async def control_messages(self) -> AsyncGenerator[InboundMessage]:
+        """Messages of the control chat, in arrival order, in memory only. Ends when the bridge
+        stops. Nothing here is written to the log (AD-27)."""
+        while True:
+            message = await self._control_queue.get()
+            if message is None:
+                return
+            yield message
+
+    def _close_control_feed(self) -> None:
+        try:
+            self._control_queue.put_nowait(None)
+        except asyncio.QueueFull:
+            # Make room: the feed is ending, so the oldest unread message is the one to lose.
+            self._control_queue.get_nowait()
+            self._control_queue.put_nowait(None)
+
+    # --- the reply seam ----------------------------------------------------------------------
+
+    async def reply_to_control_chat(self, text: str) -> SentReply:
+        """Send `text` to the control chat and nowhere else (the D6 notify path, D3.8).
+
+        Disabled unless the bridge was built with `control_replies_enabled=True`. The recipient
+        is trusted configuration, never an argument. The returned provider ID is remembered so
+        the echo of this message is not treated as a command.
+        """
+        client, control = self._reply_client, self._control
+        if client is None or control is None:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "control chat replies are not enabled")
+        if not isinstance(text, str) or not text.strip() or len(text) > REPLY_MAX_CHARS:
+            raise PaError(ErrorCategory.INVALID_INPUT, "reply text is empty or too long")
+        if not self.is_connected:
+            raise PaError(ErrorCategory.KNOWN_NOT_SENT, "the session is down; nothing was sent")
+        try:
+            recipient = self._jid_factory(control.chat_id)
+        except Exception:  # the recipient could not be built: nothing was sent
+            raise PaError(
+                ErrorCategory.KNOWN_NOT_SENT, "the recipient could not be built"
+            ) from None
+        try:
+            response = await client.send_message(recipient, text)
+        except Exception as exc:  # after the call began, the outcome is unknown
+            raise PaError(
+                ErrorCategory.UNKNOWN_AFTER_DISPATCH,
+                f"the send did not return ({type(exc).__name__})",
+            ) from None
+        provider_id = _get(response, "ID")
+        if not isinstance(provider_id, str) or not provider_id:
+            raise PaError(
+                ErrorCategory.UNKNOWN_AFTER_DISPATCH, "the send returned no provider message ID"
+            )
+        self._sent_ids.append(provider_id)
+        return SentReply(provider_id, control.chat_id, self._connection_id, self._clock.now())
+
+
+# --- pairing ---------------------------------------------------------------------------------
+
+
+def render_qr_to_terminal(payload: bytes) -> None:
+    """Draw the pairing QR in the terminal with segno (a Neonize dependency)."""
+    segno = importlib.import_module("segno")
+    segno.make_qr(payload).terminal(compact=True)
+
+
+async def pair_account(
+    bridge: NeonizeBridge,
+    *,
+    emit: Callable[[str], None],
+    render_qr: Callable[[bytes], None] = render_qr_to_terminal,
+    timeout_s: float = 240.0,
+    linger_s: float = 60.0,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> int:
+    """Pair (or reconnect) and report only "paired" and the hashed account identity.
+
+    The session stays up for `linger_s` afterwards: WhatsApp sends the initial history right
+    after linking and never again, and the probe needs that evidence. It is logged without text,
+    like everything else. Returns 0 on success.
+    """
+
+    async def on_qr(_client: Any, payload: bytes) -> None:
+        render_qr(payload)
+
+    try:
+        await bridge.start(on_qr=on_qr, connect_timeout_s=timeout_s)
+        account = bridge.account_ref()
+        emit("paired")
+        emit(f"account {short_ref(account)}" if account else "account identity not available")
+        await sleep(linger_s)
+        summary = bridge.log.summary()
+        emit(f"history sync events: {len(summary.history_syncs)} (no message text is stored)")
+    except PaError as exc:
+        emit(str(exc))
+        return 1
+    finally:
+        await bridge.stop()
+    return 0
+
+
+def run_whatsapp_pair_command(
+    data_dir: Path, emit: Callable[[str], None], *, timeout_s: float, linger_s: float
+) -> int:
+    """`pa whatsapp pair`: show the QR, wait for the link, print "paired" and the hashed account.
+
+    Run it with the spare test number's phone in hand (WhatsApp, Linked devices, Link a device).
+    The session is written by Neonize to `<data_dir>/whatsapp/session.db`.
+    """
+    from pa.ops.live_probes import ensure_outside_repository
+
+    try:
+        ensure_outside_repository(data_dir)
+        key = load_or_create_hash_key(open_windows_secret_store())
+        client, classes = open_neonize(session_path(data_dir))
+        bridge = NeonizeBridge(
+            data_dir=data_dir,
+            client=client,
+            events=classes,
+            hasher=IdHasher(key),
+            connection_id=ConnectionId("conn_whatsapp_probe"),
+        )
+    except PaError as exc:
+        emit(str(exc))
+        return 1
+    try:
+        return asyncio.run(pair_account(bridge, emit=emit, timeout_s=timeout_s, linger_s=linger_s))
+    finally:
+        bridge.close()

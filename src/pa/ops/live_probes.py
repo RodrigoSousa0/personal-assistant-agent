@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +32,16 @@ from pa.connectors.calendar_http import HttpCalendarApi
 from pa.connectors.gmail import GmailAdapter, GmailHistoryExpired, GmailMessageList
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import GoogleTokenSource, build_google_client
+from pa.connectors.neonize_bridge import (
+    BridgeMode,
+    IdHasher,
+    LogKind,
+    NeonizeBridge,
+    load_or_create_hash_key,
+    open_neonize,
+    session_path,
+    short_ref,
+)
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import BatchId, ConnectionId, OwnerId, new_id
 from pa.core.models import (
@@ -43,7 +53,7 @@ from pa.core.models import (
     SyncMode,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.ops.secrets import SecretStore
+from pa.ops.secrets import SecretStore, open_windows_secret_store
 
 PROBE_PAGES = 2
 GMAIL_PROBE_PAGE_SIZE = 25  # two pages are at most 50 message fetches
@@ -311,6 +321,157 @@ def run_live_probe_command(
         emit(str(exc))
         return 1
     report = asyncio.run(run_live_probe(name, store))
+    if "error" not in report:
+        emit(f"wrote {write_report(report, folder)}")
+    emit(json.dumps(report, indent=2, sort_keys=True))
+    return 1 if "error" in report else 0
+
+
+# --- WhatsApp (Neonize) ------------------------------------------------------------------------
+
+WHATSAPP_PROBE_CHAT_LIMIT = 50  # chats listed in the report, busiest first; the total is exact
+WHATSAPP_CONNECT_TIMEOUT_S = 120.0
+WHATSAPP_MAX_MINUTES = 240.0
+_DAY_S = 86_400
+
+
+async def whatsapp_probe(
+    bridge: NeonizeBridge,
+    *,
+    minutes: float,
+    clock: Clock | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> dict[str, object]:
+    """Listen read-only for `minutes` and report facts about the linked session.
+
+    The report holds counts, times and keyed short hashes (chat, account), never a phone number,
+    chat name, sender or any text: the bridge log has no text to read (probe mode) and the
+    report is built only from its summary. Nothing is sent, acknowledged or announced: the
+    bridge's read path has no such method.
+    """
+    clock = clock or SystemClock()
+    baseline = bridge.log.last_allocated_seq()
+    try:
+        await bridge.start(connect_timeout_s=WHATSAPP_CONNECT_TIMEOUT_S)
+        await sleep(minutes * 60)
+    finally:
+        await bridge.stop()
+    now = clock.now()
+    summary = bridge.log.summary(baseline)
+    kinds = [kind for kind, _ in summary.connection_timeline]
+    syncs = summary.history_syncs
+    oldest = [sync.detail["oldest"] for sync in syncs if sync.detail.get("oldest")]
+    oldest_at = min(datetime.fromisoformat(str(stamp)) for stamp in oldest) if oldest else None
+    shown = summary.chats[:WHATSAPP_PROBE_CHAT_LIMIT]
+    report: dict[str, object] = {"probe": "whatsapp", "recorded_at": now.isoformat()}
+    report.update(
+        minutes=minutes,
+        mode=BridgeMode.PROBE.value,
+        bridge_epoch=bridge.epoch,
+        account_ref=None if bridge.account_ref() is None else short_ref(str(bridge.account_ref())),
+        connection={
+            "connected_events": kinds.count(LogKind.CONNECTED),
+            "disconnected_events": kinds.count(LogKind.DISCONNECTED),
+            "reconnects": max(0, kinds.count(LogKind.CONNECTED) - 1),
+            "logged_out_events": kinds.count(LogKind.LOGGED_OUT),
+            "stream_replaced_events": kinds.count(LogKind.STREAM_REPLACED),
+            "connect_failures": kinds.count(LogKind.CONNECT_FAILURE),
+            "timeline": [
+                {"event": kind, "at": at.isoformat()} for kind, at in summary.connection_timeline
+            ],
+            "session_ended": bridge.failure,
+        },
+        chats_seen=len(summary.chats),
+        chats_listed=len(shown),
+        chats=[
+            {
+                "chat_ref": short_ref(tally.chat_ref),
+                "group": tally.is_group,
+                "live": dict(sorted(tally.live.items())),
+                "history": dict(sorted(tally.history.items())),
+            }
+            for tally in shown
+        ],
+        events_logged=summary.events_logged,
+        history_sync={
+            "received": bool(syncs),
+            "events": len(syncs),
+            "events_this_run": sum(1 for sync in syncs if sync.seq > baseline),
+            "conversations": sum(int(sync.detail.get("conversations") or 0) for sync in syncs),
+            "messages": sum(int(sync.detail.get("messages") or 0) for sync in syncs),
+            "oldest_message_at": None if oldest_at is None else oldest_at.isoformat(),
+            "depth_days": None
+            if oldest_at is None
+            else round((now - oldest_at).total_seconds() / _DAY_S, 1),
+        },
+        self_chat_seen=bridge.self_chat_seen,
+        newest_live_message_age_minutes=None
+        if summary.newest_live_sent_at is None
+        else round((now - summary.newest_live_sent_at).total_seconds() / 60, 1),
+        duplicate_deliveries=summary.duplicate_deliveries,
+        inexact_times=summary.inexact_times,
+        malformed_events=bridge.malformed_events,
+        ignored_events=bridge.ignored_events,
+    )
+    return report
+
+
+async def run_whatsapp_probe(
+    bridge: NeonizeBridge,
+    *,
+    minutes: float,
+    clock: Clock | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> dict[str, object]:
+    """`whatsapp_probe` with a typed failure turned into an `error` entry (exit 1)."""
+    clock = clock or SystemClock()
+    try:
+        return await whatsapp_probe(bridge, minutes=minutes, clock=clock, sleep=sleep)
+    except PaError as exc:
+        return {
+            "probe": "whatsapp",
+            "recorded_at": clock.now().isoformat(),
+            "error": exc.category.value,
+            "detail": exc.failure.message,
+        }
+
+
+def run_whatsapp_probe_command(
+    minutes: float, out: Path | None, data_dir: Path, emit: Callable[[str], None]
+) -> int:
+    """`pa probe whatsapp --minutes N`. Needs a session made by `pa whatsapp pair`; it never
+    starts a pairing. The report goes to `out` or `<data_dir>/probes`, never into the repository."""
+    from pa.ops.probes import write_report
+
+    try:
+        if not 0 < minutes <= WHATSAPP_MAX_MINUTES:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"--minutes must be above 0 and at most {WHATSAPP_MAX_MINUTES:g}",
+            )
+        folder = ensure_outside_repository(out if out is not None else data_dir / "probes")
+        ensure_outside_repository(data_dir)
+        if not session_path(data_dir).is_file():
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                "no WhatsApp session; run: uv run pa whatsapp pair",
+            )
+        key = load_or_create_hash_key(open_windows_secret_store())
+        client, classes = open_neonize(session_path(data_dir))
+        bridge = NeonizeBridge(
+            data_dir=data_dir,
+            client=client,
+            events=classes,
+            hasher=IdHasher(key),
+            connection_id=ConnectionId("conn_whatsapp_probe"),
+        )
+    except PaError as exc:
+        emit(str(exc))
+        return 1
+    try:
+        report = asyncio.run(run_whatsapp_probe(bridge, minutes=minutes))
+    finally:
+        bridge.close()
     if "error" not in report:
         emit(f"wrote {write_report(report, folder)}")
     emit(json.dumps(report, indent=2, sort_keys=True))
