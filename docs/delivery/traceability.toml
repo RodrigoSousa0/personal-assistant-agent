@@ -83,9 +83,9 @@ gap = "contract v1.6, schema, SyncRepository (stage/publish compare-and-set) and
 
 [tasks."D3.2"]
 status = "partial"
-code = ["src/pa/connectors/base.py", "src/pa/connectors/fixture_chat.py", "src/pa/ingest/windows.py"]
-tests = ["tests/contract/test_fixture_chat.py", "tests/unit/test_windows.py"]
-gap = "WhatsApp bridge adapter seam against a fake (reconnect, edits/deletes, history); live pairing is an owner gate"
+code = ["src/pa/connectors/base.py", "src/pa/connectors/fixture_chat.py", "src/pa/ingest/windows.py", "src/pa/connectors/whatsapp.py", "src/pa/connectors/fake_whatsapp.py"]
+tests = ["tests/contract/test_fixture_chat.py", "tests/unit/test_windows.py", "tests/contract/test_whatsapp_adapter.py", "tests/integration/test_whatsapp_sync.py"]
+gap = "WhatsApp adapter, ChatBridge protocol and FakeChatBridge done through SyncRunner (selected chats only with selection before content, messages/edits/revokes, assistant-echo suppression, self-chat, reconnect replays as duplicates, history-gone and restarted-log rebuilds, strict IDs, flags carried in a first-line body header); the live bridge process, Neonize and pairing are owner-gated (D1.4) and sending is D6/D3.6; deferred: a bridge epoch to detect a restarted log whose numbering passes the stored token, media/reactions/receipts, and a from_me/sender cross-check (a linked account can have phone and LID handles)"
 
 [tasks."D3.3"]
 status = "partial"
