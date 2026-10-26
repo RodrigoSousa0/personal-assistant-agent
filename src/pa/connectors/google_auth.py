@@ -1,0 +1,587 @@
+"""Google OAuth for the read-only Gmail and Calendar clients (D1.4; H-4 egress, H-7 scopes).
+
+The owner downloads a desktop OAuth client from their own Google Cloud project, imports it with
+`pa google import-client`, and consents once in their own browser with `pa google consent`. The
+client ID, client secret, refresh token and granted scopes live in the keyring (`SecretStore`)
+and nowhere else; an access token is held in memory and never printed, logged or put in a repr.
+
+Nothing here is account-specific: the project, client and mailbox come from the keyring and the
+command line at run time.
+
+Egress is closed by construction. Every request goes through `build_google_client`, which allows
+three TLS hosts, never follows a redirect and never reads proxy variables. Error text names a
+status and a category, never a response body: Google's replies can echo tokens or mail content.
+There are no retries here; a failed call is reported once and the caller decides.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import contextlib
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import socketserver
+import threading
+import webbrowser
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Protocol, cast
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import anyio
+import httpx
+
+from pa.core.clock import Clock, SystemClock
+from pa.core.results import ErrorCategory, PaError
+from pa.ops.secrets import SecretStore, open_windows_secret_store
+
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
+GOOGLE_SCOPES = (GMAIL_SCOPE, CALENDAR_SCOPE)
+
+AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
+ALLOWED_HOSTS = frozenset({"gmail.googleapis.com", "www.googleapis.com", "oauth2.googleapis.com"})
+
+# Fixed keyring names: the only place these values live.
+CLIENT_ID_KEY = "google_client_id"
+CLIENT_SECRET_KEY = "google_client_secret"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
+REFRESH_TOKEN_KEY = "google_refresh_token"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
+GRANTED_SCOPES_KEY = "google_granted_scopes"
+
+CONSENT_TIMEOUT_S = 180.0
+_REQUEST_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+_EXPIRY_MARGIN = timedelta(seconds=60)
+_CODE_MAX_CHARS = 2048
+_CREDENTIAL_MAX_CHARS = 512
+_CONSENT_HINT = "run pa google consent"
+
+JSON = Mapping[str, object]
+
+
+# --- the one HTTP client shape -----------------------------------------------------------------
+
+
+async def _guard_request(request: httpx.Request) -> None:
+    """Refuse any request that is not TLS to an allow-listed Google host, before it is sent."""
+    if request.url.scheme != "https" or request.url.host not in ALLOWED_HOSTS:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "request host is not on the Google allow-list"
+        )
+
+
+def build_google_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    """The client every Google call uses: allow-listed hosts, no redirects, no proxy variables,
+    bounded timeouts. `transport` is the offline test seam."""
+    return httpx.AsyncClient(
+        transport=transport,
+        follow_redirects=False,
+        trust_env=False,
+        timeout=_REQUEST_TIMEOUT,
+        event_hooks={"request": [_guard_request]},
+    )
+
+
+async def google_request(
+    client: httpx.AsyncClient,
+    service: str,
+    method: str,
+    url: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    params: Sequence[tuple[str, str]] | None = None,
+    data: Mapping[str, str] | None = None,
+) -> httpx.Response:
+    """One request, no retry. Transport failures become a typed error that names only the
+    exception class (a message can carry a URL with a token or a page token)."""
+    query = httpx.QueryParams(list(params)) if params else None
+    try:
+        return await client.request(method, url, headers=headers, params=query, data=data)
+    except httpx.HTTPError as exc:
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE, f"{service} request failed ({type(exc).__name__})"
+        ) from None
+
+
+def _error_reason(response: httpx.Response) -> str | None:
+    """The first machine reason of a Google error body, only when it has a plain shape."""
+    try:
+        body: object = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    error: object = cast("dict[str, object]", body).get("error")
+    if isinstance(error, dict):
+        errors: object = cast("dict[str, object]", error).get("errors")
+        if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+            reason: object = cast("dict[str, object]", errors[0]).get("reason")
+            if isinstance(reason, str) and re.fullmatch(r"[A-Za-z]{1,40}", reason):
+                return reason
+    return None
+
+
+def map_http_error(service: str, response: httpx.Response) -> PaError:
+    """The typed error for a non-success API response. The body is read for a reason code only
+    and never echoed."""
+    status = response.status_code
+    if status == 401:
+        return PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            f"{service} rejected the access token; {_CONSENT_HINT} if this repeats",
+        )
+    if status == 403:
+        if _error_reason(response) in {"rateLimitExceeded", "userRateLimitExceeded"}:
+            return PaError(ErrorCategory.RATE_LIMITED, f"{service} rate limit (HTTP 403)")
+        return PaError(ErrorCategory.PERMISSION_DENIED, f"{service} refused access (HTTP 403)")
+    if status == 429:
+        return PaError(ErrorCategory.RATE_LIMITED, f"{service} rate limit (HTTP 429)")
+    if status == 400:
+        return PaError(ErrorCategory.INVALID_INPUT, f"{service} rejected the request (HTTP 400)")
+    return PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"{service} answered HTTP {status}")
+
+
+# --- scopes ------------------------------------------------------------------------------------
+
+
+def check_granted_scopes(granted: set[str]) -> tuple[str, ...]:
+    """H-7: the grant must be exactly the two read scopes. A missing one cannot do the job and
+    an extra one (a write scope above all) is more power than was asked for."""
+    wanted = set(GOOGLE_SCOPES)
+    missing, extra = sorted(wanted - granted), sorted(granted - wanted)
+    if missing or extra:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            f"granted scopes differ from the request (missing {missing}, unexpected {extra}); "
+            "remove this app's access in your Google account and consent again",
+        )
+    return tuple(sorted(granted))
+
+
+def _scopes_of(value: object) -> set[str] | None:
+    return set(value.split()) if isinstance(value, str) and value.strip() else None
+
+
+# --- client import -----------------------------------------------------------------------------
+
+
+def _object(value: object) -> dict[str, object] | None:
+    return cast("dict[str, object]", value) if isinstance(value, dict) else None
+
+
+def _credential(section: dict[str, object], key: str) -> str:
+    value = section.get(key)
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > _CREDENTIAL_MAX_CHARS
+        or any(c.isspace() or not c.isprintable() for c in value)
+    ):
+        raise PaError(ErrorCategory.INVALID_INPUT, f"client file has no usable {key}")
+    return value
+
+
+def import_client(path: Path, store: SecretStore) -> str:
+    """Store a downloaded desktop-client file's ID and secret in the keyring.
+
+    Returns the last 6 characters of the client ID, the only part ever shown. The file stays
+    where the owner put it; deleting it is the owner's step. Every refusal is fixed text, since
+    the file holds a secret.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+        loaded: object = json.loads(text)
+    except (OSError, ValueError):
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "client file is missing or not valid JSON"
+        ) from None
+    document = _object(loaded)
+    if document is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "client file is not a JSON object")
+    if "web" in document:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            "this is a web client; create a Desktop app OAuth client and download that one",
+        )
+    section = _object(document.get("installed"))
+    if section is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "client file has no installed (desktop) section")
+    client_id = _credential(section, "client_id")
+    client_secret = _credential(section, "client_secret")
+    token_uri = section.get("token_uri")
+    if token_uri is not None and token_uri != TOKEN_URL:
+        # The secret is only ever sent to the constant endpoint, so a file naming another one
+        # is either damaged or hostile.
+        raise PaError(ErrorCategory.INVALID_INPUT, "client file names an unexpected token endpoint")
+    store.set(CLIENT_ID_KEY, client_id)
+    store.set(CLIENT_SECRET_KEY, client_secret)
+    return client_id[-6:]
+
+
+def _client_credentials(store: SecretStore) -> tuple[str, str]:
+    client_id, client_secret = store.get(CLIENT_ID_KEY), store.get(CLIENT_SECRET_KEY)
+    if not client_id or not client_secret:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "no Google client imported; run pa google import-client <path-to-client_secret.json>",
+        )
+    return client_id, client_secret
+
+
+# --- token endpoint ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _TokenReply:
+    access_token: str = ""
+    expires_in: int = 0
+    scope: str | None = None
+    refresh_token: str | None = None
+
+    def __repr__(self) -> str:
+        return "_TokenReply(...)"
+
+
+def _parse_token_reply(response: httpx.Response) -> _TokenReply:
+    try:
+        body = _object(response.json())
+        if body is None:
+            raise ValueError
+        access, expires = body.get("access_token"), body.get("expires_in")
+        refresh = body.get("refresh_token")
+        scope = body.get("scope")
+        if not isinstance(access, str) or not access:
+            raise ValueError
+        if isinstance(expires, bool) or not isinstance(expires, (int, float)) or expires <= 0:
+            raise ValueError
+        return _TokenReply(
+            access_token=access,
+            expires_in=int(expires),
+            scope=scope if isinstance(scope, str) else None,
+            refresh_token=refresh if isinstance(refresh, str) and refresh else None,
+        )
+    except ValueError:
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE, "token endpoint answered with an unusable reply"
+        ) from None
+
+
+def _token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
+    status = response.status_code
+    if status == 429:
+        return PaError(ErrorCategory.RATE_LIMITED, "token endpoint rate limit (HTTP 429)")
+    if status >= 500:
+        return PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"token endpoint answered HTTP {status}")
+    code: object = None
+    body = _object(_safe_json(response))
+    if body is not None:
+        code = body.get("error")
+    if code == "invalid_grant":
+        if refreshing:
+            return PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                f"consent expired or revoked; {_CONSENT_HINT}",
+            )
+        return PaError(
+            ErrorCategory.PERMISSION_DENIED, "the authorization code was rejected; consent again"
+        )
+    return PaError(
+        ErrorCategory.PERMISSION_DENIED,
+        f"token endpoint refused the request (HTTP {status}); check the imported client",
+    )
+
+
+def _safe_json(response: httpx.Response) -> object:
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+class AccessTokenSource(Protocol):
+    """What the HTTP clients need: a bearer token, and a way to drop one the API rejected."""
+
+    async def access_token(self) -> str: ...
+
+    def invalidate(self) -> None: ...
+
+
+class GoogleTokenSource:
+    """Refreshes an access token on demand and keeps it in memory only."""
+
+    def __init__(
+        self, store: SecretStore, client: httpx.AsyncClient, *, clock: Clock | None = None
+    ) -> None:
+        self._store = store
+        self._client = client
+        self._clock = clock or SystemClock()
+        self._token: str | None = None
+        self._expires_at: datetime | None = None
+        self._scopes: frozenset[str] | None = None
+
+    def __repr__(self) -> str:  # never the token, the client secret or the refresh token
+        return f"GoogleTokenSource(scopes={sorted(self.scopes)})"
+
+    @property
+    def scopes(self) -> frozenset[str]:
+        """The granted scopes: from the last refresh, else what consent stored."""
+        if self._scopes is not None:
+            return self._scopes
+        return frozenset(_scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or ())
+
+    def invalidate(self) -> None:
+        self._token = None
+        self._expires_at = None
+
+    async def access_token(self) -> str:
+        now = self._clock.now()
+        if self._token and self._expires_at and now + _EXPIRY_MARGIN < self._expires_at:
+            return self._token
+        client_id, client_secret = _client_credentials(self._store)
+        refresh = self._store.get(REFRESH_TOKEN_KEY)
+        if not refresh:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, f"no Google consent is stored; {_CONSENT_HINT}"
+            )
+        response = await google_request(
+            self._client,
+            "google token endpoint",
+            "POST",
+            TOKEN_URL,
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        if response.status_code != 200:
+            raise _token_failure(response, refreshing=True)
+        reply = _parse_token_reply(response)
+        granted = _scopes_of(reply.scope)
+        if granted is not None:  # Google states the grant on every refresh; verify it each time
+            self._scopes = frozenset(check_granted_scopes(granted))
+        self._token = reply.access_token
+        self._expires_at = now + timedelta(seconds=reply.expires_in)
+        return self._token
+
+
+# --- consent -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ConsentResult:
+    """What a consent run may report: the scopes and when the first access token lapses."""
+
+    granted_scopes: tuple[str, ...]
+    access_expires_at: datetime
+
+
+def pkce_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def build_authorization_url(
+    client_id: str, redirect_uri: str, state: str, code_challenge: str
+) -> str:
+    query = urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": " ".join(GOOGLE_SCOPES),
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+            "access_type": "offline",
+            "prompt": "consent",
+        }
+    )
+    return f"{AUTH_URL}?{query}"
+
+
+class _CallbackServer(HTTPServer):
+    """A one-shot loopback listener. Only a callback that carries the expected state counts, so
+    a stray or forged request to the port can neither end the wait nor inject a code."""
+
+    def __init__(self, state: str) -> None:
+        super().__init__(("127.0.0.1", 0), _CallbackHandler)
+        self.expected_state = state.encode("utf-8")
+        self.done = threading.Event()
+        self.outcome: tuple[str, str] | None = None  # ("code" | "error", value)
+        self._lock = threading.Lock()
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind resolves the host name (slow, and a lookup this code does not
+        # need); the address is known.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+    def accept(self, outcome: tuple[str, str]) -> bool:
+        with self._lock:
+            if self.outcome is not None:
+                return False
+            self.outcome = outcome
+        self.done.set()
+        return True
+
+
+class _CallbackHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:  # signature of the base class
+        """The default logs the request line, which holds the authorization code."""
+
+    def _reply(self, status: int, text: str) -> None:
+        payload = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self) -> None:
+        server = cast("_CallbackServer", self.server)
+        parts = urlsplit(self.path)
+        if parts.path != "/":
+            self._reply(404, "not found")
+            return
+        query = parse_qs(parts.query)
+        state = query.get("state", [""])[0].encode("utf-8")
+        if not hmac.compare_digest(state, server.expected_state):
+            self._reply(400, "this request does not belong to the consent in progress")
+            return
+        error, code = query.get("error", [""])[0], query.get("code", [""])[0]
+        if error:
+            accepted = server.accept(("error", "denied"))
+        elif code and len(code) <= _CODE_MAX_CHARS:
+            accepted = server.accept(("code", code))
+        else:
+            self._reply(400, "the callback carried no authorization code")
+            return
+        if accepted:
+            self._reply(200, "You can close this tab and return to the terminal.")
+        else:
+            self._reply(400, "this consent was already answered")
+
+
+def _default_opener(url: str) -> bool:
+    return webbrowser.open(url)
+
+
+async def run_consent(
+    store: SecretStore,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    opener: Callable[[str], object] = _default_opener,
+    timeout_s: float = CONSENT_TIMEOUT_S,
+    clock: Clock | None = None,
+) -> ConsentResult:
+    """Consent in the owner's browser (PKCE S256, loopback redirect) and keep the refresh token.
+
+    Nothing is stored unless the granted scopes are exactly the two read scopes (H-7).
+    """
+    clock = clock or SystemClock()
+    client_id, client_secret = _client_credentials(store)
+    verifier = secrets.token_urlsafe(64)
+    state = secrets.token_urlsafe(32)
+    server = _CallbackServer(state)
+    redirect_uri = f"http://127.0.0.1:{server.server_port}/"
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    try:
+        url = build_authorization_url(client_id, redirect_uri, state, pkce_challenge(verifier))
+        # A browser that cannot start must not lose a consent the owner completes by
+        # hand: the command line printed the URL before calling the opener.
+        with contextlib.suppress(Exception):
+            opener(url)
+        deadline = anyio.current_time() + timeout_s
+        while not server.done.is_set():
+            if anyio.current_time() >= deadline:
+                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "consent timed out; run it again")
+            await anyio.sleep(0.05)
+    finally:
+        await anyio.to_thread.run_sync(server.shutdown)
+        server.server_close()
+        thread.join(timeout=2)
+    outcome = server.outcome
+    if outcome is None or outcome[0] == "error":
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "consent was denied in the browser")
+    async with build_google_client(transport) as client:
+        response = await google_request(
+            client,
+            "google token endpoint",
+            "POST",
+            TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "code": outcome[1],
+                "code_verifier": verifier,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+    if response.status_code != 200:
+        raise _token_failure(response, refreshing=False)
+    reply = _parse_token_reply(response)
+    granted = _scopes_of(reply.scope)
+    if granted is None:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "token reply does not state the granted scopes"
+        )
+    scopes = check_granted_scopes(granted)
+    if reply.refresh_token is None:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "no refresh token was issued; remove this app's access in your Google account "
+            "and consent again",
+        )
+    store.set(GRANTED_SCOPES_KEY, " ".join(scopes))
+    store.set(REFRESH_TOKEN_KEY, reply.refresh_token)
+    return ConsentResult(scopes, clock.now() + timedelta(seconds=reply.expires_in))
+
+
+# --- command line ------------------------------------------------------------------------------
+
+
+def _open_store() -> SecretStore:
+    return open_windows_secret_store()
+
+
+def run_google_command(args: argparse.Namespace, emit: Callable[[str], None]) -> int:
+    """`pa google import-client|consent`. Emits a client ID tail, scopes and an expiry; never a
+    token, a secret or a response body."""
+    try:
+        store = _open_store()
+        if args.google_command == "import-client":
+            tail = import_client(args.path, store)
+            emit(f"imported client ending ...{tail} into the keyring")
+            emit("delete the downloaded client_secret file now; it is no longer needed")
+            return 0
+
+        def open_browser(url: str) -> bool:
+            emit("opening your browser; if it does not open, paste this URL into it:")
+            emit(url)
+            return _default_opener(url)
+
+        result = asyncio.run(run_consent(store, opener=open_browser))
+    except PaError as exc:
+        emit(str(exc))
+        return 1
+    emit("granted scopes:")
+    for scope in result.granted_scopes:
+        emit(f"  {scope}")
+    emit(f"first access token expires at {result.access_expires_at.isoformat()}")
+    emit("refresh token stored in the keyring (not shown)")
+    return 0
