@@ -69,14 +69,18 @@ code = [
     "src/pa/db/retention.py",
     "src/pa/ops/recovery.py",
     "src/pa/db/migrations/015_recovery.sql",
+    "src/pa/ops/backup.py",
+    "src/pa/ops/deletion_manifest.py",
 ]
 tests = [
     "tests/integration/test_retention_smoke.py",
     "tests/unit/test_storage_guard.py",
     "tests/integration/test_recovery_fencing.py",
     "tests/integration/test_migration_015.py",
+    "tests/integration/test_backup_restore.py",
+    "tests/integration/test_deletion_manifest.py",
 ]
-gap = "personal admission is an owner gate; restore/recovery fencing is implemented (D2.7), see D11.1 for what it leaves out"
+gap = "personal admission is an owner gate; restore/recovery fencing (D2.7) and pa backup create|verify|restore with an identity-rotating, manifest-reapplying restore (D2.8) are implemented; scheduled backups need the runtime supervisor (D3.7), which must also hold the instance lock and open its store with the deletion manifest"
 
 [tasks."D2.5"]
 status = "fixture_done"
@@ -333,12 +337,19 @@ gap = "comparison after D10.3"
 
 [tasks."D11.1"]
 status = "partial"
-code = ["src/pa/db/retention.py", "src/pa/ops/recovery.py"]
+code = [
+    "src/pa/db/retention.py",
+    "src/pa/ops/recovery.py",
+    "src/pa/ops/backup.py",
+    "src/pa/ops/deletion_manifest.py",
+]
 tests = [
     "tests/integration/test_erasure_followups.py",
     "tests/integration/test_recovery_fencing.py",
+    "tests/integration/test_backup_restore.py",
+    "tests/integration/test_deletion_manifest.py",
 ]
-gap = "recovery fencing (instance identity, holds, release) is done; still open: the external deletion manifest (plan 24.7 deletion authority outside the database), provider catch-up reconciliation after restore, the backup command itself, the per-obligation recovery uncertainty window beyond holds, detecting a snapshot restored into the same directory (the backup/restore command must rotate the identity or call enter(RESTORE)); holds on an action's target connection (actions have no target-connection column); a reopened terminal obligation is gated only by its connection hold; Outbox.reconcile is ungated (read-only)"
+gap = "done: recovery fencing (D2.7), the backup command, the same-directory restore (identity rotation plus enter(RESTORE)), the external keyed-hash deletion manifest (append after erase, reconcile on open, reapply on open and restore, intake refusal), Outbox.reconcile documented as allowed in recovery; still open: wiring the manifest and the instance lock into the runtime supervisor (D3.7), the manifest does not cover a re-consent under a new connection ID, provider catch-up reconciliation after restore, the per-obligation recovery uncertainty window beyond holds, holds on an action's target connection (actions have no target-connection column), a reopened terminal obligation is gated only by its connection hold"
 
 [tasks."D11.2"]
 status = "partial"

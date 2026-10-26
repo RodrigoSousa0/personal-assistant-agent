@@ -154,3 +154,46 @@ expired or revoked; run pa google consent" (also what a Testing-status project c
 seven days, because Google then expires the refresh token); `rate_limited`; `source_unavailable`.
 Nothing retries on its own. To revoke access, remove the app in your Google account and delete the
 four `google_*` entries for service `personal-assistant-agent` in the Credential Manager.
+
+## Backup, restore and the deletion manifest (D2.4, D11.1; AD-27 item 8)
+
+```powershell
+uv run pa backup create --db <pa.db> [--dest <folder>] [--keep 7]
+uv run pa backup verify <backup>.db
+uv run pa backup restore <backup>.db --db <pa.db>
+```
+
+- **Create** takes a consistent snapshot with SQLite's online backup API (the running writer is
+  never blocked) into `<data_dir>\backups` by default, as `<stamp>.db` plus `<stamp>.manifest.json`
+  (schema version, instance ID, SHA-256, `created_at`, the deletion manifest's highest sequence
+  and the per-connection cursor versions; IDs and hashes only). A folder inside any repository
+  working tree is refused. Only the newest 7 are kept, because every older backup still holds text
+  the owner may since have erased. There is no encryption beyond the encrypted volume, and no
+  scheduled backup until the runtime supervisor exists.
+- **Verify** checks the hash, opens the copy read-only, runs `integrity_check` and refuses a schema
+  newer than the code. It prints warnings (exit code still 0) when the deletion manifest's key was
+  replaced or the manifest is behind the backup.
+- **Restore** is refused while another process holds `<pa.db>.instance.lock` (the future `pa run`
+  must hold that same lock for its whole life). It builds the restored copy next to the live
+  database: new instance ID, deletion manifest reapplied, recovery entered with reason `restore`
+  (restored approvals expire, holds apply, notices pause). Only then are the identity file and the
+  database renamed into place. Review with `pa recovery status`; release holds one obligation or
+  connection at a time. The live database it replaces is not kept: it is not a backup.
+- **Deletion manifest.** `<data_dir>\deletion-manifest.jsonl` is append-only JSON lines: a sequence,
+  a kind (`event_erased`, `connection_forgotten`, or `key` for a key epoch), an HMAC-SHA256 of the
+  identity and a time. No plaintext identifier is written. The HMAC key is random per install and
+  lives in the Credential Manager (`deletion_manifest_key`). An entry is appended after the
+  database erase commits and the WAL is checkpointed; a crash in between is repaired on the next
+  open (a store opened with the manifest records the missing lines once). A store opened with it
+  also erases whatever the manifest lists that the database still holds, and refuses to store a
+  listed revision or any event of a listed connection (`permission_denied`, "forgotten source").
+- **Losing the key** (the keyring entry is deleted or the machine changes) means the new key cannot
+  match old entries. The file still parses and the old lines stay, but they protect nothing:
+  `pa backup verify` and `pa backup restore` warn, and older backups can bring erased text back.
+  A manifest that is unreadable, or whose highest sequence is lower than the backup's, stops a
+  restore before anything changes. Copy the manifest file together with each off-machine backup.
+- **`Outbox.reconcile` during recovery is allowed on purpose.** It only asks the provider whether a
+  dispatch that ended `unknown` really happened; it never sends, so no hold needs to gate it.
+- Not yet wired: only `pa backup` passes the manifest to `open_store`. The runtime supervisor
+  (D3.7) must open its store the same way, and `Store` callers that omit it leave erasure with no
+  external record.
