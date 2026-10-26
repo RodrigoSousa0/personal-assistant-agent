@@ -45,7 +45,8 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
     """
     with store.writer.transaction() as conn:
         row = conn.execute(
-            "SELECT content_hash FROM source_events WHERE owner_id = ? AND event_id = ?",
+            "SELECT content_hash, connection_id, provider_id, revision FROM source_events"
+            " WHERE owner_id = ? AND event_id = ?",
             (ctx.owner_id, event_id),
         ).fetchone()
         if row is None:
@@ -68,6 +69,16 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
         )
     # A busy result is recorded by the writer (maintenance flag) and retried at close.
     store.writer.checkpoint()
+    # After the commit and the scrub, so a failure here never leaves text readable. The line is
+    # only the external record: a crash before it is written is repaired by reconcile on open.
+    if store.deletion_manifest is not None:
+        store.deletion_manifest.record_event_erased(
+            ctx.owner_id,
+            row["connection_id"],
+            row["provider_id"],
+            row["revision"],
+            datetime.now(UTC),
+        )
     return deleted.rowcount > 0
 
 

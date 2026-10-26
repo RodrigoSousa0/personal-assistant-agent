@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
@@ -30,6 +31,9 @@ from pa.db.codec import (
 )
 from pa.db.connection import Database
 
+if TYPE_CHECKING:
+    from pa.ops.deletion_manifest import DeletionManifest
+
 
 def body_ref_for(owner_id: OwnerId, body_hash: str) -> str:
     """Default `body_ref`: names the `source_bodies` row, which is keyed per owner."""
@@ -37,8 +41,9 @@ def body_ref_for(owner_id: OwnerId, body_hash: str) -> str:
 
 
 class ConnectionRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, deletion_manifest: DeletionManifest | None = None) -> None:
         self._db = db
+        self._manifest = deletion_manifest
 
     def register_connection(
         self, ctx: TrustedContext, connection: Connection, now: datetime
@@ -134,12 +139,16 @@ class ConnectionRepository:
         if state is ConnectionState.FORGOTTEN:
             # A busy result is recorded by the writer (maintenance flag) and retried at close.
             self._db.writer.checkpoint()
+            # Last, as in `erase_event_body`: the external record follows the commit and the scrub.
+            if self._manifest is not None:
+                self._manifest.record_connection_forgotten(ctx.owner_id, connection_id, now)
         return connection_from_row(updated)
 
 
 class EventRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, deletion_manifest: DeletionManifest | None = None) -> None:
         self._db = db
+        self._manifest = deletion_manifest
 
     def record_source_event(self, ctx: TrustedContext, event: SourceEvent, body: str) -> bool:
         """Store one event and its body in one transaction; True if it was new.
@@ -189,6 +198,7 @@ class EventRepository:
                     "this revision was already stored with different content",
                 )
             return False
+        self._refuse_forgotten(event)
         self._insert_body(conn, event, body)
         try:
             self._insert_event_row(conn, event)
@@ -196,6 +206,17 @@ class EventRepository:
             # The identity check above passed, so the clash is the event_id itself.
             raise PaError(ErrorCategory.INVALID_INPUT, "event_id is already used") from exc
         return True
+
+    def _refuse_forgotten(self, event: SourceEvent) -> None:
+        """Intake check against the external deletion manifest (AD-27 item 8): a revision the
+        owner erased, or one from a forgotten connection, is never stored again, whatever
+        restored or re-consented database receives it. A tombstone still in this database is a
+        plain duplicate and never reaches this check."""
+        manifest = self._manifest
+        if manifest is not None and manifest.is_forgotten(
+            event.owner_id, event.connection_id, event.provider_id, event.revision
+        ):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "forgotten source: the owner erased it")
 
     @staticmethod
     def _require_live_connection(

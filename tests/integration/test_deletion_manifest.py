@@ -1,0 +1,411 @@
+"""D11.1 / D2.8: the external deletion manifest (AD-16, AD-27 item 8).
+
+Real databases in `tmp_path` and a dict-backed fake keyring; nothing touches the Credential
+Manager or the runtime data folder. Every identifier and text is synthetic.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from pa.core.canonical import content_hash
+from pa.core.ids import ConnectionId, EventId, OwnerId
+from pa.core.models import (
+    AnchorProvenance,
+    Connection,
+    ConnectionState,
+    EventKind,
+    RetentionState,
+    RevisionAuthority,
+    RuntimeMode,
+    SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
+    TrustedChannel,
+    TrustedContext,
+    issue_trusted_context,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.retention import erase_event_body
+from pa.db.store import Store, open_store
+from pa.ops.deletion_manifest import (
+    KEY_SECRET_NAME,
+    DeletionManifest,
+    EntryKind,
+    open_deletion_manifest,
+    reconcile_manifest,
+)
+from pa.ops.secrets import SERVICE_NAME, SecretStore
+
+OWNER = OwnerId("owner_a")
+CONN = ConnectionId("conn_chat")
+OTHER_CONN = ConnectionId("conn_other_chat")
+NOW = datetime(2026, 10, 27, 9, 0, tzinfo=UTC)
+MARKER_PROVIDER = "msg-marker-7731"
+MARKER_BODY = "synthetic needle text about a trip"
+
+
+class MemoryBackend:
+    viable = True
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.items.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.items[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        del self.items[(service, username)]
+
+
+def ctx() -> TrustedContext:
+    return issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+
+
+def make_event(
+    provider_id: str, *, body: str, connection: ConnectionId = CONN, revision: str = "1"
+) -> tuple[SourceEvent, str]:
+    event = SourceEvent(
+        event_id=EventId(f"evt_{provider_id}_{revision}_{connection}"),
+        owner_id=OWNER,
+        connection_id=connection,
+        connection_generation=1,
+        provider_id=provider_id,
+        revision=revision,
+        revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+        event_kind=EventKind.MESSAGE,
+        provider_principal="principal_1",
+        resource_id="chat_family",
+        anchor=TemporalAnchor(
+            precision=TemporalPrecision.INSTANT,
+            provenance=AnchorProvenance.CONVENTION,
+            at=NOW,
+            zone="Europe/Brussels",
+        ),
+        observed_at=NOW,
+        content_hash=content_hash(body),
+    )
+    return event, body
+
+
+def register(store: Store, *connections: ConnectionId) -> None:
+    for connection in connections:
+        store.connections.register_connection(
+            ctx(),
+            Connection(
+                connection_id=connection,
+                owner_id=OWNER,
+                provider="chat_fixture",
+                provider_principal="principal_1",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            NOW,
+        )
+
+
+def add(
+    store: Store, provider_id: str, body: str, *, connection: ConnectionId = CONN
+) -> SourceEvent:
+    event, text = make_event(provider_id, body=body, connection=connection)
+    assert store.events.record_source_event(ctx(), event, text)
+    return event
+
+
+def scalar(store: Store, sql: str, *args: object) -> int:
+    with store.db.reader() as conn:
+        return conn.execute(sql, args).fetchone()[0]
+
+
+def lines(path: Path) -> list[dict[str, object]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.fixture
+def keyring() -> MemoryBackend:
+    return MemoryBackend()
+
+
+@pytest.fixture
+def manifest_path(tmp_path: Path) -> Path:
+    return tmp_path / "data" / "deletion-manifest.jsonl"
+
+
+@pytest.fixture
+def manifest(manifest_path: Path, keyring: MemoryBackend) -> DeletionManifest:
+    return open_deletion_manifest(manifest_path, SecretStore(keyring))
+
+
+@pytest.fixture
+def store(tmp_path: Path, manifest: DeletionManifest) -> Iterator[Store]:
+    opened = open_store(tmp_path / "pa.db", now=NOW, deletion_manifest=manifest)
+    register(opened, CONN, OTHER_CONN)
+    yield opened
+    opened.close()
+
+
+# --- 4. no plaintext, key in the keyring ---------------------------------------------------
+
+
+def test_the_manifest_holds_no_plaintext_identifier_and_the_key_lives_in_the_keyring(
+    store: Store, manifest_path: Path, keyring: MemoryBackend
+) -> None:
+    event = add(store, MARKER_PROVIDER, MARKER_BODY)
+    erase_event_body(store, ctx(), event.event_id)
+    store.connections.set_connection_state(ctx(), OTHER_CONN, ConnectionState.FORGOTTEN, NOW)
+
+    raw = manifest_path.read_text(encoding="utf-8")
+    for needle in (MARKER_PROVIDER, MARKER_BODY, str(OWNER), str(CONN), str(OTHER_CONN), "chat"):
+        assert needle not in raw
+    key = keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)]
+    assert key not in raw
+    kinds = [row["kind"] for row in lines(manifest_path)]
+    assert kinds == ["key", "event_erased", "connection_forgotten"]
+    assert [row["seq"] for row in lines(manifest_path)] == [1, 2, 3]
+
+
+def test_erase_and_forget_append_once_and_repeats_add_nothing(
+    store: Store, manifest: DeletionManifest, manifest_path: Path
+) -> None:
+    event = add(store, "msg-1", "first synthetic text")
+    erase_event_body(store, ctx(), event.event_id)
+    erase_event_body(store, ctx(), event.event_id)
+    store.connections.set_connection_state(ctx(), OTHER_CONN, ConnectionState.FORGOTTEN, NOW)
+    store.connections.set_connection_state(ctx(), OTHER_CONN, ConnectionState.FORGOTTEN, NOW)
+
+    assert manifest.has_event(OWNER, CONN, "msg-1", "1")
+    assert manifest.has_connection(OWNER, OTHER_CONN)
+    assert not manifest.has_connection(OWNER, CONN)
+    assert not manifest.has_event(OWNER, CONN, "msg-1", "2")  # another revision is another identity
+    assert len(lines(manifest_path)) == 3  # key epoch, event, connection
+
+
+# --- losing the key ------------------------------------------------------------------------
+
+
+def test_a_new_key_cannot_match_old_entries_and_the_loss_is_reported(
+    store: Store, manifest_path: Path
+) -> None:
+    event = add(store, "msg-1", "synthetic text one")
+    erase_event_body(store, ctx(), event.event_id)
+    assert DeletionManifest(manifest_path, bytes.fromhex("11" * 32)).unusable_entries == 1
+
+    # This is the documented cost of losing the keyring entry: the old line stays in the file
+    # but no longer protects anything, and the manifest says so instead of pretending.
+    lost = DeletionManifest(manifest_path, bytes.fromhex("22" * 32))
+    assert lost.unusable_entries == 1
+    assert not lost.has_event(OWNER, CONN, "msg-1", "1")
+    assert lost.highest_sequence == 2
+
+    # New deletions start a new key epoch, so the file stays one append-only history.
+    assert lost.record_connection_forgotten(OWNER, OTHER_CONN, NOW)
+    assert lost.has_connection(OWNER, OTHER_CONN)
+    assert [row["kind"] for row in lines(manifest_path)] == [
+        "key",
+        "event_erased",
+        "key",
+        "connection_forgotten",
+    ]
+    assert DeletionManifest(manifest_path, bytes.fromhex("22" * 32)).unusable_entries == 1
+
+
+# --- fail closed and torn tails ------------------------------------------------------------
+
+
+def test_an_unparseable_or_out_of_sequence_manifest_is_refused(
+    store: Store, manifest_path: Path, keyring: MemoryBackend
+) -> None:
+    event = add(store, "msg-1", "synthetic text one")
+    erase_event_body(store, ctx(), event.event_id)
+    good = manifest_path.read_text(encoding="utf-8")
+    secret_store = SecretStore(keyring)
+
+    for damaged in (
+        "not json at all\n" + good,
+        good.replace('"seq":2', '"seq":5'),
+        good.replace('"kind":"event_erased"', '"kind":"made_up"'),
+        good.replace('"at"', '"extra":1,"at"'),
+    ):
+        manifest_path.write_text(damaged, encoding="utf-8")
+        with pytest.raises(PaError) as caught:
+            open_deletion_manifest(manifest_path, secret_store)
+        assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+
+
+def test_a_torn_final_line_is_ignored_and_cut_off_by_the_next_append(
+    store: Store, manifest: DeletionManifest, manifest_path: Path, keyring: MemoryBackend
+) -> None:
+    event = add(store, "msg-1", "synthetic text one")
+    erase_event_body(store, ctx(), event.event_id)
+    with manifest_path.open("ab") as handle:
+        handle.write(b'{"seq":3,"kind":"event_er')  # the process died mid-append
+
+    reopened = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    assert reopened.highest_sequence == 2
+    assert reopened.has_event(OWNER, CONN, "msg-1", "1")
+    assert reopened.record_connection_forgotten(OWNER, OTHER_CONN, NOW)
+    assert [row["seq"] for row in lines(manifest_path)] == [1, 2, 3]
+    open_deletion_manifest(manifest_path, SecretStore(keyring))  # and it parses again
+
+
+def test_a_second_process_sees_an_append_without_reopening(
+    manifest: DeletionManifest, manifest_path: Path, keyring: MemoryBackend
+) -> None:
+    other = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    assert not other.has_connection(OWNER, CONN)
+    manifest.record_connection_forgotten(OWNER, CONN, NOW)
+    assert other.has_connection(OWNER, CONN)
+    assert other.highest_sequence == manifest.highest_sequence == 2
+
+
+# --- 5. intake -----------------------------------------------------------------------------
+
+
+def test_intake_refuses_a_redelivered_forgotten_event_and_accepts_a_different_one(
+    store: Store, manifest: DeletionManifest, tmp_path: Path
+) -> None:
+    forgotten = add(store, "msg-1", "synthetic text one")
+    erase_event_body(store, ctx(), forgotten.event_id)
+
+    # A database that never held the tombstone (restored from before the event, or a fresh sync
+    # after re-consent) must still refuse it. Same manifest, different database file.
+    with open_store(tmp_path / "other.db", now=NOW, deletion_manifest=manifest) as fresh:
+        register(fresh, CONN)
+        event, body = make_event("msg-1", body="synthetic text one")
+        with pytest.raises(PaError) as caught:
+            fresh.events.record_source_event(ctx(), event, body)
+        assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+        assert "forgotten source" in str(caught.value)
+        assert scalar(fresh, "SELECT COUNT(*) FROM source_events") == 0
+        assert scalar(fresh, "SELECT COUNT(*) FROM source_bodies") == 0
+
+        different, other_body = make_event("msg-2", body="a different synthetic text")
+        assert fresh.events.record_source_event(ctx(), different, other_body)
+        # A new revision of the erased message is a different identity; the owner erased one
+        # revision, and the manifest does not guess that an edit is the same thing.
+        edit, edit_body = make_event("msg-1", body="edited synthetic text", revision="2")
+        assert fresh.events.record_source_event(ctx(), edit, edit_body)
+
+
+def test_a_duplicate_of_a_tombstone_in_the_same_database_stays_a_quiet_no_op(
+    store: Store,
+) -> None:
+    event = add(store, "msg-1", "synthetic text one")
+    erase_event_body(store, ctx(), event.event_id)
+    again, body = make_event("msg-1", body="synthetic text one")
+    assert store.events.record_source_event(ctx(), again, body) is False  # not an error loop
+
+
+def test_intake_refuses_events_of_a_forgotten_connection_identity(
+    store: Store, manifest: DeletionManifest, tmp_path: Path
+) -> None:
+    store.connections.set_connection_state(ctx(), OTHER_CONN, ConnectionState.FORGOTTEN, NOW)
+    with open_store(tmp_path / "other.db", now=NOW, deletion_manifest=manifest) as fresh:
+        register(fresh, OTHER_CONN)  # a restored or recreated connection with the same ID
+        event, body = make_event("msg-9", body="synthetic text nine", connection=OTHER_CONN)
+        with pytest.raises(PaError) as caught:
+            fresh.events.record_source_event(ctx(), event, body)
+        assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+
+
+# --- 6. crash between the erase and the append ---------------------------------------------
+
+
+def test_crash_between_the_erase_and_the_append_is_repaired_once_on_reopen(
+    tmp_path: Path, manifest_path: Path, keyring: MemoryBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "pa.db"
+    manifest = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    with open_store(path, now=NOW, deletion_manifest=manifest) as store:
+        register(store, CONN, OTHER_CONN)
+        event = add(store, "msg-1", "synthetic text one")
+        keep = add(store, "msg-2", "synthetic text two")
+
+        def dies(_payload: bytes) -> None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the process died here")
+
+        monkeypatch.setattr(manifest, "_write", dies)
+        with pytest.raises(PaError):
+            erase_event_body(store, ctx(), event.event_id)
+        # The database commit happened: the text is gone and there is no manifest line yet.
+        assert store.events.get_body(ctx(), event.event_id) is None
+        assert store.events.get_body(ctx(), keep.event_id) is not None
+        monkeypatch.undo()
+    assert not manifest_path.exists() or not DeletionManifest(
+        manifest_path, bytes.fromhex(keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)])
+    ).has_event(OWNER, CONN, "msg-1", "1")
+
+    fresh = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    with open_store(path, now=NOW, deletion_manifest=fresh) as reopened:
+        assert fresh.has_event(OWNER, CONN, "msg-1", "1")  # reconcile on open added it
+        assert not fresh.has_event(OWNER, CONN, "msg-2", "1")
+        size = manifest_path.stat().st_size
+        assert reconcile_manifest(reopened, fresh, NOW) == 0  # idempotent
+    with open_store(path, now=NOW, deletion_manifest=fresh):
+        pass
+    assert manifest_path.stat().st_size == size
+    assert [row["kind"] for row in lines(manifest_path)] == ["key", "event_erased"]
+
+
+def test_a_forgotten_connection_is_reconciled_without_a_line_per_event(
+    tmp_path: Path, manifest_path: Path, keyring: MemoryBackend
+) -> None:
+    path = tmp_path / "pa.db"
+    with open_store(path, now=NOW) as plain:  # no manifest: the forget leaves no external trace
+        register(plain, CONN, OTHER_CONN)
+        add(plain, "msg-1", "synthetic one", connection=OTHER_CONN)
+        add(plain, "msg-2", "synthetic two", connection=OTHER_CONN)
+        plain.connections.set_connection_state(ctx(), OTHER_CONN, ConnectionState.FORGOTTEN, NOW)
+
+    manifest = open_deletion_manifest(manifest_path, SecretStore(keyring))
+    with open_store(path, now=NOW, deletion_manifest=manifest):
+        pass
+    assert [row["kind"] for row in lines(manifest_path)] == ["key", "connection_forgotten"]
+
+
+# --- reapply on open -----------------------------------------------------------------------
+
+
+def test_opening_an_old_database_with_the_manifest_erases_what_it_lists(
+    tmp_path: Path, manifest: DeletionManifest
+) -> None:
+    path = tmp_path / "old.db"
+    with open_store(path, now=NOW) as old:
+        register(old, CONN, OTHER_CONN)
+        gone = add(old, "msg-1", MARKER_BODY)
+        kept = add(old, "msg-2", "unrelated synthetic text")
+        add(old, "msg-3", "text of a forgotten chat", connection=OTHER_CONN)
+        assert scalar(old, "SELECT COUNT(*) FROM evidence_fts WHERE evidence_fts MATCH 'needle'")
+
+    manifest.record_event_erased(OWNER, CONN, "msg-1", "1", NOW)
+    manifest.record_connection_forgotten(OWNER, OTHER_CONN, NOW)
+
+    with open_store(path, now=NOW, deletion_manifest=manifest) as reopened:
+        assert reopened.events.get_body(ctx(), gone.event_id) is None
+        assert reopened.events.get_body(ctx(), kept.event_id) is not None
+        assert (
+            scalar(reopened, "SELECT COUNT(*) FROM evidence_fts WHERE evidence_fts MATCH 'needle'")
+            == 0
+        )
+        assert scalar(reopened, "SELECT COUNT(*) FROM retrieval_documents") == 1
+        tombstone = reopened.events.get_event(ctx(), gone.event_id)
+        assert tombstone is not None and tombstone.retention is RetentionState.ERASED
+        state = reopened.connections.get_connection(ctx(), OTHER_CONN)
+        assert state is not None and state.state is ConnectionState.FORGOTTEN
+        assert scalar(reopened, "SELECT COUNT(*) FROM source_bodies") == 1
+
+
+def test_event_digests_are_unambiguous(manifest: DeletionManifest) -> None:
+    # The same characters split differently across fields must not collide.
+    assert manifest.event_digest("a", "bc", "d", "e") != manifest.event_digest("ab", "c", "d", "e")
+    assert manifest.event_digest("a", "b", "cd", "e") != manifest.event_digest("a", "b", "c", "de")
+    assert manifest.connection_digest("a", "b") != manifest.event_digest("a", "b", "", "")
+    assert EntryKind.KEY.value == "key"
