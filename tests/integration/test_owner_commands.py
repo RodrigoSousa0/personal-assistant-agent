@@ -909,3 +909,34 @@ def test_correction_text_is_not_returned_by_search_over_the_control_connection(
     )
 
     assert found.excerpts == ()
+
+
+# --- D3.8 acceptance 6: an expired approval is not waiting -------------------------------------
+
+
+def test_an_expired_approval_is_counted_as_expired_not_awaiting_in_status_why_and_tasks(
+    w: World, s: Session
+) -> None:
+    proposed = propose_move(w)
+    action_id = proposed.proposal.action_id
+    # Before the window ends it is waiting, as before.
+    assert "Actions: 1 awaiting approval, 0 unknown, 0 expired" in s.run("/status").reply
+    assert str(action_id) in s.run(f"/why {w.obligation_id}").reply
+
+    w.clock.advance(proposed.proposal.expires_at - w.clock.now() + timedelta(seconds=1))
+
+    # The row is still `awaiting_approval`: nothing has touched it. The commands read the time.
+    assert action_state(w.store, action_id) == "awaiting_approval"
+    status = s.run("/status").reply
+    assert "Actions: 0 awaiting approval, 0 unknown, 1 expired" in status
+    why = s.run(f"/why {w.obligation_id}").reply
+    assert str(action_id) not in why and "Pending actions: none" in why
+    assert "awaiting" not in s.run("/tasks").reply
+    assert action_state(w.store, action_id) == "awaiting_approval"  # reads never write
+
+
+def test_the_expiry_boundary_is_exclusive_like_the_approval_service(w: World, s: Session) -> None:
+    proposed = propose_move(w)
+    w.clock.advance(proposed.proposal.expires_at - w.clock.now())  # exactly at expires_at
+
+    assert "Actions: 0 awaiting approval, 0 unknown, 1 expired" in s.run("/status").reply

@@ -151,6 +151,14 @@ class EventRepository:
         with self._db.writer.transaction() as conn:
             return self._record_in(conn, ctx, event, body)
 
+    def record_owner_command_event(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, event: SourceEvent, body: str
+    ) -> bool:
+        """Store an owner command's own text as evidence inside the caller's writer transaction
+        (so the event, its body and the caller's other rows stay atomic). Only this method may
+        write the reserved owner-command provider prefix; `record_source_event` refuses it."""
+        return self._record_in(conn, ctx, event, body, owner_command=True)
+
     def _record_in(
         self,
         conn: sqlite3.Connection,

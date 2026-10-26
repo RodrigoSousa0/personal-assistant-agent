@@ -189,11 +189,11 @@ class OwnerCommandHandler:
             return CommandResult(executed=False, reply="Command recognised; not available yet.")
         match command.kind:
             case OwnerCommandKind.STATUS:
-                return CommandResult(True, self._status(ctx, services))
+                return CommandResult(True, self._status(ctx, services, now))
             case OwnerCommandKind.TASKS:
                 return CommandResult(True, self._tasks(ctx, services))
             case OwnerCommandKind.WHY:
-                return CommandResult(True, self._why(ctx, services, command))
+                return CommandResult(True, self._why(ctx, services, command, now))
             case OwnerCommandKind.PAUSE:
                 return CommandResult(
                     True, self._set_state(ctx, services, command, ConnectionState.PAUSED, now)
@@ -209,8 +209,8 @@ class OwnerCommandHandler:
     # --- reads -------------------------------------------------------------------------------
 
     @staticmethod
-    def _status(ctx: TrustedContext, services: OwnerCommandServices) -> str:
-        snapshot = read_status(services.store, ctx)
+    def _status(ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> str:
+        snapshot = read_status(services.store, ctx, now)
         lines = [f"Status ({ctx.mode.value} mode)", _connection_summary(snapshot)]
         # The header and the four summary lines (five in all) are fixed; the rest of the 12
         # lines go to connections.
@@ -235,7 +235,7 @@ class OwnerCommandHandler:
         lines.append(f"Open obligations: {snapshot.open_obligations}")
         lines.append(
             f"Actions: {snapshot.awaiting_approval} awaiting approval, "
-            f"{snapshot.unknown_actions} unknown"
+            f"{snapshot.unknown_actions} unknown, {snapshot.expired_approvals} expired"
         )
         return "\n".join(lines)
 
@@ -258,7 +258,9 @@ class OwnerCommandHandler:
         return "\n".join(lines)
 
     @staticmethod
-    def _why(ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand) -> str:
+    def _why(
+        ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand, now: datetime
+    ) -> str:
         argument = command.argument
         obligation = (
             None
@@ -275,7 +277,7 @@ class OwnerCommandHandler:
         shown = "; ".join(evidence[:MAX_EVIDENCE_SHOWN])
         if len(evidence) > MAX_EVIDENCE_SHOWN:
             shown += f"; +{len(evidence) - MAX_EVIDENCE_SHOWN} more"
-        found = pending_actions(services.store, ctx, obligation.obligation_id)
+        found = pending_actions(services.store, ctx, obligation.obligation_id, now)
         actions = "; ".join(f"{a} ({s.value})" for a, s in found[:MAX_ACTIONS_SHOWN]) or "none"
         if len(found) > MAX_ACTIONS_SHOWN:
             actions += f"; +{len(found) - MAX_ACTIONS_SHOWN} more"
@@ -506,9 +508,8 @@ def _record_correction_event(
     )
     store = services.store
     with store.writer.transaction() as conn:
-        # `_record_in` is the documented entry for a caller that already holds the writer's
-        # transaction; it keeps the event, its body and the job below atomic.
-        store.events._record_in(conn, ctx, event, text, owner_command=True)
+        # Atomic with the cancelled triage job below.
+        store.events.record_owner_command_event(conn, ctx, event, text)
         JobRepository.insert_job(
             conn,
             Job(
