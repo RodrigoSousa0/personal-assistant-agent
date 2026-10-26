@@ -6,12 +6,14 @@ remain blocked until a permitted target and an adequate egress boundary are esta
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlencode, urlsplit
 
-from anyio import fail_after
+from anyio import CancelScope, fail_after, move_on_after
 from playwright.async_api import (
     BrowserContext,
     ConsoleMessage,
@@ -47,6 +49,22 @@ _STEP_TIMEOUT_MS = 1000
 _SETTLE_TIMEOUT_MS = 1500
 # A routed-site session may navigate this many times (goto, link or form submit) and no more.
 _MAX_SITE_NAVIGATIONS = 8
+_CLOSE_TIMEOUT_SECONDS = 5
+_MAX_SEEN_HOSTS = 64  # a hostile page cannot grow the audit set without bound
+
+
+def _site_url(url: str) -> tuple[str, bool]:
+    """Hostname of a request URL, and whether it is plain https: no port, no userinfo."""
+    try:
+        parts = urlsplit(url)
+        return parts.hostname or "", (
+            parts.scheme == "https"
+            and parts.port is None
+            and parts.username is None
+            and parts.password is None
+        )
+    except ValueError:
+        return "", False
 
 
 class SiteResponder(Protocol):
@@ -130,12 +148,17 @@ class FixtureBrowser:
         await self.close()
 
     async def close(self) -> None:
-        if self._context is not None:
-            await self._context.close()
-            self._context = None
-        if self._playwright is not None:
-            await self._playwright.stop()
-            self._playwright = None
+        """Release the browser. State is cleared first and each step is bounded and shielded, so
+        a cancelled caller or a wedged browser process cannot leave a half-closed harness."""
+        context, playwright = self._context, self._playwright
+        self._context = None
+        self._playwright = None
+        if context is not None:
+            with move_on_after(_CLOSE_TIMEOUT_SECONDS, shield=True):
+                await context.close()
+        if playwright is not None:
+            with move_on_after(_CLOSE_TIMEOUT_SECONDS, shield=True):
+                await playwright.stop()
 
     def _event(self, kind: str) -> None:
         if len(self._events) < 16:
@@ -156,11 +179,13 @@ class FixtureBrowser:
         cap are all blocked and counted, exactly as the named read workflows do.
         """
         request = route.request
-        host = urlsplit(request.url).hostname or ""
-        self._hosts.add(host)
+        host, plain = _site_url(request.url)
+        if len(self._hosts) < _MAX_SEEN_HOSTS:
+            self._hosts.add(host)
         html: str | None = None
         if (
-            host in self._approved_hosts
+            plain
+            and host in self._approved_hosts
             and request.method == "GET"
             and request.is_navigation_request()
             and request.frame.parent_frame is None
@@ -175,29 +200,35 @@ class FixtureBrowser:
         self._navigations += 1
         await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
 
-    async def open_site_page(
+    @asynccontextmanager
+    async def site_session(
         self, responder: SiteResponder, approved_hosts: frozenset[str]
-    ) -> Page:
-        """Open one tab on a routed synthetic site, under the boundaries of the named workflows.
+    ) -> AsyncIterator[Page]:
+        """One tab on a routed synthetic site, under the boundaries of the named workflows.
 
-        The interpreter drives the returned page with its own approved steps; every request still
-        passes through `_site_route`, so a page cannot reach a host outside `approved_hosts`.
+        The browser starts before the caller enters its time cap, so the cap covers steps only.
+        The responder and the approved hosts are installed only once the browser has started and
+        are always cleared on exit, and the tab is always closed here: the caller never owns the
+        cleanup. Every request still passes through `_site_route`.
         """
         self._events.clear()
         self._pages = 0
         self._navigations = 0
         self._hosts = set()
-        self._approved_hosts = approved_hosts
-        self._responder = responder
-        context = await self._start("site")
-        page = await context.new_page()
-        page.set_default_timeout(_STEP_TIMEOUT_MS)
-        return page
-
-    async def close_site_page(self, page: Page) -> None:
-        if not page.is_closed():
-            await page.close()
-        self._responder = None
+        page: Page | None = None
+        try:
+            context = await self._start("site")
+            self._approved_hosts = approved_hosts
+            self._responder = responder
+            page = await context.new_page()
+            page.set_default_timeout(_STEP_TIMEOUT_MS)
+            yield page
+        finally:
+            self._responder = None
+            self._approved_hosts = frozenset()
+            if page is not None and not page.is_closed():
+                with CancelScope(shield=True), move_on_after(_CLOSE_TIMEOUT_SECONDS):
+                    await page.close()
 
     async def _route(self, route: Route) -> None:
         if self._responder is not None:
@@ -235,7 +266,6 @@ class FixtureBrowser:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "workflow profiles are separate")
         if self._context is not None:
             return self._context
-        self._workflow = workflow
         marker = self._profile / _MARKER
         if (
             self._profile.exists()
@@ -250,24 +280,31 @@ class FixtureBrowser:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "installed Edge executable unavailable")
         self._profile.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"fixture-v1:{workflow}", encoding="utf-8")
-        self._playwright = await async_playwright().start()
-        self._context = await self._playwright.chromium.launch_persistent_context(
-            self._profile,
-            executable_path=self._executable,
-            headless=True,
-            accept_downloads=False,
-            service_workers="block",
-            permissions=[],
-            args=["--disable-gpu", "--disable-background-networking", "--disable-extensions"],
-            timeout=10000,
-        )
-        await self._context.clear_permissions()
-        await self._context.route("**/*", self._route)
-        await self._context.route_web_socket("**/*", self._socket)
-        # Close the initial blank page before the first permitted workflow navigation.
-        for page in self._context.pages:
-            await page.close()
-        self._context.on("page", self._page_opened)
+        try:
+            self._playwright = await async_playwright().start()
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                self._profile,
+                executable_path=self._executable,
+                headless=True,
+                accept_downloads=False,
+                service_workers="block",
+                permissions=[],
+                args=["--disable-gpu", "--disable-background-networking", "--disable-extensions"],
+                timeout=10000,
+            )
+            await self._context.clear_permissions()
+            await self._context.route("**/*", self._route)
+            await self._context.route_web_socket("**/*", self._socket)
+            # Close the initial blank page before the first permitted workflow navigation.
+            for page in self._context.pages:
+                await page.close()
+            self._context.on("page", self._page_opened)
+        except BaseException:
+            # A cancelled or failed launch must not leave a half-started browser behind.
+            with CancelScope(shield=True):
+                await self.close()
+            raise
+        self._workflow = workflow
         return self._context
 
     def _result(

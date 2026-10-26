@@ -38,6 +38,7 @@ from pa.workflows.model import (
     input_values,
     parse_workflow,
     path_allowed,
+    sanitize_hosts,
     validate_workflow,
 )
 
@@ -509,3 +510,49 @@ def test_a_fixture_variant_must_match_its_anchor_exactly_once() -> None:
     with pytest.raises(ValueError, match="exactly once"):
         sites.site_a((("data-testid", "x"),))  # many matches
     assert sites.site_c(sites.C_POISONED).routes  # a real anchor applies
+
+
+# --- Fragment pins, timestamp overflow and host sanitising ------------------------------------
+
+
+def test_a_use_step_is_pinned_to_one_fragment_version_and_payload() -> None:
+    from pa.workflows.model import UseStep
+
+    fragment = cookie_fragment()
+    pinned = UseStep(
+        sub_workflow_id="cookie_decline",
+        sub_workflow_version=fragment.version,
+        sub_payload_hash=fragment.payload_hash,
+    )
+    assert pinned.sub_payload_hash == fragment.payload_hash
+    with pytest.raises(ValidationError):
+        UseStep.model_validate({"sub_workflow_id": "cookie_decline"})  # an unpinned use
+    with pytest.raises(ValidationError):
+        UseStep(sub_workflow_id="cookie_decline", sub_workflow_version=1, sub_payload_hash="x")
+    # The pin is inside the parent's payload hash: re-pointing it is a different approval.
+    other = workflow_c(fragment=fragment.model_copy(update={"version": 2, "parent_version": 1}))
+    assert other.payload_hash != workflow_c().payload_hash
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("departure_at", "0001-01-01T00:00:00+05:00"),  # converting to UTC underflows
+        ("arrival_at", "9999-12-31T23:59:59-05:00"),  # converting to UTC overflows
+    ],
+)
+def test_a_timestamp_that_overflows_on_conversion_is_a_bad_row_not_a_crash(
+    field: str, value: str
+) -> None:
+    with pytest.raises(ValueError, match=field):
+        build(**{field: value})
+
+
+def test_contacted_hosts_are_sanitised_before_they_enter_a_record() -> None:
+    seen = ("flights-a.fixture.invalid", "localhost", "::1", "", "x" * 300, "evil.example")
+    assert sanitize_hosts(seen) == ("evil.example", "flights-a.fixture.invalid", "invalid-host")
+    many = tuple(f"h{i}.fixture.invalid" for i in range(40))
+    assert len(sanitize_hosts(many)) == 16
+    run_result(hosts_contacted=sanitize_hosts(seen))  # always representable
+    with pytest.raises(ValidationError):
+        run_result(hosts_contacted=("localhost",))  # the raw name is not

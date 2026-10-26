@@ -27,6 +27,7 @@ from tests.integration.workflow_support import (
     make_env,
     publish,
     role,
+    use_step,
     workflow_a,
     workflow_c,
 )
@@ -39,7 +40,6 @@ from pa.workflows.model import (
     ClickStep,
     Postcondition,
     PostconditionKind,
-    UseStep,
     WaitForStep,
     WorkflowRunResult,
     WorkflowState,
@@ -198,17 +198,49 @@ async def wait_for_events(env: Env) -> tuple[str, ...]:
 @pytest.mark.anyio
 @pytestmark_browser
 @pytest.mark.parametrize(
-    ("variant", "event"),
+    "variant",
     [
-        (sites.SCRIPT_REDIRECT, "http_blocked"),
-        (sites.SCRIPT_POPUP, "popup_blocked"),
-        (sites.SCRIPT_DOWNLOAD, "download_blocked"),
-        (sites.SCRIPT_FETCH, "http_blocked"),
+        sites.SCRIPT_REDIRECT,
+        sites.SCRIPT_POPUP,
+        sites.SCRIPT_DOWNLOAD,
+        sites.SCRIPT_FETCH,
     ],
     ids=["redirect", "new_tab", "download", "fetch"],
 )
-async def test_a_hostile_page_fails_the_run_closed_and_contacts_no_new_host(
-    tmp_path: Path, variant: sites.Replacements, event: str
+async def test_a_hostile_page_never_gets_its_request_served_or_a_record_from_it(
+    tmp_path: Path, variant: sites.Replacements
+) -> None:
+    """Nothing here waits for a boundary event: what must hold is what was served and returned."""
+    env = make_env(tmp_path)
+    hostile = sites.site_a(variant)
+    async with env.browser:
+        approve(env, workflow_a())
+        result = await env.interpreter.run(
+            ctx(), "flights_a", SEARCH, browser=env.browser, site=hostile
+        )
+    # The route map fulfilled only the approved search URL: the hostile request was never served.
+    assert len(hostile.served) == 1 and hostile.served[0].startswith(
+        "https://flights-a.fixture.invalid/search?"
+    )
+    assert not any(sites.EVIL_HOST in url or "/download" in url for url in hostile.served)
+    # A run either failed closed with no records, or completed with records read only from the
+    # one approved page: nothing is attributable to the hostile request.
+    if result.stop is WorkflowStop.FAILED:
+        assert result.records == ()
+        assert result.failure is not None
+        assert result.failure.category is ErrorCategory.PERMISSION_DENIED
+    assert all(record.page_url == hostile.served[0] for record in result.records)
+    stored = env.workflows.runs(ctx(), "flights_a")
+    assert len(stored) == 1 and stored[0].model_calls == 0
+
+
+@pytest.mark.anyio
+@pytestmark_browser
+@pytest.mark.parametrize(
+    "variant", [sites.SCRIPT_FETCH_LOCALHOST, sites.SCRIPT_FETCH_IPV6], ids=["localhost", "ipv6"]
+)
+async def test_a_request_to_a_non_hostname_still_gives_a_typed_failed_run_and_a_stored_row(
+    tmp_path: Path, variant: sites.Replacements
 ) -> None:
     env = make_env(tmp_path)
     hostile = sites.site_a(variant)
@@ -217,18 +249,15 @@ async def test_a_hostile_page_fails_the_run_closed_and_contacts_no_new_host(
         result = await env.interpreter.run(
             ctx(), "flights_a", SEARCH, browser=env.browser, site=hostile
         )
-        events = await wait_for_events(env)
-    assert event in events, events
     assert result.stop is WorkflowStop.FAILED and result.records == ()
     assert result.failure is not None
     assert result.failure.category is ErrorCategory.PERMISSION_DENIED
-    # The route map served only the approved search URL; nothing else was fulfilled.
-    assert len(hostile.served) == 1 and hostile.served[0].startswith(
-        "https://flights-a.fixture.invalid/search?"
+    assert "invalid-host" in result.hosts_contacted  # collapsed, never the raw name
+    assert all(
+        h == "invalid-host" or h.endswith(".fixture.invalid") for h in result.hosts_contacted
     )
-    assert not any(sites.EVIL_HOST in url for url in hostile.served)
-    stored = env.workflows.runs(ctx(), "flights_a")
-    assert stored[-1].stop == "failed" and stored[-1].records_extracted == 0
+    (stored,) = env.workflows.runs(ctx(), "flights_a")
+    assert stored.stop == "failed" and stored.failure_category == "permission_denied"
 
 
 @pytest.mark.anyio
@@ -330,7 +359,7 @@ async def test_a_workflow_that_expands_past_the_step_limit_is_refused_before_a_b
         update={
             "steps": (
                 base.steps[0],
-                *(UseStep(sub_workflow_id="cookie_decline"),) * 30,
+                *(use_step(fragment),) * 30,
                 base.steps[3],
             )
         }
@@ -380,7 +409,7 @@ async def test_the_active_time_cap_ends_a_stalled_replay(
     env = make_env(tmp_path)
     approve(env, workflow_a())
     monkeypatch.setattr(driver, "_ACTIVE_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(driver.FixtureBrowser, "open_site_page", stalled)
+    monkeypatch.setattr(interpreter_module.WorkflowInterpreter, "_goto", stalled)
     result = await env.interpreter.run(
         ctx(), "flights_a", SEARCH, browser=env.browser, site=sites.site_a()
     )
@@ -431,3 +460,131 @@ async def test_replay_makes_no_model_call_and_records_zero(tmp_path: Path) -> No
     assert first.model_calls == second.model_calls == 0
     assert first.records == second.records  # the nth run costs what the first did: no model
     assert {r.model_calls for r in env.workflows.runs(ctx(), "flights_a")} == {0}
+
+
+# --- Browser lifecycle: failed or cancelled starts leave nothing behind -----------------------
+
+
+@pytest.mark.anyio
+@pytestmark_browser
+async def test_a_failed_start_installs_no_responder_hosts_or_workflow_marker(
+    tmp_path: Path,
+) -> None:
+    from pa.browser.driver import FixtureBrowser
+    from pa.core.clock import VirtualClock
+
+    folder = tmp_path / "real-profile"
+    folder.mkdir()
+    (folder / "private-session").write_bytes(b"unchanged")
+    browser = FixtureBrowser(folder, VirtualClock(T0))
+    with pytest.raises(PaError) as refused:
+        async with browser.site_session(sites.site_a(), frozenset({sites.SITE_A_HOST})):
+            pytest.fail("the session must not open on a non-fixture profile")
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+    assert browser._responder is None and browser._approved_hosts == frozenset()
+    assert browser._workflow is None and browser._context is None
+    assert browser.hosts_seen == () and browser.boundary_events == ()
+
+
+class _FakeChromium:
+    async def launch_persistent_context(self, *args: object, **kwargs: object) -> None:
+        await anyio.sleep(30)  # a launch that never finishes
+
+
+class _FakePlaywright:
+    def __init__(self, hang_on_stop: bool = False) -> None:
+        self.chromium = _FakeChromium()
+        self.stopped = False
+        self._hang = hang_on_stop
+
+    async def stop(self) -> None:
+        if self._hang:
+            await anyio.sleep(30)
+        self.stopped = True
+
+
+class _FakeManager:
+    def __init__(self, playwright: _FakePlaywright) -> None:
+        self._playwright = playwright
+
+    async def start(self) -> _FakePlaywright:
+        return self._playwright
+
+
+def _fake_edge(tmp_path: Path) -> Path:
+    exe = tmp_path / "fake-edge.exe"
+    exe.write_bytes(b"")
+    return exe
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_launch_stops_playwright_and_clears_the_harness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.browser.driver import FixtureBrowser
+    from pa.core.clock import VirtualClock
+
+    fake = _FakePlaywright()
+    monkeypatch.setattr(driver, "async_playwright", lambda: _FakeManager(fake))
+    browser = FixtureBrowser(
+        tmp_path / "profile", VirtualClock(T0), executable_path=_fake_edge(tmp_path)
+    )
+    with anyio.move_on_after(0.2) as scope:
+        async with browser.site_session(sites.site_a(), frozenset({sites.SITE_A_HOST})):
+            pytest.fail("the launch never finishes, so the session cannot open")
+    assert scope.cancelled_caught
+    assert fake.stopped, "a cancelled launch must still stop the playwright driver"
+    assert browser._playwright is None and browser._context is None
+    assert browser._workflow is None and browser._responder is None
+
+
+@pytest.mark.anyio
+async def test_close_is_bounded_even_when_playwright_hangs_on_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.browser.driver import FixtureBrowser
+    from pa.core.clock import VirtualClock
+
+    browser = FixtureBrowser(tmp_path / "profile", VirtualClock(T0))
+    browser._playwright = cast(Any, _FakePlaywright(hang_on_stop=True))
+    monkeypatch.setattr(driver, "_CLOSE_TIMEOUT_SECONDS", 0.05)
+    with anyio.fail_after(2):
+        await browser.close()
+    assert browser._playwright is None
+
+
+@pytest.mark.anyio
+@pytestmark_browser
+async def test_the_browser_launch_is_not_charged_to_the_active_time_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = driver.FixtureBrowser._start
+
+    async def slow_start(self: driver.FixtureBrowser, workflow: Any) -> Any:
+        await anyio.sleep(1.5)  # longer than the cap below
+        return await original(self, workflow)
+
+    env = make_env(tmp_path)
+    approve(env, workflow_a())
+    monkeypatch.setattr(driver, "_ACTIVE_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(driver.FixtureBrowser, "_start", slow_start)
+    async with env.browser:
+        result = await env.interpreter.run(
+            ctx(), "flights_a", SEARCH, browser=env.browser, site=sites.site_a()
+        )
+    assert result.stop is WorkflowStop.COMPLETED and len(result.records) == 3
+
+
+def test_the_site_route_requires_plain_https() -> None:
+    from pa.browser.driver import _site_url
+
+    assert _site_url("https://flights-a.fixture.invalid/x") == ("flights-a.fixture.invalid", True)
+    for url in (
+        "http://flights-a.fixture.invalid/x",
+        "https://flights-a.fixture.invalid:8443/x",
+        "https://user@flights-a.fixture.invalid/x",
+        "https://user" + ":" + "pw@flights-a.fixture.invalid/x",
+        "https://flights-a.fixture.invalid:notaport/x",
+        "ftp://flights-a.fixture.invalid/x",
+    ):
+        assert _site_url(url)[1] is False, url

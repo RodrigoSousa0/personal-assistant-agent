@@ -7,6 +7,8 @@ shown with step and navigation counts, which are deterministic.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,7 @@ from pa.browser.fixtures import sites
 from pa.browser.flights import rank_offers
 from pa.core.models import FlightOption
 from pa.core.results import ErrorCategory, PaError
+from pa.workflows import interpreter as interpreter_module
 from pa.workflows.model import (
     EffectKind,
     FingerprintState,
@@ -129,7 +132,7 @@ async def test_renamed_primary_label_uses_a_lower_rung_and_records_drift_without
     assert baseline.stop is WorkflowStop.COMPLETED and baseline.drift_steps == ()
     assert baseline.rung_hits[0] == len(baseline.steps) - 1  # goto has no ladder
     decline = varied.steps[1]
-    assert decline.via == "cookie_decline" and decline.rung == 1
+    assert decline.via == "cookie_decline" and decline.via_version == 2 and decline.rung == 1
     assert decline.fingerprint is FingerprintState.DRIFT
     assert varied.stop is WorkflowStop.COMPLETED and varied.failure is None
     assert varied.drift_steps == (1,) and varied.rung_hits[1] == 1
@@ -239,7 +242,7 @@ async def test_a_fragment_cannot_widen_what_the_parent_approved(tmp_path: Path) 
     )
     async with env.browser:
         approve(env, wider)
-        approve(env, workflow_c())
+        approve(env, workflow_c(fragment=wider))  # pinned to the wider fragment on purpose
         with pytest.raises(PaError) as refused:
             await run(env, workflow_c(), sites.site_c())
     assert refused.value.category is ErrorCategory.PERMISSION_DENIED
@@ -267,3 +270,66 @@ async def test_runs_use_the_typed_inputs_not_the_model_values(tmp_path: Path) ->
                 ctx(), a.workflow_id, forged, browser=env.browser, site=sites.site_a()
             )
     assert refused.value.category is ErrorCategory.INVALID_INPUT
+
+
+async def test_timestamps_that_overflow_on_conversion_drop_the_row_and_the_run_completes(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    async with env.browser:
+        a, _ = await publish(env, workflow_a(), sites.site_a())
+        result = await run(env, a, sites.site_a(sites.a_overflow_rows()))
+    assert result.stop is WorkflowStop.COMPLETED and result.failure is None
+    assert [o.offer_id for o in result.records] == ["FX-101", "FX-102", "FX-103"]
+    assert result.records_dropped == 2
+    assert set(result.dropped_fields) == {"departure_at", "arrival_at"}
+
+
+async def test_an_arithmetic_error_while_building_one_row_drops_only_that_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = interpreter_module.build_flight_option
+    calls: list[None] = []
+
+    def flaky(
+        raw: Mapping[str, str | None], *, observed_at: datetime, page_url: str
+    ) -> FlightOption:
+        calls.append(None)
+        if len(calls) == 2:
+            raise OverflowError("date value out of range")
+        return real(raw, observed_at=observed_at, page_url=page_url)
+
+    env = make_env(tmp_path)
+    async with env.browser:
+        a, _ = await publish(env, workflow_a(), sites.site_a())
+        monkeypatch.setattr(interpreter_module, "build_flight_option", flaky)
+        calls.clear()
+        result = await run(env, a, sites.site_a())
+    assert result.stop is WorkflowStop.COMPLETED
+    assert [o.offer_id for o in result.records] == ["FX-101", "FX-103"]
+    assert result.records_dropped == 1
+
+
+async def test_replacing_an_approved_fragment_without_reapproving_the_parent_is_refused(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    async with env.browser:
+        c, (fragment,) = await publish(
+            env, workflow_c(), sites.site_c(), fragments=(cookie_fragment(),)
+        )
+        before = len(env.workflows.runs(ctx(), "flights_c"))
+        newer = fragment.model_copy(
+            update={"version": fragment.version + 1, "parent_version": fragment.version}
+        )
+        approve(env, newer)  # a different approved procedure under the same fragment name
+        with pytest.raises(PaError) as refused:
+            await run(env, c, sites.site_c())
+        assert refused.value.category is ErrorCategory.STALE_REVISION
+        assert len(env.workflows.runs(ctx(), "flights_c")) == before
+        # Approving the parent again, pinned to the new fragment, is what makes it runnable.
+        repinned = workflow_c(version=c.version + 1, parent=c.version, fragment=newer)
+        approve(env, repinned)
+        result = await run(env, repinned, sites.site_c())
+    assert result.stop is WorkflowStop.COMPLETED
+    assert result.steps[1].via == "cookie_decline" and result.steps[1].via_version == newer.version

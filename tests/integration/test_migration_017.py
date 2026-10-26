@@ -82,6 +82,16 @@ def insert(conn: sqlite3.Connection, row: dict[str, object]) -> None:
     )
 
 
+def insert_approved(conn: sqlite3.Connection, workflow: Workflow, **changes: object) -> None:
+    """A row cannot enter approved; this is how a test gets one there without the store."""
+    insert(conn, row_for(workflow, **changes))
+    conn.execute(
+        "UPDATE workflows SET state = 'approved', approved_at = ? WHERE workflow_id = ?"
+        " AND version = ?",
+        (STAMP, workflow.workflow_id, workflow.version),
+    )
+
+
 def run_row(**changes: object) -> dict[str, object]:
     row: dict[str, object] = {
         "owner_id": OWNER,
@@ -202,6 +212,40 @@ def test_a_stored_version_cannot_be_edited(store: Store, column: str, value: obj
         insert(conn, row_for(workflow_a()))
     with pytest.raises(sqlite3.IntegrityError, match="immutable"), store.writer.transaction() as c:
         c.execute(f"UPDATE workflows SET {column} = ?", (value,))  # noqa: S608 - fixed names
+
+
+@pytest.mark.parametrize("state", ["approved", "retired"])
+def test_a_version_can_only_enter_as_a_candidate(store: Store, state: str) -> None:
+    changes: dict[str, object] = {"state": state}
+    changes |= {"approved_at": STAMP} if state == "approved" else {"retired_at": STAMP}
+    with (
+        pytest.raises(sqlite3.IntegrityError, match="candidate first"),
+        store.writer.transaction() as conn,
+    ):
+        insert(conn, row_for(workflow_a(), **changes))
+
+
+def test_only_an_unused_candidate_can_be_deleted(store: Store) -> None:
+    with store.writer.transaction() as conn:
+        insert(conn, row_for(workflow_a()))
+        insert(conn, row_for(workflow_a(version=2, parent=1)))
+        insert(conn, row_for(workflow_a(version=3, parent=2)))
+        conn.execute(
+            "UPDATE workflows SET state = 'approved', approved_at = ? WHERE version = 1", (STAMP,)
+        )
+        conn.execute(
+            "UPDATE workflows SET state = 'retired', retired_at = ? WHERE version = 2", (STAMP,)
+        )
+    for version in (1, 2):
+        with (
+            pytest.raises(sqlite3.IntegrityError, match="never deleted"),
+            store.writer.transaction() as conn,
+        ):
+            conn.execute("DELETE FROM workflows WHERE version = ?", (version,))
+    with store.writer.transaction() as conn:
+        conn.execute("DELETE FROM workflows WHERE version = 3")
+    with store.db.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM workflows").fetchone()[0] == 2
 
 
 def test_states_only_move_forward_and_times_are_set_once(store: Store) -> None:
@@ -443,11 +487,7 @@ def test_a_stored_definition_that_widens_its_hosts_is_refused_even_with_a_matchi
     from pa.core.canonical import payload_hash as hash_of
 
     with store.writer.transaction() as conn:
-        insert(
-            conn,
-            row_for(workflow_a(), state="approved", approved_at=STAMP)
-            | {"definition_json": text, "payload_hash": hash_of(data)},
-        )
+        insert_approved(conn, workflow_a(), definition_json=text, payload_hash=hash_of(data))
     with pytest.raises(PaError) as refused:
         workflows.load_runnable(ctx(), "flights_a")
     assert refused.value.category is ErrorCategory.PERMISSION_DENIED
@@ -457,7 +497,7 @@ def test_a_row_that_disagrees_with_its_definition_is_refused(
     store: Store, workflows: WorkflowStore
 ) -> None:
     with store.writer.transaction() as conn:
-        insert(conn, row_for(workflow_a(), state="approved", approved_at=STAMP, site_key="site_z"))
+        insert_approved(conn, workflow_a(), site_key="site_z")
     with pytest.raises(PaError) as refused:
         workflows.load_runnable(ctx(), "flights_a")
     assert refused.value.category is ErrorCategory.VERIFIER_FAILED

@@ -41,6 +41,23 @@ CREATE INDEX workflows_family ON workflows (owner_id, task_family, site_key, sta
 CREATE UNIQUE INDEX workflows_one_approved ON workflows (owner_id, workflow_id)
     WHERE state = 'approved';
 
+-- A version always enters as a candidate; approval is a later, owner-channel transition that the
+-- store performs against the stored hash. A row inserted already approved would skip that step.
+CREATE TRIGGER workflows_enter_as_candidate
+BEFORE INSERT ON workflows
+WHEN NEW.state <> 'candidate'
+BEGIN
+    SELECT RAISE(ABORT, 'a workflow version is stored as a candidate first');
+END;
+
+-- Approved and retired versions are the audit trail of what ran; only an unused candidate can go.
+CREATE TRIGGER workflows_keep_history
+BEFORE DELETE ON workflows
+WHEN OLD.state <> 'candidate'
+BEGIN
+    SELECT RAISE(ABORT, 'an approved or retired workflow version is never deleted');
+END;
+
 CREATE TRIGGER workflows_identity_immutable
 BEFORE UPDATE OF owner_id, workflow_id, version, role, task_family, site_key, definition_json,
     payload_hash, parent_version, created_at ON workflows

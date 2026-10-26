@@ -62,6 +62,7 @@ from pa.workflows.model import (
     build_url,
     input_values,
     path_allowed,
+    sanitize_hosts,
     validate_workflow,
 )
 from pa.workflows.store import WorkflowStore
@@ -74,6 +75,7 @@ _FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*")
 class _Planned:
     step: Step
     via: str | None
+    via_version: int | None = None
 
 
 class _Run:
@@ -113,29 +115,45 @@ class WorkflowInterpreter:
         began = time.perf_counter()
         run = _Run()
         failure: Failure | None = None
-        page: Page | None = None
+        timed_out = False
         try:
-            with fail_after(browser.active_timeout_seconds):
-                page = await browser.open_site_page(site, frozenset(workflow.approved_hosts))
-                for position, planned in enumerate(plan):
-                    if await self._step(run, position, planned, workflow, values, page, browser):
-                        break
-                await self._settle(page, browser)
-                self._check_boundary(browser, workflow)
+            # The session starts the browser before the cap below, so 15 s covers steps only.
+            async with browser.site_session(site, frozenset(workflow.approved_hosts)) as page:
+                try:
+                    with fail_after(browser.active_timeout_seconds):
+                        for position, planned in enumerate(plan):
+                            if await self._step(
+                                run, position, planned, workflow, values, page, browser
+                            ):
+                                break
+                        await self._settle(page, browser)
+                        self._check_boundary(browser, workflow)
+                except TimeoutError:
+                    timed_out = True
+                    failure = Failure(
+                        category=ErrorCategory.BUDGET_EXHAUSTED, message="active-time cap reached"
+                    )
         except PaError as exc:
             failure = exc.failure
-        except TimeoutError:
-            failure = Failure(
-                category=ErrorCategory.BUDGET_EXHAUSTED, message="active-time cap reached"
-            )
+        if timed_out:
             await browser.close()
-        finally:
-            if page is not None:
-                await browser.close_site_page(page)
         elapsed = int((time.perf_counter() - began) * 1000)
-        result = self._result(
-            workflow, run, failure, browser, started, elapsed, now=self._clock.now()
-        )
+        try:
+            result = self._result(
+                workflow, run, failure, browser, started, elapsed, now=self._clock.now()
+            )
+        except ValidationError:
+            # Never let a malformed observation lose the run: record a typed failure instead.
+            result = self._result(
+                workflow,
+                _Run(),
+                Failure(category=ErrorCategory.VERIFIER_FAILED, message="run record was invalid"),
+                browser,
+                started,
+                elapsed,
+                now=self._clock.now(),
+                observed=False,
+            )
         self._store.record_run(ctx, result)
         return result
 
@@ -149,11 +167,18 @@ class WorkflowInterpreter:
             if not isinstance(step, UseStep):
                 plan.append(_Planned(step, None))
                 continue
-            fragment = validate_workflow(
-                self._store.load_runnable(
-                    ctx, step.sub_workflow_id, role=WorkflowRole.FRAGMENT
-                ).workflow
+            loaded = self._store.load_runnable(
+                ctx, step.sub_workflow_id, role=WorkflowRole.FRAGMENT
             )
+            if (
+                loaded.workflow.version != step.sub_workflow_version
+                or loaded.payload_hash != step.sub_payload_hash
+            ):
+                raise PaError(
+                    ErrorCategory.STALE_REVISION,
+                    "the approved fragment is not the version this workflow was approved with",
+                )
+            fragment = validate_workflow(loaded.workflow)
             if (
                 fragment.site_key != workflow.site_key
                 or fragment.input_schema != workflow.input_schema
@@ -163,7 +188,9 @@ class WorkflowInterpreter:
                 raise PaError(
                     ErrorCategory.PERMISSION_DENIED, "a fragment may not widen its parent"
                 )
-            plan.extend(_Planned(inner, fragment.workflow_id) for inner in fragment.steps)
+            plan.extend(
+                _Planned(inner, fragment.workflow_id, fragment.version) for inner in fragment.steps
+            )
         if len(plan) > MAX_STEPS:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "workflow exceeds the step limit")
         return plan
@@ -183,7 +210,9 @@ class WorkflowInterpreter:
         """Execute one step. Returns True when the run should stop (stop_before_effect)."""
         step = planned.step
         began = time.perf_counter()
-        outcome = StepOutcome(index=position, op=step.op, via=planned.via)
+        outcome = StepOutcome(
+            index=position, op=step.op, via=planned.via, via_version=planned.via_version
+        )
         timeout = browser.step_timeout_ms
         try:
             stop = False
@@ -357,7 +386,7 @@ class WorkflowInterpreter:
             worst = max(worst, used)
             try:
                 record = build_flight_option(raw, observed_at=self._clock.now(), page_url=page.url)
-            except (ValueError, ValidationError) as exc:
+            except (ValueError, ValidationError, ArithmeticError) as exc:
                 run.dropped += 1
                 run.dropped_fields.update(_bad_fields(exc))
                 continue
@@ -411,6 +440,7 @@ class WorkflowInterpreter:
         elapsed_ms: int,
         *,
         now: datetime,
+        observed: bool = True,
     ) -> WorkflowRunResult:
         failed = failure is not None
         stop = (
@@ -435,7 +465,7 @@ class WorkflowInterpreter:
                 "rung_hits": tuple(run.rung_hits),
                 "drift_steps": tuple(run.drift),
                 "navigations": browser.navigations,
-                "hosts_contacted": tuple(h for h in browser.hosts_seen if h),
+                "hosts_contacted": sanitize_hosts(browser.hosts_seen) if observed else (),
                 "started_at": started,
                 "finished_at": now,
                 "elapsed_ms": elapsed_ms,
@@ -497,10 +527,12 @@ async def _read_row(
     return raw, worst
 
 
-def _bad_fields(exc: ValueError) -> set[str]:
+def _bad_fields(exc: Exception) -> set[str]:
     """Names of the fields that made a row invalid. Names only: the values are not recorded."""
     if isinstance(exc, ValidationError):
         names = {str(err["loc"][-1]) for err in exc.errors() if err["loc"]}
+    elif isinstance(exc, ArithmeticError):
+        names = set()
     else:
         match = _FIELD_NAME.match(str(exc))
         names = {match.group(0)} if match else set()

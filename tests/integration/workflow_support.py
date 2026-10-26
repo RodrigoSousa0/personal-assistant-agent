@@ -236,7 +236,18 @@ def cookie_fragment(version: int = 1, parent: int | None = None) -> Workflow:
     )
 
 
-def workflow_c(version: int = 1, parent: int | None = None) -> Workflow:
+def use_step(fragment: Workflow) -> UseStep:
+    """A `use` step pinned to exactly this fragment version and payload."""
+    return UseStep(
+        sub_workflow_id=fragment.workflow_id,
+        sub_workflow_version=fragment.version,
+        sub_payload_hash=fragment.payload_hash,
+    )
+
+
+def workflow_c(
+    version: int = 1, parent: int | None = None, fragment: Workflow | None = None
+) -> Workflow:
     fields = (
         bind("offer_id", attribute="data-offer", on_container=True),
         bind("provider", css("td.carrier")),
@@ -263,7 +274,7 @@ def workflow_c(version: int = 1, parent: int | None = None) -> Workflow:
         outbound_fields=("arrival_airport", "departure_airport", "outbound_date"),
         steps=(
             GotoStep(host=SITE_C_HOST, path_template=template),
-            UseStep(sub_workflow_id="cookie_decline"),
+            use_step(fragment or cookie_fragment()),
             WaitForStep(
                 postcondition=Postcondition(
                     kind=PostconditionKind.VISIBLE,
@@ -308,13 +319,17 @@ def approve(env: Env, workflow: Workflow, owner: OwnerId = OWNER) -> Workflow:
     return workflow
 
 
-def _pinned(workflow: Workflow, observed: list[str | None]) -> Workflow:
-    """The same workflow at the next version with the observed fingerprints filled in."""
+def _pinned(
+    workflow: Workflow, observed: list[str | None], fragments: tuple[Workflow, ...] = ()
+) -> Workflow:
+    """The same workflow at the next version with the observed fingerprints filled in, and each
+    `use` step pinned to the fragment version that is approved alongside it."""
     steps = []
     queue = iter(observed)
+    by_id = {f.workflow_id: f for f in fragments}
     for step in workflow.steps:
         if isinstance(step, UseStep):
-            steps.append(step)
+            steps.append(use_step(by_id[step.sub_workflow_id]) if by_id else step)
             continue
         digest = next(queue)
         if digest is not None and hasattr(step, "fingerprint"):
@@ -354,7 +369,7 @@ def pin_from(
         seen.setdefault(outcome.via, []).append(outcome.observed_fingerprint)
     # `use` expands in place, so the parent's own steps are the outcomes with no `via`.
     pinned_fragments = tuple(_pinned(f, seen.get(f.workflow_id, [])) for f in fragments)
-    pinned = _pinned(workflow, seen.get(None, []))
+    pinned = _pinned(workflow, seen.get(None, []), pinned_fragments)
     for fragment in pinned_fragments:
         approve(env, fragment)
     approve(env, pinned)

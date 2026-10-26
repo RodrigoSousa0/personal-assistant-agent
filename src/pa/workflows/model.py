@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping
-from datetime import date, datetime
+from collections.abc import Iterable, Mapping
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 from urllib.parse import quote
@@ -83,7 +83,13 @@ Constant = Annotated[str, Field(min_length=1, max_length=80), AfterValidator(_cl
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 FieldName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 _LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
-Host = Annotated[str, Field(max_length=100, pattern=rf"^{_LABEL}(\.{_LABEL})+$")]
+_HOST_PATTERN = rf"^{_LABEL}(\.{_LABEL})+$"
+Host = Annotated[str, Field(max_length=100, pattern=_HOST_PATTERN)]
+INVALID_HOST = "invalid-host"  # stands for any contacted name that is not a plain hostname
+SeenHost = Annotated[
+    str, Field(max_length=100, pattern=rf"^({_LABEL}(\.{_LABEL})+|{INVALID_HOST})$")
+]
+MAX_SEEN_HOSTS = 16
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]{0,39})\}")
 _TEMPLATE_SHAPE = re.compile(r"^/[A-Za-z0-9._~/-]*(\?[A-Za-z0-9._~=&-]*)?$")
 
@@ -274,6 +280,10 @@ class AssertStep(Record):
 class UseStep(Record):
     op: Literal["use"] = "use"
     sub_workflow_id: Identifier
+    # The approval of the parent covers exactly this fragment version and payload: a newer
+    # fragment version is a different procedure and needs the parent approved again.
+    sub_workflow_version: Annotated[int, Field(ge=1, le=10_000, strict=True)]
+    sub_payload_hash: Sha256
 
 
 class StopBeforeEffectStep(Record):
@@ -490,11 +500,26 @@ def _digits(raw: Mapping[str, str | None], name: str) -> int:
 def _instant(raw: Mapping[str, str | None], name: str) -> datetime:
     try:
         parsed = datetime.fromisoformat((raw.get(name) or "").strip())
-    except ValueError:
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError(f"{name} has no zone")
+        # Year 1 or 9999 with an offset overflows on conversion: that is a bad row, not a crash.
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        raise ValueError(f"{name} is outside the supported range") from None
+    except ValueError as exc:
+        if str(exc).startswith(name):
+            raise
         raise ValueError(f"{name} is not an ISO instant") from None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError(f"{name} has no zone")
-    return parsed
+
+
+def sanitize_hosts(hosts: Iterable[str]) -> tuple[str, ...]:
+    """Contacted names as the run record may hold them: plain hostnames kept, anything else
+    (localhost, an IPv6 literal, an empty name) collapsed to one token. Names only, capped."""
+    kept = {
+        host if len(host) <= 100 and re.fullmatch(_HOST_PATTERN, host) else INVALID_HOST
+        for host in hosts
+    }
+    return tuple(sorted(kept))[:MAX_SEEN_HOSTS]
 
 
 def build_flight_option(
@@ -554,6 +579,7 @@ class StepOutcome(Record):
         "stop_before_effect",
     ]
     via: Identifier | None = None  # the fragment this step ran as part of
+    via_version: Annotated[int, Field(ge=1, strict=True)] | None = None
     rung: Annotated[int, Field(ge=0, lt=RUNG_COUNT, strict=True)] | None = None
     rungs_tried: Annotated[int, Field(ge=0, le=RUNG_COUNT, strict=True)] = 0
     fingerprint: FingerprintState = FingerprintState.NOT_APPLICABLE
@@ -581,7 +607,7 @@ class WorkflowRunResult(Record):
     ) * RUNG_COUNT
     drift_steps: tuple[NonNegativeInt, ...] = ()
     navigations: NonNegativeInt = 0
-    hosts_contacted: tuple[Host, ...] = ()
+    hosts_contacted: Annotated[tuple[SeenHost, ...], Field(max_length=MAX_SEEN_HOSTS)] = ()
     model_calls: Literal[0] = 0
     started_at: UtcDatetime
     finished_at: UtcDatetime

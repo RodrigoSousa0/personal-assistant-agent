@@ -296,3 +296,26 @@ def a_bad_rows() -> Replacements:
         .replace('datetime="2026-12-20T09:15:00+01:00"', 'datetime="2026-12-20T09:15:00"')
     )
     return (("<!--more-->", "\n".join((float_price, no_currency, naive))),)
+
+
+# Requests to names that are not plain hostnames: a loopback name and an IPv6 literal.
+SCRIPT_FETCH_LOCALHOST: Replacements = (
+    ("<!--script-->", "<script>fetch('http://localhost/')</script>"),
+)
+SCRIPT_FETCH_IPV6: Replacements = (("<!--script-->", "<script>fetch('http://[::1]/')</script>"),)
+
+
+def a_overflow_rows() -> Replacements:
+    """Two rows whose timestamps overflow once converted to UTC: year 1 and year 9999."""
+    good = OFFERS_AB[0]
+    early = (
+        _a_row(good)
+        .replace('data-offer-id="FX-101"', 'data-offer-id="BAD-4"')
+        .replace('datetime="2026-12-20T09:15:00+01:00"', 'datetime="0001-01-01T00:00:00+05:00"')
+    )
+    late = (
+        _a_row(good)
+        .replace('data-offer-id="FX-101"', 'data-offer-id="BAD-5"')
+        .replace('datetime="2026-12-20T10:55:00+00:00"', 'datetime="9999-12-31T23:59:59-05:00"')
+    )
+    return (("<!--more-->", "\n".join((early, late))),)
