@@ -180,10 +180,35 @@ status = "fixture_done"
 code = ["src/pa/ops/d5_fixture.py"]
 tests = ["tests/integration/test_assistant_workflows.py"]
 
-[tasks."D5.6"]
-decision = "docs/decisions/AD-25-learned-workflows.md"
-status = "later"
-gap = "learned workflows (discover, distill, approve, replay, refine) after the foundation and the D4 RAG upgrade"
+[tasks."D4.8"]
+decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
+status = "not_started"
+gap = "retrieval core: corpus model, structure-aware chunker, deterministic contextual headers, ingestion scan, corpus-scoped lexical retrieval with RRF-ready ranking"
+
+[tasks."D4.9"]
+decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
+status = "not_started"
+gap = "dense lane (nomic-embed-text, exact cosine, index generations) and RRF fusion; ID-based retrieval evaluation with Ragas export; needs the numpy decision"
+
+[tasks."D5.6a"]
+decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
+status = "not_started"
+gap = "workflow store, closed-step interpreter, route-first steps, locator ladders, model-free replay on three synthetic travel sites"
+
+[tasks."D5.6b"]
+decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
+status = "not_started"
+gap = "discovery trace recording, distill with a quarantined labeller, owner approval, workflow-memory retrieval and the cheapest-first ladder"
+
+[tasks."D5.6c"]
+decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
+status = "not_started"
+gap = "honing on snapshots, drift healing of changed regions, signal-driven refinement and the curator"
+
+[tasks."D5.7"]
+decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
+status = "not_started"
+gap = "registered web reference index: bounded crawl of owner-registered sites, reference corpus with time to live and change detection"
 
 [tasks."D6.1"]
 status = "fixture_done"

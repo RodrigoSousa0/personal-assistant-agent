@@ -10,6 +10,11 @@
 - **Context:** [plan review, sections 9–10](../delivery/plan-review-2026-10-26.md). The idea is
   close to Hermes Agent's skills learned from experience, adapted to this project's trust model.
 
+**Refined by [AD-26](AD-26-retrieval-and-workflow-memory.md):** workflows are found by retrieval
+from a `workflow` corpus (Agent Workflow Memory), prefer URL routes over click sequences (WALT),
+are read by a quarantined extractor so page text never changes control flow (CaMeL), and are
+honed on snapshots before approval (SkillWeaver). Backlog items D5.6a–c.
+
 ## Decision
 
 1. **A workflow is data.** It is a versioned record of steps from a closed list. Each workflow
