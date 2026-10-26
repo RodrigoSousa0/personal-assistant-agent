@@ -1,0 +1,50 @@
+"""Role cards stay inside the shared budget rules and agree with the prompt text they version."""
+
+from __future__ import annotations
+
+import pytest
+
+from pa.agents import runtime
+from pa.agents.context_budget import TRIAGE_BUDGET
+from pa.agents.roles import ORCHESTRATOR, ROLE_CARDS, SPECIALIST, RoleCard, RoleName
+from pa.core.models import EpisodeBudget
+from pa.ingest import triage_prompt
+from pa.skills import learning
+
+
+def test_every_role_has_exactly_one_card() -> None:
+    assert set(ROLE_CARDS) == set(RoleName)
+    assert all(card.role is name for name, card in ROLE_CARDS.items())
+
+
+@pytest.mark.parametrize("card", ROLE_CARDS.values(), ids=lambda c: c.role.value)
+def test_card_respects_budget_rules(card: RoleCard) -> None:
+    # Measured on qwen3.5: thinking on spent the output budget before any JSON (docs/probes).
+    assert card.thinking is False
+    assert 1 <= card.max_output_tokens <= TRIAGE_BUDGET.output_tokens
+    assert 1 <= card.request_limit <= EpisodeBudget.model_fields["max_calls"].default
+    assert card.tool_calls_limit >= 0
+    settings = card.settings(timeout_s=30)
+    assert settings.get("max_retries") == 0  # no hidden retries in the model path
+    assert settings.get("thinking") is False
+
+
+def test_tool_free_roles_get_no_tool_allowance() -> None:
+    for card in ROLE_CARDS.values():
+        limits = card.usage_limits()
+        assert limits.request_limit == card.request_limit
+        if card.tool_calls_limit == 0:
+            assert limits.tool_calls_limit is None
+
+
+def test_nested_roles_fit_one_episode_together() -> None:
+    episode_calls = EpisodeBudget.model_fields["max_calls"].default
+    assert ORCHESTRATOR.request_limit + SPECIALIST.request_limit <= episode_calls
+
+
+def test_prompt_versions_match_the_text_owners() -> None:
+    assert ROLE_CARDS[RoleName.TRIAGE].prompt_version == triage_prompt.PROMPT_VERSION
+    assert ROLE_CARDS[RoleName.SKILL_AUTHOR].prompt_version == learning.PROMPT_VERSION
+    # runtime.py owns the orchestrator and specialist text; it is versioned through the cards.
+    assert runtime.ORCHESTRATOR is ORCHESTRATOR
+    assert runtime.SPECIALIST is SPECIALIST

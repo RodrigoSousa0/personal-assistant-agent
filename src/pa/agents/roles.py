@@ -1,0 +1,90 @@
+"""Role cards: one declarative record per model role (plan review 26 October, sections 5-6).
+
+A plan change to a role's prompt version, thinking setting, output size or call limits edits one
+card here, and `tests/unit/test_role_cards.py` checks every card against the shared budget rules.
+Cards hold tunables only. Identity, permissions, validation and receipts stay in code, and a
+card grants no capability: the tools a role may call are still wired where the agent is built.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from pydantic_ai import ModelSettings
+from pydantic_ai.usage import UsageLimits
+
+from pa.agents.context_budget import TRIAGE_BUDGET
+from pa.agents.llm import role_settings
+
+
+class RoleName(StrEnum):
+    TRIAGE = "triage"
+    ORCHESTRATOR = "orchestrator"
+    SPECIALIST = "specialist"
+    SKILL_AUTHOR = "skill_author"
+
+
+@dataclass(frozen=True, slots=True)
+class RoleCard:
+    role: RoleName
+    purpose: str
+    # The version of the role's prompt text. Modules that own the text keep their own constant
+    # next to it; the test fails when the two drift apart.
+    prompt_version: str
+    thinking: bool
+    max_output_tokens: int
+    request_limit: int
+    tool_calls_limit: int  # 0: the role is tool-free
+
+    def settings(self, *, timeout_s: float) -> ModelSettings:
+        return role_settings(
+            thinking=self.thinking, max_tokens=self.max_output_tokens, timeout_s=timeout_s
+        )
+
+    def usage_limits(self) -> UsageLimits:
+        if self.tool_calls_limit == 0:
+            return UsageLimits(request_limit=self.request_limit)
+        return UsageLimits(request_limit=self.request_limit, tool_calls_limit=self.tool_calls_limit)
+
+
+TRIAGE = RoleCard(
+    role=RoleName.TRIAGE,
+    purpose="Tool-free extraction of obligation candidates from one source window.",
+    prompt_version="triage-v1.1",
+    thinking=False,  # thinking on spent the output budget before any JSON (docs/probes)
+    max_output_tokens=TRIAGE_BUDGET.output_tokens,
+    request_limit=1,  # one call per attempt; repairs are separate attempts under the budget
+    tool_calls_limit=0,
+)
+ORCHESTRATOR = RoleCard(
+    role=RoleName.ORCHESTRATOR,
+    purpose="Delegates one pinned preparation to the specialist; holds no read tools itself.",
+    prompt_version="orchestrator-v1",
+    thinking=False,
+    max_output_tokens=256,
+    request_limit=2,
+    tool_calls_limit=1,
+)
+SPECIALIST = RoleCard(
+    role=RoleName.SPECIALIST,
+    purpose="Prepares the next step with narrow read-only tools over a pinned snapshot.",
+    prompt_version="specialist-v1",
+    thinking=False,
+    max_output_tokens=768,
+    request_limit=6,
+    tool_calls_limit=4,
+)
+SKILL_AUTHOR = RoleCard(
+    role=RoleName.SKILL_AUTHOR,
+    purpose="Tool-free proposal of a personal procedure body from verified lessons.",
+    prompt_version="skill-learning-v1",
+    thinking=False,
+    max_output_tokens=512,
+    request_limit=1,
+    tool_calls_limit=0,
+)
+
+ROLE_CARDS: dict[RoleName, RoleCard] = {
+    card.role: card for card in (TRIAGE, ORCHESTRATOR, SPECIALIST, SKILL_AUTHOR)
+}

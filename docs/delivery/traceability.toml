@@ -1,0 +1,311 @@
+# Plan-to-code traceability map (plan review 26 October 2026, section 5).
+#
+# One [tasks."<ID>"] table for every backlog task in docs/plan/implementation-backlog.md, plus
+# tasks that an adopted decision added before the plan bundle was synchronized (`decision`).
+# `tests/unit/test_traceability.py` fails when a backlog task is missing, a listed path no longer
+# exists, or a status is unknown. When the plan changes, this file names the code and tests the
+# changed task touches; when code moves, the test names the stale entry.
+#
+# status:
+#   fixture_done  - implemented and verified on synthetic fixtures; live/owner gates may remain
+#   partial       - some acceptance evidence exists; `gap` says what is missing
+#   not_started   - no implementation yet; `gap` says what is needed
+#   owner_gate    - needs Rodrigo's or Andrei's accounts, device, GPU or human sign-off
+#   later         - deliberately after another package or gate (`gap` says which)
+
+[tasks."D1.1"]
+status = "partial"
+code = ["src/pa/ops/doctor.py"]
+tests = ["tests/unit/test_doctor.py"]
+gap = "gate report and recost after the remaining D1 items"
+
+[tasks."D1.2"]
+status = "fixture_done"
+code = ["src/pa/agents/llm.py", "src/pa/mcp_servers/context.py"]
+tests = ["tests/contract/test_mcp_smoke.py", "tests/unit/test_agent_smoke.py", "tests/local/test_ollama_live.py"]
+
+[tasks."D1.3"]
+status = "partial"
+code = ["src/pa/ops/probes.py"]
+tests = ["tests/unit/test_probes.py"]
+gap = "vision samples, 4k/8k comparison, embedding model comparison for the dense lane (GPU)"
+
+[tasks."D1.4"]
+status = "owner_gate"
+gap = "read-only live probes need Rodrigo's accounts (WhatsApp test number, Gmail/Calendar OAuth)"
+
+[tasks."D1.5"]
+status = "partial"
+code = ["src/pa/ops/storage.py", "src/pa/ops/secrets.py"]
+tests = ["tests/unit/test_storage_guard.py", "tests/unit/test_secrets.py"]
+gap = "encryption at rest and data-directory ACL on Rodrigo's device"
+
+[tasks."D1.6"]
+status = "owner_gate"
+gap = "sanitized gate report; human capacity is Rodrigo's to record"
+
+[tasks."D2.1"]
+status = "fixture_done"
+code = ["src/pa/app.py", "src/pa/__main__.py"]
+tests = ["tests/integration/test_clean_fixture_start.py"]
+
+[tasks."D2.2"]
+status = "fixture_done"
+code = ["src/pa/core/models.py", "src/pa/core/canonical.py", "src/pa/core/ids.py", "src/pa/core/results.py", "src/pa/core/clock.py"]
+tests = ["tests/unit/test_contracts.py", "tests/unit/test_identity_scope.py"]
+
+[tasks."D2.3"]
+status = "fixture_done"
+code = ["src/pa/db/connection.py", "src/pa/db/writer.py", "src/pa/db/repositories.py", "src/pa/db/jobs.py", "src/pa/db/store.py"]
+tests = ["tests/integration/test_store.py", "tests/integration/test_job_queue.py"]
+
+[tasks."D2.4"]
+status = "partial"
+code = ["src/pa/ops/storage.py", "src/pa/ops/secrets.py", "src/pa/db/retention.py"]
+tests = ["tests/integration/test_retention_smoke.py", "tests/unit/test_storage_guard.py"]
+gap = "restore/recovery fencing (plan 24.7, H-10); personal admission is an owner gate"
+
+[tasks."D2.5"]
+status = "fixture_done"
+code = ["src/pa/core/clock.py", "src/pa/ops/engine.py", "src/pa/ops/fixture.py"]
+tests = ["tests/unit/test_fixture_clock.py", "tests/unit/test_engine.py"]
+
+[tasks."D2.6"]
+status = "owner_gate"
+tests = ["tests/unit/test_contracts.py"]
+gap = "joint contract/schema review with Andrei; CI is green on both operating systems"
+
+[tasks."D3.1"]
+status = "not_started"
+gap = "provider staging, sync batches, query-scoped cursors, atomic publication, competing-batch recovery"
+
+[tasks."D3.2"]
+status = "partial"
+code = ["src/pa/connectors/base.py", "src/pa/connectors/fixture_chat.py", "src/pa/ingest/windows.py"]
+tests = ["tests/contract/test_fixture_chat.py", "tests/unit/test_windows.py"]
+gap = "WhatsApp bridge adapter seam against a fake (reconnect, edits/deletes, history); live pairing is an owner gate"
+
+[tasks."D3.3"]
+status = "not_started"
+gap = "Gmail read adapter against a fake API: history, catch-up, expired-history rebuild"
+
+[tasks."D3.4"]
+status = "not_started"
+gap = "Calendar adapter against a fake: sync token, recurrence and occurrence identity, ETag, availability"
+
+[tasks."D3.5"]
+status = "partial"
+code = ["src/pa/channel/owner_router.py", "src/pa/channel/commands.py"]
+tests = ["tests/unit/test_owner_router.py", "tests/integration/test_gateway_owner_channel.py"]
+gap = "execution of /status /tasks /why /pause /resume"
+
+[tasks."D3.6"]
+status = "later"
+gap = "after D6 and the live source gates"
+
+[tasks."D4.1"]
+status = "fixture_done"
+code = ["src/pa/ingest/triage.py", "src/pa/ingest/triage_job.py", "src/pa/ingest/triage_prompt.py", "src/pa/agents/roles.py"]
+tests = ["tests/integration/test_triage_job.py", "tests/unit/test_triage_prompt.py", "tests/unit/test_role_cards.py", "tests/local/test_triage_live.py"]
+
+[tasks."D4.2"]
+status = "fixture_done"
+code = ["src/pa/memory/identity.py", "src/pa/memory/facts.py", "src/pa/memory/temporal.py", "src/pa/memory/predicates.py"]
+tests = ["tests/integration/test_temporal_facts.py", "tests/integration/test_identity_service.py", "tests/integration/test_predicate_contracts.py"]
+
+[tasks."D4.3"]
+status = "fixture_done"
+code = ["src/pa/obligations/service.py", "src/pa/db/obligations.py"]
+tests = ["tests/integration/test_obligation_service.py", "tests/unit/test_obligation_rules.py"]
+
+[tasks."D4.4"]
+status = "partial"
+code = ["src/pa/memory/retrieval.py", "src/pa/memory/evidence.py", "src/pa/agents/context_builder.py", "src/pa/agents/prompt_compiler.py", "src/pa/agents/output_gate.py"]
+tests = ["tests/integration/test_retrieval.py", "tests/unit/test_retrieval_contracts.py", "tests/integration/test_context_builder.py", "tests/unit/test_prompt_compiler.py", "tests/integration/test_output_gate.py", "tests/local/test_context_admission.py"]
+gap = "RAG upgrade (plan review section 3): chunking with contextual headers, ingestion scan, dense lane + RRF behind a profile, evaluation harness"
+
+[tasks."D4.5"]
+status = "fixture_done"
+code = ["src/pa/memory/feedback.py", "src/pa/memory/core_projection.py", "src/pa/obligations/preparations.py"]
+tests = ["tests/integration/test_feedback.py", "tests/integration/test_core_projection.py", "tests/integration/test_preparations.py"]
+
+[tasks."D4.6"]
+status = "fixture_done"
+code = ["src/pa/ops/d4_fixture.py"]
+tests = ["tests/integration/test_d4_demo.py"]
+
+[tasks."D4.7"]
+status = "fixture_done"
+code = ["src/pa/obligations/planning.py"]
+tests = ["tests/unit/test_schedule_repair.py"]
+
+[tasks."D5.1"]
+status = "fixture_done"
+code = ["src/pa/agents/runtime.py", "src/pa/agents/role_tools.py", "src/pa/mcp_servers/context.py"]
+tests = ["tests/integration/test_required_specialist_reads.py", "tests/contract/test_context_mcp.py", "tests/local/test_specialist_live.py"]
+
+[tasks."D5.2"]
+status = "fixture_done"
+code = ["src/pa/browser/driver.py"]
+tests = ["tests/policy/test_browser_boundaries.py", "tests/contract/test_browser_search.py"]
+
+[tasks."D5.3"]
+status = "fixture_done"
+code = ["src/pa/browser/flights.py", "src/pa/agents/research.py"]
+tests = ["tests/contract/test_browser_search.py", "tests/unit/test_d5_contracts.py"]
+
+[tasks."D5.4"]
+status = "owner_gate"
+code = ["src/pa/browser/leho.py"]
+gap = "one permitted live read-only site smoke; Leho needs Rodrigo's session"
+
+[tasks."D5.5"]
+status = "fixture_done"
+code = ["src/pa/ops/d5_fixture.py"]
+tests = ["tests/integration/test_assistant_workflows.py"]
+
+[tasks."D5.6"]
+decision = "docs/decisions/AD-25-learned-workflows.md"
+status = "later"
+gap = "learned workflows (discover, distill, approve, replay, refine) after the foundation and the D4 RAG upgrade"
+
+[tasks."D6.1"]
+status = "fixture_done"
+code = ["src/pa/actions/policy.py", "src/pa/actions/proposals.py"]
+tests = ["tests/unit/test_action_policy.py"]
+
+[tasks."D6.2"]
+status = "fixture_done"
+code = ["src/pa/actions/approvals.py", "src/pa/channel/previews.py"]
+tests = ["tests/integration/test_gateway_approvals.py", "tests/unit/test_previews.py"]
+
+[tasks."D6.3"]
+status = "fixture_done"
+code = ["src/pa/actions/outbox.py", "src/pa/actions/adapters.py"]
+tests = ["tests/integration/test_gateway_dispatch.py", "tests/unit/test_effect_adapters.py"]
+
+[tasks."D6.4"]
+status = "partial"
+code = ["src/pa/actions/receipts.py"]
+tests = ["tests/integration/test_receipt_closure.py"]
+gap = "conditional Calendar readback needs the D3.4 adapter; real adapters are owner-gated"
+
+[tasks."D6.5"]
+status = "fixture_done"
+code = ["src/pa/obligations/reminders.py", "src/pa/channel/notifications.py"]
+tests = ["tests/integration/test_gateway_reminders.py", "tests/unit/test_reminder_policy.py"]
+
+[tasks."D7.1"]
+status = "fixture_done"
+code = ["src/pa/skills/registry.py", "src/pa/skills/context.py", "src/pa/skills/importer.py", "src/pa/skills/skillmd.py"]
+tests = ["tests/integration/test_skill_registry.py", "tests/unit/test_skill_context.py", "tests/unit/test_skill_import_format.py"]
+
+[tasks."D7.2"]
+status = "fixture_done"
+code = ["src/pa/skills/learning.py", "src/pa/agents/roles.py"]
+tests = ["tests/integration/test_skill_learning.py", "tests/unit/test_role_cards.py"]
+
+[tasks."D7.3"]
+status = "partial"
+code = ["src/pa/skills/validation.py"]
+tests = ["tests/policy/test_skill_boundaries.py"]
+gap = "independent paired promotion cases come from D8"
+
+[tasks."D7.4"]
+status = "fixture_done"
+code = ["src/pa/skills/registry.py"]
+tests = ["tests/integration/test_skill_registry.py"]
+
+[tasks."D7.5"]
+status = "fixture_done"
+code = ["src/pa/skills/selection.py"]
+tests = ["tests/unit/test_skill_procedure.py"]
+
+[tasks."D8.1"]
+status = "fixture_done"
+code = ["src/pa/evaluation/manifest.py", "src/pa/evaluation/splits.py"]
+tests = ["tests/unit/test_eval_manifest.py", "tests/unit/test_eval_splits.py"]
+
+[tasks."D8.2"]
+status = "partial"
+code = ["src/pa/evaluation/harness.py"]
+tests = ["tests/integration/test_eval_harness.py"]
+gap = "split-specific synthetic month timelines; four development cases exist"
+
+[tasks."D8.3"]
+status = "partial"
+code = ["src/pa/evaluation/verifiers.py", "src/pa/evaluation/gold.py"]
+tests = ["tests/unit/test_eval_verifiers.py", "tests/unit/test_eval_gold_custody.py"]
+gap = "hidden gold is authored by the gold custodian outside this repository"
+
+[tasks."D8.4"]
+status = "fixture_done"
+code = ["src/pa/evaluation/clock.py", "src/pa/evaluation/provenance.py"]
+tests = ["tests/unit/test_eval_clock.py", "tests/unit/test_eval_provenance.py"]
+
+[tasks."D8.5"]
+status = "not_started"
+gap = "freeze 16/12/12/40 case families and content hashes"
+
+[tasks."D9.1"]
+status = "fixture_done"
+code = ["src/pa/evaluation/metrics.py"]
+tests = ["tests/unit/test_eval_metrics.py"]
+
+[tasks."D9.2"]
+status = "later"
+gap = "pilot run after D8.5"
+
+[tasks."D9.3"]
+status = "later"
+gap = "final matrix after the pilot and the readiness gate"
+
+[tasks."D9.4"]
+status = "partial"
+code = ["src/pa/evaluation/analysis.py"]
+gap = "runs on real pilot/final results"
+
+[tasks."D9.5"]
+status = "partial"
+code = ["src/pa/evaluation/report.py"]
+gap = "runs on real pilot/final results"
+
+[tasks."D10.1"]
+status = "partial"
+tests = ["tests/unit/test_finetune_dataset.py", "tests/unit/test_finetune_scripts.py"]
+gap = "parent/precision/converter selection; waits for the foundation (Rodrigo, 26 Oct)"
+
+[tasks."D10.2"]
+status = "later"
+gap = "GPU training smoke needs Rodrigo's go-ahead and downloads"
+
+[tasks."D10.3"]
+status = "later"
+tests = ["tests/unit/test_finetune_parity.py"]
+gap = "export/reload after D10.2"
+
+[tasks."D10.4"]
+status = "later"
+gap = "comparison after D10.3"
+
+[tasks."D11.1"]
+status = "partial"
+code = ["src/pa/db/retention.py"]
+tests = ["tests/integration/test_erasure_followups.py"]
+gap = "backup/restore authority and startup reconciliation (shares D2 recovery fencing)"
+
+[tasks."D11.2"]
+status = "partial"
+gap = "clean-machine replay on both environments"
+
+[tasks."D11.3"]
+status = "later"
+gap = "17 November rehearsal"
+
+[tasks."D11.4"]
+status = "later"
+gap = "report"
+
+[tasks."D11.5"]
+status = "later"
+gap = "final demo and defence check"

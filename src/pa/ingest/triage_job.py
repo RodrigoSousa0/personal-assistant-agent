@@ -10,10 +10,10 @@ from anyio import fail_after
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
-from pydantic_ai.usage import RunUsage, UsageLimits
+from pydantic_ai.usage import RunUsage
 
-from pa.agents.context_budget import TRIAGE_BUDGET
-from pa.agents.llm import is_guarded_model, role_settings
+from pa.agents.llm import is_guarded_model
+from pa.agents.roles import TRIAGE
 from pa.core.clock import Clock
 from pa.core.ids import RunId, new_id
 from pa.core.models import (
@@ -140,12 +140,8 @@ async def _process(
                     with fail_after(timeout):
                         result = await agent.run(
                             prompt,
-                            model_settings=role_settings(
-                                thinking=False,
-                                max_tokens=TRIAGE_BUDGET.output_tokens,
-                                timeout_s=timeout,
-                            ),
-                            usage_limits=UsageLimits(request_limit=1),
+                            model_settings=TRIAGE.settings(timeout_s=timeout),
+                            usage_limits=TRIAGE.usage_limits(),
                             usage=call_usage,
                         )
                     output = result.output

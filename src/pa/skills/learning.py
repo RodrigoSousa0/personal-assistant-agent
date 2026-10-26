@@ -25,10 +25,10 @@ from pydantic import ValidationError
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
-from pydantic_ai.usage import UsageLimits
 
 from pa.agents.context_budget import PromptBudget
-from pa.agents.llm import is_guarded_model, role_settings
+from pa.agents.llm import is_guarded_model
+from pa.agents.roles import SKILL_AUTHOR
 from pa.core.canonical import payload_hash, stable_key
 from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import EntityId, EpisodeId, EventId, FactId, OwnerId, new_id
@@ -670,10 +670,8 @@ class LearningService:
                 with fail_after(timeout):
                     result = await agent.run(
                         prompt + (REPAIR_INSTRUCTION if repair else ""),
-                        model_settings=role_settings(
-                            thinking=False, max_tokens=512, timeout_s=timeout
-                        ),
-                        usage_limits=UsageLimits(request_limit=1),
+                        model_settings=SKILL_AUTHOR.settings(timeout_s=timeout),
+                        usage_limits=SKILL_AUTHOR.usage_limits(),
                     )
                 draft = result.output
             except UnexpectedModelBehavior:

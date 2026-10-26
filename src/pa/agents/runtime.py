@@ -12,12 +12,12 @@ from pydantic import ValidationError
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
-from pydantic_ai.usage import UsageLimits
 
 from pa.agents.context_builder import ContextBuilder
-from pa.agents.llm import is_guarded_model, role_settings
+from pa.agents.llm import is_guarded_model
 from pa.agents.research import RESEARCH_PREDICATES, evaluate_offers
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
+from pa.agents.roles import ORCHESTRATOR, SPECIALIST
 from pa.core.canonical import canonical_json, payload_hash, stable_key
 from pa.core.clock import Clock
 from pa.core.models import (
@@ -642,12 +642,12 @@ class NextStepService:
                 instructions=_SPECIALIST,
                 toolsets=[toolset],
                 retries=0,
-                model_settings=role_settings(thinking=False, max_tokens=768, timeout_s=60),
+                model_settings=SPECIALIST.settings(timeout_s=60),
                 max_concurrency=1,
             )
             result = await specialist.run(
                 "Prepare the pinned next step.",
-                usage_limits=UsageLimits(request_limit=6, tool_calls_limit=4),
+                usage_limits=SPECIALIST.usage_limits(),
             )
             draft = result.output
             return "Specialist preparation buffered for code validation."
@@ -657,7 +657,7 @@ class NextStepService:
             instructions=_ORCHESTRATOR,
             tools=[ask_specialist],
             retries=0,
-            model_settings=role_settings(thinking=False, max_tokens=256, timeout_s=60),
+            model_settings=ORCHESTRATOR.settings(timeout_s=60),
             max_concurrency=1,
         )
         try:
@@ -665,7 +665,7 @@ class NextStepService:
                 await toolset.list_tools()
                 await orchestrator.run(
                     "Prepare the selected source obligation.",
-                    usage_limits=UsageLimits(request_limit=2, tool_calls_limit=1),
+                    usage_limits=ORCHESTRATOR.usage_limits(),
                 )
                 protocol = toolset.protocol_version
         except UnexpectedModelBehavior as exc:
