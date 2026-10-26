@@ -102,9 +102,9 @@ gap = "WhatsApp adapter, ChatBridge protocol and FakeChatBridge done through Syn
 
 [tasks."D3.3"]
 status = "partial"
-code = ["src/pa/connectors/gmail.py", "src/pa/connectors/fake_gmail.py"]
-tests = ["tests/contract/test_gmail_adapter.py", "tests/integration/test_gmail_sync.py"]
-gap = "Gmail read adapter, GmailApi protocol and FakeGmailApi done (rebuild, history with page splitting, deletion, expired-history 404, label filter, strict IDs and history IDs, forged-owner From rule, poison-message handling, empty-page loop bound); the live HTTP GmailApi with OAuth is owner-gated (D1.4/D3.6); deferred: replaying labelsAdded and labelsRemoved history records, empty-page cycles longer than one token (a runner-level cap), a rebuild after expired history cannot report deletions made while history was unavailable, and a message with unusable provider data still ends its batch (INVALID_INPUT) and is met again on the next run"
+code = ["src/pa/connectors/gmail.py", "src/pa/connectors/gmail_http.py", "src/pa/connectors/fake_gmail.py"]
+tests = ["tests/contract/test_gmail_adapter.py", "tests/contract/test_google_http.py", "tests/integration/test_gmail_sync.py"]
+gap = "Gmail read adapter, GmailApi protocol, HttpGmailApi and FakeGmailApi done (rebuild, history with page splitting, deletion, expired-history 404, label filter, strict IDs and history IDs, forged-owner From rule, poison-message handling, empty-page loop bound); D3.10 scale offline against the fake and httpx.MockTransport (90-day window and Promotions/Social exclusion in the fingerprint, coverage_start, semaphore of 6 for messages.get with listing-order staging, one getProfile per rebuild, labelAdded/labelRemoved replay: gain stages EMAIL, loss stages a DELETE revision for the later retraction routing); not run against live Gmail (owner-present run, orchestrator); deferred: HTTP batch requests, a rebuild-start coverage_start (it is measured from the clock when read), a label change in the history window whose message was never stored still stages a DELETE, empty-page cycles longer than one token (a runner-level cap), a rebuild after expired history cannot report deletions made while history was unavailable, and a message with unusable provider data still ends its batch (INVALID_INPUT) and is met again on the next run"
 
 [tasks."D3.4"]
 status = "fixture_done"

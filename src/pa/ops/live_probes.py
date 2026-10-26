@@ -153,9 +153,16 @@ class _AnchorRecorder:
         self.anchor_seen = False
 
     async def list_messages(
-        self, label_ids: Sequence[str], page_token: str | None
+        self,
+        label_ids: Sequence[str],
+        page_token: str | None,
+        *,
+        query: str | None = None,
+        need_anchor: bool = True,
     ) -> GmailMessageList:
-        listing = await self._api.list_messages(label_ids, page_token)
+        listing = await self._api.list_messages(
+            label_ids, page_token, query=query, need_anchor=need_anchor
+        )
         self.anchor_seen = self.anchor_seen or bool(listing.history_id)
         return listing
 

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pa.connectors.fake_gmail import FakeGmailApi
+from pa.connectors.fake_gmail import FAKE_NOW_MS, FakeGmailApi
 from pa.connectors.gmail import (
     GMAIL_BODY_MAX_BYTES,
     GMAIL_TRUNCATION_MARKER,
@@ -22,6 +22,7 @@ from pa.connectors.gmail import (
 )
 from pa.connectors.sync import SyncRunner
 from pa.core.canonical import content_hash
+from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
     Connection,
@@ -567,3 +568,71 @@ async def test_deleting_a_listed_message_mid_rebuild_loses_nothing_and_a_later_r
         EventKind.EMAIL,
         EventKind.DELETE,
     ]
+
+
+# --- D3.10: scale ------------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_label_replay_through_the_runner_retracts_restores_and_adds(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("kept")
+    api.add_message("archived")
+    api.add_message("filed", labels=("CATEGORY_PERSONAL",))  # never in the store
+    adapter = adapter_for(api)
+    first = await runner.run_once(CTX, adapter, CONN, T1)
+    assert first is not None and first.events_new == 2
+
+    api.remove_label("archived", "INBOX")
+    api.add_label("filed", "INBOX")
+    second = await runner.run_once(CTX, adapter, CONN, T2)
+    assert second is not None and (second.events_new, second.events_duplicate) == (2, 0)
+    assert [e.event_kind for e in events(store) if e.provider_id == "archived"] == [
+        EventKind.EMAIL,
+        EventKind.DELETE,
+    ]
+    assert [e.event_kind for e in events(store) if e.provider_id == "filed"] == [EventKind.EMAIL]
+
+    api.add_label("archived", "INBOX")  # restored: the same message revision, so a duplicate
+    third = await runner.run_once(CTX, adapter, CONN, T3)
+    assert third is not None and (third.events_new, third.events_duplicate) == (0, 1)
+    assert staged_count(store) == 0
+
+
+@pytest.mark.anyio
+async def test_a_different_window_is_a_different_cursor_and_starts_a_clean_rebuild(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = mailbox_of(3)
+    default = adapter_for(api)
+    await runner.run_once(CTX, default, CONN, T1)
+
+    narrow = GmailAdapter(api, owner_id=OWNER, connection_id=CONN, mailbox=MAILBOX, window_days=30)
+    assert cursor_of(store, narrow) is None  # nothing carried over from the 90-day cursor
+    receipt = await runner.run_once(CTX, narrow, CONN, T2)
+
+    assert receipt is not None and (receipt.events_new, receipt.events_duplicate) == (0, 3)
+    batch = store.sync.get_batch(CTX, receipt.batch_id)
+    assert batch is not None and batch.mode is SyncMode.REBUILD
+    assert api.list_queries[-1] == "newer_than:30d -category:promotions -category:social"
+
+
+@pytest.mark.anyio
+async def test_a_first_sync_leaves_out_old_and_category_mail_and_reports_the_coverage_gap(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("recent")
+    api.add_message("old", internal_date_ms=FAKE_NOW_MS - 120 * 86_400_000)
+    api.add_message("promo", labels=("INBOX", "CATEGORY_PROMOTIONS"))
+    adapter = GmailAdapter(
+        api, owner_id=OWNER, connection_id=CONN, mailbox=MAILBOX, clock=VirtualClock(T0)
+    )
+
+    await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert [e.provider_id for e in events(store)] == ["recent"]
+    assert api.get_calls == ["recent"]  # the other two were never fetched
+    assert adapter.coverage_start == T0 - timedelta(days=90)
