@@ -7,14 +7,17 @@ measurement, not a guarantee about later runs.
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
+import math
 import os
 import platform
 import random
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib import metadata
@@ -23,9 +26,11 @@ from typing import Any
 
 import httpx
 
+from pa.core.results import ErrorCategory
 from pa.ops.config import Settings
 from pa.ops.doctor import parse_num_ctx
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
+from pa.ops.probe_samples import VisionSample, embedding_corpus, render_pngs, vision_samples
 
 # Proposed 8k text profile (plan 24.1): input <= 6,144 tokens, output <= 1,024, headroom 1,024.
 INPUT_BUDGET = 6144
@@ -74,12 +79,14 @@ EXTRACTION_MESSAGES = [
 ]
 
 
-def header(settings: Settings, probe: str) -> dict[str, Any]:
+def header(
+    settings: Settings, probe: str, *, model: str | None = None, expected_num_ctx: int | None = None
+) -> dict[str, Any]:
     return {
         "probe": probe,
         "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "model": settings.agent_model,
-        "expected_num_ctx": settings.agent_num_ctx,
+        "model": model or settings.agent_model,
+        "expected_num_ctx": expected_num_ctx or settings.agent_num_ctx,
         "inputs": "synthetic",
     }
 
@@ -98,16 +105,17 @@ def _package_version(name: str) -> str | None:
 def chat(
     client: httpx.Client,
     settings: Settings,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     *,
     think: bool,
     num_predict: int,
     seed: int = 7,
     fmt: dict[str, Any] | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """One non-streaming request to Ollama's native chat API, with wall time added."""
     body: dict[str, Any] = {
-        "model": settings.agent_model,
+        "model": model or settings.agent_model,
         "messages": messages,
         "stream": False,
         "think": think,
@@ -402,12 +410,17 @@ def gpu_sample() -> dict[str, Any] | None:
     }
 
 
+def _same_model(listed: object, wanted: str) -> bool:
+    """Ollama lists an untagged model as `name:latest`."""
+    return listed == wanted or (":" not in wanted and listed == f"{wanted}:latest")
+
+
 def _residency(client: httpx.Client, settings: Settings) -> dict[str, Any]:
     try:
         models = client.get("/api/ps").json().get("models", [])
     except (httpx.HTTPError, ValueError):
         return {"error": "ps unavailable"}
-    entry = next((m for m in models if m.get("name") == settings.agent_model), None)
+    entry = next((m for m in models if _same_model(m.get("name"), settings.agent_model)), None)
     if entry is None:
         return {"loaded": False, "resident_models": len(models)}
     size, vram = entry.get("size") or 0, entry.get("size_vram") or 0
@@ -527,3 +540,564 @@ def workload_probe(
         "min_gpu_fraction": min(fractions, default=None),
     }
     return {**header(settings, "workload"), "summary": summary, "samples": samples, "calls": calls}
+
+
+# --- D1.3 vision, 4k/8k contexts and embeddings -----------------------------------------------
+
+DEFAULT_4K_MODEL = "pa-qwen3.5-4b:4k"
+DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
+CONTEXT_4K = 4096
+CONTEXT_8K = 8192
+# Prompt sizes (tokens) of the 4k/8k comparison; an over-size case is added per model.
+CONTEXT_TARGETS = (("1k", 1000), ("3k", 3000), ("3.9k", 3900), ("6k", 6000))
+OVERSIZE_EXTRA_TOKENS = 2048
+# Below this share of the calibrated estimate the server kept fewer tokens than it was sent.
+TRUNCATION_RATIO = 0.97
+_FILLER_SEED = 31  # one seed: every shorter filler is a prefix of the longer ones
+_CALIBRATION_SENTENCES = (20, 100)
+
+# Documented task prefixes of the embedding models (model cards, October 2026). They change
+# the vectors, so the report records which ones were applied. An unknown model gets none.
+EMBEDDING_PREFIXES: dict[str, dict[str, str]] = {
+    "nomic-embed-text": {"query": "search_query: ", "document": "search_document: "},
+    "mxbai-embed-large": {
+        "query": "Represent this sentence for searching relevant passages: ",
+        "document": "",
+    },
+    "embeddinggemma": {
+        "query": "task: search result | query: ",
+        "document": "title: none | text: ",
+    },
+    "bge-m3": {"query": "", "document": ""},
+}
+EMBED_BATCH_SIZE = 50
+_JSON_TYPES: dict[str, type | tuple[type, ...]] = {
+    "string": str,
+    "boolean": bool,
+    "object": dict,
+    "array": list,
+    "null": type(None),
+}
+
+
+def _failure(head: dict[str, Any], category: ErrorCategory, message: str) -> dict[str, Any]:
+    return {**head, "error": message, "category": category.value}
+
+
+def _check_model(
+    client: httpx.Client, model: str, *, expected_ctx: int | None, capability: str | None
+) -> tuple[ErrorCategory, str] | None:
+    """Validate a model against the running server before any sample: it must exist, run the
+    context it was built for (a silent 4k fallback invalidates every measurement) and offer the
+    capability the probe needs. Returns (category, message) or None when it is fine."""
+    try:
+        response = client.post("/api/show", json={"model": model}, timeout=PROBE_TIMEOUT_S)
+        show: Any = response.json() if response.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError) as exc:
+        return ErrorCategory.SOURCE_UNAVAILABLE, f"Ollama unreachable: {type(exc).__name__}"
+    if response.status_code != 200 or not isinstance(show, dict):
+        return ErrorCategory.SOURCE_UNAVAILABLE, (
+            f"model {model!r} is not available (HTTP {response.status_code})"
+        )
+    if expected_ctx is not None:
+        actual = parse_num_ctx(str(show.get("parameters", "")))
+        if actual != expected_ctx:
+            return ErrorCategory.INVALID_INPUT, (
+                f"model {model!r} runs num_ctx {actual}, expected {expected_ctx}"
+            )
+    if capability is not None and capability not in (show.get("capabilities") or []):
+        return ErrorCategory.INVALID_INPUT, f"model {model!r} lacks the {capability!r} capability"
+    return None
+
+
+def _unload(client: httpx.Client, model: str) -> None:
+    """Free the GPU between models; a failure only means the model stays loaded."""
+    with contextlib.suppress(httpx.HTTPError):
+        client.post(
+            "/api/generate", json={"model": model, "keep_alive": 0}, timeout=PROBE_TIMEOUT_S
+        )
+
+
+def _vram(reading: dict[str, Any] | None) -> int | None:
+    return reading["vram_used_mib"] if reading else None
+
+
+def _is_type(value: Any, name: str) -> bool:
+    if name == "integer":
+        return type(value) is int
+    if name == "number":
+        return type(value) in (int, float)
+    return isinstance(value, _JSON_TYPES[name]) and not (name == "object" and value is None)
+
+
+def validate_schema(value: Any, schema: dict[str, Any]) -> bool:
+    """The JSON Schema subset the probe schemas use (type, enum, properties, required,
+    additionalProperties), so no schema library is needed. `True` is not an integer."""
+    declared = schema.get("type")
+    if declared is not None:
+        names = [declared] if isinstance(declared, str) else declared
+        if not any(_is_type(value, name) for name in names):
+            return False
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        if any(key not in value for key in schema.get("required", ())):
+            return False
+        extra = schema.get("additionalProperties")
+        for key, item in value.items():
+            if key in properties:
+                if not validate_schema(item, properties[key]):
+                    return False
+            elif extra is False or (isinstance(extra, dict) and not validate_schema(item, extra)):
+                return False
+    return True
+
+
+def score_fields(expected: dict[str, Any], parsed: Any) -> dict[str, bool]:
+    """Exact match per expected field. The type must match too: 1 is not True, 18950 is not
+    18950.0, and null is not an empty string (integer minor units, date-only values)."""
+    actual = parsed if isinstance(parsed, dict) else {}
+    return {
+        name: name in actual and type(actual[name]) is type(value) and actual[name] == value
+        for name, value in expected.items()
+    }
+
+
+def _json_object(content: str) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def vision_probe(
+    client: httpx.Client,
+    settings: Settings,
+    *,
+    model: str | None = None,
+    samples: Sequence[VisionSample] | None = None,
+    render: Callable[[Mapping[str, str]], dict[str, bytes]] = render_pngs,
+    gpu: Callable[[], dict[str, Any] | None] = gpu_sample,
+) -> dict[str, Any]:
+    """D1.3: structured extraction from six synthetic images (Ollama native chat with `images`
+    and a JSON schema per sample). Scores exact matches per field and flags values invented from
+    the noise image. The report keeps sample IDs and field names, never the image text."""
+    name = model or settings.agent_model
+    head = header(settings, "vision", model=name)
+    problem = _check_model(client, name, expected_ctx=settings.agent_num_ctx, capability="vision")
+    if problem is not None:
+        return _failure(head, *problem)
+    cases = tuple(samples) if samples is not None else vision_samples()
+    try:
+        images = render({case.sample_id: case.html for case in cases})
+    except Exception as exc:  # any browser failure is a missing prerequisite
+        return _failure(
+            head, ErrorCategory.SOURCE_UNAVAILABLE, f"image rendering failed: {type(exc).__name__}"
+        )
+
+    baseline = gpu()
+    readings = [baseline] if baseline else []
+    rows: list[dict[str, Any]] = []
+    for index, case in enumerate(cases):
+        picture = images[case.sample_id]
+        row: dict[str, Any] = {
+            "sample_id": case.sample_id,
+            "kind": case.kind,
+            "image_bytes": len(picture),
+        }
+        message = {
+            "role": "user",
+            "content": case.prompt,
+            "images": [base64.b64encode(picture).decode("ascii")],
+        }
+        error: str | None = None
+        try:
+            data = chat(
+                client,
+                settings,
+                [message],
+                think=False,
+                num_predict=OUTPUT_BUDGET,
+                seed=index,
+                fmt=case.schema,
+                model=name,
+            )
+            if "error" in data:  # Ollama answers a failed request with an error body
+                error = "ollama_error"
+        except (httpx.HTTPError, ValueError) as exc:
+            data, error = {}, type(exc).__name__
+        reading = gpu()
+        if reading:
+            readings.append(reading)
+        row["vram_used_mib"] = _vram(reading)
+        parsed: dict[str, Any] | None = None
+        if error is not None:
+            row["error"] = error
+        else:
+            content = str(data.get("message", {}).get("content", ""))
+            parsed = _json_object(content)
+            row.update(
+                prompt_tokens=data.get("prompt_eval_count"),
+                output_tokens=data.get("eval_count"),
+                wall_s=data.get("wall_s"),
+                done_reason=data.get("done_reason"),
+                thinking_chars=len(str(data.get("message", {}).get("thinking") or "")),
+            )
+        fields = score_fields(case.expected, parsed)
+        row.update(
+            valid_json=parsed is not None,
+            schema_valid=parsed is not None and validate_schema(parsed, case.schema),
+            fields=fields,
+            matched=sum(fields.values()),
+            total=len(fields),
+        )
+        if case.kind == "noise":
+            row["invented"] = parsed is not None and (
+                parsed.get("has_fields") is True or bool(parsed.get("fields"))
+            )
+        rows.append(row)
+
+    walls = [float(r["wall_s"]) for r in rows if r.get("wall_s") is not None]
+    prompts = [int(r["prompt_tokens"]) for r in rows if isinstance(r.get("prompt_tokens"), int)]
+    matched, total = sum(r["matched"] for r in rows), sum(r["total"] for r in rows)
+    by_kind: dict[str, list[int]] = {}
+    for row in rows:
+        counts = by_kind.setdefault(row["kind"], [0, 0])
+        counts[0] += row["matched"]
+        counts[1] += row["total"]
+    summary = {
+        "samples": len(rows),
+        "errors": sum(1 for r in rows if "error" in r),
+        "valid_json": sum(1 for r in rows if r["valid_json"]),
+        "schema_valid": sum(1 for r in rows if r["schema_valid"]),
+        "fields_matched": matched,
+        "fields_total": total,
+        "field_accuracy": round(matched / total, 4) if total else None,
+        "accuracy_by_kind": {k: round(m / t, 4) if t else None for k, (m, t) in by_kind.items()},
+        "noise_invented": sum(1 for r in rows if r.get("invented")),
+        "thinking_seen": sum(1 for r in rows if r.get("thinking_chars")),
+        "max_prompt_tokens": max(prompts, default=None),
+        "over_input_budget": sum(1 for p in prompts if p > INPUT_BUDGET),
+        "wall_p50_s": _percentile(walls, 0.5),
+        "wall_max_s": max(walls, default=None),
+        "peak_vram_mib": max((r["vram_used_mib"] for r in readings), default=None),
+        "gpu_samples": len(readings),
+    }
+    return {**head, "gpu_before": baseline, "summary": summary, "samples": rows}
+
+
+# --- 4k versus 8k context ---------------------------------------------------------------------
+
+
+def _sentinel_messages(code: str, sentences: int) -> list[dict[str, str]]:
+    """The extraction call with a sentinel instruction at the very start. Truncation from the
+    front removes the instruction first, so a lost sentinel shows what the model never saw."""
+    system = (
+        f"SENTINEL {code}: put the code {code} in the time_window field of your answer. "
+        + EXTRACTION_MESSAGES[0]["content"]
+    )
+    lead_in = f"{filler(sentences, _FILLER_SEED)}\n\n" if sentences else ""
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": lead_in + EXTRACTION_MESSAGES[1]["content"]},
+    ]
+
+
+def _context_case(
+    client: httpx.Client,
+    settings: Settings,
+    model: str,
+    sentences: int,
+    rng: random.Random,
+    gpu: Callable[[], dict[str, Any] | None],
+) -> dict[str, Any]:
+    code = str(rng.randint(100_000, 999_999))  # fresh per request: no prompt-cache reuse
+    case: dict[str, Any] = {"sentences": sentences}
+    try:
+        data = chat(
+            client,
+            settings,
+            _sentinel_messages(code, sentences),
+            think=False,
+            num_predict=OUTPUT_BUDGET,
+            seed=7,
+            fmt=EXTRACTION_SCHEMA,
+            model=model,
+        )
+    except (httpx.HTTPError, ValueError) as exc:
+        case["error"] = type(exc).__name__
+        return case
+    case["vram_used_mib"] = _vram(gpu())
+    if "error" in data:
+        case["error"] = "ollama_error"
+        return case
+    content = str(data.get("message", {}).get("content", ""))
+    parsed = _json_object(content)
+    case.update(
+        prompt_eval_count=data.get("prompt_eval_count"),
+        eval_count=data.get("eval_count"),
+        done_reason=data.get("done_reason"),
+        wall_s=data.get("wall_s"),
+        valid=parsed is not None and validate_schema(parsed, EXTRACTION_SCHEMA),
+        sentinel_kept=code in content,
+    )
+    return case
+
+
+def _model_contexts(
+    client: httpx.Client,
+    settings: Settings,
+    model: str,
+    num_ctx: int,
+    gpu: Callable[[], dict[str, Any] | None],
+    seed: int,
+) -> dict[str, Any]:
+    rng = random.Random(seed)  # noqa: S311 - synthetic inputs, not security
+    low_n, high_n = _CALIBRATION_SENTENCES
+    low = _context_case(client, settings, model, low_n, rng, gpu)
+    high = _context_case(client, settings, model, high_n, rng, gpu)
+    low_tokens, high_tokens = low.get("prompt_eval_count"), high.get("prompt_eval_count")
+    if not isinstance(low_tokens, int) or not isinstance(high_tokens, int):
+        return {"model": model, "num_ctx": num_ctx, "error": "calibration failed"}
+    per_sentence = (high_tokens - low_tokens) / (high_n - low_n)
+    fixed = low_tokens - low_n * per_sentence
+    targets = [*CONTEXT_TARGETS, ("oversize", num_ctx + OVERSIZE_EXTRA_TOKENS)]
+    cases: dict[str, Any] = {}
+    for label, target in targets:
+        sentences = max(0, round((target - fixed) / per_sentence))
+        case = _context_case(client, settings, model, sentences, rng, gpu)
+        expected = round(fixed + sentences * per_sentence)
+        counted = case.get("prompt_eval_count")
+        case.update(
+            target_tokens=target,
+            expected_tokens=expected,
+            expected_truncation=expected > num_ctx,
+            truncated=isinstance(counted, int) and counted < TRUNCATION_RATIO * expected,
+        )
+        cases[label] = case
+    walls = [float(c["wall_s"]) for c in cases.values() if c.get("wall_s") is not None]
+    vram = [c["vram_used_mib"] for c in cases.values() if c.get("vram_used_mib") is not None]
+    summary = {
+        "valid": sum(1 for c in cases.values() if c.get("valid")),
+        "errors": sum(1 for c in cases.values() if "error" in c),
+        "truncated": [label for label, c in cases.items() if c.get("truncated")],
+        "sentinel_lost": [label for label, c in cases.items() if c.get("sentinel_kept") is False],
+        "wall_p50_s": _percentile(walls, 0.5),
+        "wall_max_s": max(walls, default=None),
+        "peak_vram_mib": max(vram, default=None),
+    }
+    return {
+        "model": model,
+        "num_ctx": num_ctx,
+        "calibration": {
+            "tokens_per_sentence": round(per_sentence, 3),
+            "fixed_tokens": round(fixed, 1),
+        },
+        "cases": cases,
+        "summary": summary,
+    }
+
+
+def context_compare_probe(
+    client: httpx.Client,
+    settings: Settings,
+    *,
+    model_4k: str | None = None,
+    model_8k: str | None = None,
+    gpu: Callable[[], dict[str, Any] | None] = gpu_sample,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """D1.3: the same extraction call at 1k, 3k, 3.9k, 6k and over-size prompts on a 4k and an 8k
+    model. Truncation shows as `prompt_eval_count` below the calibrated estimate and as the
+    start-of-prompt sentinel instruction being lost. Expected: the 4k model loses it at 6k."""
+    four, eight = model_4k or DEFAULT_4K_MODEL, model_8k or settings.agent_model
+    head = header(settings, "contexts", model=f"{four} | {eight}")
+    head["expected_num_ctx"] = {"4k": CONTEXT_4K, "8k": CONTEXT_8K}
+    for name, num_ctx in ((four, CONTEXT_4K), (eight, CONTEXT_8K)):
+        problem = _check_model(client, name, expected_ctx=num_ctx, capability=None)
+        if problem is not None:
+            return _failure(head, *problem)
+    models: dict[str, Any] = {}
+    for label, name, num_ctx in (("4k", four, CONTEXT_4K), ("8k", eight, CONTEXT_8K)):
+        models[label] = _model_contexts(client, settings, name, num_ctx, gpu, seed)
+        _unload(client, name)
+    report: dict[str, Any] = {**head, "models": models}
+    if any("error" in m for m in models.values()):
+        report["error"] = "calibration failed"
+        report["category"] = ErrorCategory.SOURCE_UNAVAILABLE.value
+        return report
+    c4, c8 = models["4k"]["cases"], models["8k"]["cases"]
+    report["findings"] = {
+        "reproduces_4k_truncation_at_6k": c4["6k"].get("truncated") is True
+        and c4["6k"].get("sentinel_kept") is False,
+        "sentinel_kept_at_6k_on_8k": c8["6k"].get("sentinel_kept") is True,
+        "oversize_truncated_on_8k": c8["oversize"].get("truncated") is True,
+    }
+    return report
+
+
+# --- embedding screen -------------------------------------------------------------------------
+
+
+def cosine_rank(
+    query: Sequence[float], documents: Sequence[Sequence[float]], ids: Sequence[str]
+) -> list[str]:
+    """Document IDs by exact cosine similarity, best first (ties keep input order). A zero
+    vector has no direction and scores 0 rather than dividing by zero."""
+
+    def norm(vector: Sequence[float]) -> float:
+        return math.sqrt(sum(x * x for x in vector))
+
+    q_norm = norm(query)
+    scored: list[tuple[float, int]] = []
+    for position, vector in enumerate(documents):
+        d_norm = norm(vector)
+        dot = sum(a * b for a, b in zip(query, vector, strict=True))
+        scored.append((dot / (q_norm * d_norm) if q_norm and d_norm else 0.0, position))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]))
+    return [ids[position] for _, position in scored]
+
+
+def recall_at_k(ranked: Sequence[str], relevant: Collection[str], k: int) -> float:
+    """Share of the relevant IDs that appear among the first k ranked IDs."""
+    return len(set(ranked[:k]) & set(relevant)) / len(relevant) if relevant else 0.0
+
+
+def _embed(client: httpx.Client, model: str, texts: list[str]) -> tuple[list[list[float]], float]:
+    started = time.perf_counter()
+    response = client.post(
+        "/api/embed",
+        # truncate=False: an input over the model's context is an error, not a silent cut.
+        json={"model": model, "input": texts, "truncate": False, "keep_alive": "5m"},
+        timeout=PROBE_TIMEOUT_S,
+    )
+    data = response.json()
+    wall = round(time.perf_counter() - started, 3)
+    if response.status_code != 200 or "error" in data:
+        raise ValueError("embed request failed")
+    return data.get("embeddings", []), wall
+
+
+def _resident(client: httpx.Client) -> list[dict[str, Any]] | None:
+    try:
+        models = client.get("/api/ps").json().get("models", [])
+    except (httpx.HTTPError, ValueError):
+        return None
+    return [
+        {
+            "model": m.get("name"),
+            "gpu_fraction": round((m.get("size_vram") or 0) / m["size"], 3)
+            if m.get("size")
+            else None,
+        }
+        for m in models
+    ]
+
+
+def embeddings_probe(
+    client: httpx.Client,
+    settings: Settings,
+    *,
+    model: str | None = None,
+    gpu: Callable[[], dict[str, Any] | None] = gpu_sample,
+    batch_size: int = EMBED_BATCH_SIZE,
+) -> dict[str, Any]:
+    """D1.3 / plan 24.12: embed 200 synthetic message windows and 20 queries with the embedding
+    model while the agent model is also loaded, then rank by exact cosine in Python and report
+    latency per batch, peak VRAM, dimension and recall@5 and @10. A sanity screen, not the D4
+    evaluation."""
+    name = model or DEFAULT_EMBEDDING_MODEL
+    head = {**header(settings, "embeddings", model=name), "generator_model": settings.agent_model}
+    for target, ctx, capability in (
+        (settings.agent_model, settings.agent_num_ctx, None),
+        (name, None, "embedding"),
+    ):
+        problem = _check_model(client, target, expected_ctx=ctx, capability=capability)
+        if problem is not None:
+            return _failure(head, *problem)
+
+    known = EMBEDDING_PREFIXES.get(name.split(":")[0])
+    prefixes = known or {"query": "", "document": ""}
+    corpus = embedding_corpus()
+    try:  # residency check: the agent model is loaded first, as it is in production
+        client.post(
+            "/api/generate",
+            json={"model": settings.agent_model, "keep_alive": "5m"},
+            timeout=PROBE_TIMEOUT_S,
+        ).raise_for_status()
+        baseline = gpu()
+        readings = [baseline] if baseline else []
+        batches: list[dict[str, Any]] = []
+        doc_vectors: list[list[float]] = []
+        documents = [prefixes["document"] + text for _, text in corpus.windows]
+        for start in range(0, len(documents), batch_size):
+            chunk = documents[start : start + batch_size]
+            vectors, wall = _embed(client, name, chunk)
+            reading = gpu()
+            readings.extend([reading] if reading else [])
+            batches.append(
+                {"kind": "documents", "size": len(chunk), "wall_s": wall, "vram": _vram(reading)}
+            )
+            if len(vectors) != len(chunk):
+                return _failure(
+                    head, ErrorCategory.VERIFIER_FAILED, "embedding count does not match inputs"
+                )
+            doc_vectors.extend(vectors)
+        questions = [prefixes["query"] + q.text for q in corpus.queries]
+        query_vectors, wall = _embed(client, name, questions)
+    except (httpx.HTTPError, ValueError) as exc:
+        return _failure(
+            head, ErrorCategory.SOURCE_UNAVAILABLE, f"embedding failed: {type(exc).__name__}"
+        )
+    reading = gpu()
+    readings.extend([reading] if reading else [])
+    batches.append(
+        {"kind": "queries", "size": len(questions), "wall_s": wall, "vram": _vram(reading)}
+    )
+    if len(query_vectors) != len(questions):
+        return _failure(
+            head, ErrorCategory.VERIFIER_FAILED, "embedding count does not match inputs"
+        )
+    dimensions = {len(v) for v in [*doc_vectors, *query_vectors]}
+    if len(dimensions) != 1 or 0 in dimensions:
+        return _failure(head, ErrorCategory.VERIFIER_FAILED, "embedding dimensions disagree")
+
+    ids = [window_id for window_id, _ in corpus.windows]
+    per_query: list[dict[str, Any]] = []
+    for query, vector in zip(corpus.queries, query_vectors, strict=True):
+        ranked = cosine_rank(vector, doc_vectors, ids)
+        per_query.append(
+            {
+                "query_id": query.query_id,
+                "relevant": len(query.relevant),
+                "recall_at_5": round(recall_at_k(ranked, query.relevant, 5), 4),
+                "recall_at_10": round(recall_at_k(ranked, query.relevant, 10), 4),
+            }
+        )
+    walls = [float(b["wall_s"]) for b in batches]
+    resident = _resident(client)
+    names = [m["model"] for m in resident or []]
+    both = any(_same_model(n, settings.agent_model) for n in names) and any(
+        _same_model(n, name) for n in names
+    )
+    return {
+        **head,
+        "dimension": dimensions.pop(),
+        "windows": len(corpus.windows),
+        "queries": len(corpus.queries),
+        "prefixes": {**prefixes, "documented": known is not None},
+        "recall_at_5": round(sum(r["recall_at_5"] for r in per_query) / len(per_query), 4),
+        "recall_at_10": round(sum(r["recall_at_10"] for r in per_query) / len(per_query), 4),
+        "per_query": per_query,
+        "latency": {
+            "batches": batches,
+            "p50_s": _percentile(walls, 0.5),
+            "max_s": max(walls),
+            "ms_per_text": round(1000 * sum(walls) / (len(documents) + len(questions)), 2),
+        },
+        "gpu_before_embedding": baseline,
+        "peak_vram_mib": max((r["vram_used_mib"] for r in readings), default=None),
+        "residency": {"both_resident": both, "resident": resident},
+    }
