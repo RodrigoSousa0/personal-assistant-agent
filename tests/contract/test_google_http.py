@@ -196,7 +196,28 @@ def gmail_route(request: httpx.Request) -> httpx.Response:
                         "id": "4002",
                         "messagesDeleted": [{"message": {"id": "d1", "threadId": "t2"}}],
                     },
-                    {"id": "4003", "labelsAdded": [{"labelIds": ["STARRED"]}]},
+                    {
+                        "id": "4003",
+                        "labelsAdded": [
+                            {
+                                "message": {
+                                    "id": "l1",
+                                    "threadId": "t3",
+                                    "labelIds": ["INBOX", "STARRED"],
+                                },
+                                "labelIds": ["STARRED"],
+                            }
+                        ],
+                    },
+                    {
+                        "id": "4004",
+                        "labelsRemoved": [
+                            {
+                                "message": {"id": "l2", "threadId": "t4", "labelIds": ["STARRED"]},
+                                "labelIds": ["INBOX"],
+                            }
+                        ],
+                    },
                 ],
                 "nextPageToken": "hist-next",
                 "historyId": "5002",
@@ -338,12 +359,23 @@ async def test_history_maps_added_deleted_and_the_cursor_fields() -> None:
     assert page.history[0].messages_added[0].id == "a1"
     assert page.history[0].messages_added[0].label_ids == ("INBOX",)
     assert page.history[1].messages_deleted[0].id == "d1"
-    assert page.history[2] == type(page.history[2])()  # a labels-only record is empty
+    added = page.history[2].labels_added[0]
+    assert (added.message.id, added.message.label_ids, added.label_ids) == (
+        "l1",
+        ("INBOX", "STARRED"),
+        ("STARRED",),
+    )
+    removed = page.history[3].labels_removed[0]
+    assert (removed.message.id, removed.message.label_ids, removed.label_ids) == (
+        "l2",
+        ("STARRED",),
+        ("INBOX",),
+    )
     assert page.next_page_token == "hist-next"
     assert page.history_id == "5002"
     assert recorder.params() == {
         "startHistoryId": ["4000"],
-        "historyTypes": ["messageAdded", "messageDeleted"],
+        "historyTypes": ["messageAdded", "messageDeleted", "labelAdded", "labelRemoved"],
         "maxResults": ["100"],
         "pageToken": ["cursor-1"],
     }
@@ -473,7 +505,12 @@ async def test_the_adapter_rebuilds_and_replays_through_the_http_client() -> Non
     assert result.next_page is not None  # the listing named a next page
     incremental = await adapter.fetch_page(gmail_batch(), "4000", None)
     assert isinstance(incremental, ProviderPage)
-    assert {item.event.provider_id for item in incremental.items} == {"a1", "d1"}
+    # a1 added, d1 deleted, l2 lost INBOX (a DELETE revision); l1 only gained STARRED: ignored.
+    assert {item.event.provider_id: item.event.event_kind.value for item in incremental.items} == {
+        "a1": "email",
+        "d1": "delete",
+        "l2": "delete",
+    }
 
 
 async def test_the_adapter_reports_cursor_expired_on_a_404_history() -> None:
@@ -951,3 +988,59 @@ def test_gitignore_keeps_live_probe_reports_out_as_a_second_guard() -> None:
     lines = (repo_root() / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "docs/probes/gmail-*.json" in lines
     assert "docs/probes/calendar-*.json" in lines
+
+
+# --- D3.10: query, anchor once, label history ---------------------------------------------------
+
+SCALE_QUERY = "newer_than:90d -category:promotions -category:social"
+
+
+async def test_list_messages_sends_the_query_as_q_exactly() -> None:
+    api, _, recorder = gmail_api(gmail_route, page_size=25)
+    await api.list_messages(["INBOX"], None, query=SCALE_QUERY)
+    assert recorder.params(1) == {
+        "labelIds": ["INBOX"],
+        "q": [SCALE_QUERY],
+        "maxResults": ["25"],
+    }
+
+
+async def test_a_listing_without_a_query_sends_no_q() -> None:
+    api, _, recorder = gmail_api(gmail_route)
+    await api.list_messages(["INBOX"], None)
+    assert "q" not in recorder.params(1)
+
+
+async def test_a_listing_that_does_not_need_the_anchor_skips_getprofile() -> None:
+    api, _, recorder = gmail_api(gmail_route)
+    listing = await api.list_messages(["INBOX"], "page-2", query=SCALE_QUERY, need_anchor=False)
+    assert [r.url.path.rsplit("/", 1)[-1] for r in recorder.requests] == ["messages"]
+    assert listing.history_id == ""
+    assert recorder.params(0)["pageToken"] == ["page-2"]
+
+
+async def test_the_adapter_reads_the_profile_once_over_a_two_page_rebuild() -> None:
+    def route(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/profile"):
+            return profile_response("7000")
+        if path.endswith("/messages"):
+            if "pageToken" in parse_qs(request.url.query.decode()):
+                return httpx.Response(200, json={"messages": [{"id": "p2", "threadId": "t2"}]})
+            return httpx.Response(
+                200, json={"messages": [{"id": "p1", "threadId": "t1"}], "nextPageToken": "next"}
+            )
+        return httpx.Response(200, json=message_json(path.rsplit("/", 1)[-1]))
+
+    api, _, recorder = gmail_api(route)
+    adapter = gmail_adapter(api)
+    first = await adapter.fetch_page(gmail_batch(), None, None)
+    assert isinstance(first, ProviderPage) and first.next_page is not None
+    second = await adapter.fetch_page(gmail_batch(), None, first.next_page)
+    assert isinstance(second, ProviderPage)
+    assert second.final_token == "7000"  # the anchor read before page one
+    paths = [r.url.path.rsplit("/", 1)[-1] for r in recorder.requests]
+    assert paths.count("profile") == 1
+    listing_params = [recorder.params(i) for i, p in enumerate(paths) if p == "messages"]
+    assert [p["q"] for p in listing_params] == [[SCALE_QUERY], [SCALE_QUERY]]
+    assert all(r.method == "GET" for r in recorder.requests)
