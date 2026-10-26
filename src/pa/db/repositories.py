@@ -207,15 +207,19 @@ class EventRepository:
             raise PaError(ErrorCategory.INVALID_INPUT, "event_id is already used") from exc
         return True
 
+    def is_listed_forgotten(self, event: SourceEvent) -> bool:
+        """True when the external deletion manifest lists this revision or its connection."""
+        manifest = self._manifest
+        return manifest is not None and manifest.is_forgotten(
+            event.owner_id, event.connection_id, event.provider_id, event.revision
+        )
+
     def _refuse_forgotten(self, event: SourceEvent) -> None:
         """Intake check against the external deletion manifest (AD-27 item 8): a revision the
         owner erased, or one from a forgotten connection, is never stored again, whatever
         restored or re-consented database receives it. A tombstone still in this database is a
         plain duplicate and never reaches this check."""
-        manifest = self._manifest
-        if manifest is not None and manifest.is_forgotten(
-            event.owner_id, event.connection_id, event.provider_id, event.revision
-        ):
+        if self.is_listed_forgotten(event):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "forgotten source: the owner erased it")
 
     @staticmethod

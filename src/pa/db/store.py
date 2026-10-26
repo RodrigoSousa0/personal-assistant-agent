@@ -6,6 +6,7 @@ later CLI or worker slice) decides where the file lives.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -21,6 +22,9 @@ from pa.ops.recovery import RecoveryService
 
 if TYPE_CHECKING:
     from pa.ops.deletion_manifest import DeletionManifest
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class Store:
@@ -77,6 +81,12 @@ def open_store(
     try:
         store.recovery.verify_identity(existing=existing, now=stamp)
         if deletion_manifest is not None:
+            if deletion_manifest.unusable_entries:
+                _LOG.warning(
+                    "the deletion manifest key was replaced: %d earlier entries no longer match,"
+                    " so erased text can return from an older backup",
+                    deletion_manifest.unusable_entries,
+                )
             from pa.ops.deletion_manifest import synchronise_on_open
 
             synchronise_on_open(store, deletion_manifest, mode, stamp)

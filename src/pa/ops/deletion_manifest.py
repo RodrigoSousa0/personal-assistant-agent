@@ -109,10 +109,11 @@ class DeletionManifest:
     """The file plus the key. Constructing it reads the whole file (and raises if it cannot be
     trusted); every query after that is a set lookup."""
 
-    def __init__(self, path: Path, key: bytes) -> None:
+    def __init__(self, path: Path, key: bytes, *, read_only: bool = False) -> None:
         if len(key) < 16:
             raise PaError(ErrorCategory.INVALID_INPUT, "the deletion manifest key is too short")
         self.path = path
+        self.read_only = read_only
         self._key = key
         self._lock = threading.RLock()
         self._key_check = hmac.new(key, _KEY_CHECK_INPUT, hashlib.sha256).hexdigest()
@@ -257,6 +258,8 @@ class DeletionManifest:
         self._size = size
 
     def _append(self, kind: EntryKind, digest: str, now: datetime) -> bool:
+        if self.read_only:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the deletion manifest was opened read-only")
         with self._lock:
             self._refresh()
             if digest in self._usable.get(kind, ()):
@@ -318,24 +321,55 @@ def _fsync_directory(folder: Path) -> None:
             os.close(descriptor)
 
 
-def open_deletion_manifest(path: Path, secret_store: SecretStore) -> DeletionManifest:
-    """The manifest at `path` with this install's key; the key is created on first use.
+def open_deletion_manifest(
+    path: Path,
+    secret_store: SecretStore,
+    *,
+    read_only: bool = False,
+    replace_lost_key: bool = False,
+) -> DeletionManifest:
+    """The manifest at `path` with this install's key.
 
-    The key lives in the keyring and nowhere else. A key that is missing while the file already
-    has entries is replaced by a new one, and the old entries then count as `unusable_entries`
-    (reported by `backup verify`); that is the documented cost of losing the key.
-    """
+    The key lives in the keyring and nowhere else. It is created on first use, which means the
+    file has no entries yet. A key that is missing while the file already has entries is an
+    error, not a reason to make a new key: a new key would silently strip the protection of
+    every earlier entry. The owner either restores the keyring entry or accepts the loss
+    deliberately (`pa backup restore --accept-lost-protection` after replacing the key).
+
+    `replace_lost_key` is the owner's explicit acceptance of that loss: a new key is made and
+    the old entries become `unusable_entries`.
+
+    `read_only` (used by `backup verify`) never writes the keyring and refuses appends; with no
+    key and no entries it uses a throwaway key that is not stored."""
     stored = secret_store.get(KEY_SECRET_NAME)
     if stored is None:
+        if _has_entries(path) and not replace_lost_key:
+            raise PaError(
+                ErrorCategory.VERIFIER_FAILED,
+                "the deletion manifest has entries but its key is missing from the keyring; "
+                "restore the key (a new one would void every earlier entry)",
+            )
         stored = secrets.token_hex(32)
-        secret_store.set(KEY_SECRET_NAME, stored)
+        if not read_only:
+            secret_store.set(KEY_SECRET_NAME, stored)
     try:
         key = bytes.fromhex(stored)
     except ValueError:
         raise PaError(
             ErrorCategory.VERIFIER_FAILED, "the stored deletion manifest key is malformed"
         ) from None
-    return DeletionManifest(path, key)
+    return DeletionManifest(path, key, read_only=read_only)
+
+
+def _has_entries(path: Path) -> bool:
+    try:
+        return path.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE, "the deletion manifest cannot be read"
+        ) from None
 
 
 # --- keeping the database and the manifest in step -------------------------------------------

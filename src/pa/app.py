@@ -146,6 +146,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backup_restore.add_argument("backup", type=Path, help="the backup .db file")
     backup_restore.add_argument("--db", type=Path, required=True, help="SQLite file to replace")
+    backup_restore.add_argument(
+        "--accept-lost-protection",
+        action="store_true",
+        help="restore even though the deletion manifest key was lost: erased text may return",
+    )
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)

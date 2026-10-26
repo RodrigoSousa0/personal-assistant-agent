@@ -13,13 +13,16 @@ from pathlib import Path
 
 import pytest
 
+from pa.connectors.fake_provider import FakeItem, FakePage, FakeProvider
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
     AnchorProvenance,
     Connection,
     ConnectionState,
+    CursorExpired,
     EventKind,
+    ProviderPage,
     RetentionState,
     RevisionAuthority,
     RuntimeMode,
@@ -409,3 +412,63 @@ def test_event_digests_are_unambiguous(manifest: DeletionManifest) -> None:
     assert manifest.event_digest("a", "b", "cd", "e") != manifest.event_digest("a", "b", "c", "de")
     assert manifest.connection_digest("a", "b") != manifest.event_digest("a", "b", "", "")
     assert EntryKind.KEY.value == "key"
+
+
+@pytest.mark.anyio
+async def test_a_listed_item_is_dropped_at_staging_so_its_text_never_sits_in_the_batch(
+    store: Store, manifest: DeletionManifest
+) -> None:
+    manifest.record_event_erased(OWNER, CONN, "m1", "1", NOW)
+    pages: dict[str | None, FakePage | CursorExpired] = {
+        None: FakePage(
+            (FakeItem("m1", "forgotten synthetic mail"), FakeItem("m2", "second")),
+            final_token="tok-1",
+        )
+    }
+    provider = FakeProvider(pages)
+    batch = store.sync.begin_batch(ctx(), CONN, provider.query_fingerprint(), NOW)
+    page = await provider.fetch_page(batch, None, None)
+    assert isinstance(page, ProviderPage)
+    batch = store.sync.stage_page(ctx(), batch.batch_id, page, NOW, requested_page=None)
+
+    assert batch.staged_items == 1
+    assert scalar(store, "SELECT COUNT(*) FROM sync_staged_events") == 1
+    assert (
+        scalar(store, "SELECT COUNT(*) FROM sync_staged_events WHERE body LIKE '%forgotten%'") == 0
+    )
+    assert store.sync.suppressed_count(batch.batch_id) == 1
+    receipt = store.sync.publish_batch(ctx(), batch.batch_id, NOW)
+    assert receipt.events_new == 1
+
+
+@pytest.mark.anyio
+async def test_an_item_erased_while_its_batch_waits_is_skipped_at_publication(
+    store: Store, manifest: DeletionManifest
+) -> None:
+    """Staged before the owner erased it elsewhere: publication skips it (it must not roll the
+    whole batch back, or the cursor would never advance) and reports the drop."""
+    pages: dict[str | None, FakePage | CursorExpired] = {
+        None: FakePage((FakeItem("m1", "first synthetic mail"), FakeItem("m2", "second")), "p2"),
+        "p2": FakePage((FakeItem("m3", "third"),), final_token="tok-1"),
+    }
+    provider = FakeProvider(pages)
+    ctx_ = ctx()
+    fingerprint = provider.query_fingerprint()
+    batch = store.sync.begin_batch(ctx_, CONN, fingerprint, NOW)
+    first = await provider.fetch_page(batch, None, None)
+    assert isinstance(first, ProviderPage)
+    batch = store.sync.stage_page(ctx_, batch.batch_id, first, NOW, requested_page=None)
+    assert batch.staged_items == 2
+
+    # The owner erases m1 meanwhile (another process, or a restore plus a forget).
+    manifest.record_event_erased(OWNER, CONN, "m1", "1", NOW)
+    last = await provider.fetch_page(batch, None, "p2")
+    assert isinstance(last, ProviderPage)
+    batch = store.sync.stage_page(ctx_, batch.batch_id, last, NOW, requested_page="p2")
+    receipt = store.sync.publish_batch(ctx_, batch.batch_id, NOW)
+
+    assert (receipt.events_new, receipt.events_duplicate) == (2, 0)
+    assert receipt.cursor.version == 1
+    assert [e.provider_id for e in store.events.list_events(ctx_)] == ["m2", "m3"]
+    assert store.sync.suppressed_count(batch.batch_id) == 1
+    assert scalar(store, "SELECT COUNT(*) FROM sync_staged_events") == 0

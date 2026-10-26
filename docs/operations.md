@@ -187,11 +187,25 @@ uv run pa backup restore <backup>.db --db <pa.db>
   open (a store opened with the manifest records the missing lines once). A store opened with it
   also erases whatever the manifest lists that the database still holds, and refuses to store a
   listed revision or any event of a listed connection (`permission_denied`, "forgotten source").
-- **Losing the key** (the keyring entry is deleted or the machine changes) means the new key cannot
-  match old entries. The file still parses and the old lines stay, but they protect nothing:
-  `pa backup verify` and `pa backup restore` warn, and older backups can bring erased text back.
-  A manifest that is unreadable, or whose highest sequence is lower than the backup's, stops a
-  restore before anything changes. Copy the manifest file together with each off-machine backup.
+- **Losing the key** (the keyring entry is deleted or the machine changes) fails closed. With
+  entries in the file and no key in the keyring, opening the manifest raises instead of making a
+  new key. If a different key is in the keyring, old lines stay but match nothing: `open_store`
+  logs a warning, `pa backup verify` warns (and, being read-only, never writes the keyring or the
+  manifest), and `pa backup restore` refuses unless given `--accept-lost-protection`. Accepting
+  makes a new key; text erased before then can return from older backups.
+- **Restore order and guarantees.** The backup is copied first and the copy is verified and used.
+  Under the instance lock the live database is then reconciled into the manifest (without the
+  identity check of `open_store`), so an erasure made by a process that had no manifest is
+  recorded before the live database is replaced; an unreadable live database stops the restore.
+  A manifest that is unreadable, or whose highest sequence (after that reconcile) is below the
+  backup's, also stops it before anything is replaced. The live database is checkpointed before
+  its `-wal` is removed. Copy the manifest file together with each off-machine backup.
+- **Sync.** A listed identity is dropped when a provider page is staged and skipped at
+  publication, so one forgotten message neither stays in staging nor blocks the cursor;
+  `SyncRepository.suppressed_count(batch_id)` reports the number (in memory, per process).
+  Direct `record_source_event` still raises `permission_denied`.
+- **Permissions.** On POSIX the backup folder is `0700` and its files `0600`; on Windows the
+  data folder's inherited ACL applies.
 - **`Outbox.reconcile` during recovery is allowed on purpose.** It only asks the provider whether a
   dispatch that ended `unknown` really happened; it never sends, so no hold needs to gate it.
 - Not yet wired: only `pa backup` passes the manifest to `open_store`. The runtime supervisor

@@ -16,7 +16,11 @@
   finished copy is renamed over the live database, under the exclusive instance lock; the new
   identity file goes first, so a crash between the two renames leaves a mismatch, which opens as
   recovery (`unverified_copy`) rather than as a trusted database. A deletion manifest that cannot
-  be read, or that is older than the backup, stops the restore before anything changes.
+  be read, that is older than the backup, or whose key was replaced (unless the owner passes
+  `--accept-lost-protection`) stops the restore before anything changes. Before building, the
+  live database is reconciled into the manifest, so an erasure made by a process that had no
+  manifest cannot be undone by the restore. The backup is copied first and the copy is what is
+  verified and used, so the file cannot change between the check and the use.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from pa.ops.deletion_manifest import (
     DeletionManifest,
     open_deletion_manifest,
     reapply_deletions,
+    reconcile_manifest,
 )
 from pa.ops.recovery import RecoveryReason, instance_file
 from pa.ops.secrets import SecretStore, open_windows_secret_store
@@ -66,6 +71,8 @@ SIDECAR_SUFFIX = ".manifest.json"
 RESTORING_SUFFIX = ".restoring"
 LOCK_SUFFIX = ".instance.lock"
 _STAMP = re.compile(r"\d{8}T\d{12}Z")
+# Windows inherits the data folder's ACL; POSIX modes only mean something elsewhere.
+_POSIX = os.name == "posix"
 
 
 # --- records ---------------------------------------------------------------------------------
@@ -214,6 +221,12 @@ def ensure_outside_repository(folder: Path) -> Path:
     return resolved
 
 
+def _restrict(path: Path, mode: int) -> None:
+    """Owner-only permissions on POSIX; a no-op on Windows (the ACL is inherited)."""
+    if _POSIX:
+        path.chmod(mode)
+
+
 def _stamp(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
 
@@ -283,6 +296,7 @@ def create_backup(
         raise PaError(ErrorCategory.INVALID_INPUT, "keep at least one backup")
     folder = ensure_outside_repository(dest)
     folder.mkdir(parents=True, exist_ok=True)
+    _restrict(folder, 0o700)
     stamp = _stamp(now)
     target = folder / f"{stamp}.db"
     if target.exists() or sidecar_path(target).exists():
@@ -307,6 +321,7 @@ def create_backup(
         _fsync_file(partial)
         digest = _sha256(partial)
         partial.replace(target)
+        _restrict(target, 0o600)  # inside the 0o700 folder, so there is no exposed window
         record = BackupRecord(
             schema_version=version,
             instance_id=instance_id,
@@ -316,6 +331,7 @@ def create_backup(
             cursors=cursors,
         )
         _write_text_atomic(sidecar_path(target), record.to_json())
+        _restrict(sidecar_path(target), 0o600)
     except BaseException:
         with contextlib.suppress(OSError):
             partial.unlink()
@@ -366,22 +382,24 @@ def manifest_warnings(record: BackupRecord, manifest: DeletionManifest | None) -
     return tuple(warnings)
 
 
-def verify_backup(
-    backup_db: Path, *, deletion_manifest: DeletionManifest | None = None
-) -> VerifiedBackup:
-    """Check the hash, integrity and schema of one backup; raises `verifier_failed` (or
-    `invalid_input` for a schema newer than this code) and otherwise returns warnings."""
-    if not backup_db.is_file():
-        raise _fail("the backup file does not exist")
-    sidecar = sidecar_path(backup_db)
+def _read_record(backup_db: Path) -> BackupRecord:
     try:
-        text = sidecar.read_text(encoding="utf-8")
+        text = sidecar_path(backup_db).read_text(encoding="utf-8")
     except OSError:
         raise _fail("the backup has no manifest file (interrupted, or removed)") from None
-    record = BackupRecord.from_json(text)
-    if _sha256(backup_db) != record.sha256:
+    return BackupRecord.from_json(text)
+
+
+def _check_file(
+    db_file: Path, record: BackupRecord, deletion_manifest: DeletionManifest | None
+) -> VerifiedBackup:
+    """Hash, integrity and schema of `db_file` against `record`. Restore calls it on its own
+    private copy of the backup, so what is checked is exactly what is then used."""
+    if not db_file.is_file():
+        raise _fail("the backup file does not exist")
+    if _sha256(db_file) != record.sha256:
         raise _fail("the backup file does not match its recorded hash")
-    uri = backup_db.resolve().as_uri() + "?mode=ro&immutable=1"
+    uri = db_file.resolve().as_uri() + "?mode=ro&immutable=1"
     try:
         conn = sqlite3.connect(uri, uri=True)
     except sqlite3.Error:
@@ -399,12 +417,22 @@ def verify_backup(
     if version > SUPPORTED_SCHEMA_VERSION:
         raise PaError(
             ErrorCategory.INVALID_INPUT,
-            f"the backup's schema version {version} is newer than this code supports "
+            f"the backup schema version {version} is newer than this code supports "
             f"({SUPPORTED_SCHEMA_VERSION}); upgrade the application",
         )
     if version != record.schema_version or instance_id != record.instance_id:
         raise _fail("the backup does not match its manifest file")
-    return VerifiedBackup(backup_db, record, manifest_warnings(record, deletion_manifest))
+    return VerifiedBackup(db_file, record, manifest_warnings(record, deletion_manifest))
+
+
+def verify_backup(
+    backup_db: Path, *, deletion_manifest: DeletionManifest | None = None
+) -> VerifiedBackup:
+    """Check the hash, integrity and schema of one backup; raises `verifier_failed` (or
+    `invalid_input` for a schema newer than this code) and otherwise returns warnings."""
+    if not backup_db.is_file():
+        raise _fail("the backup file does not exist")
+    return _check_file(backup_db, _read_record(backup_db), deletion_manifest)
 
 
 # --- restore ---------------------------------------------------------------------------------
@@ -420,6 +448,33 @@ def _clear_sibling(path: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
+def _reconcile_live_database(db_path: Path, manifest: DeletionManifest, now: datetime) -> None:
+    """Record into the manifest whatever the live database has erased and the manifest lacks.
+
+    A process that ran without the manifest (or crashed before appending) leaves erasures that
+    only the live database knows; replacing it would delete the only record. This opens the
+    file directly rather than through `open_store`, which would run the identity check and could
+    change the live database recovery state. A live database that cannot be read stops the
+    restore: skipping would silently risk exactly that loss."""
+    try:
+        if not db_path.is_file() or db_path.stat().st_size == 0:
+            return
+        live = Store(Database(db_path), manifest)
+    except (sqlite3.Error, OSError):
+        raise _fail(
+            "the live database cannot be read, so its erasures cannot be recorded; "
+            "nothing was changed"
+        ) from None
+    except PaError as exc:
+        raise _fail(
+            f"the live database cannot be opened ({exc.failure.message}); nothing was changed"
+        ) from None
+    try:
+        reconcile_manifest(live, manifest, now)
+    finally:
+        live.close()
+
+
 def restore_backup(
     backup_db: Path,
     db_path: Path,
@@ -428,23 +483,37 @@ def restore_backup(
     secret_store: SecretStore,
     mode: RuntimeMode,
     now: datetime,
+    accept_lost_protection: bool = False,
 ) -> RestoreResult:
     """Replace the database at `db_path` with the backup, as a recovery (see module docstring).
 
     Fails before changing anything when the instance lock is held, the deletion manifest is
-    unreadable or older than the backup, or the backup does not verify."""
+    unreadable, older than the backup or under a replaced key, the live database cannot be
+    read, or the backup does not verify."""
     with instance_lock(db_path):
-        manifest = open_deletion_manifest(deletion_manifest_path, secret_store)
-        verified = verify_backup(backup_db, deletion_manifest=manifest)
-        if manifest.highest_sequence < verified.record.deletion_manifest_sequence:
-            raise _fail(
-                "the deletion manifest is older than the backup, so erasures were lost; "
-                "restore the manifest file first"
-            )
+        manifest = open_deletion_manifest(
+            deletion_manifest_path, secret_store, replace_lost_key=accept_lost_protection
+        )
+        record = _read_record(backup_db)
         building = db_path.with_name(db_path.name + RESTORING_SUFFIX)
         _clear_sibling(building)
         try:
+            # Copy first and check the copy: the file that was verified is the file used.
             shutil.copyfile(backup_db, building)
+            verified = _check_file(building, record, manifest)
+            if manifest.unusable_entries and not accept_lost_protection:
+                # Before anything is written: reconcile would append under the new key.
+                raise _fail(
+                    f"the deletion manifest key was replaced: {manifest.unusable_entries} "
+                    "earlier entries no longer match, so erased text could return; restore the "
+                    "key, or repeat with --accept-lost-protection to accept that loss"
+                )
+            _reconcile_live_database(db_path, manifest, now)
+            if manifest.highest_sequence < record.deletion_manifest_sequence:
+                raise _fail(
+                    "the deletion manifest is older than the backup, so erasures were lost; "
+                    "restore the manifest file first"
+                )
             store = Store(Database(building), manifest)
             try:
                 new_id = store.recovery.rotate_identity(now)
@@ -458,7 +527,7 @@ def restore_backup(
             _clear_sibling(building)
             raise
         return RestoreResult(
-            backup_instance_id=verified.record.instance_id,
+            backup_instance_id=record.instance_id,
             new_instance_id=new_id,
             recovery_generation=generation,
             connections_forgotten=reapplied.connections_forgotten,
@@ -468,17 +537,30 @@ def restore_backup(
 
 
 def _install(building: Path, db_path: Path) -> None:
-    """Rename the finished copy over the live database: identity file first, then database."""
+    """Rename the finished copy over the live database: identity file first, then database.
+
+    The live database is checkpointed first, so removing its `-wal` cannot discard a commit if
+    the replacement then fails; one that cannot be checkpointed (held open elsewhere) stops the
+    restore with nothing changed."""
     try:
+        if db_path.is_file():
+            live = sqlite3.connect(db_path)
+            try:
+                busy = live.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                live.close()
+            if busy != 0:
+                raise OSError("live database busy")
         for suffix in ("-wal", "-shm"):
             db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
         instance_file(building).replace(instance_file(db_path))
         building.replace(db_path)
-    except OSError:
+    except (OSError, sqlite3.Error):
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
             "the live database could not be replaced (is another program holding it open?); "
-            "it opens as an unverified copy until the restore is repeated",
+            "if the identity file was already replaced it opens as an unverified copy until "
+            "the restore is repeated",
         ) from None
 
 
@@ -520,10 +602,12 @@ def _dispatch(
         manifest = None
         try:
             manifest = open_deletion_manifest(
-                manifest_path, secret_store if secret_store is not None else _runtime_secrets()
+                manifest_path,
+                secret_store if secret_store is not None else _runtime_secrets(),
+                read_only=True,  # verify never writes the keyring or the manifest
             )
         except PaError as exc:
-            emit(f"warning: deletion manifest not checked ({exc.category.value})")
+            emit(f"warning: deletion manifest not checked ({exc.failure.message})")
         verified = verify_backup(args.backup, deletion_manifest=manifest)
         emit(f"ok: hash, integrity and schema {verified.record.schema_version} verified")
         for warning in verified.warnings:
@@ -550,6 +634,7 @@ def _dispatch(
         secret_store=secrets_,
         mode=settings.mode,
         now=now,
+        accept_lost_protection=args.accept_lost_protection,
     )
     emit(
         "restored; instance rotated and recovery entered "
