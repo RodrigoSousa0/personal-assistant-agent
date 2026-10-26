@@ -29,6 +29,7 @@ from pa.connectors.gmail import (
     GmailHistoryExpired,
     GmailHistoryPage,
     GmailHistoryRecord,
+    GmailLabelChange,
     GmailMessage,
     GmailMessageList,
     GmailMessageNotFound,
@@ -88,6 +89,16 @@ def _ref(value: object) -> GmailMessageRef:
     labels = tuple(_str(label) for label in _items(message.get("labelIds")))
     return GmailMessageRef(
         id=_str(message.get("id")), thread_id=_str(message.get("threadId")), label_ids=labels
+    )
+
+
+def _label_change(value: object) -> GmailLabelChange:
+    """`labelsAdded[]` / `labelsRemoved[]`: the message (with its labels after the change) and
+    the labels that changed."""
+    change = _obj(value)
+    return GmailLabelChange(
+        message=_ref(change.get("message")),
+        label_ids=tuple(_str(label) for label in _items(change.get("labelIds"))),
     )
 
 
@@ -251,12 +262,20 @@ class HttpGmailApi:
         )
 
     async def list_messages(
-        self, label_ids: Sequence[str], page_token: str | None
+        self,
+        label_ids: Sequence[str],
+        page_token: str | None,
+        *,
+        query: str | None = None,
+        need_anchor: bool = True,
     ) -> GmailMessageList:
         # The listing carries no historyId, so the anchor is read first: anything that changes
         # while the listing runs is then replayed by the next incremental run, never missed.
-        profile = await self.get_profile()
+        # Later pages of one rebuild already hold it in their token, so the adapter skips it.
+        history_id = (await self.get_profile()).history_id if need_anchor else ""
         params = [("labelIds", label) for label in label_ids]
+        if query is not None:
+            params.append(("q", query))
         params.append(("maxResults", str(self._page_size)))
         if page_token is not None:
             params.append(("pageToken", page_token))
@@ -264,7 +283,7 @@ class HttpGmailApi:
         return GmailMessageList(
             messages=tuple(_ref(item) for item in _items(body.get("messages"))),
             next_page_token=_optional_str(body.get("nextPageToken")),
-            history_id=profile.history_id,
+            history_id=history_id,
         )
 
     async def list_history(self, start_history_id: str, page_token: str | None) -> GmailHistoryPage:
@@ -272,6 +291,8 @@ class HttpGmailApi:
             ("startHistoryId", start_history_id),
             ("historyTypes", "messageAdded"),
             ("historyTypes", "messageDeleted"),
+            ("historyTypes", "labelAdded"),
+            ("historyTypes", "labelRemoved"),
             ("maxResults", str(self._page_size)),
         ]
         if page_token is not None:
@@ -292,6 +313,12 @@ class HttpGmailApi:
                     messages_deleted=tuple(
                         _ref(_obj(item).get("message"))
                         for item in _items(record.get("messagesDeleted"))
+                    ),
+                    labels_added=tuple(
+                        _label_change(item) for item in _items(record.get("labelsAdded"))
+                    ),
+                    labels_removed=tuple(
+                        _label_change(item) for item in _items(record.get("labelsRemoved"))
                     ),
                 )
             )

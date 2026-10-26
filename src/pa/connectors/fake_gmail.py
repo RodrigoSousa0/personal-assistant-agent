@@ -6,17 +6,29 @@ floor, and fails to fetch a deleted message. `on_call` runs before each API call
 pause the connection between pages; `get_calls` records every body fetch so a test can prove a
 message was never fetched. A listing normally carries no labels (like the real one); a fake
 built with `label_stubs=True` or `ignore_label_filter=True` lets a test check that the adapter
-also filters on its own side.
+also filters on its own side. `ignore_query=True` lists regardless of `q`, for tests that need
+a message the window would leave out (a poisoned date).
+
+D3.10: the listing honours the two query forms the adapter builds, `newer_than:<n>d` (against a
+fixed fake "now") and `-category:<name>`, and rejects any other term, so an adapter bug cannot
+pass as a working query. `profile_calls` counts anchor reads, `max_in_flight` measures how many
+`get_message` calls overlapped, and `latency` makes each one take that many seconds.
+`add_label` and `remove_label` write `labelsAdded` and `labelsRemoved` history records.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+
+import anyio
 
 from pa.connectors.gmail import (
     GmailHistoryExpired,
     GmailHistoryPage,
     GmailHistoryRecord,
+    GmailLabelChange,
     GmailMessage,
     GmailMessageList,
     GmailMessageNotFound,
@@ -25,6 +37,17 @@ from pa.connectors.gmail import (
 
 FAKE_BASE_MS = 1_792_000_000_000  # 2026-10-14, synthetic
 FAKE_STEP_MS = 60_000
+_DAY_MS = 86_400_000
+FAKE_NOW_MS = FAKE_BASE_MS + 12 * _DAY_MS  # 2026-10-26: the "now" `newer_than` counts back from
+_CATEGORY_LABELS = {
+    "primary": "CATEGORY_PERSONAL",
+    "social": "CATEGORY_SOCIAL",
+    "promotions": "CATEGORY_PROMOTIONS",
+    "updates": "CATEGORY_UPDATES",
+    "forums": "CATEGORY_FORUMS",
+}
+_NEWER_THAN = re.compile(r"newer_than:(\d{1,4})d")
+_NOT_CATEGORY = re.compile(r"-category:([a-z]+)")
 
 CallHook = Callable[[str], None]
 
@@ -36,17 +59,27 @@ class FakeGmailApi:
         page_size: int = 100,
         label_stubs: bool = False,
         ignore_label_filter: bool = False,
+        ignore_query: bool = False,
         history_script: Mapping[str | None, GmailHistoryPage] | None = None,
         fail_with: Exception | None = None,
         on_call: CallHook | None = None,
+        latency: float = 0.0,
+        now_ms: int = FAKE_NOW_MS,
     ) -> None:
         self.page_size = page_size
         self.label_stubs = label_stubs
         self.ignore_label_filter = ignore_label_filter
+        self.ignore_query = ignore_query
         self.history_script = None if history_script is None else dict(history_script)
         self.fail_with = fail_with
         self.on_call = on_call
+        self.latency = latency
+        self.now_ms = now_ms
         self.history_id = 1000
+        self.profile_calls = 0
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.list_queries: list[str | None] = []
         self.history_floor = 0
         self.get_calls: list[str] = []
         self.list_calls: list[tuple[tuple[str, ...], str | None]] = []
@@ -101,6 +134,26 @@ class FakeGmailApi:
             (self.history_id, GmailHistoryRecord(messages_deleted=(self._ref(message),)))
         )
 
+    def add_label(self, message_id: str, label: str) -> None:
+        self._change_labels(message_id, label, added=True)
+
+    def remove_label(self, message_id: str, label: str) -> None:
+        self._change_labels(message_id, label, added=False)
+
+    def _change_labels(self, message_id: str, label: str, *, added: bool) -> None:
+        old = self._messages[message_id]
+        labels = (*old.label_ids, label) if added else tuple(x for x in old.label_ids if x != label)
+        self.history_id += 1
+        message = replace(old, label_ids=labels, history_id=str(self.history_id))
+        self._messages[message_id] = message
+        change = GmailLabelChange(message=self._ref(message), label_ids=(label,))
+        record = (
+            GmailHistoryRecord(labels_added=(change,))
+            if added
+            else GmailHistoryRecord(labels_removed=(change,))
+        )
+        self._log.append((self.history_id, record))
+
     def expire_history_before(self, history_id: int) -> None:
         """Gmail keeps history for about a week; older start IDs answer 404."""
         self.history_floor = history_id
@@ -108,11 +161,20 @@ class FakeGmailApi:
     # --- GmailApi --------------------------------------------------------------------------
 
     async def list_messages(
-        self, label_ids: Sequence[str], page_token: str | None
+        self,
+        label_ids: Sequence[str],
+        page_token: str | None,
+        *,
+        query: str | None = None,
+        need_anchor: bool = True,
     ) -> GmailMessageList:
         self.list_calls.append((tuple(label_ids), page_token))
+        self.list_queries.append(query)
         self._enter("list_messages")
+        if need_anchor:
+            self.profile_calls += 1
         wanted = set(label_ids)
+        keep = self._query_filter(None if self.ignore_query else query)
         # The token is the last message ID listed, like a key cursor: a message deleted after
         # it was listed does not shift the next page. `_order` keeps deleted IDs, so a token
         # naming a deleted message still has a position.
@@ -122,13 +184,14 @@ class FakeGmailApi:
             for i in self._order[after:]
             if i in self._messages
             and (self.ignore_label_filter or wanted <= set(self._messages[i].label_ids))
+            and keep(self._messages[i])
         ]
         window = eligible[: self.page_size]
         more = len(eligible) > self.page_size
         return GmailMessageList(
             messages=tuple(self._ref(m, force_labels=False) for m in window),
             next_page_token=window[-1].id if more else None,
-            history_id=str(self.history_id),
+            history_id=str(self.history_id) if need_anchor else "",
         )
 
     async def list_history(self, start_history_id: str, page_token: str | None) -> GmailHistoryPage:
@@ -151,12 +214,36 @@ class FakeGmailApi:
     async def get_message(self, message_id: str) -> GmailMessage:
         self.get_calls.append(message_id)
         self._enter("get_message")
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
         try:
-            return self._messages[message_id]
-        except KeyError:
-            raise GmailMessageNotFound(message_id) from None
+            if self.latency:
+                await anyio.sleep(self.latency)
+            try:
+                return self._messages[message_id]
+            except KeyError:
+                raise GmailMessageNotFound(message_id) from None
+        finally:
+            self.in_flight -= 1
 
     # --- internals -------------------------------------------------------------------------
+
+    def _query_filter(self, query: str | None) -> Callable[[GmailMessage], bool]:
+        """The messages a `q` of `newer_than:<n>d` and `-category:<name>` terms lets through."""
+        if not query:
+            return lambda _message: True
+        oldest_ms = 0
+        excluded: set[str] = set()
+        for term in query.split():
+            newer = _NEWER_THAN.fullmatch(term)
+            category = _NOT_CATEGORY.fullmatch(term)
+            if newer is not None:
+                oldest_ms = max(oldest_ms, self.now_ms - int(newer.group(1)) * _DAY_MS)
+            elif category is not None and category.group(1) in _CATEGORY_LABELS:
+                excluded.add(_CATEGORY_LABELS[category.group(1)])
+            else:
+                raise ValueError(f"the fake does not understand the query term {term!r}")
+        return lambda m: m.internal_date_ms >= oldest_ms and excluded.isdisjoint(m.label_ids)
 
     def _enter(self, name: str) -> None:
         if self.on_call is not None:

@@ -7,12 +7,15 @@ same adapter through the runner and the stores.
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+import anyio
 import pytest
 
-from pa.connectors.fake_gmail import FakeGmailApi
+from pa.connectors.fake_gmail import FAKE_NOW_MS, FakeGmailApi
 from pa.connectors.gmail import (
     GMAIL_BODY_MAX_BYTES,
     GMAIL_TRUNCATION_MARKER,
@@ -22,6 +25,7 @@ from pa.connectors.gmail import (
     GmailApiError,
     GmailHistoryPage,
     GmailHistoryRecord,
+    GmailLabelChange,
     GmailMessage,
     GmailMessageRef,
     instant_from_ms,
@@ -87,9 +91,16 @@ async def fetch(adapter: GmailAdapter, token: str | None, page: str | None = Non
 # --- fingerprint --------------------------------------------------------------------------------
 
 
-def test_the_fingerprint_is_the_payload_hash_of_provider_and_labels() -> None:
+def test_the_fingerprint_is_the_payload_hash_of_provider_labels_window_and_exclusions() -> None:
     adapter = make_adapter(FakeGmailApi())
-    assert adapter.query_fingerprint() == payload_hash({"provider": "gmail", "labels": ["INBOX"]})
+    assert adapter.query_fingerprint() == payload_hash(
+        {
+            "provider": "gmail",
+            "labels": ["INBOX"],
+            "window_days": 90,
+            "exclude_categories": ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"],
+        }
+    )
 
 
 def test_a_different_label_filter_is_a_different_cursor_and_order_does_not_matter() -> None:
@@ -521,8 +532,8 @@ async def test_an_empty_page_that_returns_the_same_next_token_twice_is_source_un
 @pytest.mark.anyio
 async def test_a_rebuild_listing_that_repeats_its_token_is_source_unavailable() -> None:
     class Looping(FakeGmailApi):
-        async def list_messages(self, label_ids, page_token):  # type: ignore[no-untyped-def]  # test double
-            listing = await super().list_messages(label_ids, page_token)
+        async def list_messages(self, label_ids, page_token, **kwargs):  # type: ignore[no-untyped-def]  # test double
+            listing = await super().list_messages(label_ids, page_token, **kwargs)
             return type(listing)(listing.messages, "same", listing.history_id)
 
     api = Looping()
@@ -857,7 +868,7 @@ async def test_a_message_with_a_lone_surrogate_is_staged_with_a_hash_of_the_clea
 async def test_a_message_with_bad_provider_data_is_invalid_input_without_echoing_it(
     poison: dict[str, object],
 ) -> None:
-    api = FakeGmailApi()
+    api = FakeGmailApi(ignore_query=True)  # the poisoned date is outside any window
     api.add_message("m1", subject="SECRET-SUBJECT", body="SECRET-BODY")
     api._messages["m1"] = replace(api._messages["m1"], **poison)  # type: ignore[arg-type]  # poison
     with pytest.raises(PaError) as err:
@@ -882,3 +893,392 @@ async def test_deleting_an_already_listed_message_mid_rebuild_loses_nothing_stil
     second = await fetch(adapter, None, first.next_page)
 
     assert [i.event.provider_id for i in second.items] == [f"m{i:03}" for i in range(100, 150)]
+
+
+# --- D3.10: window, category exclusion, coverage ------------------------------------------------
+
+DAY_MS = 86_400_000
+
+
+def make_scale_adapter(api: FakeGmailApi, **kwargs: Any) -> GmailAdapter:
+    return GmailAdapter(
+        api,
+        owner_id=OWNER,
+        connection_id=CONN,
+        mailbox=MAILBOX,
+        clock=VirtualClock(NOW),
+        **kwargs,
+    )
+
+
+def test_the_rebuild_query_is_built_from_the_window_and_the_fixed_category_vocabulary() -> None:
+    adapter = make_adapter(FakeGmailApi())
+    assert adapter.search_query == "newer_than:90d -category:promotions -category:social"
+    custom = make_scale_adapter(
+        FakeGmailApi(), window_days=30, exclude_categories=("CATEGORY_UPDATES",)
+    )
+    assert custom.search_query == "newer_than:30d -category:updates"
+    none = make_scale_adapter(FakeGmailApi(), exclude_categories=())
+    assert none.search_query == "newer_than:90d"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"exclude_categories": ("CATEGORY_PROMOTIONS -in:anywhere",)},  # free text in the query
+        {"exclude_categories": ("promotions",)},  # an operator value, not a label ID
+        {"window_days": 0},
+        {"window_days": -5},
+        {"window_days": 10_000},
+        {"window_days": True},
+        {"concurrency": 0},
+        {"concurrency": 9},
+    ],
+)
+def test_a_window_category_or_concurrency_outside_the_fixed_ranges_is_refused(
+    bad: dict[str, object],
+) -> None:
+    with pytest.raises(PaError) as err:
+        make_scale_adapter(FakeGmailApi(), **bad)
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_never_fetches_mail_older_than_the_window_or_in_promotions_or_social() -> (
+    None
+):
+    api = FakeGmailApi()
+    api.add_message("recent", internal_date_ms=FAKE_NOW_MS - 5 * DAY_MS)
+    api.add_message("edge_in", internal_date_ms=FAKE_NOW_MS - 89 * DAY_MS)
+    api.add_message("old", internal_date_ms=FAKE_NOW_MS - 91 * DAY_MS)
+    api.add_message("promo", labels=("INBOX", "CATEGORY_PROMOTIONS"))
+    api.add_message("social", labels=("INBOX", "CATEGORY_SOCIAL"))
+    api.add_message("updates", labels=("INBOX", "CATEGORY_UPDATES"))  # not excluded by default
+
+    page = await fetch(make_adapter(api), None)
+
+    assert api.list_queries == ["newer_than:90d -category:promotions -category:social"]
+    assert sorted(api.get_calls) == ["edge_in", "recent", "updates"]
+    assert {i.event.provider_id for i in page.items} == {"edge_in", "recent", "updates"}
+
+
+@pytest.mark.anyio
+async def test_an_excluded_category_that_slips_past_the_listing_is_dropped_after_the_fetch() -> (
+    None
+):
+    api = FakeGmailApi(ignore_query=True)  # a provider that ignored the exclusion
+    api.add_message("ok")
+    api.add_message("promo", labels=("INBOX", "CATEGORY_PROMOTIONS"))
+    page = await fetch(make_adapter(api), None)
+    assert [i.event.provider_id for i in page.items] == ["ok"]
+
+
+def test_changing_the_window_or_the_exclusions_changes_the_fingerprint() -> None:
+    api = FakeGmailApi()
+    base = make_adapter(api).query_fingerprint()
+    assert make_scale_adapter(api, window_days=30).query_fingerprint() != base
+    assert make_scale_adapter(api, exclude_categories=()).query_fingerprint() != base
+    assert (
+        make_scale_adapter(api, exclude_categories=("CATEGORY_SOCIAL",)).query_fingerprint() != base
+    )
+    same_in_other_order = make_scale_adapter(
+        api, exclude_categories=("CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL")
+    )
+    assert same_in_other_order.query_fingerprint() == base
+    # Concurrency is a speed setting, not part of what was synced.
+    assert make_scale_adapter(api, concurrency=2).query_fingerprint() == base
+
+
+def test_coverage_start_is_the_window_start_in_utc() -> None:
+    adapter = make_adapter(FakeGmailApi())
+    assert adapter.coverage_start == NOW - timedelta(days=90)
+    assert adapter.coverage_start.utcoffset() == timedelta(0)
+    assert make_scale_adapter(FakeGmailApi(), window_days=7).coverage_start == NOW - timedelta(7)
+
+
+# --- D3.10: profile once ------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_the_anchor_is_read_once_per_rebuild_whatever_the_page_count() -> None:
+    api = FakeGmailApi(page_size=100)
+    for i in range(250):
+        api.add_message(f"m{i:03}")
+    anchor = str(api.history_id)
+    adapter = make_adapter(api)
+
+    pages = [await fetch(adapter, None)]
+    while pages[-1].next_page is not None:
+        pages.append(await fetch(adapter, None, pages[-1].next_page))
+
+    assert len(pages) == 3 and api.profile_calls == 1
+    assert pages[-1].final_token == anchor
+    assert len(api.list_calls) == 3
+
+
+# --- D3.10: bounded concurrency -----------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_at_most_six_message_fetches_are_in_flight_and_the_bound_is_reached() -> None:
+    api = FakeGmailApi(latency=0.005)
+    for i in range(60):
+        api.add_message(f"m{i:03}")
+    await fetch(make_adapter(api), None)
+    assert api.max_in_flight == 6  # reached, so a leak above it would show
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("limit", [1, 3, 8])
+async def test_the_concurrency_limit_is_configurable_from_one_to_eight(limit: int) -> None:
+    api = FakeGmailApi(latency=0.002)
+    for i in range(30):
+        api.add_message(f"m{i:03}")
+    await fetch(make_scale_adapter(api, concurrency=limit), None)
+    assert api.max_in_flight == limit
+
+
+@pytest.mark.anyio
+async def test_staged_order_equals_listing_order_even_when_later_messages_answer_first() -> None:
+    class Reversed(FakeGmailApi):
+        async def get_message(self, message_id: str) -> GmailMessage:
+            # The later in the listing, the faster the answer.
+            delay = (99 - int(message_id[1:])) * 0.0005
+            message = await super().get_message(message_id)
+            await anyio.sleep(delay)
+            return message
+
+    api = Reversed()
+    for i in range(100):
+        api.add_message(f"m{i:03}")
+    page = await fetch(make_adapter(api), None)
+    assert [i.event.provider_id for i in page.items] == [f"m{i:03}" for i in range(100)]
+
+
+@pytest.mark.anyio
+async def test_a_100_message_page_with_50_ms_latency_takes_under_30_percent_of_sequential() -> None:
+    api = FakeGmailApi(latency=0.05)
+    for i in range(100):
+        api.add_message(f"m{i:03}")
+    sequential = 100 * 0.05
+    started = time.perf_counter()
+    page = await fetch(make_adapter(api), None)
+    elapsed = time.perf_counter() - started
+    assert len(page.items) == 100
+    assert elapsed < 0.3 * sequential, f"{elapsed:.2f}s against {sequential:.2f}s sequential"
+
+
+@pytest.mark.anyio
+async def test_one_failing_fetch_fails_the_page_once_and_unstarted_fetches_are_skipped() -> None:
+    class Flaky(FakeGmailApi):
+        async def get_message(self, message_id: str) -> GmailMessage:
+            message = await super().get_message(message_id)
+            if message_id == "m002":
+                raise GmailApiError("boom SECRET-TEXT")
+            return message
+
+    api = Flaky()
+    for i in range(10):
+        api.add_message(f"m{i:03}")
+    with pytest.raises(PaError) as err:
+        await make_scale_adapter(api, concurrency=1).fetch_page(make_batch(), None, None)
+    assert err.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert "SECRET" not in str(err.value)
+    assert api.get_calls == ["m000", "m001", "m002"]  # no retry, nothing after the failure
+
+
+@pytest.mark.anyio
+async def test_the_first_failure_in_listing_order_is_the_one_reported() -> None:
+    class TwoFailures(FakeGmailApi):
+        async def get_message(self, message_id: str) -> GmailMessage:
+            message = await super().get_message(message_id)
+            if message_id == "m005":
+                raise PaError(ErrorCategory.RATE_LIMITED, "slow down")
+            if message_id == "m001":
+                await anyio.sleep(0.02)  # fails later in time, earlier in the listing
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "no")
+            return message
+
+    api = TwoFailures()
+    for i in range(8):
+        api.add_message(f"m{i:03}")
+    with pytest.raises(PaError) as err:
+        await fetch(make_adapter(api), None)
+    assert err.value.category is ErrorCategory.PERMISSION_DENIED
+
+
+# --- D3.10: label replay ------------------------------------------------------------------------
+
+
+def ids_and_kinds(page: ProviderPage) -> list[tuple[str, EventKind]]:
+    return [(i.event.provider_id, i.event.event_kind) for i in page.items]
+
+
+@pytest.mark.anyio
+async def test_a_message_that_gains_inbox_after_the_cursor_is_staged_as_email() -> None:
+    api = FakeGmailApi()
+    api.add_message("filed", labels=("CATEGORY_PERSONAL",))  # old mail, outside the filter
+    api.add_message("other", labels=("INBOX",))
+    start = str(api.history_id)
+    api.add_label("filed", "INBOX")
+
+    page = await fetch(make_adapter(api), start)
+
+    assert ids_and_kinds(page) == [("filed", EventKind.EMAIL)]
+    assert api.get_calls == ["filed"]
+    assert page.final_token == str(api.history_id)
+
+
+@pytest.mark.anyio
+async def test_a_message_that_loses_inbox_is_staged_as_a_delete_revision_without_a_fetch() -> None:
+    api = FakeGmailApi()
+    api.add_message("m1")
+    start = str(api.history_id)
+    api.remove_label("m1", "INBOX")
+
+    page = await fetch(make_adapter(api), start)
+
+    assert ids_and_kinds(page) == [("m1", EventKind.DELETE)]
+    assert page.items[0].event.revision == REVISION_DELETED
+    assert page.items[0].body == ""
+    assert api.get_calls == []
+
+
+@pytest.mark.anyio
+async def test_label_changes_on_excluded_category_mail_are_ignored() -> None:
+    api = FakeGmailApi()
+    api.add_message("promo_in", labels=("INBOX", "CATEGORY_PROMOTIONS"))
+    api.add_message("promo_out", labels=("CATEGORY_PROMOTIONS",))
+    start = str(api.history_id)
+    api.remove_label("promo_in", "INBOX")
+    api.add_label("promo_out", "INBOX")
+
+    page = await fetch(make_adapter(api), start)
+
+    assert page.items == () and api.get_calls == []
+    assert page.final_token == str(api.history_id)  # the cursor still advances
+
+
+@pytest.mark.anyio
+async def test_label_changes_that_do_not_touch_a_selected_label_are_ignored() -> None:
+    api = FakeGmailApi()
+    api.add_message("m1")
+    api.add_message("m2", labels=("SENT",))
+    start = str(api.history_id)
+    api.add_label("m1", "STARRED")
+    api.remove_label("m1", "UNREAD")
+    api.add_label("m2", "STARRED")
+
+    page = await fetch(make_adapter(api), start)
+
+    assert page.items == () and api.get_calls == []
+
+
+@pytest.mark.anyio
+async def test_added_then_archived_in_one_window_stages_only_the_delete_and_never_fetches() -> None:
+    api = FakeGmailApi()
+    api.add_message("seed")
+    start = str(api.history_id)
+    api.add_message("fleeting")
+    api.remove_label("fleeting", "INBOX")
+
+    page = await fetch(make_adapter(api), start)
+
+    assert ids_and_kinds(page) == [("fleeting", EventKind.DELETE)]
+    assert api.get_calls == []
+
+
+@pytest.mark.anyio
+async def test_archived_then_restored_in_one_window_is_staged_as_email_once() -> None:
+    api = FakeGmailApi()
+    api.add_message("m1")
+    start = str(api.history_id)
+    api.remove_label("m1", "INBOX")
+    api.add_label("m1", "INBOX")
+
+    page = await fetch(make_adapter(api), start)
+
+    assert ids_and_kinds(page) == [("m1", EventKind.EMAIL)]
+    assert api.get_calls == ["m1"]
+
+
+@pytest.mark.anyio
+async def test_with_two_selected_labels_losing_either_is_a_loss_and_gaining_the_other_a_gain() -> (
+    None
+):
+    api = FakeGmailApi()
+    api.add_message("both", labels=("INBOX", "IMPORTANT"))
+    api.add_message("inbox_only", labels=("INBOX",))
+    start = str(api.history_id)
+    api.remove_label("both", "IMPORTANT")
+    api.add_label("inbox_only", "IMPORTANT")
+
+    page = await fetch(make_adapter(api, ("INBOX", "IMPORTANT")), start)
+
+    assert ids_and_kinds(page) == [
+        ("inbox_only", EventKind.EMAIL),
+        ("both", EventKind.DELETE),
+    ]
+
+
+@pytest.mark.anyio
+async def test_an_added_message_in_an_excluded_category_is_dropped_before_and_after_the_fetch() -> (
+    None
+):
+    api = FakeGmailApi()
+    api.add_message("seed")
+    start = str(api.history_id)
+    api.add_message("promo", labels=("INBOX", "CATEGORY_PROMOTIONS"))  # the stub says so
+    api.add_message("ok")
+    page = await fetch(make_adapter(api), start)
+    assert ids_and_kinds(page) == [("ok", EventKind.EMAIL)]
+    assert api.get_calls == ["ok"]
+
+    # A stub that names no labels is judged after the fetch.
+    api2 = FakeGmailApi(
+        history_script={
+            None: GmailHistoryPage(
+                history=(GmailHistoryRecord(messages_added=(GmailMessageRef("p1", "thr_p1"),)),),
+                next_page_token=None,
+                history_id="2000",
+            )
+        }
+    )
+    api2.add_message("p1", labels=("INBOX", "CATEGORY_SOCIAL"))
+    page2 = await fetch(make_adapter(api2), "1500")
+    assert page2.items == () and api2.get_calls == ["p1"]
+
+
+@pytest.mark.anyio
+async def test_a_label_change_with_a_bad_message_id_is_refused_before_any_fetch() -> None:
+    bad = GmailLabelChange(GmailMessageRef("owner_command:x", "thr_1", ("INBOX",)), ("INBOX",))
+    api = FakeGmailApi(
+        history_script={
+            None: GmailHistoryPage(
+                history=(GmailHistoryRecord(labels_added=(bad,)),),
+                next_page_token=None,
+                history_id="2000",
+            )
+        }
+    )
+    api.add_message("m1")
+    with pytest.raises(PaError) as err:
+        await fetch(make_adapter(api), "1500")
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert api.get_calls == []
+
+
+@pytest.mark.anyio
+async def test_a_history_page_of_only_label_changes_that_repeats_its_token_is_an_error() -> None:
+    change = GmailLabelChange(GmailMessageRef("m1", "thr_m1", ("INBOX",)), ("INBOX",))
+    page = GmailHistoryPage(
+        history=(GmailHistoryRecord(labels_added=(change,)),),
+        next_page_token="same",
+        history_id="2000",
+    )
+    api = FakeGmailApi(history_script={None: page, "same": page})
+    adapter = make_adapter(api)
+    first = await fetch(adapter, "1500")
+    with pytest.raises(PaError) as err:
+        await fetch(adapter, "1500", first.next_page)
+    assert err.value.category is ErrorCategory.SOURCE_UNAVAILABLE
