@@ -109,7 +109,9 @@ class SyncRepository:
         """The newest open batch of this (connection, query) that can still publish, or None.
 
         Every other open batch of the pair (an older generation, a cursor that moved on, the
-        wrong mode, a duplicate) is abandoned here, so its staged text does not linger."""
+        wrong mode, a duplicate) is abandoned here, so its staged text does not linger. Among
+        several current batches the one that has made the most progress wins: COMPLETE first,
+        then the most staged items, then the newest."""
         stamp = to_text(now)
         with self._db.writer.transaction() as conn:
             row = conn.execute(
@@ -123,8 +125,14 @@ class SyncRepository:
             found_rows = conn.execute(
                 "SELECT * FROM sync_batches WHERE owner_id = ? AND connection_id = ?"
                 " AND query_fingerprint = ? AND state IN (?, ?)"
-                " ORDER BY created_at DESC, rowid DESC",
-                (ctx.owner_id, connection_id, query_fingerprint, *_OPEN),
+                " ORDER BY (state = ?) DESC, staged_items DESC, created_at DESC, rowid DESC",
+                (
+                    ctx.owner_id,
+                    connection_id,
+                    query_fingerprint,
+                    *_OPEN,
+                    BatchState.COMPLETE.value,
+                ),
             ).fetchall()
             keep: SyncBatch | None = None
             for found in found_rows:
@@ -141,9 +149,20 @@ class SyncRepository:
             return keep
 
     def stage_page(
-        self, ctx: TrustedContext, batch_id: BatchId, page: ProviderPage, now: datetime
+        self,
+        ctx: TrustedContext,
+        batch_id: BatchId,
+        page: ProviderPage,
+        now: datetime,
+        *,
+        requested_page: str | None,
     ) -> SyncBatch:
         """Append one provider page in a short transaction; the last page completes the batch.
+
+        `requested_page` is the page token the adapter was asked for (None for the first page).
+        It must equal the batch's `next_page`: a compare-and-set on the page position, so two
+        runs that resumed the same batch cannot both append the same page. The loser gets
+        `stale_revision` and nothing changes; the batch is not its to abandon.
 
         A batch over its item or byte cap is abandoned (staged text deleted) after the failed
         transaction rolled back, and the caller sees `budget_exhausted`."""
@@ -154,6 +173,11 @@ class SyncRepository:
                 if batch.state is not BatchState.STAGING:
                     raise PaError(ErrorCategory.STALE_REVISION, f"batch is {batch.state.value}")
                 self._require_current(conn, ctx, batch)
+                if batch.next_page != requested_page:
+                    raise PaError(
+                        ErrorCategory.STALE_REVISION,
+                        "the batch is not at the page this run fetched",
+                    )
                 rows: list[tuple[int, str, str, str]] = []
                 added_bytes = 0
                 for offset, item in enumerate(page.items):
@@ -213,14 +237,20 @@ class SyncRepository:
     ) -> PublishReceipt:
         """Record the staged events and advance the cursor in one transaction, or change nothing.
 
-        A batch that cannot publish (not complete, connection paused or at another generation,
-        cursor already moved by a competing batch) is abandoned in a follow-up transaction and
-        the caller sees `stale_revision`. Conflicting content for an existing revision rolls the
-        whole publication back with `invalid_input`; the batch stays COMPLETE and the cursor
-        does not move."""
+        A batch that is not COMPLETE (still staging, so possibly another run's; or already ended)
+        gives `stale_revision` and is left as it is. A COMPLETE batch that cannot publish
+        (connection paused or at another generation, cursor already moved by a competing batch)
+        is abandoned in a follow-up transaction and the caller sees `stale_revision`.
+
+        Conflicting content for an existing revision rolls the whole publication back with
+        `invalid_input`; the batch stays COMPLETE and the cursor does not move."""
         stamp = to_text(now)
         with self._db.writer.transaction() as conn:
             batch = self._batch_in(conn, ctx, batch_id)
+            if batch.state is not BatchState.COMPLETE:
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, f"batch is {batch.state.value}, not complete"
+                )
             blocker = self._publish_blocker(conn, ctx, batch)
             if blocker is None:
                 return self._publish_in(conn, ctx, batch, stamp)
@@ -239,22 +269,29 @@ class SyncRepository:
         connection_id: ConnectionId,
         query_fingerprint: str,
         now: datetime,
+        *,
+        base_version: int,
     ) -> None:
-        """The provider expired the token. Keep the token, version and every published event;
-        the next batch is a REBUILD, and an incremental batch already in flight cannot publish
-        over it (it is abandoned here, and publication re-checks)."""
+        """The provider expired the token the batch with `base_version` started from. Keep the
+        token, version and every published event; the next batch is a REBUILD, and an
+        incremental batch already in flight cannot publish over it (it is abandoned here, and
+        publication re-checks). If the cursor has moved past `base_version` (a newer batch
+        published a healthy cursor), the expiry is stale news and nothing changes."""
         stamp = to_text(now)
         with self._db.writer.transaction() as conn:
-            conn.execute(
+            moved = conn.execute(
                 "UPDATE source_cursors SET coverage = ? WHERE owner_id = ? AND connection_id = ?"
-                " AND query_fingerprint = ?",
+                " AND query_fingerprint = ? AND version = ?",
                 (
                     CursorCoverage.REBUILD_REQUIRED.value,
                     ctx.owner_id,
                     connection_id,
                     query_fingerprint,
+                    base_version,
                 ),
-            )
+            ).rowcount
+            if moved == 0:
+                return
             in_flight = conn.execute(
                 "SELECT batch_id FROM sync_batches WHERE owner_id = ? AND connection_id = ?"
                 " AND query_fingerprint = ? AND mode = ? AND state IN (?, ?)",
@@ -359,9 +396,7 @@ class SyncRepository:
     def _publish_blocker(
         self, conn: sqlite3.Connection, ctx: TrustedContext, batch: SyncBatch
     ) -> str | None:
-        """Why this batch cannot publish now, or None. Texts hold no source content."""
-        if batch.state is not BatchState.COMPLETE:
-            return f"batch is {batch.state.value}, not complete"
+        """Why this COMPLETE batch cannot publish now, or None. Texts hold no source content."""
         try:
             self._require_current(conn, ctx, batch)
         except PaError as exc:

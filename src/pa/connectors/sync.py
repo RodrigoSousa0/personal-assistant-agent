@@ -25,6 +25,10 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
 from pa.db.sync import SyncRepository
 
+# Failures that make a batch unpublishable on its own: end it. Everything else (rate limits,
+# an unavailable provider, a lost race) leaves the batch for the next run or for `recover`.
+_ABANDONING = frozenset({ErrorCategory.PERMISSION_DENIED, ErrorCategory.INVALID_INPUT})
+
 
 class SyncRunner:
     def __init__(self, sync: SyncRepository, jobs: JobRepository) -> None:
@@ -46,48 +50,55 @@ class SyncRunner:
         batch = self._sync.resume_batch(ctx, connection_id, fingerprint, now)
         if batch is None:
             batch = self._sync.begin_batch(ctx, connection_id, fingerprint, now)
-        token = self._start_token(ctx, batch, now)
+        token = self._start_token(ctx, batch)
 
         fetched = 0
         while batch.state is BatchState.STAGING:
             if fetched >= SYNC_SLICE_MAX_PAGES:
                 return None
             fetched += 1
+            requested = batch.next_page
             try:
-                page = await adapter.fetch_page(batch, token, batch.next_page)
-            except PaError:
-                self._sync.abandon_batch(ctx, batch.batch_id, now)
+                page = await adapter.fetch_page(batch, token, requested)
+            except PaError as exc:
+                if exc.category in _ABANDONING:
+                    self._sync.abandon_batch(ctx, batch.batch_id, now)
                 raise
             except Exception as exc:
-                # The cursor is untouched and the staged text is gone. The adapter's own
-                # message is not echoed: it may carry provider or source content.
-                self._sync.abandon_batch(ctx, batch.batch_id, now)
+                # A transient failure keeps the batch STAGING at its next_page, so the next run
+                # resumes instead of refetching. The staged text left behind stays erasable
+                # (migration 013 triggers) and `recover` ends the batch if it ages out. The
+                # adapter's own message is not echoed: it may carry provider or source content.
                 raise PaError(
                     ErrorCategory.SOURCE_UNAVAILABLE,
                     f"{adapter.provider} adapter failed ({type(exc).__name__})",
                 ) from exc
             if isinstance(page, CursorExpired):
                 self._sync.abandon_batch(ctx, batch.batch_id, now)
-                self._sync.mark_rebuild_required(ctx, connection_id, fingerprint, now)
+                self._sync.mark_rebuild_required(
+                    ctx, connection_id, fingerprint, now, base_version=batch.base_version
+                )
                 return None
             try:
-                batch = self._sync.stage_page(ctx, batch.batch_id, page, now)
-            except PaError:
-                self._sync.abandon_batch(ctx, batch.batch_id, now)  # idempotent
-                raise
+                batch = self._sync.stage_page(
+                    ctx, batch.batch_id, page, now, requested_page=requested
+                )
+            except PaError as exc:
+                if exc.category in _ABANDONING:
+                    self._sync.abandon_batch(ctx, batch.batch_id, now)
+                raise  # stale_revision: the batch may be another run's, so it is not ours to end
 
         receipt = self._sync.publish_batch(ctx, batch.batch_id, now)
         self._jobs.materialize_jobs(ctx, now)
         return receipt
 
-    def _start_token(self, ctx: TrustedContext, batch: SyncBatch, now: datetime) -> str | None:
+    def _start_token(self, ctx: TrustedContext, batch: SyncBatch) -> str | None:
         """None for a rebuild; the published cursor's token for an incremental batch."""
         if batch.mode is SyncMode.REBUILD:
             return None
         cursor = self._sync.get_cursor(ctx, batch.connection_id, batch.query_fingerprint)
         if cursor is None or cursor.token is None:
             # An incremental batch is only begun from a complete cursor; reaching here means
-            # the cursor vanished (forget) after the batch began.
-            self._sync.abandon_batch(ctx, batch.batch_id, now)
+            # the cursor vanished (forget, which also ended the batch) after the batch began.
             raise PaError(ErrorCategory.STALE_REVISION, "the cursor changed since the batch began")
         return cursor.token

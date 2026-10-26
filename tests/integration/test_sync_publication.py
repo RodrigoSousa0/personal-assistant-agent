@@ -93,7 +93,9 @@ def batch_state(store: Store, batch: SyncBatch) -> BatchState:
 
 def complete_batch(store: Store, *texts: str, final: str = "tok-1") -> SyncBatch:
     batch = store.sync.begin_batch(ctx_for(), CONN, FP, T0)
-    return store.sync.stage_page(ctx_for(), batch.batch_id, page(batch, *texts, final=final), T0)
+    return store.sync.stage_page(
+        ctx_for(), batch.batch_id, page(batch, *texts, final=final), T0, requested_page=None
+    )
 
 
 # --- acceptance 1: nothing visible before publication; one transaction after ---------------
@@ -108,9 +110,13 @@ def test_staged_pages_are_invisible_until_publication_then_cursor_advances(store
         BatchState.STAGING,
     )
 
-    one = store.sync.stage_page(ctx, batch.batch_id, page(batch, "a", "b", nxt="p2"), T0)
+    one = store.sync.stage_page(
+        ctx, batch.batch_id, page(batch, "a", "b", nxt="p2"), T0, requested_page=None
+    )
     assert (one.state, one.next_page, one.staged_items) == (BatchState.STAGING, "p2", 2)
-    two = store.sync.stage_page(ctx, batch.batch_id, page(batch, "c", final="tok-1"), T0)
+    two = store.sync.stage_page(
+        ctx, batch.batch_id, page(batch, "c", final="tok-1"), T0, requested_page="p2"
+    )
     assert (two.state, two.next_page, two.final_token) == (BatchState.COMPLETE, None, "tok-1")
     assert two.staged_items == 3
     assert two.staged_bytes > 3  # body plus event JSON, not the body alone
@@ -132,7 +138,7 @@ def test_staged_pages_are_invisible_until_publication_then_cursor_advances(store
 def test_staged_rows_keep_the_content_hash_column_for_erasure(store: Store) -> None:
     batch = store.sync.begin_batch(ctx_for(), CONN, FP, T0)
     staged = page(batch, "hello")
-    store.sync.stage_page(ctx_for(), batch.batch_id, staged, T0)
+    store.sync.stage_page(ctx_for(), batch.batch_id, staged, T0, requested_page=None)
     with store.db.reader() as conn:
         row = conn.execute("SELECT content_hash, ordinal FROM sync_staged_events").fetchone()
     assert (row["content_hash"], row["ordinal"]) == (staged.items[0].event.content_hash, 0)
@@ -164,7 +170,9 @@ def test_redelivered_revisions_count_as_duplicates_and_the_cursor_still_advances
     store.sync.publish_batch(ctx, first.batch_id, T0)
     again = store.sync.begin_batch(ctx, CONN, FP, T1)
     assert (again.mode, again.base_version) == (SyncMode.INCREMENTAL, 1)
-    store.sync.stage_page(ctx, again.batch_id, page(again, "a", "b", "c", final="tok-2"), T1)
+    store.sync.stage_page(
+        ctx, again.batch_id, page(again, "a", "b", "c", final="tok-2"), T1, requested_page=None
+    )
     receipt = store.sync.publish_batch(ctx, again.batch_id, T1)
     assert (receipt.events_new, receipt.events_duplicate) == (1, 2)
     assert (receipt.cursor.version, receipt.cursor.token) == (2, "tok-2")
@@ -179,8 +187,12 @@ def test_competing_batch_loses_is_abandoned_and_its_text_is_gone(store: Store) -
     first = store.sync.begin_batch(ctx, CONN, FP, T0)
     second = store.sync.begin_batch(ctx, CONN, FP, T0)
     assert first.base_version == second.base_version == 0
-    store.sync.stage_page(ctx, first.batch_id, page(first, "a", final="tok-a"), T0)
-    store.sync.stage_page(ctx, second.batch_id, page(second, "z", final="tok-z"), T0)
+    store.sync.stage_page(
+        ctx, first.batch_id, page(first, "a", final="tok-a"), T0, requested_page=None
+    )
+    store.sync.stage_page(
+        ctx, second.batch_id, page(second, "z", final="tok-z"), T0, requested_page=None
+    )
 
     store.sync.publish_batch(ctx, first.batch_id, T1)
     with pytest.raises(PaError) as err:
@@ -201,14 +213,18 @@ def test_competing_batch_loses_is_abandoned_and_its_text_is_gone(store: Store) -
 def test_pausing_the_connection_ends_the_batch_and_nothing_publishes(store: Store) -> None:
     ctx = ctx_for()
     batch = store.sync.begin_batch(ctx, CONN, FP, T0)
-    staged = store.sync.stage_page(ctx, batch.batch_id, page(batch, "a", nxt="p2"), T0)
+    staged = store.sync.stage_page(
+        ctx, batch.batch_id, page(batch, "a", nxt="p2"), T0, requested_page=None
+    )
     store.connections.set_connection_state(ctx, CONN, ConnectionState.PAUSED, T1)
 
     ended = store.sync.get_batch(ctx, batch.batch_id)
     assert ended is not None and ended.state is BatchState.ABANDONED  # by the trigger
     assert staged_count(store) == 0
     with pytest.raises(PaError) as err:
-        store.sync.stage_page(ctx, batch.batch_id, page(staged, "b", final="tok-1"), T1)
+        store.sync.stage_page(
+            ctx, batch.batch_id, page(staged, "b", final="tok-1"), T1, requested_page="p2"
+        )
     assert err.value.category is ErrorCategory.STALE_REVISION
     with pytest.raises(PaError) as err:
         store.sync.publish_batch(ctx, batch.batch_id, T1)
@@ -252,7 +268,7 @@ def test_an_item_that_does_not_match_the_batch_stages_nothing(
     )
     mixed = ProviderPage(items=(good.items[0], bad_item), next_page="p2")
     with pytest.raises(PaError) as err:
-        store.sync.stage_page(ctx, batch.batch_id, mixed, T0)
+        store.sync.stage_page(ctx, batch.batch_id, mixed, T0, requested_page=None)
     assert err.value.category is category
     assert staged_count(store) == 0  # the good item before the bad one was rolled back too
     unchanged = store.sync.get_batch(ctx, batch.batch_id)
@@ -287,12 +303,16 @@ def test_a_batch_over_its_cap_is_abandoned_with_no_staged_rows(
     # constant here exercises the repository's own check without staging 100 MiB.
     ctx = ctx_for()
     batch = store.sync.begin_batch(ctx, CONN, FP, T0)
-    first = store.sync.stage_page(ctx, batch.batch_id, page(batch, "a", "b", nxt="p2"), T0)
+    first = store.sync.stage_page(
+        ctx, batch.batch_id, page(batch, "a", "b", nxt="p2"), T0, requested_page=None
+    )
     monkeypatch.setattr(
         f"pa.db.sync.{cap}", 3 if cap.endswith("ITEMS") else first.staged_bytes + 10
     )
     with pytest.raises(PaError) as err:
-        store.sync.stage_page(ctx, batch.batch_id, page(batch, "c", "d", "e", final="t"), T0)
+        store.sync.stage_page(
+            ctx, batch.batch_id, page(batch, "c", "d", "e", final="t"), T0, requested_page="p2"
+        )
     assert err.value.category is ErrorCategory.BUDGET_EXHAUSTED
     ended = store.sync.get_batch(ctx, batch.batch_id)
     assert ended is not None and ended.state is BatchState.ABANDONED
@@ -303,7 +323,9 @@ def test_a_batch_over_its_cap_is_abandoned_with_no_staged_rows(
 def test_a_full_page_stages_within_the_page_cap(store: Store) -> None:
     batch = store.sync.begin_batch(ctx_for(), CONN, FP, T0)
     texts = [f"m{i}" for i in range(SYNC_PAGE_MAX_ITEMS)]
-    staged = store.sync.stage_page(ctx_for(), batch.batch_id, page(batch, *texts, nxt="p2"), T0)
+    staged = store.sync.stage_page(
+        ctx_for(), batch.batch_id, page(batch, *texts, nxt="p2"), T0, requested_page=None
+    )
     assert staged.staged_items == SYNC_PAGE_MAX_ITEMS
 
 
@@ -313,7 +335,9 @@ def test_a_full_page_stages_within_the_page_cap(store: Store) -> None:
 def test_conflicting_content_rolls_the_whole_publication_back(store: Store) -> None:
     ctx = ctx_for()
     seed = store.sync.begin_batch(ctx, CONN, FP, T0)
-    store.sync.stage_page(ctx, seed.batch_id, page(seed, "a", final="tok-1"), T0)
+    store.sync.stage_page(
+        ctx, seed.batch_id, page(seed, "a", final="tok-1"), T0, requested_page=None
+    )
     store.sync.publish_batch(ctx, seed.batch_id, T0)
 
     batch = store.sync.begin_batch(ctx, CONN, FP, T1)
@@ -326,6 +350,7 @@ def test_conflicting_content_rolls_the_whole_publication_back(store: Store) -> N
         batch.batch_id,
         ProviderPage(items=(fresh, clash_event), final_token="tok-2"),
         T1,
+        requested_page=None,
     )
     with pytest.raises(PaError) as err:
         store.sync.publish_batch(ctx, batch.batch_id, T1)
@@ -348,7 +373,9 @@ def test_forgetting_drops_cursor_and_staged_rows_and_reregistration_rebuilds(
     first = complete_batch(store, "a", final="tok-1")
     store.sync.publish_batch(ctx, first.batch_id, T0)
     open_batch = store.sync.begin_batch(ctx, CONN, FP, T1)
-    store.sync.stage_page(ctx, open_batch.batch_id, page(open_batch, "b", nxt="p2"), T1)
+    store.sync.stage_page(
+        ctx, open_batch.batch_id, page(open_batch, "b", nxt="p2"), T1, requested_page=None
+    )
 
     store.connections.set_connection_state(ctx, CONN, ConnectionState.FORGOTTEN, T1)
     assert store.sync.get_cursor(ctx, CONN, FP) is None
@@ -373,9 +400,11 @@ def test_mark_rebuild_required_keeps_token_version_and_events_and_blocks_increme
     first = complete_batch(store, "a", final="tok-1")
     store.sync.publish_batch(ctx, first.batch_id, T0)
     in_flight = store.sync.begin_batch(ctx, CONN, FP, T1)
-    store.sync.stage_page(ctx, in_flight.batch_id, page(in_flight, "b", final="tok-2"), T1)
+    store.sync.stage_page(
+        ctx, in_flight.batch_id, page(in_flight, "b", final="tok-2"), T1, requested_page=None
+    )
 
-    store.sync.mark_rebuild_required(ctx, CONN, FP, T1)
+    store.sync.mark_rebuild_required(ctx, CONN, FP, T1, base_version=1)
     cursor = store.sync.get_cursor(ctx, CONN, FP)
     assert cursor is not None
     assert (cursor.coverage, cursor.token, cursor.version) == (
@@ -389,7 +418,9 @@ def test_mark_rebuild_required_keeps_token_version_and_events_and_blocks_increme
 
     rebuild = store.sync.begin_batch(ctx, CONN, FP, T1)
     assert (rebuild.mode, rebuild.base_version) == (SyncMode.REBUILD, 1)
-    store.sync.stage_page(ctx, rebuild.batch_id, page(rebuild, "a", "b", final="tok-9"), T1)
+    store.sync.stage_page(
+        ctx, rebuild.batch_id, page(rebuild, "a", "b", final="tok-9"), T1, requested_page=None
+    )
     receipt = store.sync.publish_batch(ctx, rebuild.batch_id, T1)
     assert (receipt.cursor.coverage, receipt.cursor.version) == (CursorCoverage.COMPLETE, 2)
     assert receipt.cursor.token == "tok-9"
@@ -414,10 +445,12 @@ def test_abandon_is_idempotent_and_never_unpublishes(store: Store) -> None:
 def test_recover_abandons_stale_generation_and_aged_batches_only(store: Store) -> None:
     ctx = ctx_for()
     aged = store.sync.begin_batch(ctx, CONN, FP, T0)
-    store.sync.stage_page(ctx, aged.batch_id, page(aged, "old", nxt="p2"), T0)
+    store.sync.stage_page(ctx, aged.batch_id, page(aged, "old", nxt="p2"), T0, requested_page=None)
     now = T0 + timedelta(hours=3)
     fresh = store.sync.begin_batch(ctx, CONN, payload_hash({"query": "sent"}), now)
-    store.sync.stage_page(ctx, fresh.batch_id, page(fresh, "new", nxt="p2"), now)
+    store.sync.stage_page(
+        ctx, fresh.batch_id, page(fresh, "new", nxt="p2"), now, requested_page=None
+    )
 
     assert store.sync.recover(ctx, now, timedelta(hours=1)) == 1
     assert batch_state(store, aged) is BatchState.ABANDONED
@@ -426,3 +459,91 @@ def test_recover_abandons_stale_generation_and_aged_batches_only(store: Store) -
     assert store.sync.recover(ctx, now, timedelta(hours=1)) == 0
     with pytest.raises(PaError):
         store.sync.recover(ctx, now, timedelta(0))
+
+
+# --- page position, publish of a staging batch, resume preference, rebuild guard ------------
+
+
+def test_a_page_fetched_for_another_position_is_refused_and_changes_nothing(store: Store) -> None:
+    ctx = ctx_for()
+    batch = store.sync.begin_batch(ctx, CONN, FP, T0)
+    first_page = page(batch, "a", nxt="p2")
+    with pytest.raises(PaError) as err:
+        store.sync.stage_page(ctx, batch.batch_id, first_page, T0, requested_page="p9")
+    assert err.value.category is ErrorCategory.STALE_REVISION
+
+    store.sync.stage_page(ctx, batch.batch_id, first_page, T0, requested_page=None)
+    with pytest.raises(PaError) as err:  # the same first page again, as a second runner would
+        store.sync.stage_page(ctx, batch.batch_id, first_page, T0, requested_page=None)
+    assert err.value.category is ErrorCategory.STALE_REVISION
+    same = store.sync.get_batch(ctx, batch.batch_id)
+    assert same is not None and (same.staged_items, same.state) == (1, BatchState.STAGING)
+    assert staged_count(store) == 1
+
+
+def test_publishing_a_batch_that_is_still_staging_is_stale_and_leaves_it_alone(
+    store: Store,
+) -> None:
+    ctx = ctx_for()
+    batch = store.sync.begin_batch(ctx, CONN, FP, T0)
+    store.sync.stage_page(ctx, batch.batch_id, page(batch, "a", nxt="p2"), T0, requested_page=None)
+    with pytest.raises(PaError) as err:
+        store.sync.publish_batch(ctx, batch.batch_id, T1)
+    assert err.value.category is ErrorCategory.STALE_REVISION
+    assert batch_state(store, batch) is BatchState.STAGING and staged_count(store) == 1
+
+
+def test_resume_prefers_a_complete_batch_then_the_most_progress_then_the_newest(
+    store: Store,
+) -> None:
+    ctx = ctx_for()
+    thin = store.sync.begin_batch(ctx, CONN, FP, T0)
+    store.sync.stage_page(ctx, thin.batch_id, page(thin, "a", nxt="p2"), T0, requested_page=None)
+    done = store.sync.begin_batch(ctx, CONN, FP, T0)
+    store.sync.stage_page(
+        ctx, done.batch_id, page(done, "b", final="tok-b"), T0, requested_page=None
+    )
+    newest_empty = store.sync.begin_batch(ctx, CONN, FP, T1)
+
+    kept = store.sync.resume_batch(ctx, CONN, FP, T1)
+    assert kept is not None and kept.batch_id == done.batch_id  # COMPLETE beats a newer empty one
+    assert batch_state(store, thin) is BatchState.ABANDONED
+    assert batch_state(store, newest_empty) is BatchState.ABANDONED
+    assert staged_count(store) == 1
+
+    store.sync.abandon_batch(ctx, done.batch_id, T1)
+    most = store.sync.begin_batch(ctx, CONN, FP, T1)
+    store.sync.stage_page(
+        ctx, most.batch_id, page(most, "x", "y", nxt="p2"), T1, requested_page=None
+    )
+    fewer = store.sync.begin_batch(ctx, CONN, FP, T1)
+    store.sync.stage_page(ctx, fewer.batch_id, page(fewer, "z", nxt="p2"), T1, requested_page=None)
+    store.sync.begin_batch(ctx, CONN, FP, T1)  # newest, empty
+    again = store.sync.resume_batch(ctx, CONN, FP, T1)
+    assert again is not None and again.batch_id == most.batch_id
+    assert batch_state(store, fewer) is BatchState.ABANDONED
+
+
+def test_an_incremental_batch_cannot_publish_over_a_cursor_that_needs_a_rebuild(
+    store: Store,
+) -> None:
+    # The guard in publish_batch is reachable when coverage changes while a COMPLETE
+    # incremental batch waits (mark_rebuild_required abandons such batches, so set it by SQL).
+    ctx = ctx_for()
+    first = complete_batch(store, "a", final="tok-1")
+    store.sync.publish_batch(ctx, first.batch_id, T0)
+    waiting = store.sync.begin_batch(ctx, CONN, FP, T1)
+    store.sync.stage_page(
+        ctx, waiting.batch_id, page(waiting, "b", final="tok-2"), T1, requested_page=None
+    )
+    assert waiting.mode is SyncMode.INCREMENTAL
+    with store.writer.transaction() as conn:
+        conn.execute("UPDATE source_cursors SET coverage = 'rebuild_required'")
+
+    with pytest.raises(PaError) as err:
+        store.sync.publish_batch(ctx, waiting.batch_id, T1)
+    assert err.value.category is ErrorCategory.STALE_REVISION
+    assert batch_state(store, waiting) is BatchState.ABANDONED
+    assert event_ids(store) == ["msg_a"]
+    cursor = store.sync.get_cursor(ctx, CONN, FP)
+    assert cursor is not None and cursor.version == 1
