@@ -33,6 +33,7 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 | [tzdata](https://pypi.org/project/tzdata/) | Apache-2.0 | IANA time zones on Windows |
 | [keyring](https://pypi.org/project/keyring/) | MIT | Secrets in the Windows Credential Manager (`WinVaultKeyring`); no plaintext fallback |
 | [playwright](https://pypi.org/project/playwright/) | Apache-2.0 | Read-only named synthetic browser workflows, dedicated profiles and request interception |
+| [numpy](https://pypi.org/project/numpy/) | BSD-3-Clause | Exact cosine similarity for the dense retrieval lane (AD-26); approved by Rodrigo 26 Oct 2026 |
 
 ## Python packages (development only, not distributed)
 

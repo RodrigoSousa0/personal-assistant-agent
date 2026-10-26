@@ -56,3 +56,7 @@ htmlcov/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# --- Live probe reports (D1.4): account facts stay outside the repository --------
+docs/probes/gmail-*.json
+docs/probes/calendar-*.json
