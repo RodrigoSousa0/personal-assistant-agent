@@ -68,6 +68,11 @@ def _refusal(
     return None
 
 
+# Public name for the one custody rule, so the freeze tooling reuses it without importing a
+# private symbol (additive; the function itself is unchanged).
+root_refusal = _refusal
+
+
 def _parse_gold_file(path: Path) -> list[CaseGold]:
     """A file holds one gold object, or `{"golds": [...]}`. Errors name fields, never values."""
     data = read_json_file(path)

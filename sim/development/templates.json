@@ -1,0 +1,22 @@
+{
+  "split": "development",
+  "label": "split: development. Background-chatter templates for the development timelines; visible to both partners and to coding agents by design (plan 15.1). Hidden splits never reuse them.",
+  "frames": [
+    {"template_id": "dev-t01", "text": "Did anyone else find the {thing} at the {place} as loud as I did?"},
+    {"template_id": "dev-t02", "text": "I will be at the {place} around {time} on {day} if anyone wants to join."},
+    {"template_id": "dev-t03", "text": "{name} says the {thing} is back in stock, no rush."},
+    {"template_id": "dev-t04", "text": "Good morning! The {place} is open early today."},
+    {"template_id": "dev-t05", "text": "Thanks for the {thing}, it really helped."},
+    {"template_id": "dev-t06", "text": "Has anyone seen my {thing}? I think I left it at the {place}."},
+    {"template_id": "dev-t07", "text": "That {thing} was better than I expected."},
+    {"template_id": "dev-t08", "text": "{name}, nice work on the {thing} yesterday."},
+    {"template_id": "dev-t09", "text": "Who is up for coffee at the {place} on {day}?"},
+    {"template_id": "dev-t10", "text": "Running late, see you at {time}."},
+    {"template_id": "dev-t11", "text": "Happy {day} everyone!"},
+    {"template_id": "dev-t12", "text": "The light at the {place} is lovely right now."}
+  ],
+  "lexicon": {
+    "place": ["library", "canteen", "print shop", "bike shed", "market hall", "rooftop terrace", "tram stop"],
+    "thing": ["notebook", "sketchbook", "headset", "charger", "umbrella", "poster", "lunch box"]
+  }
+}

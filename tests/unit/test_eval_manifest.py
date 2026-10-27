@@ -286,14 +286,16 @@ def test_loading_a_manifest_file_checks_the_envelope_split(tmp_path: Path) -> No
         load_manifest_file(path)
 
 
-def test_the_four_development_cases_are_labelled_balanced_and_valid() -> None:
+def test_the_development_cases_are_labelled_balanced_and_valid() -> None:
     manifests = load_manifest_file(DEVELOPMENT / "manifests.json")
     golds = GoldStore.development(DEVELOPMENT).all()
-    assert len(manifests) == len(golds) == 4
+    assert len(manifests) == len(golds) == 16
     assert all(m.split is Split.DEVELOPMENT for m in manifests)
-    assert sorted(m.workflow.value for m in manifests) == sorted(w.value for w in Workflow)
+    assert sorted(m.workflow.value for m in manifests) == sorted(
+        w.value for w in Workflow for _ in range(4)
+    )
     personas = sorted(m.persona_id for m in manifests)
-    assert personas == ["persona_freelancer"] * 2 + ["persona_student"] * 2
+    assert personas == ["persona_freelancer"] * 8 + ["persona_student"] * 8
     for name in ("manifests.json", "expected.json"):
         assert (
             json.loads((DEVELOPMENT / name).read_text(encoding="utf-8"))["split"] == "development"
