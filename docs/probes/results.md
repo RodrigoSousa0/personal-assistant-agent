@@ -167,18 +167,39 @@ Both are to be watched in the D4 dense-lane work, together with a retry-free lat
 
 Owner-present, read-only (`pa probe gmail`, `pa probe calendar`), after Rodrigo imported his
 desktop OAuth client and consented in his browser. The raw reports stay in the owner's data
-directory (refused inside the repository). This summary contains no identifiers.
+directory (refused inside the repository). This summary records capability facts only: no identifiers, item counts or account-specific timings.
 
 | | Gmail | Calendar |
 |---|---|---|
 | Granted scopes | exactly `gmail.readonly` and `calendar.readonly` | same |
-| Pages read (probe limit 2) | 2 (50 messages, 25 per page) | 2 (159 events, last page reached) |
+| Pagination | pages read up to the probe limit, page token honoured | pages read to the last page |
 | Incremental token obtained | yes (mailbox `historyId` from getProfile) | yes (`nextSyncToken` on the last page) |
 | Expired-position behaviour | `startHistoryId=1` gives HTTP 404, mapped to `GmailHistoryExpired`, as the D3.3 fake modelled | a bogus sync token gives HTTP 410, mapped to `CalendarSyncTokenExpired`, as the D3.4 fake modelled |
-| Newest item age | about 0.9 h | about 176 h |
 | Page latency | 4.57 s and 4.69 s (one `messages.get` per message) | 0.35 s and 0.15 s |
 
 Findings for D3.3: a full Gmail rebuild costs one request per message (about 0.18 s each), so a
 large mailbox rebuild needs batching or a bounded first-sync window. This is recorded as a
 follow-up. Message and event content was neither stored nor printed. The consent is in Testing
-mode (expires after 7 days). D1.4 for WhatsApp, Leho, bank and flights remains open.
+mode (expires after 7 days). D1.4 for Leho, bank and flights remains open.
+
+## D1.4 live read probe, WhatsApp (read-only, linked device) — 27 October 2026
+
+Owner-present (`pa whatsapp pair`, then `pa probe whatsapp --minutes 10`), Neonize 0.5.2 on
+Windows 11, linked to the owner's main account as a read-only source (AD-27 update of 27
+October). The raw report stays in the owner's data directory. Per the repository rule, this
+summary records capability facts only: no identifiers, counts of the owner's chats or messages,
+or account-specific timings.
+
+| Check | Result |
+|---|---|
+| Pairing on Windows (QR, linked device) | works; the session resumes in a new process without re-pairing |
+| Connection over the probe window | one connect, no disconnects, logouts, stream replacements or connect failures |
+| Live inbound message | received and logged as a hashed chat reference; no text stored |
+| Duplicates, malformed events, inexact timestamps | none |
+| History sync | delivered by the phone at pairing (count only; not ingested by the probe) |
+| Reply path | disabled; nothing was sent |
+
+**Open:** no reconnect happened in the window, so the AD-27 fallback trigger "reconnects lose or
+duplicate messages" is not yet exercised. A longer run with a forced network drop is needed
+before D3.2 is accepted against live data. WhatsApp is a source only; Telegram is the control
+channel (slice D3.13).

@@ -133,6 +133,27 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("scope", choices=[scope.value for scope in HoldScope])
             sub.add_argument("scope_id", help="obligation or connection ID to release")
 
+    backup = commands.add_parser("backup", help="back up, verify and restore the database")
+    backup_commands = backup.add_subparsers(dest="backup_command", required=True)
+    backup_create = backup_commands.add_parser("create", help="snapshot the database")
+    backup_create.add_argument("--db", type=Path, required=True, help="SQLite file to back up")
+    backup_create.add_argument(
+        "--dest", type=Path, help="backup folder outside the repository (default: data_dir/backups)"
+    )
+    backup_create.add_argument("--keep", type=int, default=7, help="backups to keep (default 7)")
+    backup_verify = backup_commands.add_parser("verify", help="check a backup's hash and integrity")
+    backup_verify.add_argument("backup", type=Path, help="the backup .db file")
+    backup_restore = backup_commands.add_parser(
+        "restore", help="replace the database with a backup and enter recovery"
+    )
+    backup_restore.add_argument("backup", type=Path, help="the backup .db file")
+    backup_restore.add_argument("--db", type=Path, required=True, help="SQLite file to replace")
+    backup_restore.add_argument(
+        "--accept-lost-protection",
+        action="store_true",
+        help="restore even though the deletion manifest key was lost: erased text may return",
+    )
+
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
 
@@ -452,6 +473,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_telegram_command(
             args, print, TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode)
         )
+    if args.command == "backup":
+        from pa.ops.backup import run_backup_command
+
+        return run_backup_command(args, settings, print)
     if args.command == "whatsapp":
         from pa.connectors.neonize_bridge import run_whatsapp_pair_command
 

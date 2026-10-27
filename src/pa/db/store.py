@@ -6,10 +6,13 @@ later CLI or worker slice) decides where the file lives.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
+from typing import TYPE_CHECKING
 
+from pa.core.models import RuntimeMode
 from pa.db.connection import Database
 from pa.db.jobs import JobRepository
 from pa.db.repositories import ConnectionRepository, EventRepository
@@ -17,12 +20,21 @@ from pa.db.sync import SyncRepository
 from pa.db.writer import Writer
 from pa.ops.recovery import RecoveryService
 
+if TYPE_CHECKING:
+    from pa.ops.deletion_manifest import DeletionManifest
+
+
+_LOG = logging.getLogger(__name__)
+
 
 class Store:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, deletion_manifest: DeletionManifest | None = None) -> None:
         self.db = db
-        self.connections = ConnectionRepository(db)
-        self.events = EventRepository(db)
+        # The external record of what the owner erased (AD-27 item 8). None means this store was
+        # opened without one: erasure then leaves no external trace and intake is not checked.
+        self.deletion_manifest = deletion_manifest
+        self.connections = ConnectionRepository(db, deletion_manifest)
+        self.events = EventRepository(db, deletion_manifest)
         self.jobs = JobRepository(db)
         self.sync = SyncRepository(db, self.events)
         self.recovery = RecoveryService(db)
@@ -46,19 +58,38 @@ class Store:
         self.close()
 
 
-def open_store(path: Path, *, now: datetime | None = None) -> Store:
+def open_store(
+    path: Path,
+    *,
+    now: datetime | None = None,
+    deletion_manifest: DeletionManifest | None = None,
+    mode: RuntimeMode = RuntimeMode.FIXTURE,
+) -> Store:
     """Open (creating if needed) and migrate the database at `path`.
 
     Before returning, the database's instance ID is compared with `<name>.instance.id` in the same
     folder; a database that is not this instance's live one is in recovery (plan 24.7) before
     any caller can lease a job or dispatch. `now` is for tests; the default is the wall clock.
+
+    With a `deletion_manifest`, the open also writes the manifest lines a crash left missing and
+    erases anything the manifest lists that the database still holds, so no copy of the database
+    can bring erased text back by being opened (`mode` only labels the owner contexts it issues).
     """
     existing = path.exists() and path.stat().st_size > 0
-    store = Store(Database(path))
+    store = Store(Database(path), deletion_manifest)
+    stamp = now if now is not None else datetime.now(UTC)
     try:
-        store.recovery.verify_identity(
-            existing=existing, now=now if now is not None else datetime.now(UTC)
-        )
+        store.recovery.verify_identity(existing=existing, now=stamp)
+        if deletion_manifest is not None:
+            if deletion_manifest.unusable_entries:
+                _LOG.warning(
+                    "the deletion manifest key was replaced: %d earlier entries no longer match,"
+                    " so erased text can return from an older backup",
+                    deletion_manifest.unusable_entries,
+                )
+            from pa.ops.deletion_manifest import synchronise_on_open
+
+            synchronise_on_open(store, deletion_manifest, mode, stamp)
     except BaseException:
         store.close()
         raise

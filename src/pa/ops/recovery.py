@@ -201,6 +201,26 @@ class RecoveryService:
                 _write_id(id_file, new_id)
         return entered
 
+    def rotate_identity(self, now: datetime) -> str:
+        """Give this database a new instance ID, in the database and in its identity file.
+
+        Restore calls it so a restored database is never the instance its snapshot came from:
+        without it, a snapshot restored into the directory it was taken from would carry the
+        ID the folder's file already holds, and `verify_identity` could not tell it from the
+        live database (the same-directory gap). Same ordering as `verify_identity`: the file is
+        written before the commit, so a crash leaves a mismatch, which fails safe."""
+        id_file = instance_file(self._db.path)
+        new_id = _new_instance_id()
+        with self._db.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO instance_identity (singleton, instance_id, created_at)"
+                " VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET"
+                " instance_id = excluded.instance_id, created_at = excluded.created_at",
+                (new_id, to_text(now)),
+            )
+            _write_id(id_file, new_id)
+        return new_id
+
     # Entry -------------------------------------------------------------------------------
 
     def enter(self, reason: RecoveryReason, now: datetime) -> int:
