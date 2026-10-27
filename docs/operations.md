@@ -383,4 +383,10 @@ generation when it was proposed. Callers pass it as `target_connection_id` to
 - The dispatch claim checks the same things again and refuses with `known_not_sent` (nothing sent,
   no attempt recorded) when the target connection is not active, is at another generation, or is
   held by recovery. After a restore, release the target connection with `pa recovery release
-  connection <id>` as well as the obligation and its source connection.
+  connection <id>` as well as the obligation and its source connection. A refused action keeps its
+  state (`ready`), so it dispatches after the hold is released.
+- A due reminder whose control connection is not active is **deferred**, not failed: nothing is
+  proposed and the reminder is looked at again after its lease runs out (five minutes, the
+  existing pass interval). Resume the connection and it is sent once. A reminder already stored
+  as an action when the connection was paused was cancelled; after the resume the next pass
+  proposes a new action for it. The pass report counts these as `deferred`.

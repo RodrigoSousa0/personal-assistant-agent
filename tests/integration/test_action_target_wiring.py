@@ -19,7 +19,7 @@ from pa import app
 from pa.channel import notifications
 from pa.channel.inbound import LoopOutcome
 from pa.channel.notifications import ReminderReport, deliver_due_reminders
-from pa.core.models import ConnectionState
+from pa.core.models import ConnectionState, Job, JobKind, JobState
 from pa.ops.g_fixture import CALENDAR_CONNECTION, OWNER_CONNECTION
 from tests.integration.d6_support import CONTROL_CONN, ProcessDied, World, build_world, count, rows
 from tests.integration.test_gate_replays import _forbid_real_model  # pyright: ignore[reportPrivateUsage]
@@ -48,7 +48,60 @@ def test_a_reminder_carries_the_control_channel_connection_and_its_generation(w:
     )
 
 
-def test_pausing_the_control_connection_cancels_a_reminder_that_was_proposed_but_not_sent(
+def pause(w: World) -> None:
+    w.store.connections.set_connection_state(
+        w.ctx, CONTROL_CONN, ConnectionState.PAUSED, w.clock.now()
+    )
+
+
+def resume(w: World) -> None:
+    w.store.connections.set_connection_state(
+        w.ctx, CONTROL_CONN, ConnectionState.ACTIVE, w.clock.now()
+    )
+
+
+def reminder_job(w: World) -> Job:
+    (job,) = (j for j in w.store.jobs.list_jobs(w.ctx) if j.kind is JobKind.OBLIGATION_REMINDER)
+    return job
+
+
+def test_a_reminder_is_deferred_not_failed_while_the_control_connection_is_paused(
+    w: World,
+) -> None:
+    pause(w)
+
+    assert deliver(w) == ReminderReport(deferred=1)
+
+    assert count(w.store, "actions") == 0 and w.channel.log == []  # nothing was proposed
+    job = reminder_job(w)
+    assert job.state is JobState.LEASED  # not finished: it is looked at again, not consumed
+    # The same pass interval governs the re-check: a pass inside the lease does nothing, so a
+    # long pause is one look every lease period and never a busy loop.
+    assert deliver(w) == ReminderReport()
+    assert reminder_job(w).attempt == job.attempt
+
+
+def test_a_deferred_reminder_is_sent_once_after_the_connection_resumes(w: World) -> None:
+    pause(w)
+    assert deliver(w) == ReminderReport(deferred=1)
+    w.clock.advance(timedelta(minutes=6))
+    assert deliver(w) == ReminderReport(deferred=1)  # still paused: deferred again, still due
+    assert reminder_job(w).state is JobState.LEASED
+
+    resume(w)
+    w.clock.advance(timedelta(minutes=6))
+    assert deliver(w) == ReminderReport(delivered=1)
+
+    assert len(w.channel.log) == 1
+    (action,) = rows(w.store, "SELECT * FROM actions")
+    assert action["state"] == "confirmed"
+    assert action["target_connection_generation"] == 3  # the generation after pause and resume
+    assert reminder_job(w).state is JobState.SUCCEEDED
+    assert deliver(w) == ReminderReport()  # and not again
+    assert len(w.channel.log) == 1 and count(w.store, "sent_messages") == 1
+
+
+def test_a_reminder_stored_then_cancelled_by_a_pause_is_proposed_again_as_a_new_action(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def process_dies_before_the_claim(*args: object, **kwargs: object) -> None:
@@ -62,18 +115,52 @@ def test_pausing_the_control_connection_cancels_a_reminder_that_was_proposed_but
     assert (action["state"], action["target_connection_id"]) == ("ready", CONTROL_CONN)
     monkeypatch.undo()
 
-    w.store.connections.set_connection_state(
-        w.ctx, CONTROL_CONN, ConnectionState.PAUSED, w.clock.now()
-    )
+    pause(w)
 
     (cancelled,) = rows(w.store, "SELECT state, cancel_reason FROM actions")
     assert tuple(cancelled) == ("cancelled", "connection_unavailable")
-    # The lease runs out and the next pass finds the control connection paused: no new action,
-    # nothing sent, and the job does not loop.
+    w.clock.advance(timedelta(minutes=6))  # the dead worker's lease runs out
+    assert deliver(w) == ReminderReport(deferred=1)
+    assert count(w.store, "actions") == 1 and w.channel.log == []
+
+    resume(w)
     w.clock.advance(timedelta(minutes=6))
-    assert deliver(w) == ReminderReport(failed=1)
-    assert w.channel.log == []
-    assert count(w.store, "actions") == 1 and count(w.store, "dispatch_attempts") == 0
+    assert deliver(w) == ReminderReport(delivered=1)
+
+    states = [r["state"] for r in rows(w.store, "SELECT state FROM actions ORDER BY rowid")]
+    assert states == ["cancelled", "confirmed"]  # one new action, the old one stays cancelled
+    assert len(w.channel.log) == 1 and count(w.store, "sent_messages") == 1
+    assert deliver(w) == ReminderReport()
+    assert len(w.channel.log) == 1
+
+
+def test_a_claim_refusal_in_the_reminder_path_defers_and_keeps_the_action_ready(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection changes in a way the cancelling trigger did not see (the guard in the
+    dispatch claim): the reminder is deferred, the action stays `ready`, nothing is sent."""
+
+    def process_dies_before_the_claim(*args: object, **kwargs: object) -> None:
+        raise ProcessDied
+
+    monkeypatch.setattr(notifications.Outbox, "dispatch", process_dies_before_the_claim)
+    with pytest.raises(ProcessDied):
+        deliver(w)
+    monkeypatch.undo()
+    with w.store.writer.transaction() as conn:
+        conn.execute("DROP TRIGGER cancel_actions_on_connection_change")
+        conn.execute(
+            "UPDATE connections SET generation = generation + 1 WHERE connection_id = ?",
+            (CONTROL_CONN,),
+        )  # still active, another generation
+    w.clock.advance(timedelta(minutes=6))
+
+    assert deliver(w) == ReminderReport(deferred=1)
+
+    assert w.channel.log == [] and count(w.store, "dispatch_attempts") == 0
+    (action,) = rows(w.store, "SELECT state FROM actions")
+    assert action["state"] == "ready"
+    assert reminder_job(w).state is JobState.LEASED  # not failed, not consumed
 
 
 def test_an_owner_reply_carries_the_control_channel_connection(w: World) -> None:

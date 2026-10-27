@@ -28,6 +28,7 @@ from pa.core.models import (
     ActionPayload,
     ActionState,
     CapabilityId,
+    ConnectionState,
     DispatchOutcome,
     DispatchResult,
     Job,
@@ -54,6 +55,8 @@ class ReminderReport:
     verifier_failed: int = 0
     failed: int = 0
     skipped_recovery: int = 0
+    # The owner control connection is not active: nothing was proposed, the reminder stays due.
+    deferred: int = 0
 
 
 def notify_owner_payload(
@@ -122,6 +125,15 @@ def deliver_due_reminders(
         ):
             return "suppressed_stale", JobState.SUCCEEDED
 
+        # A paused, revoked or forgotten control connection defers the reminder instead of
+        # consuming it: nothing is proposed, the job keeps its lease until it expires (the
+        # existing pass interval, never a tighter re-lease) and is evaluated again then, so the
+        # owner still gets it after resuming. A copy already stored as an action was cancelled
+        # by the connection change; the next pass proposes a new one for the new generation.
+        control = store.connections.get_connection(ctx, ConnectionId(adapter.connection_id))
+        if control is None or control.state is not ConnectionState.ACTIVE:
+            return "deferred", None
+
         payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
@@ -150,6 +162,10 @@ def deliver_due_reminders(
                 return "suppressed_stale", JobState.SUCCEEDED
             if exc.category is ErrorCategory.VERIFIER_FAILED:
                 return "verifier_failed", JobState.SUCCEEDED
+            if exc.category in {ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.KNOWN_NOT_SENT}:
+                # The connection changed after the check above, or its target is held by
+                # recovery: nothing was sent and the action keeps its state. Same deferral.
+                return "deferred", None
             raise
 
         if result is None:
