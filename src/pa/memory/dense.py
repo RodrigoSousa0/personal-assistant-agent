@@ -1,0 +1,584 @@
+"""The dense lane: embedders, vector storage and index generations (AD-26).
+
+Vectors are float32, L2-normalised before they are stored, so cosine similarity is a dot product
+and ranking is exact (numpy over the candidates that already passed the scope filters; there is no
+approximate index). They live in `chunk_vectors` (migration 022), one row per (generation, chunk),
+and are deleted with the chunk by a foreign-key cascade.
+
+Index generation. One generation is one (owner, embedder model, model digest, dimension, prefix
+scheme, chunker version). Vectors from two models, two digests or two prefix schemes are not
+comparable, so a search reads exactly one generation and a changed attribute starts a new one. The
+new generation is built lazily by `DenseIndex.embed_pending`; when it is complete, the owner's
+other generations are deleted. Until then a search with the new embedder sees only the new
+generation's vectors and the result is marked degraded.
+
+Embedding. `embed_pending` reads the chunks that lack a vector, embeds them in batches of 50 with
+no database transaction open (the embedder is a network call), and writes each batch in one short
+transaction that re-checks the chunk is still there with the same text. An embedder failure never
+raises out of `embed_pending`: it stops and reports how many chunks are still pending, and the
+search side treats a missing vector as a degraded result, never an error.
+
+The Ollama embedder talks to a loopback server only, resolves the model digest from `/api/tags` on
+every identity check (a re-pulled model starts a new generation), sends `truncate=false` so an
+over-long input is an error and not a silent cut, and never retries.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import math
+import re
+import sqlite3
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+from urllib.parse import urlsplit
+
+import httpx
+import numpy as np
+from numpy.typing import NDArray
+
+from pa.core.clock import Clock, SystemClock
+from pa.core.models import TrustedContext
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
+from pa.db.store import Store
+from pa.memory.chunks import CHUNKER_VERSION
+
+DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
+EMBED_BATCH_SIZE = 50
+MAX_EMBED_PER_CALL = 500
+MAX_DIMENSION = 8192
+OLLAMA_KEEP_ALIVE = "5m"
+OLLAMA_TIMEOUT_S = 30.0
+
+Matrix = NDArray[np.float32]
+
+# Task prefixes change the vectors, so the scheme is part of the generation. The label names the
+# prefix pair; raise its version when the text of a prefix changes.
+_PREFIXES: dict[str, tuple[str, str, str]] = {
+    "nomic-embed-text": ("nomic-search-v1", "search_query: ", "search_document: "),
+}
+_NO_PREFIX_SCHEME = "none"
+_EMBEDDER_FAILURES = (PaError, httpx.HTTPError, OSError, ValueError)
+
+
+@dataclass(frozen=True, slots=True)
+class EmbedderIdentity:
+    """What makes vectors comparable. `digest` is the model's content digest, not its tag."""
+
+    model: str
+    digest: str
+    dimension: int
+    prefix_scheme: str
+
+
+class Embedder(Protocol):
+    """A text embedder. Implementations return raw vectors; `DenseIndex` validates and
+    normalises them. Failures are `PaError` (`source_unavailable`, `verifier_failed`)."""
+
+    def identity(self) -> EmbedderIdentity: ...
+
+    def embed_documents(self, texts: Sequence[str]) -> Matrix: ...
+
+    def embed_query(self, text: str) -> Matrix: ...
+
+
+# --- embedders ---------------------------------------------------------------------------------
+
+
+def _fold(word: str) -> str:
+    stripped = "".join(
+        char for char in unicodedata.normalize("NFD", word) if unicodedata.category(char)[0] != "M"
+    )
+    return stripped.casefold()
+
+
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+class FakeEmbedder:
+    """A deterministic bag-of-words embedder for offline tests and the offline evaluation.
+
+    Each word (or the concept it maps to in `concepts`) is hashed to a dimension and a sign, so the
+    same text always gives the same vector and texts that share words or concepts are close. The
+    `concepts` table is how a test says "voo and flight mean the same": it stands in for what a real
+    model knows and makes no quality claim. `available=False` makes every call raise
+    `source_unavailable`, as a stopped Ollama would. `document_batches` and `query_texts` record
+    what was embedded, for assertions."""
+
+    def __init__(
+        self,
+        *,
+        dimension: int = 128,
+        concepts: Mapping[str, str] | None = None,
+        model: str = "fake-embed",
+        digest: str | None = None,
+        prefix_scheme: str = _NO_PREFIX_SCHEME,
+    ) -> None:
+        if not 1 <= dimension <= MAX_DIMENSION:
+            raise ValueError("dimension is outside the supported range")
+        self._concepts = {_fold(word): concept for word, concept in (concepts or {}).items()}
+        # The digest follows the concept table, so changing what the "model" knows is a new model.
+        table = hashlib.sha256(repr(sorted(self._concepts.items())).encode()).hexdigest()
+        self._identity = EmbedderIdentity(
+            model=model,
+            digest=digest or f"fake-{table[:16]}",
+            dimension=dimension,
+            prefix_scheme=prefix_scheme,
+        )
+        self.available = True
+        self.document_batches: list[list[str]] = []
+        self.query_texts: list[str] = []
+
+    def identity(self) -> EmbedderIdentity:
+        self._require_available()
+        return self._identity
+
+    def embed_documents(self, texts: Sequence[str]) -> Matrix:
+        self._require_available()
+        self.document_batches.append(list(texts))
+        return np.vstack([self._vector(text) for text in texts]).astype(np.float32)
+
+    def embed_query(self, text: str) -> Matrix:
+        self._require_available()
+        self.query_texts.append(text)
+        return self._vector(text)
+
+    def _require_available(self) -> None:
+        if not self.available:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding service is unavailable")
+
+    def _vector(self, text: str) -> Matrix:
+        vector = np.zeros(self._identity.dimension, dtype=np.float32)
+        for match in _WORD.finditer(text):
+            word = _fold(match.group())
+            feature = "c:" + self._concepts[word] if word in self._concepts else "w:" + word
+            digest = hashlib.sha256(feature.encode()).digest()
+            slot = int.from_bytes(digest[:4], "little") % self._identity.dimension
+            vector[slot] += 1.0 if digest[4] & 1 else -1.0
+        if not vector.any():
+            vector[0] = 1.0  # text with no words still needs a direction
+        return vector
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_request(request: httpx.Request) -> None:
+    """Runs before every request: loopback host, one of two fixed endpoints, nothing else."""
+    if (
+        not _is_loopback(request.url.host)
+        or (request.method, request.url.path) not in {("GET", "/api/tags"), ("POST", "/api/embed")}
+        or request.url.query
+        or request.url.userinfo
+    ):
+        raise PaError(ErrorCategory.INVALID_INPUT, "embedding request leaves the allowed surface")
+
+
+class OllamaEmbedder:
+    """`nomic-embed-text` (or another embedding model) through a loopback Ollama.
+
+    No retries, no redirects, no proxy from the environment, no other host than loopback and no
+    other endpoint than `/api/tags` and `/api/embed`. Errors carry a category and never the text."""
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str = DEFAULT_EMBEDDING_MODEL,
+        *,
+        timeout_s: float = OLLAMA_TIMEOUT_S,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        parts = urlsplit(base_url)
+        if parts.scheme not in {"http", "https"} or not _is_loopback(parts.hostname or ""):
+            raise PaError(ErrorCategory.INVALID_INPUT, "the embedding server must be on loopback")
+        if not model.strip() or timeout_s <= 0:
+            raise PaError(ErrorCategory.INVALID_INPUT, "embedding model or timeout is invalid")
+        self._model = model
+        scheme_label, query_prefix, document_prefix = _PREFIXES.get(
+            model.split(":")[0], (_NO_PREFIX_SCHEME, "", "")
+        )
+        self._scheme = scheme_label
+        self._query_prefix = query_prefix
+        self._document_prefix = document_prefix
+        self._client = httpx.Client(
+            base_url=base_url.rstrip("/"),
+            timeout=timeout_s,
+            transport=transport,
+            trust_env=False,
+            follow_redirects=False,
+            event_hooks={"request": [_check_request]},
+        )
+        self._dimensions: dict[str, int] = {}
+
+    def close(self) -> None:
+        self._client.close()
+
+    def identity(self) -> EmbedderIdentity:
+        digest = self._digest()
+        if digest not in self._dimensions:
+            # One probe per digest: the dimension is a fact about the installed model.
+            probe = self._embed([self._document_prefix + "dimension probe"])
+            self._dimensions[digest] = int(probe.shape[1])
+        return EmbedderIdentity(self._model, digest, self._dimensions[digest], self._scheme)
+
+    def embed_documents(self, texts: Sequence[str]) -> Matrix:
+        return self._embed([self._document_prefix + text for text in texts])
+
+    def embed_query(self, text: str) -> Matrix:
+        return self._embed([self._query_prefix + text])[0]
+
+    def _digest(self) -> str:
+        try:
+            response = self._client.get("/api/tags")
+            response.raise_for_status()
+            models = response.json().get("models", [])
+        except (httpx.HTTPError, ValueError, AttributeError):
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "embedding server is unavailable"
+            ) from None
+        for entry in models:
+            if isinstance(entry, dict) and entry.get("name") in {
+                self._model,
+                f"{self._model}:latest",
+            }:
+                digest = entry.get("digest")
+                if isinstance(digest, str) and digest:
+                    return digest
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding model is not installed")
+
+    def _embed(self, inputs: list[str]) -> Matrix:
+        try:
+            response = self._client.post(
+                "/api/embed",
+                # truncate=false: an input over the model's context is an error, not a silent cut.
+                json={
+                    "model": self._model,
+                    "input": inputs,
+                    "truncate": False,
+                    "keep_alive": OLLAMA_KEEP_ALIVE,
+                },
+            )
+            response.raise_for_status()
+            embeddings = response.json()["embeddings"]
+            matrix = np.asarray(embeddings, dtype=np.float32)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding request failed") from None
+        if matrix.ndim != 2 or matrix.shape[0] != len(inputs) or matrix.shape[1] < 1:
+            raise PaError(ErrorCategory.VERIFIER_FAILED, "embedding response has the wrong shape")
+        return matrix
+
+
+# --- generations and storage -----------------------------------------------------------------
+
+
+def generation_id_for(
+    conn: sqlite3.Connection,
+    owner_id: str,
+    identity: EmbedderIdentity,
+    chunker_version: int = CHUNKER_VERSION,
+) -> int | None:
+    """The generation that exactly matches this identity, or None. Never a near match."""
+    row = conn.execute(
+        "SELECT generation_id FROM vector_generations WHERE owner_id=? AND model=? "
+        "AND model_digest=? AND dimension=? AND prefix_scheme=? AND chunker_version=?",
+        (
+            owner_id,
+            identity.model,
+            identity.digest,
+            identity.dimension,
+            identity.prefix_scheme,
+            chunker_version,
+        ),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryVector:
+    identity: EmbedderIdentity
+    vector: Matrix
+
+
+@dataclass(frozen=True, slots=True)
+class EmbedReport:
+    """`pending` counts chunks still without a vector in the generation after the call;
+    `available` is False when the embedder failed (the pending chunks stay pending)."""
+
+    embedded: int
+    pending: int
+    generation_id: int | None
+    complete: bool
+    available: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingChunk:
+    chunk_id: str
+    content_hash: str
+    document: str
+
+
+def unit_rows(matrix: Matrix, dimension: int, count: int) -> Matrix:
+    """Validate an embedder's output and L2-normalise it. A wrong shape, a non-finite number or a
+    zero vector (which has no direction) is `verifier_failed`."""
+    array = np.asarray(matrix, dtype=np.float64)
+    if array.ndim == 1:
+        array = array[np.newaxis, :]
+    if array.shape != (count, dimension) or not np.isfinite(array).all():
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "embedding does not match the generation")
+    norms = np.linalg.norm(array, axis=1)
+    if (norms <= 0).any() or not np.isfinite(norms).all():
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "embedding has no direction")
+    return (array / norms[:, np.newaxis]).astype(np.float32)
+
+
+def cosine_order(query: Matrix, vectors: Matrix, chunk_ids: Sequence[str]) -> list[str]:
+    """Chunk IDs by exact cosine similarity to the (unit) query, best first. Ties go to the lower
+    chunk ID so the order is reproducible. `vectors` are unit rows."""
+    if not len(chunk_ids):
+        return []
+    scores = vectors.astype(np.float64) @ query.astype(np.float64)
+    return [
+        chunk_id for _, chunk_id in sorted(zip((-float(s) for s in scores), chunk_ids, strict=True))
+    ]
+
+
+def decode_vectors(rows: Sequence[sqlite3.Row], dimension: int) -> tuple[Matrix, list[str]]:
+    """Stack the rows' blobs into a matrix, skipping any that are the wrong length, not finite
+    or not unit length. Returns (matrix, chunk IDs kept)."""
+    kept: list[str] = []
+    parts: list[bytes] = []
+    for row in rows:
+        blob: bytes = row["vector"]
+        if len(blob) != 4 * dimension:
+            continue
+        vector = np.frombuffer(blob, dtype="<f4")
+        norm = float(np.linalg.norm(vector.astype(np.float64)))
+        if not np.isfinite(vector).all() or not math.isclose(norm, 1.0, abs_tol=1e-3):
+            continue
+        kept.append(row["chunk_id"])
+        parts.append(blob)
+    if not kept:
+        return np.zeros((0, dimension), dtype=np.float32), []
+    return np.frombuffer(b"".join(parts), dtype="<f4").reshape(len(kept), dimension), kept
+
+
+class DenseIndex:
+    """Vector storage and the lazy generation builder over one embedder."""
+
+    def __init__(
+        self,
+        store: Store,
+        embedder: Embedder,
+        *,
+        clock: Clock | None = None,
+        chunker_version: int = CHUNKER_VERSION,
+    ) -> None:
+        self.store = store
+        self._embedder = embedder
+        self.clock = clock or SystemClock()
+        self.chunker_version = chunker_version
+
+    @property
+    def embedder(self) -> Embedder:
+        return self._embedder
+
+    # --- query side ---------------------------------------------------------------------
+
+    def embed_query(self, text: str) -> QueryVector:
+        """Embed a query, outside any transaction. Raises `PaError` on any embedder failure,
+        including a malformed vector, so the caller can degrade."""
+        try:
+            identity = self._embedder.identity()
+            vector = unit_rows(self._embedder.embed_query(text), identity.dimension, 1)[0]
+        except _EMBEDDER_FAILURES as exc:
+            raise _unavailable(exc) from None
+        return QueryVector(identity, vector)
+
+    # --- index side ---------------------------------------------------------------------
+
+    def embed_pending(self, ctx: TrustedContext, *, limit: int = MAX_EMBED_PER_CALL) -> EmbedReport:
+        """Embed up to `limit` of the owner's chunks that lack a vector in the generation of the
+        current embedder, in batches of 50, then mark the generation complete (and delete the
+        owner's other generations) when nothing is left."""
+        try:
+            identity = self._embedder.identity()
+        except _EMBEDDER_FAILURES:
+            return EmbedReport(0, self._pending_count(ctx, None), None, False, False)
+        embedded = 0
+        available = True
+        generation: int | None = self._generation(ctx, identity)
+        # Bounded: each pass either writes a chunk or finds the chunk gone or changed.
+        for _ in range(limit // EMBED_BATCH_SIZE + 3):
+            if embedded >= limit:
+                break
+            batch = self._pending(ctx, generation, min(EMBED_BATCH_SIZE, limit - embedded))
+            if not batch:
+                break
+            try:
+                vectors = unit_rows(
+                    self._embedder.embed_documents([item.document for item in batch]),
+                    identity.dimension,
+                    len(batch),
+                )
+            except _EMBEDDER_FAILURES:
+                available = False
+                break
+            generation, written = self._write(ctx, identity, batch, vectors)
+            embedded += written
+        pending = self._pending_count(ctx, generation)
+        complete = available and generation is not None and pending == 0
+        if complete and generation is not None:
+            self._complete(ctx, generation)
+        return EmbedReport(embedded, pending, generation, complete, available)
+
+    def _generation(self, ctx: TrustedContext, identity: EmbedderIdentity) -> int | None:
+        with self.store.db.reader() as conn:
+            return generation_id_for(conn, ctx.owner_id, identity, self.chunker_version)
+
+    def _pending_where(
+        self, ctx: TrustedContext, generation: int | None
+    ) -> tuple[str, list[object]]:
+        """Chunks worth embedding: the owner's, at this chunker version, that a search could
+        return (a personal one needs a retained, live, unretracted source) and that lack a current
+        vector in the generation. Only an economy: search applies its own full scope."""
+        clauses = (
+            "FROM retrieval_chunks c "
+            "LEFT JOIN source_events e ON e.owner_id=c.owner_id AND e.event_id=c.event_id "
+            "LEFT JOIN connections k ON k.owner_id=c.owner_id AND k.connection_id=c.connection_id "
+            "WHERE c.owner_id=? AND c.chunker_version=? AND (c.corpus<>'personal' OR ("
+            "e.retention='retained' AND k.state='active' "
+            "AND k.generation=c.connection_generation "
+            "AND NOT EXISTS (SELECT 1 FROM source_retractions r "
+            "WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)))"
+        )
+        params: list[object] = [ctx.owner_id, self.chunker_version]
+        if generation is not None:
+            clauses += (
+                " AND NOT EXISTS (SELECT 1 FROM chunk_vectors v WHERE v.generation_id=? "
+                "AND v.chunk_id=c.chunk_id AND v.content_hash=c.content_hash)"
+            )
+            params.append(generation)
+        return clauses, params
+
+    def _pending(
+        self, ctx: TrustedContext, generation: int | None, limit: int
+    ) -> list[_PendingChunk]:
+        where, params = self._pending_where(ctx, generation)
+        with self.store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT c.chunk_id, c.content_hash, c.header, c.text "
+                f"{where} ORDER BY c.seq LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+        # The header is the deterministic context line; embedding it with the text is the
+        # contextual-retrieval step, done by code and not by a model.
+        return [
+            _PendingChunk(row["chunk_id"], row["content_hash"], f"{row['header']}\n{row['text']}")
+            for row in rows
+        ]
+
+    def _pending_count(self, ctx: TrustedContext, generation: int | None) -> int:
+        where, params = self._pending_where(ctx, generation)
+        with self.store.db.reader() as conn:
+            return conn.execute(f"SELECT count(*) {where}", params).fetchone()[0]
+
+    def _write(
+        self,
+        ctx: TrustedContext,
+        identity: EmbedderIdentity,
+        batch: Sequence[_PendingChunk],
+        vectors: Matrix,
+    ) -> tuple[int, int]:
+        """One short transaction: find or create the generation, then store a vector only for a
+        chunk that is still there with the text it was embedded from. Returns (generation,
+        vectors written)."""
+        written = 0
+        now = to_text(self.clock.now())
+        with self.store.writer.transaction() as conn:
+            existing = generation_id_for(conn, ctx.owner_id, identity, self.chunker_version)
+            if existing is None:
+                created = conn.execute(
+                    "INSERT INTO vector_generations (owner_id, model, model_digest, dimension, "
+                    "prefix_scheme, chunker_version, state, created_at) "
+                    "VALUES (?,?,?,?,?,?,'building',?)",
+                    (
+                        ctx.owner_id,
+                        identity.model,
+                        identity.digest,
+                        identity.dimension,
+                        identity.prefix_scheme,
+                        self.chunker_version,
+                        now,
+                    ),
+                ).lastrowid
+                if created is None:
+                    raise PaError(ErrorCategory.VERIFIER_FAILED, "generation was not created")
+                existing = created
+            generation = existing
+            for item, vector in zip(batch, vectors, strict=True):
+                written += conn.execute(
+                    "INSERT OR REPLACE INTO chunk_vectors "
+                    "(generation_id, chunk_id, owner_id, content_hash, vector) "
+                    "SELECT ?, c.chunk_id, c.owner_id, c.content_hash, ? FROM retrieval_chunks c "
+                    "WHERE c.chunk_id=? AND c.owner_id=? AND c.content_hash=? "
+                    "AND c.chunker_version=?",
+                    (
+                        generation,
+                        vector.astype("<f4").tobytes(),
+                        item.chunk_id,
+                        ctx.owner_id,
+                        item.content_hash,
+                        self.chunker_version,
+                    ),
+                ).rowcount
+        return generation, written
+
+    def _complete(self, ctx: TrustedContext, generation: int) -> None:
+        """Mark the generation complete and delete the owner's others (their vectors cascade)."""
+        with self.store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE vector_generations SET state='complete', completed_at=? "
+                "WHERE generation_id=? AND owner_id=? AND state='building'",
+                (to_text(self.clock.now()), generation, ctx.owner_id),
+            )
+            conn.execute(
+                "DELETE FROM vector_generations WHERE owner_id=? AND generation_id<>?",
+                (ctx.owner_id, generation),
+            )
+
+
+def _unavailable(exc: BaseException) -> PaError:
+    if isinstance(exc, PaError) and exc.category in {
+        ErrorCategory.SOURCE_UNAVAILABLE,
+        ErrorCategory.VERIFIER_FAILED,
+    }:
+        return exc
+    return PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding is unavailable")
+
+
+__all__ = [
+    "DEFAULT_EMBEDDING_MODEL",
+    "EMBED_BATCH_SIZE",
+    "DenseIndex",
+    "EmbedReport",
+    "Embedder",
+    "EmbedderIdentity",
+    "FakeEmbedder",
+    "OllamaEmbedder",
+    "QueryVector",
+    "cosine_order",
+    "decode_vectors",
+    "generation_id_for",
+    "unit_rows",
+]

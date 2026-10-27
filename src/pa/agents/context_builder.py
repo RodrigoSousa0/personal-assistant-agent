@@ -7,6 +7,7 @@ atomically before releasing any model output or derivative.
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pa.agents.context_budget import TRIAGE_BUDGET
@@ -37,8 +38,10 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.evidence import entity_in, validate_evidence
 from pa.memory.facts import FactService
+from pa.ops.config import RetrievalProfile
 
 if TYPE_CHECKING:
+    from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
     from pa.memory.retrieval import EvidenceRetriever
 
 MAX_FACT_SLOTS = 8
@@ -48,9 +51,36 @@ MAX_TRIGGER_CHARS = 512
 MAX_TRIGGER_BYTES = 4096
 
 
+@dataclass(frozen=True, slots=True)
+class RetrievalProvenance:
+    """How a context's history evidence was selected: the retrieval profile that ran, and for
+    `hybrid` whether the result was the full fusion. Content-free. `ContextTrace` is a shared core
+    contract without a field for this, so it travels beside the built context."""
+
+    profile: RetrievalProfile
+    degraded_reasons: tuple[str, ...] = ()
+    generation_id: int | None = None
+    pinned_chunks: int = 0
+
+    @property
+    def degraded(self) -> bool:
+        return bool(self.degraded_reasons)
+
+
 class ContextBuilder:
+    """`retrieval_profile` picks how history evidence is selected. `lexical` (the default) is the
+    whole-message projection and is unchanged. `hybrid` needs a `ChunkIndex` with a dense lane and
+    selects through the fused chunk search; everything after selection (the owner-scope re-checks,
+    the byte budget, the fit) is the same code for both."""
+
     def __init__(
-        self, store: Store, clock: Clock, retriever: EvidenceRetriever | None = None
+        self,
+        store: Store,
+        clock: Clock,
+        retriever: EvidenceRetriever | None = None,
+        *,
+        retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL,
+        chunks: ChunkIndex | None = None,
     ) -> None:
         if retriever is None:
             from pa.memory.retrieval import EvidenceRetriever
@@ -59,6 +89,17 @@ class ContextBuilder:
         self._store = store
         self._clock = clock
         self._retriever: EvidenceRetriever = retriever
+        self._retrieval_profile = retrieval_profile
+        self._hybrid: HybridEvidenceRetriever | None = None
+        if retrieval_profile is RetrievalProfile.HYBRID:
+            if chunks is None or chunks.dense is None:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "the hybrid retrieval profile needs a chunk index with a dense lane",
+                )
+            from pa.memory.chunk_index import HybridEvidenceRetriever
+
+            self._hybrid = HybridEvidenceRetriever(store, chunks, retriever)
 
     def build(
         self,
@@ -74,6 +115,15 @@ class ContextBuilder:
         request: ContextRequest,
         profile: FrozenProfile | None = None,
     ) -> BuiltContext:
+        return self.build_with_provenance(ctx, request, profile)[0]
+
+    def build_with_provenance(
+        self,
+        ctx: TrustedContext,
+        request: ContextRequest,
+        profile: FrozenProfile | None = None,
+    ) -> tuple[BuiltContext, RetrievalProvenance]:
+        provenance = RetrievalProvenance(profile=self._retrieval_profile)
         if request.cutoff > ensure_utc(self._clock.now()):
             raise PaError(ErrorCategory.INVALID_INPUT, "knowledge cutoff is in the future")
         admitted_profile = self._profile(ctx, request, profile)
@@ -113,17 +163,26 @@ class ContextBuilder:
         self._fit(selection)
         if request.condition.allows_history:
             if request.history_query.strip() or request.history_exact_ids:
-                history = self._retriever.search(
-                    ctx,
-                    RetrievalQuery(
-                        connection_ids=request.connection_ids,
-                        cutoff=request.cutoff,
-                        since=request.history_since,
-                        query=request.history_query,
-                        exact_event_ids=request.history_exact_ids,
-                        limit=request.history_limit,
-                    ),
+                history_query = RetrievalQuery(
+                    connection_ids=request.connection_ids,
+                    cutoff=request.cutoff,
+                    since=request.history_since,
+                    query=request.history_query,
+                    exact_event_ids=request.history_exact_ids,
+                    limit=request.history_limit,
                 )
+                if self._hybrid is None:
+                    history = self._retriever.search(ctx, history_query)
+                else:
+                    found = self._hybrid.search_with_provenance(ctx, history_query)
+                    history = found.result
+                    if found.search is not None:
+                        provenance = RetrievalProvenance(
+                            profile=self._retrieval_profile,
+                            degraded_reasons=tuple(r.value for r in found.search.degraded_reasons),
+                            generation_id=found.search.generation_id,
+                            pinned_chunks=len(found.search.pinned_chunk_ids),
+                        )
                 self._check_result(ctx, history, epoch)
                 self._check_excerpts(ctx, request, history.excerpts)
                 self._check_candidates(ctx, request, history.candidate_ids)
@@ -167,10 +226,11 @@ class ContextBuilder:
         selection = self._fit(selection)
         if self._retriever.epoch(ctx) != epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "context changed during selection")
-        return BuiltContext(
+        built = BuiltContext(
             selection=ContextSelection.model_validate(selection.model_dump()),
             trace=origins.model_copy(update={"truncated": selection.truncated}),
         )
+        return built, provenance
 
     @staticmethod
     def _profile(

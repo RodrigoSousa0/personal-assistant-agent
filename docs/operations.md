@@ -545,3 +545,56 @@ without it and shows `owner_channel: failing (<category>)`.
   - An embedded NUL in `--db` raises a traceback (it fails closed).
   - A damaged `last_attempt_at` is tolerated (clamped to one interval, an unreadable row is
     treated as absent); a far-future stored `next_due_at` (backoff) is still honoured as written.
+
+## Retrieval profile and the dense lane (D4.9, AD-26)
+
+`PA_RETRIEVAL_PROFILE` is `lexical` (the default and the reference: the whole-message lexical
+projection, unchanged) or `hybrid` (the chunk index's lexical lane plus a dense lane, fused by
+Reciprocal Rank Fusion). Anything else is refused at start-up. `ContextBuilder` takes
+`retrieval_profile` and `chunks` (a `ChunkIndex` built with a `DenseIndex`); the hybrid profile
+without them is `invalid_input`. **Nothing in the runtime passes the setting to the builder yet**
+(`agents/runtime.py`, `agents/output_gate.py`), so today the setting is read and not acted on.
+
+- **Embedding model.** `nomic-embed-text` through the local Ollama (`ollama pull
+  nomic-embed-text`), loopback only: `OllamaEmbedder` refuses any other host at construction and
+  before every request, allows only `/api/tags` and `/api/embed`, ignores proxy variables, follows
+  no redirect and never retries. It sends `truncate=false`, so an over-long chunk is an error, not
+  a silent cut. It sits beside the agent model on the one GPU: embedding a batch of 50 is a short
+  job, and nothing else is queued behind it.
+- **Index generations.** Vectors (`chunk_vectors`, float32, L2-normalised, migration 022) belong to
+  a generation of (owner, model, **model digest**, dimension, prefix scheme, chunker version). A
+  re-pulled model has a new digest and starts a new generation: it is rebuilt lazily by
+  `DenseIndex.embed_pending`, which embeds in batches of 50 with no transaction open and writes
+  each batch in one short one; when the new generation is complete the old one is deleted. A search
+  reads exactly one generation, the one that matches the current embedder.
+- **Catching up.** `ChunkIndex.index_missing_personal(ctx)` indexes eligible events that have no
+  chunks (repeat until it reports 0) and, with the dense index, embeds them. The supervisor
+  should call it after each sync publication; it does not yet. `ChunkIndex(store, dense,
+  embed_on_index=True)` also embeds at the end of every `index_personal` and `index_texts`.
+- **Degraded, never failed.** If Ollama is stopped or the model is missing, indexing still stores
+  the chunks (their vectors stay pending) and a search returns the lexical lane's result marked
+  degraded. The reasons are `embedder_unavailable`, `no_generation` (a new model with no
+  vectors yet), `missing_vectors` (some scoped chunk has none), `lexical_scan_capped` and
+  `dense_scan_capped` (more than 512 lexical matches or 8,192 scoped vectors). Only a query the
+  lexical lane refuses (no alphanumeric word, more than 8 distinct words) is an error. The
+  context builder's `build_with_provenance` returns the profile and these reasons beside the
+  built context; `ContextTrace` has no field for them yet.
+- **Scope before ranking.** Owner, corpus, selected connections, retention, connection state and
+  generation, the cutoff and `history_since`, expiry, owner commands and retraction are one SQL
+  clause shared by the lexical lane, the dense lane, the identifier lookup and the final row
+  fetch. A chunk outside it cannot enter either lane whatever its vector is.
+- **Exact IDs.** A provider ID, event ID, observation source ref or obligation ID named in the
+  query (or in `exact_ids`) pins up to two chunks of the in-scope source first.
+- **Erasure.** A vector is deleted with its chunk by a foreign-key cascade, so erasing a source,
+  retracting it, forgetting its connection, expiring it and re-chunking changed text all remove
+  the vectors in the same statement (`secure_delete` is on). No vector survives the text.
+- **Known limits.** A dense-only hit has no query word to centre its excerpt on, so the excerpt is
+  the first 512 characters of the matching chunk (a chunk can be 1,024). The query is embedded
+  with the same model as the documents; a model the owner swaps starts a rebuild and searches are
+  lexical and degraded until it completes.
+- **Evaluation (dev only).** `pa.evaluation.retrieval_eval.run_synthetic_evaluation` scores both
+  profiles on 84 synthetic labelled queries (paraphrase, Portuguese/English mix, exact ID,
+  temporal, distractor; personal and observation corpora) and `write_ragas_jsonl` writes the
+  Ragas ID-based export. Offline it uses the fake embedder and proves the computation only; the
+  real number is `uv run pytest -m local_model tests/local/test_dense_local.py -s` (owner's GPU
+  session, `PA_EVAL_OUT` to keep the export outside the repository).

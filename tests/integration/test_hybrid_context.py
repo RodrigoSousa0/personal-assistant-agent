@@ -1,0 +1,323 @@
+"""D4.9 acceptance 5: the context builder with the `hybrid` retrieval profile.
+
+Hybrid selects the history evidence the lexical profile misses on a paraphrase, keeps every check
+and budget the builder already had, records the profile it ran, and `lexical` stays exactly what it
+was. Fixtures are synthetic; the paraphrase knowledge is a concept table in the fake embedder.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from pa.agents.context_budget import TRIAGE_BUDGET
+from pa.agents.context_builder import ContextBuilder, RetrievalProvenance
+from pa.core.canonical import canonical_json
+from pa.core.clock import VirtualClock
+from pa.core.ids import EventId
+from pa.core.models import ContextCondition, ContextRequest, EventKind, IndexStatus
+from pa.core.results import ErrorCategory, PaError
+from pa.memory.chunk_index import ChunkIndex
+from pa.memory.dense import FakeEmbedder
+from pa.ops.config import RetrievalProfile
+from tests.integration.test_dense_lane import (
+    CHAT,
+    LATER,
+    MAIL,
+    OTHER,
+    OTHER_CHAT,
+    OWNER,
+    T0,
+    SameVectorEmbedder,
+    World,
+    build,
+    ctx,
+)
+
+CONCEPTS = {
+    "voo": "trip",
+    "flight": "trip",
+    "viagem": "trip",
+    "reservar": "book",
+    "book": "book",
+    "dezembro": "month",
+    "december": "month",
+    "natal": "holiday",
+    "christmas": "holiday",
+}
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> Iterator[World]:
+    world = build(tmp_path, FakeEmbedder(concepts=CONCEPTS))
+    yield world
+    world.store.close()
+
+
+def request(
+    trigger: EventId,
+    query: str = "",
+    *,
+    exact: tuple[EventId, ...] = (),
+    condition: ContextCondition = ContextCondition.B0,
+) -> ContextRequest:
+    return ContextRequest(
+        condition=condition,
+        connection_ids=(CHAT,),
+        trigger_event_ids=(trigger,),
+        cutoff=LATER,
+        valid_at=LATER,
+        history_query=query,
+        history_exact_ids=exact,
+    )
+
+
+def builder(w: World, profile: RetrievalProfile) -> ContextBuilder:
+    return ContextBuilder(
+        w.store, VirtualClock(LATER + timedelta(hours=1)), retrieval_profile=profile, chunks=w.index
+    )
+
+
+def seed_trip(w: World) -> tuple[EventId, EventId, EventId]:
+    trigger = w.event("Vamos tratar disso amanhã?", observed=T0 + timedelta(hours=2))
+    target = w.event("Tenho de reservar o voo para dezembro", observed=T0)
+    other = w.event("A reunião de equipa é na terça", observed=T0 + timedelta(minutes=5))
+    w.indexed(trigger, target, other)
+    w.embed()
+    return trigger, target, other
+
+
+def test_hybrid_selects_the_evidence_the_lexical_profile_misses_on_a_paraphrase(w: World) -> None:
+    trigger, target, other = seed_trip(w)
+    asked = request(trigger, "flight december")
+
+    lexical = builder(w, RetrievalProfile.LEXICAL).build(ctx(), asked)
+    hybrid, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(ctx(), asked)
+
+    assert (
+        lexical.history == ()
+    )  # no query word occurs in any message, and lexical needs all of them
+    ids = [e.evidence.source_event_id for e in hybrid.selection.history]
+    assert ids[0] == target
+    assert trigger not in ids
+    assert hybrid.selection.history[0].text == "Tenho de reservar o voo para dezembro"
+    assert target in hybrid.trace.candidate_event_ids
+    assert hybrid.trace.selected_event_ids[0] == trigger
+    assert provenance == RetrievalProvenance(
+        profile=RetrievalProfile.HYBRID, generation_id=provenance.generation_id
+    )
+    assert provenance.generation_id is not None and not provenance.degraded
+    assert other not in ids[:1]  # the unrelated message never outranks the paraphrase hit
+
+
+def test_hybrid_stays_inside_the_byte_budget_and_the_excerpt_limits(w: World) -> None:
+    trigger = w.event("Vamos tratar disso?", observed=T0 + timedelta(hours=3))
+    ids = [
+        w.event(
+            f"nota {n} sobre a viagem de dezembro: "
+            + "palavras de enchimento sem importância " * 14,
+            observed=T0 + timedelta(minutes=n),
+        )
+        for n in range(12)
+    ]
+    w.indexed(trigger, *ids)
+    w.embed()
+
+    built, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(
+        ctx(), request(trigger, "viagem dezembro")
+    )
+
+    selection = built.selection
+    assert len(canonical_json(selection)) <= TRIAGE_BUDGET.input_limit
+    assert 1 <= len(selection.history) <= 8
+    assert all(len(e.text) <= 512 for e in selection.history)
+    assert sum(len(e.text.encode()) for e in selection.history) <= 4096
+    assert set(e.evidence.source_event_id for e in selection.history) <= set(
+        selection.candidate_ids
+    )
+    assert provenance.profile is RetrievalProfile.HYBRID
+
+
+def test_the_lexical_profile_is_unchanged_byte_for_byte(w: World) -> None:
+    trigger, target, _ = seed_trip(w)
+    plain = ContextBuilder(w.store, VirtualClock(LATER + timedelta(hours=1)))
+    for text, exact in (
+        ("reunião", ()),
+        ("flight december", ()),
+        ("", (target,)),
+        ("voo", (target,)),
+    ):
+        asked = request(trigger, text, exact=exact)
+        reference = plain.build_with_trace(ctx(), asked)
+        # Even with a dense index in reach, the lexical profile never touches it.
+        configured, provenance = builder(w, RetrievalProfile.LEXICAL).build_with_provenance(
+            ctx(), asked
+        )
+        assert configured.model_dump_json() == reference.model_dump_json()
+        assert provenance == RetrievalProvenance(profile=RetrievalProfile.LEXICAL)
+    fake = w.dense.embedder
+    assert isinstance(fake, FakeEmbedder)
+    assert fake.query_texts == []  # no query was ever embedded for the lexical profile
+
+
+def test_hybrid_with_a_stopped_embedder_still_builds_and_says_it_is_degraded(w: World) -> None:
+    trigger, target, _ = seed_trip(w)
+    fake = w.dense.embedder
+    assert isinstance(fake, FakeEmbedder)
+    fake.available = False
+
+    built, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(
+        ctx(), request(trigger, "voo dezembro")
+    )
+
+    assert [e.evidence.source_event_id for e in built.selection.history] == [target]
+    assert provenance.degraded_reasons == ("embedder_unavailable",)
+    assert built.selection.history_index_status is IndexStatus.INCOMPLETE
+
+
+def test_hybrid_needs_a_chunk_index_with_a_dense_lane(w: World) -> None:
+    store = w.store
+    clock = VirtualClock(LATER)
+    with pytest.raises(PaError) as caught:
+        ContextBuilder(store, clock, retrieval_profile=RetrievalProfile.HYBRID)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError):
+        ContextBuilder(
+            store, clock, retrieval_profile=RetrievalProfile.HYBRID, chunks=ChunkIndex(store)
+        )
+
+
+def test_hybrid_history_cannot_contain_what_the_scope_excludes_even_for_a_perfect_match(
+    tmp_path: Path,
+) -> None:
+    world = build(tmp_path, SameVectorEmbedder())
+    try:
+        trigger = world.event("Vamos tratar disso?", observed=T0 + timedelta(hours=3))
+        kept = world.event("nota dentro do âmbito", observed=T0)
+        world.connection(OTHER_CHAT, owner=OTHER)
+        foreign = world.event("nota de outro dono", owner=OTHER, cid=OTHER_CHAT)
+        gone = world.event("nota apagada pelo remetente", provider_id="msg_gone")
+        late = world.event("nota depois do corte", observed=LATER + timedelta(days=2))
+        world.indexed(trigger, kept, gone, late)
+        world.indexed(foreign, owner=OTHER)
+        world.embed()
+        world.embed(OTHER)
+        world.retract("msg_gone")
+
+        built = builder(world, RetrievalProfile.HYBRID).build(ctx(), request(trigger, "nota"))
+
+        ids = {e.evidence.source_event_id for e in built.history}
+        assert ids == {kept}
+        assert not ids & {foreign, gone, late, trigger}
+    finally:
+        world.store.close()
+
+
+def test_an_exact_history_id_is_pinned_first_in_hybrid_history(w: World) -> None:
+    trigger, _, other = seed_trip(w)
+
+    built = builder(w, RetrievalProfile.HYBRID).build(
+        ctx(), request(trigger, "voo dezembro", exact=(other,))
+    )
+
+    assert built.history[0].evidence.source_event_id == other
+
+
+def test_a_request_with_only_exact_ids_is_answered_by_the_lexical_read_and_records_hybrid(
+    w: World,
+) -> None:
+    trigger, target, _ = seed_trip(w)
+    asked = request(trigger, "", exact=(target,))
+
+    hybrid, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(ctx(), asked)
+    reference = ContextBuilder(w.store, VirtualClock(LATER + timedelta(hours=1))).build_with_trace(
+        ctx(), asked
+    )
+
+    assert hybrid.model_dump_json() == reference.model_dump_json()
+    assert provenance == RetrievalProvenance(profile=RetrievalProfile.HYBRID)
+
+
+def test_a_legacy_whatsapp_header_is_never_part_of_the_hybrid_excerpt(w: World) -> None:
+    trigger = w.event("Vamos tratar disso?", observed=T0 + timedelta(hours=3))
+    old = w.event("[wa from_me=no forwarded=no quoted=]\nReservar o voo para dezembro", observed=T0)
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE source_events SET legacy_header=1 WHERE event_id=?", (old,))
+    w.indexed(trigger, old)
+    w.embed()
+
+    built = builder(w, RetrievalProfile.HYBRID).build(ctx(), request(trigger, "flight december"))
+
+    (excerpt,) = built.history
+    assert excerpt.text == "Reservar o voo para dezembro"
+    assert excerpt.evidence.span_start == len("[wa from_me=no forwarded=no quoted=]\n")
+
+
+def test_a_hit_deep_in_a_long_email_is_excerpted_from_the_chunk_that_matched(w: World) -> None:
+    w.connection(MAIL, provider="gmail")
+    paragraphs = [
+        f"Parágrafo {n}: " + "conteúdo de enchimento sem relevância " * 12 for n in range(8)
+    ]
+    paragraphs.append("Fim: o voo para dezembro está reservado, número zebracorn.")
+    body = "Assunto: viagem\n\n" + "\n\n".join(paragraphs)
+    trigger = w.event("Vamos tratar disso?", observed=T0 + timedelta(hours=3))
+    mail = w.event(body, cid=MAIL, kind=EventKind.EMAIL, observed=T0)
+    w.indexed(trigger, mail)
+    w.embed()
+    asked = ContextRequest(
+        condition=ContextCondition.B0,
+        connection_ids=(CHAT, MAIL),
+        trigger_event_ids=(trigger,),
+        cutoff=LATER,
+        valid_at=LATER,
+        history_query="zebracorn",
+    )
+
+    built = builder(w, RetrievalProfile.HYBRID).build(ctx(), asked)
+
+    # A chunk is up to 1,024 characters and an excerpt at most 512: the query word centres the
+    # window inside the chunk. (A dense-only hit has no word to centre on and starts at its chunk.)
+    (excerpt,) = built.history
+    assert excerpt.evidence.source_event_id == mail
+    assert excerpt.evidence.span_start > 0
+    assert "zebracorn" in excerpt.text
+    assert excerpt.text == body[excerpt.evidence.span_start : excerpt.evidence.span_end]
+
+
+def test_a_context_condition_without_history_never_searches(w: World) -> None:
+    trigger, _, _ = seed_trip(w)
+    built, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(
+        ctx(), request(trigger, "flight december", condition=ContextCondition.C0)
+    )
+    assert built.selection.history == ()
+    fake = w.dense.embedder
+    assert isinstance(fake, FakeEmbedder)
+    assert fake.query_texts == []
+    assert provenance.profile is RetrievalProfile.HYBRID
+
+
+def test_the_owner_is_the_trusted_context_not_the_request(w: World) -> None:
+    trigger, _, _ = seed_trip(w)
+    built = builder(w, RetrievalProfile.HYBRID).build(ctx(), request(trigger, "flight december"))
+    assert built.owner_id == OWNER
+
+
+def test_the_retrieval_profile_setting_defaults_to_lexical_and_refuses_anything_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import ValidationError
+
+    from pa.ops.config import Settings
+
+    def make() -> Settings:
+        return Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only pydantic-settings argument
+
+    assert make().retrieval_profile is RetrievalProfile.LEXICAL
+    monkeypatch.setenv("PA_RETRIEVAL_PROFILE", "hybrid")
+    assert make().retrieval_profile is RetrievalProfile.HYBRID
+    monkeypatch.setenv("PA_RETRIEVAL_PROFILE", "dense")
+    with pytest.raises(ValidationError):
+        make()

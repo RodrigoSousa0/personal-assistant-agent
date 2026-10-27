@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+from enum import StrEnum
 from pathlib import Path
 
 from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, field_validator
@@ -16,6 +17,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pa.core.models import RuntimeMode
 
 APP_DIR_NAME = "personal-assistant-agent"
+
+
+class RetrievalProfile(StrEnum):
+    """How the context builder selects history evidence (`PA_RETRIEVAL_PROFILE`).
+
+    `lexical` is the default and the reference: the whole-message lexical projection, unchanged.
+    `hybrid` fuses the chunk index's lexical lane with the dense lane by RRF (D4.9)."""
+
+    LEXICAL = "lexical"
+    HYBRID = "hybrid"
 
 
 def default_data_dir() -> Path:
@@ -114,6 +125,14 @@ class Settings(BaseSettings):
     )
     run_shutdown_grace_s: PositiveFloat = Field(
         default=10.0, description="How long in-flight work may finish after a stop request."
+    )
+
+    retrieval_profile: RetrievalProfile = Field(
+        default=RetrievalProfile.LEXICAL,
+        description="lexical (the default and the reference) or hybrid (lexical plus the dense "
+        "lane, fused by RRF). Anything else is rejected. hybrid needs the embedding model "
+        "(`nomic-embed-text`) on the local Ollama; without it a search is lexical and marked "
+        "degraded.",
     )
 
     @field_validator("ollama_url")
