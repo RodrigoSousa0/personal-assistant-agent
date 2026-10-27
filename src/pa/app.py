@@ -67,6 +67,7 @@ from pa.ops.probes import (
     write_report,
 )
 from pa.ops.recovery import HoldScope
+from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
 NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
@@ -156,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
+    add_workflow_subcommands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -406,6 +408,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "recovery":
         return run_recovery(args)
+    if args.command == "workflow":
+        return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
         return run_owner_cli(args, print)
     if args.command == "fixture":

@@ -380,3 +380,57 @@ therefore taken from the documented response convention, with defensive parsing:
 - **An over-cap rebuild** (more than 10,000 items or 100 MiB staged) fails with
   `budget_exhausted`, the cursor stays `rebuild_required` and nothing is truncated. Narrowing
   the scope is an explicit configuration change.
+
+## Learned workflows: discovery, approval and the ladder (D5.6b, fixture mode)
+
+- **What it does.** A request that no approved workflow can serve can be explored once, by the
+  owner's choice. Discovery opens a registered fixture site, records what it did, and distils an
+  inactive candidate workflow. Nothing runs until the owner approves that candidate by its exact
+  payload hash; after that the same request is replayed with no model call.
+- **Read-only.** Discovery uses its own browser profile and only GETs to the registered host. It
+  refuses a search form whose method is not GET, and fails with `permission_denied` on any other
+  host, popup, download, script request or tab that leaves the registered host. Every URL it opens
+  is built by code from the registered host and a template over typed fields. The labeller model
+  never supplies a URL, a host or a step.
+- **Route over clicks.** Registered route templates are tried first. If the site only has a GET
+  form, discovery fills it with the typed values, and when the page it lands on has a URL that
+  encodes them, code infers the template, loads it once more to check that it shows the same
+  region, and distils a single `goto`. A site whose results never reach the URL keeps the click
+  path (`goto`, `fill`, `click`, `wait_for`, `extract_list`).
+- **The labeller.** It sees a short list of elements that code offered, each with an ID that code
+  made up and a capped sample value with links and host names removed. It returns one offered ID
+  per slot. It runs with thinking off, no tools and its own budget, at most three calls per
+  discovery. An ID that was not offered, a link or host name in its answer, a repeated or missing
+  slot all fail the discovery as `verifier_failed`, without a retry. A schema failure gets one
+  repair inside the three calls. A wrong choice that is a real offered ID is caught because code
+  then reads every row through the chosen elements and needs valid flight records.
+- **What is stored.** `workflow_discovery_traces` holds operations, hosts, path templates over
+  typed fields, locator kinds and the hash of each ladder, structural fingerprints, request
+  counts and the labeller's calls and tokens. It never holds row text, headings or notices. The
+  locator values (a test ID, a class, a button name) are in the candidate workflow row that you
+  approve. `workflow_ladder_requests` holds one cost line per request: rungs tried, the rung that
+  ended it, model calls, tokens, milliseconds, outcome, and a hash and length of your phrase.
+- **Commands.** `pa workflow list|show|approve|retire --db <file> --owner <id>`. `show <id>
+  <version>` prints the hosts, path templates, outbound typed fields, any `stop_before_effect`
+  step, the steps and the payload hash. `approve <id> <version> <payload_hash>` approves only that
+  hash: a different hash is refused (`verifier_failed`), a version that is no longer a candidate is
+  refused (`stale_revision`), and a changed candidate is a new version with a new hash. Approving
+  a version retires the previous approved one. `retire` removes a workflow from use and from
+  workflow memory.
+- **Workflow memory.** An approved workflow is indexed in the `workflow` corpus as its family's
+  everyday words, the site, the typed inputs and a step summary by operation, with no page text.
+  A request finds it by retrieval over those words (a different phrasing finds the same workflow);
+  the ladder then loads the nominee from the store and runs it only if that version is approved
+  for this owner. Retiring a workflow expires its index entry and purges it.
+- **The ladder.** Each request tries, in order: replay a retrieved approved workflow; re-parameterise
+  an approved route workflow of another site in the same family as a new candidate (never approved,
+  never run); a registered source (stub, D5.7); an owner demonstration (stub that records the
+  request as waiting for you); discovery, only when you started it and a labeller is supplied. Only
+  discovery can use model calls.
+- **Measured here (scripted model, real headless Edge).** Replays used 0 model calls and 0 tokens;
+  the first run on each fixture site used 1 to 2 labeller calls. The model time of the real
+  `pa-qwen3.5-4b:8k` is not measured: that needs the orchestrator's `local_model` check.
+- **Limits.** Pages with a consent banner or results hidden until a click on a banner need a `use`
+  fragment and fail discovery as `source_unavailable`. Selects, multi-page results and live sites
+  are out of scope. The labeller budget for a prompt is 4,096 estimated tokens (one per byte plus
+  framing): a results row with more than about 30 offerable elements (the fixture rows have 15) is refused rather than cut.

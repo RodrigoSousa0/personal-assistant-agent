@@ -208,8 +208,10 @@ gap = "fixture-only: the store, closed-step interpreter, route-first and form-fi
 
 [tasks."D5.6b"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
-status = "not_started"
-gap = "discovery trace recording, distill with a quarantined labeller, owner approval, workflow-memory retrieval and the cheapest-first ladder"
+status = "partial"
+code = ["src/pa/workflows/discovery.py", "src/pa/workflows/trace.py", "src/pa/workflows/distill.py", "src/pa/workflows/ladder.py", "src/pa/workflows/memory.py", "src/pa/workflows/approval.py", "src/pa/workflows/model.py", "src/pa/workflows/store.py", "src/pa/db/migrations/021_workflow_discovery.sql", "src/pa/app.py"]
+tests = ["tests/integration/test_workflow_discovery.py", "tests/integration/test_workflow_ladder.py", "tests/policy/test_workflow_learning_boundaries.py"]
+gap = "fixture-only: discovery of a registered fixture site (read-only GETs, route over clicks, click-path fallback), the quarantined labeller (offered IDs only, thinking off, no tools, at most three calls), content-free traces, candidate approval by exact hash through `pa workflow`, workflow memory in the `workflow` corpus and the five-rung ladder with a cost record per request are proven offline in a real headless Edge with a scripted FunctionModel; no real model (the labeller prompt and the 4,096-token labeller budget are unmeasured on pa-qwen3.5-4b:8k), no live site. Not covered: consent banners and hidden results (a site that needs a `use` fragment fails discovery as source_unavailable), selects and multi-page results, a persisted episode row for discovery (the budget is in memory because `episodes` needs a job), rung 3 and rung 4 are stubs (D5.7 and a later owner-demonstration slice), honing and drift repair (D5.6c). Needs the orchestrator: RoleName.LABELLER in agents/roles.py (the card is local to distill.py), dropping placeholder migrations 019 and 020 at integration, and tests/policy/test_workflow_boundaries.py now covers only the four replay modules"
 
 [tasks."D5.6c"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"

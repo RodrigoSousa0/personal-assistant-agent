@@ -49,7 +49,11 @@ from pa.workflows.model import (
 from pa.workflows.store import StoredWorkflow, WorkflowStore
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "pa" / "workflows"
-MODULES = sorted(p for p in PACKAGE.glob("*.py") if p.name != "__init__.py")
+# The replay modules: model-free and tool-free. The learning modules added by D5.6b (discovery,
+# distill, trace, ladder, memory, approval) have their own rules in
+# test_workflow_learning_boundaries.py, because one of them holds the quarantined labeller.
+REPLAY_MODULES = {"interpreter.py", "locators.py", "model.py", "store.py"}
+MODULES = sorted(p for p in PACKAGE.glob("*.py") if p.name in REPLAY_MODULES)
 FORBIDDEN_IMPORTS = {
     "subprocess",
     "os",
@@ -122,7 +126,7 @@ def imported(tree: ast.Module) -> set[str]:
 
 
 def test_the_workflow_modules_exist() -> None:
-    assert {p.name for p in MODULES} == {"interpreter.py", "locators.py", "model.py", "store.py"}
+    assert {p.name for p in MODULES} == REPLAY_MODULES
 
 
 @pytest.mark.parametrize("path", MODULES, ids=lambda p: p.name)
