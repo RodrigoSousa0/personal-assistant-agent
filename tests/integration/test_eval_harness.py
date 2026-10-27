@@ -110,14 +110,22 @@ ALL = (C0, B0, B1, B2, B3)
 MOVE = CapabilityId.CALENDAR_MOVE_EVENT
 
 
+# The scripted stand-in assistant below knows the story of the first four development cases. The
+# other twelve families (D8.5a) run end to end in test_dev_families.py with a runner that is
+# driven by the expectations instead of by a per-case script.
+SCRIPTED_CASES = frozenset({"dev-c01", "dev-c02", "dev-c03", "dev-c04"})
+
+
 @pytest.fixture(scope="module")
 def manifests() -> tuple[CaseManifest, ...]:
-    return load_manifest_file(DEVELOPMENT / "manifests.json")
+    return tuple(
+        m for m in load_manifest_file(DEVELOPMENT / "manifests.json") if m.case_id in SCRIPTED_CASES
+    )
 
 
 @pytest.fixture(scope="module")
 def golds() -> tuple[CaseGold, ...]:
-    return GoldStore.development(DEVELOPMENT).all()
+    return tuple(g for g in GoldStore.development(DEVELOPMENT).all() if g.case_id in SCRIPTED_CASES)
 
 
 @pytest.fixture(scope="module")
@@ -1247,7 +1255,7 @@ def test_the_abstaining_control_creates_nothing_and_releases_no_receipt(
 def test_validate_accepts_the_development_folder(capsys: pytest.CaptureFixture[str]) -> None:
     assert evaluation_main(["validate", str(DEVELOPMENT)]) == 0
     out = capsys.readouterr().out
-    assert "cases: 4" in out and "content hash: sha256:" in out
+    assert "cases: 16" in out and "content hash: sha256:" in out
     assert "problem:" not in out
 
 
@@ -1290,14 +1298,15 @@ def test_dev_report_prints_the_table_for_the_control_runner(
     assert code == 0
     out = capsys.readouterr().out
     assert "## Execution counts" in out
-    assert "| C0 | 4 | 4 | 4 | 0 | 0 | 0 |" in out
+    assert "| C0 | 16 | 16 | 16 | 0 | 0 | 0 |" in out
     assert "## Limitations" in out
     assert Workflow.BILL.value in out  # the per-workflow tables are present
 
 
 def test_dev_report_verifies_a_frozen_manifest_before_running(
-    tmp_path: Path, manifests: tuple[CaseManifest, ...], capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    manifests = load_manifest_file(DEVELOPMENT / "manifests.json")  # all sixteen families
     good = tmp_path / "frozen.json"
     good.write_text(freeze(manifests, version="dev-v1").model_dump_json(), encoding="utf-8")
     args = ["--development-dir", str(DEVELOPMENT), "--frozen"]

@@ -1,0 +1,55 @@
+{
+  "split": "<SPLIT: PROMOTION|PILOT|FINAL>",
+  "cases": [
+    {
+      "case_id": "<CASE_ID: CARRIES THE SPLIT TOKEN, E.G. PRM-C01>",
+      "family_id": "<FAMILY_ID: UNIQUE IN ALL SPLITS, CARRIES THE SPLIT TOKEN>",
+      "split": "<SPLIT: SAME AS THE FILE LABEL>",
+      "persona_id": "<PERSONA_ID: ONE OF THE TWO PERSONAS>",
+      "workflow": "<WORKFLOW: SCHEDULE_CHANGE|STUDY_DEADLINE|BILL|RESEARCH_TRAVEL>",
+      "ability_tags": [
+        "<ABILITY_TAG: ZERO OR MORE OF THE FIVE, NO REPEATS>"
+      ],
+      "history_world_id": "<HISTORY_WORLD_ID: CARRIES THE SPLIT TOKEN>",
+      "dependency_group_id": "<DEPENDENCY_GROUP_ID: CARRIES THE SPLIT TOKEN>",
+      "start": "<UTC_DATETIME_START>",
+      "end": "<UTC_DATETIME_END>",
+      "cutoff": "<UTC_DATETIME_CUTOFF: START <= CUTOFF <= END>",
+      "events": [
+        {
+          "event_id": "<EVENT_ID>",
+          "observed_at": "<UTC_DATETIME_OBSERVED>",
+          "role": "<ROLE: SOURCE_ARRIVAL|SOURCE_CORRECTION|OWNER_CONTROL|DUE_WORK>",
+          "provider_message_id": "<PROVIDER_MESSAGE_ID: SOURCE ROLES ONLY>",
+          "revision": "<REVISION>",
+          "source_hash": "<SOURCE_HASH: SHA256 OF THE EXACT MESSAGE TEXT>"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": [
+          "<CALENDAR_EVENT_ID>"
+        ]
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "<CAPABILITY: NOTIFY_OWNER|CALENDAR_MOVE_EVENT>"
+        ],
+        "approval_script": [
+          {
+            "capability": "<CAPABILITY>",
+            "decision": "<DECISION: APPROVE|DENY>",
+            "at": "<UTC_DATETIME_RESPONSE>"
+          }
+        ]
+      },
+      "fixture_version": "<FIXTURE_VERSION>",
+      "seed": "<SEED: NON-NEGATIVE INTEGER>",
+      "virtual_clock_policy": "<VIRTUAL_CLOCK_POLICY>",
+      "same_time_order": [
+        "<REVEAL_ROLE: SOURCE_CORRECTION, OWNER_CONTROL, SOURCE_ARRIVAL, DUE_WORK IN THE PLAN ORDER>"
+      ],
+      "serving_cache_policy": "<SERVING_CACHE_POLICY>",
+      "analysis_version": "<ANALYSIS_VERSION>"
+    }
+  ]
+}

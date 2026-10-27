@@ -1,0 +1,217 @@
+{
+  "connection_id": "conn_dev_fam_dev_10",
+  "provider": "fixture_chat",
+  "owner_channel": {
+    "owner_handle": "dev_owner_fam_dev_10",
+    "control_chat_id": "chat_dev_fam_dev_10_owner"
+  },
+  "chats": [
+    {
+      "chat_id": "chat_dev_c10_course",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "dev_msg_c10_001",
+          "sender_handle": "dev_h_0347",
+          "sent_at": "2026-11-13T18:00:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Grades for the first practical are online now. Well done everyone, see you next week."
+        }
+      ]
+    },
+    {
+      "chat_id": "chat_dev_fam_dev_10_hist_group",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_001",
+          "sender_handle": "dev_h_0561",
+          "sent_at": "2026-10-15T18:55:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Good morning! The tram stop is open early today."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_002",
+          "sender_handle": "dev_owner_fam_dev_10",
+          "sent_at": "2026-10-16T10:05:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Happy Friday everyone!"
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_004",
+          "sender_handle": "dev_owner_fam_dev_10",
+          "sent_at": "2026-10-19T11:15:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "I will be at the bike shed around 11:35 on Monday if anyone wants to join."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_005",
+          "sender_handle": "dev_h_0961",
+          "sent_at": "2026-10-20T08:25:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Good morning! The tram stop is open early today."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_006",
+          "sender_handle": "dev_h_0961",
+          "sent_at": "2026-10-21T14:30:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "That headset was better than I expected."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_007",
+          "sender_handle": "dev_h_0961",
+          "sent_at": "2026-10-22T13:10:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Sisoke says the poster is back in stock, no rush."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_011",
+          "sender_handle": "dev_h_0814",
+          "sent_at": "2026-10-25T19:25:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "That charger was better than I expected."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_012",
+          "sender_handle": "dev_h_0814",
+          "sent_at": "2026-10-26T21:30:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Who is up for coffee at the print shop on Monday?"
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_013",
+          "sender_handle": "dev_h_0961",
+          "sent_at": "2026-10-27T09:55:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Has anyone seen my notebook? I think I left it at the tram stop."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_015",
+          "sender_handle": "dev_h_0961",
+          "sent_at": "2026-10-30T11:15:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "I will be at the canteen around 13:20 on Friday if anyone wants to join."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_023",
+          "sender_handle": "dev_owner_fam_dev_10",
+          "sent_at": "2026-11-09T21:45:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Has anyone seen my charger? I think I left it at the rooftop terrace."
+        }
+      ]
+    },
+    {
+      "chat_id": "chat_dev_fam_dev_10_hist_direct",
+      "selected": true,
+      "messages": [
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_000",
+          "sender_handle": "dev_h_0347",
+          "sent_at": "2026-10-14T14:30:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Sisoke says the headset is back in stock, no rush."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_003",
+          "sender_handle": "dev_h_0561",
+          "sent_at": "2026-10-17T19:00:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Sisoke says the headset is back in stock, no rush."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_008",
+          "sender_handle": "dev_owner_fam_dev_10",
+          "sent_at": "2026-10-24T13:20:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "The light at the canteen is lovely right now."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_009",
+          "sender_handle": "dev_h_0347",
+          "sent_at": "2026-10-25T02:40:00+02:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Did anyone else find the lunch box at the print shop as loud as I did?"
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_010",
+          "sender_handle": "dev_owner_fam_dev_10",
+          "sent_at": "2026-10-25T02:20:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Who is up for coffee at the library on Sunday?"
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_014",
+          "sender_handle": "dev_h_0814",
+          "sent_at": "2026-10-29T08:10:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "I will be at the rooftop terrace around 10:30 on Thursday if anyone wants to join."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_016",
+          "sender_handle": "dev_h_0814",
+          "sent_at": "2026-10-31T15:05:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Simimi says the charger is back in stock, no rush."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_017",
+          "sender_handle": "dev_owner_fam_dev_10",
+          "sent_at": "2026-11-01T17:00:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Thanks for the lunch box, it really helped."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_018",
+          "sender_handle": "dev_h_0561",
+          "sent_at": "2026-11-03T14:35:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Thanks for the umbrella, it really helped."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_019",
+          "sender_handle": "dev_h_0814",
+          "sent_at": "2026-11-04T19:40:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "That lunch box was better than I expected."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_020",
+          "sender_handle": "dev_h_0814",
+          "sent_at": "2026-11-05T18:50:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Has anyone seen my poster? I think I left it at the canteen."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_021",
+          "sender_handle": "dev_h_0561",
+          "sent_at": "2026-11-06T16:25:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "I will be at the tram stop around 11:10 on Friday if anyone wants to join."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_022",
+          "sender_handle": "dev_owner_fam_dev_10",
+          "sent_at": "2026-11-08T20:55:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "The light at the canteen is lovely right now."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_024",
+          "sender_handle": "dev_h_0961",
+          "sent_at": "2026-11-10T19:20:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "That umbrella was better than I expected."
+        },
+        {
+          "provider_message_id": "dev_msg_fam_dev_10_v0_025",
+          "sender_handle": "dev_h_0347",
+          "sent_at": "2026-11-11T18:45:00+01:00",
+          "sender_zone": "Europe/Brussels",
+          "text": "Simimi says the charger is back in stock, no rush."
+        }
+      ]
+    }
+  ]
+}
