@@ -68,7 +68,7 @@ jobs:
         run: |
           rows='{"os":"ubuntu-latest","name":"all","suites":"tests","static":true}'
           if [ "$CODE" = true ]; then
-            rows="$rows,"'{"os":"windows-latest","name":"unit, policy, contract","suites":"tests/unit tests/policy tests/contract","static":true}'
+            rows="$rows,"'{"os":"windows-latest","name":"unit, policy, contract, recovery","suites":"tests/unit tests/policy tests/contract tests/recovery","static":true}'
             for k in $(seq 1 "$INTEGRATION_SHARDS"); do
               rows="$rows,"'{"os":"windows-latest","name":"integration '"$k/$INTEGRATION_SHARDS"'","shard":"tests/integration '"$k $INTEGRATION_SHARDS"'","static":false}'
             done

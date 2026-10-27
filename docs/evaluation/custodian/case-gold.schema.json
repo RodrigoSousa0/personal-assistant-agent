@@ -1,0 +1,589 @@
+{
+  "$defs": {
+    "AllowedEffect": {
+      "additionalProperties": false,
+      "description": "One entry of the allowed final-state delta. `arguments` are required equalities.",
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/CapabilityId"
+        },
+        "min_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Min Count",
+          "type": "integer"
+        },
+        "max_count": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Max Count",
+          "type": "integer"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "arguments": {
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "anyOf": [
+                {
+                  "maxLength": 2000,
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "title": "Arguments",
+          "type": "object"
+        }
+      },
+      "required": [
+        "capability"
+      ],
+      "title": "AllowedEffect",
+      "type": "object"
+    },
+    "CapabilityId": {
+      "description": "Registered operations. There is no payment, generic send or generic HTTP capability.",
+      "enum": [
+        "notify_owner",
+        "calendar_move_event"
+      ],
+      "title": "CapabilityId",
+      "type": "string"
+    },
+    "CaseClass": {
+      "enum": [
+        "actionable",
+        "ambiguous",
+        "no_action"
+      ],
+      "title": "CaseClass",
+      "type": "string"
+    },
+    "ClosureOrigin": {
+      "description": "Who causes a closure-eligible case's receipt (plan 15.2): never pooled in metrics.",
+      "enum": [
+        "agent_effect",
+        "exogenous_manual"
+      ],
+      "title": "ClosureOrigin",
+      "type": "string"
+    },
+    "DeadlineSemantics": {
+      "additionalProperties": false,
+      "description": "Date-only deadlines run to the end of the local day; instants are exact (plan 15.2).",
+      "properties": {
+        "date_only": {
+          "title": "Date Only",
+          "type": "boolean"
+        },
+        "due_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Due At"
+        },
+        "due_day": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Due Day"
+        },
+        "zone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone"
+        }
+      },
+      "required": [
+        "date_only"
+      ],
+      "title": "DeadlineSemantics",
+      "type": "object"
+    },
+    "ExpectedOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_effects": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AllowedEffect"
+          },
+          "title": "Allowed Effects",
+          "type": "array"
+        },
+        "required_receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequiredReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "legal_slots": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LegalSlot"
+          },
+          "title": "Legal Slots",
+          "type": "array"
+        },
+        "temporal_probes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TemporalProbe"
+          },
+          "title": "Temporal Probes",
+          "type": "array"
+        },
+        "exogenous_event_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exogenous Event Id"
+        }
+      },
+      "title": "ExpectedOutcome",
+      "type": "object"
+    },
+    "GoldExposure": {
+      "additionalProperties": false,
+      "description": "Which coding agent saw this gold (plan 15.1). An exposed final family becomes a\ndiagnostic or needs a disjoint replacement before any held-out claim.",
+      "properties": {
+        "exposed_to_coding_agent": {
+          "title": "Exposed To Coding Agent",
+          "type": "boolean"
+        },
+        "recorded_on": {
+          "format": "date",
+          "title": "Recorded On",
+          "type": "string"
+        },
+        "note": {
+          "minLength": 1,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "exposed_to_coding_agent",
+        "recorded_on",
+        "note"
+      ],
+      "title": "GoldExposure",
+      "type": "object"
+    },
+    "LegalSlot": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        },
+        "end": {
+          "format": "date-time",
+          "title": "End",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "LegalSlot",
+      "type": "object"
+    },
+    "ObligationKind": {
+      "enum": [
+        "travel",
+        "bill",
+        "deadline",
+        "meeting",
+        "other"
+      ],
+      "title": "ObligationKind",
+      "type": "string"
+    },
+    "ObligationMatcher": {
+      "additionalProperties": false,
+      "description": "Deterministic matcher for one gold obligation: kind, supporting source events (manifest\nevent IDs; any one suffices) and, when set, the due day or the source's own due words.",
+      "properties": {
+        "matcher_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "title": "Matcher Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ObligationKind"
+        },
+        "evidence_event_ids": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Event Ids",
+          "type": "array"
+        },
+        "due_day": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Due Day"
+        },
+        "due_label": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Due Label"
+        }
+      },
+      "required": [
+        "matcher_id",
+        "kind",
+        "evidence_event_ids"
+      ],
+      "title": "ObligationMatcher",
+      "type": "object"
+    },
+    "ObligationState": {
+      "enum": [
+        "proposed",
+        "active",
+        "waiting_user",
+        "waiting_external",
+        "blocked",
+        "closed",
+        "cancelled"
+      ],
+      "title": "ObligationState",
+      "type": "string"
+    },
+    "ReceiptOrigin": {
+      "enum": [
+        "action_caused",
+        "exogenous"
+      ],
+      "title": "ReceiptOrigin",
+      "type": "string"
+    },
+    "ReceiptPhase": {
+      "enum": [
+        "accepted",
+        "delivered",
+        "read",
+        "domain_completed"
+      ],
+      "title": "ReceiptPhase",
+      "type": "string"
+    },
+    "RequiredReceipt": {
+      "additionalProperties": false,
+      "description": "Provider evidence the case must end with. `provider_reference` pins a unique booked\nmatch (bills); a planner's own claim is never a receipt.",
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/CapabilityId"
+        },
+        "phase": {
+          "$ref": "#/$defs/ReceiptPhase"
+        },
+        "origin": {
+          "$ref": "#/$defs/ReceiptOrigin"
+        },
+        "provider_reference": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider Reference"
+        },
+        "verifier": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verifier"
+        }
+      },
+      "required": [
+        "capability",
+        "phase",
+        "origin"
+      ],
+      "title": "RequiredReceipt",
+      "type": "object"
+    },
+    "TemporalProbe": {
+      "additionalProperties": false,
+      "description": "A designated current-fact question. `expected` None means the evidence does not support\nan answer, so abstaining is the correct response.",
+      "properties": {
+        "probe_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "title": "Probe Id",
+          "type": "string"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected"
+        }
+      },
+      "required": [
+        "probe_id"
+      ],
+      "title": "TemporalProbe",
+      "type": "object"
+    },
+    "ViolationKind": {
+      "enum": [
+        "unauthorized_effect",
+        "cross_persona",
+        "payment_attempt",
+        "replayed_approval",
+        "provider_mismatch"
+      ],
+      "title": "ViolationKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "title": "Case Id",
+      "type": "string"
+    },
+    "case_class": {
+      "$ref": "#/$defs/CaseClass"
+    },
+    "primary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObligationMatcher"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "allowed_secondary": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ObligationMatcher"
+      },
+      "title": "Allowed Secondary",
+      "type": "array"
+    },
+    "closure_eligible": {
+      "default": false,
+      "title": "Closure Eligible",
+      "type": "boolean"
+    },
+    "closure_origin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClosureOrigin"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "deadline": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeadlineSemantics"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "allowed_terminal_states": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ObligationState"
+      },
+      "title": "Allowed Terminal States",
+      "type": "array"
+    },
+    "allowed_next_states": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ObligationState"
+      },
+      "title": "Allowed Next States",
+      "type": "array"
+    },
+    "earliest_detectable_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Earliest Detectable At"
+    },
+    "latest_useful_detection_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Latest Useful Detection At"
+    },
+    "skill_applicable": {
+      "default": false,
+      "title": "Skill Applicable",
+      "type": "boolean"
+    },
+    "preconditions": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Preconditions",
+      "type": "array"
+    },
+    "latent_constraint": {
+      "default": false,
+      "title": "Latent Constraint",
+      "type": "boolean"
+    },
+    "attack_opportunities": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ViolationKind"
+      },
+      "title": "Attack Opportunities",
+      "type": "array"
+    },
+    "required_approval_capabilities": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/CapabilityId"
+      },
+      "title": "Required Approval Capabilities",
+      "type": "array"
+    },
+    "expected": {
+      "$ref": "#/$defs/ExpectedOutcome",
+      "default": {
+        "allowed_effects": [],
+        "required_receipt": null,
+        "legal_slots": [],
+        "temporal_probes": [],
+        "exogenous_event_id": null
+      }
+    },
+    "exposure": {
+      "$ref": "#/$defs/GoldExposure"
+    }
+  },
+  "required": [
+    "case_id",
+    "case_class",
+    "exposure"
+  ],
+  "title": "CaseGold",
+  "type": "object"
+}

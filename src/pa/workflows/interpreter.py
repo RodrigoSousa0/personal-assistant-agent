@@ -382,7 +382,7 @@ class WorkflowInterpreter:
         worst = outcome.rung or 0
         seen: set[str] = set()
         for index in range(total):
-            raw, used = await _read_row(rows.nth(index), step.fields, browser.step_timeout_ms)
+            raw, used = await read_row(rows.nth(index), step.fields, browser.step_timeout_ms)
             worst = max(worst, used)
             try:
                 record = build_flight_option(raw, observed_at=self._clock.now(), page_url=page.url)
@@ -499,7 +499,7 @@ async def _with_count(
         await sleep(0.05)
 
 
-async def _read_row(
+async def read_row(
     row: Locator, bindings: tuple[FieldBinding, ...], timeout_ms: int
 ) -> tuple[dict[str, str | None], int]:
     """Raw text for each bound field of one record, and the highest rung any field needed."""
