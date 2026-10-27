@@ -39,6 +39,7 @@ from pa.channel.notifications import notify_owner_payload
 from pa.channel.telegram import (
     BINDING_KEY,
     TOKEN_KEY,
+    TOKEN_SHAPE,
     DropReason,
     PairingSession,
     PairOutcome,
@@ -418,7 +419,7 @@ def test_the_fifth_attempt_can_still_succeed(clock: VirtualClock) -> None:
     assert session.offer(pair_update(9, pair_text("ABCD2345"))) is PairOutcome.PAIRED
 
 
-def test_the_right_code_from_a_group_chat_is_refused_and_uses_an_attempt(
+def test_the_right_code_from_a_group_chat_is_refused_and_burns_the_session(
     clock: VirtualClock,
 ) -> None:
     session = PairingSession(clock, code="ABCD2345")
@@ -427,24 +428,51 @@ def test_the_right_code_from_a_group_chat_is_refused_and_uses_an_attempt(
     )
 
     assert session.offer(group) is PairOutcome.REFUSED_NOT_PRIVATE
-    assert session.paired is None and session.attempts == 1
+    assert session.paired is None and session.finished
+
+    # The group saw the code: the right code in private within the window is refused too.
+    assert session.offer(pair_update(2, pair_text("ABCD2345"))) is PairOutcome.LOCKED
+    assert session.paired is None
 
 
-def test_a_forwarded_or_quoting_pair_message_is_refused(clock: VirtualClock) -> None:
+def test_a_wrong_code_in_a_group_costs_exactly_one_attempt(clock: VirtualClock) -> None:
     session = PairingSession(clock, code="ABCD2345")
-    forwarded = pair_update(1, pair_text("ABCD2345"), forward_origin={"type": "user"})
-    legacy = pair_update(2, pair_text("ABCD2345"), forward_from=user(OTHER_USER_ID))
-    quoting = pair_update(3, pair_text("ABCD2345"), reply_to_message={"message_id": 1})
+    group = pair_update(
+        1, pair_text("WRONGCOD"), chat_id=GROUP_ID, chat_type="supergroup", sender=user()
+    )
 
-    outcomes = [session.offer(u) for u in (forwarded, legacy, quoting)]
+    assert session.offer(group) is PairOutcome.REFUSED_NOT_PRIVATE
+    assert session.attempts == 1 and not session.finished
+    assert session.offer(pair_update(2, pair_text("ABCD2345"))) is PairOutcome.PAIRED
 
-    assert outcomes == [PairOutcome.REFUSED_FORWARDED] * 3 and session.paired is None
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"forward_origin": {"type": "user"}},
+        {"forward_from": user(OTHER_USER_ID)},
+        {"reply_to_message": {"message_id": 1}},
+    ],
+    ids=["forward_origin", "forward_from", "quoting"],
+)
+def test_a_forwarded_or_quoting_pair_message_is_refused_and_burns_the_session(
+    clock: VirtualClock, extra: dict[str, Any]
+) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+
+    assert session.offer(pair_update(1, pair_text("ABCD2345"), **extra)) is (
+        PairOutcome.REFUSED_FORWARDED
+    )
+    assert session.paired is None
+    assert session.offer(pair_update(2, pair_text("ABCD2345"))) is PairOutcome.LOCKED
 
 
-def test_a_bot_sender_is_refused(clock: VirtualClock) -> None:
+def test_a_bot_sender_is_refused_and_burns_the_session(clock: VirtualClock) -> None:
     session = PairingSession(clock, code="ABCD2345")
     bot = pair_update(1, pair_text("ABCD2345"), sender=user(USER_ID, is_bot=True))
+
     assert session.offer(bot) is PairOutcome.REFUSED_BOT and session.paired is None
+    assert session.offer(pair_update(2, pair_text("ABCD2345"))) is PairOutcome.LOCKED
 
 
 def test_the_code_is_single_use(clock: VirtualClock) -> None:
@@ -457,14 +485,26 @@ def test_the_code_is_single_use(clock: VirtualClock) -> None:
     assert session.paired == (USER_ID, USER_ID)  # the first binding stands
 
 
-def test_an_edit_never_pairs_and_other_text_costs_no_attempt(clock: VirtualClock) -> None:
+def test_an_edit_with_the_right_code_is_refused_and_burns_the_session(
+    clock: VirtualClock,
+) -> None:
     session = PairingSession(clock, code="ABCD2345")
     edit = update(1, message(1, pair_text("ABCD2345"), date=DATE), edited=True)
 
-    assert session.offer(edit) is PairOutcome.IGNORED
+    assert session.offer(edit) is PairOutcome.REFUSED_EDITED and session.paired is None
+    assert session.offer(pair_update(2, pair_text("ABCD2345"))) is PairOutcome.LOCKED
+
+
+def test_an_edit_with_a_wrong_code_costs_one_attempt_and_other_text_none(
+    clock: VirtualClock,
+) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    edit = update(1, message(1, pair_text("WRONGCOD"), date=DATE), edited=True)
+
+    assert session.offer(edit) is PairOutcome.REFUSED_EDITED
     assert session.offer(pair_update(2, "hello")) is PairOutcome.IGNORED
     assert session.offer(pair_update(3, "/status")) is PairOutcome.IGNORED
-    assert session.attempts == 0 and session.paired is None
+    assert session.attempts == 1 and session.paired is None
 
 
 def test_a_pair_message_with_extra_text_is_wrong_not_paired(clock: VirtualClock) -> None:
@@ -531,7 +571,7 @@ def test_the_pairing_command_stores_the_binding_and_registers_the_connection(
         if state["polls"] == 1:
             stranger = message(
                 1,
-                pair_text(code),
+                pair_text("WRONGCOD"),
                 date=DATE,
                 sender=user(OTHER_USER_ID),
                 chat_id=GROUP_ID,
@@ -558,7 +598,7 @@ def test_the_pairing_command_stores_the_binding_and_registers_the_connection(
     assert connection is not None
     assert connection.provider == "telegram" and connection.provider_principal == str(BOT_ID)
     assert connection.state is ConnectionState.ACTIVE
-    assert TelegramFiles(env.data_dir).read_offset() == 104
+    assert TelegramFiles(env.data_dir, BOT_ID).read_offset() == 104
     assert fake.count("deleteWebhook") == 1 and fake.sent == []
     shown = "".join(out)
     assert str(USER_ID) not in shown and TOKEN not in shown
@@ -968,7 +1008,7 @@ def test_status_shows_presence_and_masked_ids_but_no_secret(tmp_path: Path) -> N
     absent_code, absent = run("status", env)
     secrets.set(TOKEN_KEY, TOKEN)
     secrets.set(BINDING_KEY, BINDING.to_json())
-    files = TelegramFiles(env.data_dir)
+    files = TelegramFiles(env.data_dir, BOT_ID)
     files.write_bot_username(USERNAME)
     files.write_last_poll(NOW)
     files.write_offset(321)
@@ -995,3 +1035,151 @@ def test_commands_refuse_a_data_directory_inside_a_repository(tmp_path: Path) ->
 
 def test_connection_id_is_derived_from_the_bot() -> None:
     assert telegram_connection_id(BOT_ID) == ConnectionId(f"conn_telegram_{BOT_ID}")
+
+
+# --- review patches ----------------------------------------------------------------------------
+
+
+def test_the_right_code_from_a_group_burns_the_pairing_command(tmp_path: Path) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            group = message(
+                1,
+                pair_text(code),
+                date=DATE,
+                chat_id=GROUP_ID,
+                chat_type="supergroup",
+            )
+            fake.pending = [
+                update(401, group),
+                update(402, message(2, pair_text(code), date=DATE)),  # right code, in private
+            ]
+
+    _fake, env, secrets, db, shown = pairing_world(tmp_path, script)
+
+    code, out = run_pair(env, db, shown)
+
+    assert code == 1 and "attempts were used" in out[-1]
+    assert secrets.get(BINDING_KEY) is None
+
+
+def test_the_offset_file_accepts_only_short_ascii_decimals(tmp_path: Path) -> None:
+    files = TelegramFiles(tmp_path, BOT_ID)
+    folder = tmp_path / "telegram"
+    folder.mkdir()
+    bad = [
+        f"{BOT_ID}:²",  # superscript two passes str.isdigit
+        f"{BOT_ID}:١٢",  # Arabic-Indic digits
+        f"{BOT_ID}:" + "9" * 5000,
+        f"{BOT_ID}:" + "9" * 19,
+        "9" * 5000 + ":5",
+        f"{BOT_ID}:-5",
+        f"{BOT_ID}:5:6",
+        "5",
+        "",
+    ]
+    for text in bad:
+        (folder / "offset").write_text(text, encoding="utf-8")
+        assert files.read_offset() == 0, text[:30]
+    (folder / "offset").write_text(f"{BOT_ID}:{'9' * 18}", encoding="utf-8")
+    assert files.read_offset() == int("9" * 18)
+    files.write_offset(77)
+    assert files.read_offset() == 77
+
+
+def test_an_offset_left_by_another_bot_reads_as_zero(tmp_path: Path) -> None:
+    TelegramFiles(tmp_path, BOT_ID + 1).write_offset(5000)
+
+    assert TelegramFiles(tmp_path, BOT_ID).read_offset() == 0
+    assert TelegramFiles(tmp_path).read_offset() == 0  # no bot, no offset
+
+
+def test_pairing_a_new_bot_works_despite_a_high_offset_from_the_old_one(tmp_path: Path) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            fake.pending = [update(100, message(1, pair_text(code), date=DATE))]
+
+    fake, env, secrets, db, shown = pairing_world(tmp_path, script)
+    TelegramFiles(env.data_dir, BOT_ID + 1).write_offset(5000)  # the previous bot's numbering
+
+    code, out = run_pair(env, db, shown)
+
+    assert code == 0, out
+    assert TelegramFiles(env.data_dir, BOT_ID).read_offset() == 100
+    first_poll = next(body for name, body in fake.calls if name == "getUpdates")
+    assert "offset" not in first_poll  # not 5001
+    assert secrets.get(BINDING_KEY) is not None
+
+
+def test_replace_recovers_from_an_unreadable_stored_binding(tmp_path: Path) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            fake.pending = [update(100, message(1, pair_text(code), date=DATE))]
+
+    fake, env, secrets, db, shown = pairing_world(tmp_path, script)
+    secrets.set(BINDING_KEY, "{this is not json")
+
+    refused, out = run_pair(env, db, shown)
+    assert refused == 1 and "unreadable" in out[0] and fake.calls == []
+
+    code, _ = run_pair(env, db, shown, replace=True)
+
+    assert code == 0
+    assert TelegramBinding.from_json(secrets.get(BINDING_KEY) or "") == BINDING
+
+
+def test_status_reports_an_unreadable_binding_and_an_unreadable_last_poll(
+    tmp_path: Path,
+) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(BINDING_KEY, "{not json")
+    env = make_env(tmp_path, fake, secrets)
+    (env.data_dir / "telegram").mkdir(parents=True)
+    (env.data_dir / "telegram" / "last_poll").write_text("\x1b[31m not a time", encoding="utf-8")
+
+    code, out = run("status", env)
+
+    assert code == 0
+    assert "binding: unreadable; pair again with --replace" in out
+    assert "last poll: unknown" in out
+    assert "not a time" not in "".join(out)
+
+
+def test_clearing_the_log_filters_still_leaves_the_request_line_unlogged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeTelegram()
+    client = client_for(fake)  # building a client sets the logger level and filter
+    httpx_logger = logging.getLogger("httpx")
+    assert httpx_logger.level == logging.WARNING
+    httpx_logger.filters.clear()  # what a logging.dictConfig can do
+    caplog.set_level(logging.DEBUG)  # root only; the httpx logger keeps its own level
+
+    client.get_me()
+
+    assert "api.telegram.org" not in caplog.text and TOKEN not in caplog.text
+
+
+def test_non_ascii_digits_are_not_a_token(tmp_path: Path) -> None:
+    arabic = "١٢٣٤٥٦٧:" + "A" * 35
+    assert TOKEN_SHAPE.fullmatch(arabic) is None
+    with pytest.raises(PaError):
+        TelegramClient(arabic)
+    fake, secrets = FakeTelegram(), memory_secrets()
+    env = make_env(tmp_path, fake, secrets, read_token=lambda _p: arabic)
+
+    code, _ = run("import-token", env)
+
+    assert code == 1 and secrets.get(TOKEN_KEY) is None and fake.calls == []
+
+
+def test_the_repository_error_names_the_data_directory_not_an_out_option(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    env = make_env(tmp_path, FakeTelegram(), data_dir=repo / "data")
+
+    code, out = run("import-token", env)
+
+    assert code == 1 and "PA_DATA_DIR" in out[0] and "--out" not in out[0]

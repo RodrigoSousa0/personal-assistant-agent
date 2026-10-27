@@ -47,7 +47,7 @@ import math
 import re
 import secrets
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -90,7 +90,7 @@ API_HOST = "api.telegram.org"
 API_BASE = f"https://{API_HOST}"
 ALLOWED_METHODS = frozenset({"getMe", "getUpdates", "sendMessage", "deleteWebhook"})
 
-TOKEN_SHAPE = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}")
+TOKEN_SHAPE = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")  # ASCII digits only
 _USERNAME = re.compile(r"[A-Za-z0-9_]{3,64}")
 # Fixed keyring names: the only place these values live.
 TOKEN_KEY = "telegram_bot_token"  # noqa: S105  # pragma: allowlist secret  (a keyring name, not a credential)
@@ -107,6 +107,7 @@ _PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # pragma: allowlist secret 
 _PAIR_TEXT = re.compile(r"/pair(?:\s|@|$)")
 _PAIR_EXACT = re.compile(r"/pair ([A-Za-z0-9]+)")
 MAX_BACKOFF_S = 60.0
+MAX_KEPT_RESULTS = 100
 REPLY_TEMPLATE = "owner_reply"  # the loop's template; only these replies are minimised
 
 _SEND_NOT_STARTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
@@ -120,10 +121,14 @@ class _DropTokenLogs(logging.Filter):
 
 
 def _silence_url_logs() -> None:
-    for name in ("httpx", "httpcore"):
-        logger = logging.getLogger(name)
-        if not any(isinstance(f, _DropTokenLogs) for f in logger.filters):
-            logger.addFilter(_DropTokenLogs())
+    """Two layers, because the request line carries the token: the logger level stops the INFO
+    line at its source, and the filter drops any record naming the host even if a later
+    `dictConfig` cleared the filters or lowered the level. `httpcore` logs the host and port
+    only (never the path), so it needs neither."""
+    logger = logging.getLogger("httpx")
+    logger.setLevel(logging.WARNING)
+    if not any(isinstance(f, _DropTokenLogs) for f in logger.filters):
+        logger.addFilter(_DropTokenLogs())
 
 
 # --- errors ------------------------------------------------------------------------------------
@@ -423,12 +428,21 @@ def telegram_connection_id(bot_id: int) -> ConnectionId:
     return ConnectionId(f"conn_telegram_{bot_id}")
 
 
+def _plain_number(text: str) -> bool:
+    """ASCII digits only and short enough that `int()` is cheap: `isdigit` accepts a superscript
+    two, and `int` of a huge string is slow."""
+    return text.isascii() and text.isdecimal() and len(text) <= 18
+
+
 class TelegramFiles:
     """Non-secret state under `<data_dir>/telegram/`: the update offset, the last poll time and
     the bot username. Numbers and a public name only, never content."""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, bot_id: int | None = None) -> None:
         self._dir = data_dir / "telegram"
+        # The offset belongs to one bot: another bot starts its update numbers elsewhere, so an
+        # offset left by a previous bot would hide every new update.
+        self._bot_id = bot_id
 
     def _write(self, name: str, text: str) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -444,16 +458,32 @@ class TelegramFiles:
             return None
 
     def read_offset(self) -> int:
-        """The highest `update_id` already handled; 0 when none (or the file is unusable, in
-        which case the router's durable replay store is the guard)."""
+        """The highest `update_id` already handled for this bot; 0 when none, when the file
+        names another bot, or when it is unusable (the router's durable replay store is then
+        the guard). The file is `<bot_id>:<update_id>`, ASCII digits only and bounded."""
         text = self._read("offset")
-        return int(text) if text is not None and text.isdigit() else 0
+        if text is None or self._bot_id is None:
+            return 0
+        bot, _, offset = text.partition(":")
+        if not (_plain_number(bot) and _plain_number(offset)) or int(bot) != self._bot_id:
+            return 0
+        return int(offset)
 
     def write_offset(self, update_id: int) -> None:
-        self._write("offset", str(update_id))
+        if self._bot_id is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the update offset needs a bot")
+        self._write("offset", f"{self._bot_id}:{update_id}")
 
     def read_last_poll(self) -> str | None:
-        return self._read("last_poll")
+        """The last poll time as an ISO timestamp, None when there is none, "unknown" when the
+        file holds anything else (a status line must not print arbitrary file content)."""
+        text = self._read("last_poll")
+        if text is None:
+            return None
+        try:
+            return datetime.fromisoformat(text).isoformat()
+        except ValueError:
+            return "unknown"
 
     def write_last_poll(self, when: datetime) -> None:
         self._write("last_poll", when.astimezone(UTC).isoformat())
@@ -563,6 +593,7 @@ class PairOutcome(StrEnum):
     REFUSED_NOT_PRIVATE = "refused_not_private"
     REFUSED_BOT = "refused_bot"
     REFUSED_FORWARDED = "refused_forwarded"
+    REFUSED_EDITED = "refused_edited"
     REFUSED_MALFORMED = "refused_malformed"
     EXPIRED = "expired"
     LOCKED = "locked"  # the attempts are used up
@@ -624,32 +655,51 @@ class PairingSession:
             return PairOutcome.USED
         if self._clock.now() >= self._expires_at:
             return PairOutcome.EXPIRED
-        message = _object(update.get("message"))  # an edit never pairs
+        edited = "message" not in update
+        message = _object(update.get("edited_message" if edited else "message"))
         text = message.get("text") if message is not None else None
         if message is None or not isinstance(text, str) or not _PAIR_TEXT.match(text):
             return PairOutcome.IGNORED
         if self.attempts >= self._max_attempts:
             return PairOutcome.LOCKED
         self.attempts += 1
+        # The code is compared first. A correct code that arrives somewhere it must not work
+        # (a group, a bot, a forward, a quote, an edit) has been seen by whoever reads that
+        # context, so the session is burned and a fresh code is needed.
+        match = _PAIR_EXACT.fullmatch(text)
+        code_matches = match is not None and hmac.compare_digest(
+            match.group(1).encode("utf-8"), self._code.encode("utf-8")
+        )
+        refusal, ids = self._context(message, edited=edited)
+        if refusal is not None:
+            if code_matches:
+                self.attempts = self._max_attempts
+            return refusal
+        if not code_matches or ids is None:
+            return PairOutcome.WRONG_CODE
+        self.paired = ids
+        return PairOutcome.PAIRED
+
+    @staticmethod
+    def _context(
+        message: Mapping[str, Any], *, edited: bool
+    ) -> tuple[PairOutcome | None, tuple[int, int] | None]:
+        """Why this message cannot pair (or None), and the user and chat IDs when it can."""
         chat, sender = _object(message.get("chat")), _object(message.get("from"))
         if chat is None or sender is None:
-            return PairOutcome.REFUSED_MALFORMED
+            return PairOutcome.REFUSED_MALFORMED, None
         if chat.get("type") != "private":
-            return PairOutcome.REFUSED_NOT_PRIVATE
+            return PairOutcome.REFUSED_NOT_PRIVATE, None
         if sender.get("is_bot") is not False:
-            return PairOutcome.REFUSED_BOT
+            return PairOutcome.REFUSED_BOT, None
         if any(name in message for name in (*_FORWARD_FIELDS, "reply_to_message")):
-            return PairOutcome.REFUSED_FORWARDED
-        match = _PAIR_EXACT.fullmatch(text)
+            return PairOutcome.REFUSED_FORWARDED, None
+        if edited:
+            return PairOutcome.REFUSED_EDITED, None
         user_id, chat_id = sender.get("id"), chat.get("id")
         if not _is_int(user_id) or not _is_int(chat_id) or user_id != chat_id or user_id <= 0:
-            return PairOutcome.REFUSED_MALFORMED
-        if match is None or not hmac.compare_digest(
-            match.group(1).encode("utf-8"), self._code.encode("utf-8")
-        ):
-            return PairOutcome.WRONG_CODE
-        self.paired = (user_id, chat_id)
-        return PairOutcome.PAIRED
+            return PairOutcome.REFUSED_MALFORMED, None
+        return None, (user_id, chat_id)
 
 
 # --- outbound adapter --------------------------------------------------------------------------
@@ -794,7 +844,8 @@ class TelegramPoller:
         self._files = files
         self._clock = clock
         self.stats = PollStats()
-        self.results: list[LoopResult] = []
+        # The last results only: a long run must not grow without bound.
+        self.results: deque[LoopResult] = deque(maxlen=MAX_KEPT_RESULTS)
 
     def poll_once(self, timeout_s: int = POLL_TIMEOUT_S) -> int:
         """One long poll and its batch. The offset is written after the batch, so a crash inside
@@ -899,7 +950,14 @@ def run_telegram_command(
     """`pa telegram import-token|pair|run|status`. Prints a bot username, counts and masked IDs;
     never the token, a chat ID in full, a URL or message text."""
     try:
-        ensure_outside_repository(env.data_dir)
+        try:
+            ensure_outside_repository(env.data_dir)
+        except PaError:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "the data directory is inside a git working tree; set PA_DATA_DIR to a folder "
+                "outside the repository",
+            ) from None
         match args.telegram_command:
             case "import-token":
                 return _import_token(emit, env)
@@ -984,7 +1042,13 @@ def pair_owner(
 
 def _pair(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnvironment) -> int:
     secrets_store = env.secret_store()
-    if load_binding(secrets_store) is not None and not args.replace:
+    try:
+        existing = load_binding(secrets_store)
+    except PaError:
+        if not args.replace:
+            raise
+        existing = None  # an unreadable binding is exactly what --replace is for
+    if existing is not None and not args.replace:
         raise PaError(
             ErrorCategory.INVALID_INPUT, "already paired; pass --replace to pair another account"
         )
@@ -992,9 +1056,10 @@ def _pair(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEn
         raise PaError(ErrorCategory.INVALID_INPUT, "no database at that path; nothing was created")
     owner = OwnerId(args.owner)
     client = _client_from_keyring(env)
-    files = TelegramFiles(env.data_dir)
     try:
         bot = client.get_me()
+        # Keyed by the bot: another bot's stored offset reads as 0 and is overwritten here.
+        files = TelegramFiles(env.data_dir, bot.bot_id)
         client.delete_webhook()
         session = PairingSession(env.clock)
         emit(f"pairing code: {session.code}")
@@ -1049,7 +1114,7 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
     )
     connection_id = telegram_connection_id(binding.bot_id)
     ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, env.mode)
-    files = TelegramFiles(env.data_dir)
+    files = TelegramFiles(env.data_dir, binding.bot_id)
     try:
         with open_store(args.db) as store:
             connection = store.connections.get_connection(ctx, connection_id)
@@ -1103,6 +1168,11 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
                 clock=env.clock,
             )
             bot = client.get_me()
+            if bot.bot_id != binding.bot_id:
+                raise PaError(
+                    ErrorCategory.PERMISSION_DENIED,
+                    "the bot behind the token is not the paired bot",
+                )
             client.delete_webhook()
             emit(f"polling as @{bot.username}; Ctrl-C stops")
             try:
@@ -1121,13 +1191,19 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
 
 def _status(emit: Callable[[str], None], env: TelegramEnvironment) -> int:
     secrets_store = env.secret_store()
-    files = TelegramFiles(env.data_dir)
     token = secrets_store.get(TOKEN_KEY)
-    binding = load_binding(secrets_store)
+    try:
+        binding = load_binding(secrets_store)
+    except PaError:
+        binding = None
+        binding_text = "unreadable; pair again with --replace"
+    else:
+        binding_text = binding.masked() if binding is not None else "absent"
+    files = TelegramFiles(env.data_dir, binding.bot_id if binding is not None else None)
     username = files.read_bot_username()
     emit(f"token: {'present' if token else 'absent'}")
     emit(f"bot: {'@' + username if username else 'unknown'}")
-    emit(f"binding: {binding.masked() if binding is not None else 'absent'}")
+    emit(f"binding: {binding_text}")
     emit(f"last poll: {files.read_last_poll() or 'never'}")
     emit(f"offset: {files.read_offset()}")
     return 0

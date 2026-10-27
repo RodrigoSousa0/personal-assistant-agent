@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
-from pa.channel.inbound import REFUSAL_TEXT, LoopOutcome, OwnerChannelLoop
+from pa.channel.inbound import DEFAULT_REFUSAL_TEXT, REFUSAL_TEXT, LoopOutcome, OwnerChannelLoop
 from pa.channel.owner_router import (
     DurableSeenMessages,
     OwnerChannelConfig,
@@ -25,6 +25,7 @@ from pa.channel.owner_router import (
 from pa.channel.telegram import (
     ALLOWED_METHODS,
     BINDING_KEY,
+    MAX_KEPT_RESULTS,
     TOKEN_KEY,
     DropReason,
     TelegramApiError,
@@ -71,6 +72,7 @@ from tests.integration.telegram_support import (
     failure,
     memory_secrets,
     message,
+    ok,
     raise_error,
     update,
     user,
@@ -152,7 +154,7 @@ def build_rig(tmp_path: Path, *, minimal: bool = False) -> Rig:
         adapter=adapter,
         clock=w.clock,
     )
-    files = TelegramFiles(tmp_path / "data")
+    files = TelegramFiles(tmp_path / "data", BOT_ID)
     poller = TelegramPoller(
         client=client, binding=BINDING, connection_id=CONN, loop=loop, files=files, clock=w.clock
     )
@@ -516,8 +518,8 @@ def test_the_run_command_answers_a_command_and_stops_cleanly_on_ctrl_c(tmp_path:
     assert len(fake.sent) == 1 and fake.sent[0]["text"].startswith("Status")
     assert any(line == "stopped" for line in out)
     assert out[-1] == "updates 1, handled 1, errors 0, dropped 0"
-    assert TelegramFiles(env.data_dir).read_offset() == 1
-    assert TelegramFiles(env.data_dir).read_last_poll() is not None
+    assert TelegramFiles(env.data_dir, BOT_ID).read_offset() == 1
+    assert TelegramFiles(env.data_dir, BOT_ID).read_last_poll() is not None
     assert TOKEN not in "".join(out) and str(USER_ID) not in "".join(out)
     assert fake.count("deleteWebhook") == 1 and fake.count("getMe") == 1
     assert fake.violations == []
@@ -559,3 +561,59 @@ def test_the_run_command_refuses_without_a_pairing_a_connection_or_the_right_bot
     assert run_telegram_command(missing, out.append, env) == 1
     assert "nothing was created" in out[0]
     assert fake.calls == []  # none of the refusals reached the network
+
+
+# --- review patches ----------------------------------------------------------------------------
+
+
+def test_the_kept_results_are_bounded(rig: Rig) -> None:
+    for n in range(1, MAX_KEPT_RESULTS + 30):
+        rig.say(n, "/status")
+
+    rig.poller.poll_once(0)
+
+    assert rig.poller.stats.delivered == MAX_KEPT_RESULTS + 29
+    assert len(rig.poller.results) == MAX_KEPT_RESULTS
+
+
+def test_the_run_command_refuses_when_the_live_bot_is_not_the_paired_bot(tmp_path: Path) -> None:
+    fake, env, db, _w, _ = run_command_world(tmp_path)
+    fake.next["getMe"] = lambda _r: ok(
+        {"id": BOT_ID + 5, "is_bot": True, "username": "synthetic_other_bot"}
+    )
+    out: list[str] = []
+
+    code = run_telegram_command(run_args(db), out.append, env)
+
+    assert code == 1 and "not the paired bot" in out[0]
+    assert fake.count("getUpdates") == 0 and fake.sent == []
+
+
+def test_a_correct_command_without_an_owner_entity_gets_one_fixed_refusal_and_the_loop_goes_on(
+    tmp_path: Path,
+) -> None:
+    """The production wiring has no owner entity yet (D3.7): `/correct` must fail as a typed
+    refusal, not as a traceback that ends the run."""
+    fake, env, db, w, _ = run_command_world(tmp_path)
+    date = int(w.clock.now().timestamp())
+    fake.pending = [
+        update(1, message(1, "/correct x", date=date)),
+        update(2, message(2, "/status", date=date)),
+    ]
+
+    def interrupt(f: FakeTelegram) -> None:
+        if f.count("getUpdates") >= 2:
+            raise KeyboardInterrupt
+
+    fake.on_poll = interrupt
+    out: list[str] = []
+
+    code = run_telegram_command(run_args(db), out.append, env)
+
+    assert code == 0, out
+    assert not any("Traceback" in line for line in out)
+    texts = [body["text"] for body in fake.sent]
+    assert len(texts) == 2
+    assert texts[0] in REFUSAL_TEXT.values() or texts[0] == DEFAULT_REFUSAL_TEXT
+    assert texts[1].startswith("Status")
+    assert out[-1] == "updates 2, handled 2, errors 0, dropped 0"

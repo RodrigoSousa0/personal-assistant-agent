@@ -325,6 +325,14 @@ Facts to know:
 - **A reply is sent once.** A timeout after sending is `unknown` and is never resent; a refusal
   by Telegram is `known_not_sent`. The Bot API cannot list what a bot sent, so an unknown
   reply stays unknown.
+- **A command that cannot be handled gets no reply.** If handling a message fails with a typed
+  error the loop cannot turn into a reply, the run counts it (`errors N` when it stops) and
+  goes on; the chat stays silent for that message. Send `/status` to check, or use the CLI.
+- **Pairing code safety.** The code is compared before the chat is judged: if the right code
+  arrives in a group, from a bot, forwarded, quoted or edited, the code is burned and
+  `pa telegram pair` must be run again.
+- **Offset per bot.** `<data_dir>\telegram\offset` holds `<bot_id>:<update_id>`; an offset
+  left by another bot reads as 0.
 - **Revoking.** If the token leaks, revoke it with `@BotFather` (`/revoke`), then run
   `pa telegram import-token` and `pa telegram pair --replace` again.
 
