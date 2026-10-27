@@ -185,9 +185,13 @@ async def run_d4_demo(db_path: Path | None = None) -> dict[str, object]:
         obligations = ObligationService(store).list_obligations(ctx)
         _require(len(obligations) == 1, "one open obligation")
         obligation = obligations[0]
+        # D4.10: the quoted date is resolved in code, so the deadline is a date-only end of day.
         _require(
-            obligation.due.uncertain and obligation.due.start is None,
-            "quoted deadline remains uncertain",
+            not obligation.due.uncertain
+            and obligation.due.start is None
+            and obligation.due.end is not None
+            and obligation.due.label == "2026-10-26",
+            "quoted deadline resolves to its end of day",
         )
         candidate = FactService(store, clock).query(
             ctx,

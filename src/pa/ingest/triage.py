@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -15,6 +16,7 @@ from pa.core.models import (
     ConversationWindow,
     EvidenceRef,
     LinkIntent,
+    ObligationKind,
     ObligationLinkCommand,
     ObligationState,
     SourceEvent,
@@ -28,7 +30,11 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
 from pa.ingest.triage_prompt import SYSTEM_PROMPT, message_line, render_user_prompt
+from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, due_window, resolve_time
 
+logger = logging.getLogger(__name__)
+# A bill or a deadline falls due at the end of its day; a meeting or a trip on a date does not.
+_DEADLINE_KINDS = frozenset({ObligationKind.DEADLINE, ObligationKind.BILL})
 REPAIR_INSTRUCTION = (
     "\nThe previous answer did not match the schema. "
     "Return a valid JSON answer matching the schema."
@@ -141,12 +147,19 @@ def _evidence(message: TriageMessage, start: int, end: int) -> EvidenceRef:
     )
 
 
+def _resolved_key(resolved: ResolvedTime) -> str:
+    if resolved.precision is ResolvedPrecision.INSTANT and resolved.start is not None:
+        return resolved.start.isoformat()
+    return f"{resolved.start_day}..{resolved.end_day}"
+
+
 def derive_command(
     context: TriageContext, answer: TriageExtraction, requested_at: datetime
 ) -> tuple[ObligationLinkCommand | None, tuple[str, ...]]:
     evidence: list[EvidenceRef] = []
     notes: list[str] = []
     quotes: dict[str, str | None] = {}
+    when_message: TriageMessage | None = None
     for field in ("when_quote", "destination_quote", "origin_airport_quote"):
         quote: str | None = getattr(answer, field)
         quotes[field] = None
@@ -156,6 +169,8 @@ def derive_command(
             offset = message.body.find(quote)
             if offset >= 0:
                 quotes[field] = quote
+                if field == "when_quote":
+                    when_message = message
                 evidence.append(_evidence(message, offset, offset + len(quote)))
                 break
         else:
@@ -183,6 +198,18 @@ def derive_command(
     if not evidence:
         return None, tuple(notes)
     when = quotes["when_quote"]
+    due = TimeWindow(label=when, uncertain=True)
+    when_key = normalise_when(when) if when is not None else None
+    if when is not None and when_message is not None:
+        resolved = resolve_time(when, when_message.event.anchor)
+        due = due_window(
+            resolved, when, deadline=resolved.deadline or answer.kind in _DEADLINE_KINDS
+        )
+        if resolved.resolved:
+            # The same words a week apart are different dues, so the key carries the day.
+            when_key = normalise_when(f"{when}|{_resolved_key(resolved)}")
+        else:
+            logger.info("due quote left unresolved: %s", resolved.reasons[0].value)
     window = context.window
     return ObligationLinkCommand(
         owner_id=window.owner_id,
@@ -194,8 +221,8 @@ def derive_command(
         state=state,
         tentative=tentative,
         title=answer.title,
-        due=TimeWindow(label=when, uncertain=True),
-        when_key=normalise_when(when) if when is not None else None,
+        due=due,
+        when_key=when_key,
         evidence=tuple(dict.fromkeys(evidence)),
         requested_at=requested_at,
     ), tuple(notes)

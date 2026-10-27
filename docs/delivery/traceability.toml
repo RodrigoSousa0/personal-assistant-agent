@@ -144,13 +144,15 @@ tests = ["tests/integration/test_triage_job.py", "tests/unit/test_triage_prompt.
 
 [tasks."D4.2"]
 status = "fixture_done"
-code = ["src/pa/memory/identity.py", "src/pa/memory/facts.py", "src/pa/memory/temporal.py", "src/pa/memory/predicates.py"]
-tests = ["tests/integration/test_temporal_facts.py", "tests/integration/test_identity_service.py", "tests/integration/test_predicate_contracts.py"]
+code = ["src/pa/memory/identity.py", "src/pa/memory/facts.py", "src/pa/memory/temporal.py", "src/pa/memory/predicates.py", "src/pa/memory/temporal_resolve.py"]
+tests = ["tests/integration/test_temporal_facts.py", "tests/integration/test_identity_service.py", "tests/integration/test_predicate_contracts.py", "tests/unit/test_temporal_resolve.py", "tests/integration/test_due_resolution.py"]
+gap = "D4.10 resolves a due quote to an instant, day or window in code (en and pt, no model, anchored on the message's own sent_at and zone, DST and year-bound cases tested); an unresolved quote keeps the label-only window and its reason is logged, not stored; the resolver is not yet used for facts (the triage candidate fact keeps its label-only value), for edits that change relative text, or for languages other than en and pt"
 
 [tasks."D4.3"]
 status = "fixture_done"
-code = ["src/pa/obligations/service.py", "src/pa/db/obligations.py"]
-tests = ["tests/integration/test_obligation_service.py", "tests/unit/test_obligation_rules.py"]
+code = ["src/pa/obligations/service.py", "src/pa/db/obligations.py", "src/pa/obligations/reminders.py", "src/pa/ingest/triage.py"]
+tests = ["tests/integration/test_obligation_service.py", "tests/unit/test_obligation_rules.py", "tests/integration/test_due_resolution.py"]
+gap = "D4.10: triage builds the obligation's due from the resolver (a deadline kind or word gives a date-only end at 23:59:59 local time, other kinds a day window or instant) and a certain dated due schedules its reminder at 08:00 Brussels time of the due day; the planner (`planning.py`) takes its own `due_at` from the caller and does not read an obligation's due"
 
 [tasks."D4.4"]
 status = "partial"
