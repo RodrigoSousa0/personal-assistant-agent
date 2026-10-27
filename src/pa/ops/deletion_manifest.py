@@ -31,8 +31,12 @@ and kept in the keyring, so the file alone cannot be used to test guesses agains
 * **Objects (D2.9).** A provider can re-add an erased message as a new revision (Gmail
   `readded:<historyId>`), which no per-revision line matches. An erase therefore also writes an
   object-level line (owner, connection, provider ID) and its account-keyed twin, and
-  `is_object_forgotten` answers for any revision. The intake path asks it beside `is_forgotten`
-  (which stays revision-level), and reapply erases every stored revision of a listed object.
+  `is_object_forgotten` answers for any revision, and reapply erases every stored revision of a
+  listed object. `erase_event_body` erases the sibling revisions at once (same flow), so nothing
+  waits for the next open. **The event intake path does not consult `is_object_forgotten` yet**:
+  `EventRepository` still asks only the revision-level `is_forgotten`, so a re-added revision of
+  an erased object is accepted at intake and erased at the next open. The intake check is wired
+  at integration with D3.12 (repositories.py is not this slice's to edit).
 * **One writer at a time.** An append holds an OS file lock (`<file>.lock`, `msvcrt` or `fcntl`)
   for its read-tail, append and fsync, so two processes cannot both claim one sequence number. A
   lock still held after `lock_timeout_s` ends in `source_unavailable`.
@@ -43,9 +47,29 @@ and kept in the keyring, so the file alone cannot be used to test guesses agains
   so a crash leaves it at most one batch behind, which is accepted while the line at its sequence
   still matches. Lines written before this existed carry no chain: they are a legacy prefix,
   accepted as they are. The chain starts after them and covers the prefix's bytes from then on.
-  Limits: an edit to a legacy line made before the first chained line is not detectable, and an
-  attacker who puts back an older valid head together with the matching older file has rolled the
-  manifest back undetected (the backup sidecar records the sequence to compare against).
+  An authentic head can only exist while our key epoch is the current one, so a line forged as a
+  foreign `key` line (which would make everything after it unverified) is refused, and a missing
+  head is refused as soon as any chained line exists. A head made under another key is ignored,
+  which is how a lost key stays a reported loss instead of a bricked file.
+* **Keyring high-water mark.** After each append batch the keyring also gets (sequence, chain) of
+  the last chained line (`deletion_manifest_mark`). The file and its head sit in the same folder,
+  so an attacker with that access can delete the head and cut the file back together; the mark is
+  out of their reach. On open a file shorter than the mark, one that disagrees with it at the
+  mark's sequence, or a missing or unverifiable head while a mark exists, is refused. Lines, then
+  head, then mark are written in that order and read in the reverse order, so a crash or a
+  concurrent writer can leave the mark behind the head and the head behind the file, never ahead.
+  Limits: the mark does not exist before the first chained append, an edit to a legacy line made
+  before then is not detectable, and putting back an older valid manifest, head and keyring entry
+  together is a rollback no key can see (the backup sidecar records the sequence to compare).
+* **Torn tail.** The torn bytes are read again and compared before they are cut off, and the file
+  is re-read under the lock whenever a torn tail was seen, so a stale view never truncates a line
+  another process has since completed.
+* **Applied watermark.** `synchronise_on_open` records (manifest sequence and chain, the highest
+  event sequence, the counts of erased events and forgotten connections, the instance ID) in a
+  small MACed file beside the database. When nothing changed it does no digest work at all, when
+  only new events arrived it checks just those, and any other change (a manifest line, an erasure)
+  makes it do the full pass, because a keyed digest cannot be turned back into the event it names.
+  A missing, invalid, foreign-key or other-database watermark means a full pass.
 
 The set of digests is cached and refreshed when the file's size changes, which covers an append
 by this process and by another one.
@@ -57,6 +81,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -97,6 +122,10 @@ HEAD_FILE_NAME = "deletion-manifest.head"
 LOCK_SUFFIX = ".lock"
 DEFAULT_LOCK_TIMEOUT_S = 10.0
 KEY_SECRET_NAME = "deletion_manifest_key"  # noqa: S105  # pragma: allowlist secret - the keyring entry name, not a secret
+MARK_SECRET_NAME = "deletion_manifest_mark"  # noqa: S105  # pragma: allowlist secret - the keyring entry name, not a secret
+APPLIED_SUFFIX = ".manifest-applied"
+APPLIED_PURPOSE = "applied-watermark"
+_LOG = logging.getLogger(__name__)
 _KEY_CHECK_INPUT = b"pa-deletion-manifest-key-check-v1"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _FIELDS = frozenset({"seq", "kind", "hmac", "at"})
@@ -151,9 +180,21 @@ class _Scan:
     start_chain: str
     tip_chain: str
     ours_chained: bool
+    chained_any: bool
+    torn_bytes: bytes
+    chained_connections: set[str]
     usable: dict[EntryKind, set[str]]
     unusable: int
     epoch_matches: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Mark:
+    """The keyring's copy of (sequence, chain) of the last chained line this key wrote."""
+
+    seq: int
+    chain: str
+    key_check: str
 
 
 def _unreadable(why: str) -> PaError:
@@ -279,10 +320,15 @@ class DeletionManifest:
         *,
         read_only: bool = False,
         lock_timeout_s: float = DEFAULT_LOCK_TIMEOUT_S,
+        mark_store: SecretStore | None = None,
     ) -> None:
+        """`mark_store` is where the keyring high-water mark lives (see the module docstring);
+        without one the manifest still chains and heads its lines but has no mark."""
         if len(key) < 16:
             raise PaError(ErrorCategory.INVALID_INPUT, "the deletion manifest key is too short")
         self.path = path
+        self._mark_store = mark_store
+        self._batching = False
         self.head_path = head_path_for(path)
         self.read_only = read_only
         self._key = key
@@ -298,10 +344,32 @@ class DeletionManifest:
         self._epoch_matches = False
         self._tip_chain = ""
         self._ours_chained = False
+        self._chained_any = False
+        self._torn_bytes = b""
+        self._chained_connections: set[str] = set()
         with self._lock:
             self._reload()
 
     # Reading -----------------------------------------------------------------------------
+
+    @property
+    def tip(self) -> tuple[int, str]:
+        """(highest sequence, chain value of the last line): identifies this manifest's state."""
+        with self._lock:
+            self._refresh()
+            return self._highest, self._tip_chain
+
+    @contextmanager
+    def batch(self) -> Iterator[None]:
+        """Answer many lookups from the state read now, without a stat per lookup. Appends made
+        inside it (by this object) are still visible; another process's are not until it ends."""
+        with self._lock:
+            self._refresh()
+            outer, self._batching = self._batching, True
+            try:
+                yield
+            finally:
+                self._batching = outer
 
     @property
     def key_check(self) -> str:
@@ -323,10 +391,7 @@ class DeletionManifest:
 
     def entries(self) -> tuple[ManifestEntry, ...]:
         with self._lock:
-            head, data = self._read_head(), self._read_bytes()
-            scan = self._scan(data)
-            self._verify_head(head, scan)
-            return tuple(scan.entries)
+            return tuple(self._load().entries)
 
     def attach_directory(self, directory: ConnectionDirectory) -> None:
         """Let the manifest resolve a connection ID to (provider, principal). The connection
@@ -389,6 +454,20 @@ class DeletionManifest:
         return self._has(
             EntryKind.CONNECTION_FORGOTTEN, self.connection_digest(owner_id, connection_id)
         )
+
+    def forgotten_batch_complete(self, owner_id: str, connection_id: str) -> bool:
+        """True when this connection was forgotten by code that writes the whole batch (its
+        account-keyed lines come first, its own line last, all chained), so reconcile has
+        nothing to backfill. A connection forgotten before D2.9 has only the plain line."""
+        with self._lock:
+            if not self._batching:
+                self._refresh()
+            if self.connection_digest(owner_id, connection_id) not in self._chained_connections:
+                return False
+            identity = self._identity(owner_id, connection_id)
+            return identity is not None and self._has(
+                EntryKind.PRINCIPAL_FORGOTTEN, self.principal_digest(owner_id, *identity)
+            )
 
     def principal_forgotten(self, owner_id: str, provider: str, principal: str) -> bool:
         """Was a connection of this account ever forgotten?"""
@@ -521,7 +600,16 @@ class DeletionManifest:
 
     def _identity(self, owner_id: str, connection_id: str) -> tuple[str, str] | None:
         directory = self._directory
-        return None if directory is None else directory(owner_id, connection_id)
+        if directory is None:
+            return None
+        identity = directory(owner_id, connection_id)
+        if identity is None:
+            # No identifier in the message: which connection is the attached store's to say.
+            _LOG.warning(
+                "the deletion manifest could not resolve a connection to its account; "
+                "account-keyed lines were skipped for it"
+            )
+        return identity
 
     def _mac(self, kind: EntryKind, *parts: str) -> str:
         # A JSON array is unambiguous: no choice of separator can make two identities collide.
@@ -543,7 +631,8 @@ class DeletionManifest:
 
     def _has(self, kind: EntryKind, digest: str) -> bool:
         with self._lock:
-            self._refresh()
+            if not self._batching:
+                self._refresh()
             return digest in self._usable.get(kind, ())
 
     def _stat_size(self) -> int:
@@ -604,8 +693,10 @@ class DeletionManifest:
     def _scan(self, data: bytes) -> _Scan:
         size = len(data)
         torn_at: int | None = None
+        torn_bytes = b""
         if data and not data.endswith(b"\n"):
             torn_at = data.rfind(b"\n") + 1
+            torn_bytes = data[torn_at:]
             data = data[:torn_at]
         legacy_sha = hashlib.sha256()
         legacy_count = 0
@@ -616,6 +707,7 @@ class DeletionManifest:
         usable: dict[EntryKind, set[str]] = {}
         unusable = 0
         entries: list[ManifestEntry] = []
+        chained_connections: set[str] = set()
         for number, raw in enumerate(data.split(b"\n")[:-1], start=1):
             entry = _parse_line(raw, number, number)
             entries.append(entry)
@@ -647,6 +739,8 @@ class DeletionManifest:
                 epoch_check = entry.digest
             elif epoch_check == self._key_check:
                 usable.setdefault(entry.kind, set()).add(entry.digest)
+                if entry.kind is EntryKind.CONNECTION_FORGOTTEN and entry.chain is not None:
+                    chained_connections.add(entry.digest)
             else:
                 unusable += 1
         start = self._chain_start(legacy_count, legacy_sha.hexdigest())
@@ -658,14 +752,49 @@ class DeletionManifest:
             start_chain=start,
             tip_chain=previous if chained else start,
             ours_chained=ours_chained,
+            chained_any=chained,
+            torn_bytes=torn_bytes,
+            chained_connections=chained_connections,
             usable=usable,
             unusable=unusable,
             epoch_matches=epoch_check == self._key_check,
         )
 
-    def _verify_head(self, head: _Head | None, scan: _Scan) -> None:
+    def _read_mark(self) -> _Mark | None:
+        """The keyring's high-water mark when it was made under this key, else None."""
+        if self._mark_store is None:
+            return None
+        raw = self._mark_store.get(MARK_SECRET_NAME)
+        if raw is None:
+            return None
+        try:
+            obj = json.loads(raw)
+            seq, chain, key_check = obj["seq"], obj["chain"], obj["key_check"]
+            if (
+                set(obj) != {"seq", "chain", "key_check"}
+                or type(seq) is not int
+                or seq < 1
+                or not all(isinstance(v, str) and _DIGEST.fullmatch(v) for v in (chain, key_check))
+            ):
+                raise ValueError("shape")
+        except (ValueError, KeyError, TypeError):
+            raise _unreadable("the keyring's high-water mark is malformed") from None
+        return _Mark(seq, chain, key_check) if key_check == self._key_check else None
+
+    def _verify_head(self, raw_head: _Head | None, scan: _Scan, mark: _Mark | None) -> None:
         highest = len(scan.entries)
-        head = self._authentic(head)
+        head = self._authentic(raw_head)
+        if mark is not None:
+            if head is None:
+                raise _unreadable(
+                    "the head file is missing or does not verify although the keyring records "
+                    "a high-water mark"
+                )
+            if highest < mark.seq:
+                raise _unreadable("the manifest is shorter than the keyring's high-water mark")
+            at_mark = scan.entries[mark.seq - 1].chain
+            if at_mark is None or not hmac.compare_digest(mark.chain, at_mark):
+                raise _unreadable("the manifest disagrees with the keyring's high-water mark")
         if head is not None:
             if head.seq > highest:
                 raise _unreadable("the head file is ahead of the manifest, so lines were removed")
@@ -678,13 +807,33 @@ class DeletionManifest:
             )
             if expected is None or not hmac.compare_digest(head.chain, expected):
                 raise _unreadable("the head file does not match the manifest")
-        elif scan.ours_chained:
-            raise _unreadable("the head file is missing or does not verify")
+            if head.seq > scan.legacy_count and not scan.epoch_matches:
+                # Only this key writes an authentic head, and only while its epoch is the current
+                # one: a foreign `key` line forged into the file would make every line after it
+                # unverified, so it cannot be let through.
+                raise _unreadable("the key epoch at the end of the file is not this install's")
+        elif scan.chained_any:
+            if raw_head is None:
+                raise _unreadable("the head file is missing although chained lines exist")
+            if raw_head.seq < 0 or raw_head.key_check == self._key_check or scan.ours_chained:
+                raise _unreadable("the head file is unreadable or does not verify")
+            # A head made under another key is ignored: that is how a lost key stays a reported
+            # loss (`unusable_entries`) instead of a bricked file.
 
-    def _reload(self) -> None:
+    def _load(self) -> _Scan:
+        """Read and verify everything: mark first, then head, then lines (the reverse of the
+        write order, so a concurrent writer can only leave them ahead of what was read)."""
+        mark = self._read_mark()
         head = self._read_head()
         scan = self._scan(self._read_bytes())
-        self._verify_head(head, scan)
+        self._verify_head(head, scan, mark)
+        return scan
+
+    def _reload(self) -> None:
+        scan = self._load()
+        self._chained_any = scan.chained_any
+        self._torn_bytes = scan.torn_bytes
+        self._chained_connections = scan.chained_connections
         self._usable = scan.usable
         self._unusable = scan.unusable
         self._highest = len(scan.entries)
@@ -704,8 +853,13 @@ class DeletionManifest:
             if all(digest in self._usable.get(kind, ()) for kind, digest in items):
                 return 0
             with manifest_file_lock(self.path, timeout_s=self._lock_timeout_s):
-                # The tail as it is now: another process may have appended while we waited.
-                self._refresh()
+                # The tail as it is now: another process may have appended while we waited. A
+                # torn tail seen earlier is re-read in full, since the size alone cannot say the
+                # bytes are still the ones that were seen.
+                if self._torn_at is not None:
+                    self._reload()
+                else:
+                    self._refresh()
                 fresh: list[tuple[EntryKind, str]] = []
                 seen: set[tuple[EntryKind, str]] = set()
                 for kind, digest in items:
@@ -724,7 +878,7 @@ class DeletionManifest:
                     seq += 1
                     previous = self._chain_value(previous, seq, kind, digest, stamp)
                     lines.append(_encode(seq, kind, digest, stamp, previous))
-                if not self._ours_chained:
+                if not self._chained_any:
                     # Before the first chained line exists, so a head is never absent once a
                     # chained line is: its absence is then tampering, not a crash window.
                     self._write_head(self._highest, self._tip_chain)
@@ -732,13 +886,34 @@ class DeletionManifest:
                 self._write_head(seq, previous)
                 for kind, digest in fresh:
                     self._usable.setdefault(kind, set()).add(digest)
+                    if kind is EntryKind.CONNECTION_FORGOTTEN:
+                        self._chained_connections.add(digest)
                 self._epoch_matches = True
                 self._ours_chained = True
+                self._chained_any = True
                 self._highest = seq
                 self._tip_chain = previous
                 self._size = self._stat_size()
                 self._torn_at = None
+                self._torn_bytes = b""
+                self._write_mark(seq, previous)
                 return len(fresh)
+
+    def _write_mark(self, seq: int, chain: str) -> None:
+        """Last of the three writes. A keyring that cannot be written leaves the mark behind the
+        file, which weakens only the truncation check for the lines after it, so it is logged and
+        the (durable) append stands instead of failing an erasure that already happened."""
+        if self._mark_store is None:
+            return
+        body = json.dumps(
+            {"seq": seq, "chain": chain, "key_check": self._key_check}, sort_keys=True
+        )
+        try:
+            self._mark_store.set(MARK_SECRET_NAME, body)
+        except PaError:
+            _LOG.warning(
+                "the deletion manifest high-water mark could not be written to the keyring"
+            )
 
     def _write(self, payload: bytes) -> None:
         try:
@@ -746,6 +921,10 @@ class DeletionManifest:
             created = not self.path.exists()
             if self._torn_at is not None:
                 with self.path.open("r+b") as handle:
+                    handle.seek(self._torn_at)
+                    if handle.read() != self._torn_bytes:
+                        # Cutting here would destroy whatever completed that line since.
+                        raise _unreadable("the end of the file changed since it was read")
                     handle.truncate(self._torn_at)
             with self.path.open("ab") as handle:
                 handle.write(payload)
@@ -839,7 +1018,7 @@ def open_deletion_manifest(
         raise PaError(
             ErrorCategory.VERIFIER_FAILED, "the stored deletion manifest key is malformed"
         ) from None
-    return DeletionManifest(path, key, read_only=read_only)
+    return DeletionManifest(path, key, read_only=read_only, mark_store=secret_store)
 
 
 def _has_entries(path: Path) -> bool:
@@ -870,10 +1049,14 @@ def reconcile_manifest(store: Store, manifest: DeletionManifest, now: datetime) 
     """
     _attach(store, manifest)
     with store.db.reader() as conn:
-        forgotten = conn.execute(
-            "SELECT owner_id, connection_id FROM connections WHERE state = ?",
-            (ConnectionState.FORGOTTEN.value,),
-        ).fetchall()
+        forgotten = [
+            row
+            for row in conn.execute(
+                "SELECT owner_id, connection_id FROM connections WHERE state = ?",
+                (ConnectionState.FORGOTTEN.value,),
+            ).fetchall()
+            if not manifest.forgotten_batch_complete(row["owner_id"], row["connection_id"])
+        ]
         held = {
             (row["owner_id"], row["connection_id"]): [
                 (r["provider_id"], r["revision"])
@@ -909,50 +1092,179 @@ class ReapplyResult:
 
 
 def reapply_deletions(
-    store: Store, manifest: DeletionManifest, mode: RuntimeMode, now: datetime
+    store: Store,
+    manifest: DeletionManifest,
+    mode: RuntimeMode,
+    now: datetime,
+    *,
+    after_event_seq: int = 0,
 ) -> ReapplyResult:
     """Erase everything the manifest lists that the database still holds.
 
     Uses the ordinary forget and erase paths, so the erasure triggers (derived facts, cached
     model output, staged copies, the search index) and the checkpoint all run. Connections go
     first: forgetting one erases its events, leaving only individually erased events to do. An
-    event is listed under its connection ID or under its account, so a copy that holds it under
-    another connection of the same account loses it too.
+    event is listed under its connection ID or under its account, or its provider object is, so
+    a copy that holds it under another connection of the same account loses it too, and so does
+    every stored revision of an erased object.
+
+    `after_event_seq` limits the event pass to events stored after that database sequence (the
+    caller knows the older ones were checked against the same manifest). The manifest is read
+    once for the whole pass instead of once per event.
     """
     _attach(store, manifest)
     connections_forgotten = 0
-    with store.db.reader() as conn:
-        live = conn.execute(
-            "SELECT owner_id, connection_id FROM connections WHERE state <> ?",
-            (ConnectionState.FORGOTTEN.value,),
-        ).fetchall()
-    for row in live:
-        if manifest.has_connection(row["owner_id"], row["connection_id"]):
-            ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)
-            store.connections.set_connection_state(
-                ctx, ConnectionId(row["connection_id"]), ConnectionState.FORGOTTEN, now
-            )
-            connections_forgotten += 1
-
     events_erased = 0
-    with store.db.reader() as conn:
-        retained = conn.execute(
-            "SELECT e.event_id, e.owner_id, e.connection_id, e.provider_id, e.revision"
-            " FROM source_events e JOIN connections c ON c.owner_id = e.owner_id"
-            " AND c.connection_id = e.connection_id"
-            " WHERE e.retention = 'retained' AND c.state <> ? ORDER BY e.seq",
-            (ConnectionState.FORGOTTEN.value,),
-        ).fetchall()
-    for row in retained:
-        if manifest.has_event_listed(
-            row["owner_id"], row["connection_id"], row["provider_id"], row["revision"]
-        ) or manifest.is_object_forgotten(
-            row["owner_id"], row["connection_id"], row["provider_id"]
-        ):
+    with manifest.batch():
+        with store.db.reader() as conn:
+            live = conn.execute(
+                "SELECT owner_id, connection_id FROM connections WHERE state <> ?",
+                (ConnectionState.FORGOTTEN.value,),
+            ).fetchall()
+        for row in live:
+            if manifest.has_connection(row["owner_id"], row["connection_id"]):
+                ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)
+                store.connections.set_connection_state(
+                    ctx, ConnectionId(row["connection_id"]), ConnectionState.FORGOTTEN, now
+                )
+                connections_forgotten += 1
+
+        with store.db.reader() as conn:
+            retained = conn.execute(
+                "SELECT e.event_id, e.owner_id, e.connection_id, e.provider_id, e.revision"
+                " FROM source_events e JOIN connections c ON c.owner_id = e.owner_id"
+                " AND c.connection_id = e.connection_id"
+                " WHERE e.retention = 'retained' AND c.state <> ? AND e.seq > ? ORDER BY e.seq",
+                (ConnectionState.FORGOTTEN.value, after_event_seq),
+            ).fetchall()
+        for row in retained:
+            if not (
+                manifest.has_event_listed(
+                    row["owner_id"], row["connection_id"], row["provider_id"], row["revision"]
+                )
+                or manifest.is_object_forgotten(
+                    row["owner_id"], row["connection_id"], row["provider_id"]
+                )
+            ):
+                continue
+            with store.db.reader() as conn:
+                still = conn.execute(
+                    "SELECT retention FROM source_events WHERE event_id = ?", (row["event_id"],)
+                ).fetchone()
+            if still is None or still["retention"] != "retained":
+                continue  # a sibling revision erased earlier in this pass took it along
             ctx = issue_trusted_context(OwnerId(row["owner_id"]), TrustedChannel.CLI, mode)
             erase_event_body(store, ctx, EventId(row["event_id"]))
             events_erased += 1
     return ReapplyResult(connections_forgotten, events_erased)
+
+
+# --- the applied watermark -------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Applied:
+    """What a database looked like, and which manifest it was checked against, when the last
+    synchronisation finished. Every field is read from the database or the manifest, never
+    trusted from the file alone (the file only says what was true then)."""
+
+    manifest_seq: int
+    manifest_chain: str
+    event_seq: int
+    erased_events: int
+    forgotten_connections: int
+    instance_id: str
+
+    def body(self) -> bytes:
+        return canonical_json(
+            [
+                "applied",
+                self.manifest_seq,
+                self.manifest_chain,
+                self.event_seq,
+                self.erased_events,
+                self.forgotten_connections,
+                self.instance_id,
+            ]
+        )
+
+
+def applied_path(db_path: Path) -> Path:
+    return db_path.with_name(db_path.name + APPLIED_SUFFIX)
+
+
+def _current_state(store: Store, manifest: DeletionManifest) -> _Applied:
+    tip_seq, tip_chain = manifest.tip
+    with store.db.reader() as conn:
+        event_seq, erased = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0), COALESCE(SUM(retention = 'erased'), 0)"
+            " FROM source_events"
+        ).fetchone()
+        forgotten = conn.execute(
+            "SELECT COUNT(*) FROM connections WHERE state = ?",
+            (ConnectionState.FORGOTTEN.value,),
+        ).fetchone()[0]
+        row = conn.execute("SELECT instance_id FROM instance_identity").fetchone()
+    return _Applied(tip_seq, tip_chain, event_seq, erased, forgotten, "" if row is None else row[0])
+
+
+def _read_applied(store: Store, manifest: DeletionManifest) -> _Applied | None:
+    """The watermark beside the database, or None when it is missing or does not verify (a
+    full pass then runs). It is MACed under the manifest key, so a copy made under another key,
+    or edited, never skips work."""
+    try:
+        obj = json.loads(applied_path(store.db.path).read_bytes().decode("utf-8"))
+        saved = _Applied(
+            obj["manifest_seq"],
+            obj["manifest_chain"],
+            obj["event_seq"],
+            obj["erased_events"],
+            obj["forgotten_connections"],
+            obj["instance_id"],
+        )
+        ints = (
+            saved.manifest_seq,
+            saved.event_seq,
+            saved.erased_events,
+            saved.forgotten_connections,
+        )
+        if (
+            set(obj) != {*saved.__slots__, "mac"}
+            or any(type(v) is not int or v < 0 for v in ints)
+            or not isinstance(saved.manifest_chain, str)
+            or not isinstance(saved.instance_id, str)
+        ):
+            return None
+        if not hmac.compare_digest(str(obj["mac"]), manifest.mac(APPLIED_PURPOSE, saved.body())):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return saved
+
+
+def _write_applied(store: Store, manifest: DeletionManifest) -> None:
+    """Best effort: a watermark that cannot be written only means the next open does a full pass."""
+    state = _current_state(store, manifest)
+    body = json.dumps(
+        {
+            "manifest_seq": state.manifest_seq,
+            "manifest_chain": state.manifest_chain,
+            "event_seq": state.event_seq,
+            "erased_events": state.erased_events,
+            "forgotten_connections": state.forgotten_connections,
+            "instance_id": state.instance_id,
+            "mac": manifest.mac(APPLIED_PURPOSE, state.body()),
+        },
+        sort_keys=True,
+    )
+    path = applied_path(store.db.path)
+    temporary = path.with_name(path.name + ".partial")
+    try:
+        temporary.write_bytes(body.encode("utf-8"))
+        temporary.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
 
 
 def synchronise_on_open(
@@ -960,7 +1272,32 @@ def synchronise_on_open(
 ) -> ReapplyResult:
     """What `open_store` runs: write the missing lines first, then erase what the manifest
     lists. Reconcile must come first so an erasure that committed just before a crash is
-    recorded before anything else can fail."""
+    recorded before anything else can fail.
+
+    The work is proportional to what changed since the last open. A watermark beside the database
+    (see the module docstring) says which manifest state and which database state were checked
+    last: with both unchanged nothing is computed; with only new events, only those are checked
+    (reconcile has nothing to do, since no erasure happened); anything else is a full pass."""
     stamp = now if now is not None else datetime.now(UTC)
-    reconcile_manifest(store, manifest, stamp)
-    return reapply_deletions(store, manifest, mode, stamp)
+    _attach(store, manifest)
+    now_state = _current_state(store, manifest)
+    saved = _read_applied(store, manifest)
+    result = ReapplyResult(0, 0)
+    if (
+        saved is not None
+        and saved.instance_id == now_state.instance_id
+        and (saved.manifest_seq, saved.manifest_chain)
+        == (now_state.manifest_seq, now_state.manifest_chain)
+        and saved.erased_events == now_state.erased_events
+        and saved.forgotten_connections == now_state.forgotten_connections
+        and saved.event_seq <= now_state.event_seq
+    ):
+        if saved.event_seq < now_state.event_seq:
+            result = reapply_deletions(
+                store, manifest, mode, stamp, after_event_seq=saved.event_seq
+            )
+    else:
+        reconcile_manifest(store, manifest, stamp)
+        result = reapply_deletions(store, manifest, mode, stamp)
+    _write_applied(store, manifest)
+    return result

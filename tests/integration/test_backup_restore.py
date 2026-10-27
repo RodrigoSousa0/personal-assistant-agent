@@ -38,7 +38,12 @@ from pa.ops.backup import (
     verify_backup,
 )
 from pa.ops.config import Settings
-from pa.ops.deletion_manifest import KEY_SECRET_NAME, DeletionManifest, open_deletion_manifest
+from pa.ops.deletion_manifest import (
+    KEY_SECRET_NAME,
+    MARK_SECRET_NAME,
+    DeletionManifest,
+    open_deletion_manifest,
+)
 from pa.ops.recovery import (
     RecoveryReason,
     RecoveryState,
@@ -388,9 +393,13 @@ def test_restore_with_a_manifest_older_than_the_backup_is_refused(env: Env) -> N
         env.restore(backup)
     env.manifest_path.write_bytes(full)
 
-    # Rolled back as a pair with its head file, it is a valid but older manifest: refused as old.
+    # Rolled back as a pair with its head file, the keyring's high-water mark still refuses it.
     env.manifest_path.unlink()
     env.manifest_path.with_suffix(".head").unlink()
+    with pytest.raises(PaError, match="high-water mark"):
+        env.restore(backup)
+    # Only with that mark gone too is it a valid but older manifest: refused as old.
+    del env.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]
     other_db = env.data / "other.db"  # a database that cannot repair the manifest by itself
     before = snapshot_of_files(env)
 
@@ -554,10 +563,9 @@ def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
     assert env.keyring.items == {}
     assert not env.manifest_path.exists()
 
-    # The owner's acceptance (the flag the parser gains with the integration owner's change) is
-    # an attribute of the parsed arguments, so it is set the way argparse would set it.
-    args = build_parser().parse_args(["backup", "verify", str(backup)])
-    args.accept_unauthenticated = True
+    # The owner's acceptance is the parsed flag.
+    args = build_parser().parse_args(["backup", "verify", str(backup), "--accept-unauthenticated"])
+    assert args.accept_unauthenticated is True
     assert run_backup_command(args, Settings(), print) == 0
     assert "not authenticated" in capsys.readouterr().out
     assert env.keyring.items == {}
@@ -580,6 +588,37 @@ def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
     read_only = open_deletion_manifest(env.manifest_path, env.secrets, read_only=True)
     with pytest.raises(PaError):
         read_only.record_connection_forgotten(OWNER, SOURCE_CONN, NOW)
+
+
+def legacy_sidecar(backup: Path) -> None:
+    body = json.loads(sidecar_path(backup).read_text(encoding="utf-8"))
+    del body["mac"]
+    body["format_version"] = 1
+    sidecar_path(backup).write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_the_accept_unauthenticated_flag_parses_and_reaches_verify_and_restore(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = build_world(env.data)
+    world.store.close()
+    backup = seeded_backup(env)
+    legacy_sidecar(backup)
+    monkeypatch.setenv("PA_DATA_DIR", str(env.data))
+    monkeypatch.setattr(backup_module, "_runtime_secrets", lambda: env.secrets)
+
+    parsed = build_parser().parse_args(["backup", "verify", str(backup)])
+    assert parsed.accept_unauthenticated is False  # off unless asked for
+    assert main(["backup", "verify", str(backup)]) == 1
+    assert "--accept-unauthenticated" in capsys.readouterr().out
+    assert main(["backup", "verify", str(backup), "--accept-unauthenticated"]) == 0
+    assert "not authenticated" in capsys.readouterr().out
+
+    restore = ["backup", "restore", str(backup), "--db", str(env.db)]
+    assert main(restore) == 1
+    assert "--accept-unauthenticated" in capsys.readouterr().out
+    assert main([*restore, "--accept-unauthenticated"]) == 0
+    assert "not authenticated" in capsys.readouterr().out
 
 
 def test_open_store_warns_when_the_manifest_key_was_replaced(
@@ -779,7 +818,8 @@ def behind_manifest(env: Env) -> DeletionManifest:
     (A real manifest cannot be cut back any more: since D2.9 that is a chain or head failure,
     covered in test_manifest_hardening. This is how a manifest that never saw the erasures
     looks.)"""
-    return open_deletion_manifest(env.data / "behind.jsonl", env.secrets)
+    key = bytes.fromhex(env.keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)])
+    return DeletionManifest(env.data / "behind.jsonl", key)
 
 
 # --- 7. retention --------------------------------------------------------------------------

@@ -8,6 +8,7 @@ the runtime data folder. Every identifier is synthetic.
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from pa.app import build_parser
 from pa.connectors.google_auth import (
     CALENDAR_SCOPE,
     CLIENT_ID_KEY,
@@ -25,6 +27,7 @@ from pa.connectors.google_auth import (
     ConsentResult,
     check_reconsent_principal,
     run_consent,
+    run_google_command,
 )
 from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
@@ -107,6 +110,30 @@ def cursors(store: Store, connection_id: ConnectionId) -> list[tuple[int, str]]:
             (OWNER, connection_id),
         ).fetchall()
     return [(row["version"], row["token"]) for row in rows]
+
+
+def put_alias(store: Store, connection_id: ConnectionId, handle: str) -> None:
+    with store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO entities (owner_id, entity_id, display_name, created_at)"
+            " VALUES (?, 'entity_1', 'Synthetic Person', '2026-10-27T09:00:00.000000Z')",
+            (OWNER,),
+        )
+        conn.execute(
+            "INSERT INTO identity_aliases (owner_id, connection_id, handle, entity_id,"
+            " evidence_json, confirmed_at) VALUES (?, ?, ?, 'entity_1', '{}',"
+            " '2026-10-27T09:00:00.000000Z')",
+            (OWNER, connection_id, handle),
+        )
+
+
+def aliases(store: Store, connection_id: ConnectionId) -> list[str]:
+    with store.db.reader() as conn:
+        rows = conn.execute(
+            "SELECT handle FROM identity_aliases WHERE owner_id = ? AND connection_id = ?",
+            (OWNER, connection_id),
+        ).fetchall()
+    return [row["handle"] for row in rows]
 
 
 def state_of(store: Store, connection_id: ConnectionId = CONN) -> tuple[str, int]:
@@ -194,12 +221,16 @@ def test_a_different_principal_gets_a_new_connection_with_no_inherited_position(
     store: Store,
 ) -> None:
     put_cursor(store)
+    put_alias(store, CONN, "handle_old")
     store.connections.set_connection_state(ctx(), CONN, ConnectionState.REVOKED, NOW)
     store.connections.register_connection(
         ctx(), connection(ConnectionId("conn_mail_second"), principal=OTHER_PRINCIPAL), NOW
     )
 
-    assert cursors(store, ConnectionId("conn_mail_second")) == []  # a rebuild, not a resume
+    second = ConnectionId("conn_mail_second")
+    assert cursors(store, second) == []  # a rebuild, not a resume
+    assert aliases(store, second) == []  # and no handle was confirmed for it
+    assert aliases(store, CONN) == ["handle_old"]  # the old ones stay with the old one
     assert cursors(store, CONN) == [(3, "synthetic-token")]  # the old position is still the old one
     old = store.connections.get_connection(ctx(), CONN)
     assert old is not None
@@ -408,3 +439,184 @@ def test_the_principal_check_is_one_comparison_with_one_typed_refusal() -> None:
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
     with pytest.raises(PaError):
         check_reconsent_principal(PRINCIPAL, "")
+
+
+# --- the command: `pa google consent --db --owner` --------------------------------------------
+
+OLD_TOKEN = "token-of-the-first-account"  # pragma: allowlist secret
+
+
+def gmail_database(
+    tmp_path: Path,
+    *,
+    state: ConnectionState = ConnectionState.ACTIVE,
+    principal: str = PRINCIPAL,
+    with_cursor: bool = False,
+) -> Path:
+    path = tmp_path / "google.db"
+    with open_store(path, now=NOW) as opened:
+        opened.connections.register_connection(
+            ctx(),
+            connection(ConnectionId("conn_gmail"), principal=principal, provider="gmail"),
+            NOW,
+        )
+        if with_cursor:
+            put_cursor(opened, ConnectionId("conn_gmail"))
+        if state is not ConnectionState.ACTIVE:
+            opened.connections.set_connection_state(ctx(), ConnectionId("conn_gmail"), state, NOW)
+    return path
+
+
+def run_command(
+    secrets: SecretStore,
+    google: Google,
+    *,
+    db: Path | None = None,
+    owner: str | None = None,
+) -> tuple[int, str]:
+    args = argparse.Namespace(google_command="consent", db=db, owner=owner)
+    out: list[str] = []
+    code = run_google_command(
+        args,
+        out.append,
+        secret_store=secrets,
+        transport=google.transport,
+        opener=Browser(grant()),
+    )
+    return code, "\n".join(out)
+
+
+def installed(*, principal: str | None) -> SecretStore:
+    """An install that already holds a credential; `principal=None` is every pre-D2.9 install."""
+    secrets = keyring_store()
+    secrets.set(REFRESH_TOKEN_KEY, OLD_TOKEN)
+    if principal is not None:
+        secrets.set(PRINCIPAL_KEY, principal)
+    return secrets
+
+
+def test_a_pre_existing_install_consenting_as_another_account_is_refused_and_nothing_is_stored(
+    tmp_path: Path,
+) -> None:
+    """No `google_principal` in the keyring (every install made before it existed): the
+    connection's own principal in the database is what the new account is compared with."""
+    db = gmail_database(tmp_path, with_cursor=True)
+    secrets, google = installed(principal=None), Google(OTHER_PRINCIPAL)
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+
+    assert code == 1
+    assert "different account" in output
+    assert PRINCIPAL not in output and OTHER_PRINCIPAL not in output
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+    assert secrets.get(PRINCIPAL_KEY) is None
+    with open_store(db, now=NOW) as reopened:
+        found = reopened.connections.get_connection(ctx(), ConnectionId("conn_gmail"))
+        assert found is not None
+        assert (found.state, found.generation, found.provider_principal) == (
+            ConnectionState.ACTIVE,
+            1,
+            PRINCIPAL,
+        )
+        assert cursors(reopened, ConnectionId("conn_gmail")) == [(3, "synthetic-token")]
+
+
+def test_a_stored_credential_with_no_account_on_record_and_no_database_fails_closed(
+    tmp_path: Path,
+) -> None:
+    secrets, google = installed(principal=None), Google(OTHER_PRINCIPAL)
+
+    code, output = run_command(secrets, google)
+
+    assert code == 1
+    assert "not on record" in output
+    assert google.requests == []  # refused before the browser or the token endpoint were used
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+    assert secrets.get(PRINCIPAL_KEY) is None
+
+
+def test_the_same_account_resumes_its_revoked_connection_with_the_cursor_intact(
+    tmp_path: Path,
+) -> None:
+    db = gmail_database(tmp_path, state=ConnectionState.REVOKED, with_cursor=True)
+    secrets, google = installed(principal=None), Google(PRINCIPAL.upper())
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+
+    assert code == 0, output
+    assert "1 existing connection(s) resumed" in output
+    assert PRINCIPAL not in output.lower()
+    assert secrets.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN  # the new grant replaced the old token
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL.upper()
+    with open_store(db, now=NOW) as reopened:
+        found = reopened.connections.get_connection(ctx(), ConnectionId("conn_gmail"))
+        assert found is not None
+        assert (found.state, found.generation) == (ConnectionState.ACTIVE, 3)
+        assert cursors(reopened, ConnectionId("conn_gmail")) == [(3, "synthetic-token")]
+
+
+def test_a_keyring_principal_alone_is_enough_to_refuse_when_no_database_is_given() -> None:
+    secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
+    code, output = run_command(secrets, google)
+    assert code == 1 and "different account" in output
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+
+
+def test_when_every_google_connection_was_forgotten_the_owner_may_consent_as_another_account(
+    tmp_path: Path,
+) -> None:
+    """The stale principal belonged to nothing live: it is cleared and the new one recorded."""
+    db = gmail_database(tmp_path, state=ConnectionState.FORGOTTEN)
+    secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+
+    assert code == 0, output
+    assert secrets.get(PRINCIPAL_KEY) == OTHER_PRINCIPAL
+    assert secrets.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN
+    assert "resumed" not in output  # the forgotten connection is never reactivated
+
+
+def test_a_live_connection_keeps_protecting_even_when_another_one_was_forgotten(
+    tmp_path: Path,
+) -> None:
+    db = gmail_database(tmp_path)
+    with open_store(db, now=NOW) as opened:
+        opened.connections.register_connection(
+            ctx(),
+            connection(ConnectionId("conn_old"), principal=OTHER_PRINCIPAL, provider="gmail"),
+            NOW,
+        )
+        opened.connections.set_connection_state(
+            ctx(), ConnectionId("conn_old"), ConnectionState.FORGOTTEN, NOW
+        )
+    secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
+    code, _ = run_command(secrets, google, db=db, owner=str(OWNER))
+    assert code == 1
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL  # not cleared: a live connection remains
+
+
+def test_db_and_owner_go_together_and_a_missing_database_is_never_created(tmp_path: Path) -> None:
+    secrets, google = installed(principal=PRINCIPAL), Google(PRINCIPAL)
+    code, output = run_command(secrets, google, db=tmp_path / "x.db")
+    assert code == 1 and "--db and --owner" in output
+    code, output = run_command(secrets, google, db=tmp_path / "x.db", owner=str(OWNER))
+    assert code == 1 and "no database" in output
+    assert not (tmp_path / "x.db").exists()
+    assert google.requests == []
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+
+
+def test_the_first_consent_of_a_fresh_install_needs_no_database_and_records_the_account() -> None:
+    secrets, google = keyring_store(), Google(PRINCIPAL)
+    code, output = run_command(secrets, google)
+    assert code == 0, output
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+    assert PRINCIPAL not in output
+
+
+def test_the_parser_takes_db_and_owner_for_consent() -> None:
+    args = build_parser().parse_args(["google", "consent", "--db", "x.db", "--owner", "owner_a"])
+    assert (args.db, args.owner) == (Path("x.db"), "owner_a")
+    bare = build_parser().parse_args(["google", "consent"])
+    assert (bare.db, bare.owner) == (None, None)

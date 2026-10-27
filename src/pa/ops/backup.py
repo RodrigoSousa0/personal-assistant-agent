@@ -55,6 +55,7 @@ from pa.db.store import Store, open_store
 from pa.ops.deletion_manifest import (
     MANIFEST_FILE_NAME,
     DeletionManifest,
+    applied_path,
     open_deletion_manifest,
     reapply_deletions,
     reconcile_manifest,
@@ -641,6 +642,9 @@ def _install(building: Path, db_path: Path) -> None:
                 raise OSError("live database busy")
         for suffix in ("-wal", "-shm"):
             db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+        # The replaced database's applied watermark describes a database that is gone: the next
+        # open of the restored one does a full pass.
+        applied_path(db_path).unlink(missing_ok=True)
         instance_file(building).replace(instance_file(db_path))
         building.replace(db_path)
     except (OSError, sqlite3.Error):

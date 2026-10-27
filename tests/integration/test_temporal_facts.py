@@ -764,10 +764,11 @@ def test_forget_purges_memory_before_reactivation_without_affecting_other_owner(
                 ).fetchone()[0]
                 == 0
             )
-        with pytest.raises(PaError):  # forgotten is terminal in the repository (D2.9)
+        with pytest.raises(PaError) as refused:  # forgotten is terminal (D2.9)
             w.store.connections.set_connection_state(
                 context(), CID, ConnectionState.ACTIVE, w.clock.now()
             )
+        assert refused.value.category is ErrorCategory.PERMISSION_DENIED
         # Memory must still never resurrect data from a database reactivated in SQL.
         with w.store.writer.transaction() as conn:
             conn.execute(

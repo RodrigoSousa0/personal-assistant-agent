@@ -468,8 +468,9 @@ def test_forget_reactivation_rebuild_never_resurrects_old_generation(world: Worl
     old = world.source("old")
     service = retriever(world)
     world.store.connections.set_connection_state(context(), CID, ConnectionState.FORGOTTEN, T0)
-    with pytest.raises(PaError):  # forgotten is terminal in the repository (D2.9)
+    with pytest.raises(PaError) as refused:  # forgotten is terminal (D2.9)
         world.store.connections.set_connection_state(context(), CID, ConnectionState.ACTIVE, T0)
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
     # The index must still never resurrect data from a database reactivated in SQL.
     with world.store.writer.transaction() as conn:
         conn.execute(

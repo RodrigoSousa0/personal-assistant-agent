@@ -37,49 +37,74 @@ SMOKE_BODY = "synthetic retention smoke text"
 
 
 def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bool:
-    """Erase one event's body and keep the event as a tombstone.
+    """Erase one event's body and keep the event as a tombstone, and every other revision of the
+    same provider object with it.
+
+    A provider can edit or re-add a message as a new revision (Gmail `readded:<historyId>`), and
+    the manifest lists the object as a whole, so the siblings go in the same flow: one
+    transaction, the scrub, then the manifest lines. Nothing waits for the next open.
 
     Returns True when this call removed a body row, False when there was nothing to remove
     (already erased, or the text is still needed by another retained event). Repeating it is
     harmless. An event that does not exist for this owner is `invalid_input`.
     """
+    removed = 0
     with store.writer.transaction() as conn:
         row = conn.execute(
-            "SELECT content_hash, connection_id, provider_id, revision FROM source_events"
+            "SELECT connection_id, provider_id FROM source_events"
             " WHERE owner_id = ? AND event_id = ?",
             (ctx.owner_id, event_id),
         ).fetchone()
         if row is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "unknown event for this owner")
-        conn.execute(
-            "UPDATE source_events SET retention = ? WHERE owner_id = ? AND event_id = ?",
-            (RetentionState.ERASED.value, ctx.owner_id, event_id),
-        )
-        deleted = conn.execute(
-            "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"
-            " AND NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ? AND content_hash = ?"
-            " AND retention = ?)",
+        # The named event is always listed (even if already erased, so the manifest line is
+        # still written); the siblings only when still retained.
+        group = conn.execute(
+            "SELECT content_hash, revision FROM source_events WHERE owner_id = ?"
+            " AND connection_id = ? AND provider_id = ? AND (event_id = ? OR retention = ?)",
             (
                 ctx.owner_id,
-                row["content_hash"],
-                ctx.owner_id,
-                row["content_hash"],
+                row["connection_id"],
+                row["provider_id"],
+                event_id,
                 RetentionState.RETAINED.value,
             ),
+        ).fetchall()
+        conn.execute(
+            "UPDATE source_events SET retention = ? WHERE owner_id = ? AND connection_id = ?"
+            " AND provider_id = ? AND retention <> ?",
+            (
+                RetentionState.ERASED.value,
+                ctx.owner_id,
+                row["connection_id"],
+                row["provider_id"],
+                RetentionState.ERASED.value,
+            ),
         )
+        for content_hash in {g["content_hash"] for g in group}:
+            removed += conn.execute(
+                "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"
+                " AND NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ?"
+                " AND content_hash = ? AND retention = ?)",
+                (
+                    ctx.owner_id,
+                    content_hash,
+                    ctx.owner_id,
+                    content_hash,
+                    RetentionState.RETAINED.value,
+                ),
+            ).rowcount
     # A busy result is recorded by the writer (maintenance flag) and retried at close.
     store.writer.checkpoint()
-    # After the commit and the scrub, so a failure here never leaves text readable. The line is
-    # only the external record: a crash before it is written is repaired by reconcile on open.
+    # After the commit and the scrub, so a failure here never leaves text readable. The lines are
+    # only the external record: a crash before they are written is repaired by reconcile on open.
     if store.deletion_manifest is not None:
-        store.deletion_manifest.record_event_erased(
-            ctx.owner_id,
-            row["connection_id"],
-            row["provider_id"],
-            row["revision"],
-            datetime.now(UTC),
-        )
-    return deleted.rowcount > 0
+        stamp = datetime.now(UTC)
+        for revision in sorted({g["revision"] for g in group}):
+            store.deletion_manifest.record_event_erased(
+                ctx.owner_id, row["connection_id"], row["provider_id"], revision, stamp
+            )
+    return removed > 0
 
 
 def _smoke_event(owner: OwnerId, connection_id: ConnectionId, now: datetime) -> SourceEvent:

@@ -50,10 +50,12 @@ from pa.ops.backup import (
 from pa.ops.deletion_manifest import (
     HEAD_FILE_NAME,
     KEY_SECRET_NAME,
+    MARK_SECRET_NAME,
     DeletionManifest,
     EntryKind,
     manifest_file_lock,
     open_deletion_manifest,
+    reconcile_manifest,
 )
 from pa.ops.secrets import SERVICE_NAME, SecretStore
 from tests.integration.test_deletion_manifest import MemoryBackend
@@ -745,10 +747,11 @@ def test_a_readded_revision_of_an_erased_object_is_forgotten_before_and_after_a_
     """Gmail can re-add a message as a new revision (`readded:<historyId>`): the per-revision
     lines do not match it, the object-level ones do."""
     first = add(store, "msg-M", OLD_CONN)  # revision "1"
+    older = backup_of(install, store)  # before the erase: holds the text
+    erase_event_body(store, ctx(), first.event_id)
+    # The provider re-adds the message afterwards (intake does not ask the object question yet).
     readded, body = make_event("msg-M", connection=OLD_CONN, revision="readded:7", body="again")
     assert store.events.record_source_event(ctx(), readded, body)
-    older = backup_of(install, store)  # before the erase: holds both revisions as text
-    erase_event_body(store, ctx(), first.event_id)
     register(store, NEW_CONN)  # the same account under a new connection ID
     register(store, OTHER_CONN, principal=OTHER_PRINCIPAL)
     manifest = store.deletion_manifest
@@ -765,8 +768,18 @@ def test_a_readded_revision_of_an_erased_object_is_forgotten_before_and_after_a_
     assert not manifest.is_forgotten(owner, str(OLD_CONN), "msg-M", "readded:7")
     store.close()
 
+    # Opening the live database erases the re-added revision through the object line.
+    with install.open() as reopened, reopened.db.reader() as conn:
+        assert (
+            conn.execute(
+                "SELECT retention FROM source_events WHERE revision = 'readded:7'"
+            ).fetchone()[0]
+            == "erased"
+        )
+
+    # A restore of the older copy: revision 1 goes by its own line.
     result = restore(install, older)
-    assert result.events_erased == 2  # revision 1 by its own line, "readded:7" by the object line
+    assert result.events_erased == 1
     with install.open() as restored:
         listed = restored.deletion_manifest
         assert listed is not None
@@ -792,3 +805,464 @@ def test_forgetting_a_connection_also_lists_its_objects_for_the_account(
     assert manifest.is_object_forgotten(str(OWNER), str(NEW_CONN), "msg-M")
     assert not manifest.is_object_forgotten(str(OWNER), str(NEW_CONN), "msg-never-held")
     assert "msg-M" not in install.manifest_path.read_text(encoding="utf-8")
+
+
+def record(store: Store, provider_id: str, revision: str, body: str) -> SourceEvent:
+    event, text = make_event(provider_id, connection=OLD_CONN, revision=revision, body=body)
+    assert store.events.record_source_event(ctx(), event, text)
+    return event
+
+
+def test_erasing_one_revision_erases_every_other_revision_of_the_object_at_once(
+    install: Install, store: Store
+) -> None:
+    first = record(store, "msg-M", "1", "first text of the object")
+    edit = record(store, "msg-M", "2", "edited text of the object")
+    readded = record(store, "msg-M", "readded:7", "re-added text of the object")
+    other = record(store, "msg-other", "1", "text of another object")
+
+    assert erase_event_body(store, ctx(), first.event_id) is True  # a body row was removed
+
+    # No reopen in between: the siblings are tombstones with no body, the other object is intact.
+    for gone in (first, edit, readded):
+        assert store.events.get_body(ctx(), gone.event_id) is None
+        found = store.events.get_event(ctx(), gone.event_id)
+        assert found is not None and found.retention.value == "erased"
+    assert store.events.get_body(ctx(), other.event_id) == "text of another object"
+    with store.db.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM source_bodies").fetchone()[0] == 1
+    manifest = store.deletion_manifest
+    assert manifest is not None
+    for revision in ("1", "2", "readded:7"):
+        assert manifest.has_event(str(OWNER), str(OLD_CONN), "msg-M", revision)
+    assert not manifest.has_event(str(OWNER), str(OLD_CONN), "msg-other", "1")
+    assert manifest.is_object_forgotten(str(OWNER), str(OLD_CONN), "msg-M")
+
+
+def test_erasing_a_sibling_keeps_a_body_another_object_still_needs(
+    install: Install, store: Store
+) -> None:
+    shared = "the same words in two objects"
+    first = record(store, "msg-M", "1", shared)
+    record(store, "msg-M", "2", "an edit of the object")
+    keeper = record(store, "msg-N", "1", shared)
+
+    erase_event_body(store, ctx(), first.event_id)
+    assert store.events.get_body(ctx(), keeper.event_id) == shared  # shared by content, kept
+
+
+# --- reapply and reconcile cost: proportional to what changed ----------------------------
+
+
+class Spy:
+    """Counts digest computations and stats of the manifest file, not wall time."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.macs = 0
+        self.stats = 0
+        mac, stat = DeletionManifest._mac, DeletionManifest._stat_size
+
+        def counting_mac(manifest: DeletionManifest, kind: EntryKind, *parts: str) -> str:
+            self.macs += 1
+            return mac(manifest, kind, *parts)
+
+        def counting_stat(manifest: DeletionManifest) -> int:
+            self.stats += 1
+            return stat(manifest)
+
+        monkeypatch.setattr(DeletionManifest, "_mac", counting_mac)
+        monkeypatch.setattr(DeletionManifest, "_stat_size", counting_stat)
+
+    def reset(self) -> None:
+        self.macs = self.stats = 0
+
+
+def seeded_history(install: Install, events: int) -> None:
+    """A database with `events` retained messages, two erased ones, and a forgotten connection
+    that held two more; then closed, so the next open is the one that is measured."""
+    with install.open() as store:
+        register(store, OLD_CONN)
+        register(store, OTHER_CONN, principal=OTHER_PRINCIPAL)
+        kept = [add(store, f"msg-{n}", OLD_CONN) for n in range(events)]
+        erase_event_body(store, ctx(), kept[0].event_id)
+        erase_event_body(store, ctx(), kept[1].event_id)
+        add(store, "other-1", OTHER_CONN, principal=OTHER_PRINCIPAL)
+        add(store, "other-2", OTHER_CONN, principal=OTHER_PRINCIPAL)
+        store.connections.set_connection_state(ctx(), OTHER_CONN, ConnectionState.FORGOTTEN, NOW)
+
+
+def test_an_unchanged_database_costs_no_digest_work_on_the_next_open(
+    install: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded_history(install, 40)
+    with install.open():
+        pass  # this open sees the history written by the one above and records the watermark
+    spy = Spy(monkeypatch)
+
+    with install.open():
+        pass
+    assert spy.macs == 0
+    assert spy.stats <= 6  # not one per event
+
+
+def test_new_events_cost_work_in_proportion_to_the_new_events_only(
+    install: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded_history(install, 40)
+    with install.open():
+        pass
+    spy = Spy(monkeypatch)
+    applied = install.root / "pa.db.manifest-applied"
+    saved = applied.read_bytes()
+    applied.unlink()
+    with install.open():
+        pass
+    full = spy.macs  # a missing watermark means the full pass
+    assert full > 100
+
+    spy.reset()
+    with open_store(install.db, now=NOW) as plain:  # no manifest: nothing checks these at intake
+        for n in range(3):
+            add(plain, f"late-{n}", OLD_CONN)
+    spy.reset()
+    with install.open():
+        pass
+    assert 0 < spy.macs <= 3 * 8  # three events, a handful of digests each
+    assert spy.macs * 5 < full
+    assert spy.stats <= 6
+    assert saved  # the first watermark existed
+
+
+def test_a_new_manifest_line_makes_the_next_open_a_full_pass(
+    install: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded_history(install, 20)
+    with install.open():
+        pass
+    other = install.manifest()
+    other.record_connection_forgotten(str(OWNER), "conn_elsewhere", NOW)  # another process
+    spy = Spy(monkeypatch)
+    with install.open():
+        pass
+    assert spy.macs > 50  # every event is checked against the new line
+
+
+def test_the_full_pass_erases_text_an_old_copy_brought_back(
+    install: Install, tmp_path: Path
+) -> None:
+    """The watermark never lets a database skip an erasure it has not been checked against."""
+    with install.open() as store:
+        register(store, OLD_CONN)
+        gone = add(store, "msg-gone", OLD_CONN)
+        erase_event_body(store, ctx(), gone.event_id)
+    shutil.copyfile(install.db, tmp_path / "keep.db")
+    with open_store(tmp_path / "other.db", now=NOW) as older:  # a copy that never saw the erase
+        register(older, NEW_CONN)
+        add(older, "msg-gone", NEW_CONN)
+    (tmp_path / "other.db.manifest-applied").write_bytes(
+        (install.root / "pa.db.manifest-applied").read_bytes()
+    )  # a watermark from a different database
+    with (
+        open_store(tmp_path / "other.db", now=NOW, deletion_manifest=install.manifest()) as copy,
+        copy.db.reader() as conn,
+    ):
+        assert conn.execute("SELECT retention FROM source_events").fetchone()[0] == "erased"
+
+
+@pytest.mark.parametrize("damage", ["garbage", "edited", "deleted"])
+def test_a_damaged_watermark_means_a_full_pass(
+    install: Install, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    seeded_history(install, 20)
+    with install.open():
+        pass
+    applied = install.root / "pa.db.manifest-applied"
+    if damage == "garbage":
+        applied.write_text("not json", encoding="utf-8")
+    elif damage == "edited":
+        body = json.loads(applied.read_text(encoding="utf-8"))
+        body["event_seq"] = 10**9  # claims everything was checked
+        applied.write_text(json.dumps(body), encoding="utf-8")
+    else:
+        applied.unlink()
+    spy = Spy(monkeypatch)
+    with install.open():
+        pass
+    assert spy.macs > 50
+
+
+def test_restore_drops_the_watermark_of_the_replaced_database(install: Install) -> None:
+    with install.open() as store:
+        register(store, OLD_CONN)
+        older = backup_of(install, store)
+    assert (install.root / "pa.db.manifest-applied").exists()
+    restore(install, older)
+    assert not (install.root / "pa.db.manifest-applied").exists()
+
+
+def test_reconcile_skips_a_connection_whose_forgotten_batch_is_complete(
+    install: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with install.open() as store:
+        register(store, OTHER_CONN, principal=OTHER_PRINCIPAL)
+        for n in range(30):
+            add(store, f"other-{n}", OTHER_CONN, principal=OTHER_PRINCIPAL)
+        store.connections.set_connection_state(ctx(), OTHER_CONN, ConnectionState.FORGOTTEN, NOW)
+        manifest = store.deletion_manifest
+        assert manifest is not None
+        assert manifest.forgotten_batch_complete(str(OWNER), str(OTHER_CONN))
+        spy = Spy(monkeypatch)
+        assert reconcile_manifest(store, manifest, NOW) == 0
+    # A rescan would cost a digest per held event (30 and more); the skip costs two lookups.
+    assert spy.macs <= 4
+
+
+def test_a_connection_forgotten_before_this_format_is_backfilled(install: Install) -> None:
+    """Only the plain connection line exists: the first reconcile writes the account-keyed lines
+    (a plain line stays on the rescan list, which costs one digest per held event)."""
+
+    key = bytes.fromhex("44" * 32)
+    install.secrets.set(KEY_SECRET_NAME, key.hex())
+    plain = DeletionManifest(install.root / "scratch.jsonl", key)
+    rewrite(
+        install.manifest_path,
+        [
+            {"seq": 1, "kind": "key", "hmac": plain.key_check, "at": "2026-10-01T09:00:00.000000Z"},
+            {
+                "seq": 2,
+                "kind": "connection_forgotten",
+                "hmac": plain.connection_digest(str(OWNER), str(OTHER_CONN)),
+                "at": "2026-10-01T09:00:00.000000Z",
+            },
+        ],
+    )
+    with open_store(install.db, now=NOW) as old:  # a database that still has the connection
+        register(old, OTHER_CONN, principal=OTHER_PRINCIPAL)
+        add(old, "old-msg", OTHER_CONN, principal=OTHER_PRINCIPAL)
+    manifest = install.manifest()
+    with open_store(install.db, now=NOW, deletion_manifest=manifest) as reopened:
+        # Opening applied the manifest: forgotten, and the account-keyed lines were backfilled.
+        assert manifest.principal_forgotten(str(OWNER), PROVIDER, OTHER_PRINCIPAL)
+        register(reopened, NEW_CONN, principal=OTHER_PRINCIPAL)
+        assert refused(reopened, "old-msg", NEW_CONN, principal=OTHER_PRINCIPAL).category is (
+            ErrorCategory.PERMISSION_DENIED
+        )
+
+
+def test_a_directory_that_cannot_resolve_a_connection_is_logged_without_identifiers(
+    install: Install, caplog: pytest.LogCaptureFixture
+) -> None:
+    manifest = install.manifest()
+    manifest.attach_directory(lambda owner, connection: None)
+    with caplog.at_level("WARNING", logger="pa.ops.deletion_manifest"):
+        assert manifest.record_event_erased("owner_secret", "conn_secret", "msg_secret", "1", NOW)
+    assert "could not resolve a connection" in caplog.text
+    for identifier in ("owner_secret", "conn_secret", "msg_secret"):
+        assert identifier not in caplog.text
+    # Only the connection-keyed lines were written: the account-keyed ones need an identity.
+    kinds = {row["kind"] for row in lines(install.manifest_path)}
+    assert "principal_event_erased" not in kinds
+
+
+# --- review round: a forged key line, the keyring mark, the torn tail ---------------------
+
+
+def seed_legacy(install: Install) -> bytes:
+    """A manifest as the D2.8 code wrote it (no chain), returned as the bytes of its file."""
+    key = bytes.fromhex("33" * 32)
+    install.secrets.set(KEY_SECRET_NAME, key.hex())
+    plain = DeletionManifest(install.root / "scratch.jsonl", key)
+    rewrite(
+        install.manifest_path,
+        [
+            {"seq": 1, "kind": "key", "hmac": plain.key_check, "at": "2026-10-01T09:00:00.000000Z"},
+            {
+                "seq": 2,
+                "kind": "event_erased",
+                "hmac": plain.event_digest(str(OWNER), str(OLD_CONN), "legacy-msg", "1"),
+                "at": "2026-10-01T09:00:00.000000Z",
+            },
+        ],
+    )
+    return install.manifest_path.read_bytes()
+
+
+def forge_key_line(row: dict[str, object]) -> dict[str, object]:
+    """The proof of concept: turn a chained line into a foreign key line, keeping its seq, at and
+    chain, so everything after it would read as another key's epoch."""
+    forged = dict(row)
+    forged["kind"] = "key"
+    forged["hmac"] = "ab" * 32
+    return forged
+
+
+def test_a_key_line_forged_mid_file_is_refused(chained: Install) -> None:
+    rows = lines(chained.manifest_path)
+    rows[3] = forge_key_line(rows[3])
+    rewrite(chained.manifest_path, rows)
+    assert_refused(chained)
+
+
+def test_a_key_line_forged_as_the_last_line_is_refused(chained: Install) -> None:
+    rows = lines(chained.manifest_path)
+    rows[-1] = forge_key_line(rows[-1])
+    rewrite(chained.manifest_path, rows)
+    assert_refused(chained)
+
+
+def test_a_key_line_forged_as_the_first_chained_line_is_refused(install: Install) -> None:
+    seed_legacy(install)
+    manifest = install.manifest()
+    for index in range(3):
+        manifest.record_connection_forgotten(str(OWNER), f"conn_c{index}", NOW)
+    rows = lines(install.manifest_path)
+    assert "chain" not in rows[1] and "chain" in rows[2]
+    rows[2] = forge_key_line(rows[2])
+    rewrite(install.manifest_path, rows)
+    assert_refused(install)
+
+
+def test_the_legacy_prefix_stays_anchored_once_the_chain_has_started(install: Install) -> None:
+    seed_legacy(install)
+    manifest = install.manifest()
+    manifest.record_connection_forgotten(str(OWNER), "conn_c0", NOW)
+    rows = lines(install.manifest_path)
+    rows[1]["at"] = "2026-01-01T00:00:00.000000Z"  # edit a legacy line after the chain began
+    rewrite(install.manifest_path, rows)
+    assert_refused(install)
+
+
+def test_a_missing_head_is_refused_when_only_a_foreign_chain_exists(install: Install) -> None:
+    """Even lines this key did not write count: a head that was there is not allowed to vanish."""
+    old = DeletionManifest(install.manifest_path, bytes.fromhex("11" * 32))
+    old.record_connection_forgotten(str(OWNER), "conn_c0", NOW)
+    old.head_path.unlink()
+    with pytest.raises(PaError, match="cannot be trusted"):
+        DeletionManifest(install.manifest_path, bytes.fromhex("22" * 32))
+
+
+def test_a_replaced_key_still_opens_and_reports_the_lost_protection(chained: Install) -> None:
+    before = chained.manifest().unusable_entries
+    assert before == 0
+    chained.keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)] = "22" * 32  # the keyring entry changed
+    replaced = chained.manifest()  # opens: the old lines and head are another key's, so ignored
+    assert replaced.unusable_entries == 5  # the five forgotten connections no longer protect
+    assert replaced.record_connection_forgotten(str(OWNER), "conn_after", NOW)
+    again = chained.manifest()
+    assert again.has_connection(str(OWNER), "conn_after")
+    assert again.unusable_entries == 5
+
+
+# --- H1: the keyring high-water mark ----------------------------------------------------------
+
+
+def mark_of(install: Install) -> dict[str, object]:
+    return json.loads(install.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)])
+
+
+def test_a_fresh_install_has_no_mark_and_opens_and_the_first_append_creates_it(
+    install: Install,
+) -> None:
+    manifest = install.manifest()
+    assert (SERVICE_NAME, MARK_SECRET_NAME) not in install.keyring.items
+    manifest.record_connection_forgotten(str(OWNER), "conn_c0", NOW)
+    assert mark_of(install)["seq"] == 2  # the key epoch line and the connection line
+    assert mark_of(install)["chain"] == lines(install.manifest_path)[-1]["chain"]
+    install.manifest()
+
+
+def test_the_mark_follows_every_batch(chained: Install) -> None:
+    assert mark_of(chained)["seq"] == 6
+    chained.manifest().record_connection_forgotten(str(OWNER), "conn_c9", NOW)
+    assert mark_of(chained)["seq"] == 7
+
+
+def test_head_deleted_and_file_cut_to_nothing_is_refused_while_the_mark_exists(
+    chained: Install,
+) -> None:
+    chained.head_path.unlink()
+    chained.manifest_path.write_bytes(b"")
+    with pytest.raises(PaError, match="high-water mark"):
+        chained.manifest()
+
+
+def test_head_deleted_and_file_cut_to_the_legacy_prefix_is_refused_while_the_mark_exists(
+    install: Install,
+) -> None:
+    prefix = seed_legacy(install)
+    manifest = install.manifest()
+    manifest.record_connection_forgotten(str(OWNER), "conn_c0", NOW)
+    install.head_path.unlink()
+    install.manifest_path.write_bytes(prefix)
+    with pytest.raises(PaError, match="high-water mark"):
+        install.manifest()
+
+
+def test_file_and_head_rolled_back_together_are_refused_by_the_mark(install: Install) -> None:
+    manifest = install.manifest()
+    manifest.record_connection_forgotten(str(OWNER), "conn_c0", NOW)
+    older_file, older_head = install.manifest_path.read_bytes(), install.head_path.read_bytes()
+    manifest.record_connection_forgotten(str(OWNER), "conn_c1", NOW)
+    install.manifest_path.write_bytes(older_file)  # a consistent, valid, older pair
+    install.head_path.write_bytes(older_head)
+    with pytest.raises(PaError, match="high-water mark"):
+        install.manifest()
+
+
+def test_a_mark_that_disagrees_with_the_file_at_its_sequence_is_refused(chained: Install) -> None:
+    forged = mark_of(chained)
+    forged["chain"] = "00" * 32
+    chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)] = json.dumps(forged)
+    with pytest.raises(PaError, match="high-water mark"):
+        chained.manifest()
+
+
+def test_a_malformed_mark_fails_closed(chained: Install) -> None:
+    chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)] = "not json"
+    with pytest.raises(PaError, match="cannot be trusted"):
+        chained.manifest()
+
+
+def test_a_mark_from_another_key_is_ignored(chained: Install) -> None:
+    foreign = mark_of(chained)
+    foreign["key_check"] = "cd" * 32
+    chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)] = json.dumps(foreign)
+    assert chained.manifest().highest_sequence == 6
+
+
+# --- H2: a stale view of a torn tail never truncates a completed line --------------------
+
+
+def test_a_torn_tail_that_was_completed_by_someone_else_is_not_cut_off(chained: Install) -> None:
+    with chained.manifest_path.open("ab") as handle:
+        handle.write(b'{"at":"2026-10-27T09:00:00.000000Z"')  # torn: no newline
+    manifest = chained.manifest()
+    assert manifest.highest_sequence == 6
+    size = chained.manifest_path.stat().st_size
+    # Another writer replaces the torn bytes by a complete line of exactly the same length: the
+    # size alone cannot tell, so the append must look at the bytes again.
+    data = chained.manifest_path.read_bytes()
+    torn_at = data.rfind(b"\n") + 1
+    complete = b"x" * (len(data) - torn_at - 1) + b"\n"
+    chained.manifest_path.write_bytes(data[:torn_at] + complete)
+    assert chained.manifest_path.stat().st_size == size
+    before = chained.manifest_path.read_bytes()
+
+    with pytest.raises(PaError) as caught:
+        manifest.record_connection_forgotten(str(OWNER), "conn_late", NOW)
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    assert chained.manifest_path.read_bytes() == before  # nothing was cut off or appended
+
+
+def test_the_write_itself_refuses_to_cut_a_tail_that_is_no_longer_the_torn_one(
+    chained: Install,
+) -> None:
+    with chained.manifest_path.open("ab") as handle:
+        handle.write(b'{"at":"2026')
+    manifest = chained.manifest()
+    data = chained.manifest_path.read_bytes()
+    chained.manifest_path.write_bytes(data[:-3] + b"zzz")  # still torn, different bytes
+    before = chained.manifest_path.read_bytes()
+    with pytest.raises(PaError, match="cannot be trusted"):
+        manifest._write(b"")  # the guard is internal; no public path reaches it stale
+    assert chained.manifest_path.read_bytes() == before
