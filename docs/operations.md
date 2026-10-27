@@ -362,17 +362,20 @@ therefore taken from the documented response convention, with defensive parsing:
   carries no address. A credential that is already stored with no account on record anywhere
   (every install made before D2.9, run without `--db`) fails closed: the command says to pass
   `--db` and `--owner`, or to delete the stored `google_*` entries and consent again. On
-  success the live connections are resumed through
+  success the revoked connections are resumed (a deliberately paused one stays paused, an
+  active one is only checked again) through
   `set_connection_state(..., verified_principal=...)`, which refuses a different account again,
   so another account never inherits a connection's cursor, aliases or evidence. Refusing rather
   than silently making a new connection is deliberate: the keyring has one Google credential
   slot, so adopting the other account would swap the token under a live connection.
   To change accounts: forget the old connection(s), then run the consent with `--db` and
-  `--owner`. When the database shows every Google connection forgotten, the old
-  `google_principal` belongs to nothing live and is cleared at that point (not earlier: it is
-  not cleared when a grant is discarded, because a credential without its account on record
-  would let any account in). Without `--db` the stale principal keeps refusing, which is the
-  safe direction; deleting the five `google_*` entries for service `personal-assistant-agent`
+  `--owner`. When the database shows no live Google connection and the recorded
+  `google_principal` is the account of one of the forgotten ones, it belongs to nothing live
+  and the new account replaces it, but only after the new account has been verified: a consent
+  that is denied, times out or fails leaves the keyring as it was, and a forgotten connection
+  of some other account proves nothing about the recorded one. It is not cleared when a grant
+  is discarded, because a credential without its account on record would let any account in.
+  Without `--db` the stale principal keeps refusing, which is the safe direction; deleting the five `google_*` entries for service `personal-assistant-agent`
   (the fifth is `google_principal`) is the manual way. `pa whatsapp pair` does not touch a
   connection record in this code; the supervisor (D3.7) that re-pairs must pass the verified
   account to `set_connection_state` the same way.
@@ -417,14 +420,20 @@ therefore taken from the documented response convention, with defensive parsing:
   would make everything after it unverified, is refused. Lines written before D2.9 have no
   chain: they are a legacy prefix, accepted as they are, and the chain starts after them and
   covers their bytes. After a key replacement the old head and lines are another key's and do not
-  verify; the first new append writes a new epoch and head.
+  verify. The first append of the new key writes, before its lines, a head that says "my epoch
+  starts after line N" (`epoch_after`, MACed); a crash between that head and the final head
+  leaves either the file still ending at line N or this key's own verified line right after it,
+  and both open (also when the loss is accepted again). Only a head carrying that field is
+  excused from the epoch rule, and only in those two shapes.
 - **Keyring high-water mark.** After each append batch the Credential Manager also holds the
   sequence and chain of the last chained line (`deletion_manifest_mark`). The manifest, its head
   and the backups sit in folders an attacker with file access can rewrite together; the mark is
   out of their reach. Opening refuses a manifest shorter than the mark, one that disagrees with it
   at the mark's sequence, and a missing or invalid head while a mark exists, so deleting the head
-  and cutting the file back no longer opens. Limits: nothing protects the file before its first
-  chained append (no mark yet) or an edit to a legacy line made before then, and restoring an
+  and cutting the file back no longer opens. An install made before the mark existed, or whose
+  mark write failed and was only logged, gets its mark from the head the next open verifies
+  (never from a read-only open). Limits: nothing protects the file before its first chained
+  append and that open (no mark yet) or an edit to a legacy line made before then, and restoring an
   older manifest, its head and the keyring entry together is a rollback no key can see (compare
   the sequence in a newer backup's sidecar). Copy the head file with the manifest.
 - **Authenticated backup sidecar.** `<stamp>.manifest.json` is format 2: a MAC, derived from the

@@ -553,6 +553,7 @@ async def run_consent(
     clock: Clock | None = None,
     verify_principal: bool = False,
     expected_principal: str | Sequence[str] | None = None,
+    replace_recorded_principal: bool = False,
 ) -> ConsentResult:
     """Consent in the owner's browser (PKCE S256, loopback redirect) and keep the refresh token.
 
@@ -561,9 +562,12 @@ async def run_consent(
     With `verify_principal`, or an `expected_principal` (the stored one of each live
     connection), the account is read from Gmail's `users.getProfile` with the fresh access token
     and compared with the expected ones and with the one recorded beside the stored credential,
-    all before anything is
-    stored: a different account is refused and the keyring is left as it was (D2.9). A first
-    consent has nothing to compare and records the verified principal.
+    all before anything is stored: a different account is refused and the keyring is left as
+    it was (D2.9). A first consent has nothing to compare and records the verified principal.
+
+    `replace_recorded_principal` skips only the comparison with the recorded one (the caller
+    has shown it belongs to a forgotten connection); the new account then replaces it, and only
+    after the new account has been verified, so a consent that fails changes nothing.
     """
     clock = clock or SystemClock()
     client_id, client_secret = _client_credentials(store)
@@ -631,7 +635,8 @@ async def run_consent(
             if isinstance(expected_principal, str)
             else (list(expected_principal or ()))
         )
-        for on_record in (*expected, store.get(PRINCIPAL_KEY)):
+        recorded = None if replace_recorded_principal else store.get(PRINCIPAL_KEY)
+        for on_record in (*expected, recorded):
             if on_record is not None:
                 check_reconsent_principal(on_record, principal)
     store.set(GRANTED_SCOPES_KEY, " ".join(scopes))
@@ -673,10 +678,9 @@ def _open_store() -> SecretStore:
 GOOGLE_PROVIDERS = ("gmail", "google_calendar")
 
 
-def _stored_google_connections(db: Path, owner: str) -> tuple[list[Connection], bool]:
-    """(the owner's live Google connections, whether a forgotten one exists), read from the
-    database at `db`. Raises `invalid_input` when there is no database there (nothing is
-    created)."""
+def _stored_google_connections(db: Path, owner: str) -> tuple[list[Connection], list[Connection]]:
+    """(the owner's live Google connections, the forgotten ones), read from the database at `db`.
+    Raises `invalid_input` when there is no database there (nothing is created)."""
     from pa.db.store import open_store  # local: importing this module needs no database layer
 
     if not db.is_file():
@@ -685,38 +689,46 @@ def _stored_google_connections(db: Path, owner: str) -> tuple[list[Connection], 
         )
     ctx = issue_trusted_context(OwnerId(owner), TrustedChannel.CLI, RuntimeMode.FIXTURE)
     live: list[Connection] = []
-    forgotten = False
+    forgotten: list[Connection] = []
     with open_store(db) as store:
         for provider in GOOGLE_PROVIDERS:
             for connection in store.connections.list_connections(
                 ctx, provider=provider, include_forgotten=True
             ):
-                if connection.state is ConnectionState.FORGOTTEN:
-                    forgotten = True
-                else:
-                    live.append(connection)
+                (forgotten if connection.state is ConnectionState.FORGOTTEN else live).append(
+                    connection
+                )
     return live, forgotten
 
 
+def _same_account_text(a: str, b: str) -> bool:
+    return a.strip().casefold() == b.strip().casefold()
+
+
 def _expected_accounts(
-    secrets_: SecretStore, live: list[Connection], forgotten_exists: bool, have_database: bool
-) -> list[str]:
-    """The accounts a consent must match, from the database and the keyring (D2.9).
+    secrets_: SecretStore,
+    live: list[Connection],
+    forgotten: list[Connection],
+    have_database: bool,
+) -> tuple[list[str], bool]:
+    """(the accounts a consent must match, whether the recorded account may be replaced), from
+    the database and the keyring (D2.9). Nothing is changed here.
 
     A credential that is already stored with no account on record anywhere (every install made
     before the principal was recorded, consenting without a database) cannot be checked, so the
-    consent fails closed rather than trusting whichever account the browser picks. When the
-    database shows that every Google connection was forgotten, the recorded account belongs to
-    nothing that is still live: it is cleared, and the owner may consent as another account."""
-    if have_database and forgotten_exists and not live and secrets_.get(PRINCIPAL_KEY) is not None:
-        secrets_.delete(PRINCIPAL_KEY)
+    consent fails closed rather than trusting whichever account the browser picks.
+
+    The recorded account may be replaced only when the database shows no live Google connection
+    and the recorded account is the account of one of the forgotten ones: it then belongs to
+    nothing that is still live. A forgotten connection of some other account proves nothing about
+    it. The replacement itself happens in `run_consent`, after the new account is verified."""
     accounts = {c.provider_principal.strip().casefold(): c.provider_principal for c in live}
     recorded = secrets_.get(PRINCIPAL_KEY)
-    known = bool(accounts) or recorded is not None
     if (
         secrets_.get(REFRESH_TOKEN_KEY) is not None
-        and not known
-        and not (have_database and forgotten_exists)
+        and not accounts
+        and recorded is None
+        and not (have_database and forgotten)
     ):
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
@@ -724,7 +736,13 @@ def _expected_accounts(
             "`pa google consent --db <pa.db> --owner <owner>` so it can be checked against "
             "the connection, or delete the stored google_* entries and consent again",
         )
-    return list(accounts.values())
+    replaceable = (
+        have_database
+        and not live
+        and recorded is not None
+        and any(_same_account_text(recorded, c.provider_principal) for c in forgotten)
+    )
+    return list(accounts.values()), replaceable
 
 
 def run_google_command(
@@ -759,10 +777,10 @@ def run_google_command(
         if (db is None) != (owner is None):
             raise PaError(ErrorCategory.INVALID_INPUT, "give --db and --owner together, or neither")
         live: list[Connection] = []
-        forgotten_exists = False
+        forgotten: list[Connection] = []
         if db is not None and owner is not None:
-            live, forgotten_exists = _stored_google_connections(db, owner)
-        expected = _expected_accounts(store, live, forgotten_exists, db is not None)
+            live, forgotten = _stored_google_connections(db, owner)
+        expected, replaceable = _expected_accounts(store, live, forgotten, db is not None)
         result = asyncio.run(
             run_consent(
                 store,
@@ -770,6 +788,7 @@ def run_google_command(
                 opener=opener if opener is not None else open_browser,
                 verify_principal=True,
                 expected_principal=expected or None,
+                replace_recorded_principal=replaceable,
             )
         )
         resumed = _resume_connections(db, owner, live, result.principal)
@@ -789,15 +808,20 @@ def run_google_command(
 def _resume_connections(
     db: Path | None, owner: str | None, live: list[Connection], principal: str | None
 ) -> int:
-    """Bring each live Google connection to `active` as the verified account's: the repository
-    compares the account again, so a mismatch cannot slip through this path either."""
+    """Resume the live Google connections the consent was run for: the revoked ones (their
+    consent is what lapsed). A deliberately paused connection stays paused; an active one only
+    has the account compared again. The repository compares the account on every call, so a
+    mismatch cannot slip through this path either. Returns how many were resumed."""
     if db is None or owner is None or principal is None or not live:
         return 0
     from pa.db.store import open_store
 
     ctx = issue_trusted_context(OwnerId(owner), TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    resumed = 0
     with open_store(db) as store:
         for connection in live:
+            if connection.state is ConnectionState.PAUSED:
+                continue
             store.connections.set_connection_state(
                 ctx,
                 connection.connection_id,
@@ -805,4 +829,5 @@ def _resume_connections(
                 datetime.now(UTC),
                 verified_principal=principal,
             )
-    return len(live)
+            resumed += connection.state is ConnectionState.REVOKED
+    return resumed

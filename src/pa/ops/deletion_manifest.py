@@ -131,6 +131,7 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _FIELDS = frozenset({"seq", "kind", "hmac", "at"})
 _CHAINED_FIELDS = _FIELDS | {"chain"}
 _HEAD_FIELDS = frozenset({"seq", "chain", "key_check", "mac"})
+_HEAD_EPOCH_FIELDS = _HEAD_FIELDS | {"epoch_after"}
 _LOCK_POLL_S = 0.02
 _SHARING_ATTEMPTS = 50
 
@@ -167,6 +168,9 @@ class _Head:
     chain: str
     key_check: str
     mac: str
+    # Set only on the head written just before this key's first epoch line is appended to a
+    # file that already holds another key's lines: "my epoch starts after line N".
+    epoch_after: int | None = None
 
 
 @dataclass(slots=True)
@@ -625,8 +629,13 @@ class DeletionManifest:
         message = canonical_json(["chain", previous, seq, kind.value, digest, at])
         return hmac.new(self._key, message, hashlib.sha256).hexdigest()
 
-    def _head_mac(self, seq: int, chain: str, key_check: str) -> str:
-        message = canonical_json(["head", seq, chain, key_check])
+    def _head_mac(
+        self, seq: int, chain: str, key_check: str, epoch_after: int | None = None
+    ) -> str:
+        parts: list[object] = ["head", seq, chain, key_check]
+        if epoch_after is not None:
+            parts.append(["epoch-after", epoch_after])
+        message = canonical_json(parts)
         return hmac.new(self._key, message, hashlib.sha256).hexdigest()
 
     def _has(self, kind: EntryKind, digest: str) -> bool:
@@ -669,23 +678,29 @@ class DeletionManifest:
             obj = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return broken
-        if not isinstance(obj, dict) or set(obj) != _HEAD_FIELDS:
+        if not isinstance(obj, dict) or set(obj) not in (_HEAD_FIELDS, _HEAD_EPOCH_FIELDS):
             return broken
         seq, chain, key_check, mac = obj["seq"], obj["chain"], obj["key_check"], obj["mac"]
+        epoch_after = obj.get("epoch_after")
+        if "epoch_after" in obj and (type(epoch_after) is not int or epoch_after < 1):
+            return broken
         if (
             type(seq) is not int
             or seq < 0
             or not all(isinstance(v, str) and _DIGEST.fullmatch(v) for v in (chain, key_check, mac))
         ):
             return broken
-        return _Head(seq, chain, key_check, mac)
+        return _Head(seq, chain, key_check, mac, epoch_after)
 
     def _authentic(self, head: _Head | None) -> _Head | None:
         """The head when it was MACed with this key, otherwise None."""
         if (
             head is not None
             and head.key_check == self._key_check
-            and hmac.compare_digest(head.mac, self._head_mac(head.seq, head.chain, head.key_check))
+            and hmac.compare_digest(
+                head.mac,
+                self._head_mac(head.seq, head.chain, head.key_check, head.epoch_after),
+            )
         ):
             return head
         return None
@@ -807,11 +822,7 @@ class DeletionManifest:
             )
             if expected is None or not hmac.compare_digest(head.chain, expected):
                 raise _unreadable("the head file does not match the manifest")
-            if head.seq > scan.legacy_count and not scan.epoch_matches:
-                # Only this key writes an authentic head, and only while its epoch is the current
-                # one: a foreign `key` line forged into the file would make every line after it
-                # unverified, so it cannot be let through.
-                raise _unreadable("the key epoch at the end of the file is not this install's")
+            self._check_epoch(head, scan, highest)
         elif scan.chained_any:
             if raw_head is None:
                 raise _unreadable("the head file is missing although chained lines exist")
@@ -820,6 +831,26 @@ class DeletionManifest:
             # A head made under another key is ignored: that is how a lost key stays a reported
             # loss (`unusable_entries`) instead of a bricked file.
 
+    @staticmethod
+    def _check_epoch(head: _Head, scan: _Scan, highest: int) -> None:
+        """Only this key writes an authentic head, and only while its epoch is the current one: a
+        foreign `key` line forged into the file would make every line after it unverified, so it
+        cannot be let through. The one exception is made by the head itself: when a replaced key
+        starts its epoch on a file that holds another key's lines, the head is written first with
+        `epoch_after` = the last foreign line. A crash then leaves either the file still ending
+        at that line, or our own (verified) key line directly after it."""
+        if head.epoch_after is None:
+            if head.seq > scan.legacy_count and not scan.epoch_matches:
+                raise _unreadable("the key epoch at the end of the file is not this install's")
+            return
+        after = head.epoch_after
+        if not scan.epoch_matches:
+            if head.seq == after == highest:
+                return  # crashed before the epoch line was written: still the foreign tail
+            raise _unreadable("the key epoch at the end of the file is not this install's")
+        if head.seq != after or after >= highest or scan.entries[after].kind is not EntryKind.KEY:
+            raise _unreadable("the epoch head does not lead into this install's key line")
+
     def _load(self) -> _Scan:
         """Read and verify everything: mark first, then head, then lines (the reverse of the
         write order, so a concurrent writer can only leave them ahead of what was read)."""
@@ -827,7 +858,24 @@ class DeletionManifest:
         head = self._read_head()
         scan = self._scan(self._read_bytes())
         self._verify_head(head, scan, mark)
+        self._backfill_mark(self._authentic(head), scan, mark)
         return scan
+
+    def _backfill_mark(self, head: _Head | None, scan: _Scan, mark: _Mark | None) -> None:
+        """An install made before the mark existed, or one whose mark write failed and was only
+        logged, gets its mark from the head it has just verified, so the truncation check that
+        needs one is not off until the next append."""
+        if (
+            self.read_only
+            or self._mark_store is None
+            or mark is not None
+            or head is None
+            or head.epoch_after is not None
+            or head.seq <= scan.legacy_count
+            or not scan.epoch_matches
+        ):
+            return
+        self._write_mark(head.seq, head.chain)
 
     def _reload(self) -> None:
         scan = self._load()
@@ -882,6 +930,11 @@ class DeletionManifest:
                     # Before the first chained line exists, so a head is never absent once a
                     # chained line is: its absence is then tampering, not a crash window.
                     self._write_head(self._highest, self._tip_chain)
+                elif not self._epoch_matches:
+                    # The first line of a new key's epoch on a file of another key's lines (a
+                    # replaced key). Head first, so a crash between the lines and the final
+                    # head cannot leave an epoch the old head does not lead into.
+                    self._write_head(self._highest, self._tip_chain, epoch_after=self._highest)
                 self._write(b"".join(lines))
                 self._write_head(seq, previous)
                 for kind, digest in fresh:
@@ -935,14 +988,17 @@ class DeletionManifest:
         except OSError:
             raise _unavailable("cannot be written") from None
 
-    def _write_head(self, seq: int, chain: str) -> None:
+    def _write_head(self, seq: int, chain: str, *, epoch_after: int | None = None) -> None:
+        fields: dict[str, object] = {
+            "seq": seq,
+            "chain": chain,
+            "key_check": self._key_check,
+            "mac": self._head_mac(seq, chain, self._key_check, epoch_after),
+        }
+        if epoch_after is not None:
+            fields["epoch_after"] = epoch_after
         body = json.dumps(
-            {
-                "seq": seq,
-                "chain": chain,
-                "key_check": self._key_check,
-                "mac": self._head_mac(seq, chain, self._key_check),
-            },
+            fields,
             sort_keys=True,
             separators=(",", ":"),
         )

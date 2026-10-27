@@ -12,11 +12,13 @@ import argparse
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
 from pa.app import build_parser
+from pa.connectors import google_auth
 from pa.connectors.google_auth import (
     CALENDAR_SCOPE,
     CLIENT_ID_KEY,
@@ -473,6 +475,7 @@ def run_command(
     *,
     db: Path | None = None,
     owner: str | None = None,
+    opener: Callable[[str], object] | None = None,
 ) -> tuple[int, str]:
     args = argparse.Namespace(google_command="consent", db=db, owner=owner)
     out: list[str] = []
@@ -481,7 +484,7 @@ def run_command(
         out.append,
         secret_store=secrets,
         transport=google.transport,
-        opener=Browser(grant()),
+        opener=opener if opener is not None else Browser(grant()),
     )
     return code, "\n".join(out)
 
@@ -575,6 +578,100 @@ def test_when_every_google_connection_was_forgotten_the_owner_may_consent_as_ano
     assert secrets.get(PRINCIPAL_KEY) == OTHER_PRINCIPAL
     assert secrets.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN
     assert "resumed" not in output  # the forgotten connection is never reactivated
+
+
+def forgotten_database(tmp_path: Path, principal: str) -> Path:
+    return gmail_database(tmp_path, state=ConnectionState.FORGOTTEN, principal=principal)
+
+
+def test_a_consent_that_is_denied_leaves_the_recorded_principal_in_place(tmp_path: Path) -> None:
+    """The stale principal is replaced only after the new account is verified, never before."""
+    db = forgotten_database(tmp_path, PRINCIPAL)
+    secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
+    denied = Browser(lambda params: f"error=access_denied&state={params['state']}")
+
+    code, _ = run_command(secrets, google, db=db, owner=str(OWNER), opener=denied)
+
+    assert code == 1
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+
+
+def test_a_consent_that_times_out_leaves_the_recorded_principal_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = forgotten_database(tmp_path, PRINCIPAL)
+    secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
+    real = google_auth.run_consent
+
+    async def quick(store: SecretStore, **kwargs: Any) -> ConsentResult:
+        return await real(store, timeout_s=0.3, **kwargs)
+
+    monkeypatch.setattr(google_auth, "run_consent", quick)
+    code, output = run_command(
+        secrets,
+        google,
+        db=db,
+        owner=str(OWNER),
+        opener=lambda url: True,  # nobody answers
+    )
+    assert code == 1 and "timed out" in output
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+
+
+def test_a_failing_profile_call_leaves_the_recorded_principal_in_place(tmp_path: Path) -> None:
+    db = forgotten_database(tmp_path, PRINCIPAL)
+    secrets = installed(principal=PRINCIPAL)
+    code, _ = run_command(
+        secrets, Google(OTHER_PRINCIPAL, profile_status=500), db=db, owner=str(OWNER)
+    )
+    assert code == 1
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+
+
+def test_a_forgotten_connection_of_a_different_account_does_not_clear_the_real_principal(
+    tmp_path: Path,
+) -> None:
+    """The database shows account B forgotten, the keyring says account A: that proves nothing
+    about A, so a consent as account C is refused and A stays on record."""
+    db = forgotten_database(tmp_path, OTHER_PRINCIPAL)
+    secrets, google = installed(principal=PRINCIPAL), Google("third.account@example.test")
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+
+    assert code == 1 and "different account" in output
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+
+
+def test_a_paused_connection_stays_paused_after_a_consent(tmp_path: Path) -> None:
+    db = gmail_database(tmp_path, state=ConnectionState.PAUSED, with_cursor=True)
+    secrets, google = installed(principal=None), Google(PRINCIPAL)
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+
+    assert code == 0, output
+    assert "resumed" not in output
+    assert secrets.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN  # the consent itself went through
+    with open_store(db, now=NOW) as reopened:
+        found = reopened.connections.get_connection(ctx(), ConnectionId("conn_gmail"))
+        assert found is not None
+        assert (found.state, found.generation) == (ConnectionState.PAUSED, 2)
+        assert cursors(reopened, ConnectionId("conn_gmail")) == [(3, "synthetic-token")]
+
+
+def test_an_active_connection_is_checked_but_not_counted_as_resumed(tmp_path: Path) -> None:
+    db = gmail_database(tmp_path)
+    secrets, google = installed(principal=None), Google(PRINCIPAL)
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+    assert code == 0 and "resumed" not in output
+    with open_store(db, now=NOW) as reopened:
+        found = reopened.connections.get_connection(ctx(), ConnectionId("conn_gmail"))
+        assert found is not None and (found.state, found.generation) == (
+            ConnectionState.ACTIVE,
+            1,
+        )
 
 
 def test_a_live_connection_keeps_protecting_even_when_another_one_was_forgotten(

@@ -1230,6 +1230,137 @@ def test_a_mark_from_another_key_is_ignored(chained: Install) -> None:
     assert chained.manifest().highest_sequence == 6
 
 
+# --- PATCH-1: a crash while a replaced key starts its epoch never bricks the manifest ------
+
+
+def lost_key(install: Install) -> None:
+    del install.keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)]
+
+
+def test_a_crash_between_the_lines_and_the_head_of_a_new_epoch_is_survivable(
+    chained: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost_key(chained)
+    replaced = chained.manifest(replace_lost_key=True)
+    original = DeletionManifest._write_head
+    seen: list[int | None] = []
+
+    def crash_on_the_second_head(
+        self: DeletionManifest, seq: int, chain: str, *, epoch_after: int | None = None
+    ) -> None:
+        seen.append(epoch_after)
+        if len(seen) == 2:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the process died here")
+        original(self, seq, chain, epoch_after=epoch_after)
+
+    monkeypatch.setattr(DeletionManifest, "_write_head", crash_on_the_second_head)
+    with pytest.raises(PaError):
+        replaced.record_connection_forgotten(str(OWNER), "conn_new", NOW)
+    monkeypatch.undo()
+    assert seen == [6, None]  # the head naming the epoch start went first
+    assert len(lines(chained.manifest_path)) == 8  # our key line and the new line were written
+
+    for accept in (False, True):  # a plain reopen, and one that accepts the loss again
+        reopened = chained.manifest(replace_lost_key=accept)
+        assert reopened.has_connection(str(OWNER), "conn_new")
+        assert reopened.unusable_entries == 5
+    again = chained.manifest()
+    assert again.record_connection_forgotten(str(OWNER), "conn_after", NOW)
+    assert chained.manifest().has_connection(str(OWNER), "conn_after")
+    assert "epoch_after" not in json.loads(chained.head_path.read_text(encoding="utf-8"))
+
+
+def test_a_crash_after_the_epoch_head_and_before_the_lines_is_survivable(
+    chained: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost_key(chained)
+    replaced = chained.manifest(replace_lost_key=True)
+
+    def crash_before_the_lines(self: DeletionManifest, payload: bytes) -> None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the process died here")
+
+    monkeypatch.setattr(DeletionManifest, "_write", crash_before_the_lines)
+    with pytest.raises(PaError):
+        replaced.record_connection_forgotten(str(OWNER), "conn_new", NOW)
+    monkeypatch.undo()
+    head = json.loads(chained.head_path.read_text(encoding="utf-8"))
+    assert head["epoch_after"] == 6 and head["seq"] == 6
+    assert len(lines(chained.manifest_path)) == 6  # nothing of the new epoch yet
+
+    reopened = chained.manifest()  # opens: still the foreign tail, with its epoch head
+    assert reopened.record_connection_forgotten(str(OWNER), "conn_new", NOW)
+    assert chained.manifest().has_connection(str(OWNER), "conn_new")
+
+
+def test_an_epoch_head_cannot_excuse_a_forged_key_line(chained: Install) -> None:
+    """The exception exists only for the head the manifest itself wrote at a key replacement."""
+    rows = lines(chained.manifest_path)
+    rows[3] = forge_key_line(rows[3])
+    rewrite(chained.manifest_path, rows)
+    assert_refused(chained)  # an ordinary head has no epoch_after, so the strict rule applies
+
+
+def test_an_edited_epoch_after_field_fails_the_head_mac(
+    chained: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost_key(chained)
+    replaced = chained.manifest(replace_lost_key=True)
+    monkeypatch.setattr(
+        DeletionManifest,
+        "_write",
+        lambda self, payload: (_ for _ in ()).throw(PaError(ErrorCategory.SOURCE_UNAVAILABLE, "x")),
+    )
+    with pytest.raises(PaError):
+        replaced.record_connection_forgotten(str(OWNER), "conn_new", NOW)
+    monkeypatch.undo()
+    head = json.loads(chained.head_path.read_text(encoding="utf-8"))
+    head["epoch_after"] = 3
+    chained.head_path.write_text(json.dumps(head), encoding="utf-8")
+    assert_refused(chained)
+
+
+# --- PATCH-2: the mark is backfilled from a verified head ----------------------------------
+
+
+def test_an_upgraded_manifest_without_a_mark_gets_one_on_the_first_open(chained: Install) -> None:
+    del chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]  # as installed by 00cd2d3
+    chained.manifest()
+    assert mark_of(chained)["seq"] == 6
+    assert mark_of(chained)["chain"] == lines(chained.manifest_path)[-1]["chain"]
+
+    chained.head_path.unlink()  # and the attack the mark exists for is now refused
+    chained.manifest_path.write_bytes(b"")
+    with pytest.raises(PaError, match="high-water mark"):
+        chained.manifest()
+
+
+def test_a_mark_that_failed_to_write_is_backfilled_too(
+    install: Install, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    manifest = install.manifest()
+    monkeypatch.setattr(
+        DeletionManifest, "_write_mark", lambda self, seq, chain: None
+    )  # the keyring write that failed and was only logged
+    manifest.record_connection_forgotten(str(OWNER), "conn_c0", NOW)
+    monkeypatch.undo()
+    assert (SERVICE_NAME, MARK_SECRET_NAME) not in install.keyring.items
+    install.manifest()
+    assert mark_of(install)["seq"] == 2
+
+
+def test_a_read_only_open_never_writes_the_mark(chained: Install) -> None:
+    del chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]
+    chained.manifest(read_only=True)
+    assert (SERVICE_NAME, MARK_SECRET_NAME) not in chained.keyring.items
+
+
+def test_a_manifest_without_a_mark_store_never_gets_a_mark(chained: Install) -> None:
+    del chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]
+    key = bytes.fromhex(chained.keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)])
+    DeletionManifest(chained.manifest_path, key)
+    assert (SERVICE_NAME, MARK_SECRET_NAME) not in chained.keyring.items
+
+
 # --- H2: a stale view of a torn tail never truncates a completed line --------------------
 
 
