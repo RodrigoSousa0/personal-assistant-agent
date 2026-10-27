@@ -1,0 +1,1209 @@
+"""Telegram as the owner control channel (AD-27 update of 27 October, slice D3.13).
+
+Only the transport is new. The strict `OwnerRouter` grammar, `OwnerCommandHandler` and
+`OwnerChannelLoop` run unchanged; this module maps Bot API updates to `InboundMessage` and sends
+the loop's replies through the ordinary `notify_owner` effects path (`TelegramOwnerChannel` is an
+`OwnerChannelAdapter`).
+
+Verified against core.telegram.org/bots/api and context7 on 27 October 2026 (see
+`docs/operations.md`):
+
+- `getUpdates` takes `offset` (one above the highest `update_id` already received),
+  `timeout` (long poll seconds), `limit` and `allowed_updates`; it fails while a webhook is set.
+- An `Update` holds at most one of `message` and `edited_message`; a `Message` has `message_id`,
+  `date` (Unix time), `chat` (`id`, `type` of private, group, supergroup or channel), optional
+  `from` (`id`, `is_bot`), optional `text`, `forward_origin`, `reply_to_message`,
+  `external_reply`, `quote`, `caption`.
+- `sendMessage` takes `chat_id`, `text` (1 to 4096 characters after entity parsing),
+  `parse_mode` (never sent here) and `link_preview_options` (`is_disabled`); it returns the sent
+  `Message`.
+- Every reply has `ok`; a failure also has `error_code`, `description` (never shown here) and
+  optionally `parameters.retry_after`.
+
+Rules this module keeps:
+
+- Egress is closed by construction: one HTTPS host, no redirects, no proxy variables, no retries.
+  The bot token sits in the URL path, so no error, repr or log line ever carries a request URL:
+  errors name a status or an exception class, and the `httpx` logger (which logs every request
+  line at INFO) is filtered.
+- Four Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `deleteWebhook`), no webhook,
+  no listening port, no inline buttons, no `parse_mode`.
+- The token lives in the keyring and nowhere else. The pairing binding (user, chat and bot IDs)
+  is a keyring entry too.
+- An update from anything but the paired user in the paired private chat is dropped before its
+  text is read. Forwarded, quoted and edited flags come from API fields only.
+- A send is never repeated: a refusal that provably sent nothing is `known_not_sent`; anything
+  after the request may have left is an unknown outcome.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import hmac
+import json
+import logging
+import math
+import re
+import secrets
+import time
+from collections import Counter, deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, TypeGuard
+
+import httpx
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from pa.actions.adapters import AdapterAck, KnownNotSent, effect_content_hash
+from pa.actions.approvals import ApprovalService
+from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
+from pa.channel.inbound import LoopResult, OwnerChannelLoop
+from pa.channel.owner_router import (
+    DurableSeenMessages,
+    OwnerChannelConfig,
+    OwnerRouter,
+    StoredSentMessages,
+)
+from pa.connectors.base import InboundMessage
+from pa.core.clock import Clock, SystemClock
+from pa.core.ids import ConnectionId, EntityId, OwnerId
+from pa.core.models import (
+    ActionPayload,
+    CapabilityId,
+    Connection,
+    ConnectionState,
+    RuntimeMode,
+    TrustedChannel,
+    issue_trusted_context,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import open_store
+from pa.memory.feedback import FeedbackService
+from pa.ops.live_probes import ensure_outside_repository
+from pa.ops.secrets import SecretStore, open_windows_secret_store
+
+API_HOST = "api.telegram.org"
+API_BASE = f"https://{API_HOST}"
+ALLOWED_METHODS = frozenset({"getMe", "getUpdates", "sendMessage", "deleteWebhook"})
+
+TOKEN_SHAPE = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")  # ASCII digits only
+_USERNAME = re.compile(r"[A-Za-z0-9_]{3,64}")
+# Fixed keyring names: the only place these values live.
+TOKEN_KEY = "telegram_bot_token"  # noqa: S105  # pragma: allowlist secret  (a keyring name, not a credential)
+BINDING_KEY = "telegram_owner_binding"
+
+MAX_TEXT_UNITS = 4096  # Bot API text limit (1 to 4096 characters)
+TRUNCATION_MARKER = "\n[truncated]"
+POLL_TIMEOUT_S = 25
+PAIR_POLL_TIMEOUT_S = 10
+PAIR_CODE_LENGTH = 8
+PAIR_CODE_TTL = timedelta(minutes=5)
+PAIR_MAX_ATTEMPTS = 5
+_PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # pragma: allowlist secret  (no 0/O/1/I)
+_PAIR_TEXT = re.compile(r"/pair(?:\s|@|$)")
+_PAIR_EXACT = re.compile(r"/pair ([A-Za-z0-9]+)")
+MAX_BACKOFF_S = 60.0
+MAX_KEPT_RESULTS = 100
+REPLY_TEMPLATE = "owner_reply"  # the loop's template; only these replies are minimised
+
+_SEND_NOT_STARTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+class _DropTokenLogs(logging.Filter):
+    """`httpx` logs `HTTP Request: POST https://api.telegram.org/bot<token>/...` at INFO."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return API_HOST not in record.getMessage()
+
+
+def _silence_url_logs() -> None:
+    """Two layers, because the request line carries the token: the logger level stops the INFO
+    line at its source, and the filter drops any record naming the host even if a later
+    `dictConfig` cleared the filters or lowered the level. `httpcore` logs the host and port
+    only (never the path), so it needs neither."""
+    logger = logging.getLogger("httpx")
+    logger.setLevel(logging.WARNING)
+    if not any(isinstance(f, _DropTokenLogs) for f in logger.filters):
+        logger.addFilter(_DropTokenLogs())
+
+
+# --- errors ------------------------------------------------------------------------------------
+
+
+class TelegramApiError(PaError):
+    """A typed Bot API failure. The text is fixed: never a body, a URL or an exception message.
+
+    `maybe_sent` is True when the request may have reached Telegram and acted (the outcome of a
+    `sendMessage` is then unknown); False when nothing can have been sent.
+    """
+
+    def __init__(
+        self,
+        category: ErrorCategory,
+        message: str,
+        *,
+        maybe_sent: bool = False,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(category, message)
+        self.maybe_sent = maybe_sent
+        self.retry_after = retry_after
+
+
+# --- the one HTTP client shape -----------------------------------------------------------------
+
+
+def _guard_request(request: httpx.Request) -> None:
+    """Refuse any request that is not TLS to the Bot API host, before it is sent."""
+    if (
+        request.url.scheme != "https"
+        or request.url.host != API_HOST
+        or request.url.port not in (None, 443)
+    ):
+        raise TelegramApiError(
+            ErrorCategory.PERMISSION_DENIED, "request host is not the Telegram API"
+        )
+
+
+def build_http_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
+    """The client every Telegram call uses: one host, no redirects, no proxy variables, bounded
+    timeouts. `transport` is the offline test seam."""
+    _silence_url_logs()
+    return httpx.Client(
+        base_url=API_BASE,
+        transport=transport,
+        follow_redirects=False,
+        trust_env=False,
+        timeout=httpx.Timeout(15.0, connect=5.0),
+        event_hooks={"request": [_guard_request]},
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BotIdentity:
+    bot_id: int
+    username: str
+
+
+@dataclass(frozen=True, slots=True)
+class SentMessage:
+    message_id: int
+    chat_id: int
+
+
+def _is_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _object(value: object) -> dict[str, Any] | None:
+    return value if isinstance(value, dict) else None
+
+
+class TelegramClient:
+    """The four allowed Bot API methods. No retries: one HTTP call per operation."""
+
+    def __init__(
+        self,
+        token: str,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        owner_chat_id: int | None = None,
+    ) -> None:
+        if not TOKEN_SHAPE.fullmatch(token):
+            raise PaError(ErrorCategory.INVALID_INPUT, "that is not a Telegram bot token")
+        self._token = token
+        self._http = build_http_client(transport)
+        # `sendMessage` addresses this chat and no other.
+        self._owner_chat_id = owner_chat_id
+
+    def __repr__(self) -> str:  # never the token
+        return "TelegramClient(...)"
+
+    def close(self) -> None:
+        self._http.close()
+
+    @property
+    def bot_id(self) -> int:
+        return int(self._token.split(":", 1)[0])
+
+    def _call(self, method: str, body: Mapping[str, object], *, read_timeout_s: float) -> object:
+        if method not in ALLOWED_METHODS:
+            raise TelegramApiError(ErrorCategory.PERMISSION_DENIED, "method is not allowed")
+        failure: str | None = None
+        maybe_sent = True
+        response: httpx.Response | None = None
+        try:
+            response = self._http.post(
+                f"/bot{self._token}/{method}",
+                json=dict(body),
+                timeout=httpx.Timeout(15.0, connect=5.0, read=read_timeout_s),
+            )
+        except TelegramApiError:
+            raise
+        except Exception as exc:  # httpx messages can carry the URL; keep the class name only
+            failure = type(exc).__name__
+            maybe_sent = not isinstance(exc, _SEND_NOT_STARTED)
+        if response is None:
+            # Raised here, outside the except block, so the exception has no chained cause that
+            # holds the URL.
+            raise TelegramApiError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"telegram {method} request failed ({failure})",
+                maybe_sent=maybe_sent,
+            )
+        return self._result(method, response)
+
+    @staticmethod
+    def _result(method: str, response: httpx.Response) -> object:
+        status = response.status_code
+        try:
+            parsed: object = response.json()
+        except ValueError:
+            parsed = None
+        body = _object(parsed)
+        code = body.get("error_code") if body is not None else None
+        effective = code if _is_int(code) else status
+        if status == 200 and body is not None and body.get("ok") is True and "result" in body:
+            return body["result"]
+        if status == 401 or effective == 401:
+            raise TelegramApiError(
+                ErrorCategory.PERMISSION_DENIED, f"telegram rejected the bot token ({method})"
+            )
+        if status == 429 or effective == 429:
+            parameters = _object(body.get("parameters")) if body is not None else None
+            retry = parameters.get("retry_after") if parameters is not None else None
+            raise TelegramApiError(
+                ErrorCategory.RATE_LIMITED,
+                f"telegram rate limit (HTTP 429, {method})",
+                retry_after=retry if _is_int(retry) and retry >= 0 else None,
+            )
+        if status == 409 or effective == 409:
+            raise TelegramApiError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"telegram reports a webhook or another getUpdates consumer ({method})",
+            )
+        if 300 <= status < 400:
+            raise TelegramApiError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"telegram answered a redirect ({method})",
+                maybe_sent=True,
+            )
+        if status >= 500:
+            raise TelegramApiError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"telegram answered HTTP {status} ({method})",
+                maybe_sent=True,
+            )
+        if status == 200:
+            raise TelegramApiError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"telegram gave an unusable reply ({method})",
+                maybe_sent=True,
+            )
+        raise TelegramApiError(
+            ErrorCategory.INVALID_INPUT, f"telegram rejected the request (HTTP {status}, {method})"
+        )
+
+    def get_me(self) -> BotIdentity:
+        result = _object(self._call("getMe", {}, read_timeout_s=15.0))
+        username = result.get("username") if result is not None else None
+        bot_id = result.get("id") if result is not None else None
+        if (
+            result is None
+            or not _is_int(bot_id)
+            or result.get("is_bot") is not True
+            or not isinstance(username, str)
+            or not _USERNAME.fullmatch(username)
+        ):
+            raise TelegramApiError(ErrorCategory.SOURCE_UNAVAILABLE, "getMe gave an unusable reply")
+        return BotIdentity(bot_id, username)
+
+    def delete_webhook(self) -> None:
+        """Make `getUpdates` usable (it fails while a webhook is set). Pending updates are kept."""
+        self._call("deleteWebhook", {}, read_timeout_s=15.0)
+
+    def get_updates(self, offset: int | None, timeout_s: int) -> list[dict[str, Any]]:
+        body: dict[str, object] = {
+            "timeout": timeout_s,
+            "allowed_updates": ["message", "edited_message"],
+        }
+        if offset is not None:
+            body["offset"] = offset
+        result = self._call("getUpdates", body, read_timeout_s=timeout_s + 10.0)
+        if not isinstance(result, list):
+            raise TelegramApiError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "getUpdates gave an unusable reply"
+            )
+        updates: list[dict[str, Any]] = []
+        for item in result:
+            update = _object(item)
+            if update is None or not _is_int(update.get("update_id")):
+                raise TelegramApiError(
+                    ErrorCategory.SOURCE_UNAVAILABLE, "getUpdates gave an unusable reply"
+                )
+            updates.append(update)
+        return updates
+
+    def send_message(self, chat_id: int, text: str) -> SentMessage:
+        """Plain text to the paired chat, previews off. `maybe_sent` on the error says whether
+        the outcome is unknown."""
+        if self._owner_chat_id is None or chat_id != self._owner_chat_id:
+            raise TelegramApiError(
+                ErrorCategory.PERMISSION_DENIED, "only the paired chat can be addressed"
+            )
+        result = _object(
+            self._call(
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": text,
+                    "link_preview_options": {"is_disabled": True},
+                },
+                read_timeout_s=15.0,
+            )
+        )
+        chat = _object(result.get("chat")) if result is not None else None
+        message_id = result.get("message_id") if result is not None else None
+        if chat is None or not _is_int(message_id) or chat.get("id") != chat_id:
+            # Telegram said ok but the message is not what was addressed: it may have been sent.
+            raise TelegramApiError(
+                ErrorCategory.UNKNOWN_AFTER_DISPATCH,
+                "sendMessage gave an unusable reply",
+                maybe_sent=True,
+            )
+        return SentMessage(int(message_id), chat_id)
+
+
+# --- stored state ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramBinding:
+    """The one paired Telegram user and private chat, and the bot they are paired with."""
+
+    user_id: int
+    chat_id: int
+    bot_id: int
+
+    def __post_init__(self) -> None:
+        if min(self.user_id, self.chat_id, self.bot_id) <= 0 or self.user_id != self.chat_id:
+            # A private chat has the user's ID as its own.
+            raise PaError(ErrorCategory.INVALID_INPUT, "the Telegram binding is not valid")
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {"user_id": self.user_id, "chat_id": self.chat_id, "bot_id": self.bot_id},
+            sort_keys=True,
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> TelegramBinding:
+        try:
+            loaded: object = json.loads(text)
+            data = _object(loaded)
+            if data is None or not all(
+                _is_int(data.get(k)) for k in ("user_id", "chat_id", "bot_id")
+            ):
+                raise ValueError
+            return cls(int(data["user_id"]), int(data["chat_id"]), int(data["bot_id"]))
+        except (ValueError, PaError):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "the stored Telegram binding is unreadable; pair again"
+            ) from None
+
+    def masked(self) -> str:
+        return f"user ...{str(self.user_id)[-3:]}, chat ...{str(self.chat_id)[-3:]}"
+
+
+def load_binding(secrets_store: SecretStore) -> TelegramBinding | None:
+    stored = secrets_store.get(BINDING_KEY)
+    return None if not stored else TelegramBinding.from_json(stored)
+
+
+def telegram_connection_id(bot_id: int) -> ConnectionId:
+    return ConnectionId(f"conn_telegram_{bot_id}")
+
+
+def _plain_number(text: str) -> bool:
+    """ASCII digits only and short enough that `int()` is cheap: `isdigit` accepts a superscript
+    two, and `int` of a huge string is slow."""
+    return text.isascii() and text.isdecimal() and len(text) <= 18
+
+
+class TelegramFiles:
+    """Non-secret state under `<data_dir>/telegram/`: the update offset, the last poll time and
+    the bot username. Numbers and a public name only, never content."""
+
+    def __init__(self, data_dir: Path, bot_id: int | None = None) -> None:
+        self._dir = data_dir / "telegram"
+        # The offset belongs to one bot: another bot starts its update numbers elsewhere, so an
+        # offset left by a previous bot would hide every new update.
+        self._bot_id = bot_id
+
+    def _write(self, name: str, text: str) -> None:
+        self._dir.mkdir(parents=True, exist_ok=True)
+        target = self._dir / name
+        temporary = target.with_name(name + ".tmp")
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(target)
+
+    def _read(self, name: str) -> str | None:
+        try:
+            return (self._dir / name).read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+
+    def read_offset(self) -> int:
+        """The highest `update_id` already handled for this bot; 0 when none, when the file
+        names another bot, or when it is unusable (the router's durable replay store is then
+        the guard). The file is `<bot_id>:<update_id>`, ASCII digits only and bounded."""
+        text = self._read("offset")
+        if text is None or self._bot_id is None:
+            return 0
+        bot, _, offset = text.partition(":")
+        if not (_plain_number(bot) and _plain_number(offset)) or int(bot) != self._bot_id:
+            return 0
+        return int(offset)
+
+    def write_offset(self, update_id: int) -> None:
+        if self._bot_id is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the update offset needs a bot")
+        self._write("offset", f"{self._bot_id}:{update_id}")
+
+    def read_last_poll(self) -> str | None:
+        """The last poll time as an ISO timestamp, None when there is none, "unknown" when the
+        file holds anything else (a status line must not print arbitrary file content)."""
+        text = self._read("last_poll")
+        if text is None:
+            return None
+        try:
+            return datetime.fromisoformat(text).isoformat()
+        except ValueError:
+            return "unknown"
+
+    def write_last_poll(self, when: datetime) -> None:
+        self._write("last_poll", when.astimezone(UTC).isoformat())
+
+    def read_bot_username(self) -> str | None:
+        name = self._read("bot_username")
+        return name if name and _USERNAME.fullmatch(name) else None
+
+    def write_bot_username(self, username: str) -> None:
+        self._write("bot_username", username)
+
+
+# --- inbound mapping ---------------------------------------------------------------------------
+
+
+class DropReason(StrEnum):
+    NOT_A_MESSAGE = "not_a_message"
+    MALFORMED = "malformed"
+    NOT_PRIVATE = "not_private"
+    WRONG_CHAT = "wrong_chat"
+    BOT_SENDER = "bot_sender"
+    WRONG_USER = "wrong_user"
+    NO_TEXT = "no_text"
+    ALREADY_HANDLED = "already_handled"
+
+
+_FORWARD_FIELDS = ("forward_origin", "forward_from", "forward_from_chat", "forward_date")
+
+
+def map_update(
+    update: Mapping[str, Any], binding: TelegramBinding, connection_id: ConnectionId
+) -> InboundMessage | DropReason:
+    """One `getUpdates` item to an `InboundMessage`, or the reason it was dropped.
+
+    The paired private chat and the paired user are checked before `text` is touched, so text
+    from anyone else is never read. Flags come from API fields, never from the text.
+    """
+    update_id = update.get("update_id")
+    if not _is_int(update_id):
+        return DropReason.MALFORMED
+    edited = False
+    if "message" in update:
+        raw = update["message"]
+    elif "edited_message" in update:
+        raw, edited = update["edited_message"], True
+    else:
+        return DropReason.NOT_A_MESSAGE
+    message = _object(raw)
+    chat = _object(message.get("chat")) if message is not None else None
+    if message is None or chat is None:
+        return DropReason.MALFORMED
+    if chat.get("type") != "private":
+        return DropReason.NOT_PRIVATE
+    if chat.get("id") != binding.chat_id or not _is_int(chat.get("id")):
+        return DropReason.WRONG_CHAT
+    sender = _object(message.get("from"))
+    if sender is None:
+        return DropReason.WRONG_USER
+    if sender.get("is_bot") is not False:
+        return DropReason.BOT_SENDER
+    if sender.get("id") != binding.user_id or not _is_int(sender.get("id")):
+        return DropReason.WRONG_USER
+    message_id, date = message.get("message_id"), message.get("date")
+    if not _is_int(message_id) or not _is_int(date) or message_id < 1 or date < 0:
+        return DropReason.MALFORMED
+    try:
+        sent_at = datetime.fromtimestamp(date, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return DropReason.MALFORMED
+    # Only now is the text read.
+    text = message.get("text")
+    if not isinstance(text, str) or not text:
+        return DropReason.NO_TEXT
+    reply = _object(message.get("reply_to_message"))
+    if reply is not None and _is_int(reply.get("message_id")):
+        quoted: str | None = str(reply["message_id"])
+    elif "reply_to_message" in message or "external_reply" in message or "quote" in message:
+        quoted = "unknown"  # a reply of some kind: never a command
+    else:
+        quoted = None
+    edit_date = message.get("edit_date")
+    revision = "1"
+    if edited:
+        revision = f"edit-{edit_date}" if _is_int(edit_date) else f"edit-u{update_id}"
+    return InboundMessage(
+        connection_id=connection_id,
+        provider_message_id=f"{binding.chat_id}:{message_id}",
+        revision=revision,
+        chat_id=str(binding.chat_id),
+        sender_handle=str(binding.user_id),
+        sent_at=sent_at,
+        text=text,
+        forwarded=any(field_name in message for field_name in _FORWARD_FIELDS),
+        quoted_message_id=quoted,
+        edited=edited,
+        from_me=False,
+    )
+
+
+# --- pairing -----------------------------------------------------------------------------------
+
+
+class PairOutcome(StrEnum):
+    PAIRED = "paired"
+    IGNORED = "ignored"  # not a /pair message at all: no attempt is used
+    WRONG_CODE = "wrong_code"
+    REFUSED_NOT_PRIVATE = "refused_not_private"
+    REFUSED_BOT = "refused_bot"
+    REFUSED_FORWARDED = "refused_forwarded"
+    REFUSED_EDITED = "refused_edited"
+    REFUSED_MALFORMED = "refused_malformed"
+    EXPIRED = "expired"
+    LOCKED = "locked"  # the attempts are used up
+    USED = "used"  # the code already paired
+
+
+class PairingSession:
+    """A one-time code: 8 characters, single use, valid for 5 minutes, at most 5 attempts.
+
+    Every message that looks like `/pair ...` uses an attempt, whatever its chat, sender or
+    flags, so a group or forwarded guess is not a free try. The right code from a group, a bot
+    or a forward is still refused.
+    """
+
+    def __init__(
+        self,
+        clock: Clock,
+        *,
+        code: str | None = None,
+        ttl: timedelta = PAIR_CODE_TTL,
+        max_attempts: int = PAIR_MAX_ATTEMPTS,
+    ) -> None:
+        self._clock = clock
+        self._code = code or "".join(
+            secrets.choice(_PAIR_ALPHABET) for _ in range(PAIR_CODE_LENGTH)
+        )
+        self._expires_at = clock.now() + ttl
+        self._max_attempts = max_attempts
+        self.attempts = 0
+        self.paired: tuple[int, int] | None = None
+        self.counts: Counter[PairOutcome] = Counter()
+
+    def __repr__(self) -> str:  # the code is shown once, to the owner, and nowhere else
+        return f"PairingSession(attempts={self.attempts}, paired={self.paired is not None})"
+
+    @property
+    def code(self) -> str:
+        return self._code
+
+    @property
+    def expires_at(self) -> datetime:
+        return self._expires_at
+
+    @property
+    def finished(self) -> bool:
+        return (
+            self.paired is not None
+            or self.attempts >= self._max_attempts
+            or self._clock.now() >= self._expires_at
+        )
+
+    def offer(self, update: Mapping[str, Any]) -> PairOutcome:
+        outcome = self._judge(update)
+        self.counts[outcome] += 1
+        return outcome
+
+    def _judge(self, update: Mapping[str, Any]) -> PairOutcome:
+        if self.paired is not None:
+            return PairOutcome.USED
+        if self._clock.now() >= self._expires_at:
+            return PairOutcome.EXPIRED
+        edited = "message" not in update
+        message = _object(update.get("edited_message" if edited else "message"))
+        text = message.get("text") if message is not None else None
+        if message is None or not isinstance(text, str) or not _PAIR_TEXT.match(text):
+            return PairOutcome.IGNORED
+        if self.attempts >= self._max_attempts:
+            return PairOutcome.LOCKED
+        self.attempts += 1
+        # The code is compared first. A correct code that arrives somewhere it must not work
+        # (a group, a bot, a forward, a quote, an edit) has been seen by whoever reads that
+        # context, so the session is burned and a fresh code is needed.
+        match = _PAIR_EXACT.fullmatch(text)
+        code_matches = match is not None and hmac.compare_digest(
+            match.group(1).encode("utf-8"), self._code.encode("utf-8")
+        )
+        refusal, ids = self._context(message, edited=edited)
+        if refusal is not None:
+            if code_matches:
+                self.attempts = self._max_attempts
+            return refusal
+        if not code_matches or ids is None:
+            return PairOutcome.WRONG_CODE
+        self.paired = ids
+        return PairOutcome.PAIRED
+
+    @staticmethod
+    def _context(
+        message: Mapping[str, Any], *, edited: bool
+    ) -> tuple[PairOutcome | None, tuple[int, int] | None]:
+        """Why this message cannot pair (or None), and the user and chat IDs when it can."""
+        chat, sender = _object(message.get("chat")), _object(message.get("from"))
+        if chat is None or sender is None:
+            return PairOutcome.REFUSED_MALFORMED, None
+        if chat.get("type") != "private":
+            return PairOutcome.REFUSED_NOT_PRIVATE, None
+        if sender.get("is_bot") is not False:
+            return PairOutcome.REFUSED_BOT, None
+        if any(name in message for name in (*_FORWARD_FIELDS, "reply_to_message")):
+            return PairOutcome.REFUSED_FORWARDED, None
+        if edited:
+            return PairOutcome.REFUSED_EDITED, None
+        user_id, chat_id = sender.get("id"), chat.get("id")
+        if not _is_int(user_id) or not _is_int(chat_id) or user_id != chat_id or user_id <= 0:
+            return PairOutcome.REFUSED_MALFORMED, None
+        return None, (user_id, chat_id)
+
+
+# --- outbound adapter --------------------------------------------------------------------------
+
+_TASK_LINE = re.compile(r"(?P<id>\S+) \[(?P<state>[a-z_]+)\] .* - due (?P<due>.+)")
+
+
+def minimal_reply(text: str) -> str:
+    """`/tasks` and `/why` replies reduced to IDs, states and dates: no titles, no next action.
+
+    Fail closed: a line of a recognised reply that does not have the expected shape is dropped
+    rather than sent. Other replies are returned unchanged.
+    """
+    lines = text.split("\n")
+    if lines[0].startswith("Open tasks"):
+        kept = [lines[0]]
+        for line in lines[1:]:
+            task = _TASK_LINE.fullmatch(line)
+            if task is not None:
+                kept.append(f"{task['id']} [{task['state']}] due {task['due']}")
+            elif re.fullmatch(r"\+\d+ more", line):
+                kept.append(line)
+        return "\n".join(kept)
+    if lines[0].startswith("Obligation ") and lines[0] != "Obligation not found.":
+        kept = []
+        for line in lines:
+            if line.startswith("Next action:"):
+                kept.append("Next action: withheld")
+            elif line.startswith(("Obligation ", "Evidence (", "Pending actions:")):
+                kept.append(line)
+        return "\n".join(kept)
+    return text
+
+
+def fit_message(text: str) -> str:
+    """At most 4096 UTF-16 units, cut with a marker. A message is never split in two."""
+    if len(text.encode("utf-16-le")) // 2 <= MAX_TEXT_UNITS:
+        return text
+    budget = MAX_TEXT_UNITS - len(TRUNCATION_MARKER)
+    kept: list[str] = []
+    for char in text:
+        units = 2 if ord(char) > 0xFFFF else 1
+        if budget < units:
+            break
+        kept.append(char)
+        budget -= units
+    return "".join(kept) + TRUNCATION_MARKER
+
+
+class TelegramOwnerChannel:
+    """`OwnerChannelAdapter` for the paired Telegram chat. The destination is the binding, not
+    the payload: a payload for another target is refused before anything is sent."""
+
+    def __init__(
+        self,
+        client: TelegramClient,
+        binding: TelegramBinding,
+        connection_id: ConnectionId,
+        clock: Clock,
+        *,
+        minimal_replies: bool = False,
+    ) -> None:
+        self._client = client
+        self._binding = binding
+        self._connection_id = connection_id
+        self._clock = clock
+        self._minimal = minimal_replies
+
+    @property
+    def connection_id(self) -> str:
+        return str(self._connection_id)
+
+    @property
+    def chat_id(self) -> str:
+        return str(self._binding.chat_id)
+
+    def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        text = payload.arguments.get("text")
+        if (
+            payload.capability is not CapabilityId.NOTIFY_OWNER
+            or payload.target != self.chat_id
+            or not isinstance(text, str)
+            or not text
+        ):
+            raise KnownNotSent("the Telegram channel only accepts notices for the paired chat")
+        outgoing = text
+        if self._minimal and payload.arguments.get("template") == REPLY_TEMPLATE:
+            outgoing = minimal_reply(text)
+        outgoing = fit_message(outgoing)
+        if not outgoing.strip():
+            raise KnownNotSent("the notice has no text to send")
+        try:
+            sent = self._client.send_message(self._binding.chat_id, outgoing)
+        except TelegramApiError as exc:
+            if not exc.maybe_sent:
+                raise KnownNotSent(
+                    f"telegram did not send the message ({exc.category.value})"
+                ) from None
+            raise  # unknown: the outbox settles it as unknown and never resends
+        return AdapterAck(
+            provider_reference=f"{sent.chat_id}:{sent.message_id}",
+            content_hash=effect_content_hash(payload),
+            observed_at=self._clock.now(),
+            connection_id=self.connection_id,
+            chat_id=self.chat_id,
+        )
+
+    def lookup(self, correlation: str) -> tuple[AdapterAck, ...]:
+        """The Bot API cannot list a bot's sent messages, so an unknown outcome stays unknown."""
+        return ()
+
+
+# --- poll loop ---------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class PollStats:
+    """Counts since the poller was built; content-free."""
+
+    batches: int = 0
+    updates: int = 0
+    delivered: int = 0
+    loop_errors: int = 0
+    dropped: Counter[DropReason] = field(default_factory=Counter)
+
+
+class TelegramPoller:
+    def __init__(
+        self,
+        *,
+        client: TelegramClient,
+        binding: TelegramBinding,
+        connection_id: ConnectionId,
+        loop: OwnerChannelLoop,
+        files: TelegramFiles,
+        clock: Clock,
+    ) -> None:
+        self._client = client
+        self._binding = binding
+        self._connection_id = connection_id
+        self._loop = loop
+        self._files = files
+        self._clock = clock
+        self.stats = PollStats()
+        # The last results only: a long run must not grow without bound.
+        self.results: deque[LoopResult] = deque(maxlen=MAX_KEPT_RESULTS)
+
+    def poll_once(self, timeout_s: int = POLL_TIMEOUT_S) -> int:
+        """One long poll and its batch. The offset is written after the batch, so a crash inside
+        it replays updates that the router's durable store then refuses."""
+        confirmed = self._files.read_offset()
+        updates = self._client.get_updates(confirmed + 1 if confirmed else None, timeout_s)
+        self.stats.batches += 1
+        highest = confirmed
+        for update in updates:
+            update_id = int(update["update_id"])
+            self.stats.updates += 1
+            if update_id <= confirmed:
+                self.stats.dropped[DropReason.ALREADY_HANDLED] += 1
+                continue
+            highest = max(highest, update_id)
+            mapped = map_update(update, self._binding, self._connection_id)
+            if isinstance(mapped, DropReason):
+                self.stats.dropped[mapped] += 1
+                continue
+            try:
+                self.results.append(self._loop.process(mapped))
+                self.stats.delivered += 1
+            except PaError:
+                # One message that cannot be handled must not stall the channel; it is counted.
+                self.stats.loop_errors += 1
+        if highest != confirmed:
+            self._files.write_offset(highest)
+        self._files.write_last_poll(self._clock.now())
+        return len(updates)
+
+    def run(
+        self,
+        stop: Callable[[], bool],
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        timeout_s: int = POLL_TIMEOUT_S,
+    ) -> None:
+        """Poll until `stop()`. Failures back off here (never in the client); a rejected token
+        ends the run."""
+        delay = 1.0
+        while not stop():
+            try:
+                self.poll_once(timeout_s)
+            except TelegramApiError as exc:
+                if exc.category is ErrorCategory.PERMISSION_DENIED:
+                    raise
+                if exc.category is ErrorCategory.RATE_LIMITED:
+                    sleep(min(float(exc.retry_after or 5), MAX_BACKOFF_S))
+                else:
+                    sleep(delay)
+                    delay = min(delay * 2, MAX_BACKOFF_S)
+                continue
+            delay = 1.0
+
+
+# --- settings and command line -----------------------------------------------------------------
+
+
+class TelegramSettings(BaseSettings):
+    """`PA_TELEGRAM_MINIMAL_REPLIES`. Not read from a `.env` file."""
+
+    model_config = SettingsConfigDict(env_prefix="PA_", env_file=None, extra="ignore")
+
+    telegram_minimal_replies: bool = False
+
+
+@dataclass(slots=True)
+class TelegramEnvironment:
+    """Everything a command touches that a test replaces."""
+
+    data_dir: Path
+    mode: RuntimeMode = RuntimeMode.FIXTURE
+    secrets: SecretStore | None = None
+    transport: httpx.BaseTransport | None = None
+    clock: Clock = field(default_factory=SystemClock)
+    read_token: Callable[[str], str] = getpass.getpass
+    sleep: Callable[[float], None] = time.sleep
+    minimal_replies: bool | None = None
+
+    def secret_store(self) -> SecretStore:
+        if self.secrets is None:
+            self.secrets = open_windows_secret_store()
+        return self.secrets
+
+
+def add_telegram_subcommands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    telegram = commands.add_parser("telegram", help="Telegram control channel (D3.13)")
+    sub = telegram.add_subparsers(dest="telegram_command", required=True)
+    sub.add_parser("import-token", help="read the bot token (hidden input) into the keyring")
+    pair = sub.add_parser("pair", help="bind your Telegram account with a one-time code")
+    run = sub.add_parser("run", help="long-poll the bot and answer control-chat commands")
+    for parser in (pair, run):
+        parser.add_argument("--db", type=Path, required=True, help="SQLite file to use")
+        parser.add_argument("--owner", required=True, help="owner ID")
+    pair.add_argument("--replace", action="store_true", help="replace an existing pairing")
+    sub.add_parser("status", help="token, bot, pairing and last poll (no secrets)")
+
+
+def run_telegram_command(
+    args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnvironment
+) -> int:
+    """`pa telegram import-token|pair|run|status`. Prints a bot username, counts and masked IDs;
+    never the token, a chat ID in full, a URL or message text."""
+    try:
+        try:
+            ensure_outside_repository(env.data_dir)
+        except PaError:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "the data directory is inside a git working tree; set PA_DATA_DIR to a folder "
+                "outside the repository",
+            ) from None
+        match args.telegram_command:
+            case "import-token":
+                return _import_token(emit, env)
+            case "pair":
+                return _pair(args, emit, env)
+            case "run":
+                return _run(args, emit, env)
+            case _:
+                return _status(emit, env)
+    except PaError as exc:
+        emit(str(exc))
+        return 1
+
+
+def _import_token(emit: Callable[[str], None], env: TelegramEnvironment) -> int:
+    token = env.read_token("Telegram bot token (input hidden): ").strip()
+    if not TOKEN_SHAPE.fullmatch(token):
+        raise PaError(ErrorCategory.INVALID_INPUT, "that is not a Telegram bot token")
+    store = env.secret_store()
+    client = TelegramClient(token, transport=env.transport)
+    try:
+        bot = client.get_me()
+    finally:
+        client.close()
+    store.set(TOKEN_KEY, token)
+    TelegramFiles(env.data_dir).write_bot_username(bot.username)
+    emit(f"stored the token for @{bot.username} in the keyring")
+    return 0
+
+
+def _client_from_keyring(
+    env: TelegramEnvironment, *, owner_chat_id: int | None = None
+) -> TelegramClient:
+    token = env.secret_store().get(TOKEN_KEY)
+    if not token:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "no bot token is stored; run pa telegram import-token"
+        )
+    return TelegramClient(token, transport=env.transport, owner_chat_id=owner_chat_id)
+
+
+def pair_owner(
+    client: TelegramClient,
+    session: PairingSession,
+    files: TelegramFiles,
+    *,
+    clock: Clock,
+) -> tuple[int, int]:
+    """Long-poll until the right `/pair` arrives, the code expires or its attempts are used.
+    Updates seen meanwhile are confirmed, so old chat history is never replayed as commands."""
+    confirmed = files.read_offset()
+    while not session.finished:
+        remaining = max(1, math.ceil((session.expires_at - clock.now()).total_seconds()))
+        updates = client.get_updates(
+            confirmed + 1 if confirmed else None, min(PAIR_POLL_TIMEOUT_S, remaining)
+        )
+        for update in updates:
+            update_id = int(update["update_id"])
+            if update_id <= confirmed:
+                continue
+            confirmed = update_id
+            session.offer(update)
+            if session.paired is not None:
+                break
+        if updates:
+            files.write_offset(confirmed)
+        if session.paired is not None:
+            return session.paired
+    refused = sum(
+        n for outcome, n in session.counts.items() if outcome not in {PairOutcome.IGNORED}
+    )
+    if session.attempts >= PAIR_MAX_ATTEMPTS:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            f"pairing failed: all {PAIR_MAX_ATTEMPTS} attempts were used ({refused} messages "
+            "refused); run pa telegram pair again",
+        )
+    raise PaError(
+        ErrorCategory.APPROVAL_EXPIRED, "pairing code expired; run pa telegram pair again"
+    )
+
+
+def _pair(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnvironment) -> int:
+    secrets_store = env.secret_store()
+    try:
+        existing = load_binding(secrets_store)
+    except PaError:
+        if not args.replace:
+            raise
+        existing = None  # an unreadable binding is exactly what --replace is for
+    if existing is not None and not args.replace:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "already paired; pass --replace to pair another account"
+        )
+    if not args.db.is_file():
+        raise PaError(ErrorCategory.INVALID_INPUT, "no database at that path; nothing was created")
+    owner = OwnerId(args.owner)
+    client = _client_from_keyring(env)
+    try:
+        bot = client.get_me()
+        # Keyed by the bot: another bot's stored offset reads as 0 and is overwritten here.
+        files = TelegramFiles(env.data_dir, bot.bot_id)
+        client.delete_webhook()
+        session = PairingSession(env.clock)
+        emit(f"pairing code: {session.code}")
+        emit(
+            f"in a private chat with @{bot.username}, send exactly: /pair {session.code}  "
+            "(valid 5 minutes, 5 attempts)"
+        )
+        user_id, chat_id = pair_owner(client, session, files, clock=env.clock)
+    finally:
+        client.close()
+    binding = TelegramBinding(user_id=user_id, chat_id=chat_id, bot_id=bot.bot_id)
+    connection_id = telegram_connection_id(bot.bot_id)
+    ctx = issue_trusted_context(owner, TrustedChannel.CLI, env.mode)
+    with open_store(args.db) as store:
+        if store.connections.get_connection(ctx, connection_id) is None:
+            store.connections.register_connection(
+                ctx,
+                Connection(
+                    connection_id=connection_id,
+                    owner_id=owner,
+                    provider="telegram",
+                    provider_principal=str(bot.bot_id),
+                    state=ConnectionState.ACTIVE,
+                    generation=1,
+                ),
+                env.clock.now(),
+            )
+    secrets_store.set(BINDING_KEY, binding.to_json())
+    files.write_bot_username(bot.username)
+    emit(f"paired {binding.masked()} with @{bot.username}; connection {connection_id}")
+    return 0
+
+
+def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnvironment) -> int:
+    secrets_store = env.secret_store()
+    binding = load_binding(secrets_store)
+    if binding is None:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "not paired; run pa telegram pair")
+    if not args.db.is_file():
+        raise PaError(ErrorCategory.INVALID_INPUT, "no database at that path; nothing was created")
+    owner = OwnerId(args.owner)
+    client = _client_from_keyring(env, owner_chat_id=binding.chat_id)
+    if client.bot_id != binding.bot_id:
+        client.close()
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "the pairing belongs to another bot; pair again"
+        )
+    minimal = (
+        env.minimal_replies
+        if env.minimal_replies is not None
+        else TelegramSettings().telegram_minimal_replies
+    )
+    connection_id = telegram_connection_id(binding.bot_id)
+    ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, env.mode)
+    files = TelegramFiles(env.data_dir, binding.bot_id)
+    try:
+        with open_store(args.db) as store:
+            connection = store.connections.get_connection(ctx, connection_id)
+            if connection is None or connection.state is not ConnectionState.ACTIVE:
+                raise PaError(
+                    ErrorCategory.PERMISSION_DENIED,
+                    "the Telegram connection is missing or not active; run pa telegram pair",
+                )
+            config = OwnerChannelConfig(
+                owner_id=owner,
+                owner_handle=str(binding.user_id),
+                control_chat_id=str(binding.chat_id),
+                control_connection_id=connection_id,
+                channel=TrustedChannel.OWNER_CHAT,
+            )
+            router = OwnerRouter(
+                config,
+                DurableSeenMessages(store, owner, env.clock),
+                env.clock,
+                sent=StoredSentMessages(store, owner),
+            )
+            handler = OwnerCommandHandler(
+                ApprovalService(store),
+                OwnerCommandServices(
+                    store=store,
+                    feedback=FeedbackService(store, env.clock),
+                    channel=config,
+                    # No owner entity exists in production wiring yet (D3.7), so /correct fails
+                    # loudly instead of writing a fact about an invented subject.
+                    owner_entity=EntityId("telegram_has_no_owner_entity_yet"),
+                ),
+            )
+            adapter = TelegramOwnerChannel(
+                client, binding, connection_id, env.clock, minimal_replies=minimal
+            )
+            loop = OwnerChannelLoop(
+                ctx=ctx,
+                store=store,
+                config=config,
+                router=router,
+                handler=handler,
+                adapter=adapter,
+                clock=env.clock,
+            )
+            poller = TelegramPoller(
+                client=client,
+                binding=binding,
+                connection_id=connection_id,
+                loop=loop,
+                files=files,
+                clock=env.clock,
+            )
+            bot = client.get_me()
+            if bot.bot_id != binding.bot_id:
+                raise PaError(
+                    ErrorCategory.PERMISSION_DENIED,
+                    "the bot behind the token is not the paired bot",
+                )
+            client.delete_webhook()
+            emit(f"polling as @{bot.username}; Ctrl-C stops")
+            try:
+                poller.run(lambda: False, sleep=env.sleep)
+            except KeyboardInterrupt:
+                emit("stopped")
+            stats = poller.stats
+            emit(
+                f"updates {stats.updates}, handled {stats.delivered}, errors {stats.loop_errors}, "
+                f"dropped {sum(stats.dropped.values())}"
+            )
+    finally:
+        client.close()
+    return 0
+
+
+def _status(emit: Callable[[str], None], env: TelegramEnvironment) -> int:
+    secrets_store = env.secret_store()
+    token = secrets_store.get(TOKEN_KEY)
+    try:
+        binding = load_binding(secrets_store)
+    except PaError:
+        binding = None
+        binding_text = "unreadable; pair again with --replace"
+    else:
+        binding_text = binding.masked() if binding is not None else "absent"
+    files = TelegramFiles(env.data_dir, binding.bot_id if binding is not None else None)
+    username = files.read_bot_username()
+    emit(f"token: {'present' if token else 'absent'}")
+    emit(f"bot: {'@' + username if username else 'unknown'}")
+    emit(f"binding: {binding_text}")
+    emit(f"last poll: {files.read_last_poll() or 'never'}")
+    emit(f"offset: {files.read_offset()}")
+    return 0

@@ -272,3 +272,78 @@ and sends no read receipt (no blue ticks) and no presence ("online"). This is li
 the code cannot switch off, so check it from the second phone during the probe window. The probe
 report records the installed Neonize version. `--timeout-seconds` must be 10 to 600 and
 `--linger-seconds` 0 to 600.
+
+## Telegram control channel (owner steps, D3.13)
+
+Telegram (official Bot API) is the control channel; the CLI stays the fallback (AD-27). All names
+below are placeholders. Nothing here uses a live account until you run it.
+
+1. In Telegram, ask `@BotFather` for a new bot with `/newbot`. Keep the token to yourself: it
+   is a password. Nothing in this repository, `.env` or the database ever holds it.
+2. Store the token (hidden input; it is checked with `getMe` and kept in the Windows Credential
+   Manager under `telegram_bot_token`; only the bot username is printed):
+
+   ```powershell
+   uv run pa telegram import-token
+   ```
+
+3. Pair your account. The command prints a one-time code and the bot username. In a **private**
+   chat with the bot, send exactly `/pair <code>`. The code has 8 characters, works once, lasts
+   5 minutes and allows 5 attempts; every `/pair` message uses an attempt, including one from a
+   group, a bot or a forward (those are refused). The binding (your user ID, chat ID and the
+   bot's ID) goes to the keyring as `telegram_owner_binding`, and a `telegram` connection is
+   registered in the database. `--replace` re-pairs.
+
+   ```powershell
+   uv run pa telegram pair --db <db> --owner <owner>
+   ```
+
+4. Run the bot until Ctrl-C. This is the interim runner until `pa run` (D3.7) absorbs it. It
+   long-polls (25 s), answers commands through the owner-channel loop and the `notify_owner`
+   effects path, and keeps the update offset in `<data_dir>\telegram\offset`:
+
+   ```powershell
+   uv run pa telegram run --db <db> --owner <owner>
+   uv run pa telegram status
+   ```
+
+   `status` shows whether a token and a binding exist, the bot username, the last poll time and
+   the offset. It shows the user and chat IDs masked to their last three digits.
+
+Facts to know:
+
+- **Not end-to-end encrypted.** Bot chats are cloud chats that Telegram can read. Set
+  `PA_TELEGRAM_MINIMAL_REPLIES=true` so `/tasks` and `/why` replies carry IDs, states and dates
+  only (no titles, no next actions). Approval requests and reminders are not minimised: they
+  carry the preview you need to decide. The default is off.
+- **Four Bot API methods only:** `getMe`, `getUpdates`, `sendMessage`, `deleteWebhook`. No
+  webhook, no listening port, no inline buttons, no formatting, link previews off. `run` and
+  `pair` call `deleteWebhook` once (without dropping pending updates) so `getUpdates` works.
+- **Only your account counts.** Messages from any other user, group, bot or channel are dropped
+  before their text is read and counted; forwarded, quoted and edited messages are never
+  commands (the same router rules as every channel).
+- **A reply is sent once.** A timeout after sending is `unknown` and is never resent; a refusal
+  by Telegram is `known_not_sent`. The Bot API cannot list what a bot sent, so an unknown
+  reply stays unknown.
+- **A command that cannot be handled gets no reply.** If handling a message fails with a typed
+  error the loop cannot turn into a reply, the run counts it (`errors N` when it stops) and
+  goes on; the chat stays silent for that message. Send `/status` to check, or use the CLI.
+- **Pairing code safety.** The code is compared before the chat is judged: if the right code
+  arrives in a group, from a bot, forwarded, quoted or edited, the code is burned and
+  `pa telegram pair` must be run again.
+- **Offset per bot.** `<data_dir>\telegram\offset` holds `<bot_id>:<update_id>`; an offset
+  left by another bot reads as 0.
+- **Revoking.** If the token leaks, revoke it with `@BotFather` (`/revoke`), then run
+  `pa telegram import-token` and `pa telegram pair --replace` again.
+
+Bot API fields this slice relies on, checked on 27 October 2026 against core.telegram.org/bots/api
+and context7 (`/websites/core_telegram_bots_api`): `getUpdates` `offset`, `timeout`, `limit`,
+`allowed_updates`, and that it fails while a webhook is set; `Update` `message` and
+`edited_message` (at most one per update); `Message` `message_id`, `date` (Unix time), `chat`
+(`id`, `type` of `private`, `group`, `supergroup` or `channel`), `from` (`id`, `is_bot`),
+`text`, `forward_origin`, `reply_to_message`, `external_reply`, `quote`, `caption`;
+`sendMessage` `chat_id`, `text` (1 to 4096 characters after entity parsing) and
+`link_preview_options` (`is_disabled`); `deleteWebhook`. Not found in the fetched pages and
+therefore taken from the documented response convention, with defensive parsing: the exact
+`sendMessage` return type text, `parameters.retry_after` on a 429, and the legacy `forward_from`
+(checked as a flag when present, ignored otherwise). The first live run should confirm these.
