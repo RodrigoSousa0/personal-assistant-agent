@@ -1,0 +1,997 @@
+"""D3.13 acceptance 1, 2, 3, 5 (adapter level), 6, 7 and 8: the Telegram Bot API client, token
+import, pairing, inbound mapping, outbound adapter, minimal replies and egress rules, all against
+`httpx.MockTransport`. No test reaches the network or uses a real token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import re
+import traceback
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from tests.integration.telegram_support import (
+    BOT_ID,
+    GROUP_ID,
+    OTHER_USER_ID,
+    TOKEN,
+    USER_ID,
+    USERNAME,
+    FakeTelegram,
+    failure,
+    memory_secrets,
+    message,
+    ok,
+    raise_error,
+    update,
+    user,
+)
+
+from pa.actions.adapters import KnownNotSent
+from pa.actions.policy import POLICY_REVISION, spec_for
+from pa.channel.notifications import notify_owner_payload
+from pa.channel.telegram import (
+    BINDING_KEY,
+    TOKEN_KEY,
+    DropReason,
+    PairingSession,
+    PairOutcome,
+    TelegramApiError,
+    TelegramBinding,
+    TelegramClient,
+    TelegramEnvironment,
+    TelegramFiles,
+    TelegramOwnerChannel,
+    TelegramSettings,
+    build_http_client,
+    fit_message,
+    map_update,
+    minimal_reply,
+    run_telegram_command,
+    telegram_connection_id,
+)
+from pa.core.clock import VirtualClock
+from pa.core.ids import ConnectionId, OwnerId
+from pa.core.models import ActionPayload, CapabilityId, ConnectionState, RuntimeMode
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import open_store
+from pa.ops.secrets import SecretStore
+
+NOW = datetime(2026, 10, 27, 9, 0, tzinfo=UTC)
+DATE = int(NOW.timestamp())
+OWNER = OwnerId("owner_a")
+BINDING = TelegramBinding(user_id=USER_ID, chat_id=USER_ID, bot_id=BOT_ID)
+CONN = telegram_connection_id(BOT_ID)
+
+
+def make_env(
+    tmp_path: Path, fake: FakeTelegram, secrets: SecretStore | None = None, **overrides: Any
+) -> TelegramEnvironment:
+    fields: dict[str, Any] = {
+        "data_dir": tmp_path / "data",
+        "mode": RuntimeMode.FIXTURE,
+        "secrets": secrets if secrets is not None else memory_secrets(),
+        "transport": fake.transport(),
+        "clock": VirtualClock(NOW),
+        "read_token": lambda _prompt: TOKEN,
+        "sleep": lambda _seconds: None,
+    }
+    fields.update(overrides)
+    return TelegramEnvironment(**fields)
+
+
+def client_for(fake: FakeTelegram, **kwargs: Any) -> TelegramClient:
+    return TelegramClient(TOKEN, transport=fake.transport(), **kwargs)
+
+
+def command(name: str, **fields: Any) -> argparse.Namespace:
+    return argparse.Namespace(telegram_command=name, **fields)
+
+
+def run(name: str, env: TelegramEnvironment, **fields: Any) -> tuple[int, list[str]]:
+    out: list[str] = []
+    code = run_telegram_command(command(name, **fields), out.append, env)
+    return code, out
+
+
+def everything_in(folder: Path) -> str:
+    return "".join(p.read_text(errors="replace") for p in folder.rglob("*") if p.is_file())
+
+
+# --- 1. token import, and no URL or token in any error, repr or log ----------------------------
+
+
+def test_a_bad_token_shape_is_refused_and_nothing_is_stored_or_called(tmp_path: Path) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    env = make_env(tmp_path, fake, secrets, read_token=lambda _p: "not-a-token")
+
+    code, out = run("import-token", env)
+
+    assert code == 1 and "not a Telegram bot token" in out[0]
+    assert secrets.get(TOKEN_KEY) is None and fake.calls == []
+    assert "not-a-token" not in "".join(out)
+
+
+def test_a_valid_token_is_checked_with_getme_stored_and_never_printed(tmp_path: Path) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    env = make_env(tmp_path, fake, secrets)
+
+    code, out = run("import-token", env)
+
+    assert code == 0 and out == [f"stored the token for @{USERNAME} in the keyring"]
+    assert secrets.get(TOKEN_KEY) == TOKEN
+    assert [name for name, _ in fake.calls] == ["getMe"]
+    assert TOKEN not in "".join(out) and TOKEN not in everything_in(tmp_path / "data")
+    assert TOKEN.split(":")[1] not in "".join(out)
+
+
+def test_a_rejected_token_is_not_stored(tmp_path: Path) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    fake.next["getMe"] = lambda _r: failure(401, f"Unauthorized {TOKEN}")
+    env = make_env(tmp_path, fake, secrets)
+
+    code, out = run("import-token", env)
+
+    assert code == 1 and secrets.get(TOKEN_KEY) is None
+    assert TOKEN not in "".join(out) and "Unauthorized" not in "".join(out)
+
+
+def _url_leaking_errors() -> list[tuple[str, Any]]:
+    """Failures whose own message holds the full request URL, token included."""
+    return [
+        ("connect", lambda r: httpx.ConnectError(f"cannot connect to {r.url}", request=r)),
+        ("read-timeout", lambda r: httpx.ReadTimeout(f"timed out at {r.url}", request=r)),
+        ("protocol", lambda r: httpx.RemoteProtocolError(f"bad reply from {r.url}", request=r)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("label", "factory"), _url_leaking_errors(), ids=[label for label, _ in _url_leaking_errors()]
+)
+def test_no_error_repr_traceback_or_log_holds_the_token_or_a_request_url(
+    label: str, factory: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = FakeTelegram()
+    fake.next["getMe"] = raise_error(factory)
+    client = client_for(fake)
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(TelegramApiError) as caught:
+        client.get_me()
+
+    error = caught.value
+    rendered = "".join(traceback.format_exception(error))
+    surfaces = [str(error), repr(error), rendered, repr(client), caplog.text, error.failure.message]
+    for surface in surfaces:
+        assert TOKEN not in surface and "/bot" not in surface and "api.telegram.org" not in surface
+    assert error.__cause__ is None and error.__context__ is None
+
+
+def test_a_successful_call_logs_no_request_line_even_at_info_level(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeTelegram()
+    client = client_for(fake)
+    caplog.set_level(logging.DEBUG, logger="httpx")
+    caplog.set_level(logging.DEBUG)
+
+    client.get_me()
+
+    assert TOKEN not in caplog.text and "api.telegram.org" not in caplog.text
+
+
+def test_a_401_whose_body_echoes_the_token_yields_fixed_text() -> None:
+    fake = FakeTelegram()
+    fake.next["getMe"] = lambda _r: failure(401, f"bad token {TOKEN} at /bot{TOKEN}/getMe")
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake).get_me()
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert TOKEN not in str(caught.value) and "bad token" not in str(caught.value)
+
+
+def test_client_construction_with_a_bad_token_names_no_value() -> None:
+    with pytest.raises(PaError) as caught:
+        TelegramClient("12345:short")
+    assert "12345" not in str(caught.value)
+
+
+# --- error mapping and the no-retry rule -------------------------------------------------------
+
+
+def test_errors_map_to_typed_categories_with_the_right_sent_flag() -> None:
+    cases: list[tuple[Any, ErrorCategory, bool]] = [
+        (lambda _r: failure(401), ErrorCategory.PERMISSION_DENIED, False),
+        (
+            lambda _r: httpx.Response(200, json={"ok": False, "error_code": 401}),
+            ErrorCategory.PERMISSION_DENIED,
+            False,
+        ),
+        (lambda _r: failure(429, retry_after=7), ErrorCategory.RATE_LIMITED, False),
+        (lambda _r: failure(400), ErrorCategory.INVALID_INPUT, False),
+        (lambda _r: failure(409), ErrorCategory.SOURCE_UNAVAILABLE, False),
+        (lambda _r: httpx.Response(502, text="<html>"), ErrorCategory.SOURCE_UNAVAILABLE, True),
+        (lambda _r: httpx.Response(200, text="not json"), ErrorCategory.SOURCE_UNAVAILABLE, True),
+        (
+            raise_error(lambda r: httpx.ConnectError("x", request=r)),
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            False,
+        ),
+        (
+            raise_error(lambda r: httpx.ReadTimeout("x", request=r)),
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            True,
+        ),
+    ]
+    for answer, category, maybe_sent in cases:
+        fake = FakeTelegram()
+        fake.next["getMe"] = answer
+        with pytest.raises(TelegramApiError) as caught:
+            client_for(fake).get_me()
+        assert caught.value.category is category
+        assert caught.value.maybe_sent is maybe_sent
+
+
+def test_a_429_reports_retry_after_and_the_client_never_sleeps_or_retries() -> None:
+    fake = FakeTelegram()
+    fake.next["getUpdates"] = lambda _r: failure(429, retry_after=7)
+
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake).get_updates(None, 0)
+
+    assert caught.value.retry_after == 7
+    assert fake.count("getUpdates") == 1
+
+
+@pytest.mark.parametrize("status", [500, 502])
+def test_one_http_call_per_operation_even_when_it_fails(status: int) -> None:
+    fake = FakeTelegram()
+    for method in ("getMe", "getUpdates", "sendMessage", "deleteWebhook"):
+        fake.next[method] = lambda _r, s=status: httpx.Response(s)
+    client = client_for(fake, owner_chat_id=USER_ID)
+    operations = [
+        lambda: client.get_me(),
+        lambda: client.get_updates(None, 0),
+        lambda: client.send_message(USER_ID, "hi"),
+        lambda: client.delete_webhook(),
+    ]
+    for operation in operations:
+        before = len(fake.requests)
+        with pytest.raises(TelegramApiError):
+            operation()
+        assert len(fake.requests) == before + 1
+
+
+def test_the_client_offers_only_the_four_allowed_methods() -> None:
+    fake = FakeTelegram()
+    client = client_for(fake, owner_chat_id=USER_ID)
+    with pytest.raises(TelegramApiError):
+        client._call("getFile", {}, read_timeout_s=1.0)  # pyright: ignore[reportPrivateUsage] - the guard is under test
+    client.get_me()
+    client.delete_webhook()
+    client.get_updates(5, 0)
+    client.send_message(USER_ID, "x")
+    assert fake.methods() == {"getMe", "deleteWebhook", "getUpdates", "sendMessage"}
+
+
+# --- 7. host allow-list, redirects, proxies ----------------------------------------------------
+
+
+def test_another_host_or_plain_http_is_refused_before_anything_is_sent() -> None:
+    fake = FakeTelegram()
+    http = build_http_client(fake.transport())
+    for url in (
+        "https://evil.example/bot/getMe",
+        "http://api.telegram.org/bot1/getMe",
+        "https://api.telegram.org.evil.example/x",
+        "https://api.telegram.org:8443/x",
+    ):
+        with pytest.raises(TelegramApiError) as caught:
+            http.post(url)
+        assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert fake.requests == []
+
+
+def test_a_redirect_is_not_followed() -> None:
+    fake = FakeTelegram()
+    fake.next["getMe"] = lambda _r: httpx.Response(
+        302, headers={"location": "https://evil.example/steal"}
+    )
+
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake).get_me()
+
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert len(fake.requests) == 1 and "evil.example" not in str(caught.value)
+
+
+def test_proxy_variables_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    assert build_http_client()._trust_env is False  # pyright: ignore[reportPrivateUsage] - no public accessor
+
+
+# --- 5. what is sent: plain text, previews off, the paired chat only ---------------------------
+
+
+def test_send_message_body_is_plain_text_with_previews_disabled() -> None:
+    fake = FakeTelegram()
+    client = client_for(fake, owner_chat_id=USER_ID)
+
+    sent = client.send_message(USER_ID, "see https://example.invalid/page")
+
+    body = fake.calls[-1][1]
+    assert body == {
+        "chat_id": USER_ID,
+        "text": "see https://example.invalid/page",
+        "link_preview_options": {"is_disabled": True},
+    }
+    assert "parse_mode" not in body and "reply_markup" not in body
+    assert sent.chat_id == USER_ID
+
+
+def test_the_client_refuses_any_chat_but_the_paired_one_without_a_request() -> None:
+    fake = FakeTelegram()
+    for chat in (OTHER_USER_ID, GROUP_ID):
+        with pytest.raises(TelegramApiError) as caught:
+            client_for(fake, owner_chat_id=USER_ID).send_message(chat, "x")
+        assert caught.value.maybe_sent is False
+    with pytest.raises(TelegramApiError):
+        client_for(fake).send_message(USER_ID, "x")  # unbound clients cannot send at all
+    assert fake.requests == []
+
+
+def test_a_reply_naming_another_chat_is_an_unknown_outcome() -> None:
+    fake = FakeTelegram()
+    fake.next["sendMessage"] = lambda _r: ok({"message_id": 1, "chat": {"id": 42}})
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake, owner_chat_id=USER_ID).send_message(USER_ID, "x")
+    assert caught.value.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH
+    assert caught.value.maybe_sent is True
+
+
+# --- 2. pairing --------------------------------------------------------------------------------
+
+
+def pair_text(code: str) -> str:
+    return f"/pair {code}"
+
+
+def pair_update(update_id: int, text: str, **kwargs: Any) -> dict[str, Any]:
+    return update(update_id, message(update_id, text, date=DATE, **kwargs))
+
+
+@pytest.fixture
+def clock() -> VirtualClock:
+    return VirtualClock(NOW)
+
+
+def test_the_right_code_from_the_private_chat_pairs(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+
+    assert session.offer(pair_update(1, pair_text("ABCD2345"))) is PairOutcome.PAIRED
+    assert session.paired == (USER_ID, USER_ID)
+
+
+def test_the_code_has_eight_characters_from_an_unambiguous_alphabet(clock: VirtualClock) -> None:
+    codes = {PairingSession(clock).code for _ in range(50)}
+    assert len(codes) > 40  # not constant
+    assert all(re.fullmatch(r"[A-HJ-NP-Z2-9]{8}", code) for code in codes)
+
+
+def test_a_wrong_code_is_refused_and_counts_an_attempt(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    assert session.offer(pair_update(1, pair_text("ZZZZ9999"))) is PairOutcome.WRONG_CODE
+    assert session.paired is None and session.attempts == 1
+
+
+def test_an_expired_code_is_refused(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    clock.advance(timedelta(minutes=5))
+    assert session.offer(pair_update(1, pair_text("ABCD2345"))) is PairOutcome.EXPIRED
+    assert session.paired is None
+
+
+def test_just_inside_five_minutes_still_pairs(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    clock.advance(timedelta(minutes=4, seconds=59))
+    assert session.offer(pair_update(1, pair_text("ABCD2345"))) is PairOutcome.PAIRED
+
+
+def test_the_sixth_attempt_is_refused_even_with_the_right_code(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    for n in range(5):
+        assert session.offer(pair_update(n, pair_text("WRONGCOD"))) is PairOutcome.WRONG_CODE
+
+    assert session.offer(pair_update(9, pair_text("ABCD2345"))) is PairOutcome.LOCKED
+    assert session.paired is None and session.finished
+
+
+def test_the_fifth_attempt_can_still_succeed(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    for n in range(4):
+        session.offer(pair_update(n, pair_text("WRONGCOD")))
+    assert session.offer(pair_update(9, pair_text("ABCD2345"))) is PairOutcome.PAIRED
+
+
+def test_the_right_code_from_a_group_chat_is_refused_and_uses_an_attempt(
+    clock: VirtualClock,
+) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    group = pair_update(
+        1, pair_text("ABCD2345"), chat_id=GROUP_ID, chat_type="supergroup", sender=user()
+    )
+
+    assert session.offer(group) is PairOutcome.REFUSED_NOT_PRIVATE
+    assert session.paired is None and session.attempts == 1
+
+
+def test_a_forwarded_or_quoting_pair_message_is_refused(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    forwarded = pair_update(1, pair_text("ABCD2345"), forward_origin={"type": "user"})
+    legacy = pair_update(2, pair_text("ABCD2345"), forward_from=user(OTHER_USER_ID))
+    quoting = pair_update(3, pair_text("ABCD2345"), reply_to_message={"message_id": 1})
+
+    outcomes = [session.offer(u) for u in (forwarded, legacy, quoting)]
+
+    assert outcomes == [PairOutcome.REFUSED_FORWARDED] * 3 and session.paired is None
+
+
+def test_a_bot_sender_is_refused(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    bot = pair_update(1, pair_text("ABCD2345"), sender=user(USER_ID, is_bot=True))
+    assert session.offer(bot) is PairOutcome.REFUSED_BOT and session.paired is None
+
+
+def test_the_code_is_single_use(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    assert session.offer(pair_update(1, pair_text("ABCD2345"))) is PairOutcome.PAIRED
+
+    again = pair_update(2, pair_text("ABCD2345"), sender=user(OTHER_USER_ID), chat_id=OTHER_USER_ID)
+
+    assert session.offer(again) is PairOutcome.USED
+    assert session.paired == (USER_ID, USER_ID)  # the first binding stands
+
+
+def test_an_edit_never_pairs_and_other_text_costs_no_attempt(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    edit = update(1, message(1, pair_text("ABCD2345"), date=DATE), edited=True)
+
+    assert session.offer(edit) is PairOutcome.IGNORED
+    assert session.offer(pair_update(2, "hello")) is PairOutcome.IGNORED
+    assert session.offer(pair_update(3, "/status")) is PairOutcome.IGNORED
+    assert session.attempts == 0 and session.paired is None
+
+
+def test_a_pair_message_with_extra_text_is_wrong_not_paired(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    for n, text in enumerate(["/pair ABCD2345 extra", "/pair  ABCD2345", "/pair abcd2345"]):
+        assert session.offer(pair_update(n, text)) is PairOutcome.WRONG_CODE
+    assert session.paired is None
+
+
+def test_the_session_repr_does_not_show_the_code(clock: VirtualClock) -> None:
+    assert "ABCD2345" not in repr(PairingSession(clock, code="ABCD2345"))
+
+
+# --- the pairing command: binding, connection, ignored noise, expiry ---------------------------
+
+
+def make_db(tmp_path: Path) -> Path:
+    path = tmp_path / "pa.db"
+    open_store(path).close()
+    return path
+
+
+def pairing_world(
+    tmp_path: Path, script: Any
+) -> tuple[FakeTelegram, TelegramEnvironment, SecretStore, Path, list[str]]:
+    """A paired-ready world: token imported, then `script(fake, code)` queues updates at the
+    first poll, once the code was shown."""
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(TOKEN_KEY, TOKEN)
+    env = make_env(tmp_path, fake, secrets)
+    shown: list[str] = []
+    state = {"update_id": 100, "polls": 0}
+
+    def on_poll(f: FakeTelegram) -> None:
+        state["polls"] += 1
+        code = shown[0] if shown else ""
+        script(f, code, state)
+
+    fake.on_poll = on_poll
+    return fake, env, secrets, make_db(tmp_path), shown
+
+
+def run_pair(
+    env: TelegramEnvironment, db: Path, shown: list[str], *, replace: bool = False
+) -> tuple[int, list[str]]:
+    out: list[str] = []
+
+    def emit(line: str) -> None:
+        out.append(line)
+        match = re.match(r"pairing code: (\S+)", line)
+        if match:
+            shown.append(match.group(1))
+
+    code = run_telegram_command(
+        command("pair", db=db, owner=str(OWNER), replace=replace), emit, env
+    )
+    return code, out
+
+
+def test_the_pairing_command_stores_the_binding_and_registers_the_connection(
+    tmp_path: Path,
+) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            stranger = message(
+                1,
+                pair_text(code),
+                date=DATE,
+                sender=user(OTHER_USER_ID),
+                chat_id=GROUP_ID,
+                chat_type="group",
+            )
+            fake.pending = [
+                update(101, stranger),
+                update(102, message(2, pair_text("WRONGCOD"), date=DATE)),
+                update(103, message(3, "just chatting", date=DATE)),
+                update(104, message(4, pair_text(code), date=DATE)),
+            ]
+
+    fake, env, secrets, db, shown = pairing_world(tmp_path, script)
+
+    code, out = run_pair(env, db, shown)
+
+    assert code == 0, out
+    assert TelegramBinding.from_json(secrets.get(BINDING_KEY) or "") == BINDING
+    with open_store(db) as store:
+        from pa.core.models import TrustedChannel, issue_trusted_context
+
+        ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+        connection = store.connections.get_connection(ctx, CONN)
+    assert connection is not None
+    assert connection.provider == "telegram" and connection.provider_principal == str(BOT_ID)
+    assert connection.state is ConnectionState.ACTIVE
+    assert TelegramFiles(env.data_dir).read_offset() == 104
+    assert fake.count("deleteWebhook") == 1 and fake.sent == []
+    shown = "".join(out)
+    assert str(USER_ID) not in shown and TOKEN not in shown
+
+
+def test_the_pairing_command_fails_with_fixed_text_when_the_attempts_run_out(
+    tmp_path: Path,
+) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            fake.pending = [
+                update(200 + n, message(n + 1, pair_text("WRONGCOD"), date=DATE)) for n in range(5)
+            ] + [update(210, message(9, pair_text(code), date=DATE))]
+
+    _fake, env, secrets, db, shown = pairing_world(tmp_path, script)
+
+    code, out = run_pair(env, db, shown)
+
+    assert code == 1 and "attempts were used" in out[-1]
+    assert secrets.get(BINDING_KEY) is None
+
+
+def test_the_pairing_command_fails_when_the_code_expires(tmp_path: Path) -> None:
+    clock = VirtualClock(NOW)
+
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        clock.advance(timedelta(minutes=3))  # each empty long poll takes three minutes
+
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(TOKEN_KEY, TOKEN)
+    env = make_env(tmp_path, fake, secrets, clock=clock)
+    fake.on_poll = lambda f: script(f, "", {})
+    db = make_db(tmp_path)
+
+    code, out = run_pair(env, db, [])
+
+    assert code == 1 and "expired" in out[-1]
+    assert secrets.get(BINDING_KEY) is None
+
+
+def test_pairing_again_needs_replace_and_replaces_the_binding(tmp_path: Path) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            who = user(OTHER_USER_ID)
+            fake.pending = [
+                update(
+                    300, message(1, pair_text(code), date=DATE, sender=who, chat_id=OTHER_USER_ID)
+                )
+            ]
+
+    fake, env, secrets, db, shown = pairing_world(tmp_path, script)
+    secrets.set(BINDING_KEY, BINDING.to_json())
+
+    refused_code, refused = run_pair(env, db, shown)
+    assert refused_code == 1 and "already paired" in refused[0]
+    assert fake.calls == []  # refused before any request
+
+    code, _ = run_pair(env, db, shown, replace=True)
+
+    assert code == 0
+    replaced = TelegramBinding.from_json(secrets.get(BINDING_KEY) or "")
+    assert replaced.user_id == OTHER_USER_ID
+
+
+def test_the_pairing_command_never_creates_a_database(tmp_path: Path) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(TOKEN_KEY, TOKEN)
+    env = make_env(tmp_path, fake, secrets)
+
+    code, out = run("pair", env, db=tmp_path / "missing.db", owner=str(OWNER), replace=False)
+
+    assert code == 1 and "nothing was created" in out[0]
+    assert not (tmp_path / "missing.db").exists()
+
+
+# --- 3. inbound mapping ------------------------------------------------------------------------
+
+
+class TextSpy(dict[str, Any]):
+    """A message that records whether anyone read its `text`."""
+
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        super().__init__(data)
+        self.text_reads = 0
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "text":
+            self.text_reads += 1
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == "text":
+            self.text_reads += 1
+        return super().get(key, default)
+
+
+def map_one(body: dict[str, Any], *, edited: bool = False) -> Any:
+    return map_update(update(7, body, edited=edited), BINDING, CONN)
+
+
+def test_the_paired_user_in_the_paired_chat_becomes_an_inbound_message() -> None:
+    mapped = map_one(message(42, "/status", date=DATE))
+
+    assert not isinstance(mapped, DropReason)
+    assert mapped.connection_id == CONN
+    assert mapped.provider_message_id == f"{USER_ID}:42" and mapped.chat_id == str(USER_ID)
+    assert mapped.sender_handle == str(USER_ID) and mapped.text == "/status"
+    assert mapped.sent_at == NOW and mapped.sent_at.tzinfo is not None
+    assert (mapped.forwarded, mapped.edited, mapped.from_me) == (False, False, False)
+    assert mapped.quoted_message_id is None and mapped.revision == "1"
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (message(1, "/status", date=DATE, sender=user(OTHER_USER_ID)), DropReason.WRONG_USER),
+        (
+            message(
+                1,
+                "/status",
+                date=DATE,
+                sender=user(OTHER_USER_ID),
+                chat_id=GROUP_ID,
+                chat_type="group",
+            ),
+            DropReason.NOT_PRIVATE,
+        ),
+        (message(1, "/status", date=DATE, chat_id=OTHER_USER_ID), DropReason.WRONG_CHAT),
+        (
+            message(1, "/status", date=DATE, sender=user(USER_ID, is_bot=True)),
+            DropReason.BOT_SENDER,
+        ),
+        (
+            message(1, "/status", date=DATE, chat_id=GROUP_ID, chat_type="supergroup"),
+            DropReason.NOT_PRIVATE,
+        ),
+        (
+            message(1, "/status", date=DATE, chat_id=GROUP_ID, chat_type="channel"),
+            DropReason.NOT_PRIVATE,
+        ),
+    ],
+)
+def test_anything_but_the_paired_user_and_chat_is_dropped_before_its_text_is_read(
+    body: dict[str, Any], reason: DropReason
+) -> None:
+    spy = TextSpy(body)
+
+    mapped = map_update({"update_id": 7, "message": spy}, BINDING, CONN)
+
+    assert mapped is reason
+    assert spy.text_reads == 0
+
+
+def test_a_message_without_a_sender_is_dropped_unread() -> None:
+    body = message(1, "/status", date=DATE)
+    del body["from"]
+    spy = TextSpy(body)
+    assert map_update({"update_id": 1, "message": spy}, BINDING, CONN) is DropReason.WRONG_USER
+    assert spy.text_reads == 0
+
+
+def test_flags_come_from_api_fields_only() -> None:
+    forwarded = map_one(message(1, "/status", date=DATE, forward_origin={"type": "user"}))
+    legacy = map_one(message(2, "/status", date=DATE, forward_from=user(OTHER_USER_ID)))
+    quoted = map_one(message(3, "/status", date=DATE, reply_to_message={"message_id": 77}))
+    external = map_one(message(4, "/status", date=DATE, external_reply={"origin": {}}))
+    edited = map_one(message(5, "/status", date=DATE, edit_date=DATE + 60), edited=True)
+    plain = map_one(
+        message(6, "forwarded quoted edited reply_to_message forward_origin", date=DATE)
+    )
+
+    assert forwarded.forwarded is True and legacy.forwarded is True
+    assert quoted.quoted_message_id == "77" and external.quoted_message_id == "unknown"
+    assert edited.edited is True and edited.revision == f"edit-{DATE + 60}"
+    assert edited.provider_message_id == f"{USER_ID}:5"
+    assert (plain.forwarded, plain.edited, plain.quoted_message_id) == (False, False, None)
+
+
+def test_captions_media_and_stickers_are_ignored() -> None:
+    assert map_one(message(1, None, date=DATE, caption="/status")) is DropReason.NO_TEXT
+    assert map_one(message(2, None, date=DATE, sticker={"file_id": "x"})) is DropReason.NO_TEXT
+    assert map_one(message(3, "", date=DATE)) is DropReason.NO_TEXT
+
+
+def test_malformed_updates_are_dropped_not_raised() -> None:
+    cases: list[dict[str, Any]] = [
+        {},
+        {"update_id": "7", "message": message(1, "x", date=DATE)},
+        {"update_id": 7, "callback_query": {}},
+        {"update_id": 7, "message": "text"},
+        {"update_id": 7, "message": {"chat": {"id": USER_ID, "type": "private"}}},
+        {"update_id": 7, "message": message(True, "x", date=DATE)},
+        {"update_id": 7, "message": message(1, "x", date=-1)},
+        {"update_id": 7, "message": message(1, "x", date=10**30)},
+    ]
+    for case in cases:
+        assert isinstance(map_update(case, BINDING, CONN), DropReason)
+
+
+def test_a_boolean_id_is_not_the_paired_id() -> None:
+    body = message(1, "/status", date=DATE, chat_id=1)
+    body["from"] = {"id": True, "is_bot": False}
+    paired = TelegramBinding(1, 1, 5)
+    assert map_update({"update_id": 7, "message": body}, paired, CONN) is DropReason.WRONG_USER
+
+
+def test_the_binding_rejects_unusable_ids() -> None:
+    for ids in [(0, 0, 1), (5, 6, 1), (-5, -5, 1), (5, 5, 0)]:
+        with pytest.raises(PaError):
+            TelegramBinding(*ids)
+    with pytest.raises(PaError):
+        TelegramBinding.from_json("{not json")
+    with pytest.raises(PaError):
+        TelegramBinding.from_json('{"user_id": true, "chat_id": 1, "bot_id": 2}')
+
+
+# --- 5. outbound adapter -----------------------------------------------------------------------
+
+
+def notice(
+    text: str, *, target: str = str(USER_ID), template: str = "owner_reply"
+) -> ActionPayload:
+    return notify_owner_payload(OWNER, target=target, text=text, template=template)
+
+
+def channel(fake: FakeTelegram, *, minimal: bool = False) -> TelegramOwnerChannel:
+    return TelegramOwnerChannel(
+        client_for(fake, owner_chat_id=USER_ID),
+        BINDING,
+        CONN,
+        VirtualClock(NOW),
+        minimal_replies=minimal,
+    )
+
+
+def test_the_adapter_sends_to_the_paired_chat_and_returns_the_provider_id() -> None:
+    fake = FakeTelegram()
+    adapter = channel(fake)
+
+    ack = adapter.execute(notice("Status"), "act_1")
+
+    assert fake.sent[0]["chat_id"] == USER_ID and fake.sent[0]["text"] == "Status"
+    assert ack.provider_reference == f"{USER_ID}:9001"
+    assert (ack.connection_id, ack.chat_id) == (str(CONN), str(USER_ID))
+    assert adapter.chat_id == str(USER_ID) and adapter.connection_id == str(CONN)
+
+
+def test_a_notice_for_another_target_or_capability_is_refused_unsent() -> None:
+    fake = FakeTelegram()
+    adapter = channel(fake)
+    wrong_target = notice("x", target=str(OTHER_USER_ID))
+    spec = spec_for(CapabilityId.CALENDAR_MOVE_EVENT)
+    other_capability = ActionPayload(
+        owner_id=OWNER,
+        capability=CapabilityId.CALENDAR_MOVE_EVENT,
+        capability_version=spec.capability_version,
+        payload_schema_version=spec.payload_schema_version,
+        target=str(USER_ID),
+        arguments={"text": "x"},
+        policy_revision=POLICY_REVISION,
+    )
+
+    for payload in (wrong_target, other_capability):
+        with pytest.raises(KnownNotSent):
+            adapter.execute(payload, "act_1")
+
+    assert fake.requests == []
+
+
+def test_a_telegram_refusal_is_known_not_sent_and_a_lost_answer_is_not() -> None:
+    fake = FakeTelegram()
+    adapter = channel(fake)
+    for answer in (
+        lambda _r: failure(400),
+        lambda _r: failure(429, retry_after=3),
+        raise_error(lambda r: httpx.ConnectError("x", request=r)),
+        lambda _r: failure(401),
+    ):
+        fake.next["sendMessage"] = answer
+        with pytest.raises(KnownNotSent):
+            adapter.execute(notice("x"), "act_1")
+
+    for answer in (
+        raise_error(lambda r: httpx.ReadTimeout("x", request=r)),
+        lambda _r: httpx.Response(502),
+        lambda _r: ok({"message_id": 1}),
+    ):
+        fake.next["sendMessage"] = answer
+        with pytest.raises(TelegramApiError) as caught:
+            adapter.execute(notice("x"), "act_1")
+        assert not isinstance(caught.value, KnownNotSent) and caught.value.maybe_sent
+
+
+def test_the_adapter_makes_one_http_call_per_send_even_when_it_fails() -> None:
+    fake = FakeTelegram()
+    adapter = channel(fake)
+    fake.next["sendMessage"] = raise_error(lambda r: httpx.ReadTimeout("x", request=r))
+
+    with pytest.raises(TelegramApiError):
+        adapter.execute(notice("x"), "act_1")
+
+    assert fake.count("sendMessage") == 1
+
+
+def test_a_payload_at_the_size_cap_fits_in_one_message() -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(notice("😀" * 2000), "act_1")  # 4000 UTF-16 units
+
+    assert len(fake.sent) == 1 and not fake.sent[0]["text"].endswith("[truncated]")
+
+
+def test_fit_message_counts_utf16_units() -> None:
+    assert fit_message("short") == "short"
+    emoji = "\U0001f600" * 3000  # 2 UTF-16 units each
+    cut = fit_message(emoji)
+    assert len(cut.encode("utf-16-le")) // 2 <= 4096 and cut.endswith("[truncated]")
+    assert fit_message("y" * 4096) == "y" * 4096
+
+
+# --- 6. minimal-reply mode ---------------------------------------------------------------------
+
+TASKS = "\n".join(
+    [
+        "Open tasks (2):",
+        "obl_aaa [active] Book flights to Faro for the family - due 2026-12-20 00:00 CET",
+        "obl_bbb [active] Pay the - due - dentist - due 2027-01-05 09:00 CET",
+        "+3 more",
+    ]
+)
+WHY = "\n".join(
+    [
+        "Obligation obl_aaa: active, revision 3",
+        "Evidence (1): evt_1 observed 2026-10-24 19:05 CEST",
+        "Next action: Ask the airline about the Faro fare",
+        "Pending actions: act_9 (awaiting_approval)",
+    ]
+)
+
+
+def test_minimal_mode_strips_titles_from_tasks_and_keeps_ids_states_and_dates() -> None:
+    reduced = minimal_reply(TASKS)
+
+    assert reduced.split("\n") == [
+        "Open tasks (2):",
+        "obl_aaa [active] due 2026-12-20 00:00 CET",
+        "obl_bbb [active] due 2027-01-05 09:00 CET",
+        "+3 more",
+    ]
+    for title_word in ("Book", "flights", "Faro", "dentist", "family"):
+        assert title_word not in reduced
+
+
+def test_minimal_mode_withholds_the_next_action_of_a_why_reply() -> None:
+    reduced = minimal_reply(WHY)
+
+    assert "Ask the airline" not in reduced and "Faro" not in reduced
+    assert "Next action: withheld" in reduced
+    assert "Obligation obl_aaa: active, revision 3" in reduced
+    assert "Evidence (1): evt_1 observed 2026-10-24 19:05 CEST" in reduced
+    assert "Pending actions: act_9 (awaiting_approval)" in reduced
+
+
+def test_minimal_mode_drops_a_line_it_cannot_parse_rather_than_sending_it() -> None:
+    odd = "Open tasks (1):\nobl_x some unexpected shape with a Title"
+    assert minimal_reply(odd) == "Open tasks (1):"
+
+
+def test_minimal_mode_leaves_other_replies_alone() -> None:
+    for text in (
+        "Status (fixture mode)\nJobs: 0 pending",
+        "Obligation not found.",
+        "No open tasks.",
+    ):
+        assert minimal_reply(text) == text
+
+
+def test_the_adapter_applies_minimal_mode_to_replies_only_and_only_when_on() -> None:
+    fake = FakeTelegram()
+
+    channel(fake, minimal=True).execute(notice(TASKS), "a1")
+    channel(fake, minimal=True).execute(notice(WHY), "a2")
+    channel(fake, minimal=True).execute(notice(TASKS, template="reminder"), "a3")
+    channel(fake, minimal=False).execute(notice(TASKS), "a4")
+
+    texts = [body["text"] for body in fake.sent]
+    assert "Faro" not in texts[0] and "Ask the airline" not in texts[1]
+    assert texts[2] == TASKS  # not a /tasks or /why reply: untouched
+    assert texts[3] == TASKS
+
+
+def test_the_setting_defaults_to_off_and_reads_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PA_TELEGRAM_MINIMAL_REPLIES", raising=False)
+    assert TelegramSettings().telegram_minimal_replies is False
+    monkeypatch.setenv("PA_TELEGRAM_MINIMAL_REPLIES", "true")
+    assert TelegramSettings().telegram_minimal_replies is True
+
+
+# --- status ------------------------------------------------------------------------------------
+
+
+def test_status_shows_presence_and_masked_ids_but_no_secret(tmp_path: Path) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    env = make_env(tmp_path, fake, secrets)
+
+    absent_code, absent = run("status", env)
+    secrets.set(TOKEN_KEY, TOKEN)
+    secrets.set(BINDING_KEY, BINDING.to_json())
+    files = TelegramFiles(env.data_dir)
+    files.write_bot_username(USERNAME)
+    files.write_last_poll(NOW)
+    files.write_offset(321)
+    present_code, present = run("status", env)
+
+    assert absent_code == 0 and absent[0] == "token: absent" and "binding: absent" in absent
+    assert present_code == 0
+    shown = "\n".join(present)
+    assert "token: present" in shown and f"@{USERNAME}" in shown and "offset: 321" in shown
+    assert str(USER_ID) not in shown and TOKEN not in shown
+    assert "last poll: 2026-10-27T09:00:00+00:00" in shown
+    assert fake.calls == []  # status makes no network call
+
+
+def test_commands_refuse_a_data_directory_inside_a_repository(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    env = make_env(tmp_path, FakeTelegram(), data_dir=repo / "data")
+
+    code, out = run("status", env)
+
+    assert code == 1 and "outside the repository" in out[0]
+
+
+def test_connection_id_is_derived_from_the_bot() -> None:
+    assert telegram_connection_id(BOT_ID) == ConnectionId(f"conn_telegram_{BOT_ID}")

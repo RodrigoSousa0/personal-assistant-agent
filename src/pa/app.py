@@ -24,6 +24,7 @@ from pa.channel.owner_router import (
     OwnerRouter,
     SourceContent,
 )
+from pa.channel.telegram import TelegramEnvironment, add_telegram_subcommands, run_telegram_command
 from pa.connectors.fixture_chat import load_fixture, normalise
 from pa.core.clock import ModelReplayClock, VirtualClock
 from pa.core.ids import OwnerId
@@ -133,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("scope_id", help="obligation or connection ID to release")
 
     add_owner_subcommands(commands)
+    add_telegram_subcommands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -446,6 +448,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return run_google_command(args, print)
     settings = Settings()
+    if args.command == "telegram":
+        return run_telegram_command(
+            args, print, TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode)
+        )
     if args.command == "whatsapp":
         from pa.connectors.neonize_bridge import run_whatsapp_pair_command
 
