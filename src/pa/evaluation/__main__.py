@@ -1,4 +1,4 @@
-"""`python -m pa.evaluation validate <dir>` and `python -m pa.evaluation dev-report <workdir>`."""
+"""`python -m pa.evaluation validate <dir>`, `dev-report <workdir>` and `run <workdir>`."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from pa.evaluation.manifest import (
     load_manifest_file,
 )
 from pa.evaluation.report import build_report, render_markdown
+from pa.evaluation.runner import add_run_arguments, run_from_arguments
 from pa.evaluation.splits import validate_splits
 from pa.evaluation.verifiers import verify_matrix
 
@@ -122,7 +123,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="a FrozenManifest JSON file; the cases are verified against it before any run",
     )
+    run = commands.add_parser(
+        "run", help="replay development cases through the real pipeline (no gold is read)"
+    )
+    add_run_arguments(run)
     args = parser.parse_args(argv)
+    if args.command == "run":
+        return run_from_arguments(args)
     try:
         if args.command == "validate":
             return validate(args.directory)
