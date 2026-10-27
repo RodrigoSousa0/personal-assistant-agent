@@ -119,6 +119,9 @@ DB_FILE_NAME = "pa.db"
 STATUS_FILE_SUFFIX = ".run-status.json"
 RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
 
+# Providers that are never a sync source. The Telegram connection is the control channel:
+# its messages are commands, so they must never be staged as source events.
+NON_SYNC_PROVIDERS = frozenset({"telegram"})
 DISCOVER_INTERVAL_S = 30.0  # how often new or re-activated connections are picked up
 MAX_SLEEP_S = 60.0  # a sync task re-reads its connection at least this often (pause, revoke)
 STALE_FAILURE_LIMIT = 5  # lost races in a row that count as a failed sync
@@ -323,6 +326,26 @@ def database_path(settings: Settings) -> Path:
     return base / DB_FILE_NAME
 
 
+def _require_database_under_data_dir(settings: Settings, db_path: Path) -> None:
+    """In personal mode the database must live under the data directory, because the storage
+    gate checked that directory and the deletion manifest is paired with it. `--db` elsewhere
+    would run on an unchecked volume. Fixture mode leaves the path free."""
+    if settings.mode is not RuntimeMode.PERSONAL:
+        return
+    try:
+        data_dir = settings.data_dir.expanduser().resolve()
+        target = db_path.expanduser().resolve()
+    except OSError:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "personal mode: the database path cannot be resolved"
+        ) from None
+    if data_dir not in target.parents:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "personal mode runs only a database under the data directory",
+        )
+
+
 def _require_admission(settings: Settings, guard: StorageGuard | None) -> None:
     """Personal mode runs only if `pa doctor`'s storage checks pass. Fixture mode runs none."""
     checks = check_admission(
@@ -356,6 +379,7 @@ def open_runtime_store(
 ) -> tuple[Store, ReapplyResult, bool]:
     """Steps 2-6 of the start-up order. Everything opened is registered on `stack`, so the
     store closes before the lock is released whatever fails later."""
+    _require_database_under_data_dir(settings, db_path)
     _require_admission(settings, parts.guard)
     take_instance_lock(stack, db_path)
     secrets = parts.secrets if parts.secrets is not None else open_windows_secret_store()
@@ -440,6 +464,12 @@ class Supervisor:
         self._triage: TriageDeps | None = None
         self._channel: OwnerChannelPort | None = None
         self._sync_tasks: set[ConnectionId] = set()
+        # Health and log labels: `provider:<ordinal>`, never the connection ID (for the Telegram
+        # control connection that ID carries the bot ID).
+        self._labels: dict[ConnectionId, str] = {}
+        self._ordinals: dict[str, int] = {}
+        self._sync_slots = anyio.Semaphore(settings.run_sync_concurrency)
+        self._rng = parts.rng if parts.rng is not None else random.Random()  # noqa: S311 - jitter only
         self._prepared = False
         self._reconcile_at: dict[str, tuple[datetime, float]] = {}
         self.startup: StartupReport | None = None
@@ -489,7 +519,12 @@ class Supervisor:
         if self._parts.triage is not None:
             self._triage = self._parts.triage(store)
         if self._parts.owner_channel is not None:
-            self._channel = self._parts.owner_channel(store)
+            try:
+                self._channel = self._parts.owner_channel(store)
+            except Exception as exc:  # a paused pairing or a keyring fault must not stop pa run
+                _LOG.warning("the owner channel could not be opened (%s)", type(exc).__name__)
+                self.health.fail("owner_channel", _detail(exc))
+                self._channel = None
             if self._channel is not None:
                 stack.callback(self._channel.close)
         self.health.set_state("running")
@@ -508,7 +543,7 @@ class Supervisor:
                 tg.start_soon(self._forever, "outbox", self._outbox_step)
                 tg.start_soon(self._forever, "owner_channel", self._poller_step)
                 tg.start_soon(self._forever, "prune", self._prune_step)
-            else:
+            elif not self.health.failing("owner_channel"):
                 self.health.note("owner_channel", "not configured")
             tg.start_soon(self._forever, "backup", self._backup_step)
             self.started.set()
@@ -579,7 +614,10 @@ class Supervisor:
             connection = store.connections.get_connection(ctx, connection_id)
             if connection is None or connection.state is not ConnectionState.ACTIVE:
                 continue
-            name = f"sync:{connection_id}"
+            if connection.provider in NON_SYNC_PROVIDERS:
+                continue
+            label = self._label(connection_id, connection.provider)
+            name = f"sync:{label}"
             try:
                 adapter = self._parts.registry.build(connection)
             except PaError as exc:
@@ -590,15 +628,50 @@ class Supervisor:
                 continue
             self.health.clear(name)
             self._sync_tasks.add(connection_id)
-            _need(self._tg).start_soon(self._sync_task, connection_id, connection.provider, adapter)
+            _need(self._tg).start_soon(
+                self._sync_task, connection_id, connection.provider, adapter, label
+            )
+        self.health.ok("sync")  # a transient discovery failure clears once one pass succeeds
         return DISCOVER_INTERVAL_S
 
-    async def _sync_task(
+    def _label(self, connection_id: ConnectionId, provider: str) -> str:
+        known = self._labels.get(connection_id)
+        if known is None:
+            self._ordinals[provider] = self._ordinals.get(provider, 0) + 1
+            known = self._labels[connection_id] = f"{provider}:{self._ordinals[provider]}"
+        return known
+
+    def _start_floor(
         self, connection_id: ConnectionId, provider: str, adapter: SourceAdapter
+    ) -> datetime | None:
+        """The earliest first run of a (re)started task: a seeded jitter so connections do not
+        all hit their providers together, and the persisted last attempt plus its interval, so a
+        flapping restart loop does not call a provider each time. A failing connection is held
+        by its stored `next_due_at`; a batch left staging resumes after the short retry delay."""
+        now = self._clock.now()
+        floor: datetime | None = None
+        jitter = self._settings.run_start_jitter_s
+        if jitter > 0:
+            floor = now + timedelta(seconds=self._rng.uniform(0, jitter))
+        fingerprint = adapter.query_fingerprint()
+        state = self.store.sync.get_sync_state(self._ctx, connection_id, fingerprint)
+        if state is not None and state.last_attempt_at and not state.consecutive_failures:
+            gap = (
+                timedelta(seconds=self._settings.run_retry_delay_s)
+                if self._batch_open(connection_id, fingerprint)
+                else self._parts.registry.interval(provider)
+            )
+            persisted = state.last_attempt_at + gap
+            floor = persisted if floor is None else max(floor, persisted)
+        return floor
+
+    async def _sync_task(
+        self, connection_id: ConnectionId, provider: str, adapter: SourceAdapter, label: str
     ) -> None:
         task = _SyncTask()
-        name = f"sync:{connection_id}"
+        name = f"sync:{label}"
         try:
+            task.not_before = self._start_floor(connection_id, provider, adapter)
             await self._forever(
                 name, lambda: self._sync_step(connection_id, provider, adapter, task, name)
             )
@@ -627,6 +700,21 @@ class Supervisor:
             return min((max(floors) - now).total_seconds(), MAX_SLEEP_S)
         if self._stopping:
             return None
+        # At most `run_sync_concurrency` slices run at once across connections.
+        async with self._sync_slots:
+            return await self._sync_run(connection_id, provider, adapter, task, name, fingerprint)
+
+    async def _sync_run(
+        self,
+        connection_id: ConnectionId,
+        provider: str,
+        adapter: SourceAdapter,
+        task: _SyncTask,
+        name: str,
+        fingerprint: str,
+    ) -> float | None:
+        ctx = self._ctx
+        now = self._clock.now()
         interval = self._parts.registry.interval(provider)
         retry = timedelta(seconds=self._settings.run_retry_delay_s)
         runner = _need(self._runner)
@@ -681,14 +769,15 @@ class Supervisor:
         record: bool = False,
         detail: str | None = None,
     ) -> None:
+        # Whatever the category, wait at least the retry delay: if recording the failure fails
+        # too, the stored backoff is missing and this floor is all that prevents a hot loop.
+        task.not_before = now + retry
         if category is ErrorCategory.STALE_REVISION:
             task.stale += 1
-            task.not_before = now + retry
             if task.stale >= STALE_FAILURE_LIMIT:
                 record = True  # a persistent lost race is a failure for backoff
         else:
             task.stale = 0
-            task.not_before = None  # the repository's `next_due_at` carries the backoff
         if record:
             try:
                 self.store.sync.record_sync_failure(
@@ -697,7 +786,7 @@ class Supervisor:
                     fingerprint,
                     now,
                     category,
-                    self._parts.rng if self._parts.rng is not None else random.Random(),  # noqa: S311 - jitter only
+                    self._rng,
                 )
             except Exception:  # health bookkeeping must not end the task
                 _LOG.warning("could not record the sync failure")

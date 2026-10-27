@@ -388,8 +388,10 @@ therefore taken from the documented response convention, with defensive parsing:
 will sync on its own" for the last). It reads its owner from `PA_RUN_OWNER` (or `--owner`) and its
 database from `PA_DATA_DIR` and `PA_MODE` (or `--db`); `PA_RUN_*` settings tune the intervals.
 
-Start-up order: settings; personal mode refused unless `pa doctor`'s storage checks pass (before
-anything is touched); the instance lock; the store opened with the deletion manifest;
+Start-up order: settings; in personal mode a `--db` outside the data directory is refused (the
+storage gate and the manifest key belong to that directory), then personal mode is refused unless
+`pa doctor`'s storage checks pass (both before anything is touched; fixture mode leaves `--db`
+free); the instance lock; the store opened with the deletion manifest;
 `synchronise_on_open` (the manifest is applied before the identity check and before any loop);
 `verify_identity` (a restored or copied database enters recovery: sync keeps running, notices
 pause); stranded specialist claims retired and in-flight dispatches made `unknown`.
@@ -403,7 +405,15 @@ What runs:
   staging resumes after `PA_RUN_RETRY_DELAY_S` (5 s, at most 50 slices in a row). Five lost races
   (`stale_revision`) in a row are recorded as a failure, so the stored exponential backoff applies.
   The connection and its state are re-read before every run; a paused, revoked or forgotten
-  connection stops its task, and a re-activated one is picked up within 30 s.
+  connection stops its task, and a re-activated one is picked up within 30 s. A failed run waits
+  at least the retry delay even when its failure could not be recorded, so a store fault cannot
+  turn a provider outage into a hot loop. A (re)started task waits a seeded random
+  0 to `PA_RUN_START_JITTER_S` (10 s) and never runs before its persisted last attempt plus the
+  base interval (or plus the retry delay when a batch was left staging), so a restart loop does
+  not call a provider each time; at most `PA_RUN_SYNC_CONCURRENCY` (2) slices run at once. The
+  Telegram control connection is never a sync source, so owner commands cannot become source
+  events. Health lines name a source `provider:<ordinal>`, never its connection ID (the Telegram
+  one carries the bot ID).
 - **Triage**, one job at a time, sleeping when none is due.
 - **Reminders and notices** every 30 s through the Outbox; an `unknown` action is never sent again
   and is only reconciled from exactly one matching provider record, asked again with a doubling
@@ -427,7 +437,32 @@ at an `await`, never inside a write transaction, so a cancelled sync slice publi
 the next run resumes its staged batch. Blocking calls (Telegram HTTP, a backup, a notice send) run
 in worker threads and cannot be interrupted: a stop waits for the one in flight.
 
-Not built yet (owner steps or later slices): a real provider adapter in the source registry (the
-Gmail, Calendar and WhatsApp slots exist; a connection with no adapter is shown as "no adapter is
-configured"), a Windows service or autostart, and a first real run on the owner's machine.
+If building the owner channel fails at start (a paused pairing, a keyring error), `pa run` goes on
+without it and shows `owner_channel: failing (<category>)`.
+
 `pa sync --now <connection>` runs one foreground pass and needs the same adapter.
+
+### Not built yet, and known limits (owner steps or later slices)
+
+- **A real provider adapter** in the source registry. The Gmail, Calendar and WhatsApp slots
+  exist; a connection with no adapter is shown as "no adapter is configured". The WhatsApp bridge
+  is not yet a `SourceAdapter` for `SyncRunner`.
+- **Restart behaviour.** A restart runs nothing before the persisted last attempt plus the
+  interval, and resumes a staged batch after the retry delay. There is no catch-up of a missed
+  schedule beyond that, and `reapply_retractions` at start-up lands with D3.12.
+- **The per-message prune** in `OwnerChannelLoop.process` (`channel/inbound.py`) still runs on
+  every message; it is to be removed at integration so the supervisor's periodic prune is the
+  only one.
+- **The triage linker.** `pa run` wires `ObligationService` as the linker. Before any live use
+  it needs `FactPublishingLinker` with a confirmed owner alias (and an owner entity for
+  `/correct`).
+- **`/status`** does not yet print the run health lines (a change in `channel/commands.py`).
+- **A stale run-status file after a crash.** `<database>.run-status.json` keeps `state: running`
+  if the process dies. A reader must check the instance lock (`instance_lock` fails while `pa run`
+  is alive) before believing it.
+- **Other writers that bypass the lock:** `pa telegram run`, the owner CLI verbs (`pa inbox`,
+  `pa approve`, ...) and `pa backup create` open the database without the instance lock. Do not
+  run them against a database `pa run` has open until they take it too.
+- **The wrong-account check** (a connection re-consented under another account) is wired with
+  D2.9, not here.
+- **A Windows service or autostart** and a first real run on the owner's machine (owner steps).

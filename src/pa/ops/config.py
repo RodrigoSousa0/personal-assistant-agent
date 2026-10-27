@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-from pydantic import Field, PositiveFloat, PositiveInt, field_validator
+from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pa.core.models import RuntimeMode
@@ -87,6 +87,14 @@ class Settings(BaseSettings):
         default=5,
         description="Wait before a sync run resumes a batch that is still staging, or retries "
         "after a lost race.",
+    )
+    run_start_jitter_s: NonNegativeInt = Field(
+        default=10,
+        description="A (re)started sync task waits a random 0 to this many seconds before its "
+        "first run, so connections do not all call their providers together.",
+    )
+    run_sync_concurrency: PositiveInt = Field(
+        default=2, description="Sync slices that may run at once across connections."
     )
     run_outbox_tick_s: PositiveInt = Field(
         default=30, description="Reminder delivery and reconcile pass."

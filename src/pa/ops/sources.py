@@ -39,8 +39,9 @@ def requires_secrets(
 ) -> SourceFactory:
     """Wrap `factory` so it builds only while every named secret is present in the keyring.
 
-    The secret values are never read here, only their presence, so a missing token reads as
-    "not configured" instead of a failure at start-up."""
+    Presence is tested with `SecretStore.get`, which reads the value and discards it at once:
+    nothing is kept, logged or passed on, and a missing token reads as "not configured" instead
+    of a failure at start-up. (`SecretStore` has no presence-only call.)"""
     wanted = tuple(names)
 
     def gated(connection: Connection) -> SourceAdapter | None:

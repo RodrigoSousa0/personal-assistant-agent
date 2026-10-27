@@ -13,12 +13,13 @@ import heapq
 import json
 import random
 import signal
+import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import anyio.lowlevel
@@ -28,8 +29,11 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 import pa.ops.runtime as runtime_module
+from pa import app
 from pa.actions.adapters import FakeOwnerChannel
+from pa.agents.runtime import NextStepService
 from pa.app import build_parser, main
+from pa.channel.notifications import deliver_due_reminders
 from pa.channel.telegram import TelegramApiError, TelegramClient
 from pa.connectors.fake_provider import FakeItem, FakePage, FakeProvider
 from pa.connectors.sync import SyncRunner
@@ -55,6 +59,7 @@ from pa.core.models import (
 from pa.core.ports import SourceAdapter
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store, open_store
+from pa.db.sync import SyncRepository
 from pa.ops.backup import create_backup, instance_lock, list_backups, restore_backup, verify_backup
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import MANIFEST_FILE_NAME, open_deletion_manifest
@@ -78,6 +83,7 @@ from tests.integration.d6_support import (
     CONTROL_CHAT,
     CONTROL_CONN,
     OWNER_HANDLE,
+    ProcessDied,
     World,
     build_world,
     count,
@@ -85,6 +91,11 @@ from tests.integration.d6_support import (
 )
 from tests.integration.d6_support import OWNER as WORLD_OWNER
 from tests.integration.telegram_support import failure, memory_secrets
+from tests.integration.test_assistant_workflows import NOW as WORKFLOW_NOW
+from tests.integration.test_assistant_workflows import handoff, scripted_model
+from tests.integration.test_assistant_workflows import seed as workflow_seed
+from tests.integration.test_specialist_claim_recovery import claim_rows, strand
+from tests.integration.test_specialist_claim_recovery import owner_ctx as claim_ctx
 
 OWNER = OwnerId("owner_run")
 START = datetime(2026, 10, 26, 9, tzinfo=UTC)
@@ -150,6 +161,7 @@ def settings_for(tmp_path: Path, **overrides: Any) -> Settings:
         "data_dir": tmp_path / "data",
         "run_owner": str(OWNER),
         "run_shutdown_grace_s": 0.3,
+        "run_start_jitter_s": 0,  # tests that want a jitter ask for it
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
@@ -351,7 +363,7 @@ def guard(tmp_path: Path, *, encrypted: bool) -> StorageGuard:
 async def test_personal_mode_without_the_storage_gate_is_refused_before_the_lock_is_taken(
     tmp_path: Path,
 ) -> None:
-    rig = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, db=tmp_path / "personal" / "pa.db")
+    rig = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, db=tmp_path / "data" / "personal" / "pa.db")
     rig.parts.guard = guard(tmp_path, encrypted=False)
 
     # The lock is held elsewhere as well: the gate must answer first.
@@ -361,7 +373,7 @@ async def test_personal_mode_without_the_storage_gate_is_refused_before_the_lock
     assert refused.value.category is ErrorCategory.PERMISSION_DENIED
     assert "personal mode refused" in str(refused.value)
 
-    fresh = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, db=tmp_path / "other" / "pa.db")
+    fresh = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, db=tmp_path / "data" / "other" / "pa.db")
     fresh.parts.guard = guard(tmp_path, encrypted=False)
     with pytest.raises(PaError):
         await fresh.supervisor().run()
@@ -370,7 +382,7 @@ async def test_personal_mode_without_the_storage_gate_is_refused_before_the_lock
 
 @pytest.mark.anyio
 async def test_personal_mode_starts_when_every_storage_check_passes(tmp_path: Path) -> None:
-    rig = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, db=tmp_path / "personal" / "pa.db")
+    rig = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, db=tmp_path / "data" / "personal" / "pa.db")
     rig.parts.guard = guard(tmp_path, encrypted=True)
     async with running(rig.supervisor()) as sup:
         assert sup.startup is not None
@@ -456,7 +468,8 @@ async def test_start_up_applies_the_deletion_manifest_before_any_loop_starts(
     sup = rig.supervisor()
     box["sup"] = sup
     async with running(sup):
-        await rig.vt.settle()
+        # The seeding run was at START, so the restart floor holds the first fetch five minutes.
+        await rig.vt.run_for(timedelta(minutes=6))
         assert sup.startup is not None and sup.startup.events_erased == 1
         assert sup.store.events.get_body(CTX, event.event_id) is None
 
@@ -483,7 +496,7 @@ async def test_two_connections_sync_on_their_own_schedules_and_a_failing_one_bac
 
     async with running(rig.supervisor()) as sup:
         await vt.run_for(HOUR)
-        failing_line = [line for line in sup.health.status_lines() if "conn_bad" in line]
+        failing_line = [line for line in sup.health.status_lines() if "fake_mail:1" in line]
         state = sync_state(sup, bad, "conn_bad")
 
     # The healthy connection ran on its own 5-minute schedule, undisturbed by the other.
@@ -527,7 +540,7 @@ async def test_a_paused_connection_stops_and_state_is_rechecked_before_every_run
 
         assert paused_calls == 3  # woke, re-read the state, stopped without a call
         assert kept_calls >= 8
-        assert not any("conn_pause" in line for line in sup.health.status_lines())
+        assert not any("fake_mail:2" in line for line in sup.health.status_lines())
 
         # Resuming it brings the task back at the next discovery (state is re-read there too).
         sup.store.connections.set_connection_state(
@@ -541,7 +554,7 @@ async def test_a_paused_connection_stops_and_state_is_rechecked_before_every_run
 @pytest.mark.parametrize(
     ("name", "interval_s"), [("gmail", 300), ("google_calendar", 600), ("whatsapp", 60)]
 )
-async def test_a_success_that_published_nothing_never_runs_faster_than_the_base_interval(
+async def test_an_empty_publication_never_runs_faster_than_the_base_interval(
     tmp_path: Path, name: str, interval_s: int
 ) -> None:
     db = tmp_path / "pa.db"
@@ -659,7 +672,7 @@ async def test_a_connection_with_no_adapter_is_reported_and_does_not_stop_the_re
         lines = sup.health.status_lines()
 
     assert len(times.at) >= 4
-    assert any("conn_orphan" in line and "no adapter" in line for line in lines)
+    assert any("gmail:1" in line and "no adapter" in line for line in lines)
 
 
 # --- acceptance 5: triage, one job at a time --------------------------------------------------
@@ -819,7 +832,8 @@ async def test_a_409_conflict_is_visible_in_the_status_lines(tmp_path: Path) -> 
 
     assert any("owner_channel" in ln and "409 conflict" in ln for ln in lines)
     status = read_run_status(rig.db)
-    assert status is not None and any("409 conflict" in line for line in status["lines"])  # type: ignore[attr-defined]
+    assert status is not None
+    assert any("409 conflict" in line for line in cast("list[str]", status["lines"]))
     assert channel.polls >= 2
 
 
@@ -1062,7 +1076,9 @@ async def test_shutdown_during_a_slice_publishes_nothing_frees_the_lock_and_a_re
     resumed = SteppedAdapter()
     rig2 = make_rig(tmp_path, {"conn_step": resumed}, db=db)
     async with running(rig2.supervisor()) as sup2:
-        await rig2.vt.settle()
+        # The restart floor: the batch was left staging at the first start, so it resumes after
+        # the short retry delay, not at once.
+        await rig2.vt.run_for(timedelta(seconds=10))
         events = sup2.store.events.list_events(sup2.ctx)
 
     assert resumed.pages == ["p2"]  # it resumed the batch, not refetched the first page
@@ -1222,3 +1238,375 @@ def test_health_lines_carry_categories_and_class_names_only(tmp_path: Path) -> N
     assert health.status_lines() == ("triage: not configured",)
     written = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
     assert written["lines"] == ["triage: not configured"]
+
+
+# --- review round: S1 the database path, S2 the control channel and labels ----------------------
+
+
+def adopt(rig: Rig, vt: VirtualTime) -> None:
+    """Make `rig` use `vt` (adapters built from `vt` need the same clock the supervisor has)."""
+    rig.vt = vt
+    rig.parts.clock, rig.parts.sleep = vt.clock, vt.sleep
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("relative", [False, True])
+async def test_personal_mode_refuses_a_database_outside_the_data_directory_and_creates_nothing(
+    tmp_path: Path, relative: bool
+) -> None:
+    outside = tmp_path / "elsewhere"
+    # `..` must not smuggle a path out of the data directory.
+    db = (
+        tmp_path / "data" / "inside" / ".." / ".." / "elsewhere" / "pa.db"
+        if relative
+        else outside / "pa.db"
+    )
+    rig = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, db=db)
+    rig.parts.guard = guard(tmp_path, encrypted=True)  # the gate would pass: the path is the issue
+    said: list[str] = []
+
+    with pytest.raises(PaError) as refused:
+        await rig.supervisor().run()
+    code = await sync_now(
+        rig.settings, rig.parts, OWNER, ConnectionId("conn_x"), said.append, db_path=db
+    )
+
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+    assert "under the data directory" in str(refused.value)
+    assert code == 1 and "under the data directory" in said[0]
+    assert not outside.exists()  # no lock file, no database, no folder
+
+
+@pytest.mark.anyio
+async def test_fixture_mode_leaves_the_database_path_free(tmp_path: Path) -> None:
+    db = tmp_path / "anywhere" / "pa.db"  # not under data_dir
+    fresh(db.parent)
+    seed(db)
+    async with running(make_rig(tmp_path, db=db).supervisor()) as sup:
+        assert sup.startup is not None
+
+
+@pytest.mark.anyio
+async def test_the_control_channel_is_never_a_sync_candidate_and_no_connection_id_is_shown(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "pa.db"
+    bot_connection = "conn_telegram_123456789"  # the real one carries the bot ID
+    seed(db, (bot_connection, "telegram"), ("conn_mail", "fake_mail"), ("conn_orphan", "gmail"))
+    vt = VirtualTime()
+    control, control_times = provider(vt, name="telegram", query="control")
+    mail, mail_times = provider(
+        vt, query="mail", fail_with=PaError(ErrorCategory.SOURCE_UNAVAILABLE, "down")
+    )
+    rig = make_rig(
+        tmp_path,
+        {bot_connection: control, "conn_mail": mail},
+        providers=("telegram", "fake_mail"),
+        db=db,
+    )
+    adopt(rig, vt)
+
+    async with running(rig.supervisor()) as sup:
+        await vt.run_for(timedelta(minutes=30))
+        lines = sup.health.status_lines()
+
+    # Even with a factory registered for it, the control chat is never staged as a source:
+    # owner commands can never become source events.
+    assert control_times.at == []
+    assert not any("telegram" in line for line in lines)
+    assert len(mail_times.at) >= 3 and len(lines) >= 2  # the others were reported
+    written = (tmp_path / "pa.db.run-status.json").read_text(encoding="utf-8")
+    assert "conn_" not in written and "123456789" not in written
+    assert any(line.startswith("sync:fake_mail:1") for line in lines)
+    assert any(line.startswith("sync:gmail:1") for line in lines)
+    assert not any("conn_" in line for line in lines)
+
+
+# --- review round: R1 start-up recovery -----------------------------------------------------
+
+
+class DiesInsideTheCall(FakeOwnerChannel):
+    """The process dies inside the provider call; with `accepted`, after the provider logged it."""
+
+    accepted = False
+
+    def execute(self, payload: Any, correlation: str) -> Any:
+        if self.accepted:
+            super().execute(payload, correlation)
+        raise ProcessDied
+
+
+def stranded_dispatch(tmp_path: Path, *, accepted: bool) -> tuple[Rig, DiesInsideTheCall]:
+    """A database whose reminder was claimed and sent (or not) when the process died."""
+    world = build_world(tmp_path)
+    dying = DiesInsideTheCall(CONTROL_CONN, CONTROL_CHAT, world.clock, owner_handle=OWNER_HANDLE)
+    dying.accepted = accepted
+    with pytest.raises(ProcessDied):
+        deliver_due_reminders(world.ctx, world.store, dying, world.clock, "worker_dead")
+    assert rows(world.store, "SELECT state FROM actions")[0][0] == "dispatching"
+    world.store.close()
+    # The dead worker's lease has expired by the time the new process starts.
+    rig = make_rig(
+        tmp_path,
+        db=tmp_path / "pa.db",
+        channel=FakeChannel(dying),
+        start=world.clock.now() + timedelta(minutes=6),
+    )
+    return rig, dying
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_in_flight_at_a_crash_becomes_unknown_at_start_and_is_never_resent(
+    tmp_path: Path,
+) -> None:
+    rig, dying = stranded_dispatch(tmp_path, accepted=False)
+
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        assert sup.startup is not None and sup.startup.attempts_made_unknown == 1
+        await rig.vt.run_for(timedelta(minutes=20))  # many ticks and reconcile asks
+        (action,) = rows(sup.store, "SELECT state FROM actions")
+        used = count(sup.store, "dispatch_attempts")
+
+    assert action["state"] == "unknown"  # the provider has no record: never a guess
+    assert dying.log == [] and used == 1  # nothing was sent from here
+
+
+@pytest.mark.anyio
+async def test_an_accepted_dispatch_in_flight_at_a_crash_is_reconciled_not_resent(
+    tmp_path: Path,
+) -> None:
+    rig, dying = stranded_dispatch(tmp_path, accepted=True)  # the provider has the message
+
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        assert sup.startup is not None and sup.startup.attempts_made_unknown == 1
+        await rig.vt.run_for(timedelta(minutes=5))
+        (action,) = rows(sup.store, "SELECT state FROM actions")
+        used = count(sup.store, "dispatch_attempts")
+
+    assert len(dying.log) == 1  # the one message from before the crash, no second one
+    assert action["state"] == "confirmed" and used == 1
+
+
+@pytest.mark.anyio
+async def test_a_specialist_claim_stranded_by_a_crash_is_retired_at_start(tmp_path: Path) -> None:
+    path = tmp_path / "specialist.db"
+    await workflow_seed(path)
+    with open_store(path) as store:
+        service = NextStepService(store, VirtualClock(WORKFLOW_NOW), scripted_model([]))
+        strand(service, store, claim_ctx(), handoff(store))
+        assert claim_rows(store) == [("deadline", "pending", None)]
+    rig = make_rig(tmp_path, db=path, start=WORKFLOW_NOW)
+
+    async with running(rig.supervisor(app.FIXTURE_OWNER)) as sup:
+        assert sup.startup is not None and sup.startup.specialist_claims_retired == 1
+        assert claim_rows(sup.store) == [("deadline", "invalidated", None)]
+
+
+# --- review round: R2 owner-channel factory, R3 discovery health ---------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_failing_owner_channel_factory_does_not_stop_pa_run(tmp_path: Path) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_mail", "fake_mail"))
+    vt = VirtualTime()
+    mail, times = provider(vt)
+    rig = make_rig(tmp_path, {"conn_mail": mail}, db=db)
+    adopt(rig, vt)
+
+    def paused(store: Store) -> FakeChannel:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the Telegram connection is not active")
+
+    rig.parts.owner_channel = paused
+
+    async with running(rig.supervisor()) as sup:
+        await vt.run_for(timedelta(minutes=20))
+        lines = sup.health.status_lines()
+
+    assert len(times.at) >= 4  # sync ran
+    assert any(line.startswith("owner_channel: failing (permission_denied") for line in lines)
+    assert not any("not configured" in line and "owner_channel" in line for line in lines)
+
+
+@pytest.mark.anyio
+async def test_a_transient_discovery_failure_clears_on_the_next_good_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_orphan", "gmail"))  # no adapter, so every pass looks the connection up
+    rig = make_rig(tmp_path, db=db)
+
+    async with running(rig.supervisor()) as sup:
+        await rig.vt.settle()
+        real = sup.store.connections.get_connection
+        failures = {"left": 1}
+
+        def flaky(ctx: TrustedContext, connection_id: ConnectionId) -> Connection | None:
+            if failures["left"]:
+                failures["left"] -= 1
+                raise sqlite3.OperationalError("database is locked")
+            return real(ctx, connection_id)
+
+        monkeypatch.setattr(sup.store.connections, "get_connection", flaky)
+        await rig.vt.run_for(timedelta(seconds=30.5))  # the pass at +30 s fails
+        failing = [x for x in sup.health.status_lines() if x.startswith("sync: failing")]
+        assert failing and "OperationalError" in failing[0]
+        await rig.vt.run_for(timedelta(seconds=3))  # retried after the 1 s backoff
+        assert not any(x.startswith("sync: ") for x in sup.health.status_lines())
+
+
+# --- review round: R4 failure floor, R5 restart floor, R6 jitter and concurrency ----------------
+
+
+@pytest.mark.anyio
+async def test_a_failure_whose_bookkeeping_did_not_persist_cannot_hot_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_down", "fake_mail"))
+    vt = VirtualTime()
+    down, times = provider(
+        vt, fail_with=PaError(ErrorCategory.SOURCE_UNAVAILABLE, "provider is down")
+    )
+    rig = make_rig(tmp_path, {"conn_down": down}, db=db)
+    adopt(rig, vt)
+
+    def lost(*args: Any, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(SyncRepository, "record_sync_failure", lost)  # no stored backoff
+
+    async with running(rig.supervisor()):
+        await vt.run_for(timedelta(seconds=60))
+
+    assert 10 <= len(times.at) <= 13  # the retry-delay floor alone: one try every 5 s
+    assert min(times.gaps()) >= 5
+
+
+@pytest.mark.anyio
+async def test_a_restart_does_not_call_the_provider_before_the_last_attempt_plus_the_interval(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_flap", "fake_mail"))
+    with open_store(db) as store:  # the previous process ran at START and published
+        before, _ = provider(VirtualTime())
+        runner = SyncRunner(store.sync, store.jobs)
+        await runner.run_once(CTX, before, ConnectionId("conn_flap"), START)
+    vt = VirtualTime(START + timedelta(minutes=1))  # the process was restarted a minute later
+    flap, times = provider(vt)
+    rig = make_rig(tmp_path, {"conn_flap": flap}, db=db)
+    adopt(rig, vt)
+
+    async with running(rig.supervisor()):
+        await vt.run_for(timedelta(minutes=10))
+
+    assert times.at[0] == START + timedelta(minutes=5)  # not at the restart
+
+
+@pytest.mark.anyio
+async def test_a_restart_resumes_a_staging_batch_after_the_short_delay_not_the_interval(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_big", "fake_mail"))
+    pages: dict[str | None, FakePage | CursorExpired] = {}
+    for n in range(12):
+        key = None if n == 0 else f"p{n}"
+        nxt = f"p{n + 1}" if n < 11 else None
+        pages[key] = FakePage(
+            (FakeItem(f"m{n}", f"item {n}"),), next_page=nxt, final_token="tok" if n == 11 else None
+        )
+    with open_store(db) as store:  # a first process fetched one slice, then died
+        first, _ = provider(VirtualTime(), pages)
+        runner = SyncRunner(store.sync, store.jobs)
+        assert await runner.run_once(CTX, first, ConnectionId("conn_big"), START) is None
+    vt = VirtualTime(START + timedelta(seconds=1))
+    resumed, times = provider(vt, pages)
+    rig = make_rig(tmp_path, {"conn_big": resumed}, db=db)
+    adopt(rig, vt)
+
+    async with running(rig.supervisor()):
+        await vt.run_for(timedelta(seconds=30))
+
+    assert times.at[0] == START + timedelta(seconds=5)
+
+
+def fresh(folder: Path) -> Path:
+    folder.mkdir(parents=True)
+    return folder
+
+
+async def first_call_offsets(tmp_path: Path, jitter: int) -> list[float]:
+    fresh(tmp_path)
+    db = tmp_path / "pa.db"
+    ids = ("conn_a", "conn_b", "conn_c")
+    seed(db, *((i, "fake_mail") for i in ids))
+    vt = VirtualTime()
+    found = {i: provider(vt, query=i) for i in ids}
+    rig = make_rig(tmp_path, {i: found[i][0] for i in ids}, db=db, run_start_jitter_s=jitter)
+    adopt(rig, vt)
+    async with running(rig.supervisor()):
+        await vt.run_for(timedelta(seconds=jitter + 1))
+    return [(found[i][1].at[0] - START).total_seconds() for i in ids]
+
+
+@pytest.mark.anyio
+async def test_connections_start_with_a_seeded_jitter_so_they_do_not_call_together(
+    tmp_path: Path,
+) -> None:
+    first = await first_call_offsets(tmp_path / "one", 30)
+    again = await first_call_offsets(tmp_path / "two", 30)
+
+    assert all(0 <= offset <= 30 for offset in first)
+    assert len(set(first)) == 3  # spread out, not simultaneous
+    assert first == again  # a seeded generator: the same run twice gives the same schedule
+
+
+class CountingAdapter:
+    """Counts how many slices run at the same time across all instances sharing `peak`."""
+
+    provider = "fake_mail"
+
+    def __init__(self, name: str, peak: dict[str, int]) -> None:
+        self._name = name
+        self._peak = peak
+        self.calls = 0
+
+    def query_fingerprint(self) -> str:
+        return payload_hash({"provider": "fake_mail", "query": self._name})
+
+    async def fetch_page(
+        self, batch: SyncBatch, token: str | None, page: str | None
+    ) -> ProviderPage | CursorExpired:
+        self.calls += 1
+        self._peak["active"] += 1
+        self._peak["peak"] = max(self._peak["peak"], self._peak["active"])
+        for _ in range(5):  # a real suspension: others would interleave here if allowed
+            await anyio.lowlevel.checkpoint()
+        self._peak["active"] -= 1
+        return ProviderPage(items=(), final_token="tok")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("cap", "expected_peak"), [(2, 2), (1, 1), (5, 5)])
+async def test_sync_slices_run_under_a_concurrency_cap_across_connections(
+    tmp_path: Path, cap: int, expected_peak: int
+) -> None:
+    db = tmp_path / "pa.db"
+    ids = [f"conn_{n}" for n in range(5)]
+    seed(db, *((i, "fake_mail") for i in ids))
+    peak = {"active": 0, "peak": 0}
+    adapters = {i: CountingAdapter(i, peak) for i in ids}
+    rig = make_rig(tmp_path, adapters, db=db, run_sync_concurrency=cap)
+
+    async with running(rig.supervisor()):
+        await rig.vt.run_for(timedelta(seconds=40))
+
+    assert all(a.calls == 1 for a in adapters.values())  # every connection did sync
+    assert peak["peak"] == expected_peak
+
+
+def test_the_default_concurrency_cap_is_two_and_the_jitter_is_ten_seconds() -> None:
+    plain = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    assert (plain.run_sync_concurrency, plain.run_start_jitter_s) == (2, 10)
