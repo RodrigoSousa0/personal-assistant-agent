@@ -23,6 +23,7 @@ class RoleName(StrEnum):
     ORCHESTRATOR = "orchestrator"
     SPECIALIST = "specialist"
     SKILL_AUTHOR = "skill_author"
+    LABELLER = "labeller"
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +85,16 @@ SKILL_AUTHOR = RoleCard(
     request_limit=1,
     tool_calls_limit=0,
 )
+LABELLER = RoleCard(
+    role=RoleName.LABELLER,
+    purpose="Tool-free matching of offered page elements to record or form slots (D5.6b).",
+    prompt_version="workflow-labeller-v1",
+    thinking=False,
+    max_output_tokens=384,
+    request_limit=1,
+    tool_calls_limit=0,
+)
 
 ROLE_CARDS: dict[RoleName, RoleCard] = {
-    card.role: card for card in (TRIAGE, ORCHESTRATOR, SPECIALIST, SKILL_AUTHOR)
+    card.role: card for card in (TRIAGE, ORCHESTRATOR, SPECIALIST, SKILL_AUTHOR, LABELLER)
 }

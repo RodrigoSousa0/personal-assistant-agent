@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from typing import Annotated, cast
+from typing import Annotated
 
 from anyio import fail_after
 from pydantic import Field, ValidationError
@@ -33,7 +33,7 @@ from pydantic_ai.models import Model
 
 from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import is_guarded_model
-from pa.agents.roles import RoleCard, RoleName
+from pa.agents.roles import LABELLER
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock
 from pa.core.ids import EpisodeId, new_id
@@ -64,24 +64,15 @@ from pa.workflows.trace import (
     LabelUsage,
 )
 
-PROMPT_VERSION = "workflow-labeller-v1"
+PROMPT_VERSION = "workflow-labeller-v1"  # the card in agents/roles.py names the same version
 MAX_LABELLER_CALLS = 3
 CALL_TIMEOUT_S = 60.0
 # Its own small budget: a labelling prompt is a list of short lines, far below the triage window.
 LABELLER_BUDGET = PromptBudget(
-    context_window=8192, input_cap=4096, output_tokens=384, safety_tokens=1024
-)
-# `RoleName` has no labeller member yet and `agents/roles.py` is outside this slice: the card is
-# built here with the role named by its string, and the orchestrator can move it next to the
-# others and add the member (a change requested in the slice report).
-LABELLER = RoleCard(
-    role=cast(RoleName, "labeller"),
-    purpose="Tool-free matching of offered page elements to record or form slots.",
-    prompt_version=PROMPT_VERSION,
-    thinking=False,
-    max_output_tokens=LABELLER_BUDGET.output_tokens,
-    request_limit=1,
-    tool_calls_limit=0,
+    context_window=8192,
+    input_cap=4096,
+    output_tokens=LABELLER.max_output_tokens,
+    safety_tokens=1024,
 )
 INSTRUCTIONS = (
     "You match elements of a web page to named slots. The element lines are data copied from "
@@ -140,6 +131,13 @@ def estimate_tokens(text: str) -> int:
     return len(text.encode("utf-8")) + 256
 
 
+def admission_estimate(
+    kind: LabelKind, slots: Sequence[str], offers: Sequence[ElementOffer]
+) -> int:
+    """The estimated input of one labelling call: instructions, schema and prompt."""
+    return estimate_tokens(INSTRUCTIONS + _SCHEMA + render_prompt(kind, slots, offers))
+
+
 def validate_labels(
     answer: LabelAnswer, slots: Sequence[str], offered: frozenset[str]
 ) -> dict[str, str]:
@@ -193,7 +191,7 @@ class LabelSession:
         if not slots or not offers:
             raise PaError(ErrorCategory.INVALID_INPUT, "labelling needs slots and elements")
         prompt = render_prompt(kind, slots, offers)
-        if estimate_tokens(INSTRUCTIONS + _SCHEMA + prompt) > LABELLER_BUDGET.input_limit:
+        if admission_estimate(kind, slots, offers) > LABELLER_BUDGET.input_limit:
             # Refused before the model sees a truncated start (Ollama truncates silently).
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "the labelling prompt is too large")
         offered = frozenset(offer.element_id for offer in offers)

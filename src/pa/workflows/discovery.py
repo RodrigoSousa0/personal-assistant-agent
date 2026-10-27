@@ -47,9 +47,9 @@ from pa.workflows.distill import (
     save_next_version,
 )
 
-# Private by name, shared on purpose: discovery must read a row exactly as replay will, so a
-# binding that validates here validates there. The interpreter is not edited by this slice.
-from pa.workflows.interpreter import _read_row
+# Shared with replay on purpose: discovery must read a row exactly as replay will, so a binding
+# that validates here validates there.
+from pa.workflows.interpreter import read_row
 from pa.workflows.model import (
     FLIGHT_FIELDS,
     ClickStep,
@@ -419,7 +419,7 @@ class DiscoveryRunner:
             if total > 16:
                 raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "too many result rows")
             for index in range(total):
-                raw, _ = await _read_row(rows.nth(index), bindings, browser.step_timeout_ms)
+                raw, _ = await read_row(rows.nth(index), bindings, browser.step_timeout_ms)
                 try:
                     build_flight_option(raw, observed_at=self._clock.now(), page_url=page.url)
                     valid += 1
