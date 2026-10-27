@@ -54,8 +54,8 @@ MAX_TRIGGER_BYTES = 4096
 @dataclass(frozen=True, slots=True)
 class RetrievalProvenance:
     """How a context's history evidence was selected: the retrieval profile that ran, and for
-    `hybrid` whether the result was the full fusion. Content-free. `ContextTrace` is a shared core
-    contract without a field for this, so it travels beside the built context."""
+    `hybrid` whether the result was the full fusion. Content-free. The profile is also recorded on
+    `ContextTrace.retrieval_profile`; the degraded reasons travel only here."""
 
     profile: RetrievalProfile
     degraded_reasons: tuple[str, ...] = ()
@@ -228,7 +228,12 @@ class ContextBuilder:
             raise PaError(ErrorCategory.STALE_REVISION, "context changed during selection")
         built = BuiltContext(
             selection=ContextSelection.model_validate(selection.model_dump()),
-            trace=origins.model_copy(update={"truncated": selection.truncated}),
+            trace=origins.model_copy(
+                update={
+                    "truncated": selection.truncated,
+                    "retrieval_profile": provenance.profile.value,
+                }
+            ),
         )
         return built, provenance
 

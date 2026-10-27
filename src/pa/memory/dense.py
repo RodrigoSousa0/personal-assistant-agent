@@ -53,6 +53,8 @@ MAX_EMBED_PER_CALL = 500
 MAX_DIMENSION = 8192
 OLLAMA_KEEP_ALIVE = "5m"
 OLLAMA_TIMEOUT_S = 30.0
+OLLAMA_QUERY_TIMEOUT_S = 5.0
+BREAKER_SECONDS = 60.0
 
 Matrix = NDArray[np.float32]
 
@@ -196,14 +198,16 @@ class OllamaEmbedder:
         model: str = DEFAULT_EMBEDDING_MODEL,
         *,
         timeout_s: float = OLLAMA_TIMEOUT_S,
+        query_timeout_s: float = OLLAMA_QUERY_TIMEOUT_S,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not _is_loopback(parts.hostname or ""):
             raise PaError(ErrorCategory.INVALID_INPUT, "the embedding server must be on loopback")
-        if not model.strip() or timeout_s <= 0:
+        if not model.strip() or timeout_s <= 0 or query_timeout_s <= 0:
             raise PaError(ErrorCategory.INVALID_INPUT, "embedding model or timeout is invalid")
         self._model = model
+        self._query_timeout = query_timeout_s
         scheme_label, query_prefix, document_prefix = _PREFIXES.get(
             model.split(":")[0], (_NO_PREFIX_SCHEME, "", "")
         )
@@ -227,7 +231,7 @@ class OllamaEmbedder:
         digest = self._digest()
         if digest not in self._dimensions:
             # One probe per digest: the dimension is a fact about the installed model.
-            probe = self._embed([self._document_prefix + "dimension probe"])
+            probe = self._embed([self._document_prefix + "dimension probe"], self._query_timeout)
             self._dimensions[digest] = int(probe.shape[1])
         return EmbedderIdentity(self._model, digest, self._dimensions[digest], self._scheme)
 
@@ -235,11 +239,11 @@ class OllamaEmbedder:
         return self._embed([self._document_prefix + text for text in texts])
 
     def embed_query(self, text: str) -> Matrix:
-        return self._embed([self._query_prefix + text])[0]
+        return self._embed([self._query_prefix + text], self._query_timeout)[0]
 
     def _digest(self) -> str:
         try:
-            response = self._client.get("/api/tags")
+            response = self._client.get("/api/tags", timeout=self._query_timeout)
             response.raise_for_status()
             models = response.json().get("models", [])
         except (httpx.HTTPError, ValueError, AttributeError):
@@ -256,7 +260,7 @@ class OllamaEmbedder:
                     return digest
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding model is not installed")
 
-    def _embed(self, inputs: list[str]) -> Matrix:
+    def _embed(self, inputs: list[str], timeout: float | None = None) -> Matrix:
         try:
             response = self._client.post(
                 "/api/embed",
@@ -267,6 +271,8 @@ class OllamaEmbedder:
                     "truncate": False,
                     "keep_alive": OLLAMA_KEEP_ALIVE,
                 },
+                # The client's own (index-time) timeout unless a search is waiting.
+                timeout=self._client.timeout if timeout is None else timeout,
             )
             response.raise_for_status()
             embeddings = response.json()["embeddings"]
@@ -383,26 +389,48 @@ class DenseIndex:
         *,
         clock: Clock | None = None,
         chunker_version: int = CHUNKER_VERSION,
+        breaker_seconds: float = BREAKER_SECONDS,
     ) -> None:
         self.store = store
         self._embedder = embedder
         self.clock = clock or SystemClock()
         self.chunker_version = chunker_version
+        self._breaker_seconds = breaker_seconds
+        self._open_until: float | None = None
 
     @property
     def embedder(self) -> Embedder:
         return self._embedder
 
+    # --- circuit breaker ----------------------------------------------------------------
+
+    @property
+    def circuit_open(self) -> bool:
+        """True for `breaker_seconds` after an embedder failure: the embedder is not called at
+        all in that time, by a search or by indexing, so a stopped Ollama costs one timeout, not
+        one per query. The first call after the window tries it again."""
+        return self._open_until is not None and self.clock.monotonic() < self._open_until
+
+    def _trip(self) -> None:
+        self._open_until = self.clock.monotonic() + self._breaker_seconds
+
+    def _recovered(self) -> None:
+        self._open_until = None
+
     # --- query side ---------------------------------------------------------------------
 
     def embed_query(self, text: str) -> QueryVector:
-        """Embed a query, outside any transaction. Raises `PaError` on any embedder failure,
-        including a malformed vector, so the caller can degrade."""
+        """Embed a query, outside any transaction. Raises `PaError` on any embedder failure
+        (including a malformed vector, and an open circuit) so the caller can degrade."""
+        if self.circuit_open:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding is paused after a failure")
         try:
             identity = self._embedder.identity()
             vector = unit_rows(self._embedder.embed_query(text), identity.dimension, 1)[0]
         except _EMBEDDER_FAILURES as exc:
+            self._trip()
             raise _unavailable(exc) from None
+        self._recovered()
         return QueryVector(identity, vector)
 
     # --- index side ---------------------------------------------------------------------
@@ -411,9 +439,12 @@ class DenseIndex:
         """Embed up to `limit` of the owner's chunks that lack a vector in the generation of the
         current embedder, in batches of 50, then mark the generation complete (and delete the
         owner's other generations) when nothing is left."""
+        if self.circuit_open:
+            return EmbedReport(0, self._pending_count(ctx, None), None, False, False)
         try:
             identity = self._embedder.identity()
         except _EMBEDDER_FAILURES:
+            self._trip()
             return EmbedReport(0, self._pending_count(ctx, None), None, False, False)
         embedded = 0
         available = True
@@ -432,8 +463,10 @@ class DenseIndex:
                     len(batch),
                 )
             except _EMBEDDER_FAILURES:
+                self._trip()
                 available = False
                 break
+            self._recovered()
             generation, written = self._write(ctx, identity, batch, vectors)
             embedded += written
         pending = self._pending_count(ctx, generation)

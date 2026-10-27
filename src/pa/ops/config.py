@@ -135,6 +135,19 @@ class Settings(BaseSettings):
         "degraded.",
     )
 
+    embedding_model: str = Field(
+        default="nomic-embed-text",
+        min_length=1,
+        description="Ollama embedding model for the dense lane. A different model (or a "
+        "re-pulled one) starts a new index generation and is rebuilt lazily.",
+    )
+    embed_query_timeout_s: PositiveFloat = Field(
+        default=5.0,
+        description="Timeout of the embedding calls a search waits on (the digest check, the "
+        "dimension probe and the query vector). Document embedding at index time keeps its "
+        "own, longer timeout. After a failure the dense lane is skipped for 60 seconds.",
+    )
+
     @field_validator("ollama_url")
     @classmethod
     def _normalise_ollama_url(cls, value: str) -> str:

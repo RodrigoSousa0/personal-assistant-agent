@@ -89,6 +89,9 @@ class LabelledQuery:
     kind: QueryKind
     question: str
     relevant: tuple[str, ...]  # document keys
+    # What the trusted caller passes as exact IDs. A query's own words never pin anything except an
+    # issued event or obligation ID, so an exact-ID query carries its ID here, as a request would.
+    exact_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,7 +449,12 @@ def synthetic_queries() -> tuple[LabelledQuery, ...]:
         ) -> None:
             queries.append(
                 LabelledQuery(
-                    f"q_{slug}_{kind.value}", Corpus.PERSONAL, kind, question, (target.key,)
+                    f"q_{slug}_{kind.value}",
+                    Corpus.PERSONAL,
+                    kind,
+                    question,
+                    (target.key,),
+                    (target.source_ref,) if kind is QueryKind.EXACT_ID else (),
                 )
             )
 
@@ -469,6 +477,7 @@ def synthetic_queries() -> tuple[LabelledQuery, ...]:
                     kind,
                     question,
                     (target.key,),
+                    (target.source_ref,) if kind is QueryKind.EXACT_ID else (),
                 )
             )
     return tuple(queries)
@@ -710,7 +719,9 @@ def lexical_search(synthetic: SyntheticIndex) -> Callable[[LabelledQuery], list[
 
 def hybrid_search(synthetic: SyntheticIndex) -> Callable[[LabelledQuery], list[str]]:
     def search(query: LabelledQuery) -> list[str]:
-        found = synthetic.index.hybrid_search(synthetic.ctx, _chunk_query(query))
+        found = synthetic.index.hybrid_search(
+            synthetic.ctx, _chunk_query(query), exact_ids=query.exact_ids
+        )
         return [synthetic.doc_of[h.event_id or h.source_ref] for h in found.hits]
 
     return search

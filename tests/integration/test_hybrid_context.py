@@ -18,9 +18,16 @@ from pa.agents.context_builder import ContextBuilder, RetrievalProvenance
 from pa.core.canonical import canonical_json
 from pa.core.clock import VirtualClock
 from pa.core.ids import EventId
-from pa.core.models import ContextCondition, ContextRequest, EventKind, IndexStatus
+from pa.core.models import (
+    ContextCondition,
+    ContextRequest,
+    ContextTrace,
+    EventKind,
+    IndexStatus,
+    RetrievalQuery,
+)
 from pa.core.results import ErrorCategory, PaError
-from pa.memory.chunk_index import ChunkIndex
+from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
 from pa.memory.dense import FakeEmbedder
 from pa.ops.config import RetrievalProfile
 from tests.integration.test_dense_lane import (
@@ -237,7 +244,10 @@ def test_a_request_with_only_exact_ids_is_answered_by_the_lexical_read_and_recor
         ctx(), asked
     )
 
-    assert hybrid.model_dump_json() == reference.model_dump_json()
+    assert hybrid.selection.model_dump_json() == reference.selection.model_dump_json()
+    # Only the recorded profile differs between the two traces.
+    assert hybrid.trace.retrieval_profile == "hybrid"
+    assert hybrid.trace.model_copy(update={"retrieval_profile": "lexical"}) == reference.trace
     assert provenance == RetrievalProvenance(profile=RetrievalProfile.HYBRID)
 
 
@@ -319,5 +329,137 @@ def test_the_retrieval_profile_setting_defaults_to_lexical_and_refuses_anything_
     monkeypatch.setenv("PA_RETRIEVAL_PROFILE", "hybrid")
     assert make().retrieval_profile is RetrievalProfile.HYBRID
     monkeypatch.setenv("PA_RETRIEVAL_PROFILE", "dense")
+    with pytest.raises(ValidationError):
+        make()
+
+
+# --- coverage: eligible against indexed ---------------------------------------------------------
+
+
+def test_hybrid_evidence_is_incomplete_while_eligible_events_lack_chunks_or_vectors(
+    w: World,
+) -> None:
+    seed_trip(w)
+    retriever = HybridEvidenceRetriever(w.store, w.index)
+    asked = RetrievalQuery(connection_ids=(CHAT,), cutoff=LATER, query="flight december")
+
+    full = retriever.search(ctx(), asked)
+    assert (full.eligible_count, full.indexed_count) == (3, 3)
+    assert full.index_status is IndexStatus.COMPLETE
+
+    late = w.event("Outra nota sobre o voo", observed=T0 + timedelta(hours=1))
+    unindexed = retriever.search(ctx(), asked)
+    assert (unindexed.eligible_count, unindexed.indexed_count) == (4, 3)
+    assert unindexed.index_status is IndexStatus.INCOMPLETE
+
+    w.indexed(late)  # chunked, but no vector yet: still not reachable by the dense lane
+    unembedded = retriever.search(ctx(), asked)
+    assert (unembedded.eligible_count, unembedded.indexed_count) == (4, 3)
+    assert unembedded.index_status is IndexStatus.INCOMPLETE
+
+    w.embed()
+    done = retriever.search(ctx(), asked)
+    assert (done.eligible_count, done.indexed_count) == (4, 4)
+    assert done.index_status is IndexStatus.COMPLETE
+
+
+def test_the_builder_reports_incomplete_history_when_the_index_is_behind(w: World) -> None:
+    trigger, _, _ = seed_trip(w)
+    w.event("Mais uma nota", observed=T0 + timedelta(hours=1))  # never indexed
+
+    built = builder(w, RetrievalProfile.HYBRID).build(ctx(), request(trigger, "flight december"))
+
+    assert built.history_index_status is IndexStatus.INCOMPLETE
+
+
+# --- pins from a query ------------------------------------------------------------------------
+
+
+def test_a_crafted_history_query_pins_at_most_two_chunks_and_the_builder_records_it(
+    w: World,
+) -> None:
+    named = [EventId("evt_" + f"{n:08x}" * 4) for n in range(1, 6)]
+    for n, event_id in enumerate(named):
+        w.event(f"nota de enchimento {n}", event_id=event_id, observed=T0 + timedelta(minutes=n))
+    trigger = w.event("Vamos tratar disso?", observed=T0 + timedelta(hours=3))
+    w.indexed(trigger, *named)
+    w.embed()
+    crafted = "voo " + " ".join(named) + " msg_1 msg_2 offer_3"
+    assert len(crafted) <= 256
+
+    built, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(
+        ctx(), request(trigger, crafted)
+    )
+
+    assert provenance.pinned_chunks == 2
+    assert [e.evidence.source_event_id for e in built.selection.history[:2]] == named[:2]
+    assert len(built.selection.history) <= 8
+
+
+# --- a long history query ---------------------------------------------------------------------
+
+
+def test_a_long_history_query_degrades_hybrid_and_is_still_refused_by_lexical(w: World) -> None:
+    trigger, target, _ = seed_trip(w)
+    long_query = "tenho de reservar o voo para dezembro natal em familia"  # ten distinct words
+
+    built, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(
+        ctx(), request(trigger, long_query)
+    )
+
+    assert built.selection.history[0].evidence.source_event_id == target
+    assert provenance.degraded_reasons == ("lexical_query_truncated",)
+    with pytest.raises(PaError) as caught:
+        builder(w, RetrievalProfile.LEXICAL).build(ctx(), request(trigger, long_query))
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+# --- the trace field ------------------------------------------------------------------------
+
+
+def test_the_context_trace_records_the_retrieval_profile_that_selected_the_history(
+    w: World,
+) -> None:
+    trigger, _, _ = seed_trip(w)
+    asked = request(trigger, "flight december")
+
+    hybrid = builder(w, RetrievalProfile.HYBRID).build_with_trace(ctx(), asked)
+    lexical = builder(w, RetrievalProfile.LEXICAL).build_with_trace(ctx(), asked)
+    plain = ContextBuilder(w.store, VirtualClock(LATER + timedelta(hours=1))).build_with_trace(
+        ctx(), asked
+    )
+
+    assert hybrid.trace.retrieval_profile == "hybrid"
+    assert lexical.trace.retrieval_profile == "lexical"
+    assert plain.trace.retrieval_profile == "lexical"
+    assert ContextTrace().retrieval_profile is None
+    with pytest.raises(ValueError):
+        ContextTrace(retrieval_profile="x" * 33)
+
+
+# --- settings -------------------------------------------------------------------------------
+
+
+def test_the_embedding_model_and_query_timeout_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic import ValidationError
+
+    from pa.memory.dense import DEFAULT_EMBEDDING_MODEL
+    from pa.ops.config import Settings
+
+    def make() -> Settings:
+        return Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only pydantic-settings argument
+
+    defaults = make()
+    assert defaults.embedding_model == DEFAULT_EMBEDDING_MODEL == "nomic-embed-text"
+    assert defaults.embed_query_timeout_s == 5.0
+    monkeypatch.setenv("PA_EMBEDDING_MODEL", "mxbai-embed-large")
+    monkeypatch.setenv("PA_EMBED_QUERY_TIMEOUT_S", "2.5")
+    changed = make()
+    assert (changed.embedding_model, changed.embed_query_timeout_s) == ("mxbai-embed-large", 2.5)
+    monkeypatch.setenv("PA_EMBED_QUERY_TIMEOUT_S", "0")
+    with pytest.raises(ValidationError):
+        make()
+    monkeypatch.setenv("PA_EMBED_QUERY_TIMEOUT_S", "5")
+    monkeypatch.setenv("PA_EMBEDDING_MODEL", "")
     with pytest.raises(ValidationError):
         make()

@@ -30,7 +30,7 @@ from pa.evaluation.retrieval_eval import (
     synthetic_queries,
     write_ragas_jsonl,
 )
-from pa.memory.dense import DEFAULT_EMBEDDING_MODEL, OllamaEmbedder
+from pa.memory.dense import OllamaEmbedder
 from pa.ops.config import Settings
 
 pytestmark = pytest.mark.local_model
@@ -38,11 +38,15 @@ pytestmark = pytest.mark.local_model
 
 def test_real_embedder_recall_for_both_profiles(tmp_path: Path) -> None:
     settings = Settings()
-    embedder = OllamaEmbedder(settings.ollama_url, DEFAULT_EMBEDDING_MODEL)
+    embedder = OllamaEmbedder(
+        settings.ollama_url,
+        settings.embedding_model,
+        query_timeout_s=settings.embed_query_timeout_s,
+    )
     try:
         identity = embedder.identity()
     except PaError as exc:
-        pytest.fail(f"{DEFAULT_EMBEDDING_MODEL} is not available on {settings.ollama_url}: {exc}")
+        pytest.fail(f"{settings.embedding_model} is not available on {settings.ollama_url}: {exc}")
     assert identity.dimension > 0 and identity.digest
 
     with open_store(tmp_path / "eval.db") as store:

@@ -22,6 +22,7 @@ import pytest
 from numpy.typing import NDArray
 
 from pa.core.canonical import content_hash
+from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
@@ -144,9 +145,10 @@ class World:
         observed: datetime = T0,
         author: str | None = None,
         from_me: bool = False,
+        event_id: EventId | None = None,
     ) -> EventId:
         self.counter += 1
-        event_id = EventId(f"event_{self.counter:04d}")
+        event_id = event_id or EventId(f"event_{self.counter:04d}")
         pid = provider_id or f"object_{self.counter:04d}"
         event = SourceEvent(
             event_id=event_id,
@@ -460,6 +462,8 @@ def test_an_embedder_failure_during_indexing_leaves_the_chunks_and_a_pending_cou
 ) -> None:
     fake = w.dense.embedder
     assert isinstance(fake, FakeEmbedder)
+    clock = VirtualClock(T0)
+    w.dense = DenseIndex(w.store, fake, clock=clock)
     w.index = ChunkIndex(w.store, w.dense)  # embeds at index time
     fake.available = False
     event = w.event("synthetic trip to the coast")
@@ -470,6 +474,7 @@ def test_an_embedder_failure_during_indexing_leaves_the_chunks_and_a_pending_cou
     assert w.vector_count() == 0
     assert w.embed().pending == 1
     fake.available = True
+    clock.advance(timedelta(seconds=61))  # the circuit stays open for 60 seconds
     assert w.embed().complete is True
     assert w.vector_count() == 1
 
@@ -801,22 +806,69 @@ def test_a_dense_only_hit_enters_the_fused_result(w: World) -> None:
     assert result.hits[0].event_id == flight
 
 
-def test_an_exact_id_named_in_the_query_is_pinned_first(w: World) -> None:
+ISSUED_EVENT = EventId("evt_" + "a1b2c3d4" * 4)
+ISSUED_OBLIGATION = "obl_" + "0f1e2d3c" * 4
+
+
+def test_an_issued_event_id_named_in_the_query_is_pinned_first(w: World) -> None:
     for n in range(4):
         w.event(f"zebra zebra number {n}", provider_id=f"msg_{n}")
-    target = w.event("gamma delta unrelated", provider_id="msg_4711")
+    target = w.event("gamma delta unrelated", provider_id="msg_4711", event_id=ISSUED_EVENT)
     w.indexed(*w.providers.values())
     w.embed()
 
     unpinned = w.search("zebra number", limit=3)
     assert target not in [h.event_id for h in unpinned.hits]
 
-    result = w.search("zebra number msg_4711", limit=3)
+    result = w.search(f"zebra number {ISSUED_EVENT}", limit=3)
 
     assert result.hits[0].event_id == target
     assert result.pinned_chunk_ids == (result.hits[0].chunk_id,)
     # The rest follow in fused order.
     assert [h.event_id for h in result.hits[1:]] == [h.event_id for h in unpinned.hits][:2]
+
+
+def test_a_provider_id_in_the_query_text_pins_nothing_unless_the_caller_supplies_it(
+    w: World,
+) -> None:
+    for n in range(4):
+        w.event(f"zebra zebra number {n}", provider_id=f"msg_{n}")
+    w.event("gamma delta unrelated", provider_id="msg_4711")
+    w.indexed(*w.providers.values())
+    w.embed()
+
+    named_in_text = w.search("zebra number msg_4711", limit=3)
+    supplied = w.search("zebra number", limit=3, exact_ids=("msg_4711",))
+
+    assert named_in_text.pinned_chunk_ids == ()
+    assert "gamma delta unrelated" not in [h.text for h in named_in_text.hits]
+    assert supplied.hits[0].text == "gamma delta unrelated"
+    assert len(supplied.pinned_chunk_ids) == 1
+
+
+def test_a_crafted_query_full_of_id_looking_words_cannot_fill_the_evidence_with_pins(
+    w: World,
+) -> None:
+    issued = [EventId("evt_" + f"{n:08x}" * 4) for n in range(1, 6)]
+    for n, event_id in enumerate(issued):
+        w.event(f"unrelated filler {n} about nothing", provider_id=f"msg_{n}", event_id=event_id)
+    w.event("zebra the real answer", provider_id="msg_real")
+    w.indexed(*w.providers.values())
+    w.embed()
+    lookalikes = " ".join(f"msg_{n} offer_{n}" for n in range(3))
+    crafted = f"zebra {' '.join(issued)} {lookalikes}"
+    assert len(crafted) <= 256  # the longest query the index accepts
+
+    result = w.search(crafted, limit=8)
+
+    # Five real, in-scope event IDs are named, and at most two of them lead the results.
+    assert len(result.pinned_chunk_ids) == 2
+    assert [h.chunk_id for h in result.hits[:2]] == list(result.pinned_chunk_ids)
+    assert [h.event_id for h in result.hits[:2]] == issued[:2]
+    # Everything after the pins is ranked, and the answer is among it.
+    assert "zebra the real answer" in [h.text for h in result.hits[2:]]
+    # Provider-looking words alone pin nothing.
+    assert w.search(lookalikes, limit=8).pinned_chunk_ids == ()
 
 
 def test_a_caller_supplied_exact_id_is_pinned_and_an_event_id_counts_too(w: World) -> None:
@@ -853,7 +905,7 @@ def test_an_obligation_id_named_in_the_query_pins_the_evidence_it_cites(w: World
             " resource_id, kind, title, state, tentative, due_json, evidence_json, revision,"
             " closure, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                "obl_travel_one",
+                ISSUED_OBLIGATION,
                 OWNER,
                 content_hash("key"),
                 CHAT,
@@ -871,7 +923,7 @@ def test_an_obligation_id_named_in_the_query_pins_the_evidence_it_cites(w: World
             ),
         )
 
-    result = w.search("zebra obl_travel_one")
+    result = w.search(f"zebra {ISSUED_OBLIGATION}")
 
     assert result.hits[0].event_id == cited
 
@@ -1304,3 +1356,149 @@ def test_a_stopped_ollama_degrades_search_and_indexing_does_not_raise(w: World) 
 
     assert result.degraded_reasons == (DegradedReason.EMBEDDER_UNAVAILABLE,)
     assert [h.text for h in result.hits] == ["synthetic trip to the coast"]
+
+
+# --- a long query: the lexical lane takes its first eight words ---------------------------------
+
+
+def test_a_long_query_gives_the_lexical_lane_its_first_eight_words_and_says_so(w: World) -> None:
+    other = w.event("synthetic alpha beta gamma delta epsilon zeta eta theta")
+    target = w.event("synthetic zebracorn note")
+    w.indexed(other, target)
+    w.embed()
+    chunk_of = {
+        r["event_id"]: r["chunk_id"]
+        for r in w.rows("SELECT event_id, chunk_id FROM retrieval_chunks")
+    }
+    long_query = "alpha beta gamma delta epsilon zeta eta theta zebracorn"  # nine distinct words
+
+    result = w.search(long_query)
+
+    assert DegradedReason.LEXICAL_QUERY_TRUNCATED in result.degraded_reasons
+    # The ninth word is not searched lexically; the dense lane still embeds the whole query.
+    assert result.lexical_chunk_ids == (chunk_of[other],)
+    assert chunk_of[target] in result.dense_chunk_ids
+    assert result.degraded is True
+    # The lexical profile alone is unchanged: it still refuses the query.
+    query = ChunkQuery.model_validate(
+        {"corpora": (Corpus.PERSONAL,), "query": long_query, "cutoff": LATER, "now": LATER}
+    )
+    with pytest.raises(PaError) as caught:
+        w.index.search(ctx(), query)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_eight_words_are_not_truncated(w: World) -> None:
+    w.indexed(w.event("synthetic alpha beta gamma delta epsilon zeta eta theta"))
+    w.embed()
+    result = w.search("alpha beta gamma delta epsilon zeta eta theta")
+    assert DegradedReason.LEXICAL_QUERY_TRUNCATED not in result.degraded_reasons
+
+
+# --- the circuit breaker and the query timeout --------------------------------------------------
+
+
+class CountingEmbedder(FakeEmbedder):
+    """Counts every call that reaches the embedder."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]  # test helper forwards FakeEmbedder keywords
+        self.calls = 0
+
+    def identity(self) -> EmbedderIdentity:
+        self.calls += 1
+        return super().identity()
+
+
+def _breaker_world(w: World) -> tuple[CountingEmbedder, VirtualClock]:
+    embedder = CountingEmbedder()
+    clock = VirtualClock(T0)
+    w.dense = DenseIndex(w.store, embedder, clock=clock)
+    w.index = ChunkIndex(w.store, w.dense, embed_on_index=False)
+    w.indexed(w.event("synthetic trip to the coast"))
+    w.embed()
+    return embedder, clock
+
+
+def test_after_a_failure_the_dense_lane_is_skipped_for_sixty_seconds(w: World) -> None:
+    embedder, clock = _breaker_world(w)
+    embedder.available = False
+    assert w.search("coast").degraded_reasons == (DegradedReason.EMBEDDER_UNAVAILABLE,)
+    calls = embedder.calls
+
+    # The embedder recovers, but the circuit stays open: it is not even asked.
+    embedder.available = True
+    for _ in range(3):
+        result = w.search("coast")
+        assert result.degraded_reasons == (DegradedReason.EMBEDDER_UNAVAILABLE,)
+        assert [h.text for h in result.hits] == ["synthetic trip to the coast"]
+    clock.advance(timedelta(seconds=59.9))
+    assert w.search("coast").degraded_reasons == (DegradedReason.EMBEDDER_UNAVAILABLE,)
+    assert embedder.calls == calls
+
+    clock.advance(timedelta(seconds=0.1))  # 60 s after the failure: try again
+    result = w.search("coast")
+    assert result.degraded_reasons == ()
+    assert len(result.dense_chunk_ids) == 1
+    assert embedder.calls > calls
+
+
+def test_a_failure_while_trying_again_opens_a_fresh_sixty_second_window(w: World) -> None:
+    embedder, clock = _breaker_world(w)
+    embedder.available = False
+    w.search("coast")
+    clock.advance(timedelta(seconds=60))
+    w.search("coast")  # tried again, failed again
+    calls = embedder.calls
+    clock.advance(timedelta(seconds=30))
+    w.search("coast")
+    assert embedder.calls == calls  # still inside the second window
+    embedder.available = True
+    clock.advance(timedelta(seconds=30))
+    assert w.search("coast").degraded_reasons == ()
+
+
+def test_indexing_does_not_call_an_embedder_whose_circuit_is_open(w: World) -> None:
+    embedder, clock = _breaker_world(w)
+    embedder.available = False
+    w.search("coast")  # trips the circuit
+    calls = embedder.calls
+    w.indexed(w.event("synthetic a second note"))
+    report = w.embed()
+    # Without asking the embedder no generation is known, so every chunk counts as pending.
+    assert (report.embedded, report.available, report.pending) == (0, False, 2)
+    assert embedder.calls == calls
+    embedder.available = True
+    clock.advance(timedelta(seconds=60))
+    assert w.embed().complete is True
+
+
+def test_a_search_waits_on_the_short_query_timeout_and_indexing_on_the_long_one() -> None:
+    server = FakeOllama(dimension=4)
+    embedder = dense.OllamaEmbedder(
+        "http://127.0.0.1:11434",
+        timeout_s=30.0,
+        query_timeout_s=5.0,
+        transport=server.transport,
+    )
+    embedder.identity()
+    embedder.embed_documents(["a document"])
+    embedder.embed_query("a query")
+
+    seen = [
+        (
+            r.method,
+            r.url.path,
+            json.loads(r.content)["input"][0] if r.content else None,
+            r.extensions["timeout"]["read"],
+        )
+        for r in server.requests
+    ]
+    assert seen == [
+        ("GET", "/api/tags", None, 5.0),
+        ("POST", "/api/embed", "search_document: dimension probe", 5.0),
+        ("POST", "/api/embed", "search_document: a document", 30.0),
+        ("POST", "/api/embed", "search_query: a query", 5.0),
+    ]
+    with pytest.raises(PaError):
+        dense.OllamaEmbedder("http://127.0.0.1:11434", query_timeout_s=0)

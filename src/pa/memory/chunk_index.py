@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import unicodedata
 from collections import Counter
@@ -105,8 +106,13 @@ SCAN_LIMIT = 512
 # about ten thousand); more than this is reported as a capped, degraded dense lane.
 DENSE_SCAN_LIMIT = 8192
 LANE_TOP = CANDIDATE_LIMIT
-PINNED_PER_ID = 2
+# At most this many chunks, in total, may precede the ranked results as pins.
+MAX_PINNED = 2
 MAX_EXACT_TOKENS = 16
+# The only identifiers a query's own words may pin: the event and obligation IDs this system
+# issues (`new_id`). Words in a query can come from source text, so any other word, including a
+# provider's message ID, pins nothing unless the trusted caller passes it as an exact ID.
+_ISSUED_ID = re.compile(r"(?:evt|obl)_[0-9a-f]{32}")
 _EDGE_PUNCTUATION = ".,;:!?()[]{}<>\"'`"
 MAX_QUERY_TERMS = 8
 MAX_TERM_CHARS = 64
@@ -198,6 +204,7 @@ class DegradedReason(StrEnum):
     MISSING_VECTORS = "missing_vectors"
     LEXICAL_SCAN_CAPPED = "lexical_scan_capped"
     DENSE_SCAN_CAPPED = "dense_scan_capped"
+    LEXICAL_QUERY_TRUNCATED = "lexical_query_truncated"
 
 
 class HybridSearchResult(Record):
@@ -283,9 +290,9 @@ def _words(text: str) -> Iterator[str]:
         yield text[start:]
 
 
-def _query_terms(query: str) -> tuple[str, ...]:
-    """Distinct query words (by folded form). Alphanumerics only, so quoting them for FTS5 is
-    safe and no query text can reach the match grammar."""
+def _all_query_terms(query: str) -> tuple[str, ...]:
+    """Every distinct query word (by folded form), in order. Alphanumerics only, so quoting them
+    for FTS5 is safe and no query text can reach the match grammar."""
     seen: dict[str, str] = {}
     for word in _words(query):
         if len(word) > MAX_TERM_CHARS:
@@ -293,9 +300,15 @@ def _query_terms(query: str) -> tuple[str, ...]:
         seen.setdefault(_key(word), word)
     if not seen:
         raise PaError(ErrorCategory.INVALID_INPUT, "chunk query has no alphanumeric terms")
-    if len(seen) > MAX_QUERY_TERMS:
-        raise PaError(ErrorCategory.INVALID_INPUT, "chunk query has too many terms")
     return tuple(seen.values())
+
+
+def _query_terms(query: str) -> tuple[str, ...]:
+    """The lexical profile's terms: more than MAX_QUERY_TERMS distinct words is refused."""
+    terms = _all_query_terms(query)
+    if len(terms) > MAX_QUERY_TERMS:
+        raise PaError(ErrorCategory.INVALID_INPUT, "chunk query has too many terms")
+    return terms
 
 
 def _term_counts(text: str) -> Counter[str]:
@@ -597,14 +610,19 @@ class ChunkIndex:
         self, ctx: TrustedContext, query: ChunkQuery, *, exact_ids: Sequence[str] = ()
     ) -> HybridSearchResult:
         """The lexical lane and the dense lane over the same scoped candidates, fused by RRF
-        (k=60), with exact IDs pinned first. Raises only for a query the lexical lane refuses
-        (the same validation as `search`); an embedder or vector problem degrades the result."""
+        (k=60), with exact IDs pinned first. Raises only for a query with no usable word or a
+        word over the length limit; an embedder or vector problem degrades the result. A query of
+        more than 8 distinct words gives the lexical lane its first 8 (the dense lane embeds all of
+        it) and says so; `search` still refuses it."""
         dense = self._dense
         if dense is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "hybrid search needs a dense index")
-        terms = _query_terms(query.query)
+        every_term = _all_query_terms(query.query)
+        terms = every_term[:MAX_QUERY_TERMS]
         scope, params = _scope_sql(ctx, query)
         reasons: set[DegradedReason] = set()
+        if len(every_term) > MAX_QUERY_TERMS:
+            reasons.add(DegradedReason.LEXICAL_QUERY_TRUNCATED)
         query_vector: QueryVector | None = None
         try:
             # Before the snapshot: a network call never runs inside a transaction.
@@ -789,15 +807,17 @@ def _dense_lane(
 
 
 def _exact_tokens(text: str, explicit: Sequence[str]) -> tuple[str, ...]:
-    """Candidate identifiers: the caller's own first, then the query's words with edge
-    punctuation removed. A word that is not an identifier of anything in scope matches nothing."""
+    """Candidate identifiers: the caller's own exact IDs (trusted: they come from the request,
+    never from text) first, then the words of the query that have the shape of an event or
+    obligation ID this system issued. Whether a candidate names anything in scope is decided by
+    the scoped lookup."""
     found: dict[str, None] = {}
     for value in explicit:
         if 1 <= len(str(value)) <= 128:
             found.setdefault(str(value))
     for raw in text.split():
         token = raw.strip(_EDGE_PUNCTUATION)
-        if 3 <= len(token) <= 128:
+        if _ISSUED_ID.fullmatch(token):
             found.setdefault(token)
     return tuple(found)[:MAX_EXACT_TOKENS]
 
@@ -825,9 +845,9 @@ def _pinned_chunks(
     tokens: tuple[str, ...],
     ranks: dict[str, int],
 ) -> list[str]:
-    """Chunk IDs to pin: for each identifier in order, the first PINNED_PER_ID chunks of the
-    in-scope source it names (a provider ID, an event ID, a source ref, or an obligation's cited
-    events). The lookup carries the search's own scope clause, so naming an identifier cannot
+    """Chunk IDs to pin: for each identifier in order, the chunks of the in-scope source it names
+    (a provider ID, an event ID, a source ref, or an obligation's cited events), MAX_PINNED chunks
+    in all. The lookup carries the search's own scope clause, so naming an identifier cannot
     reach a chunk the search could not."""
     if not tokens:
         return []
@@ -858,8 +878,8 @@ def _pinned_chunks(
             ),
             key=lambda row: (ranks.get(row["chunk_id"], unranked), row["ordinal"], row["chunk_id"]),
         )
-        for row in matching[:PINNED_PER_ID]:
-            if row["chunk_id"] not in pinned:
+        for row in matching:
+            if row["chunk_id"] not in pinned and len(pinned) < MAX_PINNED:
                 pinned.append(row["chunk_id"])
     return pinned
 
@@ -1049,6 +1069,7 @@ class HybridEvidenceRetriever:
         rows: list[sqlite3.Row] = []
         with self._store.db.reader() as conn:
             unavailable = _unavailable(conn, ctx, query.connection_ids)
+            eligible, indexed = _event_coverage(conn, ctx, query, found.generation_id)
             if wanted:
                 where, params = _scope(ctx, query.connection_ids, query.cutoff, query.since, wanted)
                 rows = conn.execute(
@@ -1068,7 +1089,7 @@ class HybridEvidenceRetriever:
         missing_exact = any(event_id not in by_event for event_id in query.exact_event_ids)
         if stale or rejected:
             status = IndexStatus.STALE
-        elif found.degraded or missing_exact or unavailable:
+        elif found.degraded or missing_exact or unavailable or indexed != eligible:
             status = IndexStatus.INCOMPLETE
         else:
             status = IndexStatus.COMPLETE
@@ -1080,12 +1101,45 @@ class HybridEvidenceRetriever:
             excerpts=excerpts,
             candidate_ids=tuple(EventId(event_id) for event_id in ordered),
             index_status=status,
-            eligible_count=found.scoped_chunks,
-            indexed_count=found.scoped_chunks,
+            eligible_count=eligible,
+            indexed_count=indexed,
             unavailable_connection_ids=unavailable,
             truncated=(clipped or len(ordered) > query.limit or bool(rejected) or found.truncated),
         )
         return HybridEvidence(result, found)
+
+
+def _event_coverage(
+    conn: sqlite3.Connection, ctx: TrustedContext, query: RetrievalQuery, generation: int | None
+) -> tuple[int, int]:
+    """(eligible, indexed): the events a history search of this scope may return, and how many of
+    those the hybrid lanes can actually reach. Eligible is the same population the lexical
+    projection counts (in scope, readable, bounded body). Indexed means the event has chunks and,
+    when a dense generation is in use, a current vector for every one of them. An event the
+    index has not caught up with makes the result incomplete instead of looking complete."""
+    where, params = _scope(ctx, query.connection_ids, query.cutoff, query.since)
+    has_chunks = (
+        "EXISTS (SELECT 1 FROM retrieval_chunks k WHERE k.owner_id=e.owner_id "
+        "AND k.event_id=e.event_id)"
+    )
+    covered = has_chunks
+    bound: list[object] = []
+    if generation is not None:
+        covered = (
+            f"({has_chunks} AND NOT EXISTS (SELECT 1 FROM retrieval_chunks k "  # noqa: S608 - code-owned fragments, bound values
+            "WHERE k.owner_id=e.owner_id AND k.event_id=e.event_id AND NOT EXISTS ("
+            "SELECT 1 FROM chunk_vectors v WHERE v.generation_id=? AND v.chunk_id=k.chunk_id "
+            "AND v.content_hash=k.content_hash)))"
+        )
+        bound.append(generation)
+    row = conn.execute(
+        f"SELECT count(*), coalesce(sum({covered}), 0)"
+        + _SOURCE_ROWS
+        + where
+        + f" AND {_BODY_BOUNDED}",
+        [*bound, *params],
+    ).fetchone()
+    return row[0], row[1]
 
 
 def _hybrid_excerpts(
