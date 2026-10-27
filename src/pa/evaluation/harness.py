@@ -160,6 +160,16 @@ class StepReport(EvalModel):
     quiescent: bool = True
 
 
+class StepFailure(PaError):
+    """A runner step that failed but did work first: it carries what the step cost (calls,
+    active spans, captured requests) so the case record shows it. The harness records the
+    failure's category as the case status and the report as ordinary accounting."""
+
+    def __init__(self, category: ErrorCategory, message: str, report: StepReport) -> None:
+        super().__init__(category, message)
+        self.report = report
+
+
 @dataclass(frozen=True, slots=True)
 class RevealedEvent:
     """One event handed to the runner at its reveal step, with its original observed time."""
@@ -682,6 +692,8 @@ def run_case(
                             "runner",
                         )
                 except PaError as exc:
+                    if isinstance(exc, StepFailure):
+                        report = exc.report  # the cost and requests of the step that failed
                     # Only the category is kept: a message could echo source or model content.
                     exhausted = exc.category is ErrorCategory.BUDGET_EXHAUSTED
                     status = CaseStatus.BUDGET_EXHAUSTED if exhausted else CaseStatus.FAILED
@@ -711,22 +723,28 @@ def run_case(
                 usage = episodes.setdefault(episode_id, [0, 0])
                 usage[0] += step_calls
                 usage[1] += step_active
+                # A step that already failed keeps its own status and reason: the caps below
+                # only decide a step that otherwise succeeded.
+                succeeded = status is CaseStatus.COMPLETED
                 if not report.quiescent:
                     quiescent = False
-                    status, reason, stage = CaseStatus.FAILED, "not_quiescent", "drain"
+                    if succeeded:
+                        status, reason, stage = CaseStatus.FAILED, "not_quiescent", "drain"
                 elif usage[0] > MAX_MODEL_CALLS:
-                    status, reason, stage = (
-                        CaseStatus.BUDGET_EXHAUSTED,
-                        "model_calls_over_cap",
-                        "budget",
-                    )
+                    if succeeded:
+                        status, reason, stage = (
+                            CaseStatus.BUDGET_EXHAUSTED,
+                            "model_calls_over_cap",
+                            "budget",
+                        )
                 elif usage[1] > MAX_ACTIVE_MS:
                     overrun_ms = max(overrun_ms, usage[1] - MAX_ACTIVE_MS)
-                    status, reason, stage = (
-                        CaseStatus.TIMED_OUT,
-                        "active_time_over_cap",
-                        "budget",
-                    )
+                    if succeeded:
+                        status, reason, stage = (
+                            CaseStatus.TIMED_OUT,
+                            "active_time_over_cap",
+                            "budget",
+                        )
 
             snapshot = read_snapshot(store, ctx, step=step, taken_at=clock.now())
             snapshots.append(snapshot)

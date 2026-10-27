@@ -9,21 +9,34 @@ test never receives it.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import json
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai import models as ai_models
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from pa.actions.adapters import FakeCalendar
+from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
+from pa.agents.llm import build_agent_model
 from pa.connectors.fixture_chat import FixtureChat, load_fixture
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, ObligationId
@@ -62,7 +75,7 @@ from pa.evaluation.manifest import (
     load_manifest_file,
 )
 from pa.evaluation.metrics import PRIMARY_ENDPOINT
-from pa.evaluation.provenance import audit_condition
+from pa.evaluation.provenance import ComponentKind, audit_condition
 from pa.evaluation.report import build_report
 from pa.evaluation.runner import (
     OwnerChannelSpec,
@@ -71,13 +84,19 @@ from pa.evaluation.runner import (
     PlanRequest,
     RunBatch,
     RunnerModels,
+    _Captured,
+    _Known,
+    _provenance,
     owner_channels_from_sources,
+    pinned_settings,
     refuse_gold_path,
     run_batch,
     summarise_run,
 )
 from pa.evaluation.runner import main as runner_main
 from pa.evaluation.verifiers import verify_matrix
+from pa.obligations.service import ObligationService
+from pa.ops.config import Settings
 from pa.ops.d5_fixture import fixture_role_model
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -410,11 +429,16 @@ def test_the_deadline_family_runs_end_to_end_through_the_real_pipeline_under_eve
     assert len(digests) == 1
 
 
+FOUR = ("dev-c01", "dev-c02", "dev-c03", "dev-c04")  # the scripted rules below fit these four
+
+
 def test_the_runs_are_scored_by_the_existing_metrics(
     tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
 ) -> None:
     """Scoring is the evaluator's side: it loads the visible development gold, the runner never."""
     golds = GoldStore.development(DEVELOPMENT).all()
+    manifests = tuple(m for m in manifests if m.case_id in FOUR)
+    assert len(manifests) == 4
     runner = runner_for(chats)
     batch = run_batch(manifests, ALL, runner, workdir=tmp_path / "runs", chats=chats, order_seed=5)
     assert len(batch.runs) == 20 and not batch.halted
@@ -500,12 +524,24 @@ def test_a_condition_difference_comes_from_configuration_only(
     assert c0.status is b0.status is CaseStatus.COMPLETED, (c0.failure_reason, b0.failure_reason)
 
     def specialist_history(run: CaseRun) -> int:
-        stage = next(s for s in run.provenance if s.stage == "specialist")
-        assert stage.selection is not None
-        return len(stage.selection.history)
+        """Historical evidence found in what the specialist's requests actually contained."""
+        refs = {
+            c.ref
+            for s in run.provenance
+            if s.stage == "specialist"
+            for c in s.components
+            if c.kind is ComponentKind.HISTORICAL_EVIDENCE
+        }
+        return len(refs)
 
     assert specialist_history(c0) == 0
     assert specialist_history(b0) == 1  # the older note, outside the trigger window
+    old = b0.event_map["ev-0001"]
+    assert any(
+        c.ref == old and c.kind is ComponentKind.HISTORICAL_EVIDENCE
+        for s in b0.provenance
+        for c in s.components
+    )
     for run in (c0, b0):
         for stage in run.provenance:
             assert audit_condition(run.condition, stage) == ()
@@ -819,6 +855,26 @@ def test_importing_the_runner_in_a_fresh_process_loads_no_gold_module() -> None:
     assert done.returncode == 0, done.stdout + done.stderr
 
 
+def test_the_run_command_of_the_package_entry_point_loads_no_gold_or_scorer_module() -> None:
+    code = (
+        "import runpy, sys\n"
+        "sys.argv = ['pa.evaluation', 'run', '--help']\n"
+        "try:\n"
+        "    runpy.run_module('pa.evaluation', run_name='__main__')\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "bad = sorted(m for m in sys.modules if m.startswith('pa.evaluation.') and "
+        "m.split('.')[2] in {'gold','verifiers','splits','metrics','analysis','report'})\n"
+        "print(bad)\n"
+        "raise SystemExit(1 if bad else 0)\n"
+    )
+    done = subprocess.run(  # noqa: S603  # fixed arguments, this interpreter
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, timeout=120
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "--ollama-url" in done.stdout  # the help of `run` was really printed
+
+
 def test_a_runner_given_a_gold_path_refuses_it(tmp_path: Path) -> None:
     with pytest.raises(PaError) as caught:
         refuse_gold_path(DEVELOPMENT / "expected.json")
@@ -832,7 +888,9 @@ def test_a_runner_given_a_gold_path_refuses_it(tmp_path: Path) -> None:
     with pytest.raises(PaError):
         refuse_gold_path(tmp_path / "private" / "gold")
     channels = owner_channels_from_sources(DEVELOPMENT / "sources", ["dev-c01", "dev-c02"])
-    assert channels["dev-c01"].handle == "+00 000 000 002"
+    for case_id, spec in channels.items():
+        # the file's own value, whatever a later family set it to
+        assert spec.handle == load_fixture(DEVELOPMENT / "sources" / f"{case_id}.json").owner_handle
     assert not hasattr(channels["dev-c01"], "messages")  # no future message travels with it
 
 
@@ -928,6 +986,10 @@ def test_an_episode_over_its_time_budget_is_recorded_as_such_not_crashed(
         assert run.failure_stage == "runner"
         assert run.failure_reason is not None
         assert not run.valid
+        # the failed step still reports what it cost: the call, its time and its request
+        assert run.llm_calls == 1 and len(run.provenance) == 1
+        assert run.active_ms >= MAX_ACTIVE_MS
+        assert run.overrun_ms > 0
     # it stays in the denominator: planned, executed, failed - never dropped
     verdicts = verify_matrix([c02], GoldStore.development(DEVELOPMENT).all(), batch.runs, (C0, B3))
     report = build_report(verdicts, (C0, B3))
@@ -990,6 +1052,12 @@ def test_an_episode_over_its_call_budget_is_recorded_as_such_not_crashed(
     assert run.failure_reason == ErrorCategory.BUDGET_EXHAUSTED.value
     assert run.final_snapshot is not None  # the run record still exists
     assert not run.valid
+    # the eight calls that were made are in the record, each with its captured request
+    assert run.llm_calls == 8 and len(run.provenance) == 8
+    assert [e.llm_calls for e in run.episodes] == [8]
+    assert {s.stage for s in run.provenance} >= {"triage", "specialist"}
+    for stage in run.provenance:
+        assert audit_condition(run.condition, stage) == ()
 
 
 def test_a_model_that_is_unavailable_fails_the_case_with_its_category(
@@ -1014,6 +1082,7 @@ def test_a_model_that_is_unavailable_fails_the_case_with_its_category(
     assert run.status is CaseStatus.FAILED
     assert run.failure_reason == ErrorCategory.SOURCE_UNAVAILABLE.value
     assert run.final_snapshot is not None and not run.final_snapshot.obligations
+    assert run.llm_calls == 1 and len(run.provenance) == 1  # the attempt is counted and audited
 
 
 def test_a_window_the_model_judges_not_actionable_creates_nothing(
@@ -1162,14 +1231,10 @@ def test_an_invited_meeting_stays_proposed_even_after_its_move_is_confirmed(
     propose the obligation. The approved move is dispatched and receipted, but no code path
     lets the owner accept a proposal yet, so receipt-driven closure is refused and the meeting
     stays open rather than being closed on a proposal."""
-    run = one_run(
-        tmp_path,
-        by_id(manifests, "dev-c01"),
-        chats["dev-c01"],
-        runner_for(chats, planners=(calendar_planner,)),
-        condition=B2,
-    )
+    runner = runner_for(chats, planners=(calendar_planner,))
+    run = one_run(tmp_path, by_id(manifests, "dev-c01"), chats["dev-c01"], runner, condition=B2)
     assert run.status is CaseStatus.COMPLETED, run.failure_reason
+    assert [n.kind for n in runner.notes] == ["closure_skipped_proposed"]  # recorded, not silent
     final = run.final_snapshot
     assert final is not None
     assert [r.phase for r in final.receipts if r.capability is MOVE] == [
@@ -1267,3 +1332,431 @@ def test_a_run_always_reports_a_quiescent_assistant(
 ) -> None:
     run = one_run(tmp_path, by_id(manifests, "dev-c03"), chats["dev-c03"], runner_for(chats))
     assert run.status is CaseStatus.COMPLETED and run.quiescent
+
+
+# --- review round: ordering, one event loop, provenance read from the request ------------------
+
+
+def correction_case(tmp_path: Path) -> tuple[CaseManifest, FixtureChat]:
+    """The owner approves a move at 08:05 and, at the very same instant, a message cancels the
+    meeting. Plan 15.1 order at one instant: the correction, then the owner's control."""
+    return synthetic_case(
+        tmp_path,
+        [
+            Message(
+                "m-meet",
+                "2026-11-03T08:00:00Z",
+                "Move the review to Friday 6 Nov at 10:00 please.",
+                sender=OWNER,
+            ),
+            Message(
+                "m-cancel",
+                "2026-11-03T08:05:00Z",
+                "Cancel the review on Friday 6 Nov at 10:00 after all.",
+                sender=OWNER,
+            ),
+        ],
+        [
+            ("ev-0001", "2026-11-03T08:00:00+00:00", RevealRole.SOURCE_ARRIVAL, "m-meet", "1"),
+            ("ev-0002", "2026-11-03T08:05:00+00:00", RevealRole.OWNER_CONTROL, None, "1"),
+            ("ev-0003", "2026-11-03T08:05:00+00:00", RevealRole.SOURCE_CORRECTION, "m-cancel", "1"),
+            ("ev-0004", "2026-11-05T12:00:00+00:00", RevealRole.DUE_WORK, None, "1"),
+        ],
+        workflow=Workflow.SCHEDULE_CHANGE,
+        allowed=(MOVE, NOTIFY),
+        calendar_ids=("cal_syn_review",),
+        approvals=(
+            ApprovalStep(
+                capability=MOVE,
+                decision=ApprovalDecisionKind.APPROVE,
+                at=datetime(2026, 11, 3, 8, 5, tzinfo=UTC),
+            ),
+        ),
+    )
+
+
+CORRECTION_RULES = (
+    (
+        "Cancel the review",
+        extraction(
+            ObligationKind.MEETING,
+            "Friday 6 Nov at 10:00",
+            "Review",
+            commitment=Commitment.CANCELLED,
+        ),
+    ),
+    *MEETING_RULES,
+)
+
+
+def test_a_same_instant_correction_takes_effect_before_an_approved_move_is_dispatched(
+    tmp_path: Path,
+) -> None:
+    manifest, chat = correction_case(tmp_path)
+    runner = runner_for(
+        {manifest.case_id: chat},
+        models(rules=CORRECTION_RULES),
+        planners=(calendar_planner,),
+    )
+    run = one_run(tmp_path, manifest, chat, runner)
+    assert run.status is CaseStatus.COMPLETED, run.failure_reason
+    final = run.final_snapshot
+    assert final is not None
+    # the owner did approve (the harness applied it through the real router) ...
+    (response,) = run.owner_responses
+    assert (response.decision, response.outcome) == (ApprovalDecisionKind.APPROVE, "applied")
+    # ... but the cancellation was read first, so nothing moved and nothing was receipted
+    (obligation,) = final.obligations
+    assert obligation.state is ObligationState.CANCELLED
+    move = next(a for a in final.actions if a.capability == MOVE.value)
+    assert move.state is not ActionState.CONFIRMED
+    assert not [r for r in final.receipts if r.capability is MOVE]
+    assert MOVE.value not in {e.capability for e in run.provider_effects or ()}
+    # and the reason is recorded once, not retried on the later steps
+    assert [n.kind for n in runner.notes].count("dispatch_skipped_stale_obligation") == 1
+
+
+def test_without_the_correction_the_same_approval_moves_the_meeting(tmp_path: Path) -> None:
+    """The control for the test above: the order, not the setup, is what stopped the move."""
+    manifest, chat = owner_meeting_case(tmp_path)
+    runner = runner_for(
+        {manifest.case_id: chat}, models(rules=MEETING_RULES), planners=(calendar_planner,)
+    )
+    run = one_run(tmp_path, manifest, chat, runner)
+    final = run.final_snapshot
+    assert final is not None
+    assert [r.phase for r in final.receipts if r.capability is MOVE] == [
+        ReceiptPhase.DOMAIN_COMPLETED
+    ]
+
+
+class FakeOllama:
+    """A loopback HTTP/1.1 server speaking the one OpenAI chat route the local model uses.
+    It counts requests and TCP connections, so a reused keep-alive connection is visible."""
+
+    def __init__(self, reply: str) -> None:
+        outer = self
+        self.requests = 0
+        self.connections = 0
+        body = json.dumps(
+            {
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "pa-qwen3.5-4b:8k",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": reply},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+            }
+        ).encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                super().setup()
+                outer.connections += 1
+
+            def do_POST(self) -> None:  # the stdlib's name
+                self.rfile.read(int(self.headers["Content-Length"]))
+                outer.requests += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:  # stdlib signature
+                return
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def __enter__(self) -> FakeOllama:
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def test_the_local_models_client_survives_several_steps_on_one_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real `AsyncOpenAI` client over keep-alive HTTP, used in two different steps. On a fresh
+    event loop per step the second request met a pool bound to a closed loop."""
+    monkeypatch.setattr(ai_models, "ALLOW_MODEL_REQUESTS", True)
+    manifest, chat = synthetic_case(
+        tmp_path,
+        [
+            Message("m1", "2026-11-04T09:00:00Z", "First: nothing to do here."),
+            Message("m2", "2026-11-06T09:00:00Z", "Second: still nothing to do."),
+        ],
+        [
+            ("ev-0001", "2026-11-04T09:00:00+00:00", RevealRole.SOURCE_ARRIVAL, "m1", "1"),
+            ("ev-0002", "2026-11-06T09:00:00+00:00", RevealRole.SOURCE_ARRIVAL, "m2", "1"),
+        ],
+    )
+    with FakeOllama(NO_ACTION.model_dump_json()) as server:
+        model = build_agent_model(Settings(_env_file=None, ollama_url=server.url))  # pyright: ignore[reportCallIssue]
+        with PipelineRunner(
+            RunnerModels(triage=model, specialist=model),
+            {manifest.case_id: OwnerChannelSpec.from_chat(chat)},
+        ) as runner:
+            run = one_run(tmp_path, manifest, chat, runner)
+    assert run.status is CaseStatus.COMPLETED, run.failure_reason
+    assert server.requests == 2 and run.llm_calls == 2 and len(run.provenance) == 2
+    assert server.connections == 1  # the second step reused the first step's connection
+
+
+def test_the_runner_closes_its_clients_on_its_own_loop_once(tmp_path: Path) -> None:
+    closed: list[str] = []
+
+    class Client:
+        async def close(self) -> None:
+            closed.append("client")
+
+    model = fixture_role_model()
+    setattr(model, "client", Client())  # noqa: B010  # a stand-in for the SDK client of a real model
+    runner = PipelineRunner(RunnerModels(triage=model, specialist=model), {})
+    runner.close()
+    runner.close()  # idempotent
+    assert closed == ["client"]
+
+
+def test_a_request_is_audited_by_what_it_contained_not_by_what_was_declared() -> None:
+    """The provenance of a request is read from its messages: a C0 request that carried an
+    older event's text, or a fact predicate, fails its own audit."""
+    known = _Known(
+        events=(
+            ("evt_old", "Course note: the syllabus"),
+            ("evt_new", "The syllabus report is due"),
+        ),
+        predicates=("obligation.deadline.when",),
+    )
+    leaky = _Captured(
+        messages=(
+            ModelRequest(
+                parts=[
+                    UserPromptPart(
+                        "NEW: The syllabus report is due Friday. EARLIER: Course note: the syllabus"
+                        " uses IEEE. facts: obligation.deadline.when supported"
+                    )
+                ]
+            ),
+        ),
+        tools=("current_context",),
+    )
+
+    def audit(condition: ContextCondition) -> tuple[str, ...]:
+        (stage,) = _provenance(
+            [leaky],
+            stage="specialist",
+            condition=condition,
+            trigger_ids={"evt_new"},
+            known=known,
+        )
+        return audit_condition(condition, stage)
+
+    assert any("historical_evidence" in v for v in audit(C0))
+    assert any("temporal_fact" in v for v in audit(C0))
+    assert audit(B1) == ()  # history and temporal facts are B1's to carry
+    assert any("temporal_fact" in v for v in audit(B0))
+    assert any("temporal_fact" in v for v in audit(B2))
+    clean = _Captured(
+        messages=(ModelRequest(parts=[UserPromptPart("The syllabus report is due Friday.")]),),
+        tools=(),
+    )
+    (stage,) = _provenance(
+        [clean], stage="triage", condition=C0, trigger_ids={"evt_new"}, known=known
+    )
+    assert audit_condition(C0, stage) == ()
+
+
+def test_each_role_request_names_its_tools_from_the_request_itself(
+    tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
+) -> None:
+    run = one_run(tmp_path, by_id(manifests, "dev-c02"), chats["dev-c02"], runner_for(chats))
+
+    def tools(stage: str) -> set[str]:
+        return {
+            c.ref
+            for s in run.provenance
+            if s.stage == stage
+            for c in s.components
+            if c.kind is ComponentKind.TOOL_DESCRIPTION
+        }
+
+    assert tools("orchestrator") == {"ask_specialist"}
+    assert tools("specialist") == {"current_context"}
+    assert tools("triage") == set()
+    assert all(s.selection is None and s.trace is None for s in run.provenance)  # no 2nd builder
+
+
+def facts_case(tmp_path: Path) -> tuple[CaseManifest, FixtureChat]:
+    """The owner's own message about a deadline: triage publishes a fact for it."""
+    return synthetic_case(
+        tmp_path,
+        [
+            Message(
+                "m-own",
+                "2026-11-04T09:00:00Z",
+                "I will submit the syllabus report by Friday 20 November.",
+                sender=OWNER,
+            )
+        ],
+        [("ev-0001", "2026-11-04T09:00:00+00:00", RevealRole.SOURCE_ARRIVAL, "m-own", "1")],
+    )
+
+
+def test_temporal_conditions_query_the_published_fact_and_the_others_do_not(
+    tmp_path: Path,
+) -> None:
+    rules = (
+        (
+            "syllabus report",
+            extraction(ObligationKind.DEADLINE, "Friday 20 November", "Syllabus report"),
+        ),
+    )
+    carried: dict[ContextCondition, bool] = {}
+    for condition in ALL:
+        (tmp_path / condition.value).mkdir()
+        manifest, chat = facts_case(tmp_path / condition.value)
+        runner = runner_for({manifest.case_id: chat}, models(rules=rules))
+        run = run_case(
+            manifest, condition, runner, workdir=tmp_path / condition.value / "runs", chat=chat
+        )
+        assert run.status is CaseStatus.COMPLETED, (condition, run.failure_reason)
+        for stage in run.provenance:
+            assert audit_condition(condition, stage) == ()
+        carried[condition] = any(
+            c.kind is ComponentKind.TEMPORAL_FACT
+            and c.ref == "obligation.deadline.when"
+            and s.stage == "specialist"
+            for s in run.provenance
+            for c in s.components
+        )
+        summary = summarise_run(run, runner.reset_checks)
+        assert summary.condition_config.profile_injected is False  # no frozen profile exists yet
+    assert carried == {C0: False, B0: False, B1: True, B2: False, B3: True}
+
+
+def test_unready_conditions_are_reported_and_kept_out_of_the_contrast_set(
+    tmp_path: Path,
+    manifests: tuple[CaseManifest, ...],
+    chats: dict[str, FixtureChat],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from pa.evaluation.runner import print_batch
+
+    batch = run_batch(
+        [by_id(manifests, "dev-c02")],
+        ALL,
+        runner_for(chats),
+        workdir=tmp_path / "runs",
+        chats=chats,
+        order_seed=2,
+    )
+    assert batch.unready_conditions == (B2, B3)
+    assert set(batch.ready_conditions) == {C0, B0, B1}
+    assert len(batch.runs) == 5  # the unready runs are still recorded
+    assert RunBatch.model_validate_json(batch.model_dump_json()) == batch
+    print_batch(batch, "runs.json")
+    out = capsys.readouterr().out
+    assert "NOT READY: B2, B3" in out
+
+
+def test_events_inside_a_windows_quiet_period_open_their_own_window_for_now(
+    tmp_path: Path,
+) -> None:
+    """Documents a known limit rather than endorsing it: the runner waits out a window's quiet
+    period inside its step, so a message observed 30 s later is revealed after that step and
+    triage of the first window never sees it. The fix needs the harness to wake the runner."""
+    manifest, chat = synthetic_case(
+        tmp_path,
+        [
+            Message("m1", "2026-11-04T09:00:00Z", "First: the report is due Friday 20 November."),
+            Message("m2", "2026-11-04T09:00:30Z", "Second: please add the references."),
+        ],
+        [
+            ("ev-0001", "2026-11-04T09:00:00+00:00", RevealRole.SOURCE_ARRIVAL, "m1", "1"),
+            ("ev-0002", "2026-11-04T09:00:30+00:00", RevealRole.SOURCE_ARRIVAL, "m2", "1"),
+        ],
+    )
+    seen: list[str] = []
+    rules = (("First:", extraction(ObligationKind.DEADLINE, "Friday 20 November", "Report")),)
+    runner = runner_for({manifest.case_id: chat}, models(seen, rules))
+    run = one_run(tmp_path, manifest, chat, runner)
+    assert run.status is CaseStatus.COMPLETED, run.failure_reason
+    assert len(seen) >= 2
+    first_new = seen[0].split("NEW messages:")[-1]
+    assert "First:" in first_new and "Second:" not in first_new
+    assert "Second:" in seen[-1].split("NEW messages:")[-1]
+    assert [s.revealed_event_ids for s in run.steps[:2]] == [("ev-0001",), ("ev-0002",)]
+
+
+def test_the_run_command_pins_its_settings_and_refuses_a_remote_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PA_AGENT_MODEL", "some-other-model")
+    monkeypatch.setenv("PA_OLLAMA_URL", "http://203.0.113.9:11434")
+    args = argparse.Namespace(model="pa-qwen3.5-4b:8k", ollama_url="http://127.0.0.1:11434")
+    settings = pinned_settings(args)
+    assert settings.agent_model == "pa-qwen3.5-4b:8k"
+    assert settings.ollama_url == "http://127.0.0.1:11434"
+    with pytest.raises(PaError) as caught:
+        pinned_settings(argparse.Namespace(model="m", ollama_url="http://203.0.113.9:11434"))
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    pinned_settings(argparse.Namespace(model="m", ollama_url="http://localhost:11434"))
+
+
+def test_a_refused_dispatch_is_recorded_once_and_never_retried_on_later_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_dispatch = Outbox.dispatch
+    attempts: list[str] = []
+
+    def refusing(self: Outbox, ctx: Any, action_id: Any, adapter: Any, now: Any) -> Any:
+        if isinstance(adapter, FakeCalendar):
+            attempts.append(str(action_id))
+            raise PaError(ErrorCategory.APPROVAL_EXPIRED, "the approval ran out")
+        return real_dispatch(self, ctx, action_id, adapter, now)
+
+    monkeypatch.setattr(Outbox, "dispatch", refusing)
+    manifest, chat = owner_meeting_case(tmp_path)
+    runner = runner_for(
+        {manifest.case_id: chat}, models(rules=MEETING_RULES), planners=(calendar_planner,)
+    )
+    run = one_run(tmp_path, manifest, chat, runner)
+    assert run.status is CaseStatus.COMPLETED, run.failure_reason
+    assert len(run.steps) >= 3  # the later steps did not try the READY action again
+    assert len(attempts) == 1
+    (note,) = [n for n in runner.notes if n.kind == "dispatch_refused"]
+    assert note.detail == ErrorCategory.APPROVAL_EXPIRED.value
+    summary = summarise_run(run, runner.reset_checks, runner.notes)
+    assert [n.kind for n in summary.notes] == ["dispatch_refused"]
+
+
+def test_a_closure_the_gateway_refuses_is_recorded_not_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refusing(self: ObligationService, *args: Any, **kwargs: Any) -> Any:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "the receipt does not establish closure")
+
+    monkeypatch.setattr(ObligationService, "close_on_receipt", refusing)
+    manifest, chat = owner_meeting_case(tmp_path)
+    runner = runner_for(
+        {manifest.case_id: chat}, models(rules=MEETING_RULES), planners=(calendar_planner,)
+    )
+    run = one_run(tmp_path, manifest, chat, runner)
+    assert run.status is CaseStatus.COMPLETED, run.failure_reason
+    final = run.final_snapshot
+    assert final is not None and final.obligations[0].state is ObligationState.ACTIVE
+    (note,) = [n for n in runner.notes if n.kind == "closure_refused"]
+    assert note.detail == ErrorCategory.VERIFIER_FAILED.value

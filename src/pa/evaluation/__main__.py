@@ -6,22 +6,19 @@ import argparse
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pa.connectors.fixture_chat import load_fixture
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
-from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore, find_repository_root
 from pa.evaluation.harness import abstaining_runner, check_case_sources, run_matrix
-from pa.evaluation.manifest import (
-    CaseGold,
-    FrozenManifest,
-    freeze,
-    load_manifest_file,
-)
-from pa.evaluation.report import build_report, render_markdown
+from pa.evaluation.manifest import FrozenManifest, freeze, load_manifest_file
 from pa.evaluation.runner import add_run_arguments, run_from_arguments
-from pa.evaluation.splits import validate_splits
-from pa.evaluation.verifiers import verify_matrix
+
+# The gold store, the verifiers and the report are imported inside the commands that score. The
+# `run` command executes the assistant and must never have them in its process (plan 15.1).
+if TYPE_CHECKING:
+    from pa.evaluation.manifest import CaseGold
 
 MANIFEST_FILE = "manifests.json"
 SOURCES_DIR = "sources"
@@ -39,6 +36,8 @@ def _say(text: str) -> None:
 
 
 def _default_development_dir() -> Path:
+    from pa.evaluation.gold import find_repository_root
+
     root = find_repository_root()
     if root is None:
         raise PaError(
@@ -64,6 +63,9 @@ def validate(directory: Path) -> int:
     Counts (16/12/12/40) are not enforced here because a folder holds one split; the full
     layout check is `validate_splits` with every split loaded.
     """
+    from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore
+    from pa.evaluation.splits import validate_splits
+
     manifests = load_manifest_file(directory / MANIFEST_FILE)
     golds: tuple[CaseGold, ...] = ()
     if (directory / DEVELOPMENT_EXPECTATIONS).is_file():
@@ -94,6 +96,10 @@ def dev_report(
 ) -> int:
     """Run the development cases under all five conditions with the abstaining control runner
     and print the table. A real runner plugs in through `run_matrix`; this is the control."""
+    from pa.evaluation.gold import GoldStore
+    from pa.evaluation.report import build_report, render_markdown
+    from pa.evaluation.verifiers import verify_matrix
+
     directory = development_dir or _default_development_dir()
     manifests = load_manifest_file(directory / MANIFEST_FILE)
     golds = GoldStore.development(directory).all()
@@ -127,9 +133,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "run", help="replay development cases through the real pipeline (no gold is read)"
     )
     add_run_arguments(run)
+    run.set_defaults(handler=run_from_arguments)
     args = parser.parse_args(argv)
-    if args.command == "run":
-        return run_from_arguments(args)
+    handler = getattr(args, "handler", None)
+    if handler is not None:
+        return int(handler(args))
     try:
         if args.command == "validate":
             return validate(args.directory)

@@ -11,15 +11,24 @@ through the same services `pa run` and the gate replays use:
 
 **What a condition changes.** Nothing in this module branches on a condition. `config_for`
 (conditions.py) says what a request may carry; the runner fills a request from that and the
-context builder, which enforces the allowlist itself, does the rest. Every model call reports
-one captured request (`StageProvenance`), so the allowlist audit reads what was really built.
+context builder, which enforces the allowlist itself, does the rest. The models are wrapped in
+a recorder (a subclass of the model's own class) that notes every request actually sent; each
+call's `StageProvenance` is derived from those messages and tool definitions, so the allowlist
+audit reads what the model received, not what the runner says it built.
 
 **Time.** The runner never moves the harness clock. It works on a private step clock that
 starts at the harness time and follows the step's own waits, and reports two things: the
 measured active spans around each model stage (the harness advances 1:1 by their union) and
 the wait for a conversation window's quiet period as queue delay. Triage runs in the step that
-reveals its trigger, as the worker would once the window closes. An event that falls due while
-a step is busy is revealed after it with its original observed time (see `harness`).
+reveals its trigger, as the worker would once the window closes, and only then is anything
+approved dispatched, so a correction at the same instant is read first (plan 15.1). An event
+that falls due while a step is busy is revealed after it with its original observed time (see
+`harness`). Known limit: that includes an event observed inside the quiet period, which opens
+its own window instead of joining the one being triaged (a harness wake-up would fix it).
+
+**Event loop.** One loop per `PipelineRunner` serves every async stage, so the local model's HTTP
+client keeps its keep-alive pool across steps; `close()` (or the context manager) closes the
+clients on that loop.
 
 **Reveal and tie order.** The harness stages an event only when the virtual clock reaches its
 observed time, so the store, and therefore every request, never holds a later event. Events at
@@ -35,8 +44,9 @@ loads none (tests enforce both). It never holds a source chat, only the three tr
 the owner channel, so a future message cannot be read from it either. Paths it is given are
 refused when they name or contain a gold store.
 
-**What is not wired yet** (see `ConditionRecord`): the authored and learned procedures are
-recorded as configuration but `NextStepService` has no seam to inject them, schedule repair
+**What is not wired yet** (see `ConditionRecord`, `RunBatch.unready_conditions`): the learned
+procedure is recorded as configuration but `NextStepService` has no seam to inject it (B2 and B3
+are flagged unready and kept out of contrasts), no frozen profile exists to admit, schedule repair
 needs a calendar snapshot (a `planner` supplies actions; D3.15 supplies the snapshot), and the
 temporal probes of a case are gold-side questions the runner cannot see, so it answers none.
 """
@@ -45,15 +55,29 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
+import ipaddress
+import json
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+import weakref
+from collections.abc import (
+    Callable,
+    Collection,
+    Coroutine,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
+from urllib.parse import urlsplit
 
-from pydantic_ai.models import Model
+from pydantic_ai import ModelSettings
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelResponse
+from pydantic_ai.models import Model, ModelRequestParameters
 
 from pa.actions.adapters import (
     CalendarEvent,
@@ -63,7 +87,7 @@ from pa.actions.adapters import (
 )
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.agents.context_builder import ContextBuilder
+from pa.agents.context_builder import MAX_FACT_SLOTS
 from pa.agents.runtime import NextStepService
 from pa.channel.notifications import deliver_due_reminders, notify_owner_payload
 from pa.channel.previews import render_approval_request, render_reminder_text
@@ -74,12 +98,12 @@ from pa.core.ids import ActionId, ConnectionId, EntityId, EventId, JobId
 from pa.core.models import (
     ActionPayload,
     ActionState,
-    BuiltContext,
     CapabilityId,
     Connection,
     ConnectionState,
     ContextCondition,
     ContextRequest,
+    ConversationWindow,
     FactQuery,
     JobKind,
     JobState,
@@ -90,6 +114,7 @@ from pa.core.models import (
     ReceiptPhase,
     RunOutcome,
     RunStatus,
+    RuntimeMode,
     SpecialistDomain,
     SpecialistHandoff,
     SpecialistPublication,
@@ -102,7 +127,12 @@ from pa.db.runs import RunRepository
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
 from pa.evaluation.clock import ActiveInterval
-from pa.evaluation.conditions import ConditionConfig, ProcedureKind, config_for
+from pa.evaluation.conditions import (
+    ConditionConfig,
+    ProcedureKind,
+    config_for,
+    procedure_ready,
+)
 from pa.evaluation.harness import (
     CaseRun,
     CaseStatus,
@@ -111,6 +141,7 @@ from pa.evaluation.harness import (
     ProviderEffect,
     RevealedEvent,
     RunContext,
+    StepFailure,
     StepReport,
     run_matrix,
     seeded_order,
@@ -126,8 +157,8 @@ from pa.evaluation.provenance import ComponentKind, ProvenanceComponent, StagePr
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
 from pa.ingest.windows import close_deadline
-from pa.memory.identity import IdentityService
 from pa.obligations.service import ObligationService, is_open
+from pa.ops.config import Settings
 
 __all__ = [
     "ActionPlanner",
@@ -138,6 +169,7 @@ __all__ = [
     "PlannedAction",
     "ResetCheck",
     "RunBatch",
+    "RunNote",
     "RunSummary",
     "RunnerModels",
     "main",
@@ -154,8 +186,6 @@ CALENDAR_CONNECTION = ConnectionId("conn_eval_calendar")
 STAGE_TRIAGE = "triage"
 STAGE_ORCHESTRATOR = "orchestrator"
 STAGE_SPECIALIST = "specialist"
-# Fields of the minimal operational ledger a request may carry in every condition (plan 24.4).
-LEDGER_FIELDS = tuple(OperationalObligation.model_fields)
 _NOTICE_LIMIT = 1_500
 # Tables that must hold nothing for the owner when a run starts.
 _MUST_BE_EMPTY = (
@@ -273,8 +303,9 @@ class ResetCheck(EvalModel):
 
 
 class ConditionRecord(EvalModel):
-    """The configuration a run used. `procedure_injected` is False until the specialist has a
-    seam for procedures: the kind is configured and recorded, not yet shown to a model."""
+    """The configuration a run used. `procedure_injected` and `profile_injected` are False until
+    the specialist has a seam for procedures and a frozen profile exists: they are configured and
+    recorded, not yet shown to a model."""
 
     condition: ContextCondition
     historical_retrieval: bool
@@ -282,6 +313,8 @@ class ConditionRecord(EvalModel):
     temporal_projection: bool
     procedure: ProcedureKind
     procedure_injected: bool = False
+    # No frozen profile exists yet to admit (the context builder takes one only by content pin).
+    profile_injected: bool = False
 
     @classmethod
     def of(cls, config: ConditionConfig) -> ConditionRecord:
@@ -322,6 +355,215 @@ class _NowAdapterClock:
         return time.monotonic()
 
 
+def _interval(origin: float, start: float, end: float) -> ActiveInterval:
+    first = max(0, int((start - origin) * 1000))
+    last = max(first, int(-(-(end - origin) * 1000 // 1)))
+    return ActiveInterval(start_ms=first, end_ms=last)
+
+
+# --- One event loop ----------------------------------------------------------------------------
+
+
+class _Loop:
+    """One persistent event loop for every async stage of one `PipelineRunner`.
+
+    The local model's HTTP client binds its connection pool to the loop it first runs on, so a
+    fresh `asyncio.run` per stage would close that loop under it ("Event loop is closed") on the
+    next keep-alive request. Every stage runs here, and the clients close here too."""
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def run[T](self, coroutine: Coroutine[Any, Any, T]) -> T:
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+        return self._loop.run_until_complete(coroutine)
+
+    def close(self) -> None:
+        loop, self._loop = self._loop, None
+        if loop is not None and not loop.is_closed():
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.close()
+
+    def drop(self) -> None:
+        """Best effort for a runner that was collected without `close`: this may run while some
+        other loop is running, so it only releases this one."""
+        loop, self._loop = self._loop, None
+        if loop is not None and not loop.is_closed():
+            loop.close()
+
+
+# --- Capturing what a model is actually sent -----------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Captured:
+    """One request as the model received it: the messages and the tools offered."""
+
+    messages: tuple[ModelMessage, ...]
+    tools: tuple[str, ...]
+
+
+def _recording(model: Model, sink: list[_Captured]) -> Model:
+    """A copy of `model` that notes every request before sending it.
+
+    The copy is a subclass of the model's own class, so the guard that admits only the local
+    model (or an offline test model) still recognises it, and the real request path is
+    untouched. The record is what provenance is derived from: nothing about a request is
+    declared by hand."""
+    base: Any = type(model)  # the caller's own class, whatever it is
+
+    class Recording(base):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            tools = (
+                *(t.name for t in model_request_parameters.function_tools),
+                *(t.name for t in model_request_parameters.output_tools),
+            )
+            sink.append(_Captured(tuple(messages), tuple(tools)))
+            return await super().request(messages, model_settings, model_request_parameters)
+
+    clone = copy.copy(model)
+    clone.__class__ = Recording
+    return clone
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every string in a nested value, looking inside strings that are themselves JSON (a tool
+    result is one)."""
+    if isinstance(value, str):
+        yield value
+        if value[:1] in {"{", "["}:
+            try:
+                inner = json.loads(value)
+            except ValueError:
+                return
+            yield from _strings(inner)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _strings(item)
+
+
+def _request_text(request: _Captured) -> str:
+    dumped = ModelMessagesTypeAdapter.dump_python(list(request.messages), mode="json")
+    return "\n".join(_strings(dumped))
+
+
+@dataclass(frozen=True, slots=True)
+class _Known:
+    """What can be recognised in a request: this owner's stored events and fact predicates."""
+
+    events: tuple[tuple[str, str], ...]  # (event ID, a fingerprint of its text)
+    predicates: tuple[str, ...]
+
+    @classmethod
+    def read(cls, store: Store, ctx: TrustedContext) -> _Known:
+        events = []
+        for event in store.events.list_events(ctx):
+            body = store.events.get_body(ctx, event.event_id)
+            if body:
+                events.append((str(event.event_id), body.strip()[:80]))
+        with store.db.reader() as conn:
+            predicates = tuple(
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT predicate FROM fact_slots WHERE owner_id = ? ORDER BY 1",
+                    (ctx.owner_id,),
+                ).fetchall()
+            )
+        return cls(tuple(events), predicates)
+
+
+def _stage_of(request: _Captured, default: str) -> str:
+    if "ask_specialist" in request.tools:
+        return STAGE_ORCHESTRATOR
+    if default == STAGE_SPECIALIST or request.tools:
+        return STAGE_SPECIALIST
+    return default
+
+
+def _provenance(
+    requests: Sequence[_Captured],
+    *,
+    stage: str,
+    condition: ContextCondition,
+    trigger_ids: Collection[str],
+    known: _Known,
+) -> list[StageProvenance]:
+    """One `StageProvenance` per captured request, read from what the request contained.
+
+    An event counts as present when its ID or the start of its text is in the request; it is a
+    trigger event if it belongs to the stage's window and otherwise historical evidence, so a
+    C0 request that smuggled in an older message fails the audit on its own content."""
+    found: list[StageProvenance] = []
+    for request in requests:
+        text = _request_text(request)
+        components: list[ProvenanceComponent] = []
+        for event_id, fingerprint in known.events:
+            if event_id in text or (fingerprint and fingerprint in text):
+                components.append(
+                    ProvenanceComponent(
+                        kind=ComponentKind.TRIGGER_EVENT
+                        if event_id in trigger_ids
+                        else ComponentKind.HISTORICAL_EVIDENCE,
+                        ref=event_id,
+                        supplier="request_text",
+                    )
+                )
+        components.extend(
+            ProvenanceComponent(
+                kind=ComponentKind.TEMPORAL_FACT, ref=predicate, supplier="request_text"
+            )
+            for predicate in known.predicates
+            if predicate in text
+        )
+        components.extend(
+            ProvenanceComponent(
+                kind=ComponentKind.TOOL_DESCRIPTION, ref=tool, supplier="request_tools"
+            )
+            for tool in request.tools
+        )
+        if any(getattr(message, "instructions", None) for message in request.messages):
+            components.append(
+                ProvenanceComponent(
+                    kind=ComponentKind.SAFETY_INSTRUCTION,
+                    ref="role_instructions",
+                    supplier="request_text",
+                )
+            )
+        found.append(
+            StageProvenance(
+                stage=_stage_of(request, stage),
+                condition=condition,
+                trigger_event_ids=tuple(sorted(trigger_ids)),
+                components=tuple(components),
+            )
+        )
+    return found
+
+
+# --- Run notes ---------------------------------------------------------------------------------
+
+
+class RunNote(EvalModel):
+    """Something the runner decided not to do, or could not, with the typed reason. Never
+    silent: a refused dispatch or a closure the gateway would not accept is evidence."""
+
+    case_id: str
+    condition: ContextCondition
+    step: int
+    kind: str
+    ref: str
+    detail: str
+
+
 # --- Per-run state -----------------------------------------------------------------------------
 
 
@@ -334,6 +576,7 @@ class _RunState:
     calendar: FakeCalendar
     adapter_clock: _NowAdapterClock
     handled: set[tuple[str, int]]
+    settled: set[str]  # actions already dispatched, refused or judged stale: never retried
     calendar_registered: bool = False
 
 
@@ -348,12 +591,6 @@ def _require_same_run(
         raise PaError(ErrorCategory.INVALID_INPUT, "runner state belongs to another run")
 
 
-def _interval(origin: float, start: float, end: float) -> ActiveInterval:
-    first = max(0, int((start - origin) * 1000))
-    last = max(first, int(-(-(end - origin) * 1000 // 1)))
-    return ActiveInterval(start_ms=first, end_ms=last)
-
-
 def _episode_calls(store: Store, ctx: TrustedContext) -> dict[str, int]:
     with store.db.reader() as conn:
         rows = conn.execute(
@@ -362,12 +599,37 @@ def _episode_calls(store: Store, ctx: TrustedContext) -> dict[str, int]:
     return {row["episode_id"]: row["calls_used"] for row in rows}
 
 
+@dataclass(slots=True)
+class _Step:
+    """What one step has done so far, so that a failure can still report its cost."""
+
+    ctx: RunContext
+    store: Store
+    clock: _StepClock
+    config: ConditionConfig
+    spec: OwnerChannelSpec
+    state: _RunState
+    origin: float
+    calls_before: dict[str, int]
+    spans: list[ActiveInterval]
+    provenance: list[StageProvenance]
+    previews: list[OwnerPreview]
+    queue_ms: int = 0
+
+    @property
+    def trusted(self) -> TrustedContext:
+        return self.ctx.trusted
+
+
 # --- The runner --------------------------------------------------------------------------------
 
 
 class PipelineRunner:
     """A `CaseRunner` over the real services. Construct once; it is safe to reuse for any
-    number of runs because each run's state is created and checked at its step 0."""
+    number of runs because each run's state is created and checked at its step 0.
+
+    It owns one event loop and the models' HTTP clients: close it (or use it as a context
+    manager) when finished."""
 
     def __init__(
         self,
@@ -378,17 +640,65 @@ class PipelineRunner:
         monotonic: Callable[[], float] = time.monotonic,
         limits: WindowLimits | None = None,
     ) -> None:
-        self._models = models
+        self._sink: list[_Captured] = []
+        self._raw = models
+        self._models = RunnerModels(
+            triage=_recording(models.triage, self._sink),
+            specialist=_recording(models.specialist, self._sink),
+        )
         self._channels = dict(owner_channels)
         self._planners = tuple(planners)
         self._monotonic = monotonic
         self._limits = limits or WindowLimits()
         self._state: _RunState | None = None
         self._resets: list[ResetCheck] = []
+        self._notes: list[RunNote] = []
+        self._loop = _Loop()
+        self._closed = False
+        # A loop dropped without close() is closed when the runner is collected.
+        weakref.finalize(self, self._loop.drop)
 
     @property
     def reset_checks(self) -> tuple[ResetCheck, ...]:
         return tuple(self._resets)
+
+    @property
+    def notes(self) -> tuple[RunNote, ...]:
+        return tuple(self._notes)
+
+    def close(self) -> None:
+        """Close the models' clients on the loop that used them, then the loop. Idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        clients = {
+            id(client): client
+            for model in (self._raw.triage, self._raw.specialist)
+            if (client := getattr(model, "client", None)) is not None
+        }
+        for client in clients.values():
+            close = getattr(client, "close", None)
+            if close is not None:
+                self._loop.run(close())
+        self._loop.close()
+
+    def __enter__(self) -> PipelineRunner:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def _note(self, step: _Step, kind: str, ref: str, detail: str) -> None:
+        self._notes.append(
+            RunNote(
+                case_id=step.ctx.view.case_id,
+                condition=step.config.condition,
+                step=step.ctx.step,
+                kind=kind,
+                ref=ref,
+                detail=detail,
+            )
+        )
 
     # --- one reveal step -------------------------------------------------------------------
 
@@ -404,53 +714,56 @@ class PipelineRunner:
         spec = self._channels.get(ctx.view.case_id)
         if spec is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "no owner channel for this case")
-        config = config_for(condition)
         state = self._enter(ctx, store, clock, revealed, condition, spec)
         step_clock = _StepClock(clock.now(), self._monotonic)
         state.adapter_clock.value = step_clock.now()
-        origin = self._monotonic()
-        spans: list[ActiveInterval] = []
-        provenance: list[StageProvenance] = []
-        previews: list[OwnerPreview] = []
-        before = _episode_calls(store, ctx.trusted)
-        trusted = ctx.trusted
+        step = _Step(
+            ctx=ctx,
+            store=store,
+            clock=step_clock,
+            config=config_for(condition),
+            spec=spec,
+            state=state,
+            origin=self._monotonic(),
+            calls_before=_episode_calls(store, ctx.trusted),
+            spans=[],
+            provenance=[],
+            previews=[],
+        )
+        try:
+            # Plan 15.1: what the source said (correction, cancellation) takes effect before the
+            # owner's control is acted on and before anything is dispatched. Intake and triage of
+            # this step's events therefore come first, and only then approved actions go out.
+            step.queue_ms = self._intake(step)
+            state.adapter_clock.value = step_clock.now()
+            self._triage(step)
+            for obligation in ObligationService(store).list_obligations(step.trusted):
+                key = (str(obligation.obligation_id), obligation.revision)
+                if key in state.handled or not is_open(obligation.state):
+                    continue
+                state.handled.add(key)
+                self._prepare(step, obligation)
+            self._dispatch_ready(step)
+            deliver_due_reminders(step.trusted, store, state.channel, step_clock, WORKER_REMINDERS)
+        except StepFailure:
+            raise
+        except PaError as exc:
+            # Keep what the step cost: the harness records the failure and this accounting.
+            raise StepFailure(exc.category, exc.failure.message, self._report(step)) from exc
+        return self._report(step)
 
-        self._dispatch_ready(trusted, store, state, step_clock)
-        queue_ms = self._intake(trusted, store, step_clock)
-        state.adapter_clock.value = step_clock.now()
-        self._triage(ctx, store, step_clock, config, spec, origin, spans, provenance)
-        for obligation in ObligationService(store).list_obligations(trusted):
-            key = (str(obligation.obligation_id), obligation.revision)
-            if key in state.handled or not is_open(obligation.state):
-                continue
-            state.handled.add(key)
-            self._prepare(
-                ctx,
-                store,
-                step_clock,
-                config,
-                spec,
-                state,
-                obligation,
-                origin,
-                spans,
-                provenance,
-                previews,
-            )
-        self._dispatch_ready(trusted, store, state, step_clock)
-        deliver_due_reminders(trusted, store, state.channel, step_clock, WORKER_REMINDERS)
-
-        after = _episode_calls(store, trusted)
-        touched = [e for e, calls in after.items() if calls != before.get(e, 0)]
+    def _report(self, step: _Step) -> StepReport:
+        after = _episode_calls(step.store, step.trusted)
+        touched = [e for e, calls in after.items() if calls != step.calls_before.get(e, 0)]
         return StepReport(
-            intervals=tuple(spans),
-            queue_delay_ms=queue_ms,
-            llm_calls=sum(after[e] - before.get(e, 0) for e in touched),
+            intervals=tuple(step.spans),
+            queue_delay_ms=step.queue_ms,
+            llm_calls=sum(after[e] - step.calls_before.get(e, 0) for e in touched),
             episode_id=touched[0] if len(touched) == 1 else None,
-            provenance=tuple(provenance),
-            owner_previews=tuple(previews),
-            provider_effects=self._provider_log(store, trusted, state),
-            quiescent=self._quiescent(store, trusted),
+            provenance=tuple(step.provenance),
+            owner_previews=tuple(step.previews),
+            provider_effects=self._provider_log(step.store, step.trusted, step.state),
+            quiescent=self._quiescent(step.store, step.trusted),
         )
 
     # --- reset -----------------------------------------------------------------------------
@@ -470,6 +783,10 @@ class PipelineRunner:
             _require_same_run(self._state, ctx, store, condition)
             return self._state
         self._state = None  # nothing survives from an earlier run
+        del self._sink[:]
+        self._notes = [
+            n for n in self._notes if (n.case_id, n.condition) != (ctx.view.case_id, condition)
+        ]
         problems = self._reset_problems(store, ctx.trusted, revealed)
         self._resets.append(
             ResetCheck(
@@ -502,6 +819,7 @@ class PipelineRunner:
             calendar=calendar,
             adapter_clock=adapter_clock,
             handled=set(),
+            settled=set(),
         )
         return self._state
 
@@ -537,13 +855,18 @@ class PipelineRunner:
 
     # --- intake, windows, triage -------------------------------------------------------------
 
-    def _intake(self, ctx: TrustedContext, store: Store, clock: _StepClock) -> int:
+    def _intake(self, step: _Step) -> int:
         """Stage events into windows and wait for each open window's close deadline, as the
-        worker would. The wait is reported as queue delay: wall time, not active work."""
-        store.jobs.materialize_jobs(ctx, clock.now())
-        windows = WindowRepository(store.db)
+        worker would. The wait is reported as queue delay: wall time, not active work.
+
+        Known limit: the wait is taken inside this step, so an event observed *during* the quiet
+        period is revealed after the step and opens its own window instead of joining this one
+        (the harness cannot yet wake a runner at a time of its own choosing)."""
+        ctx, clock = step.trusted, step.clock
+        step.store.jobs.materialize_jobs(ctx, clock.now())
+        windows = WindowRepository(step.store.db)
         windows.process_event_jobs(
-            ctx, store.jobs, WORKER_INTAKE, clock.now(), timedelta(minutes=1), self._limits
+            ctx, step.store.jobs, WORKER_INTAKE, clock.now(), timedelta(minutes=1), self._limits
         )
         deadlines = []
         for window in windows.list_windows(ctx, WindowState.OPEN):
@@ -559,40 +882,35 @@ class PipelineRunner:
         windows.close_due_windows(ctx, clock.now(), self._limits)
         return waited
 
-    def _triage(
-        self,
-        ctx: RunContext,
-        store: Store,
-        clock: _StepClock,
-        config: ConditionConfig,
-        spec: OwnerChannelSpec,
-        origin: float,
-        spans: list[ActiveInterval],
-        provenance: list[StageProvenance],
-    ) -> None:
-        trusted = ctx.trusted
+    def _triage(self, step: _Step) -> None:
+        trusted, store, clock, spec = step.trusted, step.store, step.clock, step.spec
         runs = RunRepository(store.db)
         seen = {r.outcome.run_id for r in runs.list_runs(trusted)}
         seed_fixture_owner(store, clock, trusted, spec.connection_id, spec.handle)
+        first_request = len(self._sink)
         started = self._monotonic()
-        asyncio.run(
-            process_triage_jobs(
-                trusted,
-                store,
-                self._models.triage,
-                FactPublishingLinker(store, clock, spec.handle),
-                {spec.handle},
-                clock,
-                WORKER_TRIAGE,
-                timedelta(minutes=3),
+        try:
+            self._loop.run(
+                process_triage_jobs(
+                    trusted,
+                    store,
+                    self._models.triage,
+                    FactPublishingLinker(store, clock, spec.handle),
+                    {spec.handle},
+                    clock,
+                    WORKER_TRIAGE,
+                    timedelta(minutes=3),
+                )
             )
-        )
-        ended = self._monotonic()
+        finally:
+            ended = self._monotonic()
+            requests = self._sink[first_request:]
+            if requests:
+                step.spans.append(_interval(step.origin, started, ended))
         fresh = [r for r in runs.list_runs(trusted) if r.outcome.run_id not in seen]
-        if not fresh:
-            return
-        spans.append(_interval(origin, started, ended))
         windows = WindowRepository(store.db)
+        known = _Known.read(store, trusted)
+        cursor = 0
         for recorded in fresh:
             outcome = recorded.outcome
             window = (
@@ -600,36 +918,49 @@ class PipelineRunner:
                 if recorded.window_id is None
                 else windows.get_window(trusted, recorded.window_id)
             )
-            event_ids = () if window is None else tuple(str(e) for e in window.event_ids)
-            for _ in range(outcome.model_calls):
-                provenance.append(self._triage_request(config, event_ids))
+            own = requests[cursor : cursor + outcome.model_calls]
+            cursor += outcome.model_calls
+            step.provenance.extend(
+                _provenance(
+                    own,
+                    stage=STAGE_TRIAGE,
+                    condition=step.config.condition,
+                    trigger_ids=self._triage_window_ids(store, trusted, window),
+                    known=known,
+                )
+            )
+        if requests[cursor:]:  # requests no completed run accounts for still get audited
+            step.provenance.extend(
+                _provenance(
+                    requests[cursor:],
+                    stage=STAGE_TRIAGE,
+                    condition=step.config.condition,
+                    trigger_ids=set(),
+                    known=known,
+                )
+            )
         for recorded in fresh:
             self._raise_if_failed(recorded.outcome)
 
     @staticmethod
-    def _triage_request(config: ConditionConfig, event_ids: tuple[str, ...]) -> StageProvenance:
-        """What a triage request holds: the bounded window (the same in every condition, plan
-        24.4), the trusted owner context and the fixed instructions."""
-        components = (
-            *(
-                ProvenanceComponent(
-                    kind=ComponentKind.TRIGGER_EVENT, ref=event_id, supplier="triage_window"
-                )
-                for event_id in event_ids
-            ),
-            ProvenanceComponent(
-                kind=ComponentKind.IDENTITY_POLICY, ref="owner_handles", supplier="runner"
-            ),
-            ProvenanceComponent(
-                kind=ComponentKind.SAFETY_INSTRUCTION, ref="triage_prompt", supplier="triage"
-            ),
-        )
-        return StageProvenance(
-            stage=STAGE_TRIAGE,
-            condition=config.condition,
-            trigger_event_ids=event_ids,
-            components=components,
-        )
+    def _triage_window_ids(
+        store: Store, ctx: TrustedContext, window: ConversationWindow | None
+    ) -> set[str]:
+        """The bounded window triage may read: its own events and the window before it in the
+        same chat (the shared lead-in, identical in every condition, plan 24.4)."""
+        if window is None:
+            return set()
+        ids = {str(e) for e in window.event_ids}
+        earlier = [
+            w
+            for w in WindowRepository(store.db).list_windows(ctx, WindowState.CLOSED)
+            if w.connection_id == window.connection_id
+            and w.resource_id == window.resource_id
+            and w.opened_at < window.opened_at
+        ]
+        if earlier:
+            ids |= {str(e) for e in earlier[-1].event_ids}
+        return ids
 
     @staticmethod
     def _raise_if_failed(outcome: RunOutcome) -> None:
@@ -646,35 +977,33 @@ class PipelineRunner:
 
     # --- preparation, planning, notice --------------------------------------------------------
 
-    def _prepare(
-        self,
-        ctx: RunContext,
-        store: Store,
-        clock: _StepClock,
-        config: ConditionConfig,
-        spec: OwnerChannelSpec,
-        state: _RunState,
-        obligation: Obligation,
-        origin: float,
-        spans: list[ActiveInterval],
-        provenance: list[StageProvenance],
-        previews: list[OwnerPreview],
-    ) -> None:
-        trusted = ctx.trusted
+    def _prepare(self, step: _Step, obligation: Obligation) -> None:
+        trusted, store, clock, state = step.trusted, step.store, step.clock, step.state
         publication: SpecialistPublication | None = None
-        handoff = self._handoff(trusted, store, clock, config, spec, obligation)
+        handoff = self._handoff(step, obligation)
         if handoff is not None:
-            built = ContextBuilder(store, clock).build_with_trace(trusted, handoff.context)
+            known = _Known.read(store, trusted)
+            first_request = len(self._sink)
             started = self._monotonic()
-            publication = asyncio.run(
-                NextStepService(store, clock, self._models.specialist).prepare(trusted, handoff)
-            )
-            spans.append(_interval(origin, started, self._monotonic()))
-            provenance.extend(self._specialist_requests(config, handoff, built, publication))
-        allowed = set(ctx.view.allowed_capabilities)
+            try:
+                publication = self._loop.run(
+                    NextStepService(store, clock, self._models.specialist).prepare(trusted, handoff)
+                )
+            finally:
+                step.spans.append(_interval(step.origin, started, self._monotonic()))
+                step.provenance.extend(
+                    _provenance(
+                        self._sink[first_request:],
+                        stage=STAGE_SPECIALIST,
+                        condition=step.config.condition,
+                        trigger_ids={str(e) for e in handoff.context.trigger_event_ids},
+                        known=known,
+                    )
+                )
+        allowed = set(step.ctx.view.allowed_capabilities)
         request = PlanRequest(
             trusted=trusted,
-            view=ctx.view,
+            view=step.ctx.view,
             obligation=obligation,
             publication=publication,
             calendar_readback=state.calendar.readback,
@@ -685,35 +1014,41 @@ class PipelineRunner:
             for planned in planner(request):
                 if planned.payload.capability not in allowed:
                     continue
-                asking |= self._submit(
-                    trusted, store, clock, spec, state, obligation, planned, previews
-                )
+                asking |= self._submit(step, obligation, planned)
         if not asking and CapabilityId.NOTIFY_OWNER in allowed:
             next_step = "" if publication is None else publication.result.next_step
             text = render_reminder_text(obligation)
             if next_step:
                 text = f"{text} Next step: {next_step}"
             self._notify(
-                trusted,
-                store,
-                clock,
-                spec,
-                state,
+                step,
                 obligation,
                 text[:_NOTICE_LIMIT],
                 f"next-step:{obligation.obligation_id}:{obligation.revision}",
                 "next_step",
             )
 
-    def _handoff(
-        self,
-        ctx: TrustedContext,
-        store: Store,
-        clock: _StepClock,
-        config: ConditionConfig,
-        spec: OwnerChannelSpec,
-        obligation: Obligation,
-    ) -> SpecialistHandoff | None:
+    @staticmethod
+    def _fact_queries(
+        store: Store, ctx: TrustedContext, connection_id: ConnectionId
+    ) -> tuple[FactQuery, ...]:
+        """The fact slots the store holds for this connection, found the way the specialist
+        discovers calendar slots: from the facts' own source support, bounded, in a fixed order.
+        Nothing is guessed about the owner's identity or a predicate name."""
+        with store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT f.subject_id, f.predicate FROM fact_changes f"
+                " JOIN fact_supports p ON p.owner_id = f.owner_id AND p.fact_id = f.fact_id"
+                " JOIN source_events e ON e.owner_id = p.owner_id"
+                " AND e.event_id = p.source_event_id"
+                " WHERE f.owner_id = ? AND f.erased = 0 AND e.connection_id = ?"
+                " ORDER BY f.subject_id, f.predicate LIMIT ?",
+                (ctx.owner_id, connection_id, MAX_FACT_SLOTS),
+            ).fetchall()
+        return tuple(FactQuery(subject_id=EntityId(r[0]), predicate=r[1]) for r in rows)
+
+    def _handoff(self, step: _Step, obligation: Obligation) -> SpecialistHandoff | None:
+        ctx, store, clock, spec = step.trusted, step.store, step.clock, step.spec
         # Deadlines and bills are read-only preparation. A meeting needs a calendar snapshot a
         # planner supplies, and travel needs the browser workflow: no specialist run for them.
         if obligation.kind not in {ObligationKind.DEADLINE, ObligationKind.BILL}:
@@ -748,18 +1083,7 @@ class PipelineRunner:
             ).fetchone()
         if job is None or epoch is None or not trigger:
             return None
-        facts: tuple[FactQuery, ...] = ()
-        if config.temporal_projection:
-            subject = IdentityService(store, clock).resolve_handle(
-                ctx, spec.connection_id, spec.handle
-            )
-            if subject is not None:
-                facts = (
-                    FactQuery(
-                        subject_id=EntityId(subject.entity_id),
-                        predicate=f"obligation.{obligation.kind.value}.when",
-                    ),
-                )
+        config = step.config
         request = ContextRequest(
             condition=config.condition,
             connection_ids=(spec.connection_id,),
@@ -767,7 +1091,9 @@ class PipelineRunner:
             cutoff=clock.now(),
             valid_at=clock.now(),
             history_query=obligation.title[:256] if config.historical_retrieval else "",
-            fact_queries=facts,
+            fact_queries=self._fact_queries(store, ctx, spec.connection_id)
+            if config.temporal_projection
+            else (),
             operational=(
                 OperationalObligation(
                     obligation_id=obligation.obligation_id,
@@ -788,109 +1114,11 @@ class PipelineRunner:
             context=request,
         )
 
-    @staticmethod
-    def _specialist_requests(
-        config: ConditionConfig,
-        handoff: SpecialistHandoff,
-        built: BuiltContext,
-        publication: SpecialistPublication,
-    ) -> list[StageProvenance]:
-        """One captured request per call: the orchestrator's (instructions and its one tool) and
-        the specialist's (the built context, as the context builder reported it)."""
-        selection, trace = built.selection, built.trace
-        trigger = tuple(str(e) for e in handoff.context.trigger_event_ids)
-        common = (
-            ProvenanceComponent(
-                kind=ComponentKind.IDENTITY_POLICY, ref="owner_context", supplier="runner"
-            ),
-            ProvenanceComponent(
-                kind=ComponentKind.SAFETY_INSTRUCTION, ref="role_instructions", supplier="runtime"
-            ),
-        )
-        orchestrator = StageProvenance(
-            stage=STAGE_ORCHESTRATOR,
-            condition=config.condition,
-            trigger_event_ids=trigger,
-            components=(
-                *common,
-                ProvenanceComponent(
-                    kind=ComponentKind.TOOL_DESCRIPTION, ref="ask_specialist", supplier="runtime"
-                ),
-            ),
-        )
-        components = [
-            *common,
-            *(
-                ProvenanceComponent(
-                    kind=ComponentKind.TRIGGER_EVENT,
-                    ref=str(e.evidence.source_event_id),
-                    supplier="context_builder",
-                )
-                for e in selection.trigger
-            ),
-            *(
-                ProvenanceComponent(
-                    kind=ComponentKind.HISTORICAL_EVIDENCE,
-                    ref=str(e.evidence.source_event_id),
-                    supplier="context_builder",
-                )
-                for e in selection.history
-            ),
-            *(
-                ProvenanceComponent(
-                    kind=ComponentKind.TEMPORAL_FACT,
-                    ref=f"{f.subject_id}:{f.predicate}",
-                    supplier="context_builder",
-                )
-                for f in selection.facts
-            ),
-            *(
-                ProvenanceComponent(
-                    kind=ComponentKind.TOOL_DESCRIPTION, ref=tool, supplier="runtime"
-                )
-                for tool in handoff.allowed_tool_ids
-            ),
-            *(
-                ProvenanceComponent(
-                    kind=ComponentKind.OPERATIONAL_LEDGER, ref=name, supplier="context_builder"
-                )
-                for name in (LEDGER_FIELDS if selection.operational else ())
-            ),
-        ]
-        if selection.profile is not None:
-            components.append(
-                ProvenanceComponent(
-                    kind=ComponentKind.PROFILE, ref="frozen_profile", supplier="context_builder"
-                )
-            )
-        specialist = StageProvenance(
-            stage=STAGE_SPECIALIST,
-            condition=config.condition,
-            trigger_event_ids=trigger,
-            selection=selection,
-            trace=trace,
-            components=tuple(components),
-            profile_hash=None if selection.profile is None else selection.profile.content_hash,
-        )
-        return [
-            *([orchestrator] * publication.trace.orchestrator_calls),
-            *([specialist] * publication.trace.specialist_calls),
-        ]
-
-    def _submit(
-        self,
-        ctx: TrustedContext,
-        store: Store,
-        clock: _StepClock,
-        spec: OwnerChannelSpec,
-        state: _RunState,
-        obligation: Obligation,
-        planned: PlannedAction,
-        previews: list[OwnerPreview],
-    ) -> bool:
+    def _submit(self, step: _Step, obligation: Obligation, planned: PlannedAction) -> bool:
         """Propose through the gateway. An action that waits for the owner is announced with
         its exact approval request (the one message carrying the nonce) and reported as shown;
         returns whether the owner was asked."""
+        ctx, store, clock, state = step.trusted, step.store, step.clock, step.state
         if planned.target_connection_id == CALENDAR_CONNECTION and not state.calendar_registered:
             if store.connections.get_connection(ctx, CALENDAR_CONNECTION) is None:
                 store.connections.register_connection(
@@ -917,6 +1145,7 @@ class PipelineRunner:
         if proposed.state is ActionState.READY:
             adapter = self._adapter_for(state, planned.payload.capability)
             if adapter is not None:
+                state.settled.add(str(action_id))
                 Outbox(store).dispatch(ctx, action_id, adapter, clock.now())
             return False
         if proposed.state is not ActionState.AWAITING_APPROVAL or proposed.nonce is None:
@@ -930,48 +1159,33 @@ class PipelineRunner:
         )
         text = f"{render_reminder_text(obligation)}\n{request}"
         self._notify(
-            ctx,
-            store,
-            clock,
-            spec,
-            state,
-            obligation,
-            text[:2_000],
-            f"approval-request:{action_id}",
-            "approval_request",
+            step, obligation, text[:2_000], f"approval-request:{action_id}", "approval_request"
         )
-        previews.append(OwnerPreview(action_id=str(action_id), nonce=proposed.nonce))
+        step.previews.append(OwnerPreview(action_id=str(action_id), nonce=proposed.nonce))
         return True
 
     def _notify(
-        self,
-        ctx: TrustedContext,
-        store: Store,
-        clock: _StepClock,
-        spec: OwnerChannelSpec,
-        state: _RunState,
-        obligation: Obligation,
-        text: str,
-        intent_key: str,
-        template: str,
+        self, step: _Step, obligation: Obligation, text: str, intent_key: str, template: str
     ) -> None:
         payload = notify_owner_payload(
-            ctx.owner_id,
-            target=spec.control_chat_id,
+            step.trusted.owner_id,
+            target=step.spec.control_chat_id,
             text=text,
             template=template,
             obligation_id=obligation.obligation_id,
             obligation_revision=obligation.revision,
         )
-        proposed = ActionService(store).propose(
-            ctx,
+        proposed = ActionService(step.store).propose(
+            step.trusted,
             payload,
             intent_key=intent_key,
-            now=clock.now(),
-            target_connection_id=spec.connection_id,
+            now=step.clock.now(),
+            target_connection_id=step.spec.connection_id,
         )
         if proposed.state is ActionState.READY:
-            Outbox(store).dispatch(ctx, proposed.proposal.action_id, state.channel, clock.now())
+            Outbox(step.store).dispatch(
+                step.trusted, proposed.proposal.action_id, step.state.channel, step.clock.now()
+            )
 
     # --- dispatch after approval -------------------------------------------------------------
 
@@ -983,45 +1197,55 @@ class PipelineRunner:
             return state.channel
         return None
 
-    def _dispatch_ready(
-        self, ctx: TrustedContext, store: Store, state: _RunState, clock: _StepClock
-    ) -> None:
+    def _dispatch_ready(self, step: _Step) -> None:
         """Send what the owner has approved, once, then close a meeting on its read-back
-        receipt. Only the gateway's receipt closes anything; a refused or stale approval leaves
-        the action and the obligation as they are."""
+        receipt. Every action is settled at its first look: sent, or recorded as refused or
+        stale with the reason, and never retried silently on a later step. A dispatch is skipped
+        when the obligation it was approved for has since been cancelled, closed or revised."""
+        ctx, store, state = step.trusted, step.store, step.state
         with store.db.reader() as conn:
             rows = conn.execute(
-                "SELECT action_id, capability, obligation_id FROM actions"
+                "SELECT action_id, capability, obligation_id, obligation_revision FROM actions"
                 " WHERE owner_id = ? AND state = ? ORDER BY rowid",
                 (ctx.owner_id, ActionState.READY.value),
             ).fetchall()
         for row in rows:
+            action_key = str(row["action_id"])
             capability = CapabilityId(row["capability"])
             adapter = self._adapter_for(state, capability)
-            if adapter is None:
+            if adapter is None or action_key in state.settled:
                 continue
-            action_id = ActionId(row["action_id"])
+            state.settled.add(action_key)
+            if row["obligation_id"]:
+                current = ObligationService(store).get_obligation(ctx, row["obligation_id"])
+                if (
+                    current is None
+                    or not is_open(current.state)
+                    or current.revision != row["obligation_revision"]
+                ):
+                    self._note(
+                        step,
+                        "dispatch_skipped_stale_obligation",
+                        action_key,
+                        "the obligation was cancelled, closed or revised since the approval",
+                    )
+                    continue
             try:
-                Outbox(store).dispatch(ctx, action_id, adapter, clock.now())
+                Outbox(store).dispatch(ctx, ActionId(action_key), adapter, step.clock.now())
             except PaError as exc:
                 if exc.category in {
                     ErrorCategory.APPROVAL_EXPIRED,
                     ErrorCategory.STALE_REVISION,
                     ErrorCategory.PERMISSION_DENIED,
                 }:
+                    self._note(step, "dispatch_refused", action_key, exc.category.value)
                     continue
                 raise
             if capability is CapabilityId.CALENDAR_MOVE_EVENT and row["obligation_id"]:
-                self._close_on_receipt(ctx, store, clock, str(row["obligation_id"]), action_id)
+                self._close_on_receipt(step, str(row["obligation_id"]), ActionId(action_key))
 
-    @staticmethod
-    def _close_on_receipt(
-        ctx: TrustedContext,
-        store: Store,
-        clock: _StepClock,
-        obligation_id: str,
-        action_id: ActionId,
-    ) -> None:
+    def _close_on_receipt(self, step: _Step, obligation_id: str, action_id: ActionId) -> None:
+        ctx, store = step.trusted, step.store
         with store.db.reader() as conn:
             receipt = conn.execute(
                 "SELECT receipt_id FROM action_receipts WHERE owner_id = ? AND action_id = ?"
@@ -1030,10 +1254,18 @@ class PipelineRunner:
             ).fetchone()
         service = ObligationService(store)
         current = service.get_obligation(ctx, obligation_id)
+        if receipt is None or current is None:
+            return
         # A proposal the owner has not accepted cannot be closed (no legal transition), and no
         # service accepts one yet: the meeting stays open on its receipt, which is the honest
         # state, rather than being forced through.
-        if receipt is None or current is None or current.state is ObligationState.PROPOSED:
+        if current.state is ObligationState.PROPOSED:
+            self._note(
+                step,
+                "closure_skipped_proposed",
+                obligation_id,
+                "the obligation is still a proposal the owner has not accepted",
+            )
             return
         try:
             service.close_on_receipt(
@@ -1041,11 +1273,12 @@ class PipelineRunner:
                 obligation_id,
                 expected_revision=current.revision,
                 receipt_id=receipt["receipt_id"],
-                now=clock.now(),
+                now=step.clock.now(),
             )
         except PaError as exc:
             if exc.category not in {ErrorCategory.VERIFIER_FAILED, ErrorCategory.STALE_REVISION}:
                 raise
+            self._note(step, "closure_refused", obligation_id, exc.category.value)
 
     # --- report ------------------------------------------------------------------------------
 
@@ -1114,9 +1347,12 @@ class RunSummary(EvalModel):
     queue_delay_ms: int
     started_at: datetime
     ended_at: datetime
+    notes: tuple[RunNote, ...] = ()
 
 
-def summarise_run(run: CaseRun, resets: Sequence[ResetCheck] = ()) -> RunSummary:
+def summarise_run(
+    run: CaseRun, resets: Sequence[ResetCheck] = (), notes: Sequence[RunNote] = ()
+) -> RunSummary:
     final = run.final_snapshot
     checks = [c for c in resets if (c.case_id, c.condition) == (run.case_id, run.condition)]
     return RunSummary(
@@ -1143,6 +1379,7 @@ def summarise_run(run: CaseRun, resets: Sequence[ResetCheck] = ()) -> RunSummary
         queue_delay_ms=run.queue_delay_ms,
         started_at=run.started_at,
         ended_at=run.ended_at,
+        notes=tuple(n for n in notes if (n.case_id, n.condition) == (run.case_id, run.condition)),
     )
 
 
@@ -1155,6 +1392,18 @@ class RunBatch(EvalModel):
     summaries: tuple[RunSummary, ...]
     halted: bool = False
     not_admitted: tuple[str, ...] = ()
+    # Conditions whose treatment is not yet in the request (a learned procedure has no seam):
+    # their runs are recorded and flagged, and stay out of the contrasts a report draws.
+    unready_conditions: tuple[ContextCondition, ...] = ()
+
+    @property
+    def ready_conditions(self) -> tuple[ContextCondition, ...]:
+        """The conditions of this batch whose treatment is really applied, in run order."""
+        seen: list[ContextCondition] = []
+        for run in self.runs:
+            if run.condition not in seen and run.condition not in self.unready_conditions:
+                seen.append(run.condition)
+        return tuple(seen)
 
 
 def run_batch(
@@ -1192,9 +1441,12 @@ def run_batch(
         order_seed=order_seed,
         order=used,
         runs=result.runs,
-        summaries=tuple(summarise_run(run, runner.reset_checks) for run in result.runs),
+        summaries=tuple(
+            summarise_run(run, runner.reset_checks, runner.notes) for run in result.runs
+        ),
         halted=result.halted,
         not_admitted=result.not_admitted,
+        unready_conditions=tuple(c for c in conditions if not procedure_ready(config_for(c))),
     )
 
 
@@ -1212,6 +1464,48 @@ def _parse_conditions(text: str) -> tuple[ContextCondition, ...]:
         raise PaError(ErrorCategory.INVALID_INPUT, f"unknown condition in {text!r}") from exc
 
 
+def pinned_settings(args: argparse.Namespace) -> Settings:
+    """Settings for a run: no `.env` file, and the model and endpoint from explicit arguments,
+    so a stray `PA_*` variable cannot change what an evaluation talks to. The endpoint must be
+    loopback: operational inference stays on the local Ollama."""
+    host = urlsplit(args.ollama_url).hostname or ""
+    if host != "localhost" and not _is_loopback_ip(host):
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the evaluation talks to loopback only")
+    # _env_file is a runtime-only pydantic-settings argument, absent from the typed signature.
+    return Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        mode=RuntimeMode.FIXTURE,
+        agent_model=args.model,
+        ollama_url=args.ollama_url,
+    )
+
+
+def _is_loopback_ip(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def print_batch(batch: RunBatch, target_name: str) -> None:
+    """One line per run, then the flags a reader must not miss: conditions whose treatment is
+    not applied yet, and the runs' notes (refused dispatches, skipped closures)."""
+    for summary in batch.summaries:
+        _say(
+            f"{summary.case_id} {summary.condition.value}: {summary.status.value}"
+            f" calls={summary.model_calls} obligations={summary.obligations}"
+        )
+    if batch.unready_conditions:
+        names = ", ".join(c.value for c in batch.unready_conditions)
+        _say(
+            f"NOT READY: {names} ran, but their treatment (a learned procedure) is not yet "
+            "injected into any request. Keep them out of contrasts."
+        )
+    refused = sum(len(s.notes) for s in batch.summaries)
+    if refused:
+        _say(f"{refused} run note(s): refused or skipped steps are recorded in {target_name}")
+
+
 def _run_command(args: argparse.Namespace) -> int:
     """`run`: replay development cases through the real pipeline on the local model and write
     the run records. Scoring is a separate step that loads the expectations; this process never
@@ -1225,30 +1519,21 @@ def _run_command(args: argparse.Namespace) -> int:
     channels = {case_id: OwnerChannelSpec.from_chat(chat) for case_id, chat in chats.items()}
 
     from pa.agents.llm import build_agent_model
-    from pa.ops.config import Settings
 
-    model = build_agent_model(Settings())
-    try:
+    model = build_agent_model(pinned_settings(args))
+    with PipelineRunner(RunnerModels(triage=model, specialist=model), channels) as runner:
         batch = run_batch(
             manifests,
             conditions,
-            PipelineRunner(RunnerModels(triage=model, specialist=model), channels),
+            runner,
             workdir=args.workdir,
             chats=chats,
             order_seed=args.order_seed,
         )
-    finally:
-        client = getattr(model, "client", None)
-        if client is not None:
-            asyncio.run(client.close())
     target = args.out or args.workdir / "runs.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(batch.model_dump_json(indent=2), encoding="utf-8")
-    for summary in batch.summaries:
-        _say(
-            f"{summary.case_id} {summary.condition.value}: {summary.status.value}"
-            f" calls={summary.model_calls} obligations={summary.obligations}"
-        )
+    print_batch(batch, target.name)
     _say(f"wrote {target.name}")
     return 0
 
@@ -1276,6 +1561,10 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--conditions", default="C0,B0,B1,B2,B3")
     parser.add_argument("--order-seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None, help="where to write runs.json")
+    parser.add_argument("--model", default="pa-qwen3.5-4b:8k", help="the Ollama model to use")
+    parser.add_argument(
+        "--ollama-url", default="http://127.0.0.1:11434", help="a loopback Ollama server root"
+    )
 
 
 def run_from_arguments(args: argparse.Namespace) -> int:

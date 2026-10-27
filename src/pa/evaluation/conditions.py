@@ -65,3 +65,13 @@ def config_for(condition: ContextCondition) -> ConditionConfig:
 CONDITION_CONFIGS: Mapping[ContextCondition, ConditionConfig] = {
     condition: config_for(condition) for condition in ContextCondition
 }
+
+
+def procedure_ready(config: ConditionConfig) -> bool:
+    """Whether the condition's treatment actually reaches the model today.
+
+    The fixed authored procedure is the specialist's own role instructions, so it is applied.
+    A learned procedure has no injection seam in `NextStepService` yet: B2 and B3 would run
+    exactly as B0 and B1, and a contrast drawn from them would credit a treatment that was
+    never given. Flip this when the seam exists."""
+    return config.procedure is not ProcedureKind.LEARNED

@@ -9,7 +9,6 @@ pipeline and keeps every run inside the 8-call / 120 s episode caps, nothing abo
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -51,17 +50,16 @@ def test_the_deadline_family_runs_on_the_local_model_under_c0_and_b3(
     # BaseSettings supports _env_file; its synthesized signature omits that private option.
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     model = build_agent_model(settings)
-    try:
+    # One runner, one event loop for every step; closing it closes the model's client there.
+    with PipelineRunner(RunnerModels(triage=model, specialist=model), channels) as runner:
         batch = run_batch(
             manifests,
             (ContextCondition.C0, ContextCondition.B3),
-            PipelineRunner(RunnerModels(triage=model, specialist=model), channels),
+            runner,
             workdir=tmp_path / "runs",
             chats=chats,
             order_seed=7,
         )
-    finally:
-        asyncio.run(model.client.close())
 
     assert [r.condition for r in batch.runs] == list(batch.order["dev-c02"])
     for run in batch.runs:
