@@ -561,8 +561,9 @@ async def test_the_browser_launch_is_not_charged_to_the_active_time_cap(
 ) -> None:
     original = driver.FixtureBrowser._start
     # The cap must leave room for the three page steps themselves, which take several seconds on
-    # a hosted Windows runner; the launch delay only has to exceed it.
-    cap = 10.0 if os.environ.get("CI", "").lower() == "true" else 1.0
+    # a hosted Windows runner and took 3.8 s on a laptop running other suites (27 Oct); the launch
+    # delay only has to exceed it.
+    cap = 10.0 if os.environ.get("CI", "").lower() == "true" else 6.0
 
     async def slow_start(self: driver.FixtureBrowser, workflow: Any) -> Any:
         await anyio.sleep(cap + 0.5)  # longer than the cap
