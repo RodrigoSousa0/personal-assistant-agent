@@ -82,7 +82,16 @@ from pa.ops.probes import (
     write_report,
 )
 from pa.ops.recovery import HoldScope
-from pa.ops.runtime import RuntimeParts, Supervisor, TriageDeps, install_stop_signals, sync_now
+from pa.ops.run_status import lock_is_held
+from pa.ops.runtime import (
+    RUN_ACTIVE_MESSAGE,
+    RuntimeParts,
+    Supervisor,
+    TriageDeps,
+    database_path,
+    install_stop_signals,
+    sync_now,
+)
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GoogleApis,
@@ -615,6 +624,13 @@ def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
     return anyio.run(once)
 
 
+def _run_is_active(args: argparse.Namespace) -> bool:
+    """Does a `pa run` hold the instance lock of the database this consent is for (`--db`, else
+    the default one)?"""
+    db = getattr(args, "db", None)
+    return lock_is_held(db if db is not None else database_path(Settings()))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     args = build_parser().parse_args(argv)
@@ -683,6 +699,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "google":
         from pa.connectors.google_auth import run_google_command
 
+        if args.google_command == "consent" and _run_is_active(args):
+            # Consent replaces the credential `pa run` is syncing with; stop it first, as
+            # `pa connect` requires.
+            print(f"{RUN_ACTIVE_MESSAGE}; stop it first, then consent")
+            return 1
         return run_google_command(args, print)
     settings = Settings()
     if args.command in ("setup", "connect"):

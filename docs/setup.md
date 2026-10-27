@@ -113,7 +113,7 @@ Everything here happens in **your** Google Cloud project, in Testing mode.
    ```
 
    In Testing status Google expires the refresh token after about seven days. When Gmail starts
-   failing with "consent expired or revoked", run `pa google consent` again.
+   failing with "consent expired or revoked", stop `pa run` (consent is refused while it runs) and run `pa google consent` again.
 
 ### 5.2 Telegram, your own bot
 
@@ -183,6 +183,7 @@ uv run pa connect whatsapp --chat <chat-ref-from-the-list>
 ```
 
 Take a chat off the selection again with `uv run pa connect whatsapp --remove <chat-ref-from-the-list>`.
+This stops future reads only: messages already ingested stay in the database until you erase them, and erasure goes through the forget path (section 11), not through `--remove`.
 
 Each `connect` prints the connection ID and an **owner alias** state. The alias ties your own
 handle on that source (your mailbox address, your WhatsApp sender reference) to your owner entity,
@@ -246,7 +247,7 @@ uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
 | `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `uv run pa doctor`, try again. |
 | `pa run is active; stop it first` | `pa setup` and `pa connect` need the instance lock that `pa run` holds. Press Ctrl-C in its window. |
 | `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |
-| `consent expired or revoked` | Testing-status tokens last about seven days: run `uv run pa google consent`. |
+| `consent expired or revoked` | Testing-status tokens last about seven days. Stop `pa run` first (`pa google consent` is refused while it runs), run `uv run pa google consent`, then `uv run pa connect gmail` and `uv run pa run` again. |
 | `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): a `pa forget` command is not built yet. |
 | `/status` shows `Runtime: not running (stale ...)` | Nothing is running. Start `pa run`. If it is running, check that you are talking to the right bot. |
 | `owner_channel: failing (...)` in the status lines | The Telegram poller is down. `409 conflict` means another program is polling the same bot or a webhook is set. Stop the other one. |

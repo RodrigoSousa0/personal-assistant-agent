@@ -579,3 +579,49 @@ async def test_the_linkers_alias_note_reaches_the_health_lines(world: World) -> 
 
     assert f"owner_alias: {note}" in lines, lines
     await world.close()
+
+
+# --- N1: the account is checked before every fetch, not only when the adapter is built ----------
+
+
+def gmail_calls(world: World) -> int:
+    api = world.gmail
+    return len(api.list_calls) + len(api.history_calls) + len(api.get_calls)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("swap", ["refresh_token", "recorded_principal"])
+async def test_a_credential_swapped_while_pa_run_is_up_is_never_used_again(
+    world: World, swap: str
+) -> None:
+    async with running(world.supervisor) as sup:
+        await world.vt.run_for(timedelta(minutes=15))  # the first sync, as account A
+        assert world.query("SELECT provider_id FROM source_events ORDER BY seq") == [
+            ("m1",),
+            ("m2",),
+        ]
+        before = gmail_calls(world)
+        assert before > 0
+        cursor = world.query("SELECT version, token FROM source_cursors")
+
+        # The owner removes the credential and consents as account B while `pa run` is still up.
+        if swap == "refresh_token":
+            world.secrets.set("google_refresh_token", "another-accounts-refresh-token")
+        else:
+            world.secrets.set(PRINCIPAL_KEY, "someone.else@example.test")
+        world.gmail.add_message(
+            "m3",
+            subject="Another account's mail",
+            body="This belongs to account B.",
+            internal_date_ms=ms(world.vt.clock.now()),
+        )
+        await world.vt.run_for(timedelta(minutes=30))  # several sync intervals later
+        lines = sup.health.status_lines()
+
+    assert gmail_calls(world) == before  # not one more Gmail call under the old connection
+    assert world.query("SELECT provider_id FROM source_events ORDER BY seq") == [("m1",), ("m2",)]
+    assert world.query("SELECT version, token FROM source_cursors") == cursor  # none moved
+    assert any(
+        line.startswith("sync:gmail:1: not ready: the stored credential is not") for line in lines
+    ), lines
+    await world.close()

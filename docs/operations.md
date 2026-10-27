@@ -617,7 +617,14 @@ uv run pa run --owner <owner>
   still that connection's account: `PRINCIPAL_KEY` (what `pa google consent` verified) must name
   the connection's account, or, when none is recorded, the stored token must be the hashed one.
   Anything else is `not ready` and nothing is read, so consenting as another account can never
-  ingest its mail under the first account's connection. After a routine re-consent of the *same*
+  ingest its mail under the first account's connection. The check also runs **before every
+  fetch** of a built adapter (`_CheckedAdapter`), because the token source re-reads the keyring
+  whenever an access token lapses: a consent as another account while `pa run` is up fetches
+  nothing, abandons the batch, moves no cursor and shows `not ready: the stored credential is not
+  this connection's account`. `pa google consent` is refused while `pa run` holds the instance
+  lock, like `pa connect`. `pa connect` hashes the credential before the provider names its
+  account and again after; a difference registers and records nothing. A failed alias
+  confirmation at connect prints its category beside `pending`. After a routine re-consent of the *same*
   account without a recorded principal, run `pa connect` again to re-verify.
 - **Smaller review fixes.** `/status` shows a status file's state only from an allow-list
   (`starting`, `running`, `stopped`, else `unknown`) and cleans it; `pa connect --db` is checked

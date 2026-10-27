@@ -55,7 +55,13 @@ from pa.connectors.google_auth import (
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, WhatsAppAdapter
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
-from pa.core.models import Connection, ConnectionState
+from pa.core.models import (
+    Connection,
+    ConnectionState,
+    CursorExpired,
+    ProviderPage,
+    SyncBatch,
+)
 from pa.core.ports import SourceAdapter
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
@@ -68,11 +74,13 @@ __all__ = [
     "MAX_SELECTION_BYTES",
     "SELECTION_FILE_NAME",
     "ChatSelection",
+    "CredentialMismatch",
     "GoogleApis",
     "HttpGoogleApis",
     "SourceFactory",
     "SourceRegistry",
     "StoreHolder",
+    "credential_digest",
     "google_account_matches",
     "record_connected_credential",
     "register_real_sources",
@@ -226,11 +234,21 @@ def _token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def record_connected_credential(secrets: SecretStore, connection: Connection) -> None:
-    """Remember which stored credential `pa connect` verified for this connection (a hash)."""
+def credential_digest(secrets: SecretStore) -> str | None:
+    """A hash of the stored refresh token (None when there is none), never the token."""
     token = secrets.get(REFRESH_TOKEN_KEY)
-    if token is not None:
-        secrets.set(TOKEN_HASH_PREFIX + connection.connection_id, _token_digest(token))
+    return None if token is None else _token_digest(token)
+
+
+def record_connected_credential(
+    secrets: SecretStore, connection: Connection, digest: str | None = None
+) -> None:
+    """Remember which stored credential `pa connect` verified for this connection (a hash).
+    `digest` is the hash taken *before* the provider was asked who the credential belongs to, so a
+    consent that lands in between cannot record another account's token against this one."""
+    found = digest if digest is not None else credential_digest(secrets)
+    if found is not None:
+        secrets.set(TOKEN_HASH_PREFIX + connection.connection_id, found)
 
 
 def google_account_matches(secrets: SecretStore, connection: Connection) -> bool:
@@ -255,11 +273,53 @@ def google_account_matches(secrets: SecretStore, connection: Connection) -> bool
     return hmac.compare_digest(stored, _token_digest(token))
 
 
+class CredentialMismatch(PaError):
+    """The stored Google credential is no longer the account this connection was made for."""
+
+
+class _CheckedAdapter:
+    """A Google adapter that re-checks the account before every fetch.
+
+    The build-time check is not enough: `GoogleTokenSource` re-reads the refresh token from the
+    keyring whenever its access token lapses, so a consent as another account while `pa run` is up
+    would otherwise be picked up by an adapter built earlier, and it would read the new account's
+    mail from the old account's cursor. Checked before the call, a mismatch fetches nothing and
+    stages nothing (the runner abandons the batch on `permission_denied`), so no cursor moves."""
+
+    def __init__(self, inner: SourceAdapter, still_matches: Callable[[], bool]) -> None:
+        self._inner = inner
+        self._still_matches = still_matches
+        self.provider = inner.provider
+
+    def query_fingerprint(self) -> str:
+        return self._inner.query_fingerprint()
+
+    async def fetch_page(
+        self, batch: SyncBatch, token: str | None, page: str | None
+    ) -> ProviderPage | CursorExpired:
+        if not self._still_matches():
+            raise CredentialMismatch(
+                ErrorCategory.PERMISSION_DENIED,
+                "the stored Google credential is not this connection's account; stop pa run "
+                "and run pa connect again",
+            )
+        return await self._inner.fetch_page(batch, token, page)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)  # `coverage_start` and any other read-only extras
+
+
 def verified_account(secrets: SecretStore, factory: SourceFactory) -> SourceFactory:
-    """Wrap a Google factory so it builds only while the credential is the connection's own."""
+    """Wrap a Google factory: it builds only while the credential is the connection's own, and
+    the adapter it builds checks that again before every fetch."""
 
     def gated(connection: Connection) -> SourceAdapter | None:
-        return factory(connection) if google_account_matches(secrets, connection) else None
+        if not google_account_matches(secrets, connection):
+            return None
+        adapter = factory(connection)
+        if adapter is None:
+            return None
+        return _CheckedAdapter(adapter, lambda: google_account_matches(secrets, connection))
 
     return gated
 

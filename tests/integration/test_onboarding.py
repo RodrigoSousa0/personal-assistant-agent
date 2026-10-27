@@ -6,6 +6,7 @@ account from a table, and no test reaches a network or the owner's data director
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import shlex
@@ -534,8 +535,6 @@ def test_the_real_source_registry_builds_adapters_only_from_the_keyring_and_call
 ) -> None:
     """Building is not calling: the Gmail and Calendar adapters exist after consent, with the
     connection's principal, and an empty keyring yields no adapter at all."""
-    from pa.connectors.calendar import CalendarAdapter
-    from pa.connectors.gmail import GmailAdapter
     from pa.core.models import Connection
     from pa.ops.sources import (
         HttpGoogleApis,
@@ -573,8 +572,10 @@ def test_the_real_source_registry_builds_adapters_only_from_the_keyring_and_call
     verified = consented()
     verified.set(PRINCIPAL_KEY, MAILBOX)  # the account `pa google consent` verified
     ready = registry_for(verified)
-    assert isinstance(ready.build(connection("gmail")), GmailAdapter)
-    assert isinstance(ready.build(connection("google_calendar")), CalendarAdapter)
+    gmail = ready.build(connection("gmail"))
+    assert gmail is not None and gmail.provider == "gmail" and hasattr(gmail, "coverage_start")
+    calendar = ready.build(connection("google_calendar"))
+    assert calendar is not None and calendar.provider == "google_calendar"
     assert ready.build(connection("whatsapp")) is None  # no bridge, no selection, no store
 
     empty = registry_for(memory_secrets())
@@ -1367,3 +1368,163 @@ def test_the_guide_names_no_command_that_does_not_exist() -> None:
     assert "forget the old connection first" not in text
     assert "pa forget" in text  # said to be missing, with the manual way out
     assert "section 11" in text
+
+
+# --- N1: the Calendar adapter checks the account before every fetch, too ----------------------
+
+
+def test_a_built_calendar_adapter_refuses_to_fetch_once_the_credential_is_another_account(
+    tmp_path: Path,
+) -> None:
+    from typing import cast
+
+    from pa.connectors.fake_calendar import FakeCalendarApi
+    from pa.core.models import SyncBatch
+    from pa.ops.sources import CredentialMismatch, SourceRegistry, StoreHolder
+    from pa.ops.sources import register_real_sources as register
+
+    secrets = consented()
+    secrets.set(PRINCIPAL_KEY, MAILBOX)
+    calendar = FakeCalendarApi()
+
+    class Apis:
+        def gmail(self) -> FakeGmailApi:
+            return FakeGmailApi()
+
+        def calendar(self) -> FakeCalendarApi:
+            return calendar
+
+    registry = SourceRegistry(make_settings(tmp_path))
+    register(
+        registry,
+        owner=OWNER,
+        secrets=secrets,
+        google=Apis(),
+        holder=StoreHolder(),
+        whatsapp_folder=tmp_path / "wa",
+    )
+    connection = make_connection("google_calendar")
+    adapter = registry.build(connection)
+    assert adapter is not None and adapter.provider == "google_calendar"  # built under account A
+    secrets.set(PRINCIPAL_KEY, OTHER_MAILBOX)  # consent as B while the adapter is held
+
+    with pytest.raises(CredentialMismatch) as refused:
+        asyncio.run(adapter.fetch_page(cast(SyncBatch, None), None, None))
+
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+    assert calendar.calls == []  # the provider was never asked
+    assert OTHER_MAILBOX not in str(refused.value) and MAILBOX not in str(refused.value)
+
+
+# --- N1: pa google consent is refused while pa run holds the lock ----------------------------
+
+
+def test_google_consent_is_refused_while_pa_run_holds_the_instance_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pa.app import main
+
+    db = tmp_path / "pa.db"
+
+    def must_not_open_a_keyring() -> SecretStore:
+        raise AssertionError("consent must be refused before the keyring is touched")
+
+    def must_not_open_a_browser(url: str) -> bool:
+        raise AssertionError("consent must be refused before anything is opened")
+
+    monkeypatch.setattr("pa.connectors.google_auth._default_opener", must_not_open_a_browser)
+    monkeypatch.setattr("pa.connectors.google_auth._open_store", must_not_open_a_keyring)
+    with instance_lock(db):
+        assert main(["google", "consent", "--db", str(db), "--owner", str(OWNER)]) == 1
+        said = capsys.readouterr().out
+        assert "pa run is active" in said and "stop it first" in said
+
+        # Without --db the default database for PA_DATA_DIR and PA_MODE is the one that counts.
+        monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("PA_MODE", "fixture")
+        default_db = database_path(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+        with instance_lock(default_db):
+            assert main(["google", "consent"]) == 1
+        assert "pa run is active" in capsys.readouterr().out
+
+
+# --- N2: a consent that lands while the account is being verified records nothing -----------
+
+
+class SwappingPrincipals(FakePrincipals):
+    """A provider that answers for account A while the owner finishes a consent as account B."""
+
+    def __init__(self, secrets: SecretStore) -> None:
+        super().__init__()
+        self._secrets = secrets
+
+    async def principal(self, provider: str) -> str:
+        answer = await super().principal(provider)
+        self._secrets.set("google_refresh_token", "account-b-refresh-token")
+        return answer
+
+
+def test_a_credential_replaced_during_verification_registers_and_records_nothing(
+    rig: Rig,
+) -> None:
+    set_up(rig)
+    rig.seams.principals = SwappingPrincipals(rig.secrets)
+
+    code, out = rig.run("connect", "gmail")
+
+    assert code == 1 and "changed while the account was being verified" in out
+    assert rows(rig.db, "SELECT COUNT(*) FROM connections") == [(0,)]
+
+    # The account was not paired with the other credential: connecting again, with the provider
+    # answering normally now, verifies the credential that is stored, and records that one.
+    rig.seams.principals = FakePrincipals()
+    assert rig.run("connect", "gmail")[0] == 0
+    (cid,) = rows(rig.db, "SELECT connection_id FROM connections")[0]
+    assert (
+        rig.secrets.get(TOKEN_HASH_PREFIX + str(cid))
+        == hashlib.sha256(b"account-b-refresh-token").hexdigest()
+    )
+
+
+def test_the_recorded_hash_is_the_hash_of_the_credential_that_was_verified(rig: Rig) -> None:
+    set_up(rig)
+    token = rig.secrets.get("google_refresh_token")
+    assert token is not None
+
+    assert rig.run("connect", "gmail")[0] == 0
+
+    (cid,) = rows(rig.db, "SELECT connection_id FROM connections")[0]
+    assert (
+        rig.secrets.get(TOKEN_HASH_PREFIX + str(cid)) == hashlib.sha256(token.encode()).hexdigest()
+    )
+
+
+# --- N3: a failed alias confirmation at connect time says why -------------------------------
+
+
+def test_connect_prints_the_category_when_the_alias_cannot_be_confirmed(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_up(rig)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PaError(ErrorCategory.STALE_REVISION, "synthetic failure naming a message")
+
+    monkeypatch.setattr("pa.ops.onboarding.ensure_owner_alias", refuse)
+
+    code, out = rig.run("connect", "gmail")
+
+    assert code == 0, out
+    assert "owner alias: pending" in out and "stale_revision" in out
+    assert "synthetic failure" not in out  # the category only, never the message
+
+
+# --- N5: the guide ---------------------------------------------------------------------------
+
+
+def test_the_guide_says_remove_does_not_erase_and_consent_needs_pa_run_stopped() -> None:
+    text = guide_text()
+
+    assert "stops future reads only" in text and "erasure goes through the forget path" in text
+    consent_row = next(line for line in text.splitlines() if line.startswith("| `consent expired"))
+    assert "Stop `pa run` first" in consent_row

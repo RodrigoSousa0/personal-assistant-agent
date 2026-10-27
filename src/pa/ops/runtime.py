@@ -93,7 +93,7 @@ from pa.ops.deletion_manifest import (
 from pa.ops.doctor import Status, check_admission
 from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
-from pa.ops.sources import SourceRegistry
+from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 
 __all__ = [
@@ -748,6 +748,14 @@ class Supervisor:
         with self._work():
             try:
                 receipt = await runner.run_once(ctx, adapter, connection_id, now)
+            except CredentialMismatch:
+                # The stored credential is another account's: nothing was fetched and no cursor
+                # moved. Say so without detail and wait a full interval before looking again.
+                task.not_before = now + interval
+                self.health.note(
+                    name, "not ready: the stored credential is not this connection's account"
+                )
+                return 0.0
             except PaError as exc:
                 self._note_failed_run(
                     connection_id, fingerprint, task, now, retry, exc.category, name

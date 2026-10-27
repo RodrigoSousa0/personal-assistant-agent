@@ -93,6 +93,7 @@ from pa.ops.sources import (
     ChatSelection,
     HttpGoogleApis,
     SourceRegistry,
+    credential_digest,
     record_connected_credential,
 )
 from pa.ops.storage import StorageGuard, ensure_private_directory
@@ -402,6 +403,7 @@ class ConnectResult:
     state: ConnectionState
     alias: AliasState
     detail: tuple[str, ...] = ()
+    alias_error: str | None = None  # the category of a failed confirmation, never a message
 
 
 def _new_connection_id(provider: str, owner: OwnerId, principal: str, taken: set[str]) -> str:
@@ -487,15 +489,25 @@ async def _connect_google(
     check: Callable[[str, str], None],
 ) -> tuple[Connection, bool, tuple[str, ...]]:
     _require_google_consent(secrets)
+    # The credential is hashed before the provider names its account and compared after: a
+    # consent that finishes in between would otherwise leave this account's name beside another
+    # account's token. Nothing is registered or recorded on a difference.
+    before = credential_digest(secrets)
     verified = (await principals.principal(provider)).strip()
     if not verified:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the provider did not name the account")
+    if credential_digest(secrets) != before:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "the stored Google credential changed while the account was being verified; "
+            "run pa connect again",
+        )
     recorded = secrets.get(PRINCIPAL_KEY)  # the account `pa google consent` verified
     if recorded is not None:
         check(recorded, verified)
     connection, created = _register(store, ctx, provider, verified, now, check)
     # From here on `pa run` syncs this connection only while the credential is this one.
-    record_connected_credential(secrets, connection)
+    record_connected_credential(secrets, connection, before)
     return connection, created, (f"account {_mask(verified)} (named by the provider)",)
 
 
@@ -667,12 +679,14 @@ async def connect_provider(
         connection, created, detail = _connect_whatsapp(store, ctx, now, data_dir, chats, remove)
     else:
         connection, created, detail = _connect_telegram(store, ctx, now, secrets)
+    alias_error: str | None = None
     try:
         alias = ensure_owner_alias(store, clock, ctx, connection)
-    except PaError:
+    except PaError as exc:
         alias = AliasState.PENDING  # evidence that fails validation is no evidence
+        alias_error = exc.category.value
     return ConnectResult(
-        connection.connection_id, provider, created, connection.state, alias, detail
+        connection.connection_id, provider, created, connection.state, alias, detail, alias_error
     )
 
 
@@ -849,6 +863,8 @@ def _run_connect(
     for line in result.detail:
         emit(f"  {line}")
     emit(f"  owner alias: {result.alias.value}{_alias_note(result.alias)}")
+    if result.alias_error is not None:
+        emit(f"  the alias could not be confirmed now ({result.alias_error}); connect again later")
     return 0
 
 
