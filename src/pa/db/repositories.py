@@ -46,10 +46,46 @@ def body_ref_for(owner_id: OwnerId, body_hash: str) -> str:
     return f"body:{owner_id}:{body_hash}"
 
 
+def _same_principal(stored: str, verified: str) -> bool:
+    """Accounts compare case-insensitively and without padding; an empty one never matches."""
+    wanted = verified.strip().casefold()
+    return bool(wanted) and stored.strip().casefold() == wanted
+
+
 class ConnectionRepository:
     def __init__(self, db: Database, deletion_manifest: DeletionManifest | None = None) -> None:
         self._db = db
         self._manifest = deletion_manifest
+        self._identities: dict[tuple[str, str], tuple[str, str]] = {}
+        if deletion_manifest is not None:
+            # The manifest keys erased events by account as well as by connection ID (D2.9); it
+            # learns a connection's provider and principal from here.
+            deletion_manifest.attach_directory(self.identity_of)
+
+    def identity_of(self, owner_id: str, connection_id: str) -> tuple[str, str] | None:
+        """(provider, provider principal) of a stored connection, in any state, or None when it
+        is unknown. Meant for the deletion manifest. A row never changes either value, so a
+        found answer is cached; an unreadable database fails closed instead of answering None."""
+        key = (owner_id, connection_id)
+        cached = self._identities.get(key)
+        if cached is not None:
+            return cached
+        try:
+            with self._db.reader() as conn:
+                row = conn.execute(
+                    "SELECT provider, provider_principal FROM connections"
+                    " WHERE owner_id = ? AND connection_id = ?",
+                    key,
+                ).fetchone()
+        except sqlite3.Error:
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE, "the connection directory cannot be read"
+            ) from None
+        if row is None:
+            return None
+        identity = (row["provider"], row["provider_principal"])
+        self._identities[key] = identity
+        return identity
 
     def register_connection(
         self, ctx: TrustedContext, connection: Connection, now: datetime
@@ -90,6 +126,27 @@ class ConnectionRepository:
             ).fetchone()
         return None if row is None else connection_from_row(row)
 
+    def list_connections(
+        self,
+        ctx: TrustedContext,
+        *,
+        provider: str | None = None,
+        include_forgotten: bool = False,
+    ) -> tuple[Connection, ...]:
+        """The owner's connections, oldest first. A consent flow reads the stored principal here
+        before it resumes anything. Forgotten ones are hidden unless asked for."""
+        sql = "SELECT * FROM connections WHERE owner_id = ?"
+        params: list[str] = [ctx.owner_id]
+        if provider is not None:
+            sql += " AND provider = ?"
+            params.append(provider)
+        if not include_forgotten:
+            sql += " AND state <> ?"
+            params.append(ConnectionState.FORGOTTEN.value)
+        with self._db.reader() as conn:
+            rows = conn.execute(sql + " ORDER BY created_at, connection_id", params).fetchall()
+        return tuple(connection_from_row(row) for row in rows)
+
     def set_connection_state(
         self,
         ctx: TrustedContext,
@@ -98,6 +155,7 @@ class ConnectionRepository:
         now: datetime,
         *,
         expected: ConnectionState | None = None,
+        verified_principal: str | None = None,
     ) -> Connection:
         """Change state. A real change bumps the generation and, in the same transaction,
         cancels the connection's pending and leased jobs, so work created under the old
@@ -107,7 +165,16 @@ class ConnectionRepository:
 
         `expected` makes the change a compare-and-set on the stored state: an owner command
         that read "paused" must not resume a connection revoked in the meantime, so a
-        different stored state is `stale_revision` and nothing changes."""
+        different stored state is `stale_revision` and nothing changes.
+
+        Forgotten is terminal (D2.9): forgetting erased the connection's sources and its sync
+        position, so moving it out of `forgotten` would present an empty shell as the old
+        account. Any other target is `permission_denied`; the owner consents again as a new
+        connection. `verified_principal` is for a re-consent: the account the provider has just
+        verified. When it differs from the stored one nothing changes (`permission_denied`), so
+        another account can never inherit this connection's cursor, aliases or evidence; it gets
+        a new connection through `register_connection`. The check runs before the same-state
+        shortcut, so a mismatch is never reported as success."""
         with self._db.writer.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
@@ -115,10 +182,27 @@ class ConnectionRepository:
             ).fetchone()
             if row is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection")
+            if (
+                row["state"] == ConnectionState.FORGOTTEN.value
+                and state is not ConnectionState.FORGOTTEN
+            ):
+                raise PaError(
+                    ErrorCategory.PERMISSION_DENIED,
+                    "a forgotten connection cannot be reactivated; consent again as a new "
+                    "connection",
+                )
             if expected is not None and row["state"] != expected.value:
                 raise PaError(
                     ErrorCategory.STALE_REVISION,
                     f"connection is {row['state']}, not {expected.value}",
+                )
+            if verified_principal is not None and not _same_principal(
+                row["provider_principal"], verified_principal
+            ):
+                raise PaError(
+                    ErrorCategory.PERMISSION_DENIED,
+                    "the verified account is a different account from this connection's; "
+                    "consent again as a new connection",
                 )
             if row["state"] == state.value:
                 return connection_from_row(row)
@@ -147,7 +231,20 @@ class ConnectionRepository:
             self._db.writer.checkpoint()
             # Last, as in `erase_event_body`: the external record follows the commit and the scrub.
             if self._manifest is not None:
-                self._manifest.record_connection_forgotten(ctx.owner_id, connection_id, now)
+                # The tombstones keep provider_id and revision, which is what the account-keyed
+                # lines are made from (a crash before this is repaired by reconcile on open).
+                with self._db.reader() as conn:
+                    held = [
+                        (r["provider_id"], r["revision"])
+                        for r in conn.execute(
+                            "SELECT provider_id, revision FROM source_events"
+                            " WHERE owner_id = ? AND connection_id = ? ORDER BY seq",
+                            (ctx.owner_id, connection_id),
+                        )
+                    ]
+                self._manifest.record_connection_forgotten(
+                    ctx.owner_id, connection_id, now, events=held
+                )
         return connection_from_row(updated)
 
 

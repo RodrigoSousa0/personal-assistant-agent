@@ -608,3 +608,230 @@ uv run pa run --owner <owner>
   `google_auth.check_reconsent_principal`, pass `verified_principal` to
   `set_connection_state` wherever a connection is resumed, and swap the local connection reader
   for the repository's `list_connections`.
+
+## Connection lifecycle and manifest hardening (D2.9; AD-16, AD-27 item 8)
+
+- **Forgotten is terminal.** `set_connection_state` refuses any move out of `forgotten`
+  (`permission_denied`, "consent again as a new connection"). Forgetting erased the connection's
+  sources and its sync position; a new consent is a new connection with its own ID and a rebuild.
+- **Re-consent by another account is refused.**
+  `pa google consent [--db <pa.db> --owner <id>]` reads the account from Gmail's
+  `users.getProfile` with the fresh access token and compares it, before storing anything, with
+  every account on record: the owner's live (not forgotten) Gmail and Calendar connections in
+  the database, and `google_principal` beside the stored credential in the Credential Manager.
+  A different account is `permission_denied` and the keyring is left as it was; the message
+  carries no address. A credential that is already stored with no account on record anywhere
+  (every install made before D2.9, run without `--db`) fails closed: the command says to pass
+  `--db` and `--owner`, or to delete the stored `google_*` entries and consent again. On
+  success the revoked connections are resumed (a deliberately paused one stays paused, an
+  active one is only checked again) through
+  `set_connection_state(..., verified_principal=...)`, which refuses a different account again,
+  so another account never inherits a connection's cursor, aliases or evidence. Refusing rather
+  than silently making a new connection is deliberate: the keyring has one Google credential
+  slot, so adopting the other account would swap the token under a live connection.
+  To change accounts: forget the old connection(s), then run the consent with `--db` and
+  `--owner`, and add `--replace-recorded-account`. Without that flag a different account is
+  always refused, because a stale copy of the database or a wrong `--owner` shows the same
+  picture (no live Google connection) while the real database has a live one that would then
+  read the new mailbox. The flag is honoured only when the database shows no live Google
+  connection and the recorded `google_principal` is the account of one of the forgotten ones;
+  the command then prints that the recorded account (masked, like `s***@e***.test`) is being
+  replaced, and the new account takes its place only after it has been verified. A consent that
+  is denied, times out or fails leaves the keyring as it was, and a forgotten connection of
+  some other account proves nothing about the recorded one. The principal is not cleared when
+  a grant is discarded, because a credential without its account on record would let any
+  account in. Without `--db` the stale principal keeps refusing, which is the safe direction;
+  deleting the five `google_*` entries for service `personal-assistant-agent` (the fifth is
+  `google_principal`) is the manual way. `pa whatsapp pair` does not touch a
+  connection record in this code; the supervisor (D3.7) that re-pairs must pass the verified
+  account to `set_connection_state` the same way.
+- **Erasure survives a re-consent under a new connection ID.** Besides the connection-keyed
+  lines, the manifest now writes account-keyed ones: an HMAC of (owner, provider, principal,
+  provider ID, revision) per erased event, and of (owner, provider, principal) as a marker when a
+  connection is forgotten. Forgetting a connection writes one account-keyed line for every event
+  it held, so the same account consenting again cannot bring that history back. It is not banned:
+  a message the assistant never held, or a new revision of an erased one, is accepted. Principals
+  compare case-insensitively and without padding.
+- **What opening a store costs.** Applying the manifest on open used to check every stored event
+  (about 38 s at 100,000 events in the review). A small MACed file beside the database,
+  `<pa.db>.manifest-applied`, now records which manifest state, event sequence, counts of erased
+  events and forgotten connections, and instance ID were checked last. With all of them unchanged
+  the open computes no digest; with only new events it checks just those; a new manifest line (an
+  erasure, in this process or another), a different erased or forgotten count, a restore, or a
+  missing, damaged or foreign-key watermark means one full pass, because a keyed digest cannot be
+  turned back into the event it names. Measured here (Windows, synthetic data, 20,000 events):
+  full pass 1.8 s (about 90 microseconds per event, so roughly 9 s at 100,000), unchanged open
+  0.10 s, open with one new event 0.10 s, the open after one erasure 1.7 s (a full pass). A
+  forgotten connection's account-keyed lines are recomputed only when its batch is not already
+  complete (connections forgotten before D2.9 are backfilled on each full pass).
+- **Objects, not only revisions.** Gmail can re-add an erased message as a new revision
+  (`readded:<historyId>`). An erase therefore writes four lines: the revision and the provider
+  object (owner, connection, provider ID), each also keyed by account. `is_object_forgotten`
+  (and `is_object_forgotten_by_principal`) answer for any revision. Erasing a message erases
+  every other stored revision of the same provider object in the same flow (one transaction,
+  the scrub, then the manifest lines), and reapply on open and restore erases the revisions a
+  copy still holds. `is_forgotten` stays revision-level. **The event intake path does not ask
+  `is_object_forgotten` yet**: until the integration with D3.12 wires it, a re-added revision of
+  an erased message is accepted at intake and erased at the next open.
+- **One writer at a time.** Appends take an OS lock on `deletion-manifest.jsonl.lock` (`msvcrt`
+  on Windows, `fcntl` elsewhere) for the read-tail, append and fsync; a lock held for more than
+  10 seconds is `source_unavailable`. The lock file stays in place; the OS drops the lock if the
+  holder dies.
+- **Chain and head.** New lines carry a `chain` value and `deletion-manifest.head` records the
+  highest sequence and chain, MACed with the manifest key. Opening the manifest fails closed
+  (`verifier_failed`, "cannot be trusted") on a deleted, reordered or edited line, on a head that
+  is ahead of the file (a cut-off tail), and on a missing or invalid head once chained lines
+  exist (lines this key did not write count too). An authentic head only exists while this
+  install's key epoch is the current one, so a line forged into a foreign `key` line, which
+  would make everything after it unverified, is refused. Lines written before D2.9 have no
+  chain: they are a legacy prefix, accepted as they are, and the chain starts after them and
+  covers their bytes. After a key replacement the old head and lines are another key's and do not
+  verify. The first append of the new key writes, before its lines, a head that says "my epoch
+  starts after line N" (`epoch_after`, MACed); a crash between that head and the final head
+  leaves either the file still ending at line N or this key's own verified line right after it,
+  and both open (also when the loss is accepted again). Only a head carrying that field is
+  excused from the epoch rule, and only in those two shapes.
+- **Keyring high-water mark.** After each append batch the Credential Manager also holds the
+  sequence and chain of the last chained line (`deletion_manifest_mark`). The manifest, its head
+  and the backups sit in folders an attacker with file access can rewrite together; the mark is
+  out of their reach. Opening refuses a manifest shorter than the mark, one that disagrees with it
+  at the mark's sequence, and a missing or invalid head while a mark exists, so deleting the head
+  and cutting the file back no longer opens. An install made before the mark existed, or whose
+  mark write failed and was only logged, gets its mark from the head the next open verifies
+  (never from a read-only open; it takes the manifest file lock, re-reads the mark there and
+  never lowers it, and waits for the next open if the lock is busy). A mark write that fails is
+  logged and does not fail the append, so truncation of the lines after the last good mark goes
+  undetected until the next successful append or backfill writes the mark. A foreign `key` line
+  forged onto the tail makes the manifest refuse to open (fail closed) rather than be treated
+  as a lost key. Limits: nothing protects the file before its first chained
+  append and that open (no mark yet) or an edit to a legacy line made before then, and restoring an
+  older manifest, its head and the keyring entry together is a rollback no key can see (compare
+  the sequence in a newer backup's sidecar). Copy the head file with the manifest.
+- **Authenticated backup sidecar.** `<stamp>.manifest.json` is format 2: a MAC, derived from the
+  deletion manifest key, covers every other field, so swapping in an older backup and editing the
+  recorded hash no longer verifies. `verify` and `restore` refuse a sidecar whose MAC fails,
+  that has none, or that is format 1 (taken before D2.9), unless given `--accept-unauthenticated`,
+  which proceeds with a warning. After `--accept-lost-protection` (a replaced key) earlier
+  sidecars fail their MAC too, so both flags are needed. Verifying on a machine that has no key
+  cannot authenticate a sidecar and is refused the same way. The flag is
+  `pa backup verify <backup>.db --accept-unauthenticated` and
+  `pa backup restore <backup>.db --db <pa.db> --accept-unauthenticated`.
+
+## Renewing an approval and effects on paused connections (D6.6)
+
+**`pa reissue --db <file> --owner <owner> <action_id>`** gives you a new approve line when the old
+one is gone. The database keeps only the SHA-256 of the one-use nonce, and the approval-request
+notice that held the clear value is redacted once it was sent, so a lost line cannot be read back.
+
+- It works only for an action still `awaiting_approval` and inside its window. A new nonce is
+  drawn, a fresh 10-minute window starts from now, and the previous nonce stops working at once.
+  The command prints `Approve: /approve <action_id> <payload_hash> <nonce>` one time; copy it
+  into `pa approve` (the nonce stays in your shell history, as with any `pa approve`).
+- The action's content and payload hash do not change. Past its window an action is closed
+  (`approval_expired`), not renewed: the assistant proposes again with current data.
+- It is refused for any other state (`permission_denied`), for an unknown or another owner's
+  action (`invalid_input`, the same answer for both), and while a recovery hold applies to the
+  action's obligation, its source connection or its target connection.
+- Each reissue writes one `approval_reissues` row: who (owner, channel `cli`), when, and the hash
+  of the nonce it replaced. A clear nonce is never stored.
+- There is no chat command, no tool and no model path for it; only the CLI can reissue.
+- `pa inbox` points to `pa reissue <action_id>` when it cannot show an approve line.
+- Reissue can be repeated without a limit (it is CLI-only and each one kills the previous nonce);
+  the audit table shows every one.
+
+**Development databases.** Migration 020 was edited in place before it was merged. A dev
+database that already applied the earlier 020 must be recreated; the version number is the same,
+so the migration runner will not apply the new text to it.
+
+**Target connections.** An action now records the connection it acts on (a calendar move: the
+calendar connection; an owner notice: the owner control connection) and that connection's
+generation when it was proposed. Callers pass it as `target_connection_id` to
+`ActionService.propose`. Both capabilities require it (`target_required`): a proposal without a
+target is refused with `invalid_input`. Rows from before migration 020 have no target and are
+dispatched as before.
+
+- Pausing, revoking or forgetting a connection, or any change of its generation, cancels the
+  actions that target it and provably sent nothing (`proposed`, `awaiting_approval`, `ready` and
+  `known_not_sent`), with `cancel_reason = connection_unavailable`. A database trigger does this,
+  so every code path that changes a connection gets it. A `known_not_sent` action is included
+  because left at the old generation it would reserve its effect and block the same reminder or
+  move for good.
+- Actions already handed to a provider are left alone: `dispatching`, `unknown` and `confirmed`
+  keep their state, and an `unknown` outcome is still never retried. Resuming a connection does
+  not revive a cancelled action; the assistant proposes a new one for the new generation.
+- The dispatch claim checks the same things again and refuses with `known_not_sent` (nothing sent,
+  no attempt recorded):
+  - a connection that is not active, or is held by recovery, is transient: the action keeps its
+    state (`ready`), so it dispatches after the connection resumes or the hold is released. After
+    a restore, release the target connection with `pa recovery release connection <id>` as well as
+    the obligation and its source connection;
+  - a generation mismatch is permanent (the consent can never match again): the claim closes the
+    action as `cancelled` with `connection_unavailable`, for `ready` and `known_not_sent` alike, so
+    a fresh proposal can replace it;
+  - an adapter that says it serves another connection than the action's target is refused with
+    `permission_denied`, with no write.
+- The same intent and payload proposed for a different target connection is `ambiguous`; it is
+  never linked to the existing action. A due reminder that meets this (an action from before
+  migration 020, with no target) is counted `ambiguous` and looked at again after its lease: a
+  pending old action expires within 24 hours, then the next pass sends a targeted one once.
+- An adapter must name the connection it serves (`EffectAdapter.connection_id`); the claim refuses
+  one that names none or another one, with `permission_denied` and no write.
+- A due reminder whose control connection is not active is **deferred**, not failed: nothing is
+  proposed and the reminder is looked at again after its lease runs out (five minutes, the
+  existing pass interval). Resume the connection and it is sent once. A reminder already stored
+  as an action when the connection was paused was cancelled; after the resume the next pass
+  proposes a new action for it. The pass report counts these as `deferred`.
+
+## Learned workflows: discovery, approval and the ladder (D5.6b, fixture mode)
+
+- **What it does.** A request that no approved workflow can serve can be explored once, by the
+  owner's choice. Discovery opens a registered fixture site, records what it did, and distils an
+  inactive candidate workflow. Nothing runs until the owner approves that candidate by its exact
+  payload hash; after that the same request is replayed with no model call.
+- **Read-only.** Discovery refuses a form or submit button with `formmethod`, `formaction`, `formtarget` or `target`, and a submit button tied to a form by `form=`. It requires at least one valid row between the typed airports and at most a quarter of rows invalid or about another trip, and at most 16 rows. Discovery uses its own browser profile and only GETs to the registered host. It
+  refuses a search form whose method is not GET, and fails with `permission_denied` on any other
+  host, popup, download, script request or tab that leaves the registered host. Every URL it opens
+  is built by code from the registered host and a template over typed fields. The labeller model
+  never supplies a URL, a host or a step.
+- **Route over clicks.** Registered route templates are tried first. If the site only has a GET
+  form, discovery fills it with the typed values, and when the page it lands on has a URL that
+  encodes them, code infers the template, loads it once more to check that it shows the same
+  region, and distils a single `goto`. A site whose results never reach the URL keeps the click
+  path (`goto`, `fill`, `click`, `wait_for`, `extract_list`).
+- **Page text is data, and is checked before it is used.** A test ID, class, id, label or button name that looks like a link or host (including internationalised hosts and decomposed spellings) is never stored as a locator and never shown to the labeller; an element carrying such an attribute is not offered. Each refusal is counted in `locators_flagged` on the trace. `pa workflow show` quotes every locator value, caps it at 40 characters and labels it `[page text]`.
+- **The labeller.** It sees a short list of elements that code offered, each with an ID that code
+  made up and a capped sample value with links and host names removed. It returns one offered ID
+  per slot. It runs with thinking off, no tools and its own budget, at most three calls per
+  discovery. An ID that was not offered, a link or host name in its answer, a repeated or missing
+  slot all fail the discovery as `verifier_failed`, without a retry. A schema failure gets one
+  repair inside the three calls. A wrong choice that is a real offered ID is caught because code
+  then reads every row through the chosen elements and needs valid flight records.
+- **What is stored.** `workflow_discovery_traces` holds operations, hosts, path templates over
+  typed fields, locator kinds and the hash of each ladder, structural fingerprints, request
+  counts and the labeller's calls and tokens. It never holds row text, headings or notices. The
+  locator values (a test ID, a class, a button name) are in the candidate workflow row that you
+  approve. `workflow_ladder_requests` holds one cost line per request: rungs tried, the rung that
+  ended it, model calls, tokens, milliseconds, outcome, and a hash and length of your phrase.
+- **Commands.** `pa workflow list|show|approve|retire --db <file> --owner <id>`. `show <id>
+  <version>` prints the hosts, path templates, outbound typed fields, any `stop_before_effect`
+  step, the steps and the payload hash. `approve <id> <version> <payload_hash>` approves only that
+  hash. `show` lists, for each record field, the element it is read from (`provider <- test_id "provider" [page text]`), whether each step's page region was fingerprinted (`fingerprint: none (unproven)` otherwise), and where the version came from (a discovery trace, or the workflow a rung 2 candidate was copied from, "not yet tested on this site"). Approval is refused (`stale_revision`) for a version lower than the newest one approved, and approving a version retires every older candidate. A different hash is refused (`verifier_failed`), a version that is no longer a candidate is
+  refused (`stale_revision`), and a changed candidate is a new version with a new hash. `retire` removes a workflow from use and from
+  workflow memory.
+- **Workflow memory.** An approved workflow is indexed in the `workflow` corpus as its family's
+  everyday words, the site, the typed inputs and a step summary by operation, with no page text.
+  A request finds it by retrieval over those words (a different phrasing finds the same workflow);
+  the ladder then loads the nominee from the store and runs it only if that version is approved
+  for this owner. Retiring a workflow expires its index entry and purges it.
+- **The ladder.** Each request tries, in order: replay a retrieved approved workflow; re-parameterise
+  an approved route workflow of another site in the same family as a new candidate (never approved,
+  never run); a registered source (stub, D5.7); an owner demonstration (stub that records the
+  request as waiting for you); discovery, only when you started it and a labeller is supplied. Only
+  discovery can use model calls.
+- **Measured here (scripted model, real headless Edge).** Replays used 0 model calls and 0 tokens;
+  the first run on each fixture site used 1 to 2 labeller calls. The model time of the real
+  `pa-qwen3.5-4b:8k` is not measured: that needs the orchestrator's `local_model` check.
+- **Limits.** Pages with a consent banner or results hidden until a click on a banner need a `use`
+  fragment and fail discovery as `source_unavailable`. Selects, multi-page results and live sites
+  are out of scope. The labeller budget for a prompt is 4,096 estimated tokens (one per byte plus
+  framing): a results row with more than about 30 offerable elements (the fixture rows have 15) is refused rather than cut.

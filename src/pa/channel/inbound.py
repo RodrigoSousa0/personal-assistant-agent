@@ -53,7 +53,7 @@ from pa.channel.owner_router import (
 )
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
-from pa.core.ids import ActionId
+from pa.core.ids import ActionId, ConnectionId
 from pa.core.models import ActionState, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
@@ -218,8 +218,18 @@ class OwnerChannelLoop:
             f"{message.provider_message_id}:{message.revision}"
         )
         try:
-            proposed = self._actions.propose(self._ctx, payload, intent_key=intent_key, now=now)
+            proposed = self._actions.propose(
+                self._ctx,
+                payload,
+                intent_key=intent_key,
+                now=now,
+                target_connection_id=ConnectionId(self._adapter.connection_id),
+            )
         except PaError as exc:
+            if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
+                # The control connection is no longer active: nothing is proposed or sent.
+                self.stats.not_confirmed += 1
+                return LoopResult(LoopOutcome.REPLY_NOT_CONFIRMED, refused=refused)
             if exc.category is ErrorCategory.AMBIGUOUS:
                 # The message already has a reply with other text (a replay of a handled
                 # command is refused with fixed text, which differs from the first reply).

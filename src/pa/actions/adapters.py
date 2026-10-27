@@ -65,6 +65,12 @@ class AdapterAck:
 
 
 class EffectAdapter(Protocol):
+    @property
+    def connection_id(self) -> str:
+        """The connection this adapter acts through. The outbox sends an action only through
+        the adapter of its target connection, and refuses an adapter that names none (D6.6)."""
+        ...
+
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         """Perform the effect once. Raise `KnownNotSent` only when nothing happened."""
         ...
@@ -228,12 +234,17 @@ class _CalendarMove:
 class FakeCalendar(_FaultInjection):
     """In-memory calendar with ETag preconditions. Satisfies `ReadbackAdapter`."""
 
-    def __init__(self, clock: Clock) -> None:
+    def __init__(self, clock: Clock, connection_id: str) -> None:
         super().__init__()
         self._clock = clock
+        self._connection_id = connection_id
         self._events: dict[str, tuple[datetime, datetime, str]] = {}
         self._moves: list[_CalendarMove] = []
         self._revision = 1
+
+    @property
+    def connection_id(self) -> str:
+        return self._connection_id
 
     def add_event(
         self, event_id: str, start: datetime, end: datetime, etag: str = "etag-1"

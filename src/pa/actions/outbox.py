@@ -4,8 +4,10 @@ and 24.8; AD-10, AD-11, H-2, H-15).
 A dispatch is three steps with the provider call alone in the middle:
 
 1. **Claim** (one writer transaction): re-check that the action is `ready`, not redacted, not
-   expired, still matches the registry and policy, and its pinned obligation is unchanged; then
-   insert the attempt (with a random claim token) and move the action to `dispatching`.
+   expired, still matches the registry and policy, its pinned obligation is unchanged and its
+   target connection (if any) is still active, at the generation it was proposed against and not
+   held by recovery (`known_not_sent` otherwise, with nothing written); then insert the attempt
+   (with a random claim token) and move the action to `dispatching`.
 2. **Call** the adapter outside any transaction, with the typed payload and the action ID as the
    correlation. No hidden retry exists at this layer: one call per claim.
 3. **Settle** (one writer transaction): write the attempt outcome and the action state; on a
@@ -43,6 +45,7 @@ from pa.core.models import (
     ActionState,
     ApprovalDecisionKind,
     ApprovalRule,
+    ConnectionState,
     DispatchOutcome,
     DispatchResult,
     EffectClass,
@@ -51,7 +54,9 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
-from pa.ops.recovery import approval_expired_by_recovery, hold_refusal
+from pa.ops.recovery import approval_expired_by_recovery, connection_hold_refusal, hold_refusal
+
+CONNECTION_UNAVAILABLE = "connection_unavailable"  # `actions.cancel_reason`, migration 020
 
 _FAILURE_CATEGORY = {
     DispatchOutcome.KNOWN_NOT_SENT: ErrorCategory.KNOWN_NOT_SENT,
@@ -207,6 +212,27 @@ class Outbox:
             # The stale reminder or move is suppressed here, at the last moment before the call.
             set_state(conn, action, expected, ActionState.CANCELLED, now)
             return pin_error
+        bound = _adapter_connection_problem(action, adapter)
+        if bound is not None:
+            raise bound  # no write: consent for one connection is never spent on another
+        target = _target_connection_problem(conn, action)
+        if target is not None:
+            error, permanent = target
+            if not permanent:
+                # Transient (inactive connection, recovery hold): nothing is written, the action
+                # keeps its state, no attempt row exists and the provider is never called.
+                raise error
+            # The generation moved: the owner's consent was for a connection that no longer
+            # exists in that form, and it can never match again. Close the action (nothing was
+            # sent) so its effect reservation is released and a fresh proposal can replace it.
+            # The cancelling trigger (migration 020) normally did this already; this is the
+            # guard for a change it did not see.
+            set_state(conn, action, expected, ActionState.CANCELLED, now)
+            conn.execute(
+                "UPDATE actions SET cancel_reason = ? WHERE owner_id = ? AND action_id = ?",
+                (CONNECTION_UNAVAILABLE, action.owner_id, action.action_id),
+            )
+            return error
         payload = action.payload
         if payload is None or hash_payload(payload) != action.payload_hash:
             raise PaError(ErrorCategory.INVALID_INPUT, "the stored payload does not match its hash")
@@ -382,6 +408,62 @@ class Outbox:
             provider_reference=ack.provider_reference,
             observed_at=ack.observed_at,
         )
+
+
+def _adapter_connection_problem(action: StoredAction, adapter: EffectAdapter) -> PaError | None:
+    """The adapter must be the one for the connection the action was proposed against.
+
+    Fail-closed: an adapter that names no connection, or another one, is refused. Only an action
+    with no target (a row from before migration 020) is not compared.
+    """
+    if action.target_connection_id is None:
+        return None
+    served = getattr(adapter, "connection_id", None)
+    if served != action.target_connection_id:
+        return PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "the adapter does not serve this action's target connection",
+        )
+    return None
+
+
+def _target_connection_problem(
+    conn: sqlite3.Connection, action: StoredAction
+) -> tuple[PaError, bool] | None:
+    """Why the connection an action was proposed against can no longer be written to, as
+    `(error, permanent)`, or None.
+
+    Always `known_not_sent`, because nothing was handed to a provider. Transient (the action
+    keeps its state): the connection is not active, or recovery still holds it. Permanent: the
+    connection is at another generation than when the owner consented (a pause, revoke or
+    re-consent in between), which can never match again. An inactive connection is judged first,
+    so a paused one is only transient until it resumes at a new generation.
+    """
+    if action.target_connection_id is None:
+        return None
+    row = conn.execute(
+        "SELECT state, generation FROM connections WHERE owner_id = ? AND connection_id = ?",
+        (action.owner_id, action.target_connection_id),
+    ).fetchone()
+    if row is None or row["state"] != ConnectionState.ACTIVE.value:
+        return (
+            PaError(
+                ErrorCategory.KNOWN_NOT_SENT,
+                "the target connection is not active; nothing was sent",
+            ),
+            False,
+        )
+    if row["generation"] != action.target_connection_generation:
+        return (
+            PaError(
+                ErrorCategory.KNOWN_NOT_SENT,
+                "the target connection changed since this action was proposed; the action was "
+                "cancelled and nothing was sent",
+            ),
+            True,
+        )
+    held = connection_hold_refusal(conn, action.owner_id, action.target_connection_id)
+    return None if held is None else (held, False)
 
 
 def _chat_of(adapter: EffectAdapter) -> str | None:
