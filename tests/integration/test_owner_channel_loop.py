@@ -428,7 +428,7 @@ def test_the_prune_removes_keys_older_than_thirty_days_and_nothing_else(w: World
     seed_receipt(w, OTHER, "other_owner_old_key", timedelta(days=90))
     loop = make_loop(w)
 
-    loop.process(msg("/status"))
+    assert loop.prune_receipts(w.clock.now()) == 1
 
     keys = {
         r["message_key"] for r in rows(w.store, "SELECT message_key FROM owner_command_receipts")
@@ -438,12 +438,28 @@ def test_the_prune_removes_keys_older_than_thirty_days_and_nothing_else(w: World
     assert loop.stats.pruned_receipts == 1
 
 
+def test_processing_a_message_never_prunes_the_supervisor_does(w: World) -> None:
+    """D3.14: the per-message prune is gone. A message on the command path is one read and one
+    reply, never a write transaction of its own over the whole receipt table."""
+    seed_receipt(w, OWNER, "old_key", timedelta(days=30, seconds=1))
+    loop = make_loop(w)
+
+    loop.process(msg("/status"))
+
+    keys = {
+        r["message_key"] for r in rows(w.store, "SELECT message_key FROM owner_command_receipts")
+    }
+    assert "old_key" in keys
+    assert loop.stats.pruned_receipts == 0
+
+
 def test_a_replay_inside_thirty_days_is_still_refused_after_a_prune(w: World) -> None:
     loop = make_loop(w)
     delivered = msg("/status", provider_message_id="pm_old_1")
     assert loop.process(delivered).outcome is LoopOutcome.REPLIED
 
     w.clock.advance(timedelta(days=29))
+    loop.prune_receipts(w.clock.now())
     again = loop.process(delivered)
 
     assert again.outcome is LoopOutcome.DUPLICATE  # refused as already handled, not run again
@@ -458,6 +474,7 @@ def test_a_key_is_gone_after_thirty_days_so_the_table_stays_bounded(w: World) ->
 
     w.clock.advance(timedelta(days=31))
     loop.process(msg("/status", provider_message_id="pm_new_2", sent_at=w.clock.now()))
+    loop.prune_receipts(w.clock.now())
 
     keys = [
         r["message_key"] for r in rows(w.store, "SELECT message_key FROM owner_command_receipts")

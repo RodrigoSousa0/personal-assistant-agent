@@ -89,7 +89,8 @@ intend to keep; never restore a backup that predates an erasure (plan 24.7).
 
 ## What is not operational yet
 
-No live source adapter (WhatsApp, Gmail, Calendar, Leho, bank), no real owner-channel transport,
+(Partly superseded by the `pa run` and D3.14 sections below.) No live source adapter (WhatsApp,
+Gmail, Calendar, Leho, bank), no real owner-channel transport,
 no scheduler process, no backup/restore drill, no recovery generation (H-10), no personal-mode
 admission on any machine. See the handoff table in `docs/delivery/status.md`.
 
@@ -497,8 +498,8 @@ What runs:
 
 Health is content-free (a category or an exception class name, never a message). The supervisor
 keeps it in `RuntimeHealth.status_lines()` and in `<database>.run-status.json` beside the
-database (state `running` or `stopped`, plus the lines). Showing these lines in `/status` is a
-follow-up in `channel/commands.py`.
+database (state `running` or `stopped`, plus the lines). `/status` shows them (D3.14): see
+[`/status` runtime line](#onboarding-real-sources-and-status-health-d314-part-a).
 
 Shutdown (Ctrl-C, SIGTERM or SIGBREAK): new work stops, work in flight gets `PA_RUN_SHUTDOWN_GRACE_S`
 (10 s), the rest is cancelled, then the store closes and the lock is released. Cancellation lands
@@ -513,27 +514,20 @@ without it and shows `owner_channel: failing (<category>)`.
 
 ### Not built yet, and known limits (owner steps or later slices)
 
-- **A real provider adapter** in the source registry. The Gmail, Calendar and WhatsApp slots
-  exist; a connection with no adapter is shown as "no adapter is configured". The WhatsApp bridge
-  is not yet a `SourceAdapter` for `SyncRunner`.
+- **Real provider adapters** are registered by D3.14 (below): Gmail and Calendar from the
+  keyring, WhatsApp from a bridge and a chat selection. A connection whose adapter is not ready is
+  shown as `not ready`. The WhatsApp bridge that exists records no message text, so that slot stays
+  not ready in production (see "WhatsApp" below).
 - **Restart behaviour.** A restart runs nothing before the persisted last attempt plus the
   interval, and resumes a staged batch after the retry delay. There is no catch-up of a missed
-  schedule beyond that, and `reapply_retractions` at start-up lands with D3.12.
-- **The per-message prune** in `OwnerChannelLoop.process` (`channel/inbound.py`) still runs on
-  every message; it is to be removed at integration so the supervisor's periodic prune is the
-  only one.
-- **The triage linker.** `pa run` wires `ObligationService` as the linker. Before any live use
-  it needs `FactPublishingLinker` with a confirmed owner alias (and an owner entity for
-  `/correct`).
-- **`/status`** does not yet print the run health lines (a change in `channel/commands.py`).
-- **A stale run-status file after a crash.** `<database>.run-status.json` keeps `state: running`
-  if the process dies. A reader must check the instance lock (`instance_lock` fails while `pa run`
-  is alive) before believing it.
+  schedule beyond that. `reapply_retractions` at start-up is part B of D3.14.
+- **A stale run-status file after a crash** keeps `state: running`; `/status` and `pa status`
+  believe it only while the instance lock is held (D3.14).
 - **Other writers that bypass the lock:** `pa telegram run`, the owner CLI verbs (`pa inbox`,
   `pa approve`, ...) and `pa backup create` open the database without the instance lock. Do not
   run them against a database `pa run` has open until they take it too.
-- **The wrong-account check** (a connection re-consented under another account) is wired with
-  D2.9, not here.
+- **The wrong-account check** at `pa connect` is in (D3.14, `check_principal`); the check inside
+  consent and inside `set_connection_state` is D2.9's.
 - **A Windows service or autostart** and a first real run on the owner's machine (owner steps).
 - **Deferred from the re-review:**
   - A provider-name denylist cannot separate roles. A future WhatsApp control chat needs a role
@@ -545,3 +539,72 @@ without it and shows `owner_channel: failing (<category>)`.
   - An embedded NUL in `--db` raises a traceback (it fails closed).
   - A damaged `last_attempt_at` is tolerated (clamped to one interval, an unreadable row is
     treated as absent); a far-future stored `next_due_at` (backoff) is still honoured as written.
+
+## Onboarding, real sources and `/status` health (D3.14 part A)
+
+A fresh machine, in this order (the full guide with every step is [`setup.md`](setup.md)):
+
+```powershell
+uv run pa setup --owner <owner>                  # data folder, database, manifest, identity, owner
+uv run pa google import-client <client_secret.json>; uv run pa google consent
+uv run pa telegram import-token; uv run pa telegram pair --db <pa.db> --owner <owner>
+uv run pa connect gmail; uv run pa connect google_calendar; uv run pa connect telegram
+uv run pa run --owner <owner>
+```
+
+- **`pa setup --owner <id>`** makes the private data folder, then opens the store through the same
+  start-up path as `pa run` (storage checks first in personal mode, the instance lock, the deletion
+  manifest and its key, `synchronise_on_open`, the instance identity) and creates the owner and the
+  owner entity (a `person` entity named "Owner"). Idempotent. Refuses a data folder or database
+  inside the repository, and a personal-mode machine whose storage checks fail, before anything
+  but the empty private folder exists. Refused while `pa run` runs.
+- **`pa connect <provider>`** also takes the instance lock. Gmail and Calendar need consent
+  (`google_client_id`, `google_client_secret`, `google_refresh_token`, `google_granted_scopes` in
+  the keyring) and ask Google which account the credential belongs to (`users.getProfile`, the
+  primary calendar's own ID); that account is the connection's `provider_principal`. A second,
+  different account while another is connected is refused (`permission_denied`, no address in the
+  text), and so is an account other than the one a consent recorded (`google_principal`, written by
+  D2.9's consent when it lands). A forgotten connection is history: connecting again makes a new
+  connection with its own ID. WhatsApp: `--list` shows the hashed chats the bridge log saw,
+  `--chat <ref>` selects them (stored as hashed references in `whatsapp\selected-chats.json`) and
+  the account principal is the sender reference of the owner's own messages in the log (none or
+  several: refused). Telegram: confirms `pa telegram pair` registered the control connection, and
+  registers it if the keyring has a pairing but this database has no row.
+- **The owner alias.** `FactPublishingLinker` publishes a temporal fact only for an alias that is
+  confirmed, and `IdentityService.confirm_alias` needs evidence: a retained event authored by the
+  handle on that connection. A new connection has none, so the alias is `pending` until such an
+  event exists; `pa connect` re-run, or `ProductionLinker` at the moment it publishes, then
+  confirms it from the first such event. The handle is derived, never typed: the Gmail address
+  (lower case, an author only on a message Gmail labels SENT) or the WhatsApp sender reference.
+  Calendar events and the Telegram control channel carry no author, so they have no alias. With
+  Gmail synced on INBOX only, the first owner-authored message is a mail the owner sends to
+  themselves (it carries INBOX and SENT).
+- **Production linker.** `pa run` triages with `ProductionLinker`: one `FactPublishingLinker` per
+  handle, chosen by the connection a window came from; a connection with no handle links without
+  facts. The alias is confirmed under an owner-channel context issued by the wiring; a failure to
+  confirm leaves the fact unpublished and never blocks the obligation.
+- **Registry.** Gmail and Calendar factories wait for the keyring (`requires_secrets`) and build
+  `GmailAdapter` and `CalendarAdapter` from lazily created, loop-owned HTTP clients; building makes
+  no call. The Telegram connection has no slot and the supervisor never syncs it.
+- **WhatsApp: where the bridge runs.** Decision: a task inside `pa run`, not a second
+  `pa whatsapp run` process. One process holds the instance lock, the Neonize session file and the
+  log writer, a stop is one graceful shutdown, `NeonizeBridge.read` reads in-process connection
+  state that a second process could not share, and there is nothing for the owner to remember to
+  start. **Not implemented yet:** the bridge supplier of production returns none, because the
+  bridge log has no text column and `BridgeMode.LIVE` is refused (a text-carrying mode stores
+  message text on disk and needs its own decision). The factory, the selection and the adapter are
+  built and tested against the fake bridge; the slot reports `not ready`.
+- **`/status` runtime line.** The reply has a `Runtime:` line after the header. It reads
+  `<database>.run-status.json` and probes the instance lock: `Runtime: running` (with `, N
+  failing` and up to two `! <component>: ...` health lines, the rest counted) while the lock is held,
+  otherwise `Runtime: not running (stale: last recorded <state> at <time>)` or `(no run recorded)`;
+  a stale file's lines are never shown. Lines are cleaned and clipped; the reply stays within 12
+  lines (connections give up room first).
+- **Per-message prune removed.** `OwnerChannelLoop.process` no longer deletes receipts; the
+  supervisor's periodic `prune_receipts` is the only prune (its stat still counts what it removes).
+- **Wiring for D2.9.** When D2.9 lands: `pa google consent` passes `expected_principal` from the
+  owner's connections (`run_consent`) and the keyring then holds `google_principal`; `connect`
+  already compares against it. Replace `check_principal` with
+  `google_auth.check_reconsent_principal`, pass `verified_principal` to
+  `set_connection_state` wherever a connection is resumed, and swap the local connection reader
+  for the repository's `list_connections`.

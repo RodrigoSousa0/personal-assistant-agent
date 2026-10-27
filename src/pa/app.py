@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -32,7 +33,9 @@ from pa.channel.telegram import (
     run_telegram_command,
 )
 from pa.connectors.fixture_chat import load_fixture, normalise
-from pa.core.clock import ModelReplayClock, VirtualClock
+from pa.connectors.neonize_bridge import whatsapp_dir
+from pa.connectors.whatsapp import ChatBridge
+from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
     Connection,
@@ -62,6 +65,12 @@ from pa.ops.doctor import (
     run_checks,
 )
 from pa.ops.fixture import fixture_replay_lock
+from pa.ops.onboarding import (
+    ProductionLinker,
+    add_onboarding_subcommands,
+    owner_handles,
+    run_onboarding_command,
+)
 from pa.ops.probes import (
     context_compare_probe,
     context_probe,
@@ -74,7 +83,15 @@ from pa.ops.probes import (
 )
 from pa.ops.recovery import HoldScope
 from pa.ops.runtime import RuntimeParts, Supervisor, TriageDeps, install_stop_signals, sync_now
-from pa.ops.sources import SourceRegistry
+from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.ops.sources import (
+    GoogleApis,
+    HttpGoogleApis,
+    SourceRegistry,
+    StoreHolder,
+    register_real_sources,
+)
+from pa.ops.storage import StorageGuard
 
 NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
@@ -181,6 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
+    add_onboarding_subcommands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -426,30 +444,75 @@ def run_recovery(args: argparse.Namespace) -> int:
         return 1
 
 
+@dataclass(slots=True)
+class RuntimeSeams:
+    """What a test replaces in the real wiring of `pa run`. Every default is the real thing: the
+    Credential Manager, the Google HTTP clients, the paired Telegram bot, the local model, the
+    system clock and the production storage checks."""
+
+    secrets: SecretStore | None = None
+    google: GoogleApis | None = None
+    telegram: TelegramEnvironment | None = None
+    model: Callable[[], Model] | None = None
+    whatsapp_bridge: Callable[[], ChatBridge | None] | None = None
+    clock: Clock | None = None
+    guard: StorageGuard | None = None
+
+
 def _runtime_parts(
-    settings: Settings, owner: OwnerId
+    settings: Settings, owner: OwnerId, seams: RuntimeSeams | None = None
 ) -> tuple[RuntimeParts, Callable[[], Awaitable[None]]]:
-    """The real wiring of `pa run`: the guarded local model, the paired Telegram channel when the
-    keyring has one. No provider adapter is registered yet (the registry has the slots), so a
-    connection without one is reported and left alone. Also returns what to close at the end."""
-    env = TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode)
+    """The real wiring of `pa run` (D3.14): the guarded local model; Gmail, Calendar and WhatsApp
+    source factories (not ready until consent, a selection and a bridge exist); the production
+    triage linker (`FactPublishingLinker` with the owner's handle on each connection); and the
+    paired Telegram channel when the keyring has one. Also returns what to close at the end."""
+    seams = seams if seams is not None else RuntimeSeams()
+    clock = seams.clock if seams.clock is not None else SystemClock()
+    secrets = seams.secrets if seams.secrets is not None else open_windows_secret_store()
+    env = (
+        seams.telegram
+        if seams.telegram is not None
+        else TelegramEnvironment(
+            data_dir=settings.data_dir, mode=settings.mode, secrets=secrets, clock=clock
+        )
+    )
+    google = seams.google if seams.google is not None else HttpGoogleApis(secrets, clock=clock)
     models: list[Model] = []
-    handles = frozenset(h.strip() for h in settings.run_owner_handles.split(",") if h.strip())
+    extra = frozenset(h.strip() for h in settings.run_owner_handles.split(",") if h.strip())
+    holder = StoreHolder()
+    registry = SourceRegistry(settings)
+    register_real_sources(
+        registry,
+        owner=owner,
+        secrets=secrets,
+        google=google,
+        holder=holder,
+        whatsapp_folder=whatsapp_dir(settings.data_dir),
+        whatsapp_bridge=seams.whatsapp_bridge or (lambda: None),
+        clock=clock,
+    )
 
     def triage(store: Store) -> TriageDeps:
-        model = build_agent_model(settings)
+        model = seams.model() if seams.model is not None else build_agent_model(settings)
         models.append(model)
-        return TriageDeps(model, ObligationService(store), handles)
+        linker = ProductionLinker(store, clock, owner, settings.mode)
+        return TriageDeps(model, linker, owner_handles(store, owner) | extra)
 
     async def close() -> None:
         for model in models:
             if isinstance(model, OllamaModel):
                 await model.client.close()
+        if isinstance(google, HttpGoogleApis):
+            await google.aclose()
 
     parts = RuntimeParts(
-        registry=SourceRegistry(settings),
+        registry=registry,
+        secrets=secrets,
+        guard=seams.guard,
         triage=triage,
         owner_channel=lambda store: open_telegram_channel(store, env, owner),
+        clock=clock,
+        on_store=holder.set,
     )
     return parts, close
 
@@ -459,7 +522,11 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
     if not owner:
         print("pa run: set PA_RUN_OWNER or pass --owner")
         return 1
-    parts, close = _runtime_parts(settings, OwnerId(owner))
+    try:
+        parts, close = _runtime_parts(settings, OwnerId(owner))
+    except PaError as exc:  # no Credential Manager on this platform
+        print(f"{exc.category.value}: {exc.failure.message}")
+        return 1
 
     async def serve() -> None:
         supervisor = Supervisor(settings, parts, owner=OwnerId(owner), db_path=args.db)
@@ -487,7 +554,11 @@ def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
     if not owner:
         print("pa sync: set PA_RUN_OWNER or pass --owner")
         return 1
-    parts, close = _runtime_parts(settings, OwnerId(owner))
+    try:
+        parts, close = _runtime_parts(settings, OwnerId(owner))
+    except PaError as exc:
+        print(f"{exc.category.value}: {exc.failure.message}")
+        return 1
 
     async def once() -> int:
         try:
@@ -573,6 +644,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return run_google_command(args, print)
     settings = Settings()
+    if args.command in ("setup", "connect"):
+        return run_onboarding_command(args, settings, print)
     if args.command == "run":
         return _run_runtime(args, settings)
     if args.command == "sync":

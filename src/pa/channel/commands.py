@@ -71,10 +71,12 @@ from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 from pa.memory.feedback import FeedbackService
 from pa.obligations.service import ObligationService, is_open
+from pa.ops.run_status import RuntimeView, read_run_view
 
 _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
 
 MAX_STATUS_LINES = 12
+MAX_RUNTIME_ISSUES = 2  # health lines shown under "Runtime:"; the rest is counted, not listed
 MAX_TASKS_SHOWN = 10
 MAX_TITLE_CHARS = 80
 MAX_NEXT_ACTION_CHARS = 120
@@ -212,10 +214,11 @@ class OwnerCommandHandler:
     @staticmethod
     def _status(ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> str:
         snapshot = read_status(services.store, ctx, now)
-        lines = [f"Status ({ctx.mode.value} mode)", _connection_summary(snapshot)]
-        # The header and the four summary lines (five in all) are fixed; the rest of the 12
+        runtime = _runtime_lines(read_run_view(services.store.db.path))
+        lines = [f"Status ({ctx.mode.value} mode)", *runtime, _connection_summary(snapshot)]
+        # The header, the runtime lines and the four summary lines are fixed; the rest of the 12
         # lines go to connections.
-        room = MAX_STATUS_LINES - 5
+        room = MAX_STATUS_LINES - 5 - len(runtime)
         shown = snapshot.connections
         if len(shown) > room:
             shown = shown[: room - 1]
@@ -447,6 +450,27 @@ def _apply_correction(
             ),
         ),
     )
+
+
+def _runtime_lines(view: RuntimeView) -> list[str]:
+    """What `pa run` is doing, from its status file, believed only while it holds the instance
+    lock (D3.14). A stale file is said to be stale and its health lines are left out: they
+    describe a process that is gone. The lines are the supervisor's own content-free ones."""
+    if not view.running:
+        if view.state is None:
+            return ["Runtime: not running (no run recorded)"]
+        seen = "" if view.updated_at is None else f" at {local_time(view.updated_at)}"
+        return [f"Runtime: not running (stale: last recorded {view.state}{seen})"]
+    # Failing components first, then standing notes (a component that is not configured).
+    ordered = sorted(view.lines, key=lambda line: ": failing" not in line)
+    failing = sum(1 for line in view.lines if ": failing" in line)
+    head = "Runtime: running" + (f", {failing} failing" if failing else "")
+    shown = ordered[:MAX_RUNTIME_ISSUES]
+    hidden = len(ordered) - len(shown)
+    out = [head, *(f"! {clean_line(line, 120)}" for line in shown)]
+    if hidden:
+        out[-1] += f" (+{hidden} more)"
+    return out
 
 
 def _connection_summary(snapshot: StatusSnapshot) -> str:
