@@ -20,6 +20,7 @@ from pa.connectors.whatsapp import (
     BridgeEvent,
     BridgeEventKind,
     WhatsAppAdapter,
+    revoke_revision,
 )
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
@@ -256,8 +257,8 @@ async def test_an_edit_keeps_both_revisions_and_a_revoke_is_a_delete_even_for_an
     edit_revision = shape[1][1]
     assert shape[1:] == [
         (f"{CHAT_A}/m1", edit_revision, EventKind.EDIT),
-        (f"{CHAT_B}/never_seen", "revoked", EventKind.DELETE),
-        (f"{CHAT_A}/m1", "revoked", EventKind.DELETE),
+        (f"{CHAT_B}/never_seen", revoke_revision(FRIEND), EventKind.DELETE),
+        (f"{CHAT_A}/m1", revoke_revision(FRIEND), EventKind.DELETE),
     ]
     assert edit_revision.startswith("edit:e7:") and len(edit_revision) == len("edit:e7:") + 64
     assert body_of(store, "m1") == "dinner friday?"

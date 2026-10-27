@@ -35,9 +35,10 @@ Identity: `provider_id` is `<chat_id>/<message_id>` (`/` is outside the ID alpha
 message IDs are only unique within a chat. A message's revision is `msg:` plus the full hex digest
 of its body, so an identical redelivery is a duplicate and one with other text or flags is a new
 revision instead of two contents under one identity. An edit is `edit:<edit_id>:<digest>` for the
-same reason; a revoke is `revoked`. The echo lookup uses the raw message ID with the chat and
-connection, and only for events from the owner's own account (`from_me`, or the sender is the
-principal): a contact cannot suppress their own message by reusing an assistant ID.
+same reason; a revoke is `revoked:<sender hash>` (see `revoke_revision`: only an author can
+delete, so two senders' revokes are two events). The echo lookup uses the raw message ID with the
+chat and connection, and only for events from the owner's own account (`from_me`, or the sender
+is the principal): a contact cannot suppress their own message by reusing an assistant ID.
 
 Not covered: media, reactions, receipts and group membership events (the bridge does not log
 them here), and a bridge whose sequence restarts at a number above the stored token (undetectable
@@ -46,6 +47,7 @@ without a bridge epoch; a restart below the token is caught and rebuilt).
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -82,7 +84,7 @@ WHATSAPP_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
 # contents under one identity, which the event store refuses.
 REVISION_MESSAGE_PREFIX = "msg:"
 PROVIDER_ID_SEPARATOR = "/"
-REVISION_REVOKED = "revoked"
+REVISION_REVOKED = "revoked"  # prefix; see `revoke_revision`
 REVISION_EDIT_PREFIX = "edit:"
 _ID = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
 _SURROGATES = re.compile("[\ud800-\udfff]")
@@ -206,6 +208,17 @@ def split_message_header(body: str, *, provider: str) -> tuple[MessageHeader, st
     from_me, forwarded, quoted = match.groups()
     header = MessageHeader(from_me == "yes", forwarded == "yes", quoted or None)
     return header, body[match.end() :]
+
+
+def revoke_revision(sender_handle: str) -> str:
+    """The revision of a revoke: `revoked:` plus 16 hex digits of the sender's hash.
+
+    The sender is part of the identity because only an author can delete a message and the
+    event store dedupes by (connection, provider ID, revision). With one constant revision, a
+    participant's forged revoke, stored and refused, would make the real author's revoke of the
+    same message a silent duplicate and the message would stay in use for good. A repeat of the
+    same sender's revoke is still a duplicate."""
+    return f"{REVISION_REVOKED}:{hashlib.sha256(sender_handle.encode()).hexdigest()[:16]}"
 
 
 def _invalid(what: str) -> PaError:
@@ -373,7 +386,7 @@ class WhatsAppAdapter:
             return self._staged_event(
                 batch,
                 provider_id=provider_id,
-                revision=REVISION_REVOKED,
+                revision=revoke_revision(author),
                 kind=EventKind.DELETE,
                 chat_id=event.chat_id,
                 author=author,

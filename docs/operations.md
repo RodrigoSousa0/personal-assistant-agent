@@ -375,6 +375,8 @@ own forget or erase; the assistant just never uses them again.
   that arrives before its message is applied to the message only if the same person sent
   both. Gmail deletes (a label lost, a message deleted) come from your own mailbox and are
   always applied.
+  Handles are compared exactly, so the same person seen once by phone number and once by
+  another WhatsApp ID is not recognised as the author (again the safe side).
 - **Erased text stays erased.** If you erase a message, a later revision of the same
   provider object (for example a Gmail label lost and regained) is not stored, so the
   erased text cannot come back. After restoring a backup the deletion manifest does not yet

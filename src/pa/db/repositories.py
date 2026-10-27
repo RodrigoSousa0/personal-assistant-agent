@@ -210,16 +210,29 @@ class EventRepository:
             raise PaError(ErrorCategory.INVALID_INPUT, "body does not match the content hash")
         self._require_live_connection(conn, ctx.owner_id, event)
         existing = conn.execute(
-            "SELECT content_hash, from_me, forwarded, quoted_message_id FROM source_events"
+            "SELECT content_hash, from_me, forwarded, quoted_message_id, event_kind, author_handle"
+            " FROM source_events"
             " WHERE owner_id = ? AND connection_id = ? AND provider_id = ? AND revision = ?",
             (ctx.owner_id, event.connection_id, event.provider_id, event.revision),
         ).fetchone()
         if existing is not None:
-            if existing["content_hash"] != event.content_hash or (
-                bool(existing["from_me"]),
-                bool(existing["forwarded"]),
-                existing["quoted_message_id"],
-            ) != (event.from_me, event.forwarded, event.quoted_message_id):
+            if (
+                existing["content_hash"] != event.content_hash
+                or (
+                    bool(existing["from_me"]),
+                    bool(existing["forwarded"]),
+                    existing["quoted_message_id"],
+                )
+                != (event.from_me, event.forwarded, event.quoted_message_id)
+                # A delete's sender is part of its identity (only an author can delete): the same
+                # revision from another sender must fail loudly, never pass as a duplicate of a
+                # refused delete and so hide the author's real one.
+                or (
+                    event.event_kind is EventKind.DELETE
+                    and existing["event_kind"] == EventKind.DELETE.value
+                    and existing["author_handle"] != event.author_handle
+                )
+            ):
                 raise PaError(
                     ErrorCategory.INVALID_INPUT,
                     "this revision was already stored with different content",
@@ -356,12 +369,17 @@ class EventRepository:
         this database. The second rule keeps a Gmail message whose label is lost and regained
         (a new revision) from bringing erased text back, and it holds on a restored database
         only for what the database itself still records; the manifest has no object-level key
-        yet. The same revision erased here is not matched: its tombstone is a plain duplicate."""
+        yet. The same revision erased here is not matched: its tombstone is a plain duplicate. A
+        delete is never suppressed by the database-side rule."""
         manifest = self._manifest
         if manifest is not None and manifest.is_forgotten(
             event.owner_id, event.connection_id, event.provider_id, event.revision
         ):
             return True
+        if event.event_kind is EventKind.DELETE:
+            # A delete only removes content, so an erased sibling must not stop it: the author's
+            # revoke of an original the owner erased still has to retract the live edit.
+            return False
         with self._db.reader() as conn:
             return (
                 conn.execute(

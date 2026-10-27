@@ -19,7 +19,6 @@ from pa.channel.owner_router import SentMessageLookup
 from pa.connectors.fake_whatsapp import FakeChatBridge
 from pa.connectors.whatsapp import (
     REVISION_MESSAGE_PREFIX,
-    REVISION_REVOKED,
     WHATSAPP_BODY_MAX_BYTES,
     WHATSAPP_TRUNCATION_MARKER,
     BridgeDisconnected,
@@ -31,6 +30,7 @@ from pa.connectors.whatsapp import (
     MessageHeader,
     WhatsAppAdapter,
     message_body,
+    revoke_revision,
     split_message_header,
 )
 from pa.core.canonical import content_hash, payload_hash
@@ -353,7 +353,7 @@ async def test_an_edit_is_a_new_revision_of_the_same_message_and_a_revoke_is_a_d
     )
     assert (revoke.provider_id, revoke.revision, revoke.event_kind) == (
         key,
-        REVISION_REVOKED,
+        revoke_revision(FRIEND),
         EventKind.DELETE,
     )
     assert (orphan.provider_id, orphan.event_kind) == (f"{CHAT_A}/never_seen", EventKind.DELETE)
@@ -955,3 +955,23 @@ def test_the_protocol_errors_are_the_adapters_vocabulary() -> None:
     assert issubclass(BridgeHistoryGone, BridgeError) and issubclass(
         BridgeDisconnected, BridgeError
     )
+
+
+def test_a_revoke_revision_names_its_sender_so_two_senders_are_two_events() -> None:
+    alice, mallory = revoke_revision("alice_handle"), revoke_revision("mallory_handle")
+    assert alice != mallory and alice == revoke_revision("alice_handle")
+    assert alice.startswith("revoked:") and len(alice) == len("revoked:") + 16
+    assert "alice" not in alice  # the handle itself is not in the identity
+
+
+@pytest.mark.anyio
+async def test_the_same_message_revoked_by_two_senders_stages_two_distinct_events() -> None:
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "m1", "hello", sender=FRIEND)
+    bridge.add_revoke(CHAT_A, "m1", sender="351000000002@s.whatsapp.net")
+    bridge.add_revoke(CHAT_A, "m1", sender=FRIEND)
+    bridge.add_revoke(CHAT_A, "m1", sender=FRIEND)  # a redelivery of the author's own revoke
+    items = (await fetch(make_adapter(bridge), None)).items
+    revokes = [i.event for i in items if i.event.event_kind is EventKind.DELETE]
+    assert len(revokes) == 3 and len({e.revision for e in revokes}) == 2
+    assert len({e.event_id for e in revokes}) == 2

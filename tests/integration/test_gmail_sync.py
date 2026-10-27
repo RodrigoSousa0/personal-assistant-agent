@@ -777,9 +777,9 @@ async def test_a_message_the_owner_erased_is_not_stored_again_when_its_label_is_
     api.add_label("invoice", "INBOX")
     regained = await runner.run_once(CTX, adapter, CONN, T3)
 
-    assert lost is not None and lost.events_new == 0
-    assert regained is not None and regained.events_new == 0
-    assert [e.event_id for e in events(store)] == [original.event_id]  # nothing was stored again
+    assert lost is not None and lost.events_new == 1  # a delete only removes content
+    assert regained is not None and regained.events_new == 0  # the re-add is suppressed
+    assert [e.event_kind for e in events(store)] == [EventKind.EMAIL, EventKind.DELETE]
     with store.db.reader() as conn:
         assert (
             conn.execute(

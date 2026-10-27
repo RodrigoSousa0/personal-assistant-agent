@@ -1091,3 +1091,160 @@ def test_a_triage_result_cannot_publish_over_a_retracted_source(w: World) -> Non
     with pytest.raises(PaError) as caught, w.store.writer.transaction() as conn:
         runs.validate_in(conn, w.ctx, leased.job_id, "worker_1", LATER, (gone,))
     assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+# --- a forged revoke must not block the author's real one (F1), through the real adapter ---------
+
+_CHAT = "120363000000000001@g.us"
+_ALICE = "351000000001@s.whatsapp.net"
+_MALLORY = "351000000002@s.whatsapp.net"
+_PRINCIPAL = "351000000099@s.whatsapp.net"
+
+
+class _WaWorld:
+    def __init__(self, store: Store, owner: OwnerId, connection: ConnectionId) -> None:
+        self.store, self.owner, self.connection = store, owner, connection
+        self.bridge = FakeChatBridge()
+        self.adapter = WhatsAppAdapter(
+            self.bridge,
+            owner_id=owner,
+            connection_id=connection,
+            principal=_PRINCIPAL,
+            selected_chats=(_CHAT,),
+            sent_messages=StoredSentMessages(store, owner),
+        )
+        self.runner = SyncRunner(store.sync, store.jobs)
+        self.ctx = ctx(owner)
+        self.minute = 0
+
+    async def sync(self) -> None:
+        self.minute += 1
+        await self.runner.run_once(
+            self.ctx, self.adapter, self.connection, T0 + self.minute * MINUTE
+        )
+
+    def message(self) -> SourceEvent:
+        return next(
+            e for e in self.store.events.list_events(self.ctx) if e.event_kind is EventKind.MESSAGE
+        )
+
+    def retracted(self) -> bool:
+        return self.store.events.is_retracted(self.ctx, self.message().event_id)
+
+
+@pytest.fixture
+def wa(tmp_path: Path) -> Iterator[_WaWorld]:
+    owner, connection = OwnerId("owner_wa_f1"), ConnectionId("conn_wa_f1")
+    with open_store(tmp_path / "wa_f1.db") as store:
+        store.connections.register_connection(
+            ctx(owner),
+            Connection(
+                connection_id=connection,
+                owner_id=owner,
+                provider="whatsapp",
+                provider_principal=_PRINCIPAL,
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            T0,
+        )
+        yield _WaWorld(store, owner, connection)
+
+
+@pytest.mark.anyio
+async def test_a_forged_revoke_then_the_authors_real_revoke_retracts_the_message(
+    wa: _WaWorld,
+) -> None:
+    wa.bridge.add_message(_CHAT, "m1", "secret plan", sender=_ALICE)
+    await wa.sync()
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_MALLORY)
+    await wa.sync()
+    assert not wa.retracted()  # refused, as it should be
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_ALICE)
+    await wa.sync()
+
+    assert wa.retracted()  # the real revoke is not a duplicate of the forged one
+    head = wa.store.events.get_head(wa.ctx, wa.connection, wa.message().provider_id)
+    assert head is not None and head.event_kind is EventKind.DELETE
+    assert wa.store.events.get_body(wa.ctx, wa.message().event_id) == "secret plan"
+
+
+@pytest.mark.anyio
+async def test_a_pre_emptive_forged_revoke_then_the_message_then_the_authors_revoke(
+    wa: _WaWorld,
+) -> None:
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_MALLORY)  # before the message exists here
+    await wa.sync()
+    wa.bridge.add_message(_CHAT, "m1", "secret plan", sender=_ALICE)
+    await wa.sync()
+    assert not wa.retracted()  # a stranger's revoke does not hide the real message
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_ALICE)
+    await wa.sync()
+    assert wa.retracted()
+
+
+@pytest.mark.anyio
+async def test_the_owners_own_revoke_after_a_counterparts_forged_one_retracts(
+    wa: _WaWorld,
+) -> None:
+    wa.bridge.add_message(_CHAT, "m1", "my note", sender=_PRINCIPAL, from_me=True)
+    await wa.sync()
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_ALICE)  # the counterpart tries to delete it
+    await wa.sync()
+    assert not wa.retracted()
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_PRINCIPAL, from_me=True)
+    await wa.sync()
+    assert wa.retracted()
+
+
+@pytest.mark.anyio
+async def test_the_same_senders_revoke_delivered_twice_is_still_one_event(wa: _WaWorld) -> None:
+    wa.bridge.add_message(_CHAT, "m1", "secret plan", sender=_ALICE)
+    await wa.sync()
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_ALICE)
+    wa.bridge.add_revoke(_CHAT, "m1", sender=_ALICE)
+    await wa.sync()
+    deletes = [e for e in wa.store.events.list_events(wa.ctx) if e.event_kind is EventKind.DELETE]
+    assert len(deletes) == 1 and wa.retracted()
+
+
+# --- an erased sibling must not stop the author's delete -----------------------------------
+
+
+def test_the_authors_revoke_still_retracts_the_live_edit_after_the_original_was_erased(
+    w: World,
+) -> None:
+    original = source_event("msg_e", "1", body="synthetic first words", author=ALICE, minute=1)
+    edit = source_event("msg_e", "2", EventKind.EDIT, body="synthetic edited words", author=ALICE)
+    record(w, original)
+    record(w, edit)
+    assert erase_event_body(w.store, w.ctx, original[0].event_id) is True
+
+    revoke = source_event("msg_e", "revoked", EventKind.DELETE, minute=5, author=ALICE)
+    assert record(w, revoke) is True  # stored, not suppressed by the erased sibling
+
+    assert w.store.events.is_retracted(w.ctx, edit[0].event_id)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_e")
+    assert head is not None and head.event_id == revoke[0].event_id
+    # And the erased original still cannot be revived by a new non-delete revision.
+    again = source_event("msg_e", "3", EventKind.EDIT, body="synthetic back again", author=ALICE)
+    with pytest.raises(PaError):
+        record(w, again)
+
+
+def test_the_same_delete_revision_from_another_sender_is_refused_loudly_not_taken_for_a_duplicate(
+    w: World,
+) -> None:
+    """Adapters must put the sender in a delete's revision; if one does not, the store says so
+    instead of letting a stranger's stored revoke swallow the author's."""
+    message = source_event("msg_a", "1", author=ALICE)
+    record(w, message)
+    record(w, source_event("msg_a", "revoked", EventKind.DELETE, minute=5, author=MALLORY))
+    with pytest.raises(PaError) as caught:
+        record(w, source_event("msg_a", "revoked", EventKind.DELETE, minute=6, author=ALICE))
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    # The same sender repeating it stays a duplicate.
+    assert (
+        record(w, source_event("msg_a", "revoked", EventKind.DELETE, minute=5, author=MALLORY))
+        is False
+    )
