@@ -13,6 +13,12 @@ refuses unrendered lines. Instructions and every measured message render byte-fo
 `triage-v1`; the new version only keeps cached `triage-v1` answers from being reused for
 windows whose text now renders differently.
 
+`triage-v1.2` (D3.12, 27 October): WhatsApp message text no longer starts with the adapter's
+`[wa from_me=... forwarded=... quoted=...]` header line, and flagged messages carry a system
+tag (below). Both change what the model reads, so the version moves; the instructions and
+every unflagged non-WhatsApp line are unchanged, and answers cached under `triage-v1.1`
+are not reused.
+
 System flags (D3.12): a message the adapter marked forwarded, quoted or from the owner's own
 account renders `contact 19:02 [system: forwarded]: ...`. The tag comes from event columns written
 from transport fields and is added only when a flag is set, so every unflagged line renders
@@ -26,7 +32,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Sequence
 
-PROMPT_VERSION = "triage-v1.1"
+PROMPT_VERSION = "triage-v1.2"
 
 SYSTEM_PROMPT = """You read messages from a chat the owner selected and report what the owner may need to do. Output JSON only.
 The EARLIER messages are context only. Judge the NEW messages; use the earlier ones only to understand them.

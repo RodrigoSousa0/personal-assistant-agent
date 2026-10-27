@@ -17,10 +17,11 @@ import pytest
 
 from pa.agents.context_builder import ContextBuilder
 from pa.channel.owner_router import StoredSentMessages
+from pa.connectors.fake_provider import FakeItem, FakeProvider
 from pa.connectors.fake_whatsapp import FakeChatBridge
 from pa.connectors.sync import SyncRunner
 from pa.connectors.whatsapp import WhatsAppAdapter
-from pa.core.canonical import content_hash
+from pa.core.canonical import content_hash, payload_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
     ActionState,
@@ -37,6 +38,7 @@ from pa.core.models import (
     ObligationKind,
     ObligationLinkCommand,
     ObligationState,
+    ProviderPage,
     RetentionState,
     RetrievalQuery,
     RevisionAuthority,
@@ -49,7 +51,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.retention import erase_event_body
-from pa.db.store import open_store
+from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage import build_triage_context
@@ -672,3 +674,105 @@ async def test_a_whatsapp_revoke_retracts_the_message_through_the_sync_path(tmp_
         assert store.events.get_body(owner_ctx, message.event_id) == "dinner on friday?"
         head = store.events.get_head(owner_ctx, conn_id, message.provider_id)
         assert head is not None and head.event_kind is EventKind.DELETE
+
+
+# --- inside D3.9's per-event SAVEPOINT --------------------------------------------------------
+
+FINGERPRINT = payload_hash({"query": "retraction"})
+
+
+def _sync_store(tmp_path: Path) -> Store:
+    store = open_store(tmp_path / "sync_retract.db")
+    store.connections.register_connection(
+        ctx(),
+        Connection(
+            connection_id=SOURCE_CONN,
+            owner_id=OWNER,
+            provider="fake_mail",
+            provider_principal="principal_fake",
+            state=ConnectionState.ACTIVE,
+            generation=1,
+        ),
+        T0,
+    )
+    return store
+
+
+def _publish(store: Store, *specs: tuple[str, str, str, EventKind], final: str, at: Any) -> Any:
+    batch = store.sync.begin_batch(ctx(), SOURCE_CONN, FINGERPRINT, at)
+    staged = tuple(
+        FakeProvider.stage_item(batch, FakeItem(provider_id=p, text=text, revision=rev, kind=kind))
+        for p, text, rev, kind in specs
+    )
+    batch = store.sync.stage_page(
+        ctx(),
+        batch.batch_id,
+        ProviderPage(items=staged, final_token=final),
+        at,
+        requested_page=None,
+    )
+    return store.sync.publish_batch(ctx(), batch.batch_id, at)
+
+
+def test_a_delete_published_in_a_batch_retracts_the_object_and_the_cursor_advances(
+    tmp_path: Path,
+) -> None:
+    with _sync_store(tmp_path) as store:
+        _publish(store, ("m1", "plan one", "1", EventKind.MESSAGE), final="t1", at=T0)
+        receipt = _publish(store, ("m1", "", "gone", EventKind.DELETE), final="t2", at=T0 + MINUTE)
+        assert receipt.quarantined_count == 0
+        first = store.events.find_event(ctx(), SOURCE_CONN, "m1", "1")
+        assert first is not None and store.events.is_retracted(ctx(), first.event_id)
+        cursor = store.sync.get_cursor(ctx(), SOURCE_CONN, FINGERPRINT)
+        assert cursor is not None and cursor.token == "t2"
+
+
+def test_a_retraction_that_hits_invalid_input_stops_the_publication_not_quarantines_the_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D3.9 quarantines an `invalid_input` event and publishes the rest. For a delete that would
+    leave the deleted text retrievable with the cursor past it, so the retraction re-raises it
+    under another category and the whole publication rolls back to be retried."""
+    with _sync_store(tmp_path) as store:
+        _publish(store, ("m1", "plan one", "1", EventKind.MESSAGE), final="t1", at=T0)
+
+        def refuse(*args: Any, **kwargs: Any) -> None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a dependent row is unusable")
+
+        monkeypatch.setattr("pa.ingest.retraction._flag_obligations", refuse)
+        with pytest.raises(PaError) as caught:
+            _publish(
+                store,
+                ("m2", "another", "1", EventKind.MESSAGE),
+                ("m1", "", "gone", EventKind.DELETE),
+                final="t2",
+                at=T0 + MINUTE,
+            )
+        assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+        assert store.sync.list_quarantine(ctx(), SOURCE_CONN) == ()  # not quarantined
+        assert [e.provider_id for e in store.events.list_events(ctx())] == ["m1"]  # all undone
+        first = store.events.find_event(ctx(), SOURCE_CONN, "m1", "1")
+        assert first is not None and not store.events.is_retracted(ctx(), first.event_id)
+        cursor = store.sync.get_cursor(ctx(), SOURCE_CONN, FINGERPRINT)
+        assert cursor is not None and cursor.token == "t1"  # the cursor did not advance
+
+        monkeypatch.undo()  # and the same batch applies cleanly once the fault is gone
+        _publish(store, ("m1", "", "gone", EventKind.DELETE), final="t2", at=T0 + 2 * MINUTE)
+        assert store.events.is_retracted(ctx(), first.event_id)
+
+
+def test_any_other_error_during_retraction_also_aborts_the_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _sync_store(tmp_path) as store:
+        _publish(store, ("m1", "plan one", "1", EventKind.MESSAGE), final="t1", at=T0)
+
+        def crash(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("injected fault during retraction")
+
+        monkeypatch.setattr("pa.ingest.retraction._cancel_actions", crash)
+        with pytest.raises(RuntimeError, match="injected fault"):
+            _publish(store, ("m1", "", "gone", EventKind.DELETE), final="t2", at=T0 + MINUTE)
+        assert store.sync.list_quarantine(ctx(), SOURCE_CONN) == ()
+        assert len(store.events.list_events(ctx())) == 1

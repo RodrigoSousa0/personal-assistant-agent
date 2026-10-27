@@ -189,6 +189,13 @@ def test_without_provider_times_a_delete_is_terminal_and_a_late_edit_cannot_repl
     assert head.yields_to(another_delete) is True
 
 
+def test_an_email_published_after_a_delete_restores_the_object() -> None:
+    """A message can lose a Gmail label and regain it; chat messages cannot be un-revoked."""
+    head = head_of("obj", "deleted", EventKind.DELETE)
+    readded, _ = event("obj", "readded:42", EventKind.EMAIL)
+    assert head.yields_to(readded) is True
+
+
 def test_a_delete_replaces_a_head_that_has_a_provider_time() -> None:
     head = head_of("obj", "r2", revised=10)
     delete, _ = event("obj", "gone", EventKind.DELETE)  # a revoke carries no revision time

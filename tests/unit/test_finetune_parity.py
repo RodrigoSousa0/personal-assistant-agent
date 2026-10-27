@@ -128,9 +128,13 @@ def test_the_hand_written_output_schema_matches_the_model_json_schema() -> None:
 # --- prompt parity -------------------------------------------------------------------------------
 
 
-def test_prompt_and_version_are_the_applications_triage_prompt() -> None:
+def test_prompt_is_the_applications_triage_prompt_and_the_dataset_version_is_known() -> None:
     assert ds.SYSTEM_PROMPT == SYSTEM_PROMPT
-    assert ds.PROMPT_VERSION == PROMPT_VERSION
+    # triage-v1.2 (D3.12) changed only how WhatsApp bodies and flagged messages render. The
+    # dataset's instructions and unflagged user turns are byte-identical (the next test), so its
+    # own label stays v1.1 until the dataset is regenerated; this pins the pair so that a
+    # further prompt change cannot pass unnoticed.
+    assert (ds.PROMPT_VERSION, PROMPT_VERSION) == ("triage-v1.1", "triage-v1.2")
 
 
 def test_every_user_turn_is_what_the_application_would_render(dataset: Any) -> None:

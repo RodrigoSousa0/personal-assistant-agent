@@ -6,10 +6,6 @@
 --    WhatsApp events stored before this migration, whose body still starts with the adapter's
 --    in-body header line: their flags are backfilled below and only they may be read through
 --    `split_message_header`. Bodies are never rewritten (their hashes are event identity).
--- Rows that name an event cascade with it, as the retrieval tables already do; nothing deletes
--- `source_events` rows in production (erasure keeps a tombstone), so this only keeps test and
--- repair tools that remove an event from tripping over the new tables.
---
 -- 2. `source_heads`: one row per (owner, connection, provider object) naming the current
 --    revision. Written in the same transaction as the event; a delete is a head.
 -- 3. `source_retractions`: revisions of a deleted object. The text stays (owner decision 2);
@@ -18,6 +14,10 @@
 -- 4. `event_routes`: how intake order was routed by event kind, with a reason when an event
 --    needed no job. Deletes are retracted at intake (see `pa.ingest.retraction`), so this table
 --    is the routing record rather than a new job kind (jobs.kind keeps its CHECK).
+--
+-- Rows that name an event cascade with it, as the retrieval tables already do. Nothing deletes
+-- `source_events` rows in production (erasure keeps a tombstone); the cascade only keeps test
+-- and repair tools that remove an event from tripping over the new tables.
 
 ALTER TABLE source_events ADD COLUMN from_me INTEGER NOT NULL DEFAULT 0 CHECK (from_me IN (0, 1));
 ALTER TABLE source_events ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0

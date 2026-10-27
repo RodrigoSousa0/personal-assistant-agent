@@ -282,13 +282,35 @@ class EventRepository:
             ),
         )
         if event.event_kind is EventKind.DELETE:
-            retract_object_in(conn, event)
+            try:
+                retract_object_in(conn, event)
+            except PaError as exc:
+                if exc.category is not ErrorCategory.INVALID_INPUT:
+                    raise
+                # Sync publication quarantines an `invalid_input` event and publishes the rest,
+                # which for a delete would leave the deleted text retrievable and move the cursor
+                # past it. A delete that cannot be applied must stop the publication (it rolls
+                # back and is retried), so it leaves under another category.
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE,
+                    "a provider delete could not be applied; nothing was stored",
+                ) from exc
 
     def is_listed_forgotten(self, event: SourceEvent) -> bool:
         """True when the external deletion manifest lists this revision or its connection."""
         manifest = self._manifest
         return manifest is not None and manifest.is_forgotten(
             event.owner_id, event.connection_id, event.provider_id, event.revision
+        )
+
+    def is_identity_forgotten(
+        self, owner_id: OwnerId, connection_id: ConnectionId, provider_id: str, revision: str
+    ) -> bool:
+        """The same manifest question by key, for an item that has no event to hand (a revision
+        an adapter rejected): was it erased, or was its connection forgotten?"""
+        manifest = self._manifest
+        return manifest is not None and manifest.is_forgotten(
+            owner_id, connection_id, provider_id, revision
         )
 
     def _refuse_forgotten(self, event: SourceEvent) -> None:

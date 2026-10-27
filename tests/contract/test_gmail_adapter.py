@@ -1130,6 +1130,29 @@ async def test_a_message_that_gains_inbox_after_the_cursor_is_staged_as_email() 
 
 
 @pytest.mark.anyio
+async def test_a_label_gain_gets_a_history_id_revision_and_a_rebuild_keeps_revision_1() -> None:
+    """A re-add must not repeat revision "1" (a duplicate of the stored original), or the DELETE
+    head left by the label loss would never be replaced."""
+    api = FakeGmailApi()
+    api.add_message("filed", labels=("CATEGORY_PERSONAL",))
+    api.add_message("steady", labels=("INBOX",))
+    start = str(api.history_id)
+    api.add_label("filed", "INBOX")
+    gained_at = str(api.history_id)
+
+    page = await fetch(make_adapter(api), start)
+    (item,) = page.items
+    assert item.event.revision == f"readded:{gained_at}" != REVISION_ADDED
+    assert item.event.event_kind is EventKind.EMAIL
+
+    rebuilt = await fetch(make_adapter(api), None)  # a rebuild lists current state
+    assert {i.event.provider_id: i.event.revision for i in rebuilt.items} == {
+        "filed": REVISION_ADDED,
+        "steady": REVISION_ADDED,
+    }
+
+
+@pytest.mark.anyio
 async def test_a_message_that_loses_inbox_is_staged_as_a_delete_revision_without_a_fetch() -> None:
     api = FakeGmailApi()
     api.add_message("m1")

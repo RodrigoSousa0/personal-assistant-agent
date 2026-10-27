@@ -29,6 +29,8 @@ from pa.core.models import (
     ConnectionState,
     CursorCoverage,
     EventKind,
+    JobKind,
+    JobState,
     RuntimeMode,
     SyncMode,
     TrustedChannel,
@@ -36,6 +38,8 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store, open_store
+from pa.memory.chunk_index import ChunkIndex, ChunkQuery
+from pa.memory.chunks import Corpus
 
 OWNER = OwnerId("owner_gmail")
 CONN = ConnectionId("conn_gmail")
@@ -595,10 +599,59 @@ async def test_label_replay_through_the_runner_retracts_restores_and_adds(
     ]
     assert [e.event_kind for e in events(store) if e.provider_id == "filed"] == [EventKind.EMAIL]
 
-    api.add_label("archived", "INBOX")  # restored: the same message revision, so a duplicate
+    api.add_label("archived", "INBOX")  # restored: a revision of its own, not a duplicate
     third = await runner.run_once(CTX, adapter, CONN, T3)
-    assert third is not None and (third.events_new, third.events_duplicate) == (0, 1)
+    assert third is not None and (third.events_new, third.events_duplicate) == (1, 0)
     assert staged_count(store) == 0
+
+
+@pytest.mark.anyio
+async def test_a_message_whose_label_is_lost_and_then_restored_is_retrievable_and_triaged_again(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("invoice", subject="Synthetic subject", body="zebracorn payment reminder")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    (original,) = events(store)
+    index = ChunkIndex(store)
+    query = ChunkQuery.model_validate(
+        {
+            "corpora": (Corpus.PERSONAL,),
+            "query": "zebracorn",
+            "cutoff": T3 + timedelta(days=1),
+            "now": T3 + timedelta(days=1),
+        }
+    )
+    index.index_personal(CTX, [original.event_id])
+    assert [h.event_id for h in index.search(CTX, query).hits] == [original.event_id]
+
+    api.remove_label("invoice", "INBOX")  # the label is lost: a DELETE becomes the head
+    await runner.run_once(CTX, adapter, CONN, T2)
+    head = store.events.get_head(CTX, CONN, "invoice")
+    assert head is not None and head.event_kind is EventKind.DELETE
+    assert store.events.is_retracted(CTX, original.event_id)
+    assert index.search(CTX, query).hits == ()  # hidden while the label is gone
+
+    api.add_label("invoice", "INBOX")  # restored: a newer revision replaces the delete head
+    await runner.run_once(CTX, adapter, CONN, T3)
+
+    restored = [e for e in events(store) if e.event_kind is EventKind.EMAIL and e != original]
+    assert len(restored) == 1 and restored[0].revision.startswith("readded:")
+    head = store.events.get_head(CTX, CONN, "invoice")
+    assert head is not None and head.event_id == restored[0].event_id
+    assert not store.events.is_retracted(CTX, restored[0].event_id)
+    # The original revision stays retracted (its text is history); the new one is retrievable.
+    assert store.events.is_retracted(CTX, original.event_id)
+    index.index_personal(CTX, [restored[0].event_id])
+    assert [h.event_id for h in index.search(CTX, query).hits] == [restored[0].event_id]
+    # And it was handed to triage like any new email.
+    triage = [
+        j
+        for j in store.jobs.list_jobs(CTX)
+        if j.source_event_id == restored[0].event_id and j.kind is JobKind.TRIAGE_SOURCE_EVENT
+    ]
+    assert len(triage) == 1 and triage[0].state is JobState.PENDING
 
 
 @pytest.mark.anyio

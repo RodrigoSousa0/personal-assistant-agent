@@ -367,6 +367,15 @@ own forget or erase; the assistant just never uses them again.
   `cancelled`. An action that is `dispatching`, `known_not_sent`, `unknown` or `confirmed` is
   never touched: the provider may already have acted, and its outcome belongs to the receipt
   path. If a deleted message already caused a send, look at that action yourself.
+- **Gmail labels.** A message that loses a selected label is a delete; if it regains the label
+  it is staged again under a new revision (`readded:` plus its history ID), which replaces
+  the delete as the current revision. It is searchable and triaged again; the revision from
+  before the loss stays hidden. A deleted chat message is never restored by a later message
+  or edit.
+- **A delete that cannot be applied stops the sync.** If applying a delete fails with an
+  invalid-input error, the publication is rolled back and retried instead of setting the
+  delete aside as a bad item, so deleted text is never left retrievable with the cursor
+  moved past it. The sync shows as failing until the cause is fixed.
 - **It is atomic and repeatable.** The head of the object, the hidden revisions, the flagged
   obligations and the cancelled actions commit with the delete event or not at all. The same
   delete again, or a second delete of the same object, changes nothing.
@@ -384,3 +393,36 @@ own forget or erase; the assistant just never uses them again.
 - **After upgrading a database that already held deletes.** The migration hides the older
   revisions but cannot flag obligations or cancel actions. Run `reapply_retractions` once from
   a Python shell on the owner's store (it is safe to repeat); a command for it is not built yet.
+
+## Poison quarantine and sync state (D3.9; AD-27 items 1 and 3)
+
+- **One bad item no longer stalls a source.** If a revision cannot be stored because the store
+  refuses it as `invalid_input` (the usual case: a revision that is already stored with other
+  content), it is set aside as a quarantine row, the other events of the batch publish and the
+  cursor advances. Any other error during publication still rolls the whole batch back.
+- **What a quarantine row holds.** Provider ID, revision, reason (`conflicting_content`,
+  `invalid_item`, `over_size`), error category, content hash when known, first and last seen,
+  times seen. Never a body, subject, sender or error text. The same revision delivered again
+  updates `times seen`. A later healthy revision of the same provider object sets `released_at`
+  and the gap closes.
+- **See it.** `/status` appends `N quarantined, oldest gap <age>` to a source that has open
+  quarantined items, and `sync failing (<category> xN)` to a source whose last runs failed. A
+  clean source shows nothing extra. The text carries counts and ages only, no identifiers.
+- **A gap closes only when it is healed, and reopens if the item comes back.** A later healthy
+  revision published by a later batch releases the gap. Seeing the refused revision again
+  reopens it. A healthy revision in the same batch as the refused one releases nothing.
+- **Too many refused items stop the publication.** More than 50 quarantined in one publication,
+  or at least 5 and over a quarter of its events, is treated as a provider or adapter fault: the
+  batch is not published, the cursor stays, and `/status` shows `sync failing (invalid_input xN)`.
+  The batch is retried with backoff and fails the same way until the cause is fixed.
+- **Forget and erase.** Forgetting a connection deletes its quarantine and sync-state rows.
+  Erasing an event deletes the quarantine row for the same revision, and any row of the same
+  provider object with the same content hash.
+- **Retry timing.** `source_sync_state` holds the last attempt and success, the last failure
+  category, consecutive failures and `next_due_at`: 60 s doubling to a 1 h cap, each delay
+  shortened by a random factor of 0.75 to 1. A success clears the failures. A run that loses a
+  race to another run records the attempt only. The `pa run` supervisor (D3.7) will read
+  `next_due_at`; nothing reads it yet.
+- **An over-cap rebuild** (more than 10,000 items or 100 MiB staged) fails with
+  `budget_exhausted`, the cursor stays `rebuild_required` and nothing is truncated. Narrowing
+  the scope is an explicit configuration change.

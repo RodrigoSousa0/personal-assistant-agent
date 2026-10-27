@@ -18,7 +18,7 @@ def test_lead_in_comes_first_and_is_labelled_context() -> None:
         "NEW messages:",
         "  owner 19:05: Sim, depois dos exames. Vejo voos amanhã.",
     ]
-    assert PROMPT_VERSION == "triage-v1.1"
+    assert PROMPT_VERSION == "triage-v1.2"
 
 
 def test_no_lead_in_is_shown_as_none_and_new_messages_are_required() -> None:

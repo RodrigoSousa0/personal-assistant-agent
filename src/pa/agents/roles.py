@@ -51,7 +51,7 @@ class RoleCard:
 TRIAGE = RoleCard(
     role=RoleName.TRIAGE,
     purpose="Tool-free extraction of obligation candidates from one source window.",
-    prompt_version="triage-v1.1",
+    prompt_version="triage-v1.2",
     thinking=False,  # thinking on spent the output budget before any JSON (docs/probes)
     max_output_tokens=TRIAGE_BUDGET.output_tokens,
     request_limit=1,  # one call per attempt; repairs are separate attempts under the budget
