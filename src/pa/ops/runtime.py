@@ -1,0 +1,1066 @@
+"""`pa run`: the runtime supervisor (D3.7; AD-27 item 1).
+
+One process holds the instance lock for one database and drives everything already built:
+per-connection sync loops, the triage worker, reminder delivery through the Outbox, the owner
+channel poller, scheduled backups and the receipt prune. It is the only process that writes
+while it runs.
+
+**Start-up order** (`open_runtime_store`, then `Supervisor.run`):
+
+1. settings are given; 2. personal mode is refused unless `pa doctor`'s storage checks pass
+(before any file is touched); 3. the instance lock; 4. the store is opened with the deletion
+manifest; 5. `synchronise_on_open` applies the manifest; 6. `verify_identity`; then stranded
+specialist claims and in-flight dispatches are recovered (this process now has exclusive
+admission) and the loops start.
+
+**Scheduling.** A sync task per active connection sleeps until the later of the sync state's
+`next_due_at` (failure backoff, owned by `SyncRepository`) and a floor kept here: a run that
+ended without publishing and without a batch still staging waits the provider's base interval,
+so a repeated cursor expiry or an empty success can never hot-loop (the D3.9 deferral). A run
+that left a batch staging resumes after a short delay (bounded streak); a lost race
+(`stale_revision`) retries after the same delay and, five times in a row, is recorded as a failure
+so the repository's backoff applies. The connection and sync state are re-read before every run.
+
+**Failures.** Every loop is restarted with exponential backoff when a step raises anything but a
+cancellation; the failure is logged without content and shown through `RuntimeHealth`. A backup
+failure, a poller crash or a failing provider never stops the supervisor.
+
+**Shutdown.** `request_stop` (or a cancelled main task, or SIGTERM through
+`install_stop_signals`) stops new work, waits up to the grace period for work in flight, then
+cancels the rest. Cancellation lands only at an `await`; no write transaction is ever open across
+one (the repositories run their transactions synchronously), so a cancelled sync slice leaves its
+staged batch for the next run to resume and publishes nothing. Blocking calls (Telegram HTTP,
+backups, reminder delivery) run in worker threads and cannot be interrupted, so a stop waits for
+the one in flight (a poll lasts `PA_RUN_TELEGRAM_POLL_TIMEOUT_S`). The lock is released last.
+
+Everything here reads time from an injected `Clock` and sleeps through an injected function, so
+tests drive it with a virtual clock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import signal
+import sqlite3
+import sys
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Protocol
+
+import anyio
+from anyio.abc import TaskGroup
+from pydantic_ai.models import Model
+
+from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
+from pa.actions.outbox import Outbox
+from pa.agents.runtime import recover_interrupted_specialist_claims
+from pa.channel.notifications import deliver_due_reminders
+from pa.channel.telegram import TelegramApiError
+from pa.connectors.sync import SyncRunner
+from pa.core.clock import Clock, SystemClock
+from pa.core.ids import ActionId, ConnectionId, OwnerId
+from pa.core.models import (
+    CapabilityId,
+    ConnectionState,
+    DispatchOutcome,
+    RuntimeMode,
+    SourceSyncState,
+    TrustedChannel,
+    TrustedContext,
+    WindowLimits,
+    issue_trusted_context,
+)
+from pa.core.ports import ObligationLinker, SourceAdapter
+from pa.core.results import ErrorCategory, PaError
+from pa.db.connection import Database
+from pa.db.store import Store
+from pa.db.windows import WindowRepository
+from pa.ingest.triage_job import process_triage_jobs
+from pa.ops.backup import create_backup, instance_lock, list_backups
+from pa.ops.config import Settings
+from pa.ops.deletion_manifest import (
+    MANIFEST_FILE_NAME,
+    ReapplyResult,
+    open_deletion_manifest,
+    synchronise_on_open,
+)
+from pa.ops.doctor import Status, check_admission
+from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.ops.sources import SourceRegistry
+from pa.ops.storage import StorageGuard, find_repo_root
+
+__all__ = [
+    "DB_FILE_NAME",
+    "RUN_ACTIVE_MESSAGE",
+    "BlockingRunner",
+    "InstanceBusy",
+    "OwnerChannelPort",
+    "RuntimeHealth",
+    "RuntimeParts",
+    "StartupReport",
+    "Supervisor",
+    "TriageDeps",
+    "database_path",
+    "install_stop_signals",
+    "open_runtime_store",
+    "read_run_status",
+    "run_in_thread",
+    "sync_now",
+]
+
+_LOG = logging.getLogger(__name__)
+
+DB_FILE_NAME = "pa.db"
+STATUS_FILE_SUFFIX = ".run-status.json"
+RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
+
+# Providers that are never a sync source. The Telegram connection is the control channel:
+# its messages are commands, so they must never be staged as source events.
+NON_SYNC_PROVIDERS = frozenset({"telegram"})
+
+
+def is_non_sync_provider(provider: str) -> bool:
+    """Normalised, so " Telegram" cannot slip past the denylist."""
+    return provider.strip().casefold() in NON_SYNC_PROVIDERS
+
+
+DISCOVER_INTERVAL_S = 30.0  # how often new or re-activated connections are picked up
+MAX_SLEEP_S = 60.0  # a sync task re-reads its connection at least this often (pause, revoke)
+STALE_FAILURE_LIMIT = 5  # lost races in a row that count as a failed sync
+RESUME_STREAK_LIMIT = 50  # slices in a row that may resume sooner than the base interval
+BACKOFF_BASE_S = 1.0  # restart delay of a failing loop, doubling to the cap
+BACKOFF_CAP_S = 60.0
+POLL_MIN_GAP_S = 1.0  # a poll that returns sooner than this is followed by a pause
+BACKUP_RETRY = timedelta(hours=1)
+BACKUP_MAX_SLEEP_S = 3600.0
+RECONCILE_BATCH = 10
+RECONCILE_FIRST_DELAY_S = 30.0
+RECONCILE_CAP_S = 3600.0
+TRIAGE_LEASE = timedelta(minutes=3)
+REMINDER_WORKER = "pa_run_reminders"
+EVENT_WORKER = "pa_run_events"
+TRIAGE_WORKER = "pa_run_triage"
+_BACKUP_STAMP = "%Y%m%dT%H%M%S%fZ"
+
+
+# --- seams ------------------------------------------------------------------------------------
+
+
+class BlockingRunner(Protocol):
+    """Runs a blocking function without stalling the event loop. Production uses a worker
+    thread; tests pass a function that calls it inline so time stays virtual."""
+
+    def __call__[T](self, fn: Callable[[], T], /) -> Awaitable[T]: ...
+
+
+async def run_in_thread[T](fn: Callable[[], T]) -> T:
+    # Not abandoned on cancel: the thread may be inside a provider call or a backup, and
+    # leaving it running while the store closes would be worse than waiting for it.
+    return await anyio.to_thread.run_sync(fn)
+
+
+class OwnerChannelPort(Protocol):
+    """The owner channel as the supervisor drives it (`TelegramChannel` satisfies it)."""
+
+    @property
+    def adapter(self) -> OwnerChannelAdapter: ...
+
+    def prepare(self) -> object:
+        """Blocking one-time check before the first poll; a `PaError` is a failed start."""
+        ...
+
+    def poll_once(self, timeout_s: int) -> int:
+        """One blocking long poll and its batch; returns the number of updates."""
+        ...
+
+    def prune_receipts(self, now: datetime) -> int: ...
+
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TriageDeps:
+    model: Model
+    linker: ObligationLinker
+    owner_handles: frozenset[str]
+
+
+@dataclass(slots=True)
+class RuntimeParts:
+    """What the supervisor is composed from. Tests inject fakes for every field; the real
+    wiring (`pa.app`) builds them from the keyring and settings."""
+
+    registry: SourceRegistry
+    secrets: SecretStore | None = None  # the deletion-manifest key; None: the Credential Manager
+    guard: StorageGuard | None = None  # None: the production storage checks
+    triage: Callable[[Store], TriageDeps] | None = None
+    owner_channel: Callable[[Store], OwnerChannelPort | None] | None = None
+    effect_adapters: Mapping[CapabilityId, EffectAdapter] = field(default_factory=dict)
+    clock: Clock = field(default_factory=SystemClock)
+    sleep: Callable[[float], Awaitable[None]] = field(default=anyio.sleep)
+    blocking: BlockingRunner = field(default=run_in_thread)
+    rng: random.Random | None = None
+    poll_gap_s: float = (
+        POLL_MIN_GAP_S  # a poll that returns sooner than this is followed by a pause
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StartupReport:
+    connections_forgotten: int
+    events_erased: int
+    identity_entered_recovery: bool
+    specialist_claims_retired: int = 0
+    attempts_made_unknown: int = 0
+
+
+class InstanceBusy(PaError):
+    """Another process holds the instance lock (a running `pa run`, or a restore)."""
+
+
+# --- health -----------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Component:
+    ok: bool = True
+    detail: str = ""
+    failures: int = 0
+    last_ok_at: datetime | None = None
+
+
+class RuntimeHealth:
+    """Content-free state of each supervisor component: categories and class names only.
+
+    `status_lines` is what `/status` shows beside the database counts. With a path, every
+    change is also written to a small JSON file so a separate `pa status` can show it."""
+
+    def __init__(self, clock: Clock, path: Path | None = None) -> None:
+        self._clock = clock
+        self._path = path
+        self._items: dict[str, _Component] = {}
+        self._written: tuple[str, ...] | None = None
+        self._state = "starting"
+
+    def ok(self, name: str) -> None:
+        item = self._items.setdefault(name, _Component())
+        item.ok, item.detail, item.failures = True, "", 0
+        item.last_ok_at = self._clock.now()
+        self._flush()
+
+    def fail(self, name: str, detail: str) -> None:
+        item = self._items.setdefault(name, _Component())
+        item.ok, item.detail = False, detail
+        item.failures += 1
+        self._flush()
+
+    def note(self, name: str, detail: str) -> None:
+        """A standing fact that is not a failure (a component that is not configured)."""
+        item = self._items.setdefault(name, _Component())
+        item.ok, item.detail, item.failures = True, detail, 0
+        self._flush()
+
+    def clear(self, name: str) -> None:
+        if self._items.pop(name, None) is not None:
+            self._flush()
+
+    def failing(self, name: str) -> bool:
+        item = self._items.get(name)
+        return item is not None and not item.ok
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        self._flush(force=True)
+
+    def status_lines(self) -> tuple[str, ...]:
+        now = self._clock.now()
+        lines: list[str] = []
+        for name in sorted(self._items):
+            item = self._items[name]
+            if not item.ok:
+                seen = "never ok" if item.last_ok_at is None else f"last ok {_age(now, item)}"
+                lines.append(f"{name}: failing ({item.detail} x{item.failures}, {seen})")
+            elif item.detail:
+                lines.append(f"{name}: {item.detail}")
+        return tuple(lines)
+
+    def _flush(self, *, force: bool = False) -> None:
+        lines = self.status_lines()
+        if self._path is None or (lines == self._written and not force):
+            return
+        self._written = lines
+        body = {
+            "state": self._state,
+            "updated_at": self._clock.now().isoformat(),
+            "lines": list(lines),
+        }
+        temporary = self._path.with_name(self._path.name + ".partial")
+        try:
+            temporary.write_text(json.dumps(body, sort_keys=True), encoding="utf-8")
+            temporary.replace(self._path)
+        except OSError:
+            _LOG.warning("could not write the run status file")
+
+
+def _age(now: datetime, item: _Component) -> str:
+    seconds = 0 if item.last_ok_at is None else max(0, int((now - item.last_ok_at).total_seconds()))
+    for unit, size in (("d", 86_400), ("h", 3_600), ("min", 60)):
+        if seconds >= size:
+            return f"{seconds // size} {unit} ago"
+    return f"{seconds} s ago"
+
+
+def read_run_status(db_path: Path) -> dict[str, object] | None:
+    """The status file `pa run` keeps beside the database, or None when absent or unreadable."""
+    path = db_path.with_name(db_path.name + STATUS_FILE_SUFFIX)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+# --- start-up ---------------------------------------------------------------------------------
+
+
+def database_path(settings: Settings) -> Path:
+    base = settings.fixture_dir if settings.mode is RuntimeMode.FIXTURE else settings.data_dir
+    return base / DB_FILE_NAME
+
+
+def _require_database_under_data_dir(settings: Settings, db_path: Path) -> None:
+    """In personal mode the database must live under the data directory, because the storage
+    gate checked that directory and the deletion manifest is paired with it. `--db` elsewhere
+    would run on an unchecked volume. Fixture mode leaves the path free."""
+    if settings.mode is not RuntimeMode.PERSONAL:
+        return
+    try:
+        data_dir = settings.data_dir.expanduser().resolve()
+        target = db_path.expanduser().resolve()
+    except OSError:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "personal mode: the database path cannot be resolved"
+        ) from None
+    if data_dir not in target.parents:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "personal mode runs only a database under the data directory",
+        )
+
+
+def _require_admission(settings: Settings, guard: StorageGuard | None) -> None:
+    """Personal mode runs only if `pa doctor`'s storage checks pass. Fixture mode runs none."""
+    checks = check_admission(
+        settings,
+        guard if guard is not None else StorageGuard.production(repo_root=find_repo_root()),
+    )
+    failed = [c for c in checks if c.status is Status.FAIL]
+    if failed:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "personal mode refused, failed checks: "
+            + "; ".join(f"{c.name}: {c.detail}" for c in failed),
+        )
+
+
+def take_instance_lock(stack: ExitStack, db_path: Path) -> None:
+    try:
+        stack.enter_context(instance_lock(db_path))
+    except PaError as exc:
+        if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
+            raise InstanceBusy(exc.category, exc.failure.message) from None
+        raise
+
+
+def open_runtime_store(
+    settings: Settings,
+    parts: RuntimeParts,
+    db_path: Path,
+    stack: ExitStack,
+    now: datetime,
+) -> tuple[Store, ReapplyResult, bool]:
+    """Steps 2-6 of the start-up order. Everything opened is registered on `stack`, so the
+    store closes before the lock is released whatever fails later."""
+    _require_database_under_data_dir(settings, db_path)
+    _require_admission(settings, parts.guard)
+    take_instance_lock(stack, db_path)
+    secrets = parts.secrets if parts.secrets is not None else open_windows_secret_store()
+    manifest = open_deletion_manifest(settings.data_dir / MANIFEST_FILE_NAME, secrets)
+    existing = db_path.exists() and db_path.stat().st_size > 0
+    store = Store(Database(db_path), manifest)
+    stack.callback(store.close)
+    if manifest.unusable_entries:
+        _LOG.warning(
+            "the deletion manifest key was replaced: %d earlier entries no longer match, so "
+            "erased text can return from an older backup",
+            manifest.unusable_entries,
+        )
+    # The manifest first: whatever it lists is erased before the identity check can enter
+    # recovery or any loop can read the database.
+    reapplied = synchronise_on_open(store, manifest, settings.mode, now)
+    entered = store.recovery.verify_identity(existing=existing, now=now)
+    return store, reapplied, entered
+
+
+# --- the supervisor ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _SyncTask:
+    not_before: datetime | None = None  # runtime floor: a run never starts earlier
+    stale: int = 0  # lost races in a row
+    resumes: int = 0  # staging slices in a row
+
+
+def _need[T](value: T | None) -> T:
+    """A component the start-up order guarantees; None here is a programming error."""
+    if value is None:
+        raise RuntimeError("the supervisor component is not set up")
+    return value
+
+
+def _backoff(failures: int) -> float:
+    return min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** max(0, min(failures - 1, 20)))
+
+
+def _detail(exc: BaseException) -> str:
+    """What a failure shows: a category or a class name, never the message (it may carry
+    source or provider content)."""
+    if isinstance(exc, TelegramApiError) and exc.conflict:
+        return "409 conflict: a webhook or another poller is using this bot"
+    if isinstance(exc, PaError):
+        return exc.category.value
+    return type(exc).__name__
+
+
+class Supervisor:
+    """`pa run`. Build it inside the running event loop (it creates anyio events), then
+    `await run()`."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        parts: RuntimeParts,
+        *,
+        owner: OwnerId,
+        db_path: Path | None = None,
+    ) -> None:
+        self._settings = settings
+        self._parts = parts
+        self._clock = parts.clock
+        self._owner = owner
+        self._db_path = db_path if db_path is not None else database_path(settings)
+        self._ctx = issue_trusted_context(owner, TrustedChannel.WORKER, settings.mode)
+        self.health = RuntimeHealth(
+            parts.clock, self._db_path.with_name(self._db_path.name + STATUS_FILE_SUFFIX)
+        )
+        self.started = anyio.Event()
+        self._stop = anyio.Event()
+        self._stopping = False
+        self._busy = 0
+        self._idle = anyio.Event()
+        self._idle.set()
+        self._store: Store | None = None
+        self._tg: TaskGroup | None = None
+        self._runner: SyncRunner | None = None
+        self._triage: TriageDeps | None = None
+        self._channel: OwnerChannelPort | None = None
+        self._sync_tasks: set[ConnectionId] = set()
+        # Health and log labels: `provider:<ordinal>`, never the connection ID (for the Telegram
+        # control connection that ID carries the bot ID).
+        self._labels: dict[ConnectionId, str] = {}
+        self._ordinals: dict[str, int] = {}
+        self._sync_slots = anyio.Semaphore(settings.run_sync_concurrency)
+        self._rng = parts.rng if parts.rng is not None else random.Random()  # noqa: S311 - jitter only
+        self._prepared = False
+        self._reconcile_at: dict[str, tuple[datetime, float]] = {}
+        self.startup: StartupReport | None = None
+
+    @property
+    def store(self) -> Store:
+        if self._store is None:
+            raise RuntimeError("the supervisor has not started")
+        return self._store
+
+    @property
+    def ctx(self) -> TrustedContext:
+        return self._ctx
+
+    def request_stop(self) -> None:
+        """Ask for a graceful stop. Call it from the event loop's thread."""
+        self._stop.set()
+
+    async def run(self) -> None:
+        """Start, serve until a stop is requested, shut down and release the lock. A refused
+        start (`PaError`) raises before any loop runs and leaves nothing held."""
+        with ExitStack() as stack:
+            self._start(stack)
+            try:
+                await self._serve()
+            finally:
+                self.health.set_state("stopped")
+
+    # --- start ------------------------------------------------------------------------------
+
+    def _start(self, stack: ExitStack) -> None:
+        now = self._clock.now()
+        store, reapplied, entered = open_runtime_store(
+            self._settings, self._parts, self._db_path, stack, now
+        )
+        self._store = store
+        claims = recover_interrupted_specialist_claims(store, self._ctx)
+        attempts = Outbox(store).recover_in_flight(self._ctx, now)
+        self.startup = StartupReport(
+            connections_forgotten=reapplied.connections_forgotten,
+            events_erased=reapplied.events_erased,
+            identity_entered_recovery=entered,
+            specialist_claims_retired=claims,
+            attempts_made_unknown=attempts,
+        )
+        self._runner = SyncRunner(store.sync, store.jobs, rng=self._parts.rng)
+        if self._parts.triage is not None:
+            self._triage = self._parts.triage(store)
+        if self._parts.owner_channel is not None:
+            try:
+                self._channel = self._parts.owner_channel(store)
+            except Exception as exc:  # a paused pairing or a keyring fault must not stop pa run
+                _LOG.warning("the owner channel could not be opened (%s)", type(exc).__name__)
+                self.health.fail("owner_channel", _detail(exc))
+                self._channel = None
+            if self._channel is not None:
+                stack.callback(self._channel.close)
+        self.health.set_state("running")
+
+    # --- serve and stop ---------------------------------------------------------------------
+
+    async def _serve(self) -> None:
+        async with anyio.create_task_group() as tg:
+            self._tg = tg
+            tg.start_soon(self._forever, "sync", self._discover_step)
+            if self._triage is not None:
+                tg.start_soon(self._forever, "triage", self._triage_step)
+            else:
+                self.health.note("triage", "not configured")
+            if self._channel is not None:
+                tg.start_soon(self._forever, "outbox", self._outbox_step)
+                tg.start_soon(self._forever, "owner_channel", self._poller_step)
+                tg.start_soon(self._forever, "prune", self._prune_step)
+            elif not self.health.failing("owner_channel"):
+                self.health.note("owner_channel", "not configured")
+            tg.start_soon(self._forever, "backup", self._backup_step)
+            self.started.set()
+            try:
+                await self._stop.wait()
+            finally:
+                # Shielded: a cancelled main task (Ctrl-C) still gets its grace period.
+                with anyio.CancelScope(shield=True):
+                    await self._drain()
+                tg.cancel_scope.cancel()
+
+    async def _drain(self) -> None:
+        self._stopping = True
+        with anyio.move_on_after(self._settings.run_shutdown_grace_s) as scope:
+            await self._idle.wait()
+        if scope.cancelled_caught:
+            _LOG.warning("shutdown grace expired with work in flight; it is cancelled")
+
+    @contextmanager
+    def _work(self) -> Iterator[None]:
+        """Marks the span in which a task does work (not sleeping): a stop waits for these."""
+        if self._busy == 0:
+            self._idle = anyio.Event()
+        self._busy += 1
+        try:
+            yield
+        finally:
+            self._busy -= 1
+            if self._busy == 0:
+                self._idle.set()
+
+    async def _sleep(self, seconds: float) -> None:
+        await self._parts.sleep(seconds)
+
+    async def _forever(self, name: str, step: Callable[[], Awaitable[float | None]]) -> None:
+        """Run `step` until it returns None (the task is over) or the supervisor stops. A step
+        returns the seconds to sleep. Any failure is logged without content, shown in the
+        health lines and retried with exponential backoff; only cancellation ends the task."""
+        failures = 0
+        while not self._stopping:
+            try:
+                delay = await step()
+                failures = 0
+            except Exception as exc:  # cancellation is a BaseException and passes through
+                failures += 1
+                _LOG.warning("%s failed (%s)", name, type(exc).__name__)
+                self.health.fail(name, _detail(exc))
+                delay = _backoff(failures)
+            if delay is None:
+                return
+            await self._sleep(delay)
+
+    # --- sync -------------------------------------------------------------------------------
+
+    async def _discover_step(self) -> float:
+        """Start a task for every active connection that has an adapter and none yet."""
+        store, ctx = self.store, self._ctx
+        with store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT connection_id FROM connections WHERE owner_id = ? AND state = ?"
+                " ORDER BY connection_id",
+                (ctx.owner_id, ConnectionState.ACTIVE.value),
+            ).fetchall()
+        for row in rows:
+            connection_id = ConnectionId(row["connection_id"])
+            if connection_id in self._sync_tasks:
+                continue
+            connection = store.connections.get_connection(ctx, connection_id)
+            if connection is None or connection.state is not ConnectionState.ACTIVE:
+                continue
+            if is_non_sync_provider(connection.provider):
+                continue
+            label = self._label(connection_id, connection.provider)
+            name = f"sync:{label}"
+            try:
+                adapter = self._parts.registry.build(connection)
+            except PaError as exc:
+                self.health.fail(name, exc.category.value)
+                continue
+            if adapter is None:
+                self.health.note(name, f"no adapter is configured for {connection.provider}")
+                continue
+            self.health.clear(name)
+            self._sync_tasks.add(connection_id)
+            _need(self._tg).start_soon(
+                self._sync_task, connection_id, connection.provider, adapter, label
+            )
+        self.health.ok("sync")  # a transient discovery failure clears once one pass succeeds
+        return DISCOVER_INTERVAL_S
+
+    def _label(self, connection_id: ConnectionId, provider: str) -> str:
+        known = self._labels.get(connection_id)
+        if known is None:
+            self._ordinals[provider] = self._ordinals.get(provider, 0) + 1
+            known = self._labels[connection_id] = f"{provider}:{self._ordinals[provider]}"
+        return known
+
+    def _start_floor(
+        self, connection_id: ConnectionId, provider: str, adapter: SourceAdapter
+    ) -> datetime | None:
+        """The earliest first run of a (re)started task: a seeded jitter so connections do not
+        all hit their providers together, and the persisted last attempt plus its interval, so a
+        flapping restart loop does not call a provider each time. A failing connection is held
+        by its stored `next_due_at`; a batch left staging resumes after the short retry delay."""
+        now = self._clock.now()
+        retry = timedelta(seconds=self._settings.run_retry_delay_s)
+        floor: datetime | None = None
+        jitter = self._settings.run_start_jitter_s
+        if jitter > 0:
+            floor = now + timedelta(seconds=self._rng.uniform(0, jitter))
+        try:
+            fingerprint = adapter.query_fingerprint()
+            state = self._read_sync_state(connection_id, fingerprint)
+            if state is None or not state.last_attempt_at or state.consecutive_failures:
+                return floor
+            gap = (
+                retry
+                if self._batch_open(connection_id, fingerprint)
+                else self._parts.registry.interval(provider)
+            )
+            # Clamped: a stamp in the future (a clock that jumped back, a damaged row) delays
+            # the first run by one interval at most, never until the stamp.
+            persisted = min(state.last_attempt_at + gap, now + gap)
+        except Exception as exc:  # an unusable stamp (overflow, bad date) must not end pa run
+            _LOG.warning("the persisted sync stamp is unusable (%s)", type(exc).__name__)
+            persisted = now + retry
+        return persisted if floor is None else max(floor, persisted)
+
+    def _read_sync_state(
+        self, connection_id: ConnectionId, fingerprint: str
+    ) -> SourceSyncState | None:
+        """The stored sync state, or None when the row cannot be read (a damaged stamp). The
+        run that follows then rewrites it, and the runtime's own floor keeps the schedule."""
+        try:
+            return self.store.sync.get_sync_state(self._ctx, connection_id, fingerprint)
+        except Exception as exc:
+            _LOG.warning("the stored sync state is unreadable (%s)", type(exc).__name__)
+            return None
+
+    async def _sync_task(
+        self, connection_id: ConnectionId, provider: str, adapter: SourceAdapter, label: str
+    ) -> None:
+        task = _SyncTask()
+        name = f"sync:{label}"
+        try:
+            task.not_before = self._start_floor(connection_id, provider, adapter)
+            await self._forever(
+                name, lambda: self._sync_step(connection_id, provider, adapter, task, name)
+            )
+        finally:
+            self._sync_tasks.discard(connection_id)
+
+    async def _sync_step(
+        self,
+        connection_id: ConnectionId,
+        provider: str,
+        adapter: SourceAdapter,
+        task: _SyncTask,
+        name: str,
+    ) -> float | None:
+        store, ctx = self.store, self._ctx
+        # Re-read before every run: a pause, revoke or forget ends the task here.
+        connection = store.connections.get_connection(ctx, connection_id)
+        if connection is None or connection.state is not ConnectionState.ACTIVE:
+            self.health.clear(name)
+            return None
+        fingerprint = adapter.query_fingerprint()
+        state = self._read_sync_state(connection_id, fingerprint)
+        floors = [t for t in (None if state is None else state.next_due_at, task.not_before) if t]
+        now = self._clock.now()
+        if floors and max(floors) > now:
+            return min((max(floors) - now).total_seconds(), MAX_SLEEP_S)
+        if self._stopping:
+            return None
+        # At most `run_sync_concurrency` slices run at once across connections.
+        async with self._sync_slots:
+            return await self._sync_run(connection_id, provider, adapter, task, name, fingerprint)
+
+    async def _sync_run(
+        self,
+        connection_id: ConnectionId,
+        provider: str,
+        adapter: SourceAdapter,
+        task: _SyncTask,
+        name: str,
+        fingerprint: str,
+    ) -> float | None:
+        ctx = self._ctx
+        now = self._clock.now()
+        interval = self._parts.registry.interval(provider)
+        retry = timedelta(seconds=self._settings.run_retry_delay_s)
+        runner = _need(self._runner)
+        with self._work():
+            try:
+                receipt = await runner.run_once(ctx, adapter, connection_id, now)
+            except PaError as exc:
+                self._note_failed_run(
+                    connection_id, fingerprint, task, now, retry, exc.category, name
+                )
+                return 0.0
+            except Exception as exc:  # the runner types adapter failures; this is a store fault
+                _LOG.warning("%s run failed (%s)", name, type(exc).__name__)
+                self._note_failed_run(
+                    connection_id,
+                    fingerprint,
+                    task,
+                    now,
+                    retry,
+                    ErrorCategory.SOURCE_UNAVAILABLE,
+                    name,
+                    record=True,
+                    detail=type(exc).__name__,
+                )
+                return 0.0
+        self.health.ok(name)
+        task.stale = 0
+        if receipt is not None:
+            task.resumes = 0
+            task.not_before = now + interval
+        elif self._batch_open(connection_id, fingerprint) and task.resumes < RESUME_STREAK_LIMIT:
+            # Progress: the slice ended with pages left. Resume soon, but not without bound.
+            task.resumes += 1
+            task.not_before = now + retry
+        else:
+            # A success that published nothing (an expired cursor, an endless empty page) waits
+            # the base interval, so it can never run faster than that.
+            task.resumes = 0
+            task.not_before = now + interval
+        return 0.0
+
+    def _note_failed_run(
+        self,
+        connection_id: ConnectionId,
+        fingerprint: str,
+        task: _SyncTask,
+        now: datetime,
+        retry: timedelta,
+        category: ErrorCategory,
+        name: str,
+        *,
+        record: bool = False,
+        detail: str | None = None,
+    ) -> None:
+        # Whatever the category, wait at least the retry delay: if recording the failure fails
+        # too, the stored backoff is missing and this floor is all that prevents a hot loop.
+        task.not_before = now + retry
+        if category is ErrorCategory.STALE_REVISION:
+            task.stale += 1
+            if task.stale >= STALE_FAILURE_LIMIT:
+                record = True  # a persistent lost race is a failure for backoff
+        else:
+            task.stale = 0
+        if record:
+            try:
+                self.store.sync.record_sync_failure(
+                    self._ctx,
+                    connection_id,
+                    fingerprint,
+                    now,
+                    category,
+                    self._rng,
+                )
+            except Exception:  # health bookkeeping must not end the task
+                _LOG.warning("could not record the sync failure")
+        self.health.fail(name, detail if detail is not None else category.value)
+
+    def _batch_open(self, connection_id: ConnectionId, fingerprint: str) -> bool:
+        with self.store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sync_batches WHERE owner_id = ? AND connection_id = ?"
+                " AND query_fingerprint = ? AND state IN ('staging', 'complete') LIMIT 1",
+                (self._ctx.owner_id, connection_id, fingerprint),
+            ).fetchone()
+        return row is not None
+
+    # --- triage -----------------------------------------------------------------------------
+
+    async def _triage_step(self) -> float:
+        deps = _need(self._triage)
+        store, ctx = self.store, self._ctx
+        idle = float(self._settings.run_triage_idle_s)
+        with self._work():
+            now = self._clock.now()
+            # Idempotent: also covers a crash between a publication and its job creation.
+            created = store.jobs.materialize_jobs(ctx, now)
+            windows = WindowRepository(store.db)
+            admitted = windows.process_event_jobs(
+                ctx, store.jobs, EVENT_WORKER, now, TRIAGE_LEASE, WindowLimits()
+            )
+            windows.close_due_windows(ctx, now, WindowLimits())
+            # One job at a time: this call is the only triage caller and drains serially.
+            done = await process_triage_jobs(
+                ctx,
+                store,
+                deps.model,
+                deps.linker,
+                deps.owner_handles,
+                self._clock,
+                TRIAGE_WORKER,
+                TRIAGE_LEASE,
+            )
+        self.health.ok("triage")
+        return 0.0 if (created or admitted or done) else idle
+
+    # --- delivery ---------------------------------------------------------------------------
+
+    async def _outbox_step(self) -> float:
+        channel = _need(self._channel)
+        store, ctx = self.store, self._ctx
+        with self._work():
+            report = await self._parts.blocking(
+                lambda: deliver_due_reminders(
+                    ctx, store, channel.adapter, self._clock, REMINDER_WORKER
+                )
+            )
+            await self._parts.blocking(self._reconcile_unknown)
+        if report.skipped_recovery:
+            self.health.note("notices", "paused: the instance is in recovery")
+        else:
+            self.health.clear("notices")
+        if report.failed or report.verifier_failed:
+            self.health.fail("outbox", "reminder delivery failed")
+        else:
+            self.health.ok("outbox")
+        return float(self._settings.run_outbox_tick_s)
+
+    def _reconcile_unknown(self) -> None:
+        """Ask the provider about actions left `unknown`. Never sends: `reconcile` only confirms
+        from exactly one matching provider record, otherwise the action stays `unknown`. A
+        still-unknown action is asked again later, with a doubling delay."""
+        store, ctx = self.store, self._ctx
+        adapters: dict[CapabilityId, EffectAdapter] = dict(self._parts.effect_adapters)
+        if self._channel is not None:
+            adapters.setdefault(CapabilityId.NOTIFY_OWNER, self._channel.adapter)
+        now = self._clock.now()
+        with store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT action_id, capability FROM actions WHERE owner_id = ? AND state = 'unknown'"
+                " ORDER BY updated_at, action_id LIMIT 50",
+                (ctx.owner_id,),
+            ).fetchall()
+        asked = 0
+        outbox = Outbox(store)
+        for row in rows:
+            action_id = str(row["action_id"])
+            try:
+                adapter = adapters.get(CapabilityId(row["capability"]))
+            except ValueError:
+                continue
+            due = self._reconcile_at.get(action_id)
+            if adapter is None or (due is not None and due[0] > now) or asked >= RECONCILE_BATCH:
+                continue
+            asked += 1
+            try:
+                result = outbox.reconcile(ctx, ActionId(action_id), adapter, now)
+                confirmed = result.outcome is DispatchOutcome.CONFIRMED
+            except PaError:
+                confirmed = False
+            if confirmed:
+                self._reconcile_at.pop(action_id, None)
+            else:
+                delay = RECONCILE_FIRST_DELAY_S if due is None else min(RECONCILE_CAP_S, due[1] * 2)
+                self._reconcile_at[action_id] = (now + timedelta(seconds=delay), delay)
+
+    # --- owner channel ----------------------------------------------------------------------
+
+    async def _poller_step(self) -> float | None:
+        channel = _need(self._channel)
+        timeout = self._settings.run_telegram_poll_timeout_s
+        try:
+            if not self._prepared:
+                with self._work():
+                    await self._parts.blocking(channel.prepare)
+                self._prepared = True
+            started = self._clock.monotonic()
+            with self._work():
+                await self._parts.blocking(lambda: channel.poll_once(timeout))
+        except PaError as exc:  # a TelegramApiError, or the wrong-bot check in `prepare`
+            if exc.category is ErrorCategory.PERMISSION_DENIED:
+                # A rejected token or the wrong bot never recovers by retrying; the rest of
+                # `pa run` goes on and the owner sees why the channel is silent.
+                self.health.fail("owner_channel", "stopped: " + _detail(exc))
+                return None
+            if exc.category is ErrorCategory.RATE_LIMITED:
+                self.health.fail("owner_channel", _detail(exc))
+                retry_after = exc.retry_after if isinstance(exc, TelegramApiError) else None
+                return min(float(retry_after or 5), BACKOFF_CAP_S)
+            raise
+        self.health.ok("owner_channel")
+        return max(0.0, self._parts.poll_gap_s - (self._clock.monotonic() - started))
+
+    async def _prune_step(self) -> float:
+        channel = _need(self._channel)
+        channel.prune_receipts(self._clock.now())
+        self.health.ok("prune")
+        return self._settings.run_prune_interval_h * 3600.0
+
+    # --- backups ----------------------------------------------------------------------------
+
+    async def _backup_step(self) -> float:
+        settings = self._settings
+        dest = settings.data_dir / "backups"
+        interval = timedelta(hours=settings.run_backup_interval_h)
+        now = self._clock.now()
+        last = _last_backup(dest)
+        if last is not None and last + interval > now:
+            return min((last + interval - now).total_seconds(), BACKUP_MAX_SLEEP_S)
+        store = self.store
+        with self._work():
+            try:
+                await self._parts.blocking(
+                    lambda: create_backup(store, dest, now=now, keep=settings.run_backup_keep)
+                )
+            except (PaError, OSError, sqlite3.Error) as exc:
+                # Shown, never fatal: the next try is an hour later, not the next day.
+                self.health.fail("backup", _detail(exc))
+                return BACKUP_RETRY.total_seconds()
+        self.health.ok("backup")
+        return min(interval.total_seconds(), BACKUP_MAX_SLEEP_S)
+
+
+def _last_backup(folder: Path) -> datetime | None:
+    found = list_backups(folder)
+    if not found:
+        return None
+    try:
+        return datetime.strptime(found[-1].stem, _BACKUP_STAMP).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+# --- signals ----------------------------------------------------------------------------------
+
+
+def install_stop_signals(supervisor: Supervisor) -> Callable[[], None]:
+    """Make SIGTERM (and SIGBREAK on Windows) a graceful stop. Ctrl-C needs no handler: it
+    cancels the main task, and `Supervisor.run` still gives work in flight its grace period.
+    Returns a function that restores the previous handlers. Call it inside the running loop,
+    from the main thread."""
+    loop = asyncio.get_running_loop()
+    names = ["SIGTERM", *(["SIGBREAK"] if sys.platform == "win32" else [])]
+    previous: dict[signal.Signals, object] = {}
+
+    def handler(signum: int, frame: object) -> None:
+        loop.call_soon_threadsafe(supervisor.request_stop)
+
+    for name in names:
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            previous[number] = signal.signal(number, handler)
+        except ValueError:  # not the main thread: the stop must come from request_stop
+            return lambda: None
+
+    def restore() -> None:
+        for number, old in previous.items():
+            signal.signal(number, old)  # pyright: ignore[reportArgumentType] - what signal() returned
+
+    return restore
+
+
+# --- `pa sync --now` --------------------------------------------------------------------------
+
+
+async def sync_now(
+    settings: Settings,
+    parts: RuntimeParts,
+    owner: OwnerId,
+    connection_id: ConnectionId,
+    emit: Callable[[str], None],
+    *,
+    db_path: Path | None = None,
+) -> int:
+    """One sync pass in the foreground. Refused while `pa run` (or a restore) holds the lock."""
+    path = db_path if db_path is not None else database_path(settings)
+    ctx = issue_trusted_context(owner, TrustedChannel.CLI, settings.mode)
+    try:
+        with ExitStack() as stack:
+            store, _, _ = open_runtime_store(settings, parts, path, stack, parts.clock.now())
+            connection = store.connections.get_connection(ctx, connection_id)
+            if (
+                connection is None
+                or connection.state is not ConnectionState.ACTIVE
+                or is_non_sync_provider(connection.provider)
+            ):
+                # The control channel answers like an unknown connection: it is not a source.
+                emit("invalid_input: the connection is unknown or not active")
+                return 1
+            adapter = parts.registry.build(connection)
+            if adapter is None:
+                emit(f"no adapter is configured for provider {connection.provider}")
+                return 1
+            runner = SyncRunner(store.sync, store.jobs, rng=parts.rng)
+            receipt = await runner.run_once(ctx, adapter, connection_id, parts.clock.now())
+    except InstanceBusy:
+        emit(RUN_ACTIVE_MESSAGE)
+        return 1
+    except PaError as exc:
+        emit(f"{exc.category.value}: {exc.failure.message}")
+        return 1
+    except OSError as exc:
+        emit(f"sync: the file operation failed ({type(exc).__name__})")
+        return 1
+    if receipt is None:
+        emit("synced: the batch continues; run again or let pa run finish it")
+    else:
+        emit(
+            f"synced: {receipt.events_new} new, {receipt.events_duplicate} duplicate, "
+            f"{receipt.quarantined_count} quarantined; cursor version {receipt.cursor.version}"
+        )
+    return 0

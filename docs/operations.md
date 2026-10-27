@@ -380,3 +380,99 @@ therefore taken from the documented response convention, with defensive parsing:
 - **An over-cap rebuild** (more than 10,000 items or 100 MiB staged) fails with
   `budget_exhausted`, the cursor stays `rebuild_required` and nothing is truncated. Narrowing
   the scope is an explicit configuration change.
+
+## `pa run`: the runtime supervisor (D3.7, fixture mode)
+
+`pa run` is the one long-running process. It holds the instance lock for its database, so a second
+`pa run`, `pa backup restore` or `pa sync --now` is refused while it runs ("pa run is active; it
+will sync on its own" for the last). It reads its owner from `PA_RUN_OWNER` (or `--owner`) and its
+database from `PA_DATA_DIR` and `PA_MODE` (or `--db`); `PA_RUN_*` settings tune the intervals.
+
+Start-up order: settings; in personal mode a `--db` outside the data directory is refused (the
+storage gate and the manifest key belong to that directory), then personal mode is refused unless
+`pa doctor`'s storage checks pass (both before anything is touched; fixture mode leaves `--db`
+free); the instance lock; the store opened with the deletion manifest;
+`synchronise_on_open` (the manifest is applied before the identity check and before any loop);
+`verify_identity` (a restored or copied database enters recovery: sync keeps running, notices
+pause); stranded specialist claims retired and in-flight dispatches made `unknown`.
+
+What runs:
+
+- **Sync, one task per active connection**, scheduled from `source_sync_state.next_due_at`. After a
+  run that published, the next one waits the provider's base interval (Gmail 5 min, Calendar
+  10 min, WhatsApp 1 min, others 5 min). A run that published nothing and left no batch staging (an
+  expired cursor, an empty page) also waits the base interval, so it cannot hot-loop. A batch left
+  staging resumes after `PA_RUN_RETRY_DELAY_S` (5 s, at most 50 slices in a row). Five lost races
+  (`stale_revision`) in a row are recorded as a failure, so the stored exponential backoff applies.
+  The connection and its state are re-read before every run; a paused, revoked or forgotten
+  connection stops its task, and a re-activated one is picked up within 30 s. A failed run waits
+  at least the retry delay even when its failure could not be recorded, so a store fault cannot
+  turn a provider outage into a hot loop. A (re)started task waits a seeded random
+  0 to `PA_RUN_START_JITTER_S` (10 s) and never runs before its persisted last attempt plus the
+  base interval (or plus the retry delay when a batch was left staging), so a restart loop does
+  not call a provider each time; at most `PA_RUN_SYNC_CONCURRENCY` (2) slices run at once. The
+  Telegram control connection is never a sync source, so owner commands cannot become source
+  events. Health lines name a source `provider:<ordinal>`, never its connection ID (the Telegram
+  one carries the bot ID).
+- **Triage**, one job at a time, sleeping when none is due.
+- **Reminders and notices** every 30 s through the Outbox; an `unknown` action is never sent again
+  and is only reconciled from exactly one matching provider record, asked again with a doubling
+  delay.
+- **Owner channel**: the Telegram poller in a worker thread (poll length `PA_RUN_TELEGRAM_POLL_TIMEOUT_S`,
+  5 s). Any failure restarts it with backoff; a 409 (another poller or a webhook) is shown; a
+  rejected token stops only the poller.
+- **Backups** every `PA_RUN_BACKUP_INTERVAL_H` (24), keeping `PA_RUN_BACKUP_KEEP` (7), scheduled from
+  the newest backup's timestamp so a restart does not repeat one. A failure is shown and retried
+  an hour later; it never stops anything.
+- **Receipt prune** once per `PA_RUN_PRUNE_INTERVAL_H` (24).
+
+Health is content-free (a category or an exception class name, never a message). The supervisor
+keeps it in `RuntimeHealth.status_lines()` and in `<database>.run-status.json` beside the
+database (state `running` or `stopped`, plus the lines). Showing these lines in `/status` is a
+follow-up in `channel/commands.py`.
+
+Shutdown (Ctrl-C, SIGTERM or SIGBREAK): new work stops, work in flight gets `PA_RUN_SHUTDOWN_GRACE_S`
+(10 s), the rest is cancelled, then the store closes and the lock is released. Cancellation lands
+at an `await`, never inside a write transaction, so a cancelled sync slice publishes nothing and
+the next run resumes its staged batch. Blocking calls (Telegram HTTP, a backup, a notice send) run
+in worker threads and cannot be interrupted: a stop waits for the one in flight.
+
+If building the owner channel fails at start (a paused pairing, a keyring error), `pa run` goes on
+without it and shows `owner_channel: failing (<category>)`.
+
+`pa sync --now <connection>` runs one foreground pass and needs the same adapter.
+
+### Not built yet, and known limits (owner steps or later slices)
+
+- **A real provider adapter** in the source registry. The Gmail, Calendar and WhatsApp slots
+  exist; a connection with no adapter is shown as "no adapter is configured". The WhatsApp bridge
+  is not yet a `SourceAdapter` for `SyncRunner`.
+- **Restart behaviour.** A restart runs nothing before the persisted last attempt plus the
+  interval, and resumes a staged batch after the retry delay. There is no catch-up of a missed
+  schedule beyond that, and `reapply_retractions` at start-up lands with D3.12.
+- **The per-message prune** in `OwnerChannelLoop.process` (`channel/inbound.py`) still runs on
+  every message; it is to be removed at integration so the supervisor's periodic prune is the
+  only one.
+- **The triage linker.** `pa run` wires `ObligationService` as the linker. Before any live use
+  it needs `FactPublishingLinker` with a confirmed owner alias (and an owner entity for
+  `/correct`).
+- **`/status`** does not yet print the run health lines (a change in `channel/commands.py`).
+- **A stale run-status file after a crash.** `<database>.run-status.json` keeps `state: running`
+  if the process dies. A reader must check the instance lock (`instance_lock` fails while `pa run`
+  is alive) before believing it.
+- **Other writers that bypass the lock:** `pa telegram run`, the owner CLI verbs (`pa inbox`,
+  `pa approve`, ...) and `pa backup create` open the database without the instance lock. Do not
+  run them against a database `pa run` has open until they take it too.
+- **The wrong-account check** (a connection re-consented under another account) is wired with
+  D2.9, not here.
+- **A Windows service or autostart** and a first real run on the owner's machine (owner steps).
+- **Deferred from the re-review:**
+  - A provider-name denylist cannot separate roles. A future WhatsApp control chat needs a role
+    marker on the connection, not a provider name (today only `telegram`, matched after
+    `strip().casefold()`, is kept out of sync, also by `pa sync --now`).
+  - A hung provider call holds a sync concurrency slot, so adapters must carry their own timeouts.
+  - Between the data-directory check and the open, a junction swap could redirect the path; this
+    needs local write access to the data directory.
+  - An embedded NUL in `--db` raises a traceback (it fails closed).
+  - A damaged `last_attempt_at` is tolerated (clamped to one interval, an unreadable row is
+    treated as absent); a far-future stored `next_due_at` (backoff) is still honoured as written.

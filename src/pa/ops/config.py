@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pa.core.models import RuntimeMode
@@ -63,6 +63,57 @@ class Settings(BaseSettings):
         default=8192,
         ge=2048,
         description="Context size the agent model must run with (architecture rule H-1).",
+    )
+
+    # --- `pa run` (D3.7). Intervals are whole seconds; every one must be positive. -----------
+
+    run_owner: str | None = Field(
+        default=None,
+        description="Owner ID `pa run` and `pa sync --now` act for (or pass --owner).",
+    )
+    run_owner_handles: str = Field(
+        default="",
+        description="Comma-separated handles that count as the owner's own in source chats.",
+    )
+    run_gmail_interval_s: PositiveInt = Field(default=300, description="Gmail base interval.")
+    run_calendar_interval_s: PositiveInt = Field(default=600, description="Calendar base interval.")
+    run_whatsapp_interval_s: PositiveInt = Field(
+        default=60, description="WhatsApp base interval when the bridge pushes nothing."
+    )
+    run_default_interval_s: PositiveInt = Field(
+        default=300, description="Base interval of a provider with no entry of its own."
+    )
+    run_retry_delay_s: PositiveInt = Field(
+        default=5,
+        description="Wait before a sync run resumes a batch that is still staging, or retries "
+        "after a lost race.",
+    )
+    run_start_jitter_s: NonNegativeInt = Field(
+        default=10,
+        description="A (re)started sync task waits a random 0 to this many seconds before its "
+        "first run, so connections do not all call their providers together.",
+    )
+    run_sync_concurrency: PositiveInt = Field(
+        default=2, description="Sync slices that may run at once across connections."
+    )
+    run_outbox_tick_s: PositiveInt = Field(
+        default=30, description="Reminder delivery and reconcile pass."
+    )
+    run_triage_idle_s: PositiveInt = Field(
+        default=5, description="Triage worker sleep when no job is due."
+    )
+    run_telegram_poll_timeout_s: PositiveInt = Field(
+        default=5,
+        description="Long-poll length under `pa run`; short, so shutdown waits at most this "
+        "long for a poll in flight.",
+    )
+    run_backup_interval_h: PositiveInt = Field(default=24, description="Scheduled backup period.")
+    run_backup_keep: PositiveInt = Field(default=7, description="Scheduled backups kept.")
+    run_prune_interval_h: PositiveInt = Field(
+        default=24, description="Owner-command receipt prune period."
+    )
+    run_shutdown_grace_s: PositiveFloat = Field(
+        default=10.0, description="How long in-flight work may finish after a stop request."
     )
 
     @field_validator("ollama_url")
