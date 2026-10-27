@@ -10,6 +10,7 @@ Manager or the runtime data folder. Every identifier and text is synthetic.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -40,6 +41,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
+from pa.ops import deletion_manifest
 from pa.ops.backup import (
     RestoreResult,
     create_backup,
@@ -1346,6 +1348,71 @@ def test_a_mark_that_failed_to_write_is_backfilled_too(
     assert (SERVICE_NAME, MARK_SECRET_NAME) not in install.keyring.items
     install.manifest()
     assert mark_of(install)["seq"] == 2
+
+
+def test_the_backfill_never_lowers_a_mark_another_process_wrote_meanwhile(
+    chained: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between this open reading "no mark" and taking the file lock, a writer in another process
+    appended and wrote a higher mark: the backfill re-reads under the lock and leaves it alone."""
+    del chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]
+    higher = {
+        "seq": 7,
+        "chain": lines(chained.manifest_path)[-1]["chain"],
+        "key_check": chained.manifest().key_check,
+    }
+    del chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]  # the open above backfilled one
+    real_lock = manifest_file_lock
+
+    @contextlib.contextmanager
+    def racing_lock(path: Path, *, timeout_s: float) -> Iterator[None]:
+        with real_lock(path, timeout_s=timeout_s):
+            chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)] = json.dumps(higher)
+            yield
+
+    monkeypatch.setattr(deletion_manifest, "manifest_file_lock", racing_lock)
+    chained.manifest()
+    monkeypatch.undo()
+    assert mark_of(chained)["seq"] == 7  # not lowered to the head's 6
+
+
+def test_the_backfill_skips_quietly_while_another_process_holds_the_lock(
+    chained: Install,
+) -> None:
+    del chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]
+    key = bytes.fromhex(chained.keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)])
+    with manifest_file_lock(chained.manifest_path, timeout_s=5.0):
+        DeletionManifest(
+            chained.manifest_path, key, mark_store=chained.secrets, lock_timeout_s=0.2
+        )  # opens; the mark waits for the next open
+    assert (SERVICE_NAME, MARK_SECRET_NAME) not in chained.keyring.items
+    chained.manifest()
+    assert mark_of(chained)["seq"] == 6
+
+
+def test_an_append_does_not_take_the_file_lock_a_second_time_for_a_backfill(
+    chained: Install, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A torn tail makes the append re-read the file inside its lock. That reload must not try
+    to backfill the mark: it would wait for a lock this same process already holds."""
+    with chained.manifest_path.open("ab") as handle:
+        handle.write(b'{"at":"2026')  # torn tail
+    manifest = chained.manifest()
+    del chained.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]  # the mark is missing again
+    taken: list[int] = []
+    real_lock = manifest_file_lock
+
+    @contextlib.contextmanager
+    def counting_lock(path: Path, *, timeout_s: float) -> Iterator[None]:
+        taken.append(1)
+        with real_lock(path, timeout_s=timeout_s):
+            yield
+
+    monkeypatch.setattr(deletion_manifest, "manifest_file_lock", counting_lock)
+    assert manifest.record_connection_forgotten(str(OWNER), "conn_c7", NOW)
+    monkeypatch.undo()
+    assert taken == [1]  # the append's own lock only
+    assert mark_of(chained)["seq"] == 7  # and the append wrote the mark
 
 
 def test_a_read_only_open_never_writes_the_mark(chained: Install) -> None:

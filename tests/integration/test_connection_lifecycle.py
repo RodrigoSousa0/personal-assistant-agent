@@ -476,8 +476,11 @@ def run_command(
     db: Path | None = None,
     owner: str | None = None,
     opener: Callable[[str], object] | None = None,
+    replace: bool = False,
 ) -> tuple[int, str]:
-    args = argparse.Namespace(google_command="consent", db=db, owner=owner)
+    args = argparse.Namespace(
+        google_command="consent", db=db, owner=owner, replace_recorded_account=replace
+    )
     out: list[str] = []
     code = run_google_command(
         args,
@@ -568,13 +571,16 @@ def test_a_keyring_principal_alone_is_enough_to_refuse_when_no_database_is_given
 def test_when_every_google_connection_was_forgotten_the_owner_may_consent_as_another_account(
     tmp_path: Path,
 ) -> None:
-    """The stale principal belonged to nothing live: it is cleared and the new one recorded."""
+    """With the explicit flag, the stale principal that belonged to nothing live is replaced by
+    the new one, and the output names the replaced account only in masked form."""
     db = gmail_database(tmp_path, state=ConnectionState.FORGOTTEN)
     secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
 
-    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER), replace=True)
 
     assert code == 0, output
+    assert "replacing the recorded account s***@e***.test" in output
+    assert PRINCIPAL not in output and OTHER_PRINCIPAL not in output
     assert secrets.get(PRINCIPAL_KEY) == OTHER_PRINCIPAL
     assert secrets.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN
     assert "resumed" not in output  # the forgotten connection is never reactivated
@@ -584,13 +590,69 @@ def forgotten_database(tmp_path: Path, principal: str) -> Path:
     return gmail_database(tmp_path, state=ConnectionState.FORGOTTEN, principal=principal)
 
 
+def test_a_stale_database_copy_cannot_swap_the_account_without_the_explicit_flag(
+    tmp_path: Path,
+) -> None:
+    """The picture "no live Google connection, the recorded account is a forgotten one" is also
+    what a stale copy of the database, or a wrong --owner, looks like while the real database
+    has a live connection. Without --replace-recorded-account a different account is refused."""
+    db = forgotten_database(tmp_path, PRINCIPAL)
+    secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+
+    assert code == 1 and "different account" in output
+    assert "--replace-recorded-account" in output  # the way forward is named, not taken
+    assert PRINCIPAL not in output and OTHER_PRINCIPAL not in output
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+
+
+def test_the_flag_needs_a_forgotten_connection_of_the_recorded_account(tmp_path: Path) -> None:
+    db = forgotten_database(tmp_path, OTHER_PRINCIPAL)  # forgotten, but not the recorded one
+    secrets, google = installed(principal=PRINCIPAL), Google("third.account@example.test")
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER), replace=True)
+
+    assert code == 1 and "different account" in output
+    assert "replacing the recorded account" not in output
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+    assert secrets.get(REFRESH_TOKEN_KEY) == OLD_TOKEN
+
+
+def test_the_flag_does_not_override_a_live_connection(tmp_path: Path) -> None:
+    db = gmail_database(tmp_path)  # a live connection of the recorded account
+    secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
+
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER), replace=True)
+
+    assert code == 1 and "different account" in output
+    assert "replacing the recorded account" not in output
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+
+
+def test_the_flag_changes_nothing_when_the_same_account_consents(tmp_path: Path) -> None:
+    db = forgotten_database(tmp_path, PRINCIPAL)
+    secrets, google = installed(principal=PRINCIPAL), Google(PRINCIPAL)
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER), replace=True)
+    assert code == 0, output
+    assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
+
+
+def test_the_parser_takes_the_replace_flag_and_it_is_off_by_default() -> None:
+    parser = build_parser()
+    assert parser.parse_args(["google", "consent"]).replace_recorded_account is False
+    on = parser.parse_args(["google", "consent", "--replace-recorded-account"])
+    assert on.replace_recorded_account is True
+
+
 def test_a_consent_that_is_denied_leaves_the_recorded_principal_in_place(tmp_path: Path) -> None:
     """The stale principal is replaced only after the new account is verified, never before."""
     db = forgotten_database(tmp_path, PRINCIPAL)
     secrets, google = installed(principal=PRINCIPAL), Google(OTHER_PRINCIPAL)
     denied = Browser(lambda params: f"error=access_denied&state={params['state']}")
 
-    code, _ = run_command(secrets, google, db=db, owner=str(OWNER), opener=denied)
+    code, _ = run_command(secrets, google, db=db, owner=str(OWNER), opener=denied, replace=True)
 
     assert code == 1
     assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
@@ -614,6 +676,7 @@ def test_a_consent_that_times_out_leaves_the_recorded_principal_in_place(
         db=db,
         owner=str(OWNER),
         opener=lambda url: True,  # nobody answers
+        replace=True,
     )
     assert code == 1 and "timed out" in output
     assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
@@ -624,7 +687,11 @@ def test_a_failing_profile_call_leaves_the_recorded_principal_in_place(tmp_path:
     db = forgotten_database(tmp_path, PRINCIPAL)
     secrets = installed(principal=PRINCIPAL)
     code, _ = run_command(
-        secrets, Google(OTHER_PRINCIPAL, profile_status=500), db=db, owner=str(OWNER)
+        secrets,
+        Google(OTHER_PRINCIPAL, profile_status=500),
+        db=db,
+        owner=str(OWNER),
+        replace=True,
     )
     assert code == 1
     assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL
@@ -638,7 +705,7 @@ def test_a_forgotten_connection_of_a_different_account_does_not_clear_the_real_p
     db = forgotten_database(tmp_path, OTHER_PRINCIPAL)
     secrets, google = installed(principal=PRINCIPAL), Google("third.account@example.test")
 
-    code, output = run_command(secrets, google, db=db, owner=str(OWNER))
+    code, output = run_command(secrets, google, db=db, owner=str(OWNER), replace=True)
 
     assert code == 1 and "different account" in output
     assert secrets.get(PRINCIPAL_KEY) == PRINCIPAL

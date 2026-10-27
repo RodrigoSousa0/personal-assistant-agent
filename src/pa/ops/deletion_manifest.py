@@ -348,6 +348,7 @@ class DeletionManifest:
         self._epoch_matches = False
         self._tip_chain = ""
         self._ours_chained = False
+        self._holding_lock = False
         self._chained_any = False
         self._torn_bytes = b""
         self._chained_connections: set[str] = set()
@@ -875,7 +876,26 @@ class DeletionManifest:
             or not scan.epoch_matches
         ):
             return
-        self._write_mark(head.seq, head.chain)
+        if self._holding_lock:
+            return  # inside an append, which writes the mark itself
+        # Under the file lock, so a writer in another process cannot be overtaken: the mark and
+        # the head are read again there, and the mark is written only when it is still missing or
+        # older than a verified head. It is never lowered.
+        try:
+            with manifest_file_lock(self.path, timeout_s=self._lock_timeout_s):
+                head = self._authentic(self._read_head())
+                current = self._read_mark()
+                if (
+                    head is None
+                    or head.epoch_after is not None
+                    or head.seq <= scan.legacy_count
+                    or (current is not None and current.seq >= head.seq)
+                ):
+                    return
+                self._write_mark(head.seq, head.chain)
+        except PaError:
+            # Best effort: the next open tries again. (A busy lock, or an unreadable keyring.)
+            _LOG.warning("the deletion manifest high-water mark could not be backfilled")
 
     def _reload(self) -> None:
         scan = self._load()
@@ -901,56 +921,64 @@ class DeletionManifest:
             if all(digest in self._usable.get(kind, ()) for kind, digest in items):
                 return 0
             with manifest_file_lock(self.path, timeout_s=self._lock_timeout_s):
-                # The tail as it is now: another process may have appended while we waited. A
-                # torn tail seen earlier is re-read in full, since the size alone cannot say the
-                # bytes are still the ones that were seen.
-                if self._torn_at is not None:
-                    self._reload()
-                else:
-                    self._refresh()
-                fresh: list[tuple[EntryKind, str]] = []
-                seen: set[tuple[EntryKind, str]] = set()
-                for kind, digest in items:
-                    if digest not in self._usable.get(kind, ()) and (kind, digest) not in seen:
-                        seen.add((kind, digest))
-                        fresh.append((kind, digest))
-                if not fresh:
-                    return 0
-                stamp = to_text(now)
-                pending = list(fresh)
-                if not self._epoch_matches:
-                    pending.insert(0, (EntryKind.KEY, self._key_check))
-                seq, previous = self._highest, self._tip_chain
-                lines: list[bytes] = []
-                for kind, digest in pending:
-                    seq += 1
-                    previous = self._chain_value(previous, seq, kind, digest, stamp)
-                    lines.append(_encode(seq, kind, digest, stamp, previous))
-                if not self._chained_any:
-                    # Before the first chained line exists, so a head is never absent once a
-                    # chained line is: its absence is then tampering, not a crash window.
-                    self._write_head(self._highest, self._tip_chain)
-                elif not self._epoch_matches:
-                    # The first line of a new key's epoch on a file of another key's lines (a
-                    # replaced key). Head first, so a crash between the lines and the final
-                    # head cannot leave an epoch the old head does not lead into.
-                    self._write_head(self._highest, self._tip_chain, epoch_after=self._highest)
-                self._write(b"".join(lines))
-                self._write_head(seq, previous)
-                for kind, digest in fresh:
-                    self._usable.setdefault(kind, set()).add(digest)
-                    if kind is EntryKind.CONNECTION_FORGOTTEN:
-                        self._chained_connections.add(digest)
-                self._epoch_matches = True
-                self._ours_chained = True
-                self._chained_any = True
-                self._highest = seq
-                self._tip_chain = previous
-                self._size = self._stat_size()
-                self._torn_at = None
-                self._torn_bytes = b""
-                self._write_mark(seq, previous)
-                return len(fresh)
+                self._holding_lock = True
+                try:
+                    return self._append_locked(items, now)
+                finally:
+                    self._holding_lock = False
+
+    def _append_locked(self, items: list[tuple[EntryKind, str]], now: datetime) -> int:
+        """The body of `_append`, run with the file lock held."""
+        # The tail as it is now: another process may have appended while we waited. A
+        # torn tail seen earlier is re-read in full, since the size alone cannot say the
+        # bytes are still the ones that were seen.
+        if self._torn_at is not None:
+            self._reload()
+        else:
+            self._refresh()
+        fresh: list[tuple[EntryKind, str]] = []
+        seen: set[tuple[EntryKind, str]] = set()
+        for kind, digest in items:
+            if digest not in self._usable.get(kind, ()) and (kind, digest) not in seen:
+                seen.add((kind, digest))
+                fresh.append((kind, digest))
+        if not fresh:
+            return 0
+        stamp = to_text(now)
+        pending = list(fresh)
+        if not self._epoch_matches:
+            pending.insert(0, (EntryKind.KEY, self._key_check))
+        seq, previous = self._highest, self._tip_chain
+        lines: list[bytes] = []
+        for kind, digest in pending:
+            seq += 1
+            previous = self._chain_value(previous, seq, kind, digest, stamp)
+            lines.append(_encode(seq, kind, digest, stamp, previous))
+        if not self._chained_any:
+            # Before the first chained line exists, so a head is never absent once a
+            # chained line is: its absence is then tampering, not a crash window.
+            self._write_head(self._highest, self._tip_chain)
+        elif not self._epoch_matches:
+            # The first line of a new key's epoch on a file of another key's lines (a
+            # replaced key). Head first, so a crash between the lines and the final
+            # head cannot leave an epoch the old head does not lead into.
+            self._write_head(self._highest, self._tip_chain, epoch_after=self._highest)
+        self._write(b"".join(lines))
+        self._write_head(seq, previous)
+        for kind, digest in fresh:
+            self._usable.setdefault(kind, set()).add(digest)
+            if kind is EntryKind.CONNECTION_FORGOTTEN:
+                self._chained_connections.add(digest)
+        self._epoch_matches = True
+        self._ours_chained = True
+        self._chained_any = True
+        self._highest = seq
+        self._tip_chain = previous
+        self._size = self._stat_size()
+        self._torn_at = None
+        self._torn_bytes = b""
+        self._write_mark(seq, previous)
+        return len(fresh)
 
     def _write_mark(self, seq: int, chain: str) -> None:
         """Last of the three writes. A keyring that cannot be written leaves the mark behind the

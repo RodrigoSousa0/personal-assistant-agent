@@ -369,14 +369,19 @@ therefore taken from the documented response convention, with defensive parsing:
   than silently making a new connection is deliberate: the keyring has one Google credential
   slot, so adopting the other account would swap the token under a live connection.
   To change accounts: forget the old connection(s), then run the consent with `--db` and
-  `--owner`. When the database shows no live Google connection and the recorded
-  `google_principal` is the account of one of the forgotten ones, it belongs to nothing live
-  and the new account replaces it, but only after the new account has been verified: a consent
-  that is denied, times out or fails leaves the keyring as it was, and a forgotten connection
-  of some other account proves nothing about the recorded one. It is not cleared when a grant
-  is discarded, because a credential without its account on record would let any account in.
-  Without `--db` the stale principal keeps refusing, which is the safe direction; deleting the five `google_*` entries for service `personal-assistant-agent`
-  (the fifth is `google_principal`) is the manual way. `pa whatsapp pair` does not touch a
+  `--owner`, and add `--replace-recorded-account`. Without that flag a different account is
+  always refused, because a stale copy of the database or a wrong `--owner` shows the same
+  picture (no live Google connection) while the real database has a live one that would then
+  read the new mailbox. The flag is honoured only when the database shows no live Google
+  connection and the recorded `google_principal` is the account of one of the forgotten ones;
+  the command then prints that the recorded account (masked, like `s***@e***.test`) is being
+  replaced, and the new account takes its place only after it has been verified. A consent that
+  is denied, times out or fails leaves the keyring as it was, and a forgotten connection of
+  some other account proves nothing about the recorded one. The principal is not cleared when
+  a grant is discarded, because a credential without its account on record would let any
+  account in. Without `--db` the stale principal keeps refusing, which is the safe direction;
+  deleting the five `google_*` entries for service `personal-assistant-agent` (the fifth is
+  `google_principal`) is the manual way. `pa whatsapp pair` does not touch a
   connection record in this code; the supervisor (D3.7) that re-pairs must pass the verified
   account to `set_connection_state` the same way.
 - **Erasure survives a re-consent under a new connection ID.** Besides the connection-keyed
@@ -432,7 +437,12 @@ therefore taken from the documented response convention, with defensive parsing:
   at the mark's sequence, and a missing or invalid head while a mark exists, so deleting the head
   and cutting the file back no longer opens. An install made before the mark existed, or whose
   mark write failed and was only logged, gets its mark from the head the next open verifies
-  (never from a read-only open). Limits: nothing protects the file before its first chained
+  (never from a read-only open; it takes the manifest file lock, re-reads the mark there and
+  never lowers it, and waits for the next open if the lock is busy). A mark write that fails is
+  logged and does not fail the append, so truncation of the lines after the last good mark goes
+  undetected until the next successful append or backfill writes the mark. A foreign `key` line
+  forged onto the tail makes the manifest refuse to open (fail closed) rather than be treated
+  as a lost key. Limits: nothing protects the file before its first chained
   append and that open (no mark yet) or an edit to a legacy line made before then, and restoring an
   older manifest, its head and the keyring entry together is a rollback no key can see (compare
   the sequence in a newer backup's sidecar). Copy the head file with the manifest.

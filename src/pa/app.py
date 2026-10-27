@@ -117,6 +117,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="SQLite file whose Google connections the account must match (with --owner)",
     )
     consent.add_argument("--owner", help="owner ID of those connections (with --db)")
+    consent.add_argument(
+        "--replace-recorded-account",
+        action="store_true",
+        help="consent as another account when every connection of the recorded one is "
+        "forgotten in --db (otherwise a different account is refused)",
+    )
 
     whatsapp = commands.add_parser("whatsapp", help="link the spare test number (D1.4)")
     whatsapp_commands = whatsapp.add_subparsers(dest="whatsapp_command", required=True)

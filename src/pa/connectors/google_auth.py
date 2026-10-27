@@ -701,6 +701,16 @@ def _stored_google_connections(db: Path, owner: str) -> tuple[list[Connection], 
     return live, forgotten
 
 
+def _mask(address: str) -> str:
+    """`u***@d***.tld`: enough to recognise the account, not enough to read it out."""
+    local, at, domain = address.strip().partition("@")
+    head = local[:1] + "***"
+    if not at:
+        return head
+    tld = domain.rpartition(".")[2] if "." in domain else ""
+    return f"{head}@{domain[:1]}***" + (f".{tld}" if tld else "")
+
+
 def _same_account_text(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
@@ -710,18 +720,22 @@ def _expected_accounts(
     live: list[Connection],
     forgotten: list[Connection],
     have_database: bool,
-) -> tuple[list[str], bool]:
-    """(the accounts a consent must match, whether the recorded account may be replaced), from
-    the database and the keyring (D2.9). Nothing is changed here.
+) -> tuple[list[str], bool, str | None]:
+    """(the accounts a consent must match, whether the recorded account could be replaced, the
+    recorded account), from the database and the keyring (D2.9). Nothing is changed here.
 
     A credential that is already stored with no account on record anywhere (every install made
     before the principal was recorded, consenting without a database) cannot be checked, so the
     consent fails closed rather than trusting whichever account the browser picks.
 
-    The recorded account may be replaced only when the database shows no live Google connection
-    and the recorded account is the account of one of the forgotten ones: it then belongs to
-    nothing that is still live. A forgotten connection of some other account proves nothing about
-    it. The replacement itself happens in `run_consent`, after the new account is verified."""
+    The recorded account could be replaced only when the database shows no live Google
+    connection and the recorded account is the account of one of the forgotten ones: it then
+    belongs to nothing that is still live. A forgotten connection of some other account proves
+    nothing about it. Whether it is replaced is the owner's explicit say-so
+    (`--replace-recorded-account`), because a stale database copy or a wrong `--owner` shows
+    the same picture while the real database has a live connection that would then read
+    another mailbox. The replacement itself happens in `run_consent`, after the new account
+    is verified."""
     accounts = {c.provider_principal.strip().casefold(): c.provider_principal for c in live}
     recorded = secrets_.get(PRINCIPAL_KEY)
     if (
@@ -742,7 +756,7 @@ def _expected_accounts(
         and recorded is not None
         and any(_same_account_text(recorded, c.provider_principal) for c in forgotten)
     )
-    return list(accounts.values()), replaceable
+    return list(accounts.values()), replaceable, recorded
 
 
 def run_google_command(
@@ -759,6 +773,7 @@ def run_google_command(
     `consent --db <pa.db> --owner <id>` compares the account the browser consents as with the
     owner's stored Google connections before anything is stored, and on success resumes them
     with the verified account (the repository refuses a different one again)."""
+    offer_replace = False
     try:
         store = secret_store if secret_store is not None else _open_store()
         if args.google_command == "import-client":
@@ -780,7 +795,16 @@ def run_google_command(
         forgotten: list[Connection] = []
         if db is not None and owner is not None:
             live, forgotten = _stored_google_connections(db, owner)
-        expected, replaceable = _expected_accounts(store, live, forgotten, db is not None)
+        expected, replaceable, recorded = _expected_accounts(store, live, forgotten, db is not None)
+        explicit = bool(getattr(args, "replace_recorded_account", False))
+        replacing = replaceable and explicit
+        if replacing and recorded is not None:
+            emit(
+                f"replacing the recorded account {_mask(recorded)}: "
+                "every connection of it is forgotten in this database"
+            )
+        elif replaceable:
+            offer_replace = True
         result = asyncio.run(
             run_consent(
                 store,
@@ -788,12 +812,17 @@ def run_google_command(
                 opener=opener if opener is not None else open_browser,
                 verify_principal=True,
                 expected_principal=expected or None,
-                replace_recorded_principal=replaceable,
+                replace_recorded_principal=replacing,
             )
         )
         resumed = _resume_connections(db, owner, live, result.principal)
     except PaError as exc:
         emit(str(exc))
+        if offer_replace:
+            emit(
+                "if that account was forgotten on purpose and the database shown is the real one, "
+                "repeat with --replace-recorded-account"
+            )
         return 1
     emit("granted scopes:")
     for scope in result.granted_scopes:
