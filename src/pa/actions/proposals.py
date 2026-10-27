@@ -25,13 +25,14 @@ from pydantic import TypeAdapter
 from pa.actions.policy import POLICY_REVISION, CapabilitySpec, spec_for
 from pa.channel.previews import render_preview
 from pa.core.canonical import payload_hash as hash_payload
-from pa.core.ids import ActionId, ObligationId, OwnerId, new_id
+from pa.core.ids import ActionId, ConnectionId, ObligationId, OwnerId, new_id
 from pa.core.models import (
     ActionPayload,
     ActionProposal,
     ActionState,
     ApprovalRule,
     CapabilityId,
+    ConnectionState,
     EvidenceRef,
     RetentionState,
     TrustedContext,
@@ -110,6 +111,12 @@ class StoredAction:
     created_at: datetime
     expires_at: datetime
     updated_at: datetime
+    # The connection this action acts on and its generation when it was proposed (migration
+    # 020); both None for a capability with no connection. `cancel_reason` is set when the
+    # connection going away cancelled the action.
+    target_connection_id: ConnectionId | None
+    target_connection_generation: int | None
+    cancel_reason: str | None
 
     @property
     def payload(self) -> ActionPayload | None:
@@ -120,6 +127,7 @@ class StoredAction:
 
 def action_from_row(row: sqlite3.Row) -> StoredAction:
     obligation_id = row["obligation_id"]
+    target = row["target_connection_id"]
     return StoredAction(
         owner_id=OwnerId(row["owner_id"]),
         action_id=ActionId(row["action_id"]),
@@ -142,6 +150,9 @@ def action_from_row(row: sqlite3.Row) -> StoredAction:
         created_at=from_text(row["created_at"]),
         expires_at=from_text(row["expires_at"]),
         updated_at=from_text(row["updated_at"]),
+        target_connection_id=None if target is None else ConnectionId(target),
+        target_connection_generation=row["target_connection_generation"],
+        cancel_reason=row["cancel_reason"],
     )
 
 
@@ -233,7 +244,13 @@ class ActionService:
         intent_key: str,
         evidence: tuple[EvidenceRef, ...] = (),
         now: datetime,
+        target_connection_id: ConnectionId | None = None,
     ) -> ProposedAction:
+        """Store one intent. `target_connection_id` is the connection the effect acts on (a
+        calendar move: the calendar connection; an owner notice: the control-channel
+        connection), supplied by the caller's trusted configuration, never by a model. Its
+        state and generation are recorded here, so dispatch can tell later that the consent was
+        given for a connection that has since changed. None leaves the action untargeted."""
         spec = self._check_payload(ctx, payload)
         try:
             effect_key = logical_effect_key(payload, intent_key)
@@ -290,6 +307,7 @@ class ActionService:
                         "content; resolve it first",
                     )
 
+            target_generation = self._target_generation(conn, ctx, target_connection_id)
             automatic = spec.approval is ApprovalRule.AUTOMATIC
             state = ActionState.READY if automatic else ActionState.AWAITING_APPROVAL
             nonce = None if automatic else new_nonce()
@@ -300,8 +318,9 @@ class ActionService:
                     " payload_schema_version, policy_revision, logical_effect_key,"
                     " effect_occurrence, payload_hash, payload_json, preview, evidence_json,"
                     " obligation_id, obligation_revision, state, nonce_hash, attempts, redacted,"
-                    " created_at, expires_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)",
+                    " created_at, expires_at, updated_at, target_connection_id,"
+                    " target_connection_generation)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)",
                     (
                         ctx.owner_id,
                         action_id,
@@ -321,6 +340,8 @@ class ActionService:
                         to_text(created_at),
                         to_text(expires_at),
                         to_text(created_at),
+                        target_connection_id,
+                        target_generation,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -367,6 +388,27 @@ class ActionService:
                 "payload arguments are not exactly the ones this capability declares",
             )
         return spec
+
+    @staticmethod
+    def _target_generation(
+        conn: sqlite3.Connection, ctx: TrustedContext, target: ConnectionId | None
+    ) -> int | None:
+        """The target connection's current generation, or None for an untargeted action.
+
+        A missing connection and another owner's are the same `invalid_input`. Nothing is
+        proposed against a connection that is not active: it could not be dispatched, and the
+        consent would be for a provider the owner has paused, revoked or forgotten."""
+        if target is None:
+            return None
+        row = conn.execute(
+            "SELECT state, generation FROM connections WHERE owner_id = ? AND connection_id = ?",
+            (ctx.owner_id, target),
+        ).fetchone()
+        if row is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection")
+        if row["state"] != ConnectionState.ACTIVE.value:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the target connection is not active")
+        return int(row["generation"])
 
     @staticmethod
     def _require_evidence(

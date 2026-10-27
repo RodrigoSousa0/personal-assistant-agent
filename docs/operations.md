@@ -347,3 +347,40 @@ and context7 (`/websites/core_telegram_bots_api`): `getUpdates` `offset`, `timeo
 therefore taken from the documented response convention, with defensive parsing: the exact
 `sendMessage` return type text, `parameters.retry_after` on a 429, and the legacy `forward_from`
 (checked as a flag when present, ignored otherwise). The first live run should confirm these.
+
+## Renewing an approval and effects on paused connections (D6.6)
+
+**`pa reissue --db <file> --owner <owner> <action_id>`** gives you a new approve line when the old
+one is gone. The database keeps only the SHA-256 of the one-use nonce, and the approval-request
+notice that held the clear value is redacted once it was sent, so a lost line cannot be read back.
+
+- It works only for an action still `awaiting_approval` and inside its window. A new nonce is
+  drawn, a fresh 10-minute window starts from now, and the previous nonce stops working at once.
+  The command prints `Approve: /approve <action_id> <payload_hash> <nonce>` one time; copy it
+  into `pa approve` (the nonce stays in your shell history, as with any `pa approve`).
+- The action's content and payload hash do not change. Past its window an action is closed
+  (`approval_expired`), not renewed: the assistant proposes again with current data.
+- It is refused for any other state (`permission_denied`), for an unknown or another owner's
+  action (`invalid_input`, the same answer for both), and while a recovery hold applies to the
+  action's obligation, its source connection or its target connection.
+- Each reissue writes one `approval_reissues` row: who (owner, channel `cli`), when, and the hash
+  of the nonce it replaced. A clear nonce is never stored.
+- There is no chat command, no tool and no model path for it; only the CLI can reissue.
+
+**Target connections.** An action now records the connection it acts on (a calendar move: the
+calendar connection; an owner notice: the owner control connection) and that connection's
+generation when it was proposed. Callers pass it as `target_connection_id` to
+`ActionService.propose`; an action with no target behaves as before.
+
+- Pausing, revoking or forgetting a connection, or any change of its generation, cancels the
+  actions that target it and were not yet sent (`proposed`, `awaiting_approval`, `ready`), with
+  `cancel_reason = connection_unavailable`. A database trigger does this, so every code path that
+  changes a connection gets it.
+- Actions already handed to a provider are left alone: `dispatching`, `unknown`, `confirmed` and
+  `known_not_sent` keep their state, and an `unknown` outcome is still never retried. Resuming a
+  connection does not revive a cancelled action; the assistant proposes a new one for the new
+  generation.
+- The dispatch claim checks the same things again and refuses with `known_not_sent` (nothing sent,
+  no attempt recorded) when the target connection is not active, is at another generation, or is
+  held by recovery. After a restore, release the target connection with `pa recovery release
+  connection <id>` as well as the obligation and its source connection.

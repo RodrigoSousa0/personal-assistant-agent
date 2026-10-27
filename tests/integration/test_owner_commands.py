@@ -276,7 +276,11 @@ def test_status_reports_exact_counts_and_no_content(w: World, s: Session) -> Non
     with w.store.writer.transaction() as conn:
         # A second action that is already in `unknown`: copy the first row's shape.
         conn.execute(
-            "INSERT INTO actions SELECT owner_id, ?, capability, capability_version,"
+            "INSERT INTO actions (owner_id, action_id, capability, capability_version,"
+            " payload_schema_version, policy_revision, logical_effect_key, effect_occurrence,"
+            " payload_hash, payload_json, preview, evidence_json, obligation_id,"
+            " obligation_revision, state, nonce_hash, attempts, redacted, created_at, expires_at,"
+            " updated_at) SELECT owner_id, ?, capability, capability_version,"
             " payload_schema_version, policy_revision, 'sha256:other', 1, payload_hash,"
             " payload_json, preview, evidence_json, obligation_id, obligation_revision,"
             " 'unknown', NULL, 1, redacted, created_at, expires_at, updated_at"
