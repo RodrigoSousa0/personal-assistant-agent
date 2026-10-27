@@ -393,3 +393,19 @@ def test_import_client_returns_that_fragment_and_stores_the_full_id(tmp_path: Pa
     assert "googleusercontent" not in shown
     assert store.get(CLIENT_ID_KEY) == client_id
     assert store.get(CLIENT_SECRET_KEY) == SECRET_VALUE
+
+
+def test_a_nonce_never_starts_with_a_dash_so_pa_approve_can_parse_it(
+    w: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # argparse reads a leading "-" as an option; such a nonce once made `pa approve` exit with
+    # "the following arguments are required: nonce" (CI, 27 Oct). Force that draw first.
+    from pa.actions import proposals
+
+    draws = iter(["-dashFirstNonceValue123", "plainNonceValue123456"])
+    monkeypatch.setattr(proposals.secrets, "token_urlsafe", lambda _n: next(draws))
+    action_id, payload_hash, nonce, _ = waiting_move_with_request(w)
+
+    assert nonce == "plainNonceValue123456"
+    assert pa(w, tmp_path, "approve", action_id, payload_hash, nonce) == 0
+    assert action_state(w.store, action_id) != "awaiting_approval"

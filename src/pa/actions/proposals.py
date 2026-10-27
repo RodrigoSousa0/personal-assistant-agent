@@ -69,6 +69,17 @@ _RESERVED = frozenset(
 )
 
 
+def new_nonce() -> str:
+    """A one-use approval nonce that never starts with "-".
+
+    The owner types it as the last argument of `pa approve`, and argparse reads a leading dash as
+    an option, so about one nonce in 64 could not be approved from the CLI (seen in CI, 27 Oct).
+    Redrawing costs a negligible fraction of a bit of the 144."""
+    while (nonce := secrets.token_urlsafe(18)).startswith("-"):
+        pass
+    return nonce
+
+
 def nonce_digest(nonce: str) -> str:
     """How a nonce is stored: only its SHA-256 is in the database (the preview holds the rest)."""
     return "sha256:" + hashlib.sha256(nonce.encode()).hexdigest()
@@ -281,7 +292,7 @@ class ActionService:
 
             automatic = spec.approval is ApprovalRule.AUTOMATIC
             state = ActionState.READY if automatic else ActionState.AWAITING_APPROVAL
-            nonce = None if automatic else secrets.token_urlsafe(18)
+            nonce = None if automatic else new_nonce()
             action_id = ActionId(new_id("act"))
             try:
                 conn.execute(
