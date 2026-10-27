@@ -62,6 +62,31 @@ changed (the role cards keep the same settings).
 - a public repository method for owner-command events instead of `_record_in`;
 - a dedicated owner-note evidence type for `/correct`.
 
+## Current standing — 27 October 2026
+
+**Rough completion: about 55% of the whole project** (orchestrator estimate, same method as
+26 October). Offline fixture code is about 80% done.
+
+Integrated since 26 October:
+- D2.7 recovery fencing;
+- D2.8 backup, restore and the external deletion manifest (main `7fc1ee2`: unit 2,064 passed /
+  1 skipped, policy 68, contract 501, integration 1,167; ruff, format and pyright clean);
+- D3.13 Telegram control channel (merge `967b17e`; security and three-layer review, two patch
+  rounds).
+
+Live probes: Gmail and Calendar read-only (26 October); WhatsApp read-only on the main account
+(27 October). `docs/probes/results.md` records capability facts only. The repository holds the
+general harness only (`docs/agents/lessons.md`).
+
+| Package | Est. | Change since 26 Oct | Main gap |
+|---|---:|---|---|
+| D1 | ~80% | vision, 4k/8k, Gmail/Calendar/WhatsApp probes | storage gate (encryption status 3), Leho/bank/flight probes, D1.6 report |
+| D2 | ~92% | recovery fencing, backup/restore, deletion manifest | Andrei's review, personal admission |
+| D3 | ~70% | sync publication, Gmail (+scale), Calendar, WhatsApp bridge, owner-channel loop, Telegram | quarantine (D3.9), `pa run` (D3.7), routing and retraction (D3.12), simulation tests, live Telegram pairing, WhatsApp reconnect run |
+| D4 | ~82% | retrieval core (D4.8) | dense lane wiring and evaluation (D4.9) |
+| D5 | ~75% | workflow replay (D5.6a) | D5.6b/c, D5.7, live site |
+| D6–D11 | unchanged | — | see the 26 October table |
+
 ## Current standing — 26 October 2026
 
 **Rough completion: about 45–50% of the whole project** (orchestrator estimate, not a measurement):
