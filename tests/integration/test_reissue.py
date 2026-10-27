@@ -32,6 +32,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.ops.recovery import HoldScope, RecoveryReason
 from tests.integration.d6_support import (
+    CALENDAR_CONN,
     CONTROL_CHAT,
     CONTROL_CONN,
     OTHER,
@@ -47,6 +48,7 @@ from tests.integration.d6_support import (
     bump_revision,
     count,
     ctx,
+    ensure_calendar,
     propose_move,
     rows,
 )
@@ -352,6 +354,7 @@ def test_a_waiting_action_whose_obligation_moved_on_is_cancelled_not_renewed(w: 
 def test_reissue_is_refused_while_recovery_holds_apply_and_works_after_release(
     w: World,
 ) -> None:
+    ensure_calendar(w.store, w.ctx, w.clock.now())  # so the fence holds it too
     w.store.recovery.enter(RecoveryReason.RESTORE, w.clock.now())
     proposed = propose_move(w)  # proposed after the fence was entered, so it still awaits approval
     action_id = proposed.proposal.action_id
@@ -366,6 +369,9 @@ def test_reissue_is_refused_while_recovery_holds_apply_and_works_after_release(
     w.store.recovery.release(cli_ctx(), HoldScope.OBLIGATION, w.obligation_id, now)
     assert refused(w, action_id).category is ErrorCategory.PERMISSION_DENIED  # connection too
     w.store.recovery.release(cli_ctx(), HoldScope.CONNECTION, SOURCE_CONN, now)
+    # The action's own target (the calendar connection) is a third scope, still held.
+    assert refused(w, action_id).category is ErrorCategory.PERMISSION_DENIED
+    w.store.recovery.release(cli_ctx(), HoldScope.CONNECTION, CALENDAR_CONN, now)
 
     issued = w.approvals.reissue(cli_ctx(), action_id, w.clock.now())
     assert stored(w, action_id)[0] == nonce_digest(issued.nonce)
@@ -464,3 +470,52 @@ def test_pa_reissue_never_creates_a_database(
 
     assert "no database" in capsys.readouterr().out
     assert not path.exists()
+
+
+# --- review round: boundary, repr, inbox text ----------------------------------------------------
+
+
+def test_reissue_exactly_at_the_expiry_instant_is_expired_and_one_microsecond_earlier_works(
+    w: World,
+) -> None:
+    on_the_line = propose_move(w)
+    expiry = on_the_line.proposal.expires_at
+
+    with pytest.raises(PaError) as late:
+        w.approvals.reissue(cli_ctx(), on_the_line.proposal.action_id, expiry)
+
+    assert late.value.category is ErrorCategory.APPROVAL_EXPIRED
+    assert action_state(w.store, on_the_line.proposal.action_id) == ActionState.EXPIRED.value
+    assert count(w.store, "approval_reissues") == 0
+
+    # A second action, a microsecond before its own expiry, is renewed.
+    w.clock.advance(timedelta(minutes=30))
+    other = propose_move(w, etag="etag-2")
+    issued = w.approvals.reissue(
+        cli_ctx(), other.proposal.action_id, other.proposal.expires_at - timedelta(microseconds=1)
+    )
+    assert action_state(w.store, other.proposal.action_id) == ActionState.AWAITING_APPROVAL.value
+    assert stored(w, other.proposal.action_id)[0] == nonce_digest(issued.nonce)
+
+
+def test_the_live_nonce_never_appears_in_a_repr(w: World) -> None:
+    proposed = propose_move(w)
+    assert proposed.nonce is not None
+    issued = w.approvals.reissue(cli_ctx(), proposed.proposal.action_id, w.clock.now())
+
+    assert proposed.nonce not in repr(proposed)
+    assert issued.nonce not in repr(issued)
+    assert issued.payload_hash in repr(issued)  # the rest of the record is still shown
+
+
+def test_the_inbox_points_to_pa_reissue_when_the_nonce_is_not_recoverable(
+    w: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proposed = propose_move(w)  # no approval-request notice holds its nonce
+    action_id = proposed.proposal.action_id
+
+    assert pa(w, tmp_path, "inbox") == 0
+
+    out = capsys.readouterr().out
+    assert "the one-use nonce is not stored" in out
+    assert f"pa reissue {action_id}" in out

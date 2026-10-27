@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic import TypeAdapter
@@ -228,7 +228,8 @@ class ProposedAction:
 
     proposal: ActionProposal
     state: ActionState
-    nonce: str | None
+    # Excluded from the repr so a log line or traceback never carries the live nonce.
+    nonce: str | None = field(repr=False)
     linked: bool
 
 
@@ -252,6 +253,10 @@ class ActionService:
         state and generation are recorded here, so dispatch can tell later that the consent was
         given for a connection that has since changed. None leaves the action untargeted."""
         spec = self._check_payload(ctx, payload)
+        if spec.target_required and target_connection_id is None:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "this capability must name its target connection"
+            )
         try:
             effect_key = logical_effect_key(payload, intent_key)
         except ValueError as exc:
@@ -298,7 +303,7 @@ class ActionService:
             ).fetchall()
             for row in existing:
                 if ActionState(row["state"]) in _LINKABLE and row["payload_hash"] == digest:
-                    return self._linked(row, payload)
+                    return self._linked(row, payload, target_connection_id)
             for row in existing:
                 if ActionState(row["state"]) in _RESERVED:
                     raise PaError(
@@ -440,11 +445,22 @@ class ActionService:
         return row is not None
 
     @staticmethod
-    def _linked(row: sqlite3.Row, payload: ActionPayload) -> ProposedAction:
+    def _linked(
+        row: sqlite3.Row, payload: ActionPayload, target_connection_id: ConnectionId | None
+    ) -> ProposedAction:
         """The stored intent for an equivalent proposal. The caller's payload has the same
         hash, so it stands in for stored content that erasure may have redacted. The first
         row's evidence is kept as it is: a linked proposal does not merge the caller's evidence
-        into it, because evidence is part of what the owner saw and consented to."""
+        into it, because evidence is part of what the owner saw and consented to.
+
+        The stored target must be the one asked for: the same intent and payload aimed at another
+        connection is a conflict, not a link, or consent given for one connection could be spent
+        on another."""
+        if row["target_connection_id"] != target_connection_id:
+            raise PaError(
+                ErrorCategory.AMBIGUOUS,
+                "an equivalent action already exists for a different target connection",
+            )
         stored = action_from_row(row)
         proposal = ActionProposal(
             action_id=stored.action_id,

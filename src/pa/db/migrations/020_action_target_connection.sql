@@ -5,8 +5,10 @@
 -- time. Dispatch refuses (known_not_sent) when the connection is no longer active, has moved to
 -- another generation or is held by recovery. Pausing, revoking or forgetting the connection, or
 -- re-consenting to it (any generation move), cancels the actions that have not been dispatched
--- yet. Dispatched, unknown, confirmed and known_not_sent actions keep their state, so in-flight
--- uncertainty stays visible (plan 24.8). Existing rows have no target (NULL) and behave as before.
+-- yet. A known_not_sent action provably sent nothing, so it counts as not yet sent: left alone it
+-- would sit at the old generation, reserve its effect and block the reminder or move for good.
+-- Dispatching, unknown and confirmed actions keep their state, so in-flight uncertainty stays
+-- visible (plan 24.8). Existing rows have no target (NULL) and behave as before.
 --
 -- A trigger does the cancelling, as migration 013 does for staged sync rows: every writer of
 -- `connections` gets it, whichever code path changes the state.
@@ -49,13 +51,14 @@ CREATE TRIGGER cancel_actions_on_connection_change
 AFTER UPDATE OF state, generation ON connections
 WHEN NEW.state <> OLD.state OR NEW.generation <> OLD.generation
 BEGIN
-    -- Only intents that were never handed to a provider. A generation that moved can never
-    -- match the stored one again, so it cancels too (re-consent starts from fresh proposals).
+    -- Only intents that provably reached no provider (known_not_sent included: a repeat of
+    -- it is the same stale consent). A generation that moved can never match the stored one
+    -- again, so it cancels too (re-consent starts from fresh proposals).
     UPDATE actions
     SET state = 'cancelled', cancel_reason = 'connection_unavailable',
         updated_at = NEW.updated_at
     WHERE owner_id = NEW.owner_id AND target_connection_id = NEW.connection_id
-      AND state IN ('proposed', 'awaiting_approval', 'ready')
+      AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
       AND (NEW.state <> 'active' OR target_connection_generation <> NEW.generation);
 END;
 

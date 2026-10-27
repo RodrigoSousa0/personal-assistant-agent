@@ -96,7 +96,9 @@ def _confirmed_move(store: Store, obligation_id: ObligationId, revision: int) ->
         obligation_revision=revision,
         policy_revision=POLICY_REVISION,
     )
-    proposed = ActionService(store).propose(ctx(), payload, intent_key="evt:etag-1", now=T0)
+    proposed = ActionService(store).propose(
+        ctx(), payload, intent_key="evt:etag-1", now=T0, target_connection_id=CONN
+    )
     assert proposed.nonce is not None
     owner = issue_trusted_context(ctx().owner_id, TrustedChannel.OWNER_CHAT, RuntimeMode.FIXTURE)
     ApprovalService(store).record(
@@ -223,7 +225,9 @@ def test_an_owner_notice_receipt_cannot_close_a_meeting(store: Store) -> None:
         obligation_id=obligation_id,
         obligation_revision=revision,
     )
-    proposed = ActionService(store).propose(ctx(), payload, intent_key="notice:1", now=T0)
+    proposed = ActionService(store).propose(
+        ctx(), payload, intent_key="notice:1", now=T0, target_connection_id=CONN
+    )
     Outbox(store).dispatch(ctx(), proposed.proposal.action_id, channel, T0)
     with store.db.reader() as conn:
         receipt = conn.execute(

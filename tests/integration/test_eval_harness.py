@@ -29,13 +29,15 @@ from pa.channel.notifications import notify_owner_payload
 from pa.connectors.fixture_chat import FixtureChat, load_fixture
 from pa.core.canonical import canonical_json, content_hash, stable_key
 from pa.core.clock import VirtualClock
-from pa.core.ids import ActionId, EventId, ObligationId, OwnerId
+from pa.core.ids import ActionId, ConnectionId, EventId, ObligationId, OwnerId
 from pa.core.models import (
     CLOSURE_FOR_KIND,
     ActionPayload,
     ActionState,
     ApprovalDecisionKind,
     CapabilityId,
+    Connection,
+    ConnectionState,
     ContextCondition,
     EvidenceRef,
     Obligation,
@@ -240,7 +242,11 @@ class Run:
             obligation_revision=1,
         )
         proposed = self.actions.propose(
-            self.trusted, payload, intent_key=f"{self.tag}:{name}", now=self.clock.now()
+            self.trusted,
+            payload,
+            intent_key=f"{self.tag}:{name}",
+            now=self.clock.now(),
+            target_connection_id=ConnectionId(self.adapters.channel.connection_id),
         )
         self.outbox.dispatch(
             self.trusted, proposed.proposal.action_id, self.adapters.channel, self.clock.now()
@@ -265,8 +271,26 @@ class Run:
             obligation_revision=1,
             policy_revision=POLICY_REVISION,
         )
+        calendar = ConnectionId("conn_eval_calendar")
+        if self.store.connections.get_connection(self.trusted, calendar) is None:
+            self.store.connections.register_connection(
+                self.trusted,
+                Connection(
+                    connection_id=calendar,
+                    owner_id=self.trusted.owner_id,
+                    provider="calendar_fixture",
+                    provider_principal="principal_eval_calendar",
+                    state=ConnectionState.ACTIVE,
+                    generation=1,
+                ),
+                self.clock.now(),
+            )
         proposed = self.actions.propose(
-            self.trusted, payload, intent_key=f"{self.tag}:move", now=self.clock.now()
+            self.trusted,
+            payload,
+            intent_key=f"{self.tag}:move",
+            now=self.clock.now(),
+            target_connection_id=calendar,
         )
         action_id = str(proposed.proposal.action_id)
         self.adapters.pending_moves.append(action_id)

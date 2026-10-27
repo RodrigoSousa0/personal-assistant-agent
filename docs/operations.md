@@ -366,25 +366,39 @@ notice that held the clear value is redacted once it was sent, so a lost line ca
 - Each reissue writes one `approval_reissues` row: who (owner, channel `cli`), when, and the hash
   of the nonce it replaced. A clear nonce is never stored.
 - There is no chat command, no tool and no model path for it; only the CLI can reissue.
+- `pa inbox` points to `pa reissue <action_id>` when it cannot show an approve line.
+- Reissue can be repeated without a limit (it is CLI-only and each one kills the previous nonce);
+  the audit table shows every one.
 
 **Target connections.** An action now records the connection it acts on (a calendar move: the
 calendar connection; an owner notice: the owner control connection) and that connection's
 generation when it was proposed. Callers pass it as `target_connection_id` to
-`ActionService.propose`; an action with no target behaves as before.
+`ActionService.propose`. Both capabilities require it (`target_required`): a proposal without a
+target is refused with `invalid_input`. Rows from before migration 020 have no target and are
+dispatched as before.
 
 - Pausing, revoking or forgetting a connection, or any change of its generation, cancels the
-  actions that target it and were not yet sent (`proposed`, `awaiting_approval`, `ready`), with
-  `cancel_reason = connection_unavailable`. A database trigger does this, so every code path that
-  changes a connection gets it.
-- Actions already handed to a provider are left alone: `dispatching`, `unknown`, `confirmed` and
-  `known_not_sent` keep their state, and an `unknown` outcome is still never retried. Resuming a
-  connection does not revive a cancelled action; the assistant proposes a new one for the new
-  generation.
+  actions that target it and provably sent nothing (`proposed`, `awaiting_approval`, `ready` and
+  `known_not_sent`), with `cancel_reason = connection_unavailable`. A database trigger does this,
+  so every code path that changes a connection gets it. A `known_not_sent` action is included
+  because left at the old generation it would reserve its effect and block the same reminder or
+  move for good.
+- Actions already handed to a provider are left alone: `dispatching`, `unknown` and `confirmed`
+  keep their state, and an `unknown` outcome is still never retried. Resuming a connection does
+  not revive a cancelled action; the assistant proposes a new one for the new generation.
 - The dispatch claim checks the same things again and refuses with `known_not_sent` (nothing sent,
-  no attempt recorded) when the target connection is not active, is at another generation, or is
-  held by recovery. After a restore, release the target connection with `pa recovery release
-  connection <id>` as well as the obligation and its source connection. A refused action keeps its
-  state (`ready`), so it dispatches after the hold is released.
+  no attempt recorded):
+  - a connection that is not active, or is held by recovery, is transient: the action keeps its
+    state (`ready`), so it dispatches after the connection resumes or the hold is released. After
+    a restore, release the target connection with `pa recovery release connection <id>` as well as
+    the obligation and its source connection;
+  - a generation mismatch is permanent (the consent can never match again): the claim closes the
+    action as `cancelled` with `connection_unavailable`, for `ready` and `known_not_sent` alike, so
+    a fresh proposal can replace it;
+  - an adapter that says it serves another connection than the action's target is refused with
+    `permission_denied`, with no write.
+- The same intent and payload proposed for a different target connection is `ambiguous`; it is
+  never linked to the existing action.
 - A due reminder whose control connection is not active is **deferred**, not failed: nothing is
   proposed and the reminder is looked at again after its lease runs out (five minutes, the
   existing pass interval). Resume the connection and it is sent once. A reminder already stored

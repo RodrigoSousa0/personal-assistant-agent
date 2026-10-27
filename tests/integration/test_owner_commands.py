@@ -307,7 +307,8 @@ def test_status_reports_exact_counts_and_no_content(w: World, s: Session) -> Non
     lines = reply.splitlines()
     assert len(lines) <= 12
     assert "fixture" in lines[0]
-    assert "Connections: 2 active, 1 paused, 1 revoked" in reply
+    # The default-targeted move registered the synthetic calendar connection: 3 active.
+    assert "Connections: 3 active, 1 paused, 1 revoked" in reply
     assert f"Jobs: {pending} pending, 1 leased" in reply
     assert f"Open obligations: {open_obligations}" in reply
     assert "Actions: 1 awaiting approval, 1 unknown" in reply

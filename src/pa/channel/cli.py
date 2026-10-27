@@ -189,7 +189,8 @@ def render_inbox(inbox: Inbox) -> str:
             if item.approve_line is None:
                 lines.append(
                     "  the one-use nonce is not stored; use the approval request already sent"
-                    " to the control chat"
+                    " to the control chat, or run `pa reissue "
+                    f"{item.action_id}` for a new approve line"
                 )
             else:
                 lines.append(f"  approve: {item.approve_line}")

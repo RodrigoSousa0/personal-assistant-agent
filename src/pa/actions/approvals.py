@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hmac
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from pa.actions.policy import APPROVAL_LIFETIME
@@ -59,7 +59,7 @@ class ReissuedApproval:
 
     action_id: str
     payload_hash: str
-    nonce: str
+    nonce: str = field(repr=False)
     expires_at: datetime
 
 

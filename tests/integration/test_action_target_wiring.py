@@ -134,11 +134,12 @@ def test_a_reminder_stored_then_cancelled_by_a_pause_is_proposed_again_as_a_new_
     assert len(w.channel.log) == 1
 
 
-def test_a_claim_refusal_in_the_reminder_path_defers_and_keeps_the_action_ready(
+def test_a_generation_mismatch_found_at_claim_time_cancels_and_the_next_pass_sends_a_new_one(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The connection changes in a way the cancelling trigger did not see (the guard in the
-    dispatch claim): the reminder is deferred, the action stays `ready`, nothing is sent."""
+    """The connection changed in a way the cancelling trigger did not see (the guard in the
+    dispatch claim): the stale action is closed, the reminder is deferred, and the next pass
+    proposes a new action for the new generation and sends it once."""
 
     def process_dies_before_the_claim(*args: object, **kwargs: object) -> None:
         raise ProcessDied
@@ -158,9 +159,65 @@ def test_a_claim_refusal_in_the_reminder_path_defers_and_keeps_the_action_ready(
     assert deliver(w) == ReminderReport(deferred=1)
 
     assert w.channel.log == [] and count(w.store, "dispatch_attempts") == 0
-    (action,) = rows(w.store, "SELECT state FROM actions")
-    assert action["state"] == "ready"
+    (action,) = rows(w.store, "SELECT state, cancel_reason FROM actions")
+    assert tuple(action) == ("cancelled", "connection_unavailable")
     assert reminder_job(w).state is JobState.LEASED  # not failed, not consumed
+
+    w.clock.advance(timedelta(minutes=6))
+    assert deliver(w) == ReminderReport(delivered=1)
+    assert len(w.channel.log) == 1
+    assert [r["state"] for r in rows(w.store, "SELECT state FROM actions ORDER BY rowid")] == [
+        "cancelled",
+        "confirmed",
+    ]
+
+
+def refuse_then_pause_and_resume(w: World) -> None:
+    w.channel.refuse_next()
+    assert deliver(w) == ReminderReport(known_not_sent=1)
+    (stored,) = rows(w.store, "SELECT state FROM actions")
+    assert stored["state"] == "known_not_sent"
+    pause(w)
+    resume(w)
+
+
+def test_a_known_not_sent_reminder_is_not_stuck_after_a_pause_and_resume(w: World) -> None:
+    """Regression (both reviews): the action stayed `known_not_sent` at the old generation,
+    every pass linked to it, the claim refused, and the reminder was deferred for good."""
+    refuse_then_pause_and_resume(w)
+    w.clock.advance(timedelta(minutes=6))  # the job's lease runs out
+
+    assert deliver(w) == ReminderReport(delivered=1)
+
+    assert [r["state"] for r in rows(w.store, "SELECT state FROM actions ORDER BY rowid")] == [
+        "cancelled",
+        "confirmed",
+    ]
+    assert len(w.channel.log) == 1 and count(w.store, "sent_messages") == 1  # exactly once
+    assert reminder_job(w).state is JobState.SUCCEEDED
+    assert deliver(w) == ReminderReport()
+    assert len(w.channel.log) == 1
+
+
+def test_a_known_not_sent_reminder_is_not_stuck_even_without_the_trigger(w: World) -> None:
+    """The claim-time cancel on a generation mismatch is the second guard."""
+    w.channel.refuse_next()
+    assert deliver(w) == ReminderReport(known_not_sent=1)
+    with w.store.writer.transaction() as conn:
+        conn.execute("DROP TRIGGER cancel_actions_on_connection_change")
+    pause(w)
+    resume(w)
+    w.clock.advance(timedelta(minutes=6))
+
+    assert deliver(w) == ReminderReport(deferred=1)  # the claim closes the stale action
+    w.clock.advance(timedelta(minutes=6))
+    assert deliver(w) == ReminderReport(delivered=1)
+
+    assert len(w.channel.log) == 1 and count(w.store, "sent_messages") == 1
+    assert [r["state"] for r in rows(w.store, "SELECT state FROM actions ORDER BY rowid")] == [
+        "cancelled",
+        "confirmed",
+    ]
 
 
 def test_an_owner_reply_carries_the_control_channel_connection(w: World) -> None:

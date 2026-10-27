@@ -38,6 +38,9 @@ class CapabilitySpec:
     verifier: str
     # Argument names the payload must carry, exactly (no extra keys).
     arguments: frozenset[str]
+    # Whether a proposal must name the connection it acts on. Fail-closed: an effect with no
+    # target connection could never be stopped by pausing, revoking or holding one (D6.6).
+    target_required: bool
 
 
 CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
@@ -54,6 +57,7 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             retry_known_not_sent=True,
             verifier="owner_channel.accepted",
             arguments=frozenset({"template", "text"}),
+            target_required=True,
         ),
         CapabilityId.CALENDAR_MOVE_EVENT: CapabilitySpec(
             capability=CapabilityId.CALENDAR_MOVE_EVENT,
@@ -67,6 +71,7 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             retry_known_not_sent=False,
             verifier="calendar.readback",
             arguments=frozenset({"calendar_id", "event_id", "etag", "start", "end"}),
+            target_required=True,
         ),
     }
 )
