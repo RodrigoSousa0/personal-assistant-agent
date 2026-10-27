@@ -669,6 +669,9 @@ class LadderRecord(Record):
     candidate_workflow_id: Identifier | None = None
     candidate_version: Annotated[int, Field(ge=1, strict=True)] | None = None
     candidate_hash: Sha256 | None = None
+    # Rung 2: the approved workflow this candidate was re-parameterised from.
+    derived_from_id: Identifier | None = None
+    derived_from_version: Annotated[int, Field(ge=1, strict=True)] | None = None
     model_calls: NonNegativeInt = 0
     input_tokens: NonNegativeInt = 0
     output_tokens: NonNegativeInt = 0
@@ -691,4 +694,8 @@ class LadderRecord(Record):
             raise ValueError("a candidate carries its payload hash")
         if self.outcome is LadderOutcomeKind.CANDIDATE_CREATED and not self.candidate_hash:
             raise ValueError("a created candidate is named")
+        if (self.derived_from_id is None) != (self.derived_from_version is None):
+            raise ValueError("a source is named by workflow and version together")
+        if self.derived_from_id is not None and self.final_rung is not Rung.REPARAMETERISE:
+            raise ValueError("only rung 2 derives a candidate from another workflow")
         return self

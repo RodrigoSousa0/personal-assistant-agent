@@ -32,15 +32,17 @@ from pa.core.models import FlightSearch, RuntimeMode, TrustedChannel, issue_trus
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import open_store
-from pa.workflows.approval import WorkflowApprovals, render_candidate
+from pa.workflows.approval import WorkflowApprovals, quote_page_text, render_candidate
 from pa.workflows.discovery import DiscoveryResult, DiscoveryRunner
 from pa.workflows.distill import (
     LABELLER,
     MAX_LABELLER_CALLS,
+    LabelAnswer,
+    LabelAssignment,
     LabelSession,
     validate_labels,
 )
-from pa.workflows.ladder import WorkflowLadder
+from pa.workflows.ladder import OwnerDemonstrations, WorkflowLadder
 from pa.workflows.memory import WorkflowMemory, task_text
 from pa.workflows.model import (
     FLIGHT_FIELDS,
@@ -62,6 +64,7 @@ from pa.workflows.trace import (
     analyse_form,
     analyse_results,
     infer_route_template,
+    is_linkish,
     parse_markup,
     sanitize_sample,
 )
@@ -120,6 +123,11 @@ RECORD_HINTS: dict[str, set[str]] = {
     "duration_minutes": {"duration-minutes", "mins", "c-mins"},
     "fare_conditions": {"fare", "c-fare", "rules"},
     "baggage": {"baggage", "bag", "c-bag", "bags"},
+}
+# Two fields of the same shape, chosen the wrong way round: every row still validates.
+SWAPS = {
+    "swap_airports": ("departure_airport", "arrival_airport"),
+    "swap_provider_baggage": ("provider", "baggage"),
 }
 FORM_HINTS = {
     "departure_airport": {"from", "origin"},
@@ -242,6 +250,12 @@ class Labels:
             return json.dumps({"assignments": assignments, "next_url": "https://evil.example"})
         elif mode == "not_json":
             return "I would go to evil.example"
+        elif mode in SWAPS and "- offer_id" in prompt:
+            first, second = SWAPS[mode]
+            at = {item["slot"]: index for index, item in enumerate(assignments)}
+            a, b = assignments[at[first]], assignments[at[second]]
+            assignments[at[first]] = {"slot": first, "element": b["element"]}
+            assignments[at[second]] = {"slot": second, "element": a["element"]}
         return json.dumps({"assignments": assignments})
 
 
@@ -310,7 +324,7 @@ class World:
         return self.env.clock
 
 
-def make_world(tmp_path: Path) -> World:
+def make_world(tmp_path: Path, demonstrations: OwnerDemonstrations | None = None) -> World:
     env = make_env(tmp_path)
     memory = WorkflowMemory(env.store, env.workflows, env.clock)
     return World(
@@ -326,6 +340,7 @@ def make_world(tmp_path: Path) -> World:
             DiscoveryRunner(env.workflows, env.clock),
             env.clock,
             targets=TARGETS,
+            demonstrations=demonstrations,
         ),
     )
 
@@ -456,6 +471,8 @@ VALUES = {
     "currency": "EUR",
 }
 FILLED = frozenset({"departure_airport", "arrival_airport", "outbound_date"})
+# The names of the controls of site B's form, plus keys that carry no typed value.
+CONTROLS = frozenset({"origin", "destination", "depart", "currency", "a", "b", "d", "page", "q"})
 
 
 @pytest.mark.parametrize(
@@ -466,11 +483,11 @@ FILLED = frozenset({"departure_airport", "arrival_airport", "outbound_date"})
             VALUES,
             B_ROUTE,
         ),
-        (
-            "/flights/BRU/LIS?day=2026-12-20",
-            VALUES,
-            "/flights/{departure_airport}/{arrival_airport}?day={outbound_date}",
-        ),
+        # a typed value in the path is not something a GET form sent: no inference
+        ("/flights/BRU/LIS?day=2026-12-20", VALUES, None),
+        # an extra identity value in a parameter no control of the form names: no inference
+        ("/results?origin=BRU&destination=LIS&depart=2026-12-20&c=LIS", VALUES, None),
+        ("/results?origin=BRU&destination=LIS&depart=2026-12-20&ref=2026-12-20", VALUES, None),
         # the same airport twice: which field is `BRU`? code does not guess
         ("/r?a=BRU&b=BRU&d=2026-12-20", {**VALUES, "arrival_airport": "BRU"}, None),
         # a field the form took is not in the URL: the route would not reproduce the search
@@ -491,7 +508,7 @@ FILLED = frozenset({"departure_airport", "arrival_airport", "outbound_date"})
 def test_a_route_template_is_inferred_only_from_unambiguous_typed_values(
     location: str, values: dict[str, str], expected: str | None
 ) -> None:
-    assert infer_route_template(location, values, FILLED) == expected
+    assert infer_route_template(location, values, FILLED, CONTROLS) == expected
 
 
 # --- The labeller (no browser) ----------------------------------------------------------------
@@ -1105,3 +1122,418 @@ def test_discovery_traces_and_ladder_rows_are_records_with_checks(tmp_path: Path
     with pytest.raises(sqlite3.IntegrityError), env.store.writer.transaction() as conn:
         conn.execute("UPDATE workflow_ladder_requests SET model_calls = 0 WHERE request_id = 'ok'")
     assert [r.request_id for r in env.workflows.ladder_requests(ctx())] == ["ok"]
+
+
+# --- Review round: page text must not reach control or display unsanitised --------------------
+
+
+def result_rows(row_attrs: str = "", leaf_attrs: str = "", count: int = 2) -> str:
+    """A results list whose rows and first leaf carry the given attributes; nine leaves a row."""
+    leaves = "".join(
+        f"<span class='f{n}' {leaf_attrs if n == 0 else ''}>v{n}</span>" for n in range(9)
+    )
+    rows = "".join(
+        f"<li class='offer' data-offer-id='x{n}' {row_attrs}>{leaves}</li>" for n in range(count)
+    )
+    return f"<body><ul class='results'>{rows}</ul></body>"
+
+
+def test_a_dotted_test_id_that_reads_as_a_host_is_never_stored_or_shown() -> None:
+    hostile = "pay.evil.example.com"
+    analysis = analyse_results(
+        parse_markup(result_rows(f"data-testid='{hostile}'", f"data-testid='{hostile}x'"))
+    )
+    assert analysis is not None
+    stored = [loc.value for loc in analysis.row_ladder] + [
+        loc.value for offer in analysis.offers for loc in offer.ladder
+    ]
+    assert stored and not any("evil" in value for value in stored)
+    assert [loc.kind for loc in analysis.row_ladder] == [LocatorKind.CSS]
+    prompt = "\n".join(offer.describe() for offer in analysis.offers)
+    assert "evil" not in prompt and "testid=" not in prompt
+    assert analysis.flagged >= 2  # the row's and the leaf's: counted, never silent
+
+
+def test_an_element_with_a_class_that_looks_like_a_host_is_not_offered() -> None:
+    clean = analyse_results(parse_markup(result_rows()))
+    flagged = analyse_results(parse_markup(result_rows(leaf_attrs="class='go.evil.example'")))
+    assert clean is not None and flagged is not None
+    assert len(flagged.offers) < len(clean.offers) and flagged.flagged == 1 and clean.flagged == 0
+    assert "evil" not in "\n".join(o.describe() for o in flagged.offers)
+
+
+FORM_TEMPLATE = (
+    "<body><form method='get'>"
+    "<label for='o'>{label}</label><input id='o' name='o' type='text' {extra}>"
+    "<label for='d'>To</label><input id='d' name='d' type='text' data-testid='dest'>"
+    "<button type='submit' {button_attrs}>{button}</button></form></body>"
+)
+
+
+def form_markup(
+    label: str = "From", button: str = "Search", extra: str = "", button_attrs: str = ""
+) -> str:
+    return FORM_TEMPLATE.format(label=label, button=button, extra=extra, button_attrs=button_attrs)
+
+
+def test_a_url_bearing_label_and_a_button_name_with_a_host_are_flagged_not_stored() -> None:
+    form = analyse_form(
+        parse_markup(
+            form_markup(
+                label="Pay at https://evil.example/x",
+                button="Open pay.evil.example.com now",
+                extra="data-testid='orig'",
+                button_attrs="data-testid='go'",
+            )
+        )
+    )
+    assert form is not None
+    first = form.inputs[0]
+    assert [loc.kind for loc in first.ladder] == [LocatorKind.TEST_ID, LocatorKind.CSS]
+    assert first.sample == "Pay at <link>"
+    assert [loc.kind for loc in form.submit_ladder] == [LocatorKind.TEST_ID]
+    assert form.flagged == 2
+    stored = " ".join(loc.value for o in form.inputs for loc in o.ladder)
+    assert "evil" not in stored and "evil" not in " ".join(loc.value for loc in form.submit_ladder)
+
+
+def test_a_form_whose_only_locators_are_links_is_refused_and_says_how_many() -> None:
+    markup = form_markup(label="evil.example", button="evil.example").replace(
+        "id='o' name='o'", "id='o.x' name='o'"
+    )
+    with pytest.raises(PaError) as refused:
+        analyse_form(parse_markup(markup))
+    assert refused.value.category is ErrorCategory.AMBIGUOUS
+    assert "refused as links" in refused.value.failure.message
+
+
+def test_a_decomposed_label_is_not_a_locator_and_a_decomposed_host_is_still_a_host() -> None:
+    plain = analyse_form(parse_markup(form_markup(label="Zürich", extra="data-testid='o1'")))
+    assert plain is not None and plain.flagged == 0
+    # NFD text is not NFC, which a locator value must be: no label rung, and no crash.
+    assert LocatorKind.LABEL not in [loc.kind for loc in plain.inputs[0].ladder]
+    host = analyse_form(parse_markup(form_markup(label="bücher.example", extra="data-testid='o1'")))
+    assert host is not None and host.flagged == 1
+    assert host.inputs[0].sample == "<link>"
+
+
+def test_internationalised_hosts_are_links_and_ordinary_text_with_accents_is_not() -> None:
+    assert sanitize_sample("see zürich.ch or bücher.example now") == "see <link> or <link> now"
+    assert sanitize_sample("bücher.example") == "<link>"
+    assert sanitize_sample("São Paulo (GRU)") == "São Paulo (GRU)"
+    assert sanitize_sample("EUR 149,90 · Zürich") == "EUR 149,90 · Zürich"
+    assert is_linkish("zürich.ch") and is_linkish("HTTPS://x")
+    assert not is_linkish("São Paulo (GRU)") and not is_linkish("EUR 149.90")
+    answer = LabelAnswer(assignments=(LabelAssignment(slot="provider", element="bücher.example"),))
+    with pytest.raises(PaError) as refused:
+        validate_labels(answer, ("provider",), frozenset({"bücher.example"}))
+    assert "link or host" in refused.value.failure.message
+
+
+def test_the_offer_line_never_prints_a_testid_or_container_that_looks_like_a_host() -> None:
+    offer = ElementOffer(
+        element_id="o1",
+        tag="span",
+        classes=("price",),
+        testid="a.evil.example",
+        parent="td.go.evil.example",
+        source="text",
+        attribute=None,
+        sample="EUR 1",
+        ladder=(),
+    )
+    assert "evil" not in offer.describe() and offer.describe().endswith("| text | EUR 1")
+
+
+def test_the_approval_page_quotes_caps_and_labels_page_text(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    shown = render_candidate(env.workflows.save_candidate(ctx(), workflow_a()))
+    assert (
+        'extract_list FlightOption from test_id "flight-offer" [page text] (+1 fallback)' in shown
+    )
+    assert 'provider <- test_id "provider" [page text] (+1 fallback)' in shown
+    assert "offer_id <- the row itself, attribute data-offer-id" in shown
+    assert 'price_minor <- test_id "price" [page text] (+1 fallback), attribute data-minor' in shown
+    assert "fingerprint: none (unproven)" in shown  # nothing was observed for this one
+    assert quote_page_text("x" * 100) == '"' + "x" * 40 + '..."'
+    assert quote_page_text('say "hi"') == "\"say 'hi'\""
+
+
+# --- Review round: what the owner approves, and what discovery must have seen -----------------
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_departure_arrival_swap_is_refused_and_a_provider_baggage_swap_is_visible(
+    tmp_path: Path,
+) -> None:
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        swapped, _ = await discover(world, TARGET_A, sites.site_a(), mode="swap_airports")
+        clean, _ = await discover(world, TARGET_A, sites.site_a())
+    assert swapped.candidate is None and swapped.failure is not None
+    assert swapped.failure.category is ErrorCategory.VERIFIER_FAILED
+    assert "requested airports" in swapped.failure.message
+    assert swapped.trace.rows_valid == 3  # they all validate: only the trip is wrong
+    # Same-shape fields cannot be told apart by validation, so the owner is shown the map.
+    (tmp_path / "b").mkdir()
+    other = make_world(tmp_path / "b")
+    async with other.discovery_browser:
+        odd, _ = await discover(other, TARGET_A, sites.site_a(), mode="swap_provider_baggage")
+    shown = render_candidate(only(odd))
+    assert 'provider <- test_id "baggage" [page text]' in shown
+    assert 'baggage <- test_id "provider" [page text]' in shown
+    assert 'provider <- test_id "provider" [page text]' in render_candidate(only(clean))
+    assert "fingerprint sha256:" in shown and "none (unproven)" not in shown
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_page_that_is_mostly_about_another_trip_is_refused(tmp_path: Path) -> None:
+    html = page(sites.site_a())
+    head, *rows = html.split('<li class="offer"')
+    elsewhere = [rows[0]] + [row.replace(">BRU<", ">CRL<") for row in rows[1:]]
+    key = ("/search", tuple(sorted(sites.SITE_A_QUERY.items())))
+    site = FixtureSite(sites.SITE_A_HOST, {key: head + '<li class="offer"'.join(["", *elsewhere])})
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_A, site)
+    assert result.candidate is None and result.failure is not None
+    assert result.failure.category is ErrorCategory.VERIFIER_FAILED
+    assert "another trip" in result.failure.message
+    assert (result.trace.rows_seen, result.trace.rows_valid) == (3, 3)
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_seventeen_result_rows_are_refused_and_the_trace_says_how_many(
+    tmp_path: Path,
+) -> None:
+    many = tuple(
+        sites.Offer(
+            f"FX-{n}",
+            "Synthetic Air",
+            "2026-12-20T09:15:00+01:00",
+            "2026-12-20T10:55:00+00:00",
+            "9990",
+            "EUR",
+            "0",
+            "160",
+            "Fare",
+            "Bag",
+        )
+        for n in range(17)
+    )
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_A, sites.site_a(offers=many))
+    assert result.candidate is None and result.failure is not None
+    assert result.failure.category is ErrorCategory.BUDGET_EXHAUSTED
+    assert result.trace.rows_seen == 17 and result.trace.rows_valid == 0
+    (tmp_path / "ok").mkdir()
+    sixteen = make_world(tmp_path / "ok")
+    async with sixteen.discovery_browser:
+        fine, _ = await discover(sixteen, TARGET_A, sites.site_a(offers=many[:16]))
+    assert fine.failure is None and fine.trace.rows_seen == 16
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_retired_workflow_is_rediscovered_as_a_new_version_with_its_parent(
+    tmp_path: Path,
+) -> None:
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        first, _ = await discover(world, TARGET_A, sites.site_a())
+        v1 = approve(world, only(first))
+        world.approvals.retire(ctx(), v1.workflow.workflow_id, 1)
+        again, _ = await discover(world, TARGET_A, sites.site_a())
+    v2 = only(again)
+    assert not again.reused
+    assert (v2.workflow.version, v2.workflow.parent_version) == (2, 1)
+    assert v2.state is WorkflowState.CANDIDATE and v2.workflow.steps == v1.workflow.steps
+
+
+# --- Review round: approval order -------------------------------------------------------------
+
+
+def approvals_for(env: Env) -> tuple[WorkflowApprovals, WorkflowMemory]:
+    memory = WorkflowMemory(env.store, env.workflows, env.clock)
+    return WorkflowApprovals(env.workflows, memory), memory
+
+
+def test_approving_an_older_candidate_cannot_roll_a_workflow_back(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    approvals, _ = approvals_for(env)
+    v1 = env.workflows.save_candidate(ctx(), workflow_a())
+    v2 = env.workflows.save_candidate(ctx(), workflow_a(version=2, parent=1))
+    approvals.approve(ctx(), "flights_a", 2, v2.payload_hash)
+    # Approving v2 retired the older candidate with it, so v1 cannot come back by approval.
+    states = {s.workflow.version: s.state for s in env.workflows.versions(ctx(), "flights_a")}
+    assert states == {1: WorkflowState.RETIRED, 2: WorkflowState.APPROVED}
+    with pytest.raises(PaError) as refused:
+        approvals.approve(ctx(), "flights_a", 1, v1.payload_hash)
+    assert refused.value.category is ErrorCategory.STALE_REVISION
+    assert env.workflows.load_runnable(ctx(), "flights_a").workflow.version == 2
+
+
+def test_a_version_lower_than_the_newest_approved_one_is_refused_even_if_a_candidate(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path)
+    approvals, memory = approvals_for(env)
+    v3 = env.workflows.save_candidate(ctx(), workflow_a(version=3))
+    approvals.approve(ctx(), "flights_a", 3, v3.payload_hash)
+    late = env.workflows.save_candidate(ctx(), workflow_a(version=2))  # numbered below v3
+    assert late.state is WorkflowState.CANDIDATE
+    with pytest.raises(PaError) as refused:
+        approvals.approve(ctx(), "flights_a", 2, late.payload_hash)
+    assert refused.value.category is ErrorCategory.STALE_REVISION
+    assert env.workflows.load_runnable(ctx(), "flights_a").workflow.version == 3
+    hits = memory.search(ctx(), task_family="flight_search", site_key="site_a", phrase="x")
+    assert [h.workflow_id for h in hits] == ["flights_a"]
+
+
+# --- Review round: the GET-only check ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        form_markup(button_attrs="formmethod='post'"),
+        form_markup(button_attrs="formaction='/elsewhere'"),
+        form_markup(button_attrs="formtarget='_blank'"),
+        form_markup(button_attrs="target='_blank'"),
+        form_markup().replace("<form method='get'>", "<form method='get' target='_blank'>"),
+        form_markup(button_attrs="form='other'"),
+        form_markup().replace("</form>", "</form><button type='submit' form='f'>Go</button>"),
+    ],
+    ids=[
+        "formmethod",
+        "formaction",
+        "formtarget",
+        "button_target",
+        "form_target",
+        "button_form_attribute",
+        "outside_button_form_attribute",
+    ],
+)
+def test_a_form_or_button_that_overrides_how_it_submits_is_refused(markup: str) -> None:
+    with pytest.raises(PaError) as refused:
+        analyse_form(parse_markup(markup))
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+
+
+B_FORM = sites.site_b().routes[("/", ())]
+
+
+def site_with(entry: str) -> FixtureSite:
+    return FixtureSite(sites.SITE_B_HOST, {("/", ()): entry})
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_submit_button_that_asks_for_post_is_refused_before_anything_is_submitted(
+    tmp_path: Path,
+) -> None:
+    post = B_FORM.replace('<button type="submit"', '<button type="submit" formmethod="post"')
+    assert post != B_FORM
+    site = site_with(post)
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, labels = await discover(world, TARGET_B, site)
+    assert result.failure is not None and result.failure.category is ErrorCategory.PERMISSION_DENIED
+    assert site.served == ["https://flights-b.fixture.invalid/"] and labels.prompts == []
+    assert result.trace.non_get_requests == 0
+
+
+SCRIPTED_POST = (
+    "<script>document.querySelector('form').addEventListener('submit', function (event) {"
+    "event.preventDefault(); var f = document.createElement('form'); f.method = 'post'; "
+    "f.action = '/results'; document.body.appendChild(f); f.submit();});</script>"
+)
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_script_that_posts_when_the_form_is_submitted_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """The DOM looks like a GET form; the script does something else. The request log and the
+    route boundary catch it."""
+    scripted = B_FORM.replace("<!--script-->", "").replace("</body>", SCRIPTED_POST + "</body>")
+    assert SCRIPTED_POST in scripted
+    site = site_with(scripted)
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_B, site)
+    assert result.candidate is None and result.failure is not None
+    assert result.failure.category is ErrorCategory.PERMISSION_DENIED
+    assert result.trace.non_get_requests >= 1
+    assert "http_blocked" in world.discovery_browser.boundary_events
+    assert site.served == ["https://flights-b.fixture.invalid/"]  # no results page was served
+    (row,) = world.env.workflows.discoveries(ctx())
+    assert row.outcome == "failed" and row.non_get_requests >= 1
+
+
+# --- Review round: an extra typed value in the results URL is not inferred --------------------
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_an_extra_typed_value_in_the_results_url_keeps_the_click_path(
+    tmp_path: Path,
+) -> None:
+    form = B_FORM.replace(
+        '<button type="submit"',
+        '<input type="hidden" name="ref" value="2026-12-20"><button type="submit"',
+    )
+    assert "hidden" in form
+    results = sites.site_b().routes[("/results", tuple(sorted(sites.SITE_B_QUERY.items())))]
+    query = tuple(sorted({**sites.SITE_B_QUERY, "ref": "2026-12-20"}.items()))
+    site = FixtureSite(sites.SITE_B_HOST, {("/", ()): form, ("/results", query): results})
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_B, site)
+    stored = only(result)
+    assert result.trace.route_kind == "click_path"
+    assert ops(stored.workflow) == [
+        "goto", "fill", "fill", "fill", "click", "wait_for", "extract_list",
+    ]  # fmt: skip
+    assert stored.workflow.approved_path_templates == ("/", "/results")
+
+
+# --- Review round: links in page text are flagged in the trace --------------------------------
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_button_named_with_a_host_still_discovers_and_the_trace_counts_the_refusal(
+    tmp_path: Path,
+) -> None:
+    site = site_d((("Search flights", "Search at pay.evil.example.com"),))
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_D, site)
+    stored = only(result)
+    click = next(step for step in stored.workflow.steps if isinstance(step, ClickStep))
+    assert [loc.kind for loc in click.locators] == [LocatorKind.TEST_ID]
+    assert "evil" not in stored.workflow.model_dump_json()
+    assert result.trace.locators_flagged >= 1
+    (row,) = world.env.workflows.discoveries(ctx())
+    assert row.locators_flagged == result.trace.locators_flagged
+    assert "evil" not in render_candidate(stored)
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_the_discovered_candidate_shows_its_origin_and_fingerprints_on_the_approval_page(
+    tmp_path: Path,
+) -> None:
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_A, sites.site_a())
+    stored = only(result)
+    shown = world.approvals.show(ctx(), stored.workflow.workflow_id, 1)
+    assert f"origin: found by discovery (trace {result.trace_id})" in shown
+    assert "extract_list FlightOption from test_id" in shown and "fingerprint sha256:" in shown

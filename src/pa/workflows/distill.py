@@ -57,11 +57,11 @@ from pa.workflows.model import (
 )
 from pa.workflows.store import StoredWorkflow, WorkflowStore
 from pa.workflows.trace import (
-    LINKISH,
     DiscoveryTarget,
     ElementOffer,
     LabelKind,
     LabelUsage,
+    is_linkish,
 )
 
 PROMPT_VERSION = "workflow-labeller-v1"  # the card in agents/roles.py names the same version
@@ -147,7 +147,7 @@ def validate_labels(
     used: set[str] = set()
     for item in answer.assignments:
         for text in (item.slot, item.element):
-            if LINKISH.search(text) or "://" in text or "/" in text:
+            if is_linkish(text) or "/" in text:
                 raise PaError(ErrorCategory.VERIFIER_FAILED, "the labeller named a link or host")
         if item.slot not in slots or item.slot in chosen:
             raise PaError(ErrorCategory.VERIFIER_FAILED, "the labeller used an unknown slot")

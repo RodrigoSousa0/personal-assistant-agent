@@ -42,11 +42,27 @@ from pa.workflows.store import StoredWorkflow, WorkflowStore
 WORKFLOW_VERBS = ("list", "show", "approve", "retire")
 
 
+PAGE_TEXT_CHARS = 40
+
+
+def quote_page_text(text: str) -> str:
+    """Page text as the owner sees it: in quotes, capped, and never mistaken for our own words."""
+    shown = text if len(text) <= PAGE_TEXT_CHARS else text[:PAGE_TEXT_CHARS] + "..."
+    return '"' + shown.replace('"', "'") + '"'
+
+
 def _first_locator(ladder: tuple[Locator, ...]) -> str:
+    """The first rung, with the part that came from the page quoted and labelled as such."""
     first = ladder[0]
-    name = f' "{first.name}"' if first.name is not None else ""
+    value = quote_page_text(first.value)
+    if first.name is not None:
+        value += " " + quote_page_text(first.name)
     more = f" (+{len(ladder) - 1} fallback)" if len(ladder) > 1 else ""
-    return f"{first.kind.value} {first.value}{name}{more}"
+    return f"{first.kind.value} {value} [page text]{more}"
+
+
+def _fingerprint(digest: str | None) -> str:
+    return f"fingerprint {digest[:19]}..." if digest else "fingerprint: none (unproven)"
 
 
 def _describe_step(step: object) -> str:
@@ -54,16 +70,20 @@ def _describe_step(step: object) -> str:
         case GotoStep():
             return f"goto {step.host} {step.path_template}"
         case FillStep():
-            return f"fill {step.input_field} into {_first_locator(step.locators)}"
+            target = _first_locator(step.locators)
+            return f"fill {step.input_field} into {target}; {_fingerprint(step.fingerprint)}"
         case SelectStep():
             source = step.input_field or f"constant {step.constant}"
             return f"select {source} in {_first_locator(step.locators)}"
         case ClickStep():
-            return f"click {_first_locator(step.locators)}"
+            return f"click {_first_locator(step.locators)}; {_fingerprint(step.fingerprint)}"
         case WaitForStep() | AssertStep():
-            return f"{step.op} {step.postcondition.kind.value}"
+            return f"{step.op} {step.postcondition.kind.value}; {_fingerprint(step.fingerprint)}"
         case ExtractListStep():
-            return f"extract_list {step.record_type} from {_first_locator(step.container_locators)}"
+            return (
+                f"extract_list {step.record_type} from {_first_locator(step.container_locators)}"
+                f"; {_fingerprint(step.fingerprint)}"
+            )
         case UseStep():
             return f"use {step.sub_workflow_id} version {step.sub_workflow_version}"
         case StopBeforeEffectStep():
@@ -72,8 +92,22 @@ def _describe_step(step: object) -> str:
             return type(step).__name__
 
 
-def render_candidate(stored: StoredWorkflow) -> str:
-    """What the owner sees before approving. Everything approval grants is on this page."""
+def _binding_lines(step: object) -> list[str]:
+    """One line per record field of an extract step: which element feeds it. Two fields of the
+    same shape swapped by a mistaken labelling still validate, so the owner is shown the map."""
+    if not isinstance(step, ExtractListStep):
+        return []
+    lines: list[str] = []
+    for binding in step.fields:
+        where = "the row itself" if not binding.locators else _first_locator(binding.locators)
+        how = f", attribute {binding.attribute}" if binding.attribute else ""
+        lines.append(f"       {binding.field} <- {where}{how}")
+    return lines
+
+
+def render_candidate(stored: StoredWorkflow, origin: str | None = None) -> str:
+    """What the owner sees before approving. Everything approval grants is on this page, and
+    everything that came from the page is quoted and labelled as page text."""
     workflow: Workflow = stored.workflow
     effects = [s.kind.value for s in workflow.steps if isinstance(s, StopBeforeEffectStep)]
     lines = [
@@ -85,9 +119,12 @@ def render_candidate(stored: StoredWorkflow) -> str:
         *(f"  {template}" for template in workflow.approved_path_templates),
         "outbound typed fields: " + (", ".join(workflow.outbound_fields) or "none"),
         "stop_before_effect: " + (", ".join(effects) or "none"),
+        "origin: " + (origin or "authored or unknown"),
         "steps:",
-        *(f"  {index}. {_describe_step(s)}" for index, s in enumerate(workflow.steps, 1)),
     ]
+    for index, step in enumerate(workflow.steps, 1):
+        lines.append(f"  {index}. {_describe_step(step)}")
+        lines.extend(_binding_lines(step))
     if stored.state.value == "candidate":
         lines.append(
             f"approve with: pa workflow approve {workflow.workflow_id} {workflow.version} "
@@ -105,7 +142,7 @@ class WorkflowApprovals:
         stored = self._workflows.get(ctx, workflow_id, version)
         if stored is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "unknown workflow version")
-        return render_candidate(stored)
+        return render_candidate(stored, self._workflows.origin(ctx, workflow_id, version))
 
     def approve(
         self, ctx: TrustedContext, workflow_id: str, version: int, payload_hash: str

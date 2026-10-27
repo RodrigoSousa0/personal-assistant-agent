@@ -69,7 +69,9 @@ _TOKEN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,40}$")
 _TESTID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,59}$")
 # Same shape as the attribute names a FieldBinding accepts.
 _ATTRIBUTE = re.compile(r"^(datetime|value|title|content|data-[a-z0-9]+(-[a-z0-9]+){0,3})$")
-LINKISH = re.compile(r"(https?://\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b)", re.IGNORECASE)
+# Unicode-aware: `\w` takes letters of any script, and the final label must be letters only, so
+# "zürich.ch" and "bücher.example" are hosts while "149.90" and "São Paulo (GRU)" are not.
+LINKISH = re.compile(r"(https?://\S+|\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}\b)", re.IGNORECASE)
 _URL_CHARS = re.compile(r"^[A-Za-z0-9._~-]*$")
 _TEXT_INPUT_TYPES = frozenset({"", "text", "search", "date", "tel"})
 _TEMPLATE_CHECK: TypeAdapter[str] = TypeAdapter(PathTemplate)
@@ -154,6 +156,8 @@ class DiscoveryTrace(Record):
     rows_seen: NonNegativeInt = 0
     rows_valid: NonNegativeInt = 0
     rows_dropped: NonNegativeInt = 0
+    # Elements and locator values refused because page text looked like a link or host.
+    locators_flagged: NonNegativeInt = 0
     region_fingerprint: Sha256 | None = None
 
     @property
@@ -263,9 +267,44 @@ def _classes(node: Node) -> tuple[str, ...]:
     return tuple(token for token in node.attrs.get("class", "").split() if _TOKEN.match(token))
 
 
-def _testid(node: Node) -> str | None:
+def is_linkish(text: str) -> bool:
+    """Whether text is, or contains, a URL or a host name. Compatibility-normalised first, so a
+    decomposed (NFD) or full-width spelling is not a way round the test."""
+    flat = unicodedata.normalize("NFKC", text)
+    return "://" in flat or LINKISH.search(flat) is not None
+
+
+class _Flags:
+    """What an analysis refused because page text looked like a link or host, counted once per
+    element and kind. The count reaches the trace: a refusal is never silent."""
+
+    def __init__(self) -> None:
+        self._seen: set[tuple[int, str]] = set()
+
+    def note(self, node: Node, kind: str) -> None:
+        self._seen.add((id(node), kind))
+
+    @property
+    def count(self) -> int:
+        return len(self._seen)
+
+
+def _testid(node: Node, flags: _Flags) -> str | None:
     value = node.attrs.get("data-testid", "")
+    if value and is_linkish(value):
+        flags.note(node, "testid")
+        return None
     return value if _TESTID.match(value) else None
+
+
+def _linkish_attribute(node: Node, flags: _Flags) -> bool:
+    """An element whose test id, id, name or class looks like a link or host is not offered."""
+    raw = [node.attrs.get(name, "") for name in ("data-testid", "id", "name")]
+    raw.extend(node.attrs.get("class", "").split())
+    if any(item and is_linkish(item) for item in raw):
+        flags.note(node, "attribute")
+        return True
+    return False
 
 
 def _hidden(node: Node) -> bool:
@@ -291,11 +330,26 @@ def sanitize_sample(text: str) -> str:
     """What a page may say to the labeller: control and separator characters gone, links and
     host names replaced, capped. It is still page text, which is why the labeller is quarantined."""
     flat = "".join(" " if unicodedata.category(char)[0] == "C" else char for char in text)
-    flat = " ".join(flat.replace("|", "/").split())
+    flat = " ".join(unicodedata.normalize("NFKC", flat).replace("|", "/").split())
     return LINKISH.sub("<link>", flat)[:SAMPLE_CHARS]
 
 
-def _locator(kind: LocatorKind, value: str, name: str | None = None) -> Locator | None:
+def _locator(
+    kind: LocatorKind,
+    value: str,
+    name: str | None = None,
+    *,
+    flags: _Flags,
+    node: Node,
+) -> Locator | None:
+    """A locator, or None when its value is not a plain locator value. A value that looks like a
+    link or host is flagged, never stored: the owner approves what is stored."""
+    # A css selector is `tag.class`, which reads like a host; its parts were checked as tokens.
+    if kind is not LocatorKind.CSS and (
+        is_linkish(value) or (name is not None and is_linkish(name))
+    ):
+        flags.note(node, f"locator_{kind.value}")
+        return None
     try:
         return Locator(kind=kind, value=value, name=name)
     except ValidationError:
@@ -363,9 +417,9 @@ class ElementOffer:
         """One prompt line. Every part is a name code chose or a sanitised sample."""
         shape = self.tag + "".join(f".{name}" for name in self.classes[:2])
         parts = [self.element_id, shape]
-        if self.testid is not None:
+        if self.testid is not None and not is_linkish(self.testid):
             parts.append(f"testid={self.testid}")
-        if self.parent is not None:
+        if self.parent is not None and not is_linkish(self.parent):
             parts.append(f"in {self.parent}")
         parts.append("text" if self.attribute is None else f"attribute {self.attribute}")
         parts.append(self.sample)
@@ -377,12 +431,16 @@ class ResultsAnalysis:
     row_ladder: tuple[Locator, ...]
     row_count: int
     offers: tuple[ElementOffer, ...]
+    flagged: int = 0  # elements and locator values refused because they looked like a link
 
 
-def _leaf_sources(row: Node) -> list[tuple[Node, str | None, str]]:
-    """(element, attribute or None for text, raw value), in document order."""
+def _leaf_sources(row: Node, flags: _Flags) -> list[tuple[Node, str | None, str]]:
+    """(element, attribute or None for text, raw value), in document order. An element whose
+    attributes look like a link or host is skipped."""
     found: list[tuple[Node, str | None, str]] = []
     for node in row.walk():
+        if node is not row and _linkish_attribute(node, flags):
+            continue
         for name, value in node.attrs.items():
             if name != "data-testid" and _ATTRIBUTE.fullmatch(name):
                 stripped = value.strip()
@@ -395,17 +453,17 @@ def _leaf_sources(row: Node) -> list[tuple[Node, str | None, str]]:
     return found
 
 
-def _leaf_ladder(row: Node, node: Node) -> tuple[Locator, ...]:
+def _leaf_ladder(row: Node, node: Node, flags: _Flags) -> tuple[Locator, ...]:
     """Ways to find `node` among the descendants of its row, each matching it alone."""
     if node is row:
         return ()
     rungs: list[Locator] = []
-    testid = _testid(node)
+    testid = _testid(node, flags)
     if (
         testid is not None
-        and sum(1 for n in row.walk() if n is not row and _testid(n) == testid) == 1
+        and sum(1 for n in row.walk() if n is not row and _testid(n, flags) == testid) == 1
     ):
-        found = _locator(LocatorKind.TEST_ID, testid)
+        found = _locator(LocatorKind.TEST_ID, testid, flags=flags, node=node)
         if found is not None:
             rungs.append(found)
     chains: list[list[_Compound]] = [[_Compound(node.tag, cls)] for cls in _classes(node)]
@@ -416,17 +474,17 @@ def _leaf_ladder(row: Node, node: Node) -> tuple[Locator, ...]:
     for chain in chains:
         hits = _select(row, chain)
         if len(hits) == 1 and hits[0] is node:
-            found = _locator(LocatorKind.CSS, _css(chain))
+            found = _locator(LocatorKind.CSS, _css(chain), flags=flags, node=node)
             if found is not None:
                 rungs.append(found)
                 break  # a ladder holds each kind once: the first selector that finds it alone
     return tuple(rungs)
 
 
-def _row_offers(row: Node, *, with_ladders: bool) -> list[ElementOffer]:
+def _row_offers(row: Node, *, with_ladders: bool, flags: _Flags) -> list[ElementOffer]:
     offers: list[ElementOffer] = []
-    for node, attribute, value in _leaf_sources(row):
-        ladder = _leaf_ladder(row, node) if with_ladders else ()
+    for node, attribute, value in _leaf_sources(row, flags):
+        ladder = _leaf_ladder(row, node, flags) if with_ladders else ()
         if with_ladders and node is not row and not ladder:
             continue  # nothing stable to find it by: not offered
         parent = node.parent
@@ -439,7 +497,7 @@ def _row_offers(row: Node, *, with_ladders: bool) -> list[ElementOffer]:
                 element_id=f"o{len(offers) + 1}",
                 tag=node.tag,
                 classes=_classes(node),
-                testid=_testid(node),
+                testid=_testid(node, flags),
                 parent=parent_hint,
                 source="text" if attribute is None else "attribute",
                 attribute=attribute,
@@ -470,14 +528,14 @@ def _row_groups(root: Node) -> list[list[Node]]:
     return groups
 
 
-def _row_ladder(root: Node, rows: list[Node]) -> tuple[Locator, ...]:
+def _row_ladder(root: Node, rows: list[Node], flags: _Flags) -> tuple[Locator, ...]:
     wanted = {id(row) for row in rows}
     first = rows[0]
     rungs: list[Locator] = []
-    testid = _testid(first)
+    testid = _testid(first, flags)
     if testid is not None:
-        hits = [node for node in root.walk() if _testid(node) == testid]
-        found = _locator(LocatorKind.TEST_ID, testid)
+        hits = [node for node in root.walk() if _testid(node, _Flags()) == testid]
+        found = _locator(LocatorKind.TEST_ID, testid, flags=flags, node=first)
         if found is not None and {id(node) for node in hits} == wanted:
             rungs.append(found)
     chains: list[list[_Compound]] = [[_Compound(first.tag, cls)] for cls in _classes(first)]
@@ -494,7 +552,7 @@ def _row_ladder(root: Node, rows: list[Node]) -> tuple[Locator, ...]:
         cursor = cursor.parent
     for chain in chains:
         if {id(node) for node in _select(root, chain)} == wanted:
-            found = _locator(LocatorKind.CSS, _css(chain))
+            found = _locator(LocatorKind.CSS, _css(chain), flags=flags, node=first)
             if found is not None:
                 rungs.append(found)
                 break  # likewise: one css rung, the first selector that finds exactly the rows
@@ -506,7 +564,7 @@ def analyse_results(root: Node) -> ResultsAnalysis | None:
     `ambiguous`: discovery does not guess which one the owner meant."""
     best: list[tuple[tuple[int, int], list[Node]]] = []
     for rows in _row_groups(root):
-        size = len(_row_offers(rows[0], with_ladders=False))
+        size = len(_row_offers(rows[0], with_ladders=False, flags=_Flags()))
         if size >= MIN_ROW_OFFERS:
             best.append(((size, len(rows)), rows))
     if not best:
@@ -515,13 +573,16 @@ def analyse_results(root: Node) -> ResultsAnalysis | None:
     if len(best) > 1 and best[0][0] == best[1][0]:
         raise PaError(ErrorCategory.AMBIGUOUS, "the page has two equally likely result regions")
     rows = best[0][1]
-    ladder = _row_ladder(root, rows)
+    flags = _Flags()
+    ladder = _row_ladder(root, rows, flags)
     if not ladder:
-        raise PaError(ErrorCategory.AMBIGUOUS, "the result rows have no stable locator")
+        raise PaError(
+            ErrorCategory.AMBIGUOUS,
+            f"the result rows have no stable locator ({flags.count} refused as links)",
+        )
+    offers = tuple(_row_offers(rows[0], with_ladders=True, flags=flags))
     return ResultsAnalysis(
-        row_ladder=ladder,
-        row_count=len(rows),
-        offers=tuple(_row_offers(rows[0], with_ladders=True)),
+        row_ladder=ladder, row_count=len(rows), offers=offers, flagged=flags.count
     )
 
 
@@ -533,6 +594,14 @@ class FormAnalysis:
     method: str  # lower-case; discovery refuses anything but "get"
     inputs: tuple[ElementOffer, ...]
     submit_ladder: tuple[Locator, ...]
+    # Names of the controls whose values the form itself puts in a GET URL: the text inputs it
+    # takes and its selects. Hidden inputs are not among them.
+    control_names: tuple[str, ...] = ()
+    flagged: int = 0
+
+
+# A control that would send the search somewhere or some way the form does not say.
+_REDIRECTING = ("formmethod", "formaction", "formtarget", "target")
 
 
 def _text_inputs(form: Node) -> list[Node]:
@@ -560,6 +629,29 @@ def _input_label(root: Node, node: Node) -> str:
     return node.attrs.get("aria-label", "") or node.attrs.get("placeholder", "")
 
 
+def _is_submit(node: Node) -> bool:
+    kind = node.attrs.get("type", "").lower()
+    return (node.tag == "button" and (kind or "submit") == "submit") or (
+        node.tag == "input" and kind in {"submit", "image"}
+    )
+
+
+def _refuse_redirecting_submission(root: Node, form: Node) -> None:
+    """A GET search form is submitted by the form as written. A form or button that overrides
+    the method, the action or the target, or a submit button tied to a form by `form=`, is how a
+    page makes a submission the owner did not see; discovery refuses all of them."""
+    for node in (form, *(n for n in root.walk() if _is_submit(n))):
+        if any(name in node.attrs for name in _REDIRECTING):
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "the search form overrides how it is submitted"
+            )
+    for node in root.walk():
+        if _is_submit(node) and "form" in node.attrs:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "a submit button is tied to a form by attribute"
+            )
+
+
 def analyse_form(root: Node) -> FormAnalysis | None:
     """The one search form on a page: its text inputs as offers and its single submit button."""
     forms = [f for f in root.walk() if f.tag == "form" and not _hidden(f) and _text_inputs(f)]
@@ -568,15 +660,21 @@ def analyse_form(root: Node) -> FormAnalysis | None:
     if len(forms) > 1:
         raise PaError(ErrorCategory.AMBIGUOUS, "the page has more than one search form")
     form = forms[0]
+    _refuse_redirecting_submission(root, form)
+    flags = _Flags()
     offers: list[ElementOffer] = []
     for node in _text_inputs(form):
+        if _linkish_attribute(node, flags):
+            continue
         label = _input_label(root, node)
         rungs = [
             found
             for found in (
-                _locator(LocatorKind.LABEL, label) if label else None,
-                _locator(LocatorKind.TEST_ID, _testid(node) or ""),
-                _locator(LocatorKind.CSS, f"input#{node.attrs.get('id', '')}")
+                _locator(LocatorKind.LABEL, label, flags=flags, node=node) if label else None,
+                _locator(LocatorKind.TEST_ID, _testid(node, flags) or "", flags=flags, node=node),
+                _locator(
+                    LocatorKind.CSS, f"input#{node.attrs.get('id', '')}", flags=flags, node=node
+                )
                 if _TOKEN.match(node.attrs.get("id", ""))
                 else None,
             )
@@ -589,7 +687,7 @@ def analyse_form(root: Node) -> FormAnalysis | None:
                 element_id=f"i{len(offers) + 1}",
                 tag="input",
                 classes=(),
-                testid=_testid(node),
+                testid=_testid(node, flags),
                 parent=None,
                 source="text",
                 attribute=None,
@@ -597,12 +695,7 @@ def analyse_form(root: Node) -> FormAnalysis | None:
                 ladder=tuple(rungs),
             )
         )
-    submits = [
-        node
-        for node in form.walk()
-        if (node.tag == "button" and node.attrs.get("type", "submit").lower() == "submit")
-        or (node.tag == "input" and node.attrs.get("type", "").lower() == "submit")
-    ]
+    submits = [node for node in form.walk() if _is_submit(node)]
     if len(submits) != 1:
         raise PaError(ErrorCategory.AMBIGUOUS, "the search form needs exactly one submit button")
     button = submits[0]
@@ -611,18 +704,30 @@ def analyse_form(root: Node) -> FormAnalysis | None:
     submit_rungs = [
         found
         for found in (
-            _locator(LocatorKind.ROLE, "button", name) if name else None,
-            _locator(LocatorKind.TEST_ID, _testid(button) or ""),
-            _locator(LocatorKind.CSS, f"{button.tag}.{classes[0]}") if classes else None,
+            _locator(LocatorKind.ROLE, "button", name, flags=flags, node=button) if name else None,
+            _locator(LocatorKind.TEST_ID, _testid(button, flags) or "", flags=flags, node=button),
+            _locator(LocatorKind.CSS, f"{button.tag}.{classes[0]}", flags=flags, node=button)
+            if classes
+            else None,
         )
         if found is not None
     ]
     if not offers or not submit_rungs:
-        raise PaError(ErrorCategory.AMBIGUOUS, "the search form has no stable locators")
+        raise PaError(
+            ErrorCategory.AMBIGUOUS,
+            f"the search form has no stable locators ({flags.count} refused as links)",
+        )
+    controls = [
+        node.attrs.get("name", "")
+        for node in form.walk()
+        if (node in _text_inputs(form) or node.tag == "select") and not _hidden(node)
+    ]
     return FormAnalysis(
         method=form.attrs.get("method", "get").strip().lower() or "get",
         inputs=tuple(offers),
         submit_ladder=tuple(submit_rungs),
+        control_names=tuple(name for name in controls if _URL_CHARS.match(name) and name),
+        flagged=flags.count,
     )
 
 
@@ -630,7 +735,10 @@ def analyse_form(root: Node) -> FormAnalysis | None:
 
 
 def infer_route_template(
-    location: str, values: Mapping[str, str], required: frozenset[str]
+    location: str,
+    values: Mapping[str, str],
+    required: frozenset[str],
+    control_names: frozenset[str],
 ) -> str | None:
     """A path template over typed fields for a location that encodes them, or None.
 
@@ -638,7 +746,10 @@ def infer_route_template(
     exactly one typed identity value becomes that field's placeholder; a value that equals two
     (the same airport twice) makes the whole inference ambiguous and gives None, as does a
     literal that is not plain URL text, or a route that leaves a field the form took out of the
-    URL (it would not reproduce the click path). Code decides; no model is involved.
+    URL (it would not reproduce the click path). A typed value may become a placeholder only in a
+    query parameter the form's own controls name (`control_names`): a value that merely equals a
+    typed one in another parameter or in the path (`?ref=2026-12-20`, `/BRU/`) is not something the
+    form sent, so there is no inference and the click path stays. Code decides; no model.
     """
     parts = urlsplit(location)
     by_value: dict[str, list[str]] = {}
@@ -646,9 +757,9 @@ def infer_route_template(
         if name in IDENTITY_FIELDS:
             by_value.setdefault(value, []).append(name)
 
-    def piece(text: str) -> str | None:
+    def piece(text: str, *, typed_allowed: bool) -> str | None:
         names = by_value.get(text, [])
-        if len(names) > 1:
+        if len(names) > 1 or (names and not typed_allowed):
             return None
         if names:
             return "{" + names[0] + "}"
@@ -656,7 +767,7 @@ def infer_route_template(
 
     path_pieces: list[str] = []
     for segment in (unquote(part) for part in parts.path.split("/")):
-        item = piece(segment) if segment else ""
+        item = piece(segment, typed_allowed=False) if segment else ""
         if item is None:
             return None
         path_pieces.append(item)
@@ -666,7 +777,7 @@ def infer_route_template(
         return None
     query_pieces: list[str] = []
     for key, value in pairs:
-        item = piece(value)
+        item = piece(value, typed_allowed=key in control_names)
         if not key or not _URL_CHARS.match(key) or item is None:
             return None
         query_pieces.append(item)

@@ -162,6 +162,7 @@ class WorkflowLadder:
             *,
             records: tuple[FlightOption, ...] = (),
             candidate: StoredWorkflow | None = None,
+            derived_from: StoredWorkflow | None = None,
             failure: Failure | None = None,
         ) -> LadderOutcome:
             elapsed = int((time.perf_counter() - began) * 1000)
@@ -198,6 +199,8 @@ class WorkflowLadder:
                     candidate_workflow_id=candidate.workflow.workflow_id if candidate else None,
                     candidate_version=candidate.workflow.version if candidate else None,
                     candidate_hash=candidate.payload_hash if candidate else None,
+                    derived_from_id=derived_from.workflow.workflow_id if derived_from else None,
+                    derived_from_version=derived_from.workflow.version if derived_from else None,
                     model_calls=state.calls,
                     input_tokens=state.input_tokens,
                     output_tokens=state.output_tokens,
@@ -217,9 +220,12 @@ class WorkflowLadder:
 
         # 2. re-parameterise a related workflow of another site
         tried.append(Rung.REPARAMETERISE)
-        candidate = self._reparameterise(ctx, request, target)
-        if candidate is not None:
-            return await finish(LadderOutcomeKind.CANDIDATE_CREATED, candidate=candidate)
+        derived = self._reparameterise(ctx, request, target)
+        if derived is not None:
+            candidate, source = derived
+            return await finish(
+                LadderOutcomeKind.CANDIDATE_CREATED, candidate=candidate, derived_from=source
+            )
 
         # 3. a registered source
         tried.append(Rung.REGISTERED_SOURCE)
@@ -290,7 +296,8 @@ class WorkflowLadder:
 
     def _reparameterise(
         self, ctx: TrustedContext, request: LadderRequest, target: DiscoveryTarget
-    ) -> StoredWorkflow | None:
+    ) -> tuple[StoredWorkflow, StoredWorkflow] | None:
+        """The new candidate and the approved workflow it was copied from."""
         hits = self._memory.search(
             ctx, task_family=request.task_family, site_key=None, phrase=request.phrase
         )
@@ -304,7 +311,7 @@ class WorkflowLadder:
             draft = reparameterise(related.workflow, target)
             if draft is not None:
                 stored, _ = save_next_version(self._workflows, ctx, draft)
-                return stored
+                return stored, related
         return None
 
 

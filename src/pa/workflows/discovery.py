@@ -52,6 +52,7 @@ from pa.workflows.distill import (
 from pa.workflows.interpreter import read_row
 from pa.workflows.model import (
     FLIGHT_FIELDS,
+    MAX_RECORDS,
     ClickStep,
     FieldBinding,
     FillStep,
@@ -115,6 +116,8 @@ class _State:
     rows_seen: int = 0
     rows_valid: int = 0
     rows_dropped: int = 0
+    flagged_form: int = 0  # locator values refused as links, on the form
+    flagged_results: int = 0  # and on the result region
     region_fingerprint: str | None = None
 
     def log_request(self, request: Request) -> None:
@@ -207,6 +210,7 @@ class DiscoveryRunner:
             rows_seen=state.rows_seen,
             rows_valid=state.rows_valid,
             rows_dropped=state.rows_dropped,
+            locators_flagged=state.flagged_form + state.flagged_results,
             region_fingerprint=state.region_fingerprint,
         )
         trace_id = new_id("wftrace")
@@ -268,20 +272,24 @@ class DiscoveryRunner:
                 state.expected_blocked += 1
         fills: tuple[FillStep, ...] = ()
         submit: ClickStep | None = None
+        controls: frozenset[str] = frozenset()
         if analysis is None:
-            analysis, fills, submit = await self._form_path(page, browser, values, state, labeller)
+            analysis, fills, submit, controls = await self._form_path(
+                page, browser, values, state, labeller
+            )
+        state.flagged_results = analysis.flagged
         rows, ladder, fingerprint = await self._region(page, browser, analysis, state)
         labels = await labeller.label(
             LabelKind.RECORDS, tuple(sorted(FLIGHT_FIELDS)), analysis.offers
         )
         bindings = bindings_from_labels(labels, analysis.offers)
-        await self._check_bindings(page, rows, bindings, browser, state)
+        await self._check_bindings(page, rows, bindings, browser, state, values)
         state.add("extract_list", "region", fingerprint=fingerprint, **_ladder_fields(ladder))
         final = urlsplit(page.url)
         location = final.path + (f"?{final.query}" if final.query else "")
         if route is None and submit is not None:
             template = infer_route_template(
-                location, values, frozenset(s.input_field for s in fills)
+                location, values, frozenset(s.input_field for s in fills), controls
             )
             if template is not None and await self._verified_route(
                 page, browser, values, state, template, analysis, ladder, fingerprint
@@ -331,7 +339,7 @@ class DiscoveryRunner:
         values: dict[str, str],
         state: _State,
         labeller: Labeller,
-    ) -> tuple[ResultsAnalysis, tuple[FillStep, ...], ClickStep]:
+    ) -> tuple[ResultsAnalysis, tuple[FillStep, ...], ClickStep, frozenset[str]]:
         target = state.target
         with fail_after(browser.active_timeout_seconds):
             if not await self._goto(page, browser, state, target.host, target.entry_path, {}):
@@ -340,6 +348,7 @@ class DiscoveryRunner:
             form = analyse_form(await self._root(page, browser))
         if form is None:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the entry page has no search form")
+        state.flagged_form = form.flagged
         if form.method != "get":
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "discovery submits only GET search forms"
@@ -380,7 +389,7 @@ class DiscoveryRunner:
             found = await self._analysis(page, browser, wait=True)
         if found is None:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the search showed no results")
-        return found, tuple(fills), submit
+        return found, tuple(fills), submit, frozenset(form.control_names)
 
     async def _region(
         self, page: Page, browser: FixtureBrowser, analysis: ResultsAnalysis, state: _State
@@ -410,25 +419,50 @@ class DiscoveryRunner:
         bindings: tuple[FieldBinding, ...],
         browser: FixtureBrowser,
         state: _State,
+        values: dict[str, str],
     ) -> None:
         """Read every row with the labelled bindings, the way replay will, and require records.
-        A labeller that picked the wrong element gives rows that do not validate."""
-        valid = dropped = 0
+
+        A labeller that picked the wrong element gives rows that do not validate, and one that
+        swapped two fields of the same shape gives rows that do but are about the wrong trip: so
+        at least one valid row must run between the typed airports, and rows that are invalid or
+        about another trip may be at most a quarter of the page."""
+        valid = matching = dropped = 0
         with fail_after(browser.active_timeout_seconds):
             total = await rows.count()
-            if total > 16:
+            state.rows_seen = total  # recorded before any refusal, so the trace says how many
+            if total > MAX_RECORDS:
                 raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "too many result rows")
             for index in range(total):
                 raw, _ = await read_row(rows.nth(index), bindings, browser.step_timeout_ms)
                 try:
-                    build_flight_option(raw, observed_at=self._clock.now(), page_url=page.url)
-                    valid += 1
+                    option = build_flight_option(
+                        raw, observed_at=self._clock.now(), page_url=page.url
+                    )
                 except (ValueError, ValidationError, ArithmeticError):
                     dropped += 1
-        state.rows_seen, state.rows_valid, state.rows_dropped = total, valid, dropped
+                    continue
+                valid += 1
+                if option.departure_airport == values.get(
+                    "departure_airport", option.departure_airport
+                ) and option.arrival_airport == values.get(
+                    "arrival_airport", option.arrival_airport
+                ):
+                    matching += 1
+        state.rows_valid, state.rows_dropped = valid, dropped
         if valid == 0:
             raise PaError(
                 ErrorCategory.VERIFIER_FAILED, "the labelled elements give no valid flight record"
+            )
+        if matching == 0:
+            raise PaError(
+                ErrorCategory.VERIFIER_FAILED,
+                "no row runs between the requested airports: the labelling swapped fields",
+            )
+        if (total - matching) * 4 > total:
+            raise PaError(
+                ErrorCategory.VERIFIER_FAILED,
+                "too many rows are invalid or about another trip to trust the labelling",
             )
 
     async def _verified_route(

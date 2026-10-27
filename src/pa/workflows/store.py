@@ -88,6 +88,7 @@ class StoredDiscovery:
     hosts_json: str
     request_count: int
     non_get_requests: int
+    locators_flagged: int
     labeller_calls: int
     input_tokens: int
     output_tokens: int
@@ -160,10 +161,22 @@ class WorkflowStore:
                 raise PaError(ErrorCategory.VERIFIER_FAILED, "approval names a different payload")
             if stored.state is not WorkflowState.CANDIDATE:
                 raise PaError(ErrorCategory.STALE_REVISION, "only a candidate can be approved")
+            newest = conn.execute(
+                "SELECT max(version) FROM workflows WHERE owner_id = ? AND workflow_id = ?"
+                " AND approved_at IS NOT NULL",
+                (ctx.owner_id, workflow_id),
+            ).fetchone()[0]
+            if newest is not None and version < newest:
+                # Approving an older candidate would roll the workflow back past a version the
+                # owner already approved; a rollback is a new candidate, not a stale approval.
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, "a newer version of this workflow was approved"
+                )
             conn.execute(
                 "UPDATE workflows SET state = 'retired', retired_at = ? WHERE owner_id = ?"
-                " AND workflow_id = ? AND state = 'approved'",
-                (now, ctx.owner_id, workflow_id),
+                " AND workflow_id = ? AND (state = 'approved' OR (state = 'candidate'"
+                " AND version < ?))",
+                (now, ctx.owner_id, workflow_id, version),
             )
             conn.execute(
                 "UPDATE workflows SET state = 'approved', approved_at = ? WHERE owner_id = ?"
@@ -324,10 +337,11 @@ class WorkflowStore:
             conn.execute(
                 "INSERT INTO workflow_discovery_traces (owner_id, trace_id, site_key, task_family,"
                 " host, route_kind, outcome, failure_category, trace_hash, steps_json, hosts_json,"
-                " request_count, non_get_requests, labeller_calls, input_tokens, output_tokens,"
-                " elapsed_ms, candidate_workflow_id, candidate_version, candidate_hash,"
+                " request_count, non_get_requests, locators_flagged, labeller_calls, input_tokens,"
+                " output_tokens, elapsed_ms, candidate_workflow_id, candidate_version,"
+                " candidate_hash,"
                 " started_at, finished_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     ctx.owner_id,
                     record.trace_id,
@@ -342,6 +356,7 @@ class WorkflowStore:
                     canonical_json(trace.hosts_contacted).decode("utf-8"),
                     trace.request_count,
                     trace.non_get_requests,
+                    trace.locators_flagged,
                     record.labeller_calls,
                     record.input_tokens,
                     record.output_tokens,
@@ -378,9 +393,11 @@ class WorkflowStore:
                 "INSERT INTO workflow_ladder_requests (owner_id, request_id, task_family, site_key,"
                 " phrase_hash, phrase_length, search_hash, rungs_tried, final_rung, outcome,"
                 " failure_category, workflow_id, workflow_version, candidate_workflow_id,"
-                " candidate_version, candidate_hash, model_calls, input_tokens, output_tokens,"
+                " candidate_version, candidate_hash, derived_from_id, derived_from_version,"
+                " model_calls, input_tokens, output_tokens,"
                 " elapsed_ms, records_returned, started_at, finished_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                " ?, ?)",
                 (
                     ctx.owner_id,
                     record.request_id,
@@ -398,6 +415,8 @@ class WorkflowStore:
                     record.candidate_workflow_id,
                     record.candidate_version,
                     record.candidate_hash,
+                    record.derived_from_id,
+                    record.derived_from_version,
                     record.model_calls,
                     record.input_tokens,
                     record.output_tokens,
@@ -407,6 +426,30 @@ class WorkflowStore:
                     to_text(record.finished_at),
                 ),
             )
+
+    def origin(self, ctx: TrustedContext, workflow_id: str, version: int) -> str | None:
+        """Where a version came from, for the approval page: a rung 2 re-parameterisation (with
+        its source), or a discovery. None for a hand-authored or older version."""
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            derived = conn.execute(
+                "SELECT derived_from_id, derived_from_version FROM workflow_ladder_requests"
+                " WHERE owner_id = ? AND candidate_workflow_id = ? AND candidate_version = ?"
+                " AND derived_from_id IS NOT NULL ORDER BY started_at, rowid LIMIT 1",
+                (ctx.owner_id, workflow_id, version),
+            ).fetchone()
+            if derived is not None:
+                return (
+                    f"reparameterised from {derived[0]} version {derived[1]}, "
+                    "not yet tested on this site"
+                )
+            traced = conn.execute(
+                "SELECT trace_id FROM workflow_discovery_traces WHERE owner_id = ?"
+                " AND candidate_workflow_id = ? AND candidate_version = ?"
+                " ORDER BY started_at, rowid LIMIT 1",
+                (ctx.owner_id, workflow_id, version),
+            ).fetchone()
+        return None if traced is None else f"found by discovery (trace {traced[0]})"
 
     def ladder_requests(self, ctx: TrustedContext) -> tuple[LadderRecord, ...]:
         _require_trusted(ctx)
@@ -478,6 +521,8 @@ def _ladder_from_row(row: sqlite3.Row) -> LadderRecord:
         candidate_workflow_id=row["candidate_workflow_id"],
         candidate_version=row["candidate_version"],
         candidate_hash=row["candidate_hash"],
+        derived_from_id=row["derived_from_id"],
+        derived_from_version=row["derived_from_version"],
         model_calls=row["model_calls"],
         input_tokens=row["input_tokens"],
         output_tokens=row["output_tokens"],

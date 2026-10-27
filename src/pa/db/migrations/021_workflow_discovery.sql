@@ -31,6 +31,7 @@ CREATE TABLE workflow_discovery_traces (
     hosts_json            TEXT NOT NULL CHECK (length(CAST(hosts_json AS BLOB)) <= 4096),
     request_count         INTEGER NOT NULL CHECK (request_count >= 0),
     non_get_requests      INTEGER NOT NULL CHECK (non_get_requests >= 0),
+    locators_flagged      INTEGER NOT NULL DEFAULT 0 CHECK (locators_flagged >= 0),
     labeller_calls        INTEGER NOT NULL CHECK (labeller_calls BETWEEN 0 AND 3),
     input_tokens          INTEGER NOT NULL CHECK (input_tokens >= 0),
     output_tokens         INTEGER NOT NULL CHECK (output_tokens >= 0),
@@ -81,6 +82,9 @@ CREATE TABLE workflow_ladder_requests (
     candidate_version     INTEGER,
     candidate_hash        TEXT CHECK (candidate_hash IS NULL
         OR (candidate_hash GLOB 'sha256:*' AND length(candidate_hash) = 71)),
+    -- Rung 2 only: the approved workflow the candidate was re-parameterised from.
+    derived_from_id       TEXT,
+    derived_from_version  INTEGER,
     model_calls           INTEGER NOT NULL CHECK (model_calls >= 0),
     input_tokens          INTEGER NOT NULL CHECK (input_tokens >= 0),
     output_tokens         INTEGER NOT NULL CHECK (output_tokens >= 0),
@@ -93,6 +97,10 @@ CREATE TABLE workflow_ladder_requests (
         REFERENCES workflows (owner_id, workflow_id, version),
     FOREIGN KEY (owner_id, candidate_workflow_id, candidate_version)
         REFERENCES workflows (owner_id, workflow_id, version),
+    FOREIGN KEY (owner_id, derived_from_id, derived_from_version)
+        REFERENCES workflows (owner_id, workflow_id, version),
+    CHECK ((derived_from_id IS NULL) = (derived_from_version IS NULL)),
+    CHECK (derived_from_id IS NULL OR final_rung = 'reparameterise'),
     CHECK ((outcome = 'failed') = (failure_category IS NOT NULL)),
     CHECK ((workflow_id IS NULL) = (workflow_version IS NULL)),
     CHECK ((candidate_workflow_id IS NULL) = (candidate_version IS NULL)),

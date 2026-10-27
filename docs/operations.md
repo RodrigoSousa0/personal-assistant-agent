@@ -387,7 +387,7 @@ therefore taken from the documented response convention, with defensive parsing:
   owner's choice. Discovery opens a registered fixture site, records what it did, and distils an
   inactive candidate workflow. Nothing runs until the owner approves that candidate by its exact
   payload hash; after that the same request is replayed with no model call.
-- **Read-only.** Discovery uses its own browser profile and only GETs to the registered host. It
+- **Read-only.** Discovery refuses a form or submit button with `formmethod`, `formaction`, `formtarget` or `target`, and a submit button tied to a form by `form=`. It requires at least one valid row between the typed airports and at most a quarter of rows invalid or about another trip, and at most 16 rows. Discovery uses its own browser profile and only GETs to the registered host. It
   refuses a search form whose method is not GET, and fails with `permission_denied` on any other
   host, popup, download, script request or tab that leaves the registered host. Every URL it opens
   is built by code from the registered host and a template over typed fields. The labeller model
@@ -397,6 +397,7 @@ therefore taken from the documented response convention, with defensive parsing:
   encodes them, code infers the template, loads it once more to check that it shows the same
   region, and distils a single `goto`. A site whose results never reach the URL keeps the click
   path (`goto`, `fill`, `click`, `wait_for`, `extract_list`).
+- **Page text is data, and is checked before it is used.** A test ID, class, id, label or button name that looks like a link or host (including internationalised hosts and decomposed spellings) is never stored as a locator and never shown to the labeller; an element carrying such an attribute is not offered. Each refusal is counted in `locators_flagged` on the trace. `pa workflow show` quotes every locator value, caps it at 40 characters and labels it `[page text]`.
 - **The labeller.** It sees a short list of elements that code offered, each with an ID that code
   made up and a capped sample value with links and host names removed. It returns one offered ID
   per slot. It runs with thinking off, no tools and its own budget, at most three calls per
@@ -413,9 +414,8 @@ therefore taken from the documented response convention, with defensive parsing:
 - **Commands.** `pa workflow list|show|approve|retire --db <file> --owner <id>`. `show <id>
   <version>` prints the hosts, path templates, outbound typed fields, any `stop_before_effect`
   step, the steps and the payload hash. `approve <id> <version> <payload_hash>` approves only that
-  hash: a different hash is refused (`verifier_failed`), a version that is no longer a candidate is
-  refused (`stale_revision`), and a changed candidate is a new version with a new hash. Approving
-  a version retires the previous approved one. `retire` removes a workflow from use and from
+  hash. `show` lists, for each record field, the element it is read from (`provider <- test_id "provider" [page text]`), whether each step's page region was fingerprinted (`fingerprint: none (unproven)` otherwise), and where the version came from (a discovery trace, or the workflow a rung 2 candidate was copied from, "not yet tested on this site"). Approval is refused (`stale_revision`) for a version lower than the newest one approved, and approving a version retires every older candidate. A different hash is refused (`verifier_failed`), a version that is no longer a candidate is
+  refused (`stale_revision`), and a changed candidate is a new version with a new hash. `retire` removes a workflow from use and from
   workflow memory.
 - **Workflow memory.** An approved workflow is indexed in the `workflow` corpus as its family's
   everyday words, the site, the typed inputs and a step summary by operation, with no page text.

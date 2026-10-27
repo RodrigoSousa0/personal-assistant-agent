@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -18,8 +19,8 @@ from pa.browser.fixtures.sites import FixtureSite
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.results import ErrorCategory, PaError
 from pa.workflows.ladder import LadderOutcome, LadderRequest, WaitingForDemonstrations
-from pa.workflows.memory import build_query
-from pa.workflows.model import LadderOutcomeKind, Rung, WorkflowState
+from pa.workflows.memory import WorkflowHit, build_query
+from pa.workflows.model import LadderOutcomeKind, Rung, Workflow, WorkflowState
 from tests.integration.test_workflow_discovery import (
     SITE_E_HOST,
     World,
@@ -75,10 +76,10 @@ async def serve(
         )
 
 
-def seed(world: World, *workflows: object) -> None:
+def seed(world: World, *workflows: Workflow) -> None:
     """Approve hand-authored fixture workflows without a browser, through the owner's approval."""
     for workflow in workflows:
-        stored = world.env.workflows.save_candidate(ctx(), workflow)  # type: ignore[arg-type]
+        stored = world.env.workflows.save_candidate(ctx(), workflow)
         world.approvals.approve(
             ctx(), stored.workflow.workflow_id, stored.workflow.version, stored.payload_hash
         )
@@ -129,9 +130,12 @@ def test_a_retired_workflow_is_no_longer_retrieved(tmp_path: Path) -> None:
     """Acceptance 6, second half."""
     world = make_world(tmp_path)
     seed(world, workflow_a())
-    find = lambda: world.memory.search(  # noqa: E731 - a one-line probe used three times
-        ctx(), task_family="flight_search", site_key="site_a", phrase=PHRASES[0]
-    )
+
+    def find() -> tuple[WorkflowHit, ...]:
+        return world.memory.search(
+            ctx(), task_family="flight_search", site_key="site_a", phrase=PHRASES[0]
+        )
+
     assert [h.workflow_id for h in find()] == ["flights_a"]
     world.approvals.retire(ctx(), "flights_a", 1)
     assert find() == ()
@@ -242,14 +246,13 @@ async def test_without_an_owner_started_discovery_the_request_waits_for_the_owne
     tmp_path: Path,
 ) -> None:
     """Rung 4 is a stub that records the wait; rung 5 needs the owner to start it."""
-    world = make_world(tmp_path)
+    demonstrations = WaitingForDemonstrations()
+    world = make_world(tmp_path, demonstrations)
     site = sites.site_a()
     outcome = await serve(world, "site_a", site)
     assert outcome.kind is LadderOutcomeKind.WAITING_FOR_OWNER
     assert outcome.rung is Rung.OWNER_DEMONSTRATION and outcome.model_calls == 0
     assert site.served == [] and site.refused == []  # nothing was opened
-    demonstrations = world.ladder._demonstrations  # pyright: ignore[reportPrivateUsage]
-    assert isinstance(demonstrations, WaitingForDemonstrations)
     assert demonstrations.waiting == [outcome.request_id]
     assert sql(world.env, "SELECT count(*) FROM workflows")[0][0] == 0
 
@@ -274,6 +277,16 @@ async def test_a_related_site_gets_a_candidate_at_rung_two_never_an_approved_wor
     assert clone.workflow.site_key == "site_e" and clone.workflow.approved_hosts == (SITE_E_HOST,)
     assert clone.workflow.workflow_id == "flight_search_site_e"
     assert [step.op for step in clone.workflow.steps] == ["goto", "extract_list"]
+    shown = world.approvals.show(ctx(), clone.workflow.workflow_id, clone.workflow.version)
+    assert (
+        "origin: reparameterised from flight_search_site_a version 1, not yet tested on this site"
+    ) in shown
+    assert "fingerprint: none (unproven)" in shown  # the source's fingerprint was cleared
+    (derived,) = [r for r in world.env.workflows.ladder_requests(ctx()) if r.derived_from_id]
+    assert (derived.derived_from_id, derived.derived_from_version) == (
+        "flight_search_site_a",
+        1,
+    )
     # Not runnable, not retrievable, and not in the approved index until the owner says so.
     assert (
         world.memory.search(
@@ -380,15 +393,14 @@ async def test_first_run_costs_model_calls_and_tokens_the_nth_run_costs_none(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     site_key: str,
-    site_factory: object,
+    site_factory: Callable[[], FixtureSite],
     expected_steps: int,
 ) -> None:
-    make_site = site_factory  # a zero-argument callable returning a fresh FixtureSite
     world = make_world(tmp_path)
-    first = await serve(world, site_key, make_site(), discover=True)  # type: ignore[operator]
+    first = await serve(world, site_key, site_factory(), discover=True)
     assert first.candidate is not None
     approve(world, first.candidate)
-    nth = [await serve(world, site_key, make_site(), phrase=p) for p in PHRASES * 2]  # type: ignore[operator]
+    nth = [await serve(world, site_key, site_factory(), phrase=p) for p in PHRASES * 2]
     assert first.model_calls >= 1 and first.input_tokens > 0
     for outcome in nth:
         assert outcome.kind is LadderOutcomeKind.SERVED and outcome.rung is Rung.REPLAY
