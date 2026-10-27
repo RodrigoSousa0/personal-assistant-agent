@@ -228,6 +228,16 @@ class EventRepository:
             event.owner_id, event.connection_id, event.provider_id, event.revision
         )
 
+    def is_identity_forgotten(
+        self, owner_id: OwnerId, connection_id: ConnectionId, provider_id: str, revision: str
+    ) -> bool:
+        """The same manifest question by key, for an item that has no event to hand (a revision
+        an adapter rejected): was it erased, or was its connection forgotten?"""
+        manifest = self._manifest
+        return manifest is not None and manifest.is_forgotten(
+            owner_id, connection_id, provider_id, revision
+        )
+
     def _refuse_forgotten(self, event: SourceEvent) -> None:
         """Intake check against the external deletion manifest (AD-27 item 8): a revision the
         owner erased, or one from a forgotten connection, is never stored again, whatever

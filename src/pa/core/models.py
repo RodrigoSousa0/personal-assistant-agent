@@ -2288,13 +2288,45 @@ class StagedEvent(Record):
         return self
 
 
+class QuarantineReason(StrEnum):
+    """Why one revision was set aside instead of published (D3.9; AD-27 item 3)."""
+
+    CONFLICTING_CONTENT = "conflicting_content"  # same revision already stored, other content
+    INVALID_ITEM = "invalid_item"  # the adapter or the store could not use the item
+    OVER_SIZE = "over_size"  # the item exceeded a staging limit
+
+
+# An adapter can only report what it saw in the provider's data; a conflict with stored content
+# is found by publication.
+_ADAPTER_REASONS = frozenset({QuarantineReason.INVALID_ITEM, QuarantineReason.OVER_SIZE})
+
+
+class RejectedItem(Record):
+    """An item an adapter could not turn into an event. Identifiers and a reason only: the
+    quarantine stores no body, subject, sender or error text, because messages can echo
+    content."""
+
+    provider_id: Text
+    revision: Text
+    reason: QuarantineReason
+    content_hash: Sha256 | None = None
+
+    @model_validator(mode="after")
+    def _adapter_reason(self) -> Self:
+        if self.reason not in _ADAPTER_REASONS:
+            raise ValueError("an adapter rejects an item as invalid_item or over_size")
+        return self
+
+
 class ProviderPage(Record):
     """One page from an adapter. A middle page names the next page; the last page carries the
-    provider's new sync token instead."""
+    provider's new sync token instead. `rejected` (additive, D3.9) lists items the adapter
+    could not use; they are quarantined and the batch carries on."""
 
     items: Annotated[tuple[StagedEvent, ...], Field(max_length=SYNC_PAGE_MAX_ITEMS)]
     next_page: Text | None = None
     final_token: Text | None = None
+    rejected: Annotated[tuple[RejectedItem, ...], Field(max_length=SYNC_PAGE_MAX_ITEMS)] = ()
 
     @model_validator(mode="after")
     def _one_continuation(self) -> Self:
@@ -2317,3 +2349,41 @@ class PublishReceipt(Record):
     cursor: SourceCursor
     events_new: NonNegativeInt
     events_duplicate: NonNegativeInt
+    quarantined_count: NonNegativeInt = 0  # revisions this batch set aside (D3.9)
+
+
+class QuarantineRecord(Record):
+    """One quarantined revision, content-free. `released_at` is set when a later healthy
+    revision of the same provider object publishes, which closes the gap."""
+
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    connection_generation: NonNegativeInt
+    batch_id: BatchId
+    query_fingerprint: Sha256
+    provider_id: Text
+    revision: Text
+    reason: QuarantineReason
+    error_category: ErrorCategory
+    content_hash: Sha256 | None = None
+    first_seen_at: UtcDatetime
+    last_seen_at: UtcDatetime
+    times_seen: Annotated[StrictInt, Field(ge=1)]
+    released_at: UtcDatetime | None = None
+
+
+class SourceSyncState(Record):
+    """Per-(connection, query) sync health that the `pa run` supervisor schedules from. Counts,
+    categories and timestamps only. `next_due_at` is None when no backoff is pending."""
+
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    query_fingerprint: Sha256
+    last_attempt_at: UtcDatetime | None = None
+    last_success_at: UtcDatetime | None = None
+    last_failure_category: ErrorCategory | None = None
+    consecutive_failures: NonNegativeInt = 0
+    next_due_at: UtcDatetime | None = None
+    quarantined_count: NonNegativeInt = 0
+    oldest_quarantine_at: UtcDatetime | None = None
+    last_published_version: Annotated[StrictInt, Field(ge=1)] | None = None
