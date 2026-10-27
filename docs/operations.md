@@ -526,8 +526,8 @@ without it and shows `owner_channel: failing (<category>)`.
 - **Other writers that bypass the lock:** `pa telegram run`, the owner CLI verbs (`pa inbox`,
   `pa approve`, ...) and `pa backup create` open the database without the instance lock. Do not
   run them against a database `pa run` has open until they take it too.
-- **The wrong-account check** at `pa connect` is in (D3.14, `check_principal`); the check inside
-  consent and inside `set_connection_state` is D2.9's.
+- **The wrong-account check** at `pa connect` and at run time is in (D3.14, see below); the check
+  inside consent and inside `set_connection_state` is D2.9's.
 - **A Windows service or autostart** and a first real run on the owner's machine (owner steps).
 - **Deferred from the re-review:**
   - A provider-name denylist cannot separate roles. A future WhatsApp control chat needs a role
@@ -564,7 +564,7 @@ uv run pa run --owner <owner>
   primary calendar's own ID); that account is the connection's `provider_principal`. A second,
   different account while another is connected is refused (`permission_denied`, no address in the
   text), and so is an account other than the one a consent recorded (`google_principal`, written by
-  D2.9's consent when it lands). A forgotten connection is history: connecting again makes a new
+  D2.9's consent). A forgotten connection is history: connecting again makes a new
   connection with its own ID. WhatsApp: `--list` shows the hashed chats the bridge log saw,
   `--chat <ref>` selects them (stored as hashed references in `whatsapp\selected-chats.json`) and
   the account principal is the sender reference of the owner's own messages in the log (none or
@@ -602,12 +602,36 @@ uv run pa run --owner <owner>
   lines (connections give up room first).
 - **Per-message prune removed.** `OwnerChannelLoop.process` no longer deletes receipts; the
   supervisor's periodic `prune_receipts` is the only prune (its stat still counts what it removes).
-- **Wiring for D2.9.** When D2.9 lands: `pa google consent` passes `expected_principal` from the
-  owner's connections (`run_consent`) and the keyring then holds `google_principal`; `connect`
-  already compares against it. Replace `check_principal` with
-  `google_auth.check_reconsent_principal`, pass `verified_principal` to
-  `set_connection_state` wherever a connection is resumed, and swap the local connection reader
-  for the repository's `list_connections`.
+- **Fixture mode never touches a real provider (review round).** Fixture mode skips the storage
+  gate, so `pa connect gmail|google_calendar|whatsapp` is refused there (`permission_denied`: put
+  `PA_MODE=personal` in `.env` first) and `pa run` registers no real Google client and no WhatsApp
+  slot in fixture mode. A test hands in fakes through `RuntimeSeams` and `OnboardingSeams`; that is
+  the only way to have a source in fixture mode. `PA_TELEGRAM_MINIMAL_REPLIES` is read from `.env`
+  like `Settings` (it was not before).
+- **The account behind the credential (D2.9 wiring).** `pa connect` uses
+  `google_auth.check_reconsent_principal` and `PRINCIPAL_KEY`, reads connections through
+  `list_connections` (both Google providers together: one credential serves both), and resumes a
+  revoked connection through `set_connection_state(verified_principal=...)`. It also records, per
+  connection, a SHA-256 of the refresh token it verified (`google_connected_token:<connection id>`
+  in the keyring). At run time the Google factories build an adapter only while the credential is
+  still that connection's account: `PRINCIPAL_KEY` (what `pa google consent` verified) must name
+  the connection's account, or, when none is recorded, the stored token must be the hashed one.
+  Anything else is `not ready` and nothing is read, so consenting as another account can never
+  ingest its mail under the first account's connection. After a routine re-consent of the *same*
+  account without a recorded principal, run `pa connect` again to re-verify.
+- **Smaller review fixes.** `/status` shows a status file's state only from an allow-list
+  (`starting`, `running`, `stopped`, else `unknown`) and cleans it; `pa connect --db` is checked
+  against the repository like `pa setup`; the linker forgives only `stale_revision`,
+  `invalid_input`, `ambiguous` and `source_unavailable` while confirming an alias, counts them
+  and shows `owner_alias: owner alias not confirmed (...)` among the health lines (any other
+  failure propagates); `pa connect whatsapp --remove <ref>` takes a chat off the selection;
+  `pa telegram run` prunes replay keys at start and after every batch; the selection file and the
+  status file are read up to 64 KB only; `/correct` records against the owner entity `pa setup`
+  made (`build_telegram_channel` looks it up).
+- **Deferred (recorded, not done):** re-publishing a fact when an alias is confirmed after the
+  obligation was linked; connection IDs from a short hash of the account (a random suffix later);
+  splitting `onboarding.py`; a better home for `ProductionLinker`; a `pa forget` command; a
+  text-carrying WhatsApp bridge mode.
 
 ## Connection lifecycle and manifest hardening (D2.9; AD-16, AD-27 item 8)
 

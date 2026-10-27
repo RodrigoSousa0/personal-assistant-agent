@@ -5,6 +5,8 @@ account from a table, and no test reaches a network or the owner's data director
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import shlex
 from collections.abc import Iterator
@@ -17,16 +19,21 @@ import httpx
 import pytest
 
 from pa.actions.approvals import ApprovalService
-from pa.app import build_parser
+from pa.app import RuntimeSeams, _runtime_parts, build_parser
 from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
 from pa.channel.owner_router import OwnerChannelConfig
 from pa.channel.telegram import (
     BINDING_KEY,
     TOKEN_KEY,
     TelegramBinding,
+    TelegramEnvironment,
+    TelegramSettings,
+    run_telegram_command,
     telegram_connection_id,
 )
-from pa.connectors.google_auth import GRANTED_SCOPES_KEY
+from pa.connectors.fake_calendar import FakeCalendarApi
+from pa.connectors.fake_gmail import FakeGmailApi
+from pa.connectors.google_auth import GRANTED_SCOPES_KEY, PRINCIPAL_KEY, check_reconsent_principal
 from pa.connectors.neonize_bridge import (
     BridgeLog,
     IdHasher,
@@ -43,8 +50,16 @@ from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
     AnchorProvenance,
+    Connection,
     ConnectionState,
     EventKind,
+    EvidenceRef,
+    LinkIntent,
+    LinkOutcome,
+    LinkResult,
+    ObligationKind,
+    ObligationLinkCommand,
+    ObligationState,
     OwnerCommand,
     OwnerCommandKind,
     RevisionAuthority,
@@ -52,21 +67,37 @@ from pa.core.models import (
     SourceEvent,
     TemporalAnchor,
     TemporalPrecision,
+    TimeWindow,
     TrustedChannel,
     issue_trusted_context,
 )
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.db.store import open_store
 from pa.memory.feedback import FeedbackService
 from pa.ops.backup import instance_lock
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import KEY_SECRET_NAME
-from pa.ops.onboarding import OnboardingSeams, check_principal, run_onboarding_command
-from pa.ops.run_status import read_run_view, status_file_path
-from pa.ops.runtime import RuntimeHealth, database_path
+from pa.ops.onboarding import (
+    ALIAS_FAILURES,
+    OnboardingSeams,
+    ProductionLinker,
+    connect_provider,
+    run_onboarding_command,
+)
+from pa.ops.run_status import MAX_STATUS_BYTES, read_run_status, read_run_view, status_file_path
+from pa.ops.runtime import STATUS_FILE_SUFFIX, RuntimeHealth, database_path
 from pa.ops.secrets import SecretStore
-from pa.ops.sources import GOOGLE_SECRETS, SELECTION_FILE_NAME
-from tests.integration.telegram_support import BOT_ID, TOKEN, USER_ID, memory_secrets
+from pa.ops.sources import (
+    GOOGLE_SECRETS,
+    MAX_SELECTION_BYTES,
+    SELECTION_FILE_NAME,
+    TOKEN_HASH_PREFIX,
+    ChatSelection,
+    GoogleApis,
+    google_account_matches,
+)
+from tests.integration.telegram_support import BOT_ID, TOKEN, USER_ID, FakeTelegram, memory_secrets
 from tests.integration.test_run_supervisor import guard
 
 OWNER = OwnerId("owner_onboard")
@@ -138,6 +169,7 @@ def make_rig(
         secrets=store,
         principals=principals,
         clock=clock,
+        synthetic=True,
         guard=None if guard_encrypted is None else guard(tmp_path, encrypted=guard_encrypted),
     )
     return Rig(settings, store, principals, clock, seams)
@@ -300,7 +332,7 @@ def test_connect_refuses_an_account_other_than_the_one_consent_recorded(rig: Rig
     """D2.9 records the consenting account beside the credential; a connect that finds another
     account behind the credential is refused even when no connection exists yet."""
     set_up(rig)
-    rig.secrets.set("google_principal", OTHER_MAILBOX)
+    rig.secrets.set(PRINCIPAL_KEY, OTHER_MAILBOX)
 
     code, out = rig.run("connect", "gmail")
 
@@ -309,11 +341,11 @@ def test_connect_refuses_an_account_other_than_the_one_consent_recorded(rig: Rig
 
 
 def test_the_principal_check_ignores_case_and_refuses_a_stranger() -> None:
-    check_principal("Owner@Example.test", " owner@example.TEST ")
+    check_reconsent_principal("Owner@Example.test", " owner@example.TEST ")
     with pytest.raises(PaError):
-        check_principal("owner@example.test", "other@example.test")
+        check_reconsent_principal("owner@example.test", "other@example.test")
     with pytest.raises(PaError):
-        check_principal("", "owner@example.test")  # an empty record proves nothing
+        check_reconsent_principal("", "owner@example.test")  # an empty record proves nothing
 
 
 def test_a_forgotten_connection_is_history_and_a_new_one_gets_its_own_id(rig: Rig) -> None:
@@ -524,6 +556,7 @@ def test_the_real_source_registry_builds_adapters_only_from_the_keyring_and_call
             google=HttpGoogleApis(secrets, transport=httpx.MockTransport(never)),
             holder=StoreHolder(),
             whatsapp_folder=tmp_path / "wa",
+            whatsapp_bridge=lambda: None,
         )
         return registry
 
@@ -537,7 +570,9 @@ def test_the_real_source_registry_builds_adapters_only_from_the_keyring_and_call
             generation=1,
         )
 
-    ready = registry_for(consented())
+    verified = consented()
+    verified.set(PRINCIPAL_KEY, MAILBOX)  # the account `pa google consent` verified
+    ready = registry_for(verified)
     assert isinstance(ready.build(connection("gmail")), GmailAdapter)
     assert isinstance(ready.build(connection("google_calendar")), CalendarAdapter)
     assert ready.build(connection("whatsapp")) is None  # no bridge, no selection, no store
@@ -840,3 +875,495 @@ def test_the_setup_guide_covers_the_steps_the_brief_names() -> None:
         "%localappdata%",
     ):
         assert needle in text, needle
+
+
+# --- B1: a real provider never connects, or runs, in fixture mode -----------------------------
+
+
+@pytest.mark.parametrize("provider", ["gmail", "google_calendar", "whatsapp"])
+def test_fixture_mode_refuses_to_connect_a_real_provider(tmp_path: Path, provider: str) -> None:
+    rig = make_rig(tmp_path)
+    set_up(rig)
+    rig.seams.synthetic = False  # no test seam: this is what a missed PA_MODE=personal looks like
+
+    code, out = rig.run("connect", provider)
+
+    assert code == 1 and "PA_MODE=personal" in out and "fixture mode" in out
+    assert rows(rig.db, "SELECT COUNT(*) FROM connections") == [(0,)]
+    assert rig.principals.asked == []  # Google was never asked
+    if provider == "whatsapp":
+        assert rig.run("connect", "whatsapp", "--list")[0] == 1  # not even to list the log
+
+
+def test_personal_mode_connects_a_real_provider_after_the_storage_gate(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, guard_encrypted=True)
+    rig.seams.synthetic = False
+    set_up(rig)
+
+    code, out = rig.run("connect", "gmail")
+
+    assert code == 0, out
+    assert rows(rig.db, "SELECT provider FROM connections") == [("gmail",)]
+
+
+def real_registry_state(
+    tmp_path: Path, mode: RuntimeMode, google: GoogleApis | None = None
+) -> dict[str, bool]:
+    parts, _ = _runtime_parts(
+        make_settings(tmp_path, mode),
+        OWNER,
+        RuntimeSeams(secrets=consented(), clock=VirtualClock(START), google=google),
+    )
+    return {p: parts.registry.configured(p) for p in ("gmail", "google_calendar", "whatsapp")}
+
+
+def test_pa_run_registers_no_real_provider_factory_in_fixture_mode(tmp_path: Path) -> None:
+    state = real_registry_state(tmp_path, RuntimeMode.FIXTURE)
+
+    assert state == {"gmail": False, "google_calendar": False, "whatsapp": False}
+
+
+def test_pa_run_registers_the_real_factories_in_personal_mode(tmp_path: Path) -> None:
+    state = real_registry_state(tmp_path, RuntimeMode.PERSONAL)
+
+    assert state == {"gmail": True, "google_calendar": True, "whatsapp": True}
+
+
+def test_a_fake_provider_handed_in_by_a_test_is_the_one_way_to_a_fixture_source(
+    tmp_path: Path,
+) -> None:
+    class Fakes:
+        def gmail(self) -> FakeGmailApi:
+            return FakeGmailApi()
+
+        def calendar(self) -> FakeCalendarApi:
+            return FakeCalendarApi()
+
+    state = real_registry_state(tmp_path, RuntimeMode.FIXTURE, Fakes())
+
+    assert state == {"gmail": True, "google_calendar": True, "whatsapp": False}
+
+
+# --- B2: PA_TELEGRAM_MINIMAL_REPLIES is read from .env, and every guide variable is read -------
+
+
+def test_the_minimal_replies_setting_is_read_from_the_dotenv_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PA_TELEGRAM_MINIMAL_REPLIES", raising=False)
+    assert TelegramSettings().telegram_minimal_replies is False
+    (tmp_path / ".env").write_text("PA_TELEGRAM_MINIMAL_REPLIES=true\n", encoding="utf-8")
+
+    assert TelegramSettings().telegram_minimal_replies is True
+    monkeypatch.setenv("PA_TELEGRAM_MINIMAL_REPLIES", "false")  # the environment still wins
+    assert TelegramSettings().telegram_minimal_replies is False
+
+
+def test_every_pa_variable_the_guide_names_is_read_from_the_environment_and_dotenv() -> None:
+    read: set[str] = set()
+    for cls in (Settings, TelegramSettings):
+        config = cls.model_config
+        assert config.get("env_file") == ".env", cls  # the guide says: put it in .env
+        prefix = str(config.get("env_prefix", ""))
+        read |= {(prefix + name).upper() for name in cls.model_fields}
+    named = set(re.findall(r"\bPA_[A-Z][A-Z_]*\b", guide_text()))
+
+    assert {"PA_MODE", "PA_RUN_OWNER", "PA_DATA_DIR", "PA_TELEGRAM_MINIMAL_REPLIES"} <= named
+    assert named <= read, sorted(named - read)
+
+
+# --- P1: the credential must still be the connection's account ---------------------------------
+
+
+def test_a_connection_records_which_credential_was_verified_for_it(rig: Rig) -> None:
+    set_up(rig)
+    rig.run("connect", "gmail")
+    (connection_id,) = rows(rig.db, "SELECT connection_id FROM connections")[0]
+
+    stored = rig.secrets.get(TOKEN_HASH_PREFIX + str(connection_id))
+
+    assert stored is not None and len(stored) == 64
+    assert "synthetic" not in stored  # a hash, never the token
+
+
+def make_connection(provider: str = "gmail", principal: str = MAILBOX) -> Connection:
+    return Connection(
+        connection_id=ConnectionId(f"conn_{provider}_check"),
+        owner_id=OWNER,
+        provider=provider,
+        provider_principal=principal,
+        state=ConnectionState.ACTIVE,
+        generation=1,
+    )
+
+
+def test_the_run_time_account_check(tmp_path: Path) -> None:
+    connection = make_connection()
+    # Nothing recorded for the connection: nobody verified this credential for it.
+    assert google_account_matches(consented(), connection) is False
+
+    # The account `pa google consent` verified is the authority, compared without case.
+    verified = consented()
+    verified.set(PRINCIPAL_KEY, MAILBOX.upper())
+    assert google_account_matches(verified, connection) is True
+    verified.set(PRINCIPAL_KEY, OTHER_MAILBOX)  # re-consented as another account
+    assert google_account_matches(verified, connection) is False
+
+    # Without it, the credential must be the one `pa connect` hashed.
+    from pa.ops.sources import record_connected_credential
+
+    plain = consented()
+    record_connected_credential(plain, connection)
+    assert google_account_matches(plain, connection) is True
+    plain.set("google_refresh_token", "another-account-token")
+    assert google_account_matches(plain, connection) is False
+
+
+def test_connecting_a_calendar_for_another_account_is_refused_while_gmail_is_connected(
+    rig: Rig,
+) -> None:
+    """One Google credential serves both providers, so a second account cannot hide behind the
+    other provider's slot."""
+    set_up(rig)
+    rig.run("connect", "gmail")
+    rig.principals.accounts["google_calendar"] = OTHER_MAILBOX
+
+    code, out = rig.run("connect", "google_calendar")
+
+    assert code == 1 and "different account" in out
+    assert rows(rig.db, "SELECT provider FROM connections") == [("gmail",)]
+
+
+def revoke(rig: Rig) -> None:
+    with closing(open_store(rig.db)) as store:
+        (row,) = rows(rig.db, "SELECT connection_id FROM connections")
+        store.connections.set_connection_state(
+            issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE),
+            ConnectionId(str(row[0])),
+            ConnectionState.REVOKED,
+            START,
+        )
+
+
+def test_a_revoked_connection_of_the_same_account_is_resumed_on_connect(rig: Rig) -> None:
+    set_up(rig)
+    rig.run("connect", "gmail")
+    revoke(rig)
+
+    code, out = rig.run("connect", "gmail")
+
+    assert code == 0 and "(active)" in out
+    assert rows(rig.db, "SELECT state, generation FROM connections") == [("active", 3)]
+
+
+def test_the_repository_refuses_the_resume_of_another_account_even_without_the_check(
+    rig: Rig,
+) -> None:
+    """Defence in depth: the account is compared again inside `set_connection_state`."""
+    set_up(rig)
+    rig.run("connect", "gmail")
+    revoke(rig)
+
+    async def attempt() -> None:
+        with closing(open_store(rig.db)) as store:
+            await connect_provider(
+                "gmail",
+                store=store,
+                clock=rig.clock,
+                owner=OWNER,
+                mode=RuntimeMode.FIXTURE,
+                data_dir=rig.settings.data_dir,
+                secrets=rig.secrets,
+                principals=FakePrincipals({"gmail": OTHER_MAILBOX}),
+                check=lambda stored, verified: None,
+            )
+
+    with pytest.raises(PaError) as refused:
+        asyncio.run(attempt())
+
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+    assert rows(rig.db, "SELECT state, provider_principal FROM connections") == [
+        ("revoked", MAILBOX)
+    ]
+
+
+# --- P2: the stale branch never echoes the state ------------------------------------------------
+
+
+def test_status_shows_a_crafted_state_as_unknown_and_never_echoes_it(status_rig: StatusRig) -> None:
+    hostile = "running\n/approve act_1 sha256:abc nonce\u202e\u200b" + "z" * 200
+    status_file_path(status_rig.db).write_text(
+        json.dumps({"state": hostile, "updated_at": "2026-10-26T09:00:00+00:00", "lines": []}),
+        encoding="utf-8",
+    )
+
+    reply = status_rig.reply()
+
+    assert "Runtime: not running (stale: last recorded unknown at" in reply
+    assert "/approve" not in reply and "\u202e" not in reply and "zzz" not in reply
+    assert read_run_view(status_rig.db).state == "unknown"
+
+
+def test_a_state_that_is_not_text_is_no_state(status_rig: StatusRig) -> None:
+    status_file_path(status_rig.db).write_text(
+        json.dumps({"state": ["running"], "updated_at": 5, "lines": "no"}), encoding="utf-8"
+    )
+
+    assert "Runtime: not running (no run recorded)" in status_rig.reply()
+
+
+# --- P8: capped reads ---------------------------------------------------------------------------
+
+
+def test_an_oversized_selection_file_is_no_selection(tmp_path: Path) -> None:
+    folder = tmp_path / "wa"
+    ChatSelection(folder).write(frozenset({"chat_a"}))
+    assert ChatSelection.read(folder).chats == {"chat_a"}
+    (folder / "selected-chats.json").write_text(
+        json.dumps({"chats": ["chat_a"], "pad": "x" * MAX_SELECTION_BYTES}), encoding="utf-8"
+    )
+
+    assert ChatSelection.read(folder).chats == frozenset()
+
+
+def test_an_oversized_status_file_is_not_read(tmp_path: Path) -> None:
+    db = tmp_path / "pa.db"
+    path = db.with_name(db.name + STATUS_FILE_SUFFIX)
+    path.write_text(json.dumps({"state": "running", "lines": []}), encoding="utf-8")
+    assert read_run_status(db) is not None
+    path.write_text(
+        json.dumps({"state": "running", "pad": "x" * MAX_STATUS_BYTES}), encoding="utf-8"
+    )
+
+    assert read_run_status(db) is None
+
+
+# --- P4: connect checks the database path too ---------------------------------------------------
+
+
+def test_connect_refuses_a_database_inside_the_repository(rig: Rig) -> None:
+    inside = REPO_ROOT / "_never_created_by_a_test" / "pa.db"
+
+    code, out = rig.run("connect", "gmail", "--db", str(inside))
+
+    assert code == 1 and "repository" in out
+    assert not inside.parent.exists()
+    assert rig.principals.asked == []
+
+
+# --- P5: the linker narrows what it forgives, and says so ----------------------------------------
+
+
+class Publisher:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def create_or_link(self, ctx: object, command: ObligationLinkCommand) -> LinkResult:
+        self.calls += 1
+        return LinkResult(outcome=LinkOutcome.NO_MATCH)
+
+
+def a_command(connection_id: ConnectionId) -> ObligationLinkCommand:
+    return ObligationLinkCommand(
+        owner_id=OWNER,
+        connection_id=connection_id,
+        resource_id="thr_1",
+        window_id="win_1",
+        intent=LinkIntent.UPSERT,
+        kind=ObligationKind.DEADLINE,
+        state=ObligationState.ACTIVE,
+        tentative=False,
+        title="Synthetic task",
+        due=TimeWindow(uncertain=True),
+        evidence=(
+            EvidenceRef(
+                source_event_id=EventId("evt_1"),
+                revision="1",
+                provider_id="m1",
+                span_start=0,
+                span_end=1,
+                observed_at=START,
+            ),
+        ),
+        requested_at=START,
+    )
+
+
+@pytest.fixture
+def linker_rig(rig: Rig) -> Iterator[tuple[ProductionLinker, Publisher, ConnectionId]]:
+    set_up(rig)
+    rig.run("connect", "gmail")
+    store = open_store(rig.db)
+    cid = ConnectionId(str(rows(rig.db, "SELECT connection_id FROM connections")[0][0]))
+    linker = ProductionLinker(store, rig.clock, OWNER, RuntimeMode.FIXTURE)
+    publisher = Publisher()
+    linker._publishers[MAILBOX.lower()] = publisher  # type: ignore[assignment]  # pyright: ignore[reportAttributeAccessIssue] - a stand-in publisher
+    yield linker, publisher, cid
+    store.close()
+
+
+def fail_with(monkeypatch: pytest.MonkeyPatch, category: ErrorCategory) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PaError(category, "synthetic failure that names mail.owner@example.test")
+
+    monkeypatch.setattr("pa.ops.onboarding.ensure_owner_alias", refuse)
+
+
+def test_an_expected_alias_failure_never_blocks_the_obligation_and_is_counted(
+    linker_rig: tuple[ProductionLinker, Publisher, ConnectionId], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    linker, publisher, cid = linker_rig
+    fail_with(monkeypatch, ErrorCategory.STALE_REVISION)
+    cx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+
+    linker.create_or_link(cx, a_command(cid))
+    linker.create_or_link(cx, a_command(cid))
+
+    assert publisher.calls == 2  # the obligation went on
+    note = linker.issue()
+    assert note == "owner alias not confirmed (stale_revision x2); temporal facts wait"
+    assert "example.test" not in (note or "")  # no identifier, no message text
+
+
+def test_an_unexpected_alias_failure_propagates(
+    linker_rig: tuple[ProductionLinker, Publisher, ConnectionId], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    linker, publisher, cid = linker_rig
+    fail_with(monkeypatch, ErrorCategory.PERMISSION_DENIED)  # a refused context is a bug
+    cx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+
+    with pytest.raises(PaError) as raised:
+        linker.create_or_link(cx, a_command(cid))
+
+    assert raised.value.category is ErrorCategory.PERMISSION_DENIED
+    assert publisher.calls == 0
+    assert ErrorCategory.PERMISSION_DENIED not in ALIAS_FAILURES
+
+
+def test_the_alias_note_clears_once_the_alias_is_confirmed(
+    linker_rig: tuple[ProductionLinker, Publisher, ConnectionId],
+    monkeypatch: pytest.MonkeyPatch,
+    rig: Rig,
+) -> None:
+    linker, _, cid = linker_rig
+    cx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+    fail_with(monkeypatch, ErrorCategory.INVALID_INPUT)
+    linker.create_or_link(cx, a_command(cid))
+    assert linker.issue() is not None
+    monkeypatch.undo()
+
+    seed_owner_event(rig, MAILBOX.lower())
+    linker.create_or_link(cx, a_command(cid))
+
+    assert linker.issue() is None
+
+
+# --- P6: deselecting a WhatsApp chat ---------------------------------------------------------
+
+
+def test_a_whatsapp_chat_can_be_taken_off_the_selection(rig: Rig) -> None:
+    set_up(rig)
+    seed_bridge_log(rig)
+    rig.run("connect", "whatsapp", "--chat", short_ref(FAMILY_CHAT), "--chat", short_ref(WORK_CHAT))
+    selection = whatsapp_dir(rig.settings.data_dir) / SELECTION_FILE_NAME
+    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == sorted(
+        [FAMILY_CHAT, WORK_CHAT]
+    )
+
+    code, out = rig.run("connect", "whatsapp", "--remove", short_ref(WORK_CHAT))
+
+    assert code == 0 and "1 chat(s) selected" in out
+    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == [FAMILY_CHAT]
+    assert rig.run("connect", "whatsapp", "--remove", "chat_000000000000")[0] == 1
+    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == [FAMILY_CHAT]
+    assert rig.run("connect", "whatsapp", "--remove", short_ref(FAMILY_CHAT))[0] == 0
+    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == []
+
+
+def test_remove_is_whatsapp_only(rig: Rig) -> None:
+    set_up(rig)
+
+    assert rig.run("connect", "gmail", "--remove", "chat_x")[0] == 1
+
+
+# --- P3: the standalone Telegram runner prunes ----------------------------------------------
+
+
+def test_the_standalone_telegram_runner_prunes_at_start_and_after_every_batch(
+    rig: Rig, tmp_path: Path
+) -> None:
+    set_up(rig)
+    rig.secrets.set(TOKEN_KEY, TOKEN)
+    rig.secrets.set(BINDING_KEY, TelegramBinding(USER_ID, USER_ID, BOT_ID).to_json())
+    assert rig.run("connect", "telegram")[0] == 0
+    old = to_text(rig.clock.now() - timedelta(days=31))
+
+    def seed(key: str) -> None:
+        with closing(open_store(rig.db)) as store, store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO owner_command_receipts (owner_id, message_key, recorded_at)"
+                " VALUES (?, ?, ?)",
+                (OWNER, key, old),
+            )
+
+    seed("old_before_start")
+    fake = FakeTelegram()
+    polls: list[int] = []
+    at_first_poll: list[str] = []  # recorded here: an assertion inside the hook is retried
+    at_second_poll: list[str] = []
+
+    def on_poll(_: FakeTelegram) -> None:
+        polls.append(len(polls))
+        if polls[-1] == 0:
+            at_first_poll.extend(
+                str(r[0]) for r in rows(rig.db, "SELECT message_key FROM owner_command_receipts")
+            )
+            seed("old_during_first_batch")  # something stale appears while the runner is up
+        else:
+            at_second_poll.extend(
+                str(r[0]) for r in rows(rig.db, "SELECT message_key FROM owner_command_receipts")
+            )
+            raise KeyboardInterrupt
+
+    fake.on_poll = on_poll
+    env = TelegramEnvironment(
+        data_dir=rig.settings.data_dir,
+        mode=RuntimeMode.FIXTURE,
+        secrets=rig.secrets,
+        transport=fake.transport(),
+        clock=rig.clock,
+        sleep=lambda _: None,
+    )
+    args = build_parser().parse_args(
+        ["telegram", "run", "--db", str(rig.db), "--owner", str(OWNER)]
+    )
+    lines: list[str] = []
+
+    assert run_telegram_command(args, lines.append, env) == 0
+
+    assert len(polls) == 2, lines
+    assert at_first_poll == []  # pruned at start, before the first poll
+    assert at_second_poll == []  # pruned after the first batch
+    assert rows(rig.db, "SELECT COUNT(*) FROM owner_command_receipts") == [(0,)]
+
+
+# --- P7: the guide ----------------------------------------------------------------------------
+
+
+def test_the_guide_sets_personal_mode_before_any_connect_and_before_doctor() -> None:
+    text = guide_text()
+
+    assert "only synthetic data" not in text  # fixture mode is no place for real accounts
+    first_connect = text.index("uv run pa connect")
+    assert text.index("PA_MODE=personal") < first_connect
+    assert "before any `pa connect`" in text
+    assert text.index("PA_MODE=personal") < text.index("uv run pa doctor --load")
+
+
+def test_the_guide_names_no_command_that_does_not_exist() -> None:
+    text = guide_text()
+
+    assert "forget the old connection first" not in text
+    assert "pa forget" in text  # said to be missing, with the manual way out
+    assert "section 11" in text

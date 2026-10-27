@@ -485,6 +485,10 @@ class RuntimeSeams:
     guard: StorageGuard | None = None
 
 
+def _no_bridge() -> ChatBridge | None:
+    return None
+
+
 def _runtime_parts(
     settings: Settings, owner: OwnerId, seams: RuntimeSeams | None = None
 ) -> tuple[RuntimeParts, Callable[[], Awaitable[None]]]:
@@ -502,7 +506,16 @@ def _runtime_parts(
             data_dir=settings.data_dir, mode=settings.mode, secrets=secrets, clock=clock
         )
     )
-    google = seams.google if seams.google is not None else HttpGoogleApis(secrets, clock=clock)
+    # Fixture mode skips the storage gate, so it never reads a real provider: the real Google
+    # clients and the WhatsApp slot exist only in personal mode. A test hands in fakes through
+    # the seams, which is the one way to have a source in fixture mode.
+    personal = settings.mode is RuntimeMode.PERSONAL
+    google: GoogleApis | None = seams.google
+    if google is None and personal:
+        google = HttpGoogleApis(secrets, clock=clock)
+    bridge = seams.whatsapp_bridge
+    if bridge is None and personal:
+        bridge = _no_bridge  # the slot exists and reports not ready until a bridge does
     models: list[Model] = []
     extra = frozenset(h.strip() for h in settings.run_owner_handles.split(",") if h.strip())
     holder = StoreHolder()
@@ -514,7 +527,7 @@ def _runtime_parts(
         google=google,
         holder=holder,
         whatsapp_folder=whatsapp_dir(settings.data_dir),
-        whatsapp_bridge=seams.whatsapp_bridge or (lambda: None),
+        whatsapp_bridge=bridge,
         clock=clock,
     )
 
@@ -522,7 +535,7 @@ def _runtime_parts(
         model = seams.model() if seams.model is not None else build_agent_model(settings)
         models.append(model)
         linker = ProductionLinker(store, clock, owner, settings.mode)
-        return TriageDeps(model, linker, owner_handles(store, owner) | extra)
+        return TriageDeps(model, linker, owner_handles(store, owner) | extra, linker.issue)
 
     async def close() -> None:
         for model in models:

@@ -37,6 +37,7 @@ from pa.channel.telegram import (
 from pa.connectors.fake_calendar import FakeCalendarApi
 from pa.connectors.fake_gmail import FAKE_BASE_MS, FakeGmailApi
 from pa.connectors.fake_whatsapp import FakeChatBridge
+from pa.connectors.google_auth import PRINCIPAL_KEY
 from pa.connectors.neonize_bridge import whatsapp_dir
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
@@ -192,6 +193,7 @@ def prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -
         secrets=secrets,
         principals=FakePrincipals({"gmail": MAILBOX, "google_calendar": MAILBOX}),
         clock=vt.clock,
+        synthetic=True,
     )
     lines: list[str] = []
     for argv in (
@@ -482,3 +484,98 @@ async def test_whatsapp_without_a_bridge_is_not_ready_not_an_error(
         generation=1,
     )
     assert world.parts.registry.build(telegram) is None  # the control channel has no source slot
+
+
+# --- the owner entity: /correct works once pa setup has run -------------------------------------
+
+
+@pytest.mark.anyio
+async def test_correct_records_against_the_owner_entity_pa_setup_made(world: World) -> None:
+    async with running(world.supervisor):
+        await world.vt.run_for(timedelta(minutes=5))
+        world.say("/correct Please call me Alex in reminders")
+        await world.vt.run_for(timedelta(minutes=2))
+
+        assert any(t.startswith("Correction recorded") for t in world.replies()), world.replies()
+        (entity,) = world.query("SELECT entity_id FROM entities WHERE kind = 'person'")
+        subjects = world.query(
+            "SELECT subject_id FROM fact_slots WHERE predicate = 'preference.owner_correction'"
+        )
+        assert subjects == [(entity[0],)]  # about the owner, not an invented subject
+    await world.close()
+
+
+# --- P1: a credential that is no longer the connection's account is never synced ---------------
+
+
+@pytest.fixture(params=["token_replaced", "consent_recorded_another_account"])
+def reconsented_world(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> World:
+    settings, vt, secrets, seams, lines = prepare(tmp_path, monkeypatch)
+    code = run_onboarding_command(
+        build_parser().parse_args(["connect", "gmail"]), settings, lines.append, seams
+    )
+    assert code == 0, lines
+    if request.param == "token_replaced":
+        secrets.set("google_refresh_token", "another-accounts-refresh-token")
+    else:
+        secrets.set(PRINCIPAL_KEY, "someone.else@example.test")
+    return start_world(settings, vt, secrets, build_mailbox())
+
+
+@pytest.mark.anyio
+async def test_after_a_re_consent_as_another_account_nothing_is_ingested(
+    reconsented_world: World,
+) -> None:
+    world = reconsented_world
+
+    async with running(world.supervisor) as sup:
+        await world.vt.run_for(timedelta(minutes=15))
+        issues = sup.health.status_lines()
+
+    assert any(line.startswith("sync:gmail:1: not ready") for line in issues), issues
+    assert world.gmail.list_calls == [] and world.gmail.get_calls == []  # nobody's mail was read
+    assert world.query("SELECT COUNT(*) FROM source_events") == [(0,)]
+    await world.close()
+
+
+@pytest.fixture
+def same_account_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    settings, vt, secrets, seams, lines = prepare(tmp_path, monkeypatch)
+    parsed = build_parser().parse_args(["connect", "gmail"])
+    assert run_onboarding_command(parsed, settings, lines.append, seams) == 0
+    secrets.set("google_refresh_token", "same-account-after-a-weekly-re-consent")
+    secrets.set(PRINCIPAL_KEY, MAILBOX.upper())  # `pa google consent` verified the same account
+    return start_world(settings, vt, secrets, build_mailbox())
+
+
+@pytest.mark.anyio
+async def test_a_consent_that_recorded_the_same_account_keeps_the_source_ready(
+    same_account_world: World,
+) -> None:
+    world = same_account_world
+
+    async with running(world.supervisor):
+        await world.vt.run_for(timedelta(minutes=15))
+
+    assert world.query("SELECT provider_id FROM source_events ORDER BY seq") == [("m1",), ("m2",)]
+    await world.close()
+
+
+# --- P5: a failing alias confirmation is shown in the health lines, without identifiers -------
+
+
+@pytest.mark.anyio
+async def test_the_linkers_alias_note_reaches_the_health_lines(world: World) -> None:
+    original = world.parts.triage
+    assert original is not None
+    note = "owner alias not confirmed (stale_revision x1); temporal facts wait"
+    world.parts.triage = lambda store: replace(original(store), note=lambda: note)
+
+    async with running(world.supervisor) as sup:
+        await world.vt.run_for(timedelta(minutes=10))
+        lines = sup.health.status_lines()
+
+    assert f"owner_alias: {note}" in lines, lines
+    await world.close()

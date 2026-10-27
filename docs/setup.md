@@ -50,7 +50,29 @@ uv sync --locked --extra whatsapp
 Run every command in this guide from the repository folder: settings are read from a `.env` file
 there.
 
-## 3. The local model
+## 3. Settings
+
+Create a `.env` file in the repository folder (it is git-ignored; copy `.env.example` if you want
+every key). It holds locations and names only, never a token or a password:
+
+```text
+PA_MODE=personal
+PA_RUN_OWNER=<your-owner-id>
+```
+
+**`PA_MODE=personal` must be in `.env` before any `pa connect`.** Without it the assistant runs
+in fixture mode, which skips the storage checks (encryption, access control) and is for
+synthetic data only: `pa connect` refuses Gmail, Calendar and WhatsApp there, and `pa run` reads
+no real provider. Everything below, `pa doctor` included, reads this file.
+
+`<your-owner-id>` is any short name you choose, for example `owner_<your-first-name>`. It is only
+a label inside your own database. The data folder defaults to
+`%LOCALAPPDATA%\personal-assistant-agent`; set `PA_DATA_DIR` only if you want it elsewhere, and
+never inside the repository (the assistant refuses that).
+
+## 4. The local model
+
+With `.env` in place (section 3), the model and the machine can be checked in one go:
 
 ```powershell
 ollama pull qwen3.5:4b
@@ -61,21 +83,6 @@ uv run pa doctor --load
 `pa doctor --load` must end with "environment ready". It checks the Python, the time-zone data, the
 SQLite build, the data folder, that Ollama listens on this machine only, that the model exists with
 an 8192-token context and that it actually runs fully on the GPU.
-
-## 4. Settings
-
-Create a `.env` file in the repository folder (it is git-ignored; copy `.env.example` if you want
-every key). It holds locations and names only, never a token or a password:
-
-```text
-PA_MODE=personal
-PA_RUN_OWNER=<your-owner-id>
-```
-
-`<your-owner-id>` is any short name you choose, for example `owner_<your-first-name>`. It is only
-a label inside your own database. The data folder defaults to
-`%LOCALAPPDATA%\personal-assistant-agent`; set `PA_DATA_DIR` only if you want it elsewhere, and
-never inside the repository (the assistant refuses that).
 
 ## 5. Create your own accounts' keys
 
@@ -121,7 +128,7 @@ Everything here happens in **your** Google Cloud project, in Testing mode.
 Pairing comes after `pa setup`, in section 6, because it registers the chat in your database.
 
 Telegram bot chats are not end-to-end encrypted. If you do not want task titles to pass through
-Telegram, add `PA_TELEGRAM_MINIMAL_REPLIES=true` to `.env`: `/tasks` and `/why` then show IDs,
+Telegram, add `PA_TELEGRAM_MINIMAL_REPLIES=true` to `.env` (the same file as section 3): `/tasks` and `/why` then show IDs,
 states and dates only.
 
 ### 5.3 WhatsApp (optional, read-only linked device)
@@ -174,6 +181,8 @@ ones to read:
 uv run pa connect whatsapp --list
 uv run pa connect whatsapp --chat <chat-ref-from-the-list>
 ```
+
+Take a chat off the selection again with `uv run pa connect whatsapp --remove <chat-ref-from-the-list>`.
 
 Each `connect` prints the connection ID and an **owner alias** state. The alias ties your own
 handle on that source (your mailbox address, your WhatsApp sender reference) to your owner entity,
@@ -233,15 +242,15 @@ uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
 
 | You see | What it means and what to do |
 |---|---|
-| `pa doctor`: `volume_encryption` not verified | Personal mode needs the data folder's volume reported as encrypted. Turn on BitLocker or Windows device encryption, or point `PA_DATA_DIR` at an encrypted volume. Fixture mode (the default) needs none and stores only synthetic data. |
+| `pa doctor`: `volume_encryption` not verified | Personal mode needs the data folder's volume reported as encrypted. Turn on BitLocker or Windows device encryption, or point `PA_DATA_DIR` at an encrypted volume. Fixture mode (the default) runs none of these checks, which is why it refuses real accounts: set `PA_MODE=personal` in `.env` (section 3). |
 | `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `uv run pa doctor`, try again. |
 | `pa run is active; stop it first` | `pa setup` and `pa connect` need the instance lock that `pa run` holds. Press Ctrl-C in its window. |
 | `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |
 | `consent expired or revoked` | Testing-status tokens last about seven days: run `uv run pa google consent`. |
-| `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account, or forget the old connection first. |
+| `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): a `pa forget` command is not built yet. |
 | `/status` shows `Runtime: not running (stale ...)` | Nothing is running. Start `pa run`. If it is running, check that you are talking to the right bot. |
 | `owner_channel: failing (...)` in the status lines | The Telegram poller is down. `409 conflict` means another program is polling the same bot or a webhook is set. Stop the other one. |
-| `not ready: no adapter for gmail yet` | Consent or the client is missing from the Credential Manager: repeat section 5.1. |
+| `not ready: no adapter for gmail yet` | Consent or the client is missing from the Credential Manager (repeat section 5.1), or the stored credential is no longer the one `pa connect` verified for this connection (for example after consenting again). Stop `pa run`, then run `uv run pa connect gmail` again: it asks Google whose credential it is and refuses another account. |
 | Sources show `sync failing (rate_limited ...)` | Google or Telegram is throttling. Nothing to do; it backs off and retries. |
 | The first task never gets a dated fact | The owner alias is still `pending`: send yourself an email (section 6) and wait for the next task. |
 | `/tasks` is empty | The sync runs every few minutes and triage runs after it. Send `/status` to see the last publication time per source. |

@@ -460,7 +460,8 @@ def _runtime_lines(view: RuntimeView) -> list[str]:
         if view.state is None:
             return ["Runtime: not running (no run recorded)"]
         seen = "" if view.updated_at is None else f" at {local_time(view.updated_at)}"
-        return [f"Runtime: not running (stale: last recorded {view.state}{seen})"]
+        state = clean_line(view.state, 20)
+        return [f"Runtime: not running (stale: last recorded {state}{seen})"]
     # Failing components first, then standing notes (a component that is not configured).
     ordered = sorted(view.lines, key=lambda line: ": failing" not in line)
     failing = sum(1 for line in view.lines if ": failing" in line)

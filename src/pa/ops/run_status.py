@@ -36,6 +36,10 @@ __all__ = [
 STATUS_FILE_SUFFIX = ".run-status.json"
 _MAX_LINES = 40  # a damaged file must not become a huge reply
 _MAX_LINE_CHARS = 200
+MAX_STATUS_BYTES = 64 * 1024  # a real file is a few hundred bytes
+# The only states the supervisor writes. Anything else in the file is damage or tampering and is
+# shown as "unknown", never echoed.
+KNOWN_STATES = frozenset({"starting", "running", "stopped"})
 
 
 def status_file_path(db_path: Path) -> Path:
@@ -45,7 +49,11 @@ def status_file_path(db_path: Path) -> Path:
 def read_run_status(db_path: Path) -> dict[str, object] | None:
     """The status file `pa run` keeps beside the database, or None when absent or unreadable."""
     try:
-        data = json.loads(status_file_path(db_path).read_text(encoding="utf-8"))
+        with status_file_path(db_path).open("rb") as stream:
+            raw = stream.read(MAX_STATUS_BYTES + 1)
+        if len(raw) > MAX_STATUS_BYTES:
+            return None
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -87,7 +95,8 @@ def read_run_view(db_path: Path) -> RuntimeView:
     lines: tuple[str, ...] = ()
     if data is not None:
         raw_state = data.get("state")
-        state = raw_state[:20] if isinstance(raw_state, str) else None
+        if isinstance(raw_state, str):
+            state = raw_state if raw_state in KNOWN_STATES else "unknown"
         raw_time = data.get("updated_at")
         if isinstance(raw_time, str):
             try:

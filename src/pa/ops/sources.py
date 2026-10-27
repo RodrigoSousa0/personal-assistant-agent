@@ -27,6 +27,8 @@ text-carrying bridge mode exists; the factory and its tests use the fake bridge.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -44,9 +46,11 @@ from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import (
     CLIENT_ID_KEY,
     CLIENT_SECRET_KEY,
+    PRINCIPAL_KEY,
     REFRESH_TOKEN_KEY,
     GoogleTokenSource,
     build_google_client,
+    check_reconsent_principal,
 )
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, WhatsAppAdapter
 from pa.core.clock import Clock, SystemClock
@@ -61,6 +65,7 @@ from pa.ops.secrets import SecretStore
 __all__ = [
     "GOOGLE_SECRETS",
     "KNOWN_PROVIDERS",
+    "MAX_SELECTION_BYTES",
     "SELECTION_FILE_NAME",
     "ChatSelection",
     "GoogleApis",
@@ -68,6 +73,8 @@ __all__ = [
     "SourceFactory",
     "SourceRegistry",
     "StoreHolder",
+    "google_account_matches",
+    "record_connected_credential",
     "register_real_sources",
     "requires_secrets",
 ]
@@ -77,6 +84,11 @@ __all__ = [
 GOOGLE_SECRETS = (CLIENT_ID_KEY, CLIENT_SECRET_KEY, REFRESH_TOKEN_KEY)
 CALENDAR_ID = "primary"
 SELECTION_FILE_NAME = "selected-chats.json"
+MAX_SELECTION_BYTES = 64 * 1024  # a damaged or hostile file must not be read whole
+# One entry per connection: a SHA-256 of the refresh token that was stored when `pa connect`
+# verified the account. The keyring holds a single Google credential for every connection, so
+# this is how a connection notices that the credential was replaced by another account's.
+TOKEN_HASH_PREFIX = "google_connected_token:"  # noqa: S105  # pragma: allowlist secret  (a keyring name, not a credential)
 
 KNOWN_PROVIDERS = (GMAIL_PROVIDER, CALENDAR_PROVIDER, WHATSAPP_PROVIDER)
 
@@ -210,6 +222,48 @@ class HttpGoogleApis:
             await client.aclose()
 
 
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def record_connected_credential(secrets: SecretStore, connection: Connection) -> None:
+    """Remember which stored credential `pa connect` verified for this connection (a hash)."""
+    token = secrets.get(REFRESH_TOKEN_KEY)
+    if token is not None:
+        secrets.set(TOKEN_HASH_PREFIX + connection.connection_id, _token_digest(token))
+
+
+def google_account_matches(secrets: SecretStore, connection: Connection) -> bool:
+    """Is the stored Google credential still the account this connection was made for?
+
+    The account a consent verified (`PRINCIPAL_KEY`, written by `pa google consent`) is the
+    authority when it exists. Without one, the credential must be the one `pa connect` verified
+    (the recorded hash); a replaced refresh token then reads as "not ready" until the owner runs
+    `pa connect` again, which asks Google who the credential belongs to. Anything missing is a
+    mismatch: a connection is never synced on a credential nobody verified for it."""
+    recorded = secrets.get(PRINCIPAL_KEY)
+    if recorded is not None:
+        try:
+            check_reconsent_principal(connection.provider_principal, recorded)
+        except PaError:
+            return False
+        return True
+    stored = secrets.get(TOKEN_HASH_PREFIX + connection.connection_id)
+    token = secrets.get(REFRESH_TOKEN_KEY)
+    if stored is None or token is None:
+        return False
+    return hmac.compare_digest(stored, _token_digest(token))
+
+
+def verified_account(secrets: SecretStore, factory: SourceFactory) -> SourceFactory:
+    """Wrap a Google factory so it builds only while the credential is the connection's own."""
+
+    def gated(connection: Connection) -> SourceAdapter | None:
+        return factory(connection) if google_account_matches(secrets, connection) else None
+
+    return gated
+
+
 def _gmail_factory(apis: GoogleApis, clock: Clock) -> SourceFactory:
     def build(connection: Connection) -> SourceAdapter | None:
         return GmailAdapter(
@@ -264,7 +318,11 @@ class ChatSelection:
     @classmethod
     def read(cls, folder: Path) -> ChatSelection:
         try:
-            data = json.loads((folder / SELECTION_FILE_NAME).read_text(encoding="utf-8"))
+            with (folder / SELECTION_FILE_NAME).open("rb") as stream:
+                raw_bytes = stream.read(MAX_SELECTION_BYTES + 1)
+            if len(raw_bytes) > MAX_SELECTION_BYTES:
+                return cls(folder)  # too large to be ours: no selection
+            data = json.loads(raw_bytes.decode("utf-8"))
         except (OSError, ValueError):
             return cls(folder)
         raw = data.get("chats") if isinstance(data, dict) else None
@@ -311,23 +369,32 @@ def register_real_sources(
     *,
     owner: OwnerId,
     secrets: SecretStore,
-    google: GoogleApis,
+    google: GoogleApis | None,
     holder: StoreHolder,
     whatsapp_folder: Path,
-    whatsapp_bridge: Callable[[], ChatBridge | None] = lambda: None,
+    whatsapp_bridge: Callable[[], ChatBridge | None] | None = None,
     clock: Clock | None = None,
 ) -> None:
     """Fill the Gmail, Calendar and WhatsApp slots. Gmail and Calendar wait for the keyring
-    (`requires_secrets`); a provider the owner has not connected simply has no connection, so
-    none of this runs for it. The Telegram connection is the control channel and has no slot."""
+    (`requires_secrets`) and for the credential to be the connection's own account
+    (`verified_account`); a provider the owner has not connected simply has no connection, so
+    none of this runs for it. The Telegram connection is the control channel and has no slot.
+
+    `google=None` leaves the Google slots unregistered and `whatsapp_bridge=None` leaves the
+    WhatsApp slot unregistered: fixture mode passes neither, so a real provider can never be read
+    into a database the storage gate has not checked."""
     now = clock or SystemClock()
-    registry.register(
-        GMAIL_PROVIDER, requires_secrets(secrets, GOOGLE_SECRETS, _gmail_factory(google, now))
-    )
-    registry.register(
-        CALENDAR_PROVIDER,
-        requires_secrets(secrets, GOOGLE_SECRETS, _calendar_factory(google, now)),
-    )
-    registry.register(
-        WHATSAPP_PROVIDER, _whatsapp_factory(owner, holder, whatsapp_folder, whatsapp_bridge, now)
-    )
+    if google is not None:
+        for provider, factory in (
+            (GMAIL_PROVIDER, _gmail_factory(google, now)),
+            (CALENDAR_PROVIDER, _calendar_factory(google, now)),
+        ):
+            registry.register(
+                provider,
+                requires_secrets(secrets, GOOGLE_SECRETS, verified_account(secrets, factory)),
+            )
+    if whatsapp_bridge is not None:
+        registry.register(
+            WHATSAPP_PROVIDER,
+            _whatsapp_factory(owner, holder, whatsapp_folder, whatsapp_bridge, now),
+        )

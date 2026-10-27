@@ -189,6 +189,9 @@ class TriageDeps:
     model: Model
     linker: ObligationLinker
     owner_handles: frozenset[str]
+    # A content-free standing note about the linker (for example "owner alias not confirmed"),
+    # shown beside the health lines; None while there is nothing to say.
+    note: Callable[[], str | None] | None = None
 
 
 @dataclass(slots=True)
@@ -852,6 +855,11 @@ class Supervisor:
                 TRIAGE_LEASE,
             )
         self.health.ok("triage")
+        remark = None if deps.note is None else deps.note()
+        if remark is None:
+            self.health.clear("owner_alias")
+        else:
+            self.health.note("owner_alias", remark)
         return 0.0 if (created or admitted or done) else idle
 
     # --- delivery ---------------------------------------------------------------------------

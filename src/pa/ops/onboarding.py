@@ -12,7 +12,8 @@ the owner's own handle on it:
 - *Gmail and Calendar* need `pa google consent` first (no consent: refused). The account is the one
   the provider itself names for the stored credential, never a value the owner types. Connecting a
   different account while another one is connected is refused (D2.9's wrong-account rule); the
-  check lives in `check_principal`, the one seam D2.9's verified-principal API replaces.
+  check is `google_auth.check_reconsent_principal` (D2.9), and a connection that resumes is
+  resumed through `set_connection_state(verified_principal=...)`.
 - *WhatsApp* is read-only and needs `pa whatsapp pair`. `--list` shows the chats the bridge saw by
   hashed reference; `--chat` selects them. The account principal is the sender reference the log
   shows on the owner's own messages (`from_me`), which is what the adapter compares against.
@@ -35,10 +36,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import hashlib
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
@@ -51,7 +51,11 @@ import httpx
 from pa.channel.telegram import load_binding, telegram_connection_id
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.gmail import GMAIL_PROVIDER
-from pa.connectors.google_auth import GRANTED_SCOPES_KEY
+from pa.connectors.google_auth import (
+    GRANTED_SCOPES_KEY,
+    PRINCIPAL_KEY,
+    check_reconsent_principal,
+)
 from pa.connectors.neonize_bridge import BridgeLog, log_path, short_ref, whatsapp_dir
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER
 from pa.core.clock import Clock, SystemClock
@@ -84,7 +88,13 @@ from pa.ops.runtime import (
     open_runtime_store,
 )
 from pa.ops.secrets import SecretStore, open_windows_secret_store
-from pa.ops.sources import GOOGLE_SECRETS, ChatSelection, HttpGoogleApis, SourceRegistry
+from pa.ops.sources import (
+    GOOGLE_SECRETS,
+    ChatSelection,
+    HttpGoogleApis,
+    SourceRegistry,
+    record_connected_credential,
+)
 from pa.ops.storage import StorageGuard, ensure_private_directory
 
 __all__ = [
@@ -95,7 +105,6 @@ __all__ = [
     "ProductionLinker",
     "SetupReport",
     "add_onboarding_subcommands",
-    "check_principal",
     "connect_provider",
     "find_owner_entity",
     "owner_handle_for",
@@ -106,9 +115,10 @@ __all__ = [
 
 CONNECT_PROVIDERS = (GMAIL_PROVIDER, CALENDAR_PROVIDER, WHATSAPP_PROVIDER, "telegram")
 OWNER_ENTITY_NAME = "Owner"
-# What D2.9's consent records beside the stored credential (`google_auth.PRINCIPAL_KEY`). Read here
-# by name so this slice does not depend on that constant before D2.9 merges; absent until then.
-RECORDED_GOOGLE_PRINCIPAL_KEY = "google_principal"
+# The providers that are real accounts: they are connected and read only in personal mode, after
+# the storage gate, and one Google credential in the keyring serves both Google providers.
+REAL_PROVIDERS = (GMAIL_PROVIDER, CALENDAR_PROVIDER, WHATSAPP_PROVIDER)
+GOOGLE_PROVIDERS = (GMAIL_PROVIDER, CALENDAR_PROVIDER)
 _BODY_MAX_CHARS = 16384  # the same bounds `seed_fixture_owner` puts on alias evidence
 _BODY_MAX_BYTES = 65536
 _SCAN_PAGE = 500
@@ -128,15 +138,6 @@ def find_owner_entity(store: Store, ctx: TrustedContext) -> EntityId | None:
             (ctx.owner_id, EntityKind.PERSON.value, OWNER_ENTITY_NAME),
         ).fetchone()
     return None if row is None else EntityId(row["entity_id"])
-
-
-def _connections_of(store: Store, owner: OwnerId, provider: str) -> list[Connection]:
-    with store.db.reader() as conn:
-        rows = conn.execute(
-            "SELECT * FROM connections WHERE owner_id = ? AND provider = ? ORDER BY connection_id",
-            (owner, provider),
-        ).fetchall()
-    return [connection_from_row(row) for row in rows]
 
 
 def owner_handle_for(connection: Connection) -> str | None:
@@ -227,6 +228,18 @@ def ensure_owner_alias(
     return AliasState.CONFIRMED
 
 
+# Why confirming an alias may fail without being a bug: the evidence moved (stale), no longer
+# validates (invalid), two entities claim the handle (ambiguous) or the store could not be read.
+ALIAS_FAILURES = frozenset(
+    {
+        ErrorCategory.STALE_REVISION,
+        ErrorCategory.INVALID_INPUT,
+        ErrorCategory.AMBIGUOUS,
+        ErrorCategory.SOURCE_UNAVAILABLE,
+    }
+)
+
+
 class ProductionLinker:
     """The triage linker of `pa run`: `FactPublishingLinker` with the owner's handle on the
     connection a window came from, instead of the bare `ObligationService` (D3.14 item 4).
@@ -237,7 +250,10 @@ class ProductionLinker:
     linker tries to confirm the alias if evidence has appeared since `pa connect`; the confirmation
     runs under an owner-channel context issued here, because it completes an owner decision made
     at `pa connect` (this handle is this owner's) and the evidence is a transport fact. A failure
-    to confirm never blocks the obligation: it only leaves the fact unpublished."""
+    to confirm for an expected reason (`ALIAS_FAILURES`: the evidence changed, no longer validates,
+    is ambiguous or cannot be read) never blocks the obligation: it leaves the fact unpublished and
+    is counted by category, shown by `issue()` (and so in the health lines) without any identifier.
+    Any other failure, a refused context above all, is a bug and propagates."""
 
     def __init__(self, store: Store, clock: Clock, owner: OwnerId, mode: RuntimeMode) -> None:
         self._store = store
@@ -245,15 +261,29 @@ class ProductionLinker:
         self._plain = ObligationService(store)
         self._publishers: dict[str, FactPublishingLinker] = {}
         self._alias_ctx = issue_trusted_context(owner, TrustedChannel.CLI, mode)
+        self._failures: dict[ErrorCategory, int] = {}
+
+    def issue(self) -> str | None:
+        """A content-free note while the last alias confirmation failed, else None."""
+        if not self._failures:
+            return None
+        counts = ", ".join(f"{c.value} x{n}" for c, n in sorted(self._failures.items()))
+        return f"owner alias not confirmed ({counts}); temporal facts wait"
 
     def create_or_link(self, ctx: TrustedContext, command: ObligationLinkCommand) -> LinkResult:
         connection = self._store.connections.get_connection(ctx, command.connection_id)
         handle = None if connection is None else owner_handle_for(connection)
         if connection is None or handle is None:
             return self._plain.create_or_link(ctx, command)
-        # Evidence that no longer validates leaves the alias unconfirmed, nothing more.
-        with contextlib.suppress(PaError):
-            ensure_owner_alias(self._store, self._clock, self._alias_ctx, connection)
+        try:
+            state = ensure_owner_alias(self._store, self._clock, self._alias_ctx, connection)
+        except PaError as exc:
+            if exc.category not in ALIAS_FAILURES:
+                raise
+            self._failures[exc.category] = self._failures.get(exc.category, 0) + 1
+        else:
+            if state is AliasState.CONFIRMED:
+                self._failures.clear()
         publisher = self._publishers.get(handle)
         if publisher is None:
             publisher = self._publishers[handle] = FactPublishingLinker(
@@ -343,22 +373,14 @@ class GooglePrincipals:
         raise PaError(ErrorCategory.INVALID_INPUT, "this provider has no account to look up")
 
 
-def _same_account(a: str, b: str) -> bool:
-    return bool(a.strip()) and a.strip().casefold() == b.strip().casefold()
-
-
-def check_principal(stored: str, verified: str) -> None:
-    """Refuse an account that is not the one on record (D2.9: a different account never reuses a
-    connection, its cursors or its aliases). The text names no address.
-
-    This is the one place D2.9's verified-principal API takes over: once `run_consent` verifies the
-    account at consent and `set_connection_state(verified_principal=...)` checks it again, this
-    function is replaced by (or delegates to) `google_auth.check_reconsent_principal`."""
-    if not _same_account(stored, verified):
+def check_same_whatsapp_account(stored: str, verified: str) -> None:
+    """The WhatsApp analogue of D2.9's Google check: the account behind a connection never
+    changes. The text names no reference."""
+    if not stored.strip() or stored.strip() != verified.strip():
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            "this is a different account from the one already connected; forget that connection "
-            "and remove its stored credential first, then connect again",
+            "the linked WhatsApp account is a different account from the one already connected; "
+            "forget that connection first (docs/setup.md, section 11), then connect again",
         )
 
 
@@ -403,18 +425,38 @@ def _register(
     check: Callable[[str, str], None],
 ) -> tuple[Connection, bool]:
     """The owner's live connection of `provider` for this account, creating it if there is none.
-    A live connection of another account is refused (`check`); a forgotten one is history."""
-    existing = _connections_of(store, ctx.owner_id, provider)
-    live = [c for c in existing if c.state is not ConnectionState.FORGOTTEN]
-    for connection in live:
-        check(connection.provider_principal, principal)
+
+    A live connection of another account is refused (`check`), across both Google providers
+    because one credential serves both. A forgotten one is history. A revoked connection of the
+    same account is resumed through `set_connection_state(verified_principal=...)`, which
+    compares the account again inside the transaction; a paused one stays paused (that was the
+    owner's choice)."""
+    group = GOOGLE_PROVIDERS if provider in GOOGLE_PROVIDERS else (provider,)
+    everything = [
+        c
+        for peer in group
+        for c in store.connections.list_connections(ctx, provider=peer, include_forgotten=True)
+    ]
+    for connection in everything:
+        if connection.state is not ConnectionState.FORGOTTEN:
+            check(connection.provider_principal, principal)
+    same = [c for c in everything if c.provider == provider]
+    live = [c for c in same if c.state is not ConnectionState.FORGOTTEN]
     if live:
-        return live[0], False
+        found = live[0]
+        if found.state is ConnectionState.REVOKED:
+            found = store.connections.set_connection_state(
+                ctx,
+                found.connection_id,
+                ConnectionState.ACTIVE,
+                now,
+                expected=ConnectionState.REVOKED,
+                verified_principal=principal,
+            )
+        return found, False
     connection = Connection(
         connection_id=ConnectionId(
-            _new_connection_id(
-                provider, ctx.owner_id, principal, {c.connection_id for c in existing}
-            )
+            _new_connection_id(provider, ctx.owner_id, principal, {c.connection_id for c in same})
         ),
         owner_id=ctx.owner_id,
         provider=provider,
@@ -448,10 +490,12 @@ async def _connect_google(
     verified = (await principals.principal(provider)).strip()
     if not verified:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the provider did not name the account")
-    recorded = secrets.get(RECORDED_GOOGLE_PRINCIPAL_KEY)  # written by D2.9's consent, if any
+    recorded = secrets.get(PRINCIPAL_KEY)  # the account `pa google consent` verified
     if recorded is not None:
         check(recorded, verified)
     connection, created = _register(store, ctx, provider, verified, now, check)
+    # From here on `pa run` syncs this connection only while the credential is this one.
+    record_connected_credential(secrets, connection)
     return connection, created, (f"account {_mask(verified)} (named by the provider)",)
 
 
@@ -513,37 +557,52 @@ def _open_bridge_log(data_dir: Path) -> BridgeLog:
     return BridgeLog(path)
 
 
-def _resolve_chats(known: Mapping[str, tuple[bool, int]], wanted: Sequence[str]) -> frozenset[str]:
+def _resolve_chats(
+    known: Iterable[str], wanted: Sequence[str], flag: str = "--chat"
+) -> frozenset[str]:
     chosen: set[str] = set()
+    refs = tuple(known)
     for text in wanted:
         needle = text.strip()
-        matches = [ref for ref in known if needle and (ref == needle or short_ref(ref) == needle)]
+        matches = [ref for ref in refs if needle and (ref == needle or short_ref(ref) == needle)]
         if len(matches) != 1:
             raise PaError(
                 ErrorCategory.INVALID_INPUT if not matches else ErrorCategory.AMBIGUOUS,
-                "a --chat value does not match exactly one chat in the bridge log; "
-                "run pa connect whatsapp --list",
+                f"a {flag} value does not match exactly one chat; run pa connect whatsapp --list",
             )
         chosen.add(matches[0])
     return frozenset(chosen)
 
 
 def _connect_whatsapp(
-    store: Store, ctx: TrustedContext, now: datetime, data_dir: Path, chats: Sequence[str]
+    store: Store,
+    ctx: TrustedContext,
+    now: datetime,
+    data_dir: Path,
+    chats: Sequence[str],
+    remove: Sequence[str] = (),
 ) -> tuple[Connection, bool, tuple[str, ...]]:
+    folder = whatsapp_dir(data_dir)
+    current = ChatSelection.read(folder).chats
     log = _open_bridge_log(data_dir)
     try:
         sender = _scan_own_sender(log)
-        selected = _resolve_chats(_whatsapp_chats(log), chats)
+        known = _whatsapp_chats(log)
+        selected = _resolve_chats(known, chats)
+        # A chat the log no longer lists (pruned) can still be taken off the selection.
+        removed = _resolve_chats({*known, *current}, remove, "--remove")
     finally:
         log.close()
-    connection, created = _register(store, ctx, WHATSAPP_PROVIDER, sender, now, check_principal)
-    folder = whatsapp_dir(data_dir)
-    keep = ChatSelection.read(folder).chats | selected
-    if selected:
+    connection, created = _register(
+        store, ctx, WHATSAPP_PROVIDER, sender, now, check_same_whatsapp_account
+    )
+    keep = (current | selected) - removed
+    if keep != current:
         ChatSelection(folder).write(keep)
     detail = (
-        f"{len(keep)} chat(s) selected" if keep else "no chat selected yet: pass --chat <ref>",
+        f"{len(keep)} chat(s) selected"
+        if keep
+        else "no chat selected: pass --chat <ref>; nothing is read until one is",
         "read-only: nothing is ever sent to a chat",
     )
     return connection, created, detail
@@ -590,7 +649,8 @@ async def connect_provider(
     secrets: SecretStore,
     principals: PrincipalSource | None = None,
     chats: Sequence[str] = (),
-    check: Callable[[str, str], None] = check_principal,
+    remove: Sequence[str] = (),
+    check: Callable[[str, str], None] = check_reconsent_principal,
 ) -> ConnectResult:
     """Register `provider`'s connection for `owner` and try to confirm the owner alias."""
     if provider not in CONNECT_PROVIDERS:
@@ -604,7 +664,7 @@ async def connect_provider(
             provider, store, ctx, now, secrets, principals, check
         )
     elif provider == WHATSAPP_PROVIDER:
-        connection, created, detail = _connect_whatsapp(store, ctx, now, data_dir, chats)
+        connection, created, detail = _connect_whatsapp(store, ctx, now, data_dir, chats, remove)
     else:
         connection, created, detail = _connect_telegram(store, ctx, now, secrets)
     try:
@@ -652,6 +712,12 @@ def add_onboarding_subcommands(
         default=[],
         help="whatsapp: a chat reference to read (repeatable)",
     )
+    connect.add_argument(
+        "--remove",
+        action="append",
+        default=[],
+        help="whatsapp: a chat reference to stop reading (repeatable)",
+    )
 
 
 @dataclass(slots=True)
@@ -662,6 +728,9 @@ class OnboardingSeams:
     principals: PrincipalSource | None = None
     guard: StorageGuard | None = None
     clock: Clock | None = None
+    # Fixture mode refuses real providers (it skips the storage gate); a test that supplies its
+    # own fake account sets this to say so.
+    synthetic: bool = False
     transport: httpx.AsyncBaseTransport | None = None  # Google HTTP, for offline tests
 
 
@@ -726,16 +795,24 @@ def _run_connect(
     owner: OwnerId,
 ) -> int:
     provider: str = args.provider
+    if settings.mode is RuntimeMode.FIXTURE and provider in REAL_PROVIDERS and not seams.synthetic:
+        # Fixture mode skips the storage gate (encryption, access control), so real mail or
+        # chats would land in an unchecked database. A missed `PA_MODE=personal` must fail here.
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            f"fixture mode never connects a real {provider} account (it skips the storage "
+            "checks); put PA_MODE=personal in .env first, see docs/setup.md",
+        )
     if args.list_chats:
         if provider != WHATSAPP_PROVIDER:
             raise PaError(ErrorCategory.INVALID_INPUT, "--list is for whatsapp only")
         for line in list_whatsapp_chats(settings.data_dir):
             emit(line)
         return 0
-    if args.chat and provider != WHATSAPP_PROVIDER:
-        raise PaError(ErrorCategory.INVALID_INPUT, "--chat is for whatsapp only")
+    if (args.chat or args.remove) and provider != WHATSAPP_PROVIDER:
+        raise PaError(ErrorCategory.INVALID_INPUT, "--chat and --remove are for whatsapp only")
     target = args.db if args.db is not None else database_path(settings)
-    require_outside_repository(settings.data_dir)
+    require_outside_repository(settings.data_dir, target.parent)
     if not target.is_file():
         raise PaError(ErrorCategory.INVALID_INPUT, "no database yet; run pa setup first")
     principals = seams.principals
@@ -758,6 +835,7 @@ def _run_connect(
                     secrets=secrets,
                     principals=principals,
                     chats=args.chat,
+                    remove=args.remove,
                 )
         finally:
             if apis is not None:
