@@ -381,6 +381,8 @@ own forget or erase; the assistant just never uses them again.
   provider object (for example a Gmail label lost and regained) is not stored, so the
   erased text cannot come back. After restoring a backup the deletion manifest does not yet
   record erased objects, only what the restored database itself still shows.
+- **A delete carries no text.** The store refuses a delete that has a body (and a sync batch sets
+  such an item aside as a bad item), so a delete can never bring text back.
 - **Unchanged text is not read again.** A new revision whose text and flags equal a live
   earlier revision of the same object (a second selected label, a rebuild after a re-add)
   is recorded as skipped with the reason `unchanged_content` and is not sent to the model.

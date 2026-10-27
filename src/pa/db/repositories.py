@@ -208,6 +208,11 @@ class EventRepository:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "event belongs to another owner")
         if content_hash(body) != event.content_hash:
             raise PaError(ErrorCategory.INVALID_INPUT, "body does not match the content hash")
+        if event.event_kind is EventKind.DELETE and body != "":
+            # A delete only says "this object is gone". Refusing text here, at the one intake, is
+            # what makes it safe for a delete to pass the erased-object rule (below): a delete can
+            # never be used to carry erased or new text past it.
+            raise PaError(ErrorCategory.INVALID_INPUT, "a delete carries no text")
         self._require_live_connection(conn, ctx.owner_id, event)
         existing = conn.execute(
             "SELECT content_hash, from_me, forwarded, quoted_message_id, event_kind, author_handle"
@@ -376,9 +381,11 @@ class EventRepository:
             event.owner_id, event.connection_id, event.provider_id, event.revision
         ):
             return True
-        if event.event_kind is EventKind.DELETE:
+        if event.event_kind is EventKind.DELETE and event.content_hash == content_hash(""):
             # A delete only removes content, so an erased sibling must not stop it: the author's
-            # revoke of an original the owner erased still has to retract the live edit.
+            # revoke of an original the owner erased still has to retract the live edit. Only an
+            # empty one: a delete that carries text is refused at intake and is treated here as
+            # the content it carries.
             return False
         with self._db.reader() as conn:
             return (

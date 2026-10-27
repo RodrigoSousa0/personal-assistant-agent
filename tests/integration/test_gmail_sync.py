@@ -75,6 +75,15 @@ def runner(store: Store) -> SyncRunner:
     return SyncRunner(store.sync, store.jobs)
 
 
+def fixed_clock_adapter_for(api: FakeGmailApi) -> GmailAdapter:
+    """An adapter on a virtual clock. `observed_at`, and with it the chunk index's `created_at`,
+    then sit at the fixture times instead of the wall clock, so a query cutoff relative to T0 to
+    T3 stays meaningful whatever day the suite runs."""
+    return GmailAdapter(
+        api, owner_id=OWNER, connection_id=CONN, mailbox=MAILBOX, clock=VirtualClock(T0)
+    )
+
+
 def adapter_for(api: FakeGmailApi) -> GmailAdapter:
     return GmailAdapter(api, owner_id=OWNER, connection_id=CONN, mailbox=MAILBOX)
 
@@ -612,9 +621,10 @@ async def test_a_message_whose_label_is_lost_and_then_restored_is_retrievable_an
 ) -> None:
     api = FakeGmailApi()
     api.add_message("invoice", subject="Synthetic subject", body="zebracorn payment reminder")
-    adapter = adapter_for(api)
+    adapter = fixed_clock_adapter_for(api)
     await runner.run_once(CTX, adapter, CONN, T1)
     (original,) = events(store)
+    assert original.observed_at == T0  # the fixture clock, not the wall clock
     index = ChunkIndex(store)
     query = ChunkQuery.model_validate(
         {
@@ -698,7 +708,7 @@ async def test_lose_regain_lose_hides_the_message_again_and_retracts_the_readded
 ) -> None:
     api = FakeGmailApi()
     api.add_message("invoice", body="zebracorn payment reminder")
-    adapter = adapter_for(api)
+    adapter = fixed_clock_adapter_for(api)
     await runner.run_once(CTX, adapter, CONN, T1)
     (original,) = events(store)
     api.remove_label("invoice", "INBOX")
@@ -742,7 +752,7 @@ async def test_a_rebuild_after_a_loss_fails_closed_and_the_next_re_add_restores_
     DELETE head stays: the message is hidden until the label is re-added. Documented, fail-safe."""
     api = FakeGmailApi()
     api.add_message("invoice", body="zebracorn payment reminder")
-    adapter = adapter_for(api)
+    adapter = fixed_clock_adapter_for(api)
     await runner.run_once(CTX, adapter, CONN, T1)
     api.remove_label("invoice", "INBOX")
     await runner.run_once(CTX, adapter, CONN, T2)
@@ -767,7 +777,7 @@ async def test_a_message_the_owner_erased_is_not_stored_again_when_its_label_is_
 ) -> None:
     api = FakeGmailApi()
     api.add_message("invoice", body="quokkaword payment reminder")
-    adapter = adapter_for(api)
+    adapter = fixed_clock_adapter_for(api)
     await runner.run_once(CTX, adapter, CONN, T1)
     (original,) = events(store)
     assert erase_event_body(store, CTX, original.event_id) is True

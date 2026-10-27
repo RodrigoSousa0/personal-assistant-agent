@@ -127,6 +127,9 @@ def normalise(
     so redelivery maps to the same event. The anchor keeps the sender's zone; an unknown zone
     stays None rather than becoming the owner's zone or UTC.
     """
+    # A delete carries no text, whatever the fixture line says: the store refuses a delete with a
+    # body, and the retracted message keeps its own earlier revisions.
+    body = "" if message.deleted else message.text
     if message.deleted:
         kind = EventKind.DELETE
     elif message.edited:
@@ -157,6 +160,6 @@ def normalise(
             zone=message.sender_zone,
         ),
         observed_at=observed_at,
-        content_hash=content_hash(message.text),
+        content_hash=content_hash(body),
     )
-    return event, message.text
+    return event, body

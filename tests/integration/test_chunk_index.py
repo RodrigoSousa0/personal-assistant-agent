@@ -319,7 +319,11 @@ def test_owner_commands_deleted_events_and_empty_bodies_are_never_indexed(world:
         cid=CHAT,
         provider_id=OWNER_COMMAND_PROVIDER_PREFIX + "cmd_1",
     )
-    deleted = world.event("secret old text", kind=EventKind.DELETE)
+    deleted = world.event("secret old text")
+    with world.store.writer.transaction() as conn:  # text under a delete kind: legacy data
+        conn.execute(
+            "UPDATE source_events SET event_kind = 'delete' WHERE event_id = ?", (deleted,)
+        )
     revoked = world.message("")
     report = world.index.index_personal(ctx(), [command, deleted, revoked])
     assert (report.indexed, report.unchanged) == (0, 0)

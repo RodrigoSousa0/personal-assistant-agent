@@ -1248,3 +1248,39 @@ def test_the_same_delete_revision_from_another_sender_is_refused_loudly_not_take
         record(w, source_event("msg_a", "revoked", EventKind.DELETE, minute=5, author=MALLORY))
         is False
     )
+
+
+def text_delete(provider_id: str, text: str) -> tuple[SourceEvent, str]:
+    item = source_event(provider_id, "gone", EventKind.DELETE, minute=5)
+    return item[0].model_copy(update={"content_hash": content_hash(text)}), text
+
+
+def test_a_delete_that_carries_text_is_refused_and_stores_no_text_even_for_an_erased_object(
+    w: World,
+) -> None:
+    mail = source_event("mail_x", "1", EventKind.EMAIL, body="synthetic erased mail words")
+    record(w, mail)
+    assert erase_event_body(w.store, w.ctx, mail[0].event_id) is True
+
+    with pytest.raises(PaError) as caught:
+        record(w, text_delete("mail_x", "leaked quokkaword text"))
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert count(w.store, "source_bodies", "body LIKE '%quokkaword%'") == 0
+    assert count(w.store, "source_events", "provider_id = 'mail_x'") == 1  # no delete stored
+    # An empty delete of the same erased object is still welcome.
+    assert record(w, source_event("mail_x", "gone", EventKind.DELETE, minute=6)) is True
+
+
+def test_a_text_bearing_delete_in_a_batch_is_quarantined_and_stores_no_text(
+    tmp_path: Path,
+) -> None:
+    with _sync_store(tmp_path) as store:
+        _publish(store, ("m1", "plan one", "1", EventKind.MESSAGE), final="t1", at=T0)
+        receipt = _publish(
+            store,
+            ("m1", "leaked quokkaword text", "gone", EventKind.DELETE),
+            final="t2",
+            at=T0 + MINUTE,
+        )
+        assert receipt.quarantined_count == 1
+        assert count(store, "source_bodies", "body LIKE '%quokkaword%'") == 0
