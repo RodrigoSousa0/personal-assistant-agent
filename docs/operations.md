@@ -347,3 +347,60 @@ and context7 (`/websites/core_telegram_bots_api`): `getUpdates` `offset`, `timeo
 therefore taken from the documented response convention, with defensive parsing: the exact
 `sendMessage` return type text, `parameters.retry_after` on a 429, and the legacy `forward_from`
 (checked as a flag when present, ignored otherwise). The first live run should confirm these.
+
+## Connection lifecycle and manifest hardening (D2.9; AD-16, AD-27 item 8)
+
+- **Forgotten is terminal.** `set_connection_state` refuses any move out of `forgotten`
+  (`permission_denied`, "consent again as a new connection"). Forgetting erased the connection's
+  sources and its sync position; a new consent is a new connection with its own ID and a rebuild.
+- **Re-consent by another account is refused.** `pa google consent` reads the account from Gmail's
+  `users.getProfile` with the fresh access token and compares it, before storing anything, with
+  the account recorded beside the stored credential (`google_principal` in the Credential
+  Manager) and, for a caller that has one, a connection's stored principal. A different account
+  is `permission_denied` and the keyring is left as it was; the message carries no address.
+  The repository has the same guard: `set_connection_state(..., verified_principal=...)` refuses
+  a different account, so another account never inherits a connection's cursor, aliases or
+  evidence. Refusing rather than silently making a new connection is deliberate: the keyring has
+  one Google credential slot, so adopting the other account would swap the token under a live
+  connection. To change accounts: forget the old connection, delete the five `google_*` entries
+  for service `personal-assistant-agent` (the fifth is `google_principal`), then consent again.
+  `pa whatsapp pair` does not touch a connection record in this code; the supervisor (D3.7) that
+  re-pairs must pass the verified account to `set_connection_state` the same way.
+- **Erasure survives a re-consent under a new connection ID.** Besides the connection-keyed
+  lines, the manifest now writes account-keyed ones: an HMAC of (owner, provider, principal,
+  provider ID, revision) per erased event, and of (owner, provider, principal) as a marker when a
+  connection is forgotten. Forgetting a connection writes one account-keyed line for every event
+  it held, so the same account consenting again cannot bring that history back. It is not banned:
+  a message the assistant never held, or a new revision of an erased one, is accepted. Principals
+  compare case-insensitively and without padding. Opening a store recomputes the lines for
+  forgotten connections' events (cheap, written once).
+- **Objects, not only revisions.** Gmail can re-add an erased message as a new revision
+  (`readded:<historyId>`). An erase therefore writes four lines: the revision and the provider
+  object (owner, connection, provider ID), each also keyed by account. `is_object_forgotten`
+  (and `is_object_forgotten_by_principal`) answer for any revision; reapply on open and restore
+  erases every stored revision of a listed object, so erasing one revision of a message ends the
+  other stored revisions of it at the next open. `is_forgotten` stays revision-level; the event
+  intake path (D3.12) asks both.
+- **One writer at a time.** Appends take an OS lock on `deletion-manifest.jsonl.lock` (`msvcrt`
+  on Windows, `fcntl` elsewhere) for the read-tail, append and fsync; a lock held for more than
+  10 seconds is `source_unavailable`. The lock file stays in place; the OS drops the lock if the
+  holder dies.
+- **Chain and head.** New lines carry a `chain` value and `deletion-manifest.head` records the
+  highest sequence and chain, MACed with the manifest key. Opening the manifest fails closed
+  (`verifier_failed`, "cannot be trusted") on a deleted, reordered or edited line, on a head that
+  is ahead of the file (a cut-off tail), and on a missing or invalid head once chained lines
+  exist. Lines written before D2.9 have no chain: they are a legacy prefix, accepted as they are,
+  and the chain starts after them. Limits: edits to legacy lines made before the first chained
+  line are not detectable, and putting back an older, valid manifest together with its older head
+  is a rollback no key can see (compare the sequence in a newer backup's sidecar). Keep the head
+  file with the manifest, and with every off-machine copy of it. After a key replacement the old
+  head does not verify; the first new append writes a new one.
+- **Authenticated backup sidecar.** `<stamp>.manifest.json` is format 2: a MAC, derived from the
+  deletion manifest key, covers every other field, so swapping in an older backup and editing the
+  recorded hash no longer verifies. `verify` and `restore` refuse a sidecar whose MAC fails,
+  that has none, or that is format 1 (taken before D2.9), unless given `--accept-unauthenticated`,
+  which proceeds with a warning. After `--accept-lost-protection` (a replaced key) earlier
+  sidecars fail their MAC too, so both flags are needed. Verifying on a machine that has no key
+  cannot authenticate a sidecar and is refused the same way. The flag is read from the parsed
+  arguments (`accept_unauthenticated`); `backup verify` and `backup restore` need their
+  `add_argument` in `pa.app` before it can be typed on the command line.

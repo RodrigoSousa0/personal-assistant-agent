@@ -4,7 +4,12 @@
   so the writer is never blocked and the copy is a consistent snapshot, then writes a JSON
   sidecar beside it (schema version, instance ID, SHA-256 of the file, the deletion manifest's
   highest sequence, per-connection cursor versions; IDs and hashes only). The sidecar is written
-  last: a backup without one was interrupted and does not verify. The destination must be
+  last: a backup without one was interrupted and does not verify. From format 2 (D2.9) the
+  sidecar carries a MAC, derived from the deletion manifest key, over every other field: hash and
+  integrity checks alone cannot tell that someone swapped in an older backup that still holds
+  erased text and edited the recorded hash to match. `verify` and `restore` refuse a sidecar whose
+  MAC fails, that lacks one, or that is a format-1 sidecar, unless the owner passes
+  `--accept-unauthenticated` (a warning then says so). The destination must be
   outside every git working tree. Only the newest `BACKUP_KEEP` backups are kept, because every
   older backup is a copy of text the owner may have since erased.
 * **Verify** checks the hash, opens the copy read-only and immutable, runs `integrity_check` and
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -35,11 +41,12 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pa.core.canonical import canonical_json
 from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
@@ -66,7 +73,9 @@ if TYPE_CHECKING:
     from pa.ops.config import Settings
 
 BACKUP_KEEP = 7
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+LEGACY_FORMAT_VERSION = 1  # no MAC; accepted only with the owner's explicit say-so
+SIDECAR_MAC_PURPOSE = "backup-sidecar"
 SIDECAR_SUFFIX = ".manifest.json"
 RESTORING_SUFFIX = ".restoring"
 LOCK_SUFFIX = ".instance.lock"
@@ -95,35 +104,62 @@ class BackupRecord:
     created_at: str
     deletion_manifest_sequence: int
     cursors: tuple[CursorVersion, ...]
+    # Format 2 sidecars carry a MAC over every other field (D2.9); format 1 predates it.
+    format_version: int = FORMAT_VERSION
+    mac: str | None = None
+
+    def _body(self) -> dict[str, object]:
+        return {
+            "format_version": self.format_version,
+            "schema_version": self.schema_version,
+            "instance_id": self.instance_id,
+            "sha256": self.sha256,
+            "created_at": self.created_at,
+            "deletion_manifest_sequence": self.deletion_manifest_sequence,
+            "cursors": [
+                {
+                    "connection_id": c.connection_id,
+                    "query_fingerprint": c.query_fingerprint,
+                    "version": c.version,
+                }
+                for c in self.cursors
+            ],
+        }
+
+    def mac_input(self) -> bytes:
+        """The bytes the MAC covers: every field except the MAC, in canonical form."""
+        return canonical_json(self._body())
+
+    def signed(self, manifest: DeletionManifest) -> BackupRecord:
+        return replace(self, mac=manifest.mac(SIDECAR_MAC_PURPOSE, self.mac_input()))
 
     def to_json(self) -> str:
-        return json.dumps(
-            {
-                "format_version": FORMAT_VERSION,
-                "schema_version": self.schema_version,
-                "instance_id": self.instance_id,
-                "sha256": self.sha256,
-                "created_at": self.created_at,
-                "deletion_manifest_sequence": self.deletion_manifest_sequence,
-                "cursors": [
-                    {
-                        "connection_id": c.connection_id,
-                        "query_fingerprint": c.query_fingerprint,
-                        "version": c.version,
-                    }
-                    for c in self.cursors
-                ],
-            },
-            indent=2,
-            sort_keys=True,
-        )
+        body = self._body()
+        if self.mac is not None:
+            body["mac"] = self.mac
+        return json.dumps(body, indent=2, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str) -> BackupRecord:
         try:
             raw = json.loads(text)
-            if raw["format_version"] != FORMAT_VERSION:
+            version = raw["format_version"]
+            if version not in (LEGACY_FORMAT_VERSION, FORMAT_VERSION) or type(version) is not int:
                 raise ValueError("format")
+            allowed = {
+                "format_version",
+                "schema_version",
+                "instance_id",
+                "sha256",
+                "created_at",
+                "deletion_manifest_sequence",
+                "cursors",
+            } | ({"mac"} if version == FORMAT_VERSION else set())
+            if not set(raw) <= allowed:
+                raise ValueError("unknown field")  # a field the MAC would not cover
+            mac = raw.get("mac")
+            if mac is not None and not isinstance(mac, str):
+                raise ValueError("mac")
             cursors = tuple(
                 CursorVersion(
                     str(c["connection_id"]), str(c["query_fingerprint"]), int(c["version"])
@@ -137,6 +173,8 @@ class BackupRecord:
                 created_at=str(raw["created_at"]),
                 deletion_manifest_sequence=int(raw["deletion_manifest_sequence"]),
                 cursors=cursors,
+                format_version=version,
+                mac=mac,
             )
         except (ValueError, KeyError, TypeError):
             raise PaError(
@@ -329,7 +367,7 @@ def create_backup(
             created_at=to_text(now),
             deletion_manifest_sequence=sequence,
             cursors=cursors,
-        )
+        ).signed(manifest)
         _write_text_atomic(sidecar_path(target), record.to_json())
         _restrict(sidecar_path(target), 0o600)
     except BaseException:
@@ -382,16 +420,52 @@ def manifest_warnings(record: BackupRecord, manifest: DeletionManifest | None) -
     return tuple(warnings)
 
 
-def _read_record(backup_db: Path) -> BackupRecord:
+def _authenticate(
+    record: BackupRecord, manifest: DeletionManifest | None, accept_unauthenticated: bool
+) -> tuple[str, ...]:
+    """Check the sidecar's MAC. Hash and integrity cannot do this: whoever can write the backup
+    folder can swap in an older copy that still holds erased text and edit the recorded hash to
+    match, so only a keyed MAC over the sidecar makes that visible.
+
+    A sidecar that cannot be authenticated (an older format, a missing or wrong MAC, or no key to
+    check it with: replacing the deletion manifest key makes every earlier MAC fail) is refused
+    unless the owner accepts that, which is then reported as a warning."""
+    if record.format_version >= FORMAT_VERSION and record.mac is not None and manifest is not None:
+        expected = manifest.mac(SIDECAR_MAC_PURPOSE, record.mac_input())
+        if hmac.compare_digest(record.mac, expected):
+            return ()
+        reason = "its MAC does not match (it was edited, or the deletion manifest key was replaced)"
+    elif record.format_version < FORMAT_VERSION:
+        reason = "it is an older sidecar with no MAC"
+    elif record.mac is None:
+        reason = "it has no MAC"
+    else:
+        reason = "the deletion manifest key is not available to check its MAC"
+    if accept_unauthenticated:
+        return (f"the backup's manifest file is not authenticated: {reason}",)
+    raise _fail(
+        f"the backup's manifest file cannot be authenticated: {reason}; repeat with "
+        "--accept-unauthenticated only if you trust where this backup came from"
+    )
+
+
+def _read_record(
+    backup_db: Path, manifest: DeletionManifest | None, accept_unauthenticated: bool
+) -> tuple[BackupRecord, tuple[str, ...]]:
+    """The sidecar and the warnings authenticating it produced."""
     try:
         text = sidecar_path(backup_db).read_text(encoding="utf-8")
     except OSError:
         raise _fail("the backup has no manifest file (interrupted, or removed)") from None
-    return BackupRecord.from_json(text)
+    record = BackupRecord.from_json(text)
+    return record, _authenticate(record, manifest, accept_unauthenticated)
 
 
 def _check_file(
-    db_file: Path, record: BackupRecord, deletion_manifest: DeletionManifest | None
+    db_file: Path,
+    record: BackupRecord,
+    deletion_manifest: DeletionManifest | None,
+    authentication_warnings: tuple[str, ...] = (),
 ) -> VerifiedBackup:
     """Hash, integrity and schema of `db_file` against `record`. Restore calls it on its own
     private copy of the backup, so what is checked is exactly what is then used."""
@@ -422,17 +496,27 @@ def _check_file(
         )
     if version != record.schema_version or instance_id != record.instance_id:
         raise _fail("the backup does not match its manifest file")
-    return VerifiedBackup(db_file, record, manifest_warnings(record, deletion_manifest))
+    return VerifiedBackup(
+        db_file,
+        record,
+        authentication_warnings + manifest_warnings(record, deletion_manifest),
+    )
 
 
 def verify_backup(
-    backup_db: Path, *, deletion_manifest: DeletionManifest | None = None
+    backup_db: Path,
+    *,
+    deletion_manifest: DeletionManifest | None = None,
+    accept_unauthenticated: bool = False,
 ) -> VerifiedBackup:
-    """Check the hash, integrity and schema of one backup; raises `verifier_failed` (or
-    `invalid_input` for a schema newer than this code) and otherwise returns warnings."""
+    """Check the sidecar's MAC, then the hash, integrity and schema of one backup; raises
+    `verifier_failed` (or `invalid_input` for a schema newer than this code) and otherwise
+    returns warnings. The MAC needs the deletion manifest (its key): without it the sidecar
+    cannot be authenticated, which is refused unless `accept_unauthenticated`."""
     if not backup_db.is_file():
         raise _fail("the backup file does not exist")
-    return _check_file(backup_db, _read_record(backup_db), deletion_manifest)
+    record, warnings = _read_record(backup_db, deletion_manifest, accept_unauthenticated)
+    return _check_file(backup_db, record, deletion_manifest, warnings)
 
 
 # --- restore ---------------------------------------------------------------------------------
@@ -484,30 +568,34 @@ def restore_backup(
     mode: RuntimeMode,
     now: datetime,
     accept_lost_protection: bool = False,
+    accept_unauthenticated: bool = False,
 ) -> RestoreResult:
     """Replace the database at `db_path` with the backup, as a recovery (see module docstring).
 
     Fails before changing anything when the instance lock is held, the deletion manifest is
     unreadable, older than the backup or under a replaced key, the live database cannot be
-    read, or the backup does not verify."""
+    read, or the backup does not verify (its sidecar's MAC included, unless the owner passes
+    `accept_unauthenticated`)."""
     with instance_lock(db_path):
         manifest = open_deletion_manifest(
             deletion_manifest_path, secret_store, replace_lost_key=accept_lost_protection
         )
-        record = _read_record(backup_db)
+        if manifest.unusable_entries and not accept_lost_protection:
+            # First, so the owner reads the real cause: a replaced key also fails every earlier
+            # sidecar MAC, and the MAC message alone would hide it. Nothing is written yet.
+            raise _fail(
+                f"the deletion manifest key was replaced: {manifest.unusable_entries} "
+                "earlier entries no longer match, so erased text could return; restore the "
+                "key, or repeat with --accept-lost-protection to accept that loss (sidecars "
+                "signed under the old key then also need --accept-unauthenticated)"
+            )
+        record, authentication = _read_record(backup_db, manifest, accept_unauthenticated)
         building = db_path.with_name(db_path.name + RESTORING_SUFFIX)
         _clear_sibling(building)
         try:
             # Copy first and check the copy: the file that was verified is the file used.
             shutil.copyfile(backup_db, building)
-            verified = _check_file(building, record, manifest)
-            if manifest.unusable_entries and not accept_lost_protection:
-                # Before anything is written: reconcile would append under the new key.
-                raise _fail(
-                    f"the deletion manifest key was replaced: {manifest.unusable_entries} "
-                    "earlier entries no longer match, so erased text could return; restore the "
-                    "key, or repeat with --accept-lost-protection to accept that loss"
-                )
+            verified = _check_file(building, record, manifest, authentication)
             _reconcile_live_database(db_path, manifest, now)
             if manifest.highest_sequence < record.deletion_manifest_sequence:
                 raise _fail(
@@ -608,7 +696,11 @@ def _dispatch(
             )
         except PaError as exc:
             emit(f"warning: deletion manifest not checked ({exc.failure.message})")
-        verified = verify_backup(args.backup, deletion_manifest=manifest)
+        verified = verify_backup(
+            args.backup,
+            deletion_manifest=manifest,
+            accept_unauthenticated=bool(getattr(args, "accept_unauthenticated", False)),
+        )
         emit(f"ok: hash, integrity and schema {verified.record.schema_version} verified")
         for warning in verified.warnings:
             emit(f"warning: {warning}")
@@ -635,6 +727,7 @@ def _dispatch(
         mode=settings.mode,
         now=now,
         accept_lost_protection=args.accept_lost_protection,
+        accept_unauthenticated=bool(getattr(args, "accept_unauthenticated", False)),
     )
     emit(
         "restored; instance rotated and recovery entered "

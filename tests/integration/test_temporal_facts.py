@@ -764,9 +764,17 @@ def test_forget_purges_memory_before_reactivation_without_affecting_other_owner(
                 ).fetchone()[0]
                 == 0
             )
-        w.store.connections.set_connection_state(
-            context(), CID, ConnectionState.ACTIVE, w.clock.now()
-        )
+        with pytest.raises(PaError):  # forgotten is terminal in the repository (D2.9)
+            w.store.connections.set_connection_state(
+                context(), CID, ConnectionState.ACTIVE, w.clock.now()
+            )
+        # Memory must still never resurrect data from a database reactivated in SQL.
+        with w.store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE connections SET state='active', generation=generation+1"
+                " WHERE connection_id=?",
+                (CID,),
+            )
         assert values(w.query()) == ("east",)
         assert identity.resolve_handle(context(), CID, "handle_a") is None
         assert w.service.apply(context(), first) == receipt

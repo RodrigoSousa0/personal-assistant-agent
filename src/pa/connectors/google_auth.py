@@ -29,7 +29,7 @@ import socketserver
 import threading
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +58,9 @@ CLIENT_ID_KEY = "google_client_id"
 CLIENT_SECRET_KEY = "google_client_secret"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
 REFRESH_TOKEN_KEY = "google_refresh_token"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
 GRANTED_SCOPES_KEY = "google_granted_scopes"
+# The mailbox the stored credential belongs to, as verified by the provider at consent (D2.9).
+PRINCIPAL_KEY = "google_principal"
+GMAIL_PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
 
 CONSENT_TIMEOUT_S = 180.0
 HANDLER_TIMEOUT_S = 5
@@ -403,10 +406,34 @@ class GoogleTokenSource:
 
 @dataclass(frozen=True, slots=True)
 class ConsentResult:
-    """What a consent run may report: the scopes and when the first access token lapses."""
+    """What a consent run may report: the scopes and when the first access token lapses. The
+    verified principal (a mailbox address) is there for the caller to compare with a connection's
+    stored one; it is kept out of the repr and is never printed by the command line."""
 
     granted_scopes: tuple[str, ...]
     access_expires_at: datetime
+    principal: str | None = field(default=None, repr=False)
+
+
+def _same_account(a: str, b: str) -> bool:
+    return bool(a.strip()) and a.strip().casefold() == b.strip().casefold()
+
+
+def check_reconsent_principal(stored: str, verified: str) -> None:
+    """Refuse a re-consent by a different account than the one on record (D2.9).
+
+    Refusing, rather than quietly making a new connection, is deliberate. The keyring holds one
+    Google credential under fixed names, so a second account cannot live beside the first: adopting
+    it would replace the token the existing connection syncs with, and that connection's cursor
+    would then read the new account's mailbox from the old account's position. Whoever wants the
+    other account forgets the old connection, removes its stored credential and consents again,
+    which makes a new connection with no inherited position. Error text carries no address."""
+    if not _same_account(stored, verified):
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "this Google account is a different account from the one on record; forget the "
+            "existing connection and remove its stored credential first, then consent again",
+        )
 
 
 def pkce_challenge(verifier: str) -> str:
@@ -516,10 +543,18 @@ async def run_consent(
     opener: Callable[[str], object] = _default_opener,
     timeout_s: float = CONSENT_TIMEOUT_S,
     clock: Clock | None = None,
+    verify_principal: bool = False,
+    expected_principal: str | None = None,
 ) -> ConsentResult:
     """Consent in the owner's browser (PKCE S256, loopback redirect) and keep the refresh token.
 
     Nothing is stored unless the granted scopes are exactly the two read scopes (H-7).
+
+    With `verify_principal`, or an `expected_principal` (a connection's stored one), the account
+    is read from Gmail's `users.getProfile` with the fresh access token and compared with the
+    expected one and with the one recorded beside the stored credential, all before anything is
+    stored: a different account is refused and the keyring is left as it was (D2.9). A first
+    consent has nothing to compare and records the verified principal.
     """
     clock = clock or SystemClock()
     client_id, client_secret = _client_credentials(store)
@@ -579,9 +614,38 @@ async def run_consent(
             "no refresh token was issued; remove this app's access in your Google account "
             "and consent again",
         )
+    principal: str | None = None
+    if verify_principal or expected_principal is not None:
+        principal = await _verified_principal(reply.access_token, transport)
+        for on_record in (expected_principal, store.get(PRINCIPAL_KEY)):
+            if on_record is not None:
+                check_reconsent_principal(on_record, principal)
     store.set(GRANTED_SCOPES_KEY, " ".join(scopes))
     store.set(REFRESH_TOKEN_KEY, reply.refresh_token)
-    return ConsentResult(scopes, clock.now() + timedelta(seconds=reply.expires_in))
+    if principal is not None:
+        store.set(PRINCIPAL_KEY, principal)
+    return ConsentResult(scopes, clock.now() + timedelta(seconds=reply.expires_in), principal)
+
+
+async def _verified_principal(access_token: str, transport: httpx.AsyncBaseTransport | None) -> str:
+    """The mailbox the fresh access token belongs to (one read-only call, no retry)."""
+    async with build_google_client(transport) as client:
+        response = await google_request(
+            client,
+            "gmail api",
+            "GET",
+            GMAIL_PROFILE_URL,
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+    if response.status_code != 200:
+        raise map_http_error("gmail api", response)
+    body = _object(_safe_json(response))
+    address = None if body is None else body.get("emailAddress")
+    if not isinstance(address, str) or not address.strip():
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE, "gmail api did not state which account this is"
+        )
+    return address.strip()
 
 
 # --- command line ------------------------------------------------------------------------------
@@ -607,7 +671,7 @@ def run_google_command(args: argparse.Namespace, emit: Callable[[str], None]) ->
             emit(url)
             return _default_opener(url)
 
-        result = asyncio.run(run_consent(store, opener=open_browser))
+        result = asyncio.run(run_consent(store, opener=open_browser, verify_principal=True))
     except PaError as exc:
         emit(str(exc))
         return 1
