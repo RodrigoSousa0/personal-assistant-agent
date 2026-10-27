@@ -31,6 +31,7 @@ from pa.channel.status import (
     read_status,
     recorded_feedback,
     stored_event_identity,
+    sync_detail,
 )
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE, to_owner_local
@@ -227,6 +228,7 @@ class OwnerCommandHandler:
             lines.append(
                 f"- {connection.connection_id}: {connection.state.value}, generation "
                 f"{connection.generation}, last publication {published}"
+                f"{sync_detail(connection, now)}"
             )
         hidden = len(snapshot.connections) - len(shown)
         if hidden:

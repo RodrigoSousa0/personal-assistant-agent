@@ -329,10 +329,10 @@ def test_a_full_page_stages_within_the_page_cap(store: Store) -> None:
     assert staged.staged_items == SYNC_PAGE_MAX_ITEMS
 
 
-# --- acceptance 9: conflicting content ------------------------------------------------------
+# --- acceptance 9: conflicting content (quarantined since D3.9) ---------------------------
 
 
-def test_conflicting_content_rolls_the_whole_publication_back(store: Store) -> None:
+def test_conflicting_content_is_quarantined_not_rolled_back(store: Store) -> None:
     ctx = ctx_for()
     seed = store.sync.begin_batch(ctx, CONN, FP, T0)
     store.sync.stage_page(
@@ -352,15 +352,17 @@ def test_conflicting_content_rolls_the_whole_publication_back(store: Store) -> N
         T1,
         requested_page=None,
     )
-    with pytest.raises(PaError) as err:
-        store.sync.publish_batch(ctx, batch.batch_id, T1)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    # D3.9: this used to roll the whole publication back with invalid_input. The conflicting
+    # revision is quarantined instead; test_sync_quarantine.py holds the full behaviour, and
+    # keeps the roll-back for every error that is not invalid_input.
+    receipt = store.sync.publish_batch(ctx, batch.batch_id, T1)
 
-    assert event_ids(store) == ["msg_a"]  # "b" was recorded first in the transaction; gone now
+    assert (receipt.events_new, receipt.quarantined_count) == (1, 1)
+    assert event_ids(store) == ["msg_a", "msg_b"]
     cursor = store.sync.get_cursor(ctx, CONN, FP)
-    assert cursor is not None and (cursor.version, cursor.token) == (1, "tok-1")
-    still = store.sync.get_batch(ctx, batch.batch_id)
-    assert still is not None and still.state is BatchState.COMPLETE
+    assert cursor is not None and (cursor.version, cursor.token) == (2, "tok-2")
+    done = store.sync.get_batch(ctx, batch.batch_id)
+    assert done is not None and done.state is BatchState.PUBLISHED
 
 
 # --- acceptance 10: forget ------------------------------------------------------------------

@@ -9,7 +9,7 @@ look absent.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pa.core.ids import ActionId, ConnectionId, FactId
 from pa.core.models import (
@@ -20,6 +20,7 @@ from pa.core.models import (
     ObligationState,
     TrustedContext,
 )
+from pa.core.results import ErrorCategory
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.obligations.service import is_open
@@ -41,6 +42,32 @@ class ConnectionStatus:
     state: ConnectionState
     generation: int
     last_published_at: datetime | None
+    # Open (not released) quarantined revisions and when the oldest was first seen (D3.9).
+    # Counts and a time only; never an identifier of the poison item, let alone its content.
+    quarantined: int = 0
+    oldest_gap_at: datetime | None = None
+    # Longest current run of failed syncs across the connection's queries, and its category.
+    sync_failures: int = 0
+    last_failure: ErrorCategory | None = None
+
+
+def sync_detail(connection: ConnectionStatus, now: datetime) -> str:
+    """The extra `/status` text for one source: empty for a healthy source with no gaps."""
+    parts: list[str] = []
+    if connection.sync_failures and connection.last_failure is not None:
+        parts.append(f"sync failing ({connection.last_failure.value} x{connection.sync_failures})")
+    if connection.quarantined and connection.oldest_gap_at is not None:
+        age = _age(now - connection.oldest_gap_at)
+        parts.append(f"{connection.quarantined} quarantined, oldest gap {age}")
+    return "".join(f", {part}" for part in parts)
+
+
+def _age(delta: timedelta) -> str:
+    seconds = max(0, int(delta.total_seconds()))
+    for unit, size in (("d", 86_400), ("h", 3_600), ("min", 60)):
+        if seconds >= size:
+            return f"{seconds // size} {unit}"
+    return f"{seconds} s"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +92,17 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
         connections = conn.execute(
             "SELECT c.connection_id, c.state, c.generation,"
             " (SELECT MAX(s.published_at) FROM source_cursors s"
-            "  WHERE s.owner_id = c.owner_id AND s.connection_id = c.connection_id) AS published"
+            "  WHERE s.owner_id = c.owner_id AND s.connection_id = c.connection_id) AS published,"
+            " (SELECT COUNT(*) FROM sync_quarantine q WHERE q.owner_id = c.owner_id"
+            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL) AS quarantined,"
+            " (SELECT MIN(q.first_seen_at) FROM sync_quarantine q WHERE q.owner_id = c.owner_id"
+            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL) AS oldest_gap,"
+            " (SELECT t.consecutive_failures FROM source_sync_state t WHERE t.owner_id = c.owner_id"
+            "  AND t.connection_id = c.connection_id"
+            "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS failures,"
+            " (SELECT t.last_failure_category FROM source_sync_state t"
+            "  WHERE t.owner_id = c.owner_id AND t.connection_id = c.connection_id"
+            "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS failure_kind"
             " FROM connections c WHERE c.owner_id = ? ORDER BY c.connection_id",
             (ctx.owner_id,),
         ).fetchall()
@@ -104,6 +141,12 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
                 state=ConnectionState(row["state"]),
                 generation=row["generation"],
                 last_published_at=None if row["published"] is None else from_text(row["published"]),
+                quarantined=row["quarantined"],
+                oldest_gap_at=None if row["oldest_gap"] is None else from_text(row["oldest_gap"]),
+                sync_failures=row["failures"] or 0,
+                last_failure=None
+                if row["failure_kind"] is None
+                else ErrorCategory(row["failure_kind"]),
             )
             for row in connections
         ),

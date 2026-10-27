@@ -424,19 +424,24 @@ async def test_an_item_for_another_owner_is_refused_and_the_batch_ended(
 
 
 @pytest.mark.anyio
-async def test_conflicting_content_fails_loudly_and_moves_nothing(
+async def test_conflicting_content_is_quarantined_and_the_rest_of_the_batch_publishes(
     store: Store, runner: SyncRunner
 ) -> None:
+    # D3.9: this used to raise invalid_input and roll everything back on every run (the source
+    # was stalled by one revision). The conflicting revision is now set aside, content-free;
+    # tests/integration/test_sync_quarantine.py covers the rest of that behaviour.
     await runner.run_once(CTX, FakeProvider(TWO_PAGES), CONN, T1)
     changed = FakeProvider(
         {None: FakePage((FakeItem("m1", "rewritten"), FakeItem("m5", "x")), final_token="tok-2")}
     )
-    with pytest.raises(PaError) as err:
-        await runner.run_once(CTX, changed, CONN, T2)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    receipt = await runner.run_once(CTX, changed, CONN, T2)
+    assert receipt is not None
+    assert (receipt.events_new, receipt.quarantined_count) == (1, 1)
     cursor = store.sync.get_cursor(CTX, CONN, changed.query_fingerprint())
-    assert cursor is not None and cursor.version == 1
-    assert provider_ids(store) == ["m1", "m2", "m3"]
+    assert cursor is not None and cursor.version == 2
+    assert provider_ids(store) == ["m1", "m2", "m3", "m5"]
+    (row,) = store.sync.list_quarantine(CTX)
+    assert (row.provider_id, row.revision) == ("m1", "1")
 
 
 # --- acceptance 11 --------------------------------------------------------------------------

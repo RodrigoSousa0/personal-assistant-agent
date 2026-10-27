@@ -8,6 +8,9 @@ leaves the cursor where it was; a failure is a typed `PaError`, never an empty s
 
 from __future__ import annotations
 
+import logging
+import random
+import sqlite3
 from datetime import datetime, timedelta
 
 from pa.core.ids import ConnectionId
@@ -23,7 +26,11 @@ from pa.core.models import (
 from pa.core.ports import SourceAdapter
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
-from pa.db.sync import SyncRepository
+from pa.db.sync import SYNC_BACKOFF_BASE, SYNC_BACKOFF_CAP, SyncRepository
+
+__all__ = ["SYNC_BACKOFF_BASE", "SYNC_BACKOFF_CAP", "SYNC_STAGING_MAX_AGE", "SyncRunner"]
+
+_LOG = logging.getLogger(__name__)
 
 # Failures that make a batch unpublishable on its own: end it. Everything else (rate limits,
 # an unavailable provider, a lost race) leaves the batch for the next run or for `recover`.
@@ -34,9 +41,14 @@ SYNC_STAGING_MAX_AGE = timedelta(hours=24)
 
 
 class SyncRunner:
-    def __init__(self, sync: SyncRepository, jobs: JobRepository) -> None:
+    def __init__(
+        self, sync: SyncRepository, jobs: JobRepository, *, rng: random.Random | None = None
+    ) -> None:
         self._sync = sync
         self._jobs = jobs
+        # Draws the retry jitter. Injected so a test can seed it; the supervisor keeps the
+        # default, which is not security-sensitive.
+        self._rng = rng if rng is not None else random.Random()  # noqa: S311 - jitter only
 
     async def run_once(
         self,
@@ -48,8 +60,56 @@ class SyncRunner:
         """Resume or begin one batch, fetch at most `SYNC_SLICE_MAX_PAGES` pages, and publish
         when the last page arrived. Returns None when the slice ended early (the batch stays
         STAGING for the next run) or when the provider expired the cursor (the next run
-        rebuilds). Jobs are materialized after publication, in their own transaction."""
+        rebuilds). Jobs are materialized after publication, in their own transaction.
+
+        The outcome goes into the connection's sync state in its own short transaction, after
+        all provider I/O: a success resets the failure count, a `PaError` records its category
+        and schedules the retry (the error is still raised), and a lost race records only the
+        attempt."""
         fingerprint = adapter.query_fingerprint()
+        try:
+            receipt = await self._run(ctx, adapter, connection_id, fingerprint, now)
+        except PaError as exc:
+            self._note(ctx, connection_id, fingerprint, now, exc.category)
+            raise
+        self._note(ctx, connection_id, fingerprint, now, None, receipt)
+        if receipt is not None:
+            self._jobs.materialize_jobs(ctx, now)
+        return receipt
+
+    def _note(
+        self,
+        ctx: TrustedContext,
+        connection_id: ConnectionId,
+        fingerprint: str,
+        now: datetime,
+        category: ErrorCategory | None,
+        receipt: PublishReceipt | None = None,
+    ) -> None:
+        """Best effort: health bookkeeping must never replace the run's own typed error."""
+        try:
+            if category is None:
+                version = None if receipt is None else receipt.cursor.version
+                self._sync.record_sync_success(
+                    ctx, connection_id, fingerprint, now, published_version=version
+                )
+            elif category is ErrorCategory.STALE_REVISION:
+                self._sync.record_sync_attempt(ctx, connection_id, fingerprint, now)
+            else:
+                self._sync.record_sync_failure(
+                    ctx, connection_id, fingerprint, now, category, self._rng
+                )
+        except sqlite3.Error:
+            _LOG.warning("could not record the sync state")
+
+    async def _run(
+        self,
+        ctx: TrustedContext,
+        adapter: SourceAdapter,
+        connection_id: ConnectionId,
+        fingerprint: str,
+        now: datetime,
+    ) -> PublishReceipt | None:
         self._sync.recover(ctx, now, SYNC_STAGING_MAX_AGE)
         batch = self._sync.resume_batch(ctx, connection_id, fingerprint, now)
         if batch is None:
@@ -92,9 +152,7 @@ class SyncRunner:
                     self._sync.abandon_batch(ctx, batch.batch_id, now)
                 raise  # stale_revision: the batch may be another run's, so it is not ours to end
 
-        receipt = self._sync.publish_batch(ctx, batch.batch_id, now)
-        self._jobs.materialize_jobs(ctx, now)
-        return receipt
+        return self._sync.publish_batch(ctx, batch.batch_id, now)
 
     def _start_token(self, ctx: TrustedContext, batch: SyncBatch) -> str | None:
         """None for a rebuild; the published cursor's token for an incremental batch."""

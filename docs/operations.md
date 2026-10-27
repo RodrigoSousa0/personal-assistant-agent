@@ -347,3 +347,29 @@ and context7 (`/websites/core_telegram_bots_api`): `getUpdates` `offset`, `timeo
 therefore taken from the documented response convention, with defensive parsing: the exact
 `sendMessage` return type text, `parameters.retry_after` on a 429, and the legacy `forward_from`
 (checked as a flag when present, ignored otherwise). The first live run should confirm these.
+
+## Poison quarantine and sync state (D3.9; AD-27 items 1 and 3)
+
+- **One bad item no longer stalls a source.** If a revision cannot be stored because the store
+  refuses it as `invalid_input` (the usual case: a revision that is already stored with other
+  content), it is set aside as a quarantine row, the other events of the batch publish and the
+  cursor advances. Any other error during publication still rolls the whole batch back.
+- **What a quarantine row holds.** Provider ID, revision, reason (`conflicting_content`,
+  `invalid_item`, `over_size`), error category, content hash when known, first and last seen,
+  times seen. Never a body, subject, sender or error text. The same revision delivered again
+  updates `times seen`. A later healthy revision of the same provider object sets `released_at`
+  and the gap closes.
+- **See it.** `/status` appends `N quarantined, oldest gap <age>` to a source that has open
+  quarantined items, and `sync failing (<category> xN)` to a source whose last runs failed. A
+  clean source shows nothing extra. The text carries counts and ages only, no identifiers.
+- **Forget and erase.** Forgetting a connection deletes its quarantine and sync-state rows.
+  Erasing an event deletes the quarantine row for the same revision, and any row of the same
+  provider object with the same content hash.
+- **Retry timing.** `source_sync_state` holds the last attempt and success, the last failure
+  category, consecutive failures and `next_due_at`: 60 s doubling to a 1 h cap, each delay
+  shortened by a random factor of 0.75 to 1. A success clears the failures. A run that loses a
+  race to another run records the attempt only. The `pa run` supervisor (D3.7) will read
+  `next_due_at`; nothing reads it yet.
+- **An over-cap rebuild** (more than 10,000 items or 100 MiB staged) fails with
+  `budget_exhausted`, the cursor stays `rebuild_required` and nothing is truncated. Narrowing
+  the scope is an explicit configuration change.
