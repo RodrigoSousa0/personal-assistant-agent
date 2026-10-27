@@ -101,6 +101,8 @@ class FakeTelegram:
         self.on_poll: Callable[[FakeTelegram], None] | None = None
         # method -> one-shot override of the answer (a response, or an exception to raise)
         self.next: dict[str, Callable[[httpx.Request], httpx.Response]] = {}
+        # method -> answers used in order, one per call, before the default behaviour
+        self.script: dict[str, list[Handler]] = {}
         self._next_message_id = 9000
 
     def transport(self) -> httpx.MockTransport:
@@ -122,6 +124,9 @@ class FakeTelegram:
         override = self.next.pop(method, None)
         if override is not None:
             return override(request)
+        queued = self.script.get(method)
+        if queued:
+            return queued.pop(0)(request)
         match method:
             case "getMe":
                 return ok({"id": BOT_ID, "is_bot": True, "username": USERNAME, "first_name": "B"})
