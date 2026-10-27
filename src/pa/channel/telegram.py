@@ -81,7 +81,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.store import open_store
+from pa.db.store import Store, open_store
 from pa.memory.feedback import FeedbackService
 from pa.ops.live_probes import ensure_outside_repository
 from pa.ops.secrets import SecretStore, open_windows_secret_store
@@ -138,7 +138,9 @@ class TelegramApiError(PaError):
     """A typed Bot API failure. The text is fixed: never a body, a URL or an exception message.
 
     `maybe_sent` is True when the request may have reached Telegram and acted (the outcome of a
-    `sendMessage` is then unknown); False when nothing can have been sent.
+    `sendMessage` is then unknown); False when nothing can have been sent. `conflict` is True for
+    HTTP 409: a webhook is set or another process is polling this bot, which the runtime shows
+    to the owner instead of retrying silently.
     """
 
     def __init__(
@@ -148,10 +150,12 @@ class TelegramApiError(PaError):
         *,
         maybe_sent: bool = False,
         retry_after: int | None = None,
+        conflict: bool = False,
     ) -> None:
         super().__init__(category, message)
         self.maybe_sent = maybe_sent
         self.retry_after = retry_after
+        self.conflict = conflict
 
 
 # --- the one HTTP client shape -----------------------------------------------------------------
@@ -285,6 +289,7 @@ class TelegramClient:
             raise TelegramApiError(
                 ErrorCategory.SOURCE_UNAVAILABLE,
                 f"telegram reports a webhook or another getUpdates consumer ({method})",
+                conflict=True,
             )
         if 300 <= status < 400:
             raise TelegramApiError(
@@ -901,6 +906,121 @@ class TelegramPoller:
             delay = 1.0
 
 
+class TelegramChannel:
+    """The parts `pa run` drives for the owner channel (D3.7): the poller, the owner-channel
+    adapter that reminders use and the loop whose receipts the supervisor prunes. It adds no
+    behaviour: `prepare` and `poll_once` are the steps `pa telegram run` already performs, split
+    so a supervisor can run each one off the event loop and cancel between them."""
+
+    def __init__(
+        self,
+        *,
+        client: TelegramClient,
+        binding: TelegramBinding,
+        poller: TelegramPoller,
+        adapter: TelegramOwnerChannel,
+        loop: OwnerChannelLoop,
+    ) -> None:
+        self._client = client
+        self._binding = binding
+        self.poller = poller
+        self._adapter = adapter
+        self._loop = loop
+
+    @property
+    def adapter(self) -> TelegramOwnerChannel:
+        return self._adapter
+
+    def prepare(self) -> BotIdentity:
+        """Confirm the token belongs to the paired bot and free `getUpdates` (blocking)."""
+        bot = self._client.get_me()
+        if bot.bot_id != self._binding.bot_id:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "the bot behind the token is not the paired bot",
+            )
+        self._client.delete_webhook()
+        return bot
+
+    def poll_once(self, timeout_s: int) -> int:
+        """One long poll and its batch (blocking, so run it in a worker thread)."""
+        return self.poller.poll_once(timeout_s)
+
+    def prune_receipts(self, now: datetime) -> int:
+        return self._loop.prune_receipts(now)
+
+    def close(self) -> None:
+        self._client.close()
+
+
+def build_telegram_channel(
+    store: Store,
+    *,
+    client: TelegramClient,
+    binding: TelegramBinding,
+    owner: OwnerId,
+    env: TelegramEnvironment,
+    minimal_replies: bool,
+) -> TelegramChannel:
+    """Wire the router, handler, adapter, loop and poller for an existing store. The paired
+    Telegram connection must be active."""
+    connection_id = telegram_connection_id(binding.bot_id)
+    ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, env.mode)
+    connection = store.connections.get_connection(ctx, connection_id)
+    if connection is None or connection.state is not ConnectionState.ACTIVE:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            "the Telegram connection is missing or not active; run pa telegram pair",
+        )
+    config = OwnerChannelConfig(
+        owner_id=owner,
+        owner_handle=str(binding.user_id),
+        control_chat_id=str(binding.chat_id),
+        control_connection_id=connection_id,
+        channel=TrustedChannel.OWNER_CHAT,
+    )
+    router = OwnerRouter(
+        config,
+        DurableSeenMessages(store, owner, env.clock),
+        env.clock,
+        sent=StoredSentMessages(store, owner),
+    )
+    handler = OwnerCommandHandler(
+        ApprovalService(store),
+        OwnerCommandServices(
+            store=store,
+            feedback=FeedbackService(store, env.clock),
+            channel=config,
+            # No owner entity exists in production wiring yet (D3.7), so /correct fails
+            # loudly instead of writing a fact about an invented subject.
+            owner_entity=EntityId("telegram_has_no_owner_entity_yet"),
+        ),
+    )
+    adapter = TelegramOwnerChannel(
+        client, binding, connection_id, env.clock, minimal_replies=minimal_replies
+    )
+    loop = OwnerChannelLoop(
+        ctx=ctx,
+        store=store,
+        config=config,
+        router=router,
+        handler=handler,
+        adapter=adapter,
+        clock=env.clock,
+    )
+    poller = TelegramPoller(
+        client=client,
+        binding=binding,
+        connection_id=connection_id,
+        loop=loop,
+        files=TelegramFiles(env.data_dir, binding.bot_id),
+        clock=env.clock,
+    )
+    return TelegramChannel(
+        client=client, binding=binding, poller=poller, adapter=adapter, loop=loop
+    )
+
+
 # --- settings and command line -----------------------------------------------------------------
 
 
@@ -997,6 +1117,40 @@ def _client_from_keyring(
             ErrorCategory.PERMISSION_DENIED, "no bot token is stored; run pa telegram import-token"
         )
     return TelegramClient(token, transport=env.transport, owner_chat_id=owner_chat_id)
+
+
+def open_telegram_channel(
+    store: Store, env: TelegramEnvironment, owner: OwnerId
+) -> TelegramChannel | None:
+    """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
+    channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
+    here; `TelegramChannel.prepare` makes the first request."""
+    secrets_store = env.secret_store()
+    binding = load_binding(secrets_store)
+    if binding is None:
+        return None
+    client = _client_from_keyring(env, owner_chat_id=binding.chat_id)
+    try:
+        if client.bot_id != binding.bot_id:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "the pairing belongs to another bot; pair again"
+            )
+        minimal = (
+            env.minimal_replies
+            if env.minimal_replies is not None
+            else TelegramSettings().telegram_minimal_replies
+        )
+        return build_telegram_channel(
+            store,
+            client=client,
+            binding=binding,
+            owner=owner,
+            env=env,
+            minimal_replies=minimal,
+        )
+    except BaseException:
+        client.close()
+        raise
 
 
 def pair_owner(
@@ -1112,74 +1266,23 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
         if env.minimal_replies is not None
         else TelegramSettings().telegram_minimal_replies
     )
-    connection_id = telegram_connection_id(binding.bot_id)
-    ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, env.mode)
-    files = TelegramFiles(env.data_dir, binding.bot_id)
     try:
         with open_store(args.db) as store:
-            connection = store.connections.get_connection(ctx, connection_id)
-            if connection is None or connection.state is not ConnectionState.ACTIVE:
-                raise PaError(
-                    ErrorCategory.PERMISSION_DENIED,
-                    "the Telegram connection is missing or not active; run pa telegram pair",
-                )
-            config = OwnerChannelConfig(
-                owner_id=owner,
-                owner_handle=str(binding.user_id),
-                control_chat_id=str(binding.chat_id),
-                control_connection_id=connection_id,
-                channel=TrustedChannel.OWNER_CHAT,
-            )
-            router = OwnerRouter(
-                config,
-                DurableSeenMessages(store, owner, env.clock),
-                env.clock,
-                sent=StoredSentMessages(store, owner),
-            )
-            handler = OwnerCommandHandler(
-                ApprovalService(store),
-                OwnerCommandServices(
-                    store=store,
-                    feedback=FeedbackService(store, env.clock),
-                    channel=config,
-                    # No owner entity exists in production wiring yet (D3.7), so /correct fails
-                    # loudly instead of writing a fact about an invented subject.
-                    owner_entity=EntityId("telegram_has_no_owner_entity_yet"),
-                ),
-            )
-            adapter = TelegramOwnerChannel(
-                client, binding, connection_id, env.clock, minimal_replies=minimal
-            )
-            loop = OwnerChannelLoop(
-                ctx=ctx,
-                store=store,
-                config=config,
-                router=router,
-                handler=handler,
-                adapter=adapter,
-                clock=env.clock,
-            )
-            poller = TelegramPoller(
+            channel = build_telegram_channel(
+                store,
                 client=client,
                 binding=binding,
-                connection_id=connection_id,
-                loop=loop,
-                files=files,
-                clock=env.clock,
+                owner=owner,
+                env=env,
+                minimal_replies=minimal,
             )
-            bot = client.get_me()
-            if bot.bot_id != binding.bot_id:
-                raise PaError(
-                    ErrorCategory.PERMISSION_DENIED,
-                    "the bot behind the token is not the paired bot",
-                )
-            client.delete_webhook()
+            bot = channel.prepare()
             emit(f"polling as @{bot.username}; Ctrl-C stops")
             try:
-                poller.run(lambda: False, sleep=env.sleep)
+                channel.poller.run(lambda: False, sleep=env.sleep)
             except KeyboardInterrupt:
                 emit("stopped")
-            stats = poller.stats
+            stats = channel.poller.stats
             emit(
                 f"updates {stats.updates}, handled {stats.delivered}, errors {stats.loop_errors}, "
                 f"dropped {sum(stats.dropped.values())}"

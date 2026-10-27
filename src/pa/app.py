@@ -7,10 +7,11 @@ import asyncio
 import json
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import anyio
 import httpx
 from pydantic_ai.models import Model
 from pydantic_ai.models.ollama import OllamaModel
@@ -24,10 +25,15 @@ from pa.channel.owner_router import (
     OwnerRouter,
     SourceContent,
 )
-from pa.channel.telegram import TelegramEnvironment, add_telegram_subcommands, run_telegram_command
+from pa.channel.telegram import (
+    TelegramEnvironment,
+    add_telegram_subcommands,
+    open_telegram_channel,
+    run_telegram_command,
+)
 from pa.connectors.fixture_chat import load_fixture, normalise
 from pa.core.clock import ModelReplayClock, VirtualClock
-from pa.core.ids import OwnerId
+from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
     Connection,
     ConnectionState,
@@ -41,7 +47,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import RunRepository
-from pa.db.store import open_store
+from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
@@ -67,6 +73,8 @@ from pa.ops.probes import (
     write_report,
 )
 from pa.ops.recovery import HoldScope
+from pa.ops.runtime import RuntimeParts, Supervisor, TriageDeps, install_stop_signals, sync_now
+from pa.ops.sources import SourceRegistry
 
 NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
@@ -153,6 +161,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="restore even though the deletion manifest key was lost: erased text may return",
     )
+
+    run = commands.add_parser(
+        "run",
+        help="run the assistant: sync, triage, reminders, owner channel, backups (D3.7)",
+        description="One long-running process that holds the instance lock for its database.",
+    )
+    run.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)")
+    run.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
+    sync = commands.add_parser(
+        "sync",
+        help="run one sync pass for a connection in the foreground",
+        description="Refused while `pa run` is running; it syncs on its own.",
+    )
+    sync.add_argument("--now", action="store_true", required=True, help="run the pass now")
+    sync.add_argument("connection", help="connection ID")
+    sync.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)")
+    sync.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
 
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
@@ -401,6 +426,85 @@ def run_recovery(args: argparse.Namespace) -> int:
         return 1
 
 
+def _runtime_parts(
+    settings: Settings, owner: OwnerId
+) -> tuple[RuntimeParts, Callable[[], Awaitable[None]]]:
+    """The real wiring of `pa run`: the guarded local model, the paired Telegram channel when the
+    keyring has one. No provider adapter is registered yet (the registry has the slots), so a
+    connection without one is reported and left alone. Also returns what to close at the end."""
+    env = TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode)
+    models: list[Model] = []
+    handles = frozenset(h.strip() for h in settings.run_owner_handles.split(",") if h.strip())
+
+    def triage(store: Store) -> TriageDeps:
+        model = build_agent_model(settings)
+        models.append(model)
+        return TriageDeps(model, ObligationService(store), handles)
+
+    async def close() -> None:
+        for model in models:
+            if isinstance(model, OllamaModel):
+                await model.client.close()
+
+    parts = RuntimeParts(
+        registry=SourceRegistry(settings),
+        triage=triage,
+        owner_channel=lambda store: open_telegram_channel(store, env, owner),
+    )
+    return parts, close
+
+
+def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
+    owner = args.owner or settings.run_owner
+    if not owner:
+        print("pa run: set PA_RUN_OWNER or pass --owner")
+        return 1
+    parts, close = _runtime_parts(settings, OwnerId(owner))
+
+    async def serve() -> None:
+        supervisor = Supervisor(settings, parts, owner=OwnerId(owner), db_path=args.db)
+        restore = install_stop_signals(supervisor)
+        try:
+            print("pa run started; Ctrl-C or SIGTERM stops it")
+            await supervisor.run()
+        finally:
+            restore()
+            await close()
+
+    try:
+        anyio.run(serve)
+    except PaError as exc:
+        print(f"{exc.category.value}: {exc.failure.message}")
+        return 1
+    except KeyboardInterrupt:
+        pass  # Ctrl-C cancelled the main task after the supervisor drained and released the lock
+    print("pa run stopped")
+    return 0
+
+
+def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
+    owner = args.owner or settings.run_owner
+    if not owner:
+        print("pa sync: set PA_RUN_OWNER or pass --owner")
+        return 1
+    parts, close = _runtime_parts(settings, OwnerId(owner))
+
+    async def once() -> int:
+        try:
+            return await sync_now(
+                settings,
+                parts,
+                OwnerId(owner),
+                ConnectionId(args.connection),
+                print,
+                db_path=args.db,
+            )
+        finally:
+            await close()
+
+    return anyio.run(once)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     args = build_parser().parse_args(argv)
@@ -469,6 +573,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return run_google_command(args, print)
     settings = Settings()
+    if args.command == "run":
+        return _run_runtime(args, settings)
+    if args.command == "sync":
+        return _run_sync_now(args, settings)
     if args.command == "telegram":
         return run_telegram_command(
             args, print, TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode)
