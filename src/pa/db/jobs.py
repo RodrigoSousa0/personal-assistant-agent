@@ -68,6 +68,11 @@ class JobRepository:
             raise PaError(ErrorCategory.INVALID_INPUT, "capacity must be at least 1")
         stamp = to_text(now)
         with self._db.writer.transaction() as conn:
+            # A connection that is active again at a newer generation gets its calendar slots
+            # back from the source heads (the projection's own rule; no model, no I/O).
+            from pa.memory.calendar_projection import rebuild_stale_in
+
+            rebuild_stale_in(conn, ctx.owner_id, now)
             active = conn.execute(
                 "SELECT COUNT(*) FROM jobs WHERE owner_id = ? AND state IN (?, ?)",
                 (ctx.owner_id, JobState.PENDING.value, JobState.LEASED.value),

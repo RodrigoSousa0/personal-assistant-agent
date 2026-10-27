@@ -17,10 +17,15 @@ Rules the rest of the system relies on:
   daylight-saving change. Nothing here compares wall-clock times.
 - A paused, revoked, forgotten or re-generationed connection is excluded when the table is read,
   and `Coverage` says how many were left out. The owner always comes from the trusted context.
-- A recurring master is projected as its own first slot only: the adapter keeps the series as
-  RRULE text and this module does not expand RRULE (the provider's exception instances are their
-  own rows). `Coverage.recurring_series` says how many series could add occurrences, so a caller
-  treats the answer as a lower bound instead of as proof that the owner is free.
+- The provider expands recurring series (the adapter lists with `singleEvents=true`), so every
+  occurrence is its own row and RRULE is never interpreted here. Google does not document how far
+  it expands an unbounded series, so the projection keeps an occurrence only if it starts within
+  `SERIES_HORIZON` of the event that delivered it, and `Coverage.horizon_end` / `beyond_horizon`
+  say when a window reaches past that. A master that still arrives with RRULE text (a provider
+  that ignores the parameter) is one slot, and `Coverage.recurring_series` counts it.
+- A connection that is active again at a newer generation is rebuilt from `source_heads`
+  (`rebuild_stale_in`), because redelivered unchanged revisions keep the generation they were
+  stored under and would otherwise stay excluded for good.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from pa.db.codec import from_text, to_text
 from pa.db.connection import Database
 
 MAX_WINDOW = timedelta(days=31)
+SERIES_HORIZON = timedelta(days=400)
 MAX_SLOTS = 200
 _MAX_ROWS = 5000
 
@@ -53,6 +59,7 @@ REASON_RETRACTED = "retracted"
 REASON_ERASED = "erased"
 REASON_UNPROJECTABLE = "unprojectable"
 REASON_CONNECTION_MOVED_ON = "connection_moved_on"
+REASON_BEYOND_HORIZON = "beyond_horizon"
 
 _STATUSES = frozenset({"confirmed", "tentative", "cancelled"})
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -85,16 +92,27 @@ class Coverage(Record):
       or at another generation, and so not counted;
     - `pending_updates`: slots whose provider object has a newer head not projected yet;
     - `recurring_series`: recurring masters starting before the window ends; their later
-      occurrences are not expanded (the provider's exception instances are separate slots).
+      occurrences are not expanded (a provider that expands series sends none);
+    - `horizon_end` / `beyond_horizon`: occurrences of expanded series are kept only up to
+      `SERIES_HORIZON` after the sync that delivered them; `horizon_end` is that limit for the
+      owner's newest such slot (None when no series occurrence is stored) and `beyond_horizon`
+      says the window reaches past it, so a series could have occurrences nobody projected.
     """
 
     excluded_connections: Annotated[int, Field(ge=0)] = 0
     pending_updates: Annotated[int, Field(ge=0)] = 0
     recurring_series: Annotated[int, Field(ge=0)] = 0
+    horizon_end: UtcDatetime | None = None
+    beyond_horizon: bool = False
 
     @property
     def complete(self) -> bool:
-        return not (self.excluded_connections or self.pending_updates or self.recurring_series)
+        return not (
+            self.excluded_connections
+            or self.pending_updates
+            or self.recurring_series
+            or self.beyond_horizon
+        )
 
 
 class BusyReport(Record):
@@ -126,6 +144,7 @@ class ParsedEvent:
     end_date: date | None
     zone: str | None
     has_recurrence: bool
+    in_series: bool = False
 
 
 def _unprojectable() -> PaError:
@@ -188,9 +207,12 @@ def parse_calendar_body(body: str) -> ParsedEvent:
     zone = one("zone")
     zone = None if zone in (None, "none", "") else zone
     recurrence = bool(header.get("recurrence"))
+    in_series = one("recurring_event_id") is not None
     start_text, end_text = one("start"), one("end")
     if status == "cancelled":
-        return ParsedEvent(status, transparency, False, None, None, None, None, zone, recurrence)
+        return ParsedEvent(
+            status, transparency, False, None, None, None, None, zone, recurrence, in_series
+        )
     if start_text is None:
         raise _unprojectable()
     if one("all_day") == "true":
@@ -209,30 +231,46 @@ def parse_calendar_body(body: str) -> ParsedEvent:
             after,
             zone,
             recurrence,
+            in_series,
         )
     if end_text is None:
         raise _unprojectable()
     start, end = _instant(start_text), _instant(end_text)
     if end <= start:
         raise _unprojectable()
-    return ParsedEvent(status, transparency, False, start, end, None, None, zone, recurrence)
+    return ParsedEvent(
+        status, transparency, False, start, end, None, None, zone, recurrence, in_series
+    )
 
 
 # --- writing: called from job materialization --------------------------------------------------
 
 
-def project_event_in(conn: sqlite3.Connection, owner_id: str, event_id: str, now: datetime) -> str:
+def project_event_in(
+    conn: sqlite3.Connection,
+    owner_id: str,
+    event_id: str,
+    now: datetime,
+    *,
+    rebuilding: bool = False,
+) -> str:
     """Project one `calendar_change` event inside the caller's writer transaction and return the
     reason to record in `event_routes`.
 
     Only the object's head is projected. A superseded, retracted or erased revision, and an event
     of a connection that is no longer active at the generation it was stored under, leave the
-    table as it is. A head that cannot be projected removes the object's row, because the row
-    would describe a revision that is no longer current.
+    table as it is. A head that cannot be projected, or an occurrence of an expanded series that
+    starts past `SERIES_HORIZON`, removes the object's row, because the row would describe a
+    revision that is no longer current.
+
+    `rebuilding` is for a connection that became active again at a newer generation
+    (`rebuild_stale_in`): the event may carry an older generation, but only on the same
+    provider account, and the row is stamped with the connection's current generation.
     """
     row = conn.execute(
         "SELECT e.event_id, e.event_kind, e.connection_id, e.connection_generation,"
-        " e.provider_id, e.occurrence_key, e.retention, e.content_hash,"
+        " e.provider_id, e.occurrence_key, e.retention, e.content_hash, e.observed_at,"
+        " e.provider_principal, c.provider_principal AS conn_principal,"
         " h.event_id AS head_event_id, c.state AS conn_state, c.generation AS conn_generation,"
         " EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
         " AND r.event_id = e.event_id) AS retracted"
@@ -254,7 +292,12 @@ def project_event_in(conn: sqlite3.Connection, owner_id: str, event_id: str, now
         return REASON_ERASED
     if (
         row["conn_state"] != ConnectionState.ACTIVE.value
-        or row["conn_generation"] != row["connection_generation"]
+        or row["provider_principal"] != row["conn_principal"]
+        or (
+            row["conn_generation"] < row["connection_generation"]
+            if rebuilding
+            else row["conn_generation"] != row["connection_generation"]
+        )
     ):
         return REASON_CONNECTION_MOVED_ON
     body = conn.execute(
@@ -269,18 +312,24 @@ def project_event_in(conn: sqlite3.Connection, owner_id: str, event_id: str, now
         _delete_object(conn, owner_id, row)
         return REASON_UNPROJECTABLE
     _delete_object(conn, owner_id, row)
+    if (
+        parsed.in_series
+        and parsed.start_utc is not None
+        and parsed.start_utc > from_text(row["observed_at"]) + SERIES_HORIZON
+    ):
+        return REASON_BEYOND_HORIZON
     conn.execute(
         "INSERT INTO calendar_slots (owner_id, connection_id, provider_id, occurrence_key,"
         " event_id, connection_generation, status, transparency, all_day, start_utc, end_utc,"
-        " start_date, end_date, source_zone, has_recurrence, projected_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " start_date, end_date, source_zone, has_recurrence, in_series, projected_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             owner_id,
             row["connection_id"],
             row["provider_id"],
             row["occurrence_key"] or "",
             event_id,
-            row["connection_generation"],
+            row["conn_generation"],
             parsed.status,
             parsed.transparency,
             int(parsed.all_day),
@@ -290,10 +339,55 @@ def project_event_in(conn: sqlite3.Connection, owner_id: str, event_id: str, now
             None if parsed.end_date is None else parsed.end_date.isoformat(),
             parsed.zone,
             int(parsed.has_recurrence),
+            int(parsed.in_series),
             to_text(now),
         ),
     )
     return REASON_PROJECTED
+
+
+def rebuild_stale_in(conn: sqlite3.Connection, owner_id: str, now: datetime) -> int:
+    """Re-project, from `source_heads`, every active connection that has slots stamped with an
+    older generation than its own, or a head that was skipped as `connection_moved_on` while the
+    connection was paused. Returns how many heads were projected again.
+
+    A pause or a re-authorization moves the generation, and a later rebuild of the source
+    redelivers unchanged revisions as duplicates that keep the generation they were stored
+    under, so nothing else would ever project them. The heads are the authoritative state of
+    each provider object, so they are projected again on the same account (an event whose
+    provider principal differs from the connection's stays excluded). Retracted and erased
+    heads stay out, as in the normal path. Repeating it changes nothing: once restamped, no row
+    is stale and no head is still marked skipped.
+    """
+    needing = conn.execute(
+        "SELECT c.connection_id FROM connections c WHERE c.owner_id = ? AND c.state = 'active'"
+        " AND (EXISTS (SELECT 1 FROM calendar_slots s WHERE s.owner_id = c.owner_id"
+        " AND s.connection_id = c.connection_id AND s.connection_generation < c.generation)"
+        " OR EXISTS (SELECT 1 FROM source_heads h JOIN event_routes r"
+        " ON r.owner_id = h.owner_id AND r.event_id = h.event_id JOIN source_events e"
+        " ON e.owner_id = h.owner_id AND e.event_id = h.event_id"
+        " WHERE h.owner_id = c.owner_id AND h.connection_id = c.connection_id"
+        " AND r.route = 'calendar' AND r.reason = ? AND e.connection_generation < c.generation))",
+        (owner_id, REASON_CONNECTION_MOVED_ON),
+    ).fetchall()
+    projected = 0
+    for connection in needing:
+        heads = conn.execute(
+            "SELECT h.event_id FROM source_heads h WHERE h.owner_id = ? AND h.connection_id = ?"
+            " AND h.event_kind = ? ORDER BY h.head_seq",
+            (owner_id, connection["connection_id"], EventKind.CALENDAR_CHANGE.value),
+        ).fetchall()
+        for head in heads:
+            outcome = project_event_in(conn, owner_id, head["event_id"], now, rebuilding=True)
+            projected += outcome == REASON_PROJECTED
+            if outcome != REASON_CONNECTION_MOVED_ON:
+                # The route recorded why the event was skipped; it is now answered.
+                conn.execute(
+                    "UPDATE event_routes SET reason = ? WHERE owner_id = ? AND event_id = ?"
+                    " AND route = 'calendar' AND reason = ?",
+                    (outcome, owner_id, head["event_id"], REASON_CONNECTION_MOVED_ON),
+                )
+    return projected
 
 
 def _delete_object(conn: sqlite3.Connection, owner_id: str, row: sqlite3.Row) -> None:
@@ -474,6 +568,14 @@ class CalendarProjection:
         pending = conn.execute(
             "SELECT COUNT(*)" + _VALID + " AND h.event_id <> s.event_id", (ctx.owner_id,)
         ).fetchone()[0]
+        horizon = conn.execute(
+            "SELECT MAX(x.observed_at) FROM source_events x WHERE x.owner_id = ?"  # noqa: S608 - _VALID is a constant
+            " AND x.event_id IN (SELECT s.event_id"
+            + _VALID
+            + " AND h.event_id = s.event_id AND s.in_series = 1)",
+            (ctx.owner_id, ctx.owner_id),
+        ).fetchone()[0]
+        horizon_end = None if horizon is None else from_text(horizon) + SERIES_HORIZON
         recurring = conn.execute(
             "SELECT COUNT(*)"
             + _VALID
@@ -481,19 +583,25 @@ class CalendarProjection:
             (ctx.owner_id, to_text(end)),
         ).fetchone()[0]
         return Coverage(
-            excluded_connections=excluded, pending_updates=pending, recurring_series=recurring
+            excluded_connections=excluded,
+            pending_updates=pending,
+            recurring_series=recurring,
+            horizon_end=horizon_end,
+            beyond_horizon=horizon_end is not None and end > horizon_end,
         )
 
 
 __all__ = [
     "MAX_SLOTS",
     "MAX_WINDOW",
+    "REASON_BEYOND_HORIZON",
     "REASON_CONNECTION_MOVED_ON",
     "REASON_ERASED",
     "REASON_PROJECTED",
     "REASON_RETRACTED",
     "REASON_SUPERSEDED",
     "REASON_UNPROJECTABLE",
+    "SERIES_HORIZON",
     "BusyReport",
     "BusySlot",
     "CalendarProjection",
@@ -506,4 +614,5 @@ __all__ = [
     "merge_slots",
     "parse_calendar_body",
     "project_event_in",
+    "rebuild_stale_in",
 ]

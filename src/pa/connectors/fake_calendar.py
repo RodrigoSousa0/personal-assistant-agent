@@ -7,14 +7,20 @@ It behaves like the parts of `events.list` the adapter depends on:
 - a page token belongs to the exact parameters of the listing that issued it, and is rejected
   with `CalendarBadRequest` when another request presents it with different ones;
 - an expired token (or all tokens, after `expire_sync_tokens`) raises `CalendarSyncTokenExpired`;
-- every change gets a new ETag, and a deleted event stays as a `cancelled` tombstone.
+- every change gets a new ETag, and a deleted event stays as a `cancelled` tombstone;
+- with `single_events=True` a recurring master is replaced by its occurrences, as the provider
+  does: one event per occurrence with `recurringEventId` and `originalStartTime`, no `recurrence`,
+  an id built from the master and the original start, and a stored exception with the same
+  original start taking the place of the generated occurrence. Only `FREQ=DAILY|WEEKLY` with
+  `INTERVAL` and `COUNT` is understood; a series without `COUNT` is cut at `unbounded_instances`
+  (the real provider's own limit is not documented, so the consumer must not rely on one).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from pa.connectors.calendar import (
     CalendarBadRequest,
@@ -71,8 +77,13 @@ class FakeCalendarApi:
         *,
         page_size: int = 2,
         on_list: Callable[[ListCall], None] | None = None,
+        unbounded_instances: int = 120,
+        expand_series: bool = True,
     ) -> None:
         self.calendar_id = calendar_id
+        self.unbounded_instances = unbounded_instances
+        # False models a provider that ignores `singleEvents` and still lists masters.
+        self.expand_series = expand_series
         self.page_size = page_size
         self.on_list = on_list
         self.calls: list[ListCall] = []
@@ -167,10 +178,11 @@ class FakeCalendarApi:
         since = 0
         if listing.sync_token is not None:
             since = self._parse_token(listing.sync_token)
+        source = self._expanded() if listing.single_events and self.expand_series else self._plain()
         changed = [
             event
-            for event_id, event in self._events.items()
-            if self._changed_at[event_id] > since
+            for event_id, (event, changed_at) in source.items()
+            if changed_at > since
             and (
                 listing.sync_token is not None
                 or listing.show_deleted
@@ -179,6 +191,55 @@ class FakeCalendarApi:
         ]
         issued = f"sync-{self._version}-{self._expire_all_before or 0}"
         return _Cursor(listing, tuple(changed), 0, issued)
+
+    def _plain(self) -> dict[str, tuple[CalendarEvent, int]]:
+        return {i: (e, self._changed_at[i]) for i, e in self._events.items()}
+
+    def _expanded(self) -> dict[str, tuple[CalendarEvent, int]]:
+        """What the provider lists with `singleEvents=true`: masters become occurrences."""
+        taken = {
+            (e.recurring_event_id, _slot_key(e.original_start_time))
+            for e in self._events.values()
+            if e.recurring_event_id is not None and e.original_start_time is not None
+        }
+        out: dict[str, tuple[CalendarEvent, int]] = {}
+        for event_id, event in self._events.items():
+            is_master = bool(event.recurrence) and event.recurring_event_id is None
+            if not is_master or event.status == "cancelled":
+                out[event_id] = (event, self._changed_at[event_id])
+                continue
+            for instance in self._occurrences(event):
+                if (event.id, _slot_key(instance.original_start_time)) not in taken:
+                    out[instance.id] = (instance, self._changed_at[event_id])
+        return out
+
+    def _occurrences(self, master: CalendarEvent) -> list[CalendarEvent]:
+        rule = next((r for r in master.recurrence if r.startswith("RRULE:")), "")
+        parts = dict(p.split("=", 1) for p in rule.removeprefix("RRULE:").split(";") if "=" in p)
+        days = {"DAILY": 1, "WEEKLY": 7}.get(parts.get("FREQ", ""), 0)
+        step = days * int(parts.get("INTERVAL", "1"))
+        if master.start is None or master.end is None or step == 0:
+            return []
+        count = int(parts["COUNT"]) if "COUNT" in parts else self.unbounded_instances
+        start, end = master.start, master.end
+        out = []
+        for n in range(count):
+            delta = timedelta(days=step * n)
+            moved_start, moved_end = _shift(start, delta), _shift(end, delta)
+            out.append(
+                master.model_copy(
+                    update={
+                        "id": f"{master.id}_{_stamp(moved_start)}",
+                        "etag": f"{master.etag}#{n}",
+                        "recurrence": (),
+                        "recurring_event_id": master.id,
+                        "original_start_time": moved_start,
+                        "start": moved_start,
+                        "end": moved_end,
+                    }
+                )
+            )
+        return out
 
     def _parse_token(self, token: str) -> int:
         try:
@@ -189,3 +250,26 @@ class FakeCalendarApi:
         if (self._expire_all_before or 0) > epoch_number:
             raise CalendarSyncTokenExpired(token)
         return version_number
+
+
+def _shift(value: CalendarTime, delta: timedelta) -> CalendarTime:
+    if value.date is not None:
+        return CalendarTime(date=(date.fromisoformat(value.date) + delta).isoformat())
+    moved = datetime.fromisoformat(value.as_written) + delta
+    return CalendarTime(date_time=moved.isoformat(), time_zone=value.time_zone)
+
+
+def _stamp(value: CalendarTime) -> str:
+    """The id suffix the provider derives from an occurrence's original start."""
+    if value.date is not None:
+        return value.date.replace("-", "")
+    return datetime.fromisoformat(value.as_written).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _slot_key(value: CalendarTime | None) -> str:
+    """An occurrence slot compared by instant (or date), not by the text's offset."""
+    if value is None:
+        return ""
+    if value.date is not None:
+        return value.date
+    return datetime.fromisoformat(value.as_written).astimezone(UTC).isoformat()

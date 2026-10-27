@@ -14,6 +14,11 @@
 --     query joins `connections`), and a forgotten connection's events are erased, which fires
 --     the trigger above.
 -- A cancelled event keeps its row (the cancellation is the head) without times; queries ignore it.
+-- `in_series` marks an occurrence the provider expanded from a recurring series
+-- (`singleEvents=true`); the projection keeps such occurrences only within a code-owned horizon
+-- of the event that delivered them, and reports the horizon (see pa.memory.calendar_projection).
+-- A connection that is active again at a newer generation is rebuilt from `source_heads`, which
+-- restamps its rows at the new generation (`rebuild_stale_in`, called by job materialization).
 
 CREATE TABLE calendar_slots (
     owner_id              TEXT NOT NULL,
@@ -31,6 +36,7 @@ CREATE TABLE calendar_slots (
     end_date              TEXT CHECK (end_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     source_zone           TEXT CHECK (source_zone IS NULL OR source_zone <> ''),
     has_recurrence        INTEGER NOT NULL CHECK (has_recurrence IN (0, 1)),
+    in_series             INTEGER NOT NULL CHECK (in_series IN (0, 1)),
     projected_at          TEXT NOT NULL CHECK (projected_at GLOB '????-??-??T??:??:??.??????Z'),
     PRIMARY KEY (owner_id, connection_id, provider_id, occurrence_key),
     CHECK (status = 'cancelled' OR (start_utc IS NOT NULL AND end_utc IS NOT NULL

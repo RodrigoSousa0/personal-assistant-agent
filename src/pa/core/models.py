@@ -1547,9 +1547,9 @@ class SpecialistHandoff(Record):
     domain: SpecialistDomain
     context: ContextRequest
     expected_phase: Literal["preparation"] = "preparation"
-    allowed_tool_ids: tuple[Literal["current_context", "schedule_candidates"], ...] = (
-        "current_context",
-    )
+    allowed_tool_ids: tuple[
+        Literal["current_context", "schedule_candidates", "calendar_busy"], ...
+    ] = ("current_context",)
     schedule: ScheduleRepairRequest | None = None
     browser: BrowserReadResult | None = None
     browser_event_id: EventId | None = None

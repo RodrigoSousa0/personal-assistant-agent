@@ -150,6 +150,8 @@ async def test_the_tool_returns_typed_merged_slots_without_titles(store: Store) 
         "excluded_connections",
         "pending_updates",
         "recurring_series",
+        "horizon_end",
+        "beyond_horizon",
     }
     assert PRIVATE_TITLE not in json.dumps(report)  # no title, description or source text anywhere
 

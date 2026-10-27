@@ -39,6 +39,7 @@ from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from pa.memory.calendar_projection import (
     MAX_WINDOW,
+    SERIES_HORIZON,
     BusySlot,
     CalendarProjection,
     SlotKind,
@@ -96,13 +97,9 @@ def body(
             start=make(start),
             end=make(end),
             recurrence=recurrence,
+            transparency=transparency or "opaque",
         )
-    text = render_body(event)
-    if transparency is not None:
-        # The adapter does not carry the provider's `transparency` yet; the header line is the
-        # contract this projection reads (see docs/operations.md, calendar projection).
-        text = text.replace("\nzone:", f"\ntransparency: {transparency}\nzone:", 1)
-    return text
+    return render_body(event)
 
 
 def event(
@@ -659,7 +656,7 @@ def test_only_the_owners_own_slots_count(store: Store, projection: CalendarProje
     assert other.slots == () and other.coverage.excluded_connections == 0
 
 
-def test_a_paused_connection_is_excluded_and_stays_excluded_after_a_resume(
+def test_a_paused_connection_is_excluded_and_a_resume_is_excluded_until_rebuilt(
     store: Store, projection: CalendarProjection
 ) -> None:
     put(store, event("e1", "1", body()))
@@ -668,11 +665,111 @@ def test_a_paused_connection_is_excluded_and_stays_excluded_after_a_resume(
     paused = projection.busy(ctx(), *DAY)
     assert paused.slots == () and paused.coverage.excluded_connections == 1
 
-    # A resume moves the generation: the old rows were projected under the old one, so they stay
-    # excluded until the source is read again under the new generation.
+    # A resume moves the generation: until the projection is rebuilt from the heads, the rows
+    # (stamped with the old one) stay excluded rather than being trusted blindly.
     store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 71 * MINUTE)
     resumed = projection.busy(ctx(), *DAY)
     assert resumed.slots == () and resumed.coverage.excluded_connections == 1
+
+
+def test_a_resume_rebuilds_the_slots_from_the_heads_without_duplicates(
+    store: Store, projection: CalendarProjection
+) -> None:
+    put(store, event("e1", "1", body()))
+    put(
+        store,
+        event(
+            "moved",
+            "1",
+            body(start="2026-12-01T14:00:00+01:00", end="2026-12-01T15:00:00+01:00"),
+        ),
+    )
+    put(
+        store,
+        event(
+            "moved",
+            "2",
+            body(start="2026-12-01T16:00:00+01:00", end="2026-12-01T17:00:00+01:00"),
+            updated_minute=5,
+        ),
+    )
+    put(
+        store,
+        event(
+            "gone",
+            "1",
+            body(start="2026-12-01T18:00:00+01:00", end="2026-12-01T19:00:00+01:00"),
+        ),
+    )
+    put(store, event("gone", "x", "", kind=EventKind.DELETE, updated_minute=5))
+    before = busy_pairs(projection)
+
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 71 * MINUTE)
+    assert projection.busy(ctx(), *DAY).slots == ()  # still the old generation
+
+    store.jobs.materialize_jobs(ctx(), T0 + 72 * MINUTE)  # the next sync's job pass
+
+    after = projection.busy(ctx(), *DAY)
+    assert [(s.start.isoformat(), s.end.isoformat(), s.kind.value) for s in after.slots] == before
+    assert after.coverage.excluded_connections == 0 and after.coverage.pending_updates == 0
+    rows = slot_rows(store)
+    assert sorted(r["provider_id"] for r in rows) == ["e1", "moved"]  # no duplicate, none revived
+    assert {r["connection_generation"] for r in rows} == {3}
+    assert next(r for r in rows if r["provider_id"] == "moved")["event_id"] == f"evt_{CAL}_moved_2"
+    # Idempotent: another pass changes nothing.
+    store.jobs.materialize_jobs(ctx(), T0 + 73 * MINUTE)
+    assert slot_rows(store) == rows
+
+
+def test_an_event_skipped_while_paused_is_projected_after_the_resume(
+    store: Store, projection: CalendarProjection
+) -> None:
+    waiting = event("e1", "1", body())
+    put(store, waiting, materialize=False)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 5 * MINUTE)
+    store.jobs.materialize_jobs(ctx(), T0 + 6 * MINUTE)
+    assert routes(store)[waiting[0].event_id] == ("calendar", "connection_moved_on")
+
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 7 * MINUTE)
+    store.jobs.materialize_jobs(ctx(), T0 + 8 * MINUTE)
+
+    assert len(projection.busy(ctx(), *DAY).slots) == 1
+    assert routes(store)[waiting[0].event_id] == ("calendar", "projected")
+
+
+def test_a_rebuild_does_not_trust_a_connection_that_changed_account(
+    store: Store, projection: CalendarProjection
+) -> None:
+    put(store, event("e1", "1", body()))
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 71 * MINUTE)
+    with store.writer.transaction() as conn:  # re-authorized as someone else
+        conn.execute(
+            "UPDATE connections SET provider_principal = 'principal_other' WHERE connection_id = ?",
+            (CAL,),
+        )
+
+    store.jobs.materialize_jobs(ctx(), T0 + 72 * MINUTE)
+
+    report = projection.busy(ctx(), *DAY)
+    assert report.slots == () and report.coverage.excluded_connections == 1
+
+
+def test_a_rebuild_leaves_an_erased_head_out(store: Store, projection: CalendarProjection) -> None:
+    keep = event("keep", "1", body())
+    erased = event(
+        "erased", "1", body(start="2026-12-01T14:00:00+01:00", end="2026-12-01T15:00:00+01:00")
+    )
+    put(store, keep)
+    put(store, erased)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    erase_event_body(store, ctx(), erased[0].event_id)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 71 * MINUTE)
+
+    store.jobs.materialize_jobs(ctx(), T0 + 72 * MINUTE)
+
+    assert [r["provider_id"] for r in slot_rows(store)] == ["keep"]
 
 
 def test_a_revoked_connection_is_excluded(store: Store, projection: CalendarProjection) -> None:
@@ -835,3 +932,162 @@ def test_a_travel_window_over_the_clock_change_counts_local_days(
     )
     check = check_travel_window(ctx(), projection, date(2026, 10, 24), date(2026, 10, 26))
     assert [d.state for d in check.days] == [DayState.FREE, DayState.BUSY, DayState.FREE]
+
+
+# --- the provider's transparency and expanded series, through the real adapter --------------------
+
+SERIES_START = "2026-12-01T10:00:00+01:00"  # a Tuesday
+SERIES_END = "2026-12-01T11:00:00+01:00"
+
+
+def adapter_over(api: FakeCalendarApi) -> CalendarAdapter:
+    return CalendarAdapter(api, CAL_ID, principal="principal_calendar", now=lambda: T0)
+
+
+async def sync(store: Store, api: FakeCalendarApi) -> None:
+    await SyncRunner(store.sync, store.jobs).run_once(ctx(), adapter_over(api), CAL, T0)
+
+
+@pytest.mark.anyio
+async def test_a_transparent_event_from_the_provider_does_not_block(
+    store: Store, projection: CalendarProjection
+) -> None:
+    api = FakeCalendarApi()
+    api.put(
+        CalendarEvent(
+            id="free",
+            etag="x",
+            summary=PRIVATE_TITLE,
+            transparency="transparent",
+            start=timed(SERIES_START),
+            end=timed(SERIES_END),
+            updated=UPDATED,
+        )
+    )
+    api.put(
+        CalendarEvent(
+            id="opaque",
+            etag="x",
+            summary=PRIVATE_TITLE,
+            start=timed("2026-12-01T14:00:00+01:00"),
+            end=timed("2026-12-01T15:00:00+01:00"),
+            updated=UPDATED,
+        )
+    )
+    await sync(store, api)
+
+    assert busy_pairs(projection) == [
+        ("2026-12-01T13:00:00+00:00", "2026-12-01T14:00:00+00:00", "busy")
+    ]
+    assert {r["provider_id"]: r["transparency"] for r in slot_rows(store)} == {
+        "free": "free",
+        "opaque": "busy",
+    }
+
+
+def weekly_master(count: int | None = 4) -> CalendarEvent:
+    rule = "RRULE:FREQ=WEEKLY" + (f";COUNT={count}" if count is not None else "")
+    return CalendarEvent(
+        id="series",
+        etag="x",
+        summary=PRIVATE_TITLE,
+        start=timed(SERIES_START, "Europe/Brussels"),
+        end=timed(SERIES_END, "Europe/Brussels"),
+        recurrence=(rule,),
+        updated=UPDATED,
+    )
+
+
+MONTH = (utc("2026-12-01T00:00:00+00:00"), utc("2026-12-31T00:00:00+00:00"))
+
+
+@pytest.mark.anyio
+async def test_a_weekly_series_yields_one_slot_per_occurrence_in_the_window(
+    store: Store, projection: CalendarProjection
+) -> None:
+    api = FakeCalendarApi(page_size=100)
+    api.put(weekly_master(4))
+    await sync(store, api)
+    # Asked to expand, the provider sent occurrences and no master: RRULE is never interpreted.
+    assert api.calls[0].single_events is True
+    assert all(r["in_series"] == 1 and r["has_recurrence"] == 0 for r in slot_rows(store))
+
+    report = projection.busy(ctx(), *MONTH)
+
+    assert [s.start.isoformat() for s in report.slots] == [
+        "2026-12-01T09:00:00+00:00",
+        "2026-12-08T09:00:00+00:00",
+        "2026-12-15T09:00:00+00:00",
+        "2026-12-22T09:00:00+00:00",
+    ]
+    assert report.coverage.recurring_series == 0 and report.coverage.complete
+
+
+@pytest.mark.anyio
+async def test_an_exception_instance_overrides_its_occurrence_and_a_cancelled_one_frees_it(
+    store: Store, projection: CalendarProjection
+) -> None:
+    api = FakeCalendarApi(page_size=100)
+    api.put(weekly_master(4))
+    api.put(
+        CalendarEvent(
+            id="series_20261208T090000Z",
+            etag="x",
+            summary=PRIVATE_TITLE,
+            recurring_event_id="series",
+            original_start_time=timed("2026-12-08T10:00:00+01:00", "Europe/Brussels"),
+            start=timed("2026-12-08T14:00:00+01:00", "Europe/Brussels"),
+            end=timed("2026-12-08T15:00:00+01:00", "Europe/Brussels"),
+            updated=UPDATED,
+        )
+    )
+    api.put(
+        CalendarEvent(
+            id="series_20261215T090000Z",
+            etag="x",
+            status="cancelled",
+            recurring_event_id="series",
+            original_start_time=timed("2026-12-15T10:00:00+01:00", "Europe/Brussels"),
+        )
+    )
+    await sync(store, api)
+
+    assert [s.start.isoformat() for s in projection.busy(ctx(), *MONTH).slots] == [
+        "2026-12-01T09:00:00+00:00",
+        "2026-12-08T13:00:00+00:00",  # the moved occurrence replaced its slot, not added to it
+        "2026-12-22T09:00:00+00:00",  # the 15th is cancelled
+    ]
+    # Moving the exception again is a new revision of the same object: one row, new time.
+    api.edit(
+        "series_20261208T090000Z",
+        start=timed("2026-12-08T16:00:00+01:00", "Europe/Brussels"),
+        end=timed("2026-12-08T17:00:00+01:00", "Europe/Brussels"),
+    )
+    await sync(store, api)
+    starts = [s.start.isoformat() for s in projection.busy(ctx(), *MONTH).slots]
+    assert "2026-12-08T15:00:00+00:00" in starts and "2026-12-08T13:00:00+00:00" not in starts
+    assert len([r for r in slot_rows(store) if r["provider_id"] == "series_20261208T090000Z"]) == 1
+
+
+@pytest.mark.anyio
+async def test_an_unbounded_series_is_cut_at_the_horizon_and_the_coverage_says_so(
+    store: Store, projection: CalendarProjection
+) -> None:
+    api = FakeCalendarApi(page_size=100, unbounded_instances=100)  # about two years of Tuesdays
+    api.put(weekly_master(None))
+    await sync(store, api)
+
+    horizon = T0 + SERIES_HORIZON
+    kept = [r for r in slot_rows(store) if r["in_series"] == 1]
+    assert 50 < len(kept) < 100
+    assert all(r["start_utc"] <= horizon.strftime("%Y-%m-%dT%H:%M:%S.%fZ") for r in kept)
+    skipped = [v for v in routes(store).values() if v == ("calendar", "beyond_horizon")]
+    assert len(kept) + len(skipped) == 100
+
+    june = (utc("2027-06-01T00:00:00+00:00"), utc("2027-06-30T00:00:00+00:00"))
+    inside = projection.busy(ctx(), *june)
+    assert inside.coverage.horizon_end == horizon and not inside.coverage.beyond_horizon
+    later = (utc("2028-01-01T00:00:00+00:00"), utc("2028-01-31T00:00:00+00:00"))
+    beyond = projection.busy(ctx(), *later)
+    assert beyond.slots == () and beyond.coverage.beyond_horizon  # "no slot" is not "free"
+    assert not beyond.coverage.complete

@@ -10,9 +10,15 @@ Identity rules that the rest of the system relies on:
 
 - `provider_id` is the event ID and `revision` is the ETag, which is opaque and never ordered
   lexically (`PROVIDER_ORDERED`: the provider says which revision is current).
-- A recurring series is kept as its master event (RRULE text, never expanded here). An exception
-  instance is identified by the series it belongs to and the slot it replaced
-  (`originalStartTime`), so moving an instance does not change its identity.
+- The listing asks the provider to expand recurring series (`singleEvents=true`), so every
+  occurrence arrives as its own event and RRULE is never interpreted here. Google allows
+  `syncToken` with `singleEvents` as long as every request of the listing repeats the same
+  parameters (the fingerprint below covers that). An occurrence, moved or not, is identified by
+  the series it belongs to and the slot it replaced (`originalStartTime`), so moving one does not
+  change its identity. A master that does arrive (a provider that ignores the parameter) keeps
+  its RRULE text in the header.
+- `transparency` is the provider's own busy/free choice for the event (`opaque` blocks time,
+  `transparent` does not); the header always carries it for a live event.
 - A date-only value is never turned into an instant or given a zone.
 """
 
@@ -140,6 +146,7 @@ class CalendarEvent(_Wire):
     start: CalendarTime | None = None
     end: CalendarTime | None = None
     recurrence: tuple[str, ...] = ()
+    transparency: str = "opaque"
     recurring_event_id: CalendarEventId | None = None
     original_start_time: CalendarTime | None = None
     updated: UtcDatetime | None = None
@@ -200,12 +207,13 @@ class CalendarAdapter:
         self._empty_tokens: tuple[BatchId, set[str]] | None = None
 
     def query_fingerprint(self) -> str:
-        # `single_events` is part of the query: expanded instances would be a different stream.
+        # `single_events` is part of the query: expanded instances are a different stream from
+        # masters, so a cursor from the other shape must rebuild.
         return payload_hash(
             {
                 "provider": CALENDAR_PROVIDER,
                 "calendar_id": self._calendar_id,
-                "single_events": False,
+                "single_events": True,
             }
         )
 
@@ -218,7 +226,7 @@ class CalendarAdapter:
                 sync_token=token,
                 page_token=page,
                 show_deleted=True,
-                single_events=False,
+                single_events=True,
                 max_results=SYNC_PAGE_MAX_ITEMS,
             )
         except CalendarSyncTokenExpired:
@@ -339,6 +347,11 @@ def render_body(event: CalendarEvent) -> str:
         header.append(f"all_day: {'true' if all_day else 'false'}")
         header.append(
             f"precision: {(TemporalPrecision.DATE if all_day else TemporalPrecision.INSTANT).value}"
+        )
+    if event.status != "cancelled":
+        # Only the provider's exact "transparent" frees the time; any other value blocks it.
+        header.append(
+            f"transparency: {'transparent' if event.transparency == 'transparent' else 'opaque'}"
         )
     for line in event.recurrence[:RECURRENCE_MAX_LINES]:
         header.append(f"recurrence: {' '.join(line.split())[:RECURRENCE_LINE_MAX_CHARS]}")

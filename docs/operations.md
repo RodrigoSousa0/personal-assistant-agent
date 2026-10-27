@@ -566,18 +566,32 @@ triage job.
   tentative slot blocks unless `tentative_blocks=False`. A window is at most 31 days. An all-day
   event blocks the owner's whole Europe/Brussels day (23 h on 29 March 2026, 25 h on 25 October
   2026). Slots of a paused, revoked, forgotten or re-generationed connection do not count.
+- **Recurring series.** The adapter lists with `singleEvents=true` (Google allows `syncToken`
+  with `singleEvents` when every request of the listing repeats the same parameters, and it
+  forbids `timeMin` and `timeMax` with a sync token), so the provider expands each series: one
+  row per occurrence, a moved occurrence replaces its slot, a cancelled one frees it, and RRULE is
+  never interpreted. The Google docs do not say how far an unbounded series is expanded, so the
+  projection keeps an occurrence only within 400 days of the event that delivered it
+  (`beyond_horizon` otherwise). The fingerprint changed, so an existing cursor rebuilds once.
+- **Transparency.** The adapter writes `transparency: opaque|transparent` into every live event's
+  header from the provider field; only an exact `transparent` frees the time. A body stored
+  before this change has no such line (it counts as busy), and the same revision re-read with the
+  new header would be refused as different content: re-read the calendar into a fresh database.
+- **A resume.** A pause or re-authorization moves the connection generation, and a rebuild of the
+  source redelivers unchanged revisions that keep the old one. `materialize_jobs` therefore
+  rebuilds an active connection's slots from `source_heads` (same provider account only; erased
+  and retracted heads stay out) and re-projects heads skipped as `connection_moved_on`, so slots
+  are visible again after the next sync pass, not before.
 - **Read the coverage.** Every report carries `coverage`: `excluded_connections`,
-  `pending_updates` (a newer head not projected yet) and `recurring_series`. An answer with a
-  non-zero coverage is a lower bound on what is busy, never proof that the owner is free.
+  `pending_updates` (a newer head not projected yet), `recurring_series` (a master that still
+  arrives with RRULE text) and `horizon_end` / `beyond_horizon` (the window reaches past the
+  400-day series horizon). An answer with a non-zero coverage is a lower bound on what is busy,
+  never proof that the owner is free.
 - **The specialist tool.** `calendar_busy(start, end)` on the pinned context server returns the
-  same typed slots (start, end, kind, all_day) and coverage, no titles. The owner is bound by the
-  caller's lookup, never an argument. It is not yet listed in `SpecialistHandoff.allowed_tool_ids`
-  (a core `Literal`), so no live specialist is offered it until the integration owner adds it.
+  same typed slots (start, end, kind, all_day) and coverage, no titles. A handoff may add it to
+  its domain's tool set (`allowed_tool_ids`) in every condition (plan 24.4: current Calendar
+  checks); the runtime binds the lookup to the trusted owner, so the model's only inputs are the
+  two window bounds and an extra argument such as an owner is denied.
 - **Planning.** `check_travel_window` classifies each local day of a trip window (at most 30
   days) as free, tentative or busy; `earliest_free_run` picks the first run of free days.
-- **Known gaps.** The Calendar adapter does not carry the provider's `transparency`: the
-  projection reads an optional `transparency: transparent` header line (absent means busy), so
-  until the adapter writes it a free event over-blocks. A recurring master is projected as its
-  first occurrence only; RRULE is not expanded (the provider's exception instances are their own
-  slots). A resumed connection stays excluded until its events are published again under the new
-  generation, the same limit retrieval has.
+  `repair_schedule` still takes pinned fixed appointments and does not read the projection.
