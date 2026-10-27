@@ -23,7 +23,7 @@ from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService
 from pa.channel.previews import render_reminder_text
 from pa.core.clock import Clock
-from pa.core.ids import ObligationId, OwnerId
+from pa.core.ids import ConnectionId, ObligationId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
@@ -131,8 +131,14 @@ def deliver_due_reminders(
         )
         result: DispatchResult | None = None
         try:
+            # The notice acts on the owner's control connection: pausing or revoking it cancels
+            # this reminder instead of sending it later (migration 020).
             proposed = actions.propose(
-                ctx, payload, intent_key=f"reminder:{job.dedupe_key}", now=now
+                ctx,
+                payload,
+                intent_key=f"reminder:{job.dedupe_key}",
+                now=now,
+                target_connection_id=ConnectionId(adapter.connection_id),
             )
             action_id = proposed.proposal.action_id
             if proposed.state is ActionState.READY:
