@@ -70,6 +70,7 @@ from pa.core.models import (
     ConnectionState,
     DispatchOutcome,
     RuntimeMode,
+    SourceSyncState,
     TrustedChannel,
     TrustedContext,
     WindowLimits,
@@ -122,6 +123,13 @@ RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
 # Providers that are never a sync source. The Telegram connection is the control channel:
 # its messages are commands, so they must never be staged as source events.
 NON_SYNC_PROVIDERS = frozenset({"telegram"})
+
+
+def is_non_sync_provider(provider: str) -> bool:
+    """Normalised, so " Telegram" cannot slip past the denylist."""
+    return provider.strip().casefold() in NON_SYNC_PROVIDERS
+
+
 DISCOVER_INTERVAL_S = 30.0  # how often new or re-activated connections are picked up
 MAX_SLEEP_S = 60.0  # a sync task re-reads its connection at least this often (pause, revoke)
 STALE_FAILURE_LIMIT = 5  # lost races in a row that count as a failed sync
@@ -614,7 +622,7 @@ class Supervisor:
             connection = store.connections.get_connection(ctx, connection_id)
             if connection is None or connection.state is not ConnectionState.ACTIVE:
                 continue
-            if connection.provider in NON_SYNC_PROVIDERS:
+            if is_non_sync_provider(connection.provider):
                 continue
             label = self._label(connection_id, connection.provider)
             name = f"sync:{label}"
@@ -649,21 +657,39 @@ class Supervisor:
         flapping restart loop does not call a provider each time. A failing connection is held
         by its stored `next_due_at`; a batch left staging resumes after the short retry delay."""
         now = self._clock.now()
+        retry = timedelta(seconds=self._settings.run_retry_delay_s)
         floor: datetime | None = None
         jitter = self._settings.run_start_jitter_s
         if jitter > 0:
             floor = now + timedelta(seconds=self._rng.uniform(0, jitter))
-        fingerprint = adapter.query_fingerprint()
-        state = self.store.sync.get_sync_state(self._ctx, connection_id, fingerprint)
-        if state is not None and state.last_attempt_at and not state.consecutive_failures:
+        try:
+            fingerprint = adapter.query_fingerprint()
+            state = self._read_sync_state(connection_id, fingerprint)
+            if state is None or not state.last_attempt_at or state.consecutive_failures:
+                return floor
             gap = (
-                timedelta(seconds=self._settings.run_retry_delay_s)
+                retry
                 if self._batch_open(connection_id, fingerprint)
                 else self._parts.registry.interval(provider)
             )
-            persisted = state.last_attempt_at + gap
-            floor = persisted if floor is None else max(floor, persisted)
-        return floor
+            # Clamped: a stamp in the future (a clock that jumped back, a damaged row) delays
+            # the first run by one interval at most, never until the stamp.
+            persisted = min(state.last_attempt_at + gap, now + gap)
+        except Exception as exc:  # an unusable stamp (overflow, bad date) must not end pa run
+            _LOG.warning("the persisted sync stamp is unusable (%s)", type(exc).__name__)
+            persisted = now + retry
+        return persisted if floor is None else max(floor, persisted)
+
+    def _read_sync_state(
+        self, connection_id: ConnectionId, fingerprint: str
+    ) -> SourceSyncState | None:
+        """The stored sync state, or None when the row cannot be read (a damaged stamp). The
+        run that follows then rewrites it, and the runtime's own floor keeps the schedule."""
+        try:
+            return self.store.sync.get_sync_state(self._ctx, connection_id, fingerprint)
+        except Exception as exc:
+            _LOG.warning("the stored sync state is unreadable (%s)", type(exc).__name__)
+            return None
 
     async def _sync_task(
         self, connection_id: ConnectionId, provider: str, adapter: SourceAdapter, label: str
@@ -693,7 +719,7 @@ class Supervisor:
             self.health.clear(name)
             return None
         fingerprint = adapter.query_fingerprint()
-        state = store.sync.get_sync_state(ctx, connection_id, fingerprint)
+        state = self._read_sync_state(connection_id, fingerprint)
         floors = [t for t in (None if state is None else state.next_due_at, task.not_before) if t]
         now = self._clock.now()
         if floors and max(floors) > now:
@@ -1007,7 +1033,12 @@ async def sync_now(
         with ExitStack() as stack:
             store, _, _ = open_runtime_store(settings, parts, path, stack, parts.clock.now())
             connection = store.connections.get_connection(ctx, connection_id)
-            if connection is None or connection.state is not ConnectionState.ACTIVE:
+            if (
+                connection is None
+                or connection.state is not ConnectionState.ACTIVE
+                or is_non_sync_provider(connection.provider)
+            ):
+                # The control channel answers like an unknown connection: it is not a source.
                 emit("invalid_input: the connection is unknown or not active")
                 return 1
             adapter = parts.registry.build(connection)

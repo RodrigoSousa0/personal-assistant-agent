@@ -466,3 +466,13 @@ without it and shows `owner_channel: failing (<category>)`.
 - **The wrong-account check** (a connection re-consented under another account) is wired with
   D2.9, not here.
 - **A Windows service or autostart** and a first real run on the owner's machine (owner steps).
+- **Deferred from the re-review:**
+  - A provider-name denylist cannot separate roles. A future WhatsApp control chat needs a role
+    marker on the connection, not a provider name (today only `telegram`, matched after
+    `strip().casefold()`, is kept out of sync, also by `pa sync --now`).
+  - A hung provider call holds a sync concurrency slot, so adapters must carry their own timeouts.
+  - Between the data-directory check and the open, a junction swap could redirect the path; this
+    needs local write access to the data directory.
+  - An embedded NUL in `--db` raises a traceback (it fails closed).
+  - A damaged `last_attempt_at` is tolerated (clamped to one interval, an unreadable row is
+    treated as absent); a far-future stored `next_due_at` (backoff) is still honoured as written.

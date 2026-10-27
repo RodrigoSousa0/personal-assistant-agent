@@ -15,7 +15,7 @@ import random
 import signal
 import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1610,3 +1610,94 @@ async def test_sync_slices_run_under_a_concurrency_cap_across_connections(
 def test_the_default_concurrency_cap_is_two_and_the_jitter_is_ten_seconds() -> None:
     plain = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
     assert (plain.run_sync_concurrency, plain.run_start_jitter_s) == (2, 10)
+
+
+# --- review round 2: N1 damaged stamps, N2 the control channel in sync --now ---------------------
+
+
+async def seed_with_a_run(db: Path, *ids: str) -> None:
+    """Connections that each ran once at START (so a sync state row exists)."""
+    seed(db, *((i, "fake_mail") for i in ids))
+    with open_store(db) as store:
+        runner = SyncRunner(store.sync, store.jobs)
+        for i in ids:
+            before, _ = provider(VirtualTime(), query=i)
+            await runner.run_once(CTX, before, ConnectionId(i), START)
+
+
+def stamp_attempt(db: Path, connection_id: str, raw: str) -> None:
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "UPDATE source_sync_state SET last_attempt_at = ? WHERE connection_id = ?",
+            (raw, connection_id),
+        )
+        conn.commit()
+
+
+@pytest.mark.anyio
+async def test_a_stamp_in_the_far_future_delays_the_first_run_by_one_interval_at_most(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "pa.db"
+    await seed_with_a_run(db, "conn_future")
+    stamp_attempt(db, "conn_future", "2099-01-01T00:00:00.000000Z")
+    vt = VirtualTime(START + timedelta(minutes=1))
+    future, times = provider(vt, query="conn_future")
+    rig = make_rig(tmp_path, {"conn_future": future}, db=db)
+    adopt(rig, vt)
+
+    async with running(rig.supervisor()):
+        await vt.run_for(timedelta(minutes=10))
+
+    assert times.at and times.at[0] <= START + timedelta(minutes=1) + timedelta(seconds=300)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "raw",
+    ["9999-12-31T23:59:59.000000Z", "2026-13-45T99:99:99.000000Z"],
+    ids=["overflow", "invalid"],
+)
+async def test_an_unusable_stamp_does_not_end_pa_run_and_the_other_connections_are_unaffected(
+    tmp_path: Path, raw: str
+) -> None:
+    db = tmp_path / "pa.db"
+    await seed_with_a_run(db, "conn_bad", "conn_fine")
+    stamp_attempt(db, "conn_bad", raw)
+    vt = VirtualTime(START + timedelta(minutes=1))
+    bad, bad_times = provider(vt, query="conn_bad")
+    fine, fine_times = provider(vt, query="conn_fine")
+    rig = make_rig(tmp_path, {"conn_bad": bad, "conn_fine": fine}, db=db)
+    adopt(rig, vt)
+
+    async with running(rig.supervisor()):
+        await vt.run_for(timedelta(minutes=20))
+
+    assert len(bad_times.at) >= 3  # the damaged connection still syncs, on the interval
+    assert min(bad_times.gaps()) >= 300
+    assert fine_times.at[0] == START + timedelta(minutes=5)  # the restart floor, untouched
+    assert len(fine_times.at) >= 3
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", ["telegram", "Telegram ", " TELEGRAM"])
+async def test_the_control_channel_is_refused_by_sync_now_and_discovery_under_any_spelling(
+    tmp_path: Path, name: str
+) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_control", name))
+    vt = VirtualTime()
+    control, times = provider(vt, name=name, query="control")
+    rig = make_rig(tmp_path, {"conn_control": control}, providers=(name,), db=db)
+    adopt(rig, vt)
+    said: list[str] = []
+
+    code = await sync_now(
+        rig.settings, rig.parts, OWNER, ConnectionId("conn_control"), said.append, db_path=db
+    )
+    assert code == 1
+    assert said == ["invalid_input: the connection is unknown or not active"]  # as if unknown
+
+    async with running(rig.supervisor()):
+        await vt.run_for(timedelta(minutes=10))
+    assert times.at == []
