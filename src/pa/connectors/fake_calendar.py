@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from pa.connectors.calendar import (
     CalendarBadRequest,
@@ -253,10 +254,18 @@ class FakeCalendarApi:
 
 
 def _shift(value: CalendarTime, delta: timedelta) -> CalendarTime:
+    """Move an occurrence by whole days the way the provider does: a zoned event keeps its wall
+    time across a daylight-saving change (its offset changes), a zoneless one keeps its offset."""
     if value.date is not None:
         return CalendarTime(date=(date.fromisoformat(value.date) + delta).isoformat())
-    moved = datetime.fromisoformat(value.as_written) + delta
-    return CalendarTime(date_time=moved.isoformat(), time_zone=value.time_zone)
+    moved = datetime.fromisoformat(value.as_written)
+    if value.time_zone is not None:
+        zone = ZoneInfo(value.time_zone)
+        wall = moved.astimezone(zone).replace(tzinfo=None) + delta
+        return CalendarTime(
+            date_time=wall.replace(tzinfo=zone).isoformat(), time_zone=value.time_zone
+        )
+    return CalendarTime(date_time=(moved + delta).isoformat(), time_zone=value.time_zone)
 
 
 def _stamp(value: CalendarTime) -> str:

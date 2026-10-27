@@ -14,9 +14,10 @@
 --     query joins `connections`), and a forgotten connection's events are erased, which fires
 --     the trigger above.
 -- A cancelled event keeps its row (the cancellation is the head) without times; queries ignore it.
--- `in_series` marks an occurrence the provider expanded from a recurring series
+-- `series_id` names the recurring series an occurrence was expanded from by the provider
 -- (`singleEvents=true`); the projection keeps such occurrences only within a code-owned horizon
--- of the event that delivered them, and reports the horizon (see pa.memory.calendar_projection).
+-- of the event that delivered them, and reports the horizon per series (see
+-- pa.memory.calendar_projection).
 -- A connection that is active again at a newer generation is rebuilt from `source_heads`, which
 -- restamps its rows at the new generation (`rebuild_stale_in`, called by job materialization).
 
@@ -36,7 +37,7 @@ CREATE TABLE calendar_slots (
     end_date              TEXT CHECK (end_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     source_zone           TEXT CHECK (source_zone IS NULL OR source_zone <> ''),
     has_recurrence        INTEGER NOT NULL CHECK (has_recurrence IN (0, 1)),
-    in_series             INTEGER NOT NULL CHECK (in_series IN (0, 1)),
+    series_id             TEXT CHECK (series_id IS NULL OR series_id <> ''),
     projected_at          TEXT NOT NULL CHECK (projected_at GLOB '????-??-??T??:??:??.??????Z'),
     PRIMARY KEY (owner_id, connection_id, provider_id, occurrence_key),
     CHECK (status = 'cancelled' OR (start_utc IS NOT NULL AND end_utc IS NOT NULL
@@ -62,4 +63,14 @@ CREATE TRIGGER erase_calendar_slots AFTER UPDATE OF retention ON source_events
 WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased'
 BEGIN
     DELETE FROM calendar_slots WHERE owner_id = NEW.owner_id AND event_id = NEW.event_id;
+END;
+
+-- Another account behind the same connection (re-authorized as someone else) makes every slot of
+-- the old account foreign. They go at once, as retrieval stops serving such events (migration 005
+-- watches the same columns); the read side also requires the event's principal to match.
+CREATE TRIGGER principal_calendar_slots AFTER UPDATE OF provider_principal ON connections
+WHEN NEW.provider_principal <> OLD.provider_principal
+BEGIN
+    DELETE FROM calendar_slots
+    WHERE owner_id = NEW.owner_id AND connection_id = NEW.connection_id;
 END;

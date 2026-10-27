@@ -581,11 +581,24 @@ triage job.
   source redelivers unchanged revisions that keep the old one. `materialize_jobs` therefore
   rebuilds an active connection's slots from `source_heads` (same provider account only; erased
   and retracted heads stay out) and re-projects heads skipped as `connection_moved_on`, so slots
-  are visible again after the next sync pass, not before.
+  are visible again after the next sync pass, not before. A pass handles at most 500 heads and a
+  settled connection costs one indexed query, no projection. A head written by another account
+  than the connection's now is terminal: its route becomes `principal_changed`.
+- **Another account.** Changing a connection's provider principal deletes its slots (migration 023
+  trigger), and every read requires the slot's event to carry the connection's current principal,
+  so the old account's time is never served as the new account's.
+- **Hostile or odd dates.** The Calendar adapter sets an invite aside (quarantine, identifiers
+  only, the feed carries on) when a start, end or original start is outside the years 1970-2200;
+  rejecting it in the wire validators would have failed the whole page instead. The projection
+  repeats the check on stored bodies, so a body from an old database or another adapter becomes
+  the route reason `unprojectable` and never an exception that would stop job materialization. An
+  event whose end equals its start is `zero_length` and blocks nothing. Query windows outside
+  1970-2200 are `invalid_input`.
 - **Read the coverage.** Every report carries `coverage`: `excluded_connections`,
   `pending_updates` (a newer head not projected yet), `recurring_series` (a master that still
   arrives with RRULE text) and `horizon_end` / `beyond_horizon` (the window reaches past the
-  400-day series horizon). An answer with a non-zero coverage is a lower bound on what is busy,
+  400-day series horizon of the series refreshed longest ago). `excluded_connections` ignores a
+  connection whose hidden slots are all transparent. An answer with a non-zero coverage is a lower bound on what is busy,
   never proof that the owner is free.
 - **The specialist tool.** `calendar_busy(start, end)` on the pinned context server returns the
   same typed slots (start, end, kind, all_day) and coverage, no titles. A handoff may add it to
@@ -595,6 +608,17 @@ triage job.
 - **Planning.** `check_travel_window` classifies each local day of a trip window (at most 30
   days) as free, tentative or busy; `earliest_free_run` picks the first run of free days.
   `repair_schedule` still takes pinned fixed appointments and does not read the projection.
+  `earliest_free_run` returns a `FreeRun` that carries the coverage and refuses (`ambiguous`) to
+  name a run when the coverage is incomplete, unless the caller passes `allow_incomplete=True` and
+  reads `confirmed`. These planning helpers have no production caller yet; D3.14b wires the
+  specialist handoff that offers `calendar_busy`.
+- **Not done (recorded).** Busy and free is advisory: a third-party invite can mark itself
+  transparent and so not block time. The tool is not scoped per handoff to chosen connections.
+  Budget errors can be used as a lever to learn how many slots exist (a lower tool cap than the
+  wire guard, about 80, would reduce it). A revival after a resume can briefly show an event that
+  was deleted at the provider until the next sync. The route reason rewrite after a rebuild loses
+  the original skip audit. `jobs.py` imports the projection inside functions because of a cycle.
+  The production handoff builder does not add `calendar_busy` yet (D3.14b).
 
 ## Connection lifecycle and manifest hardening (D2.9; AD-16, AD-27 item 8)
 

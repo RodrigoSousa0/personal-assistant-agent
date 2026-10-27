@@ -704,3 +704,40 @@ async def test_event_text_cannot_forge_the_transparency_line() -> None:
     )
     (staged,) = (await fetch(api)).items
     assert header_of(staged)["transparency"] == ["opaque"]
+
+
+@pytest.mark.anyio
+async def test_an_invite_dated_outside_the_supported_years_is_set_aside_not_staged() -> None:
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("ok"))
+    api.put(
+        event(
+            "far",
+            start=timed("9999-12-31T23:00:00-05:00"),
+            end=timed("9999-12-31T23:30:00-05:00"),
+        )
+    )
+    api.put(event("old", start=all_day("0001-01-01"), end=all_day("0001-01-02")))
+    api.put(
+        event(
+            "moved",
+            recurring_event_id="series",
+            original_start_time=timed("1969-12-31T10:00:00+00:00"),
+        )
+    )
+
+    page = await fetch(api)
+
+    assert [s.event.provider_id for s in page.items] == ["ok"]
+    assert [(r.provider_id, r.reason.value) for r in page.rejected] == [
+        ("far", "invalid_item"),
+        ("old", "invalid_item"),
+        ("moved", "invalid_item"),
+    ]  # identifiers only, never the event's text
+    assert all(r.content_hash is None for r in page.rejected)
+
+
+def test_the_supported_year_bounds_are_the_documented_ones() -> None:
+    from pa.connectors import calendar
+
+    assert (calendar.YEAR_MIN, calendar.YEAR_MAX) == (1970, 2200)

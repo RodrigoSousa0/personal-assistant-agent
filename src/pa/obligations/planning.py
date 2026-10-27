@@ -180,9 +180,11 @@ def check_travel_window(
         raise PaError(
             ErrorCategory.INVALID_INPUT, f"a travel window is 1 to {MAX_TRAVEL_DAYS} days"
         )
-    report = calendar.busy(
-        ctx, local_day_start(first_day), local_day_start(last_day + timedelta(1))
-    )
+    try:
+        window_end = last_day + timedelta(1)
+    except OverflowError:
+        raise PaError(ErrorCategory.INVALID_INPUT, "date is outside the supported range") from None
+    report = calendar.busy(ctx, local_day_start(first_day), local_day_start(window_end))
     days: list[CalendarDay] = []
     for offset in range(count):
         day = first_day + timedelta(offset)
@@ -199,11 +201,36 @@ def check_travel_window(
     return TravelWindowCheck(days=tuple(days), coverage=report.coverage)
 
 
+class FreeRun(Record):
+    """A run of local days with no known busy day, and what the calendar could not see.
+
+    `confirmed` is true only when the projection's coverage is complete. A run that is not
+    confirmed means "no busy slot is known", never "the owner is free".
+    """
+
+    first_day: date
+    last_day: date
+    coverage: Coverage
+
+    @property
+    def confirmed(self) -> bool:
+        return self.coverage.complete
+
+
 def earliest_free_run(
-    check: TravelWindowCheck, length: int, *, tentative_blocks: bool = True
-) -> tuple[date, date] | None:
+    check: TravelWindowCheck,
+    length: int,
+    *,
+    tentative_blocks: bool = True,
+    allow_incomplete: bool = False,
+) -> FreeRun | None:
     """The first run of `length` consecutive local days with no busy day (and no tentative day,
-    unless `tentative_blocks` is false), or None when the window has none."""
+    unless `tentative_blocks` is false), or None when the window has none.
+
+    When the calendar coverage is incomplete (a paused connection, a pending update, a series
+    beyond its horizon) a run is not proof that the owner is free: it is refused with `ambiguous`
+    unless the caller passes `allow_incomplete=True` and reads `FreeRun.confirmed`.
+    """
     if length < 1:
         raise PaError(ErrorCategory.INVALID_INPUT, "a run is at least one day")
     blocked = {DayState.BUSY} | ({DayState.TENTATIVE} if tentative_blocks else set())
@@ -214,5 +241,10 @@ def earliest_free_run(
             continue
         run.append(item.day)
         if len(run) == length:
-            return run[0], run[-1]
+            if not check.coverage.complete and not allow_incomplete:
+                raise PaError(
+                    ErrorCategory.AMBIGUOUS,
+                    "calendar coverage is incomplete, so a free run cannot be confirmed",
+                )
+            return FreeRun(first_day=run[0], last_day=run[-1], coverage=check.coverage)
     return None

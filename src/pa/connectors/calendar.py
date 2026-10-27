@@ -41,6 +41,8 @@ from pa.core.models import (
     CursorExpired,
     EventKind,
     ProviderPage,
+    QuarantineReason,
+    RejectedItem,
     RevisionAuthority,
     SourceEvent,
     StagedEvent,
@@ -55,6 +57,11 @@ DESCRIPTION_MAX_BYTES = 16 * 1024
 SUMMARY_MAX_BYTES = 1024
 RECURRENCE_MAX_LINES = 20
 RECURRENCE_LINE_MAX_CHARS = 512
+# Years the assistant can plan around. An invite dated outside them (year 0001 or 9999) is set
+# aside as an invalid item instead of being stored: the projection could not place it, and the
+# date arithmetic of any later reader would overflow. The same bounds as the calendar projection.
+YEAR_MIN = 1970
+YEAR_MAX = 2200
 
 
 class CalendarSyncTokenExpired(Exception):
@@ -234,11 +241,25 @@ class CalendarAdapter:
         self._bound_empty_pages(batch.batch_id, page, response)
         observed_at = self._now()
         try:
-            items = tuple(self._normalize(batch, event, observed_at) for event in response.items)
+            items: list[StagedEvent] = []
+            rejected: list[RejectedItem] = []
+            for event in response.items:
+                if not _years_in_range(event):
+                    # Identifiers only: the quarantine never stores event text.
+                    rejected.append(
+                        RejectedItem(
+                            provider_id=event.id,
+                            revision=event.etag,
+                            reason=QuarantineReason.INVALID_ITEM,
+                        )
+                    )
+                    continue
+                items.append(self._normalize(batch, event, observed_at))
             return ProviderPage(
-                items=items,
+                items=tuple(items),
                 next_page=response.next_page_token,
                 final_token=response.next_sync_token,
+                rejected=tuple(rejected),
             )
         except ValidationError as exc:
             # The provider's own content is not echoed: it may carry event text.
@@ -313,6 +334,16 @@ class CalendarAdapter:
         return (
             f"{self._calendar_id}|{event.recurring_event_id}|{event.original_start_time.as_written}"
         )
+
+
+def _years_in_range(event: CalendarEvent) -> bool:
+    """Every date the event carries is within `YEAR_MIN`..`YEAR_MAX` (the text is validated, so
+    its first four characters are the year)."""
+    return all(
+        YEAR_MIN <= int(moment.as_written[:4]) <= YEAR_MAX
+        for moment in (event.start, event.end, event.original_start_time)
+        if moment is not None
+    )
 
 
 def _one_line(text: str, max_bytes: int) -> str:

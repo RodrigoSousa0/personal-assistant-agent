@@ -37,6 +37,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
+from pa.memory import calendar_projection as cp
 from pa.memory.calendar_projection import (
     MAX_WINDOW,
     SERIES_HORIZON,
@@ -48,6 +49,7 @@ from pa.memory.calendar_projection import (
 )
 from pa.obligations.planning import (
     DayState,
+    FreeRun,
     check_travel_window,
     earliest_free_run,
 )
@@ -81,6 +83,7 @@ def body(
     transparency: str | None = None,
     recurrence: tuple[str, ...] = (),
     description: str = PRIVATE_DESCRIPTION,
+    series: str | None = None,
 ) -> str:
     """The adapter's own rendering, so the projection is tested against the real header."""
     if status == "cancelled":
@@ -98,6 +101,8 @@ def body(
             end=make(end),
             recurrence=recurrence,
             transparency=transparency or "opaque",
+            recurring_event_id=series,
+            original_start_time=None if series is None else timed(start),
         )
     return render_body(event)
 
@@ -753,7 +758,8 @@ def test_a_rebuild_does_not_trust_a_connection_that_changed_account(
     store.jobs.materialize_jobs(ctx(), T0 + 72 * MINUTE)
 
     report = projection.busy(ctx(), *DAY)
-    assert report.slots == () and report.coverage.excluded_connections == 1
+    assert report.slots == ()  # the old account's time is not served as the new account's
+    assert slot_rows(store) == []  # and the principal change removed it (migration 023 trigger)
 
 
 def test_a_rebuild_leaves_an_erased_head_out(store: Store, projection: CalendarProjection) -> None:
@@ -904,12 +910,15 @@ async def test_a_travel_plan_at_christmas_sees_the_owners_busy_days(
     assert states["2026-12-25"] is DayState.BUSY  # the all-day event takes the local day
     assert states["2026-12-27"] is DayState.TENTATIVE
     assert states["2026-12-21"] is states["2026-12-23"] is DayState.FREE
-    assert earliest_free_run(check, 2) == (date(2026, 12, 23), date(2026, 12, 24))
-    assert earliest_free_run(check, 3) == (date(2026, 12, 28), date(2026, 12, 30))
-    assert earliest_free_run(check, 3, tentative_blocks=False) == (
-        date(2026, 12, 26),
-        date(2026, 12, 28),
-    )
+
+    def days(run: FreeRun | None) -> tuple[date, date] | None:
+        return None if run is None else (run.first_day, run.last_day)
+
+    assert days(earliest_free_run(check, 2)) == (date(2026, 12, 23), date(2026, 12, 24))
+    assert days(earliest_free_run(check, 3)) == (date(2026, 12, 28), date(2026, 12, 30))
+    relaxed = earliest_free_run(check, 3, tentative_blocks=False)
+    assert days(relaxed) == (date(2026, 12, 26), date(2026, 12, 28))
+    assert relaxed is not None and relaxed.confirmed  # nothing hid from this calendar
     assert earliest_free_run(check, 12) is None
     assert PRIVATE_TITLE not in check.model_dump_json()
     assert store.jobs.list_jobs(ctx()) == ()
@@ -1010,7 +1019,7 @@ async def test_a_weekly_series_yields_one_slot_per_occurrence_in_the_window(
     await sync(store, api)
     # Asked to expand, the provider sent occurrences and no master: RRULE is never interpreted.
     assert api.calls[0].single_events is True
-    assert all(r["in_series"] == 1 and r["has_recurrence"] == 0 for r in slot_rows(store))
+    assert all(r["series_id"] == "series" and r["has_recurrence"] == 0 for r in slot_rows(store))
 
     report = projection.busy(ctx(), *MONTH)
 
@@ -1078,7 +1087,7 @@ async def test_an_unbounded_series_is_cut_at_the_horizon_and_the_coverage_says_s
     await sync(store, api)
 
     horizon = T0 + SERIES_HORIZON
-    kept = [r for r in slot_rows(store) if r["in_series"] == 1]
+    kept = [r for r in slot_rows(store) if r["series_id"] == "series"]
     assert 50 < len(kept) < 100
     assert all(r["start_utc"] <= horizon.strftime("%Y-%m-%dT%H:%M:%S.%fZ") for r in kept)
     skipped = [v for v in routes(store).values() if v == ("calendar", "beyond_horizon")]
@@ -1091,3 +1100,390 @@ async def test_an_unbounded_series_is_cut_at_the_horizon_and_the_coverage_says_s
     beyond = projection.busy(ctx(), *later)
     assert beyond.slots == () and beyond.coverage.beyond_horizon  # "no slot" is not "free"
     assert not beyond.coverage.complete
+
+
+# --- round 3: hostile dates, principal changes, bounded rebuild, coverage, boundaries -------------
+
+
+def raw_body(start: str, end: str, *, all_day_event: bool = False) -> str:
+    """A header the adapter would not write (it sets such invites aside), as an old database or
+    another adapter could hold it."""
+    return (
+        f"status: confirmed\nstart: {start}\nend: {end}\nzone: none\n"
+        f"all_day: {'true' if all_day_event else 'false'}\ntransparency: opaque\n\nsummary: x\n"
+    )
+
+
+HOSTILE = [
+    ("timed_year_1_offset", raw_body("0001-01-01T00:00:00+14:00", "0001-01-01T01:00:00+14:00")),
+    ("timed_year_1_utc", raw_body("0001-01-01T00:00:00+00:00", "0001-01-01T01:00:00+00:00")),
+    ("timed_year_9999", raw_body("9999-12-31T23:00:00-05:00", "9999-12-31T23:30:00-05:00")),
+    ("timed_year_2300", raw_body("2300-01-01T10:00:00+00:00", "2300-01-01T11:00:00+00:00")),
+    ("timed_year_1969", raw_body("1969-12-31T10:00:00+00:00", "1969-12-31T11:00:00+00:00")),
+    ("allday_year_1", raw_body("0001-01-01", "0001-01-02", all_day_event=True)),
+    ("allday_year_9999", raw_body("9999-12-31", "9999-12-31", all_day_event=True)),
+    ("allday_end_overflow", raw_body("2200-12-31", "2201-01-01", all_day_event=True)),
+]
+
+
+@pytest.mark.parametrize(("name", "text"), HOSTILE, ids=[n for n, _ in HOSTILE])
+def test_an_out_of_range_date_is_unprojectable_and_does_not_stop_intake(
+    store: Store, projection: CalendarProjection, name: str, text: str
+) -> None:
+    hostile = event("hostile", "1", text)
+    good = event("good", "1", body())
+    put(store, hostile, materialize=False)
+    put(store, good, materialize=False)
+
+    created = store.jobs.materialize_jobs(ctx(), T0 + 60 * MINUTE)  # must not raise
+
+    assert created == ()
+    assert routes(store)[hostile[0].event_id][0] == "calendar"
+    assert routes(store)[hostile[0].event_id][1] in {"unprojectable", "zero_length"}
+    assert routes(store)[good[0].event_id] == ("calendar", "projected")
+    with store.db.reader() as conn:
+        last = conn.execute("SELECT MAX(seq) FROM source_events").fetchone()[0]
+    assert store.jobs.watermark(ctx()) == last  # the watermark moved past the hostile invite
+    assert [r["provider_id"] for r in slot_rows(store)] == ["good"]
+    assert len(projection.busy(ctx(), *DAY).slots) == 1
+
+
+def test_a_hostile_head_does_not_break_the_rebuild_after_a_resume(
+    store: Store, projection: CalendarProjection
+) -> None:
+    put(store, event("good", "1", body()))
+    put(store, event("hostile", "1", raw_body("0001-01-01", "0001-01-02", all_day_event=True)))
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 71 * MINUTE)
+
+    store.jobs.materialize_jobs(ctx(), T0 + 72 * MINUTE)  # must not raise
+
+    assert [r["provider_id"] for r in slot_rows(store)] == ["good"]
+
+
+def test_the_projection_year_bounds_match_the_adapter() -> None:
+    from pa.connectors import calendar
+
+    assert (cp.YEAR_MIN, cp.YEAR_MAX) == (calendar.YEAR_MIN, calendar.YEAR_MAX)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (
+            datetime.fromisoformat("0001-01-01T00:00:00+14:00"),  # overflows on conversion
+            datetime.fromisoformat("0001-01-02T00:00:00+14:00"),
+        ),
+        (
+            datetime.fromisoformat("9999-12-30T00:00:00-12:00"),
+            datetime.fromisoformat("9999-12-31T00:00:00-12:00"),
+        ),
+        (
+            datetime.fromisoformat("1900-01-01T00:00:00+00:00"),
+            datetime.fromisoformat("1900-01-02T00:00:00+00:00"),
+        ),
+    ],
+)
+def test_an_extreme_window_is_invalid_input_not_an_overflow(
+    projection: CalendarProjection, start: datetime, end: datetime
+) -> None:
+    with pytest.raises(PaError) as caught:
+        projection.busy(ctx(), start, end)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError) as free:
+        projection.free(ctx(), start, end)
+    assert free.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_planning_refuses_extreme_dates(projection: CalendarProjection) -> None:
+    for first, last in (
+        (date.min, date.min),
+        (date.max, date.max),
+        (date(2200, 12, 31), date(2200, 12, 31)),
+    ):
+        with pytest.raises(PaError) as caught:
+            check_travel_window(ctx(), projection, first, last)
+        assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_a_principal_change_after_the_rebuild_serves_no_old_account_slot(
+    store: Store, projection: CalendarProjection
+) -> None:
+    put(store, event("e1", "1", body()))
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 71 * MINUTE)
+    store.jobs.materialize_jobs(ctx(), T0 + 72 * MINUTE)
+    assert len(projection.busy(ctx(), *DAY).slots) == 1  # rebuilt: visible again
+
+    with store.writer.transaction() as conn:  # now the connection is another account's
+        conn.execute(
+            "UPDATE connections SET provider_principal = 'principal_other' WHERE connection_id = ?",
+            (CAL,),
+        )
+
+    assert projection.busy(ctx(), *DAY).slots == ()
+    assert slot_rows(store) == []  # removed by the trigger, not merely hidden
+
+
+def test_the_read_side_checks_the_principal_even_without_the_trigger(
+    store: Store, projection: CalendarProjection
+) -> None:
+    put(store, event("e1", "1", body()))
+    with store.writer.transaction() as conn:
+        conn.execute("DROP TRIGGER principal_calendar_slots")
+        conn.execute(
+            "UPDATE connections SET provider_principal = 'principal_other' WHERE connection_id = ?",
+            (CAL,),
+        )
+    assert len(slot_rows(store)) == 1  # the row is still there ...
+    assert projection.busy(ctx(), *DAY).slots == ()  # ... and is not served
+
+
+def count_projections(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+    real = cp.project_event_in
+
+    def counting(conn: Any, owner_id: str, event_id: str, *args: Any, **kwargs: Any) -> str:
+        calls.append(event_id)
+        return real(conn, owner_id, event_id, *args, **kwargs)
+
+    monkeypatch.setattr(cp, "project_event_in", counting)
+    return calls
+
+
+def test_a_rebuild_is_bounded_per_call_and_a_settled_one_does_no_work(
+    store: Store, projection: CalendarProjection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(5):
+        put(store, event(f"o{n}", "1", body()))
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 71 * MINUTE)
+    monkeypatch.setattr(cp, "REBUILD_BATCH", 2)
+    calls = count_projections(monkeypatch)
+
+    done = []
+    for n in range(5):
+        store.jobs.materialize_jobs(ctx(), T0 + (72 + n) * MINUTE)
+        done.append(len(calls))
+
+    assert done == [2, 4, 5, 5, 5]  # two, two, one, then nothing left to do
+    assert {r["connection_generation"] for r in slot_rows(store)} == {3}
+    assert len(slot_rows(store)) == 5  # no duplicates
+
+
+def test_a_head_of_another_account_settles_as_principal_changed(
+    store: Store, projection: CalendarProjection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = event("e1", "1", body())
+    put(store, waiting, materialize=False)
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 5 * MINUTE)
+    store.jobs.materialize_jobs(ctx(), T0 + 6 * MINUTE)
+    assert routes(store)[waiting[0].event_id] == ("calendar", "connection_moved_on")
+    with store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE connections SET provider_principal = 'principal_other' WHERE connection_id = ?",
+            (CAL,),
+        )
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.ACTIVE, T0 + 7 * MINUTE)
+    calls = count_projections(monkeypatch)
+
+    store.jobs.materialize_jobs(ctx(), T0 + 8 * MINUTE)
+    first = len(calls)
+    store.jobs.materialize_jobs(ctx(), T0 + 9 * MINUTE)
+    store.jobs.materialize_jobs(ctx(), T0 + 10 * MINUTE)
+
+    assert routes(store)[waiting[0].event_id] == ("calendar", "principal_changed")
+    assert first == 1 and len(calls) == 1  # the later passes did no work
+    assert slot_rows(store) == [] and projection.busy(ctx(), *DAY).slots == ()
+
+
+@pytest.mark.anyio
+async def test_horizon_end_is_the_earliest_series_not_the_newest(
+    store: Store, projection: CalendarProjection
+) -> None:
+    first_sync, second_sync = T0, T0 + timedelta(days=100)
+    api = FakeCalendarApi(page_size=100)
+    api.put(weekly_master(4))
+    runner = SyncRunner(store.sync, store.jobs)
+    first = CalendarAdapter(api, CAL_ID, principal="principal_calendar", now=lambda: first_sync)
+    await runner.run_once(ctx(), first, CAL, first_sync)
+    api.put(weekly_master(4).model_copy(update={"id": "series_two"}))
+    second = CalendarAdapter(api, CAL_ID, principal="principal_calendar", now=lambda: second_sync)
+    await runner.run_once(ctx(), second, CAL, second_sync)
+
+    assert {r["series_id"] for r in slot_rows(store)} == {"series", "series_two"}
+    inside = projection.busy(ctx(), *MONTH)
+    assert inside.coverage.horizon_end == first_sync + SERIES_HORIZON  # not second_sync + 400 days
+    after_first = first_sync + SERIES_HORIZON + timedelta(days=1)
+    late = projection.busy(ctx(), after_first, after_first + timedelta(days=10))
+    assert late.coverage.beyond_horizon  # the older series may have occurrences nobody projected
+
+
+def test_a_series_occurrence_exactly_at_the_horizon_is_kept_and_one_second_later_is_not(
+    store: Store, projection: CalendarProjection
+) -> None:
+    at = event(
+        "at",
+        "1",
+        body(start="2027-11-30T10:00:00+01:00", end="2027-11-30T11:00:00+01:00", series="s"),
+    )
+    after = event(
+        "after",
+        "1",
+        body(start="2027-11-30T10:00:01+01:00", end="2027-11-30T11:00:01+01:00", series="s"),
+    )
+    assert utc("2027-11-30T10:00:00+01:00") == T0 + SERIES_HORIZON  # the boundary, pinned
+    put(store, at)
+    put(store, after)
+
+    assert [r["provider_id"] for r in slot_rows(store)] == ["at"]
+    assert routes(store)[at[0].event_id] == ("calendar", "projected")
+    assert routes(store)[after[0].event_id] == ("calendar", "beyond_horizon")
+
+
+def test_a_zero_length_event_is_routed_zero_length_and_blocks_nothing(
+    store: Store, projection: CalendarProjection
+) -> None:
+    put(store, event("e1", "1", body()))
+    marker = event(
+        "e1",
+        "2",
+        body(start="2026-12-01T10:00:00+01:00", end="2026-12-01T10:00:00+01:00"),
+        updated_minute=5,
+    )
+    put(store, marker)
+    assert routes(store)[marker[0].event_id] == ("calendar", "zero_length")
+    assert slot_rows(store) == []  # the old revision's slot is gone with the object's row
+    alone = event("m", "1", body(start="2026-12-02", end="2026-12-02", all_day_event=True))
+    put(store, alone)
+    assert routes(store)[alone[0].event_id] == ("calendar", "zero_length")
+    # An end before the start is not a marker, it is unreadable.
+    backwards = event(
+        "b", "1", body(start="2026-12-01T10:00:00+01:00", end="2026-12-01T09:00:00+01:00")
+    )
+    put(store, backwards)
+    assert routes(store)[backwards[0].event_id] == ("calendar", "unprojectable")
+
+
+@pytest.mark.anyio
+async def test_an_exception_moved_outside_the_window_leaves_its_old_day_free(
+    store: Store, projection: CalendarProjection
+) -> None:
+    api = FakeCalendarApi(page_size=100)
+    api.put(weekly_master(4))
+    api.put(
+        CalendarEvent(
+            id="series_20261208T090000Z",
+            etag="x",
+            recurring_event_id="series",
+            original_start_time=timed("2026-12-08T10:00:00+01:00", "Europe/Brussels"),
+            start=timed("2027-01-20T10:00:00+01:00", "Europe/Brussels"),
+            end=timed("2027-01-20T11:00:00+01:00", "Europe/Brussels"),
+            updated=UPDATED,
+        )
+    )
+    await sync(store, api)
+
+    assert [s.start.isoformat() for s in projection.busy(ctx(), *MONTH).slots] == [
+        "2026-12-01T09:00:00+00:00",
+        "2026-12-15T09:00:00+00:00",
+        "2026-12-22T09:00:00+00:00",
+    ]  # the 8th is free in December
+    january = projection.busy(
+        ctx(), utc("2027-01-01T00:00:00+00:00"), utc("2027-01-31T00:00:00+00:00")
+    )
+    assert [s.start.isoformat() for s in january.slots] == ["2027-01-20T09:00:00+00:00"]
+
+
+@pytest.mark.anyio
+async def test_a_zoned_weekly_series_keeps_its_wall_time_across_the_clock_change(
+    store: Store, projection: CalendarProjection
+) -> None:
+    api = FakeCalendarApi(page_size=100)
+    master = weekly_master(3).model_copy(
+        update={
+            "start": timed("2026-10-19T10:00:00+02:00", "Europe/Brussels"),
+            "end": timed("2026-10-19T11:00:00+02:00", "Europe/Brussels"),
+        }
+    )
+    api.put(master)
+    await sync(store, api)
+
+    window = (utc("2026-10-19T00:00:00+00:00"), utc("2026-11-05T00:00:00+00:00"))
+    assert [s.start.isoformat() for s in projection.busy(ctx(), *window).slots] == [
+        "2026-10-19T08:00:00+00:00",  # 10:00 CEST
+        "2026-10-26T09:00:00+00:00",  # still 10:00, now CET (25 October fell back)
+        "2026-11-02T09:00:00+00:00",
+    ]
+
+
+def test_a_connection_with_only_transparent_slots_is_not_counted_as_excluded(
+    store: Store, projection: CalendarProjection
+) -> None:
+    register(store, CAL2)
+    put(store, event("free", "1", body(transparency="transparent"), connection=CAL2))
+    put(store, event("busy", "1", body()))
+    store.connections.set_connection_state(ctx(), CAL2, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    assert projection.busy(ctx(), *DAY).coverage.excluded_connections == 0  # nothing it hid blocks
+    store.connections.set_connection_state(ctx(), CAL, ConnectionState.PAUSED, T0 + 71 * MINUTE)
+    assert projection.busy(ctx(), *DAY).coverage.excluded_connections == 1
+
+
+def test_a_free_run_is_refused_when_the_coverage_is_incomplete(
+    store: Store, projection: CalendarProjection
+) -> None:
+    register(store, CAL2)
+    put(store, event("other", "1", body(), connection=CAL2))
+    store.connections.set_connection_state(ctx(), CAL2, ConnectionState.PAUSED, T0 + 70 * MINUTE)
+    check = check_travel_window(ctx(), projection, date(2026, 12, 2), date(2026, 12, 6))
+    assert not check.coverage.complete
+
+    with pytest.raises(PaError) as refused:
+        earliest_free_run(check, 2)
+    assert refused.value.category is ErrorCategory.AMBIGUOUS
+    run = earliest_free_run(check, 2, allow_incomplete=True)
+    assert run is not None and not run.confirmed and run.coverage.excluded_connections == 1
+    assert earliest_free_run(check, 9) is None  # no claim, nothing to refuse
+
+
+@pytest.mark.anyio
+async def test_an_out_of_range_invite_is_quarantined_and_the_rest_of_the_feed_still_projects(
+    store: Store, projection: CalendarProjection
+) -> None:
+    api = FakeCalendarApi(page_size=100)
+    api.put(
+        CalendarEvent(
+            id="far",
+            etag="x",
+            summary=PRIVATE_TITLE,
+            start=timed("9999-12-31T23:00:00-05:00"),
+            end=timed("9999-12-31T23:30:00-05:00"),
+            updated=UPDATED,
+        )
+    )
+    api.put(
+        CalendarEvent(
+            id="good",
+            etag="x",
+            start=timed(SERIES_START),
+            end=timed(SERIES_END),
+            updated=UPDATED,
+        )
+    )
+
+    await sync(store, api)
+
+    assert [r["provider_id"] for r in slot_rows(store)] == ["good"]
+    assert len(projection.busy(ctx(), *DAY).slots) == 1
+    with store.db.reader() as conn:
+        stored = [r[0] for r in conn.execute("SELECT provider_id FROM source_events")]
+    assert stored == ["good"]  # the hostile invite never reached the store
+
+
+@pytest.mark.parametrize(("name", "text"), HOSTILE, ids=[n for n, _ in HOSTILE])
+def test_the_parser_itself_raises_a_typed_error_for_an_out_of_range_date(
+    name: str, text: str
+) -> None:
+    with pytest.raises(PaError) as caught:  # never an OverflowError that depends on a safety net
+        parse_calendar_body(text)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT

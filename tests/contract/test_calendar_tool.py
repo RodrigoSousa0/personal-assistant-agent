@@ -170,6 +170,9 @@ async def test_the_tool_refuses_a_window_longer_than_31_days(store: Store) -> No
         {"start": "2026-12-01T00:00:00", "end": "2026-12-02T00:00:00"},  # no offset
         {"start": "tomorrow", "end": "next week"},
         {"start": WINDOW["end"], "end": WINDOW["start"]},  # backwards
+        {"start": "0001-01-01T00:00:00+14:00", "end": "0001-01-02T00:00:00+14:00"},  # overflows
+        {"start": "9999-12-30T00:00:00-12:00", "end": "9999-12-31T00:00:00-12:00"},
+        {"start": "1900-01-01T00:00:00+00:00", "end": "1900-01-02T00:00:00+00:00"},  # far past
     ],
 )
 async def test_the_tool_refuses_unusable_windows(store: Store, arguments: dict[str, str]) -> None:
