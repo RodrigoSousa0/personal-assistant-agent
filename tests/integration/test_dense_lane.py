@@ -252,6 +252,13 @@ def build(tmp_path: Path, embedder: object | None = None, *, embed_on_index: boo
     return world
 
 
+@pytest.fixture(autouse=True)
+def _no_dense_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake embedders here give low cosines to related texts, so the default floor would hide
+    what these tests look at. The floor has its own tests, which pass `min_cosine` explicitly."""
+    monkeypatch.setattr(dense, "DEFAULT_DENSE_MIN_COSINE", -1.0)
+
+
 @pytest.fixture
 def w(tmp_path: Path) -> Iterator[World]:
     world = build(tmp_path)
@@ -1502,3 +1509,231 @@ def test_a_search_waits_on_the_short_query_timeout_and_indexing_on_the_long_one(
     ]
     with pytest.raises(PaError):
         dense.OllamaEmbedder("http://127.0.0.1:11434", query_timeout_s=0)
+
+
+# --- a bad chunk does not starve the rest --------------------------------------------------------
+
+
+def _poison_world(w: World, *, count: int = 44, bad: tuple[int, ...] = (17,)) -> FakeEmbedder:
+    fake = FakeEmbedder()
+    w.dense = DenseIndex(w.store, fake, clock=VirtualClock(T0))
+    w.index = ChunkIndex(w.store, w.dense, embed_on_index=False)
+    ids = [
+        w.event(f"synthetic note number {n} about the trip" + (" poisonword" if n in bad else ""))
+        for n in range(count)
+    ]
+    w.indexed(*ids)
+    return fake
+
+
+@pytest.mark.parametrize("fault", ["rejected", "non_finite"])
+def test_one_bad_chunk_does_not_starve_the_others_or_open_the_circuit(w: World, fault: str) -> None:
+    fake = _poison_world(w)
+    if fault == "rejected":
+        fake.reject_containing = {"poisonword"}
+    else:
+        fake.corrupt_containing = {"poisonword"}
+
+    report = w.embed()
+
+    assert (report.embedded, report.skipped, report.pending) == (43, 1, 1)
+    assert report.available is True
+    assert report.complete is True  # nothing embeddable is left
+    assert w.dense.circuit_open is False
+    assert w.vector_count() == 43
+    # Isolating the one bad chunk took a handful of calls, not one per chunk.
+    assert len(fake.document_batches) <= 14
+
+    batches = len(fake.document_batches)
+    again = w.embed()
+    assert (again.embedded, again.skipped, again.pending) == (0, 1, 1)
+    assert len(fake.document_batches) == batches  # the bad chunk is not offered again
+
+    result = w.search("trip")
+    assert len(result.dense_chunk_ids) == 43
+    assert DegradedReason.MISSING_VECTORS in result.degraded_reasons
+
+
+def test_a_bad_chunk_is_tried_again_once_its_text_changes(w: World) -> None:
+    fake = _poison_world(w, count=3, bad=(1,))
+    fake.reject_containing = {"poisonword"}
+    assert w.embed().skipped == 1
+    fake.reject_containing = set()
+    assert w.embed().embedded == 0  # same text: still skipped in this process
+    with w.store.writer.transaction() as conn:
+        conn.execute("DROP TRIGGER retrieval_chunks_fts_update")
+        conn.execute(
+            "UPDATE retrieval_chunks SET content_hash=? WHERE text LIKE '%poisonword%'",
+            (content_hash("changed"),),
+        )
+    # The row now has a new hash, so the skip no longer matches it.
+    assert w.embed().embedded == 1
+
+
+def test_a_run_that_rejects_everything_makes_progress_and_never_opens_the_circuit(
+    w: World,
+) -> None:
+    fake = _poison_world(w, count=60, bad=tuple(range(60)))
+    fake.reject_containing = {"poisonword"}
+    reports = [w.embed() for _ in range(8)]
+    assert reports[-1].skipped == 60 and reports[-1].complete is True
+    assert reports[0].skipped < 60  # the isolation budget bounded the first run
+    assert [r.skipped for r in reports] == sorted(r.skipped for r in reports)
+    assert all(r.available for r in reports)
+    assert w.dense.circuit_open is False
+    assert w.vector_count() == 0
+
+
+def test_a_transport_failure_still_opens_the_circuit_and_keeps_every_chunk_pending(
+    w: World,
+) -> None:
+    fake = _poison_world(w, count=5, bad=())
+    fake.available = False
+    report = w.embed()
+    assert (report.available, report.embedded, report.skipped) == (False, 0, 0)
+    assert w.dense.circuit_open is True
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_an_ollama_input_rejection_is_a_data_fault(status: int) -> None:
+    server = FakeOllama(fail=status)
+    embedder = dense.OllamaEmbedder("http://127.0.0.1:11434", transport=server.transport)
+    with pytest.raises(PaError) as caught:
+        embedder.embed_documents(["synthetic text"])
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert "boom" not in str(caught.value)
+
+
+@pytest.mark.parametrize("status", [404, 408, 429, 500, 503])
+def test_other_ollama_errors_are_not_data_faults(status: int) -> None:
+    server = FakeOllama(fail=status)
+    embedder = dense.OllamaEmbedder("http://127.0.0.1:11434", transport=server.transport)
+    with pytest.raises(PaError) as caught:
+        embedder.embed_documents(["synthetic text"])
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+class PoisonOllama(FakeOllama):
+    """A server that answers 400 to any batch that holds the word `poisonword`."""
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/embed" and b"poisonword" in request.content:
+            self.requests.append(request)
+            return httpx.Response(400, json={"error": "input rejected"})
+        return super()._handle(request)
+
+
+def test_ollama_rejecting_one_input_is_isolated_and_the_breaker_stays_closed(w: World) -> None:
+    server = PoisonOllama(dimension=4)
+    embedder = dense.OllamaEmbedder("http://127.0.0.1:11434", transport=server.transport)
+    w.dense = DenseIndex(w.store, embedder, clock=VirtualClock(T0))
+    w.index = ChunkIndex(w.store, w.dense, embed_on_index=False)
+    ids = [w.event(f"synthetic note {n}" + (" poisonword" if n == 3 else "")) for n in range(9)]
+    w.indexed(*ids)
+
+    report = w.embed()
+
+    assert (report.embedded, report.skipped, report.available) == (8, 1, True)
+    assert w.dense.circuit_open is False
+
+
+def test_a_malformed_query_vector_does_not_open_the_circuit(w: World) -> None:
+    class NotFinite(FakeEmbedder):
+        def embed_query(self, text: str) -> NDArray[np.float32]:
+            return np.full(self.identity().dimension, np.nan, dtype=np.float32)
+
+    w.dense = DenseIndex(w.store, NotFinite(), clock=VirtualClock(T0))
+    w.index = ChunkIndex(w.store, w.dense, embed_on_index=False)
+    w.indexed(w.event("synthetic trip to the coast"))
+
+    assert w.search("coast").degraded_reasons == (DegradedReason.EMBEDDER_UNAVAILABLE,)
+    assert w.dense.circuit_open is False
+
+
+# --- the dense floor ------------------------------------------------------------
+
+
+def test_a_chunk_below_the_cosine_floor_is_not_a_dense_candidate(tmp_path: Path) -> None:
+    embedder = ScriptedEmbedder(
+        documents={
+            "alphamark": _vec(0.3, 0.954, 0, 0),
+            "betamark": _vec(0.9, 0.436, 0, 0),
+            "gammamark": _vec(0.6, 0.8, 0, 0),
+        },
+        queries={"zebra": _vec(1, 0, 0, 0), "unique": _vec(1, 0, 0, 0)},
+    )
+    world = build(tmp_path, embedder)
+    try:
+        for marker in ("alphamark", "betamark", "gammamark"):
+            world.event(f"unique {marker} text")
+        world.indexed(*world.providers.values())
+        world.embed()
+        for floor, expected in ((-1.0, 3), (0.5, 2), (0.95, 0)):
+            world.dense = DenseIndex(world.store, embedder, min_cosine=floor)
+            world.index = ChunkIndex(world.store, world.dense, embed_on_index=False)
+            assert len(world.search("zebra").dense_chunk_ids) == expected, floor
+        # Unrelated lexical hits are untouched by the floor.
+        assert world.search("unique").lexical_chunk_ids
+    finally:
+        world.store.close()
+
+
+# --- crowding and hubs ------------------------------------------------------------
+
+
+def test_one_long_source_cannot_crowd_the_other_events_out_of_the_result(w: World) -> None:
+    w.connection(MAIL, provider="gmail")
+    paragraphs = ["trip " * 150 + f"paragraph {n}" for n in range(100)]
+    big = w.event("Subject\n\n" + "\n\n".join(paragraphs), cid=MAIL, kind=EventKind.EMAIL)
+    normal = [w.event(f"trip to the coast number {n} with friends") for n in range(5)]
+    w.indexed(big, *normal)
+    w.embed()
+    big_chunks = {
+        r["chunk_id"] for r in w.rows("SELECT chunk_id FROM retrieval_chunks WHERE event_id=?", big)
+    }
+    assert len(big_chunks) >= 50
+
+    result = w.search("trip", limit=8)
+
+    # The precondition: ranked alone, the lexical profile fills the whole page with the long source.
+    page = w.index.search(
+        ctx(),
+        ChunkQuery.model_validate(
+            {"corpora": (Corpus.PERSONAL,), "query": "trip", "cutoff": LATER, "now": LATER}
+        ),
+    )
+    assert {h.chunk_id for h in page.hits} <= big_chunks
+    events = [h.event_id for h in result.hits]
+    assert set(normal) <= set(events)
+    assert events.count(big) <= 2
+
+
+def test_identical_copies_of_one_text_appear_once(w: World) -> None:
+    hub = [w.event("trip hub text that was copied everywhere") for _ in range(6)]
+    others = [w.event(f"trip to the coast number {n}") for n in range(3)]
+    w.indexed(*hub, *others)
+    w.embed()
+
+    result = w.search("trip hub", limit=8)
+
+    plain = w.index.search(
+        ctx(),
+        ChunkQuery.model_validate(
+            {"corpora": (Corpus.PERSONAL,), "query": "trip hub", "cutoff": LATER, "now": LATER}
+        ),
+    )
+    # The precondition: the lexical profile alone returns all six copies.
+    assert [h.text for h in plain.hits].count("trip hub text that was copied everywhere") == 6
+    texts = [h.text for h in result.hits]
+    assert texts.count("trip hub text that was copied everywhere") == 1
+    assert {h.event_id for h in result.hits} >= set(others)
+
+
+def test_a_pinned_copy_is_kept_and_the_other_copies_still_drop(w: World) -> None:
+    hub = [w.event("trip hub text that was copied everywhere") for _ in range(4)]
+    w.indexed(*hub)
+    w.embed()
+
+    result = w.search("trip hub", limit=8, exact_ids=(hub[3],))
+
+    assert [h.event_id for h in result.hits] == [hub[3]]

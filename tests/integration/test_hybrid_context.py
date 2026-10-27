@@ -27,6 +27,7 @@ from pa.core.models import (
     RetrievalQuery,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.memory import dense
 from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
 from pa.memory.dense import FakeEmbedder
 from pa.ops.config import RetrievalProfile
@@ -55,6 +56,13 @@ CONCEPTS = {
     "natal": "holiday",
     "christmas": "holiday",
 }
+
+
+@pytest.fixture(autouse=True)
+def _no_dense_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake embedders here give low cosines to related texts, so the default floor would hide
+    what these tests look at. The floor has its own tests, which pass `min_cosine` explicitly."""
+    monkeypatch.setattr(dense, "DEFAULT_DENSE_MIN_COSINE", -1.0)
 
 
 @pytest.fixture
@@ -288,8 +296,9 @@ def test_a_hit_deep_in_a_long_email_is_excerpted_from_the_chunk_that_matched(w: 
 
     built = builder(w, RetrievalProfile.HYBRID).build(ctx(), asked)
 
-    # A chunk is up to 1,024 characters and an excerpt at most 512: the query word centres the
-    # window inside the chunk. (A dense-only hit has no word to centre on and starts at its chunk.)
+    # A document chunk is about 1,024 characters (a message chunk up to 4,096) and an excerpt at
+    # most 512: the query word centres the window inside the chunk. (A dense-only hit has no
+    # word to centre on and starts at its chunk.)
     (excerpt,) = built.history
     assert excerpt.evidence.source_event_id == mail
     assert excerpt.evidence.span_start > 0
@@ -452,10 +461,17 @@ def test_the_embedding_model_and_query_timeout_settings(monkeypatch: pytest.Monk
     defaults = make()
     assert defaults.embedding_model == DEFAULT_EMBEDDING_MODEL == "nomic-embed-text"
     assert defaults.embed_query_timeout_s == 5.0
+    assert defaults.dense_min_cosine == 0.2
     monkeypatch.setenv("PA_EMBEDDING_MODEL", "mxbai-embed-large")
     monkeypatch.setenv("PA_EMBED_QUERY_TIMEOUT_S", "2.5")
     changed = make()
     assert (changed.embedding_model, changed.embed_query_timeout_s) == ("mxbai-embed-large", 2.5)
+    monkeypatch.setenv("PA_DENSE_MIN_COSINE", "0.35")
+    assert make().dense_min_cosine == 0.35
+    monkeypatch.setenv("PA_DENSE_MIN_COSINE", "1.5")
+    with pytest.raises(ValidationError):
+        make()
+    monkeypatch.setenv("PA_DENSE_MIN_COSINE", "0.2")
     monkeypatch.setenv("PA_EMBED_QUERY_TIMEOUT_S", "0")
     with pytest.raises(ValidationError):
         make()
@@ -463,3 +479,24 @@ def test_the_embedding_model_and_query_timeout_settings(monkeypatch: pytest.Monk
     monkeypatch.setenv("PA_EMBEDDING_MODEL", "")
     with pytest.raises(ValidationError):
         make()
+
+
+GOLDEN = Path(__file__).parent / "golden" / "lexical_context_golden.json"
+
+
+def test_the_lexical_profile_matches_the_golden_made_by_the_pre_d4_9_code(tmp_path: Path) -> None:
+    """`golden/lexical_context_golden.json` was written by running `lexical_golden_scenario` against
+    the source tree as it was before D4.9 (the integration branch without this slice). Comparing
+    to it, not to another profile of the same build, is what catches a drift of the old path.
+    The only difference allowed is the trace field D4.9 added."""
+    import json
+
+    from tests.integration import lexical_golden_scenario
+
+    results = lexical_golden_scenario.run(tmp_path / "golden.db")
+    for result in results:
+        built = result["built"]
+        assert isinstance(built, dict)
+        assert built["trace"].pop("retrieval_profile") == "lexical"
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert json.loads(json.dumps(results)) == golden

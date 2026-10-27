@@ -88,7 +88,7 @@ from pa.memory.dense import (
     decode_vectors,
     generation_id_for,
 )
-from pa.memory.fusion import rrf
+from pa.memory.fusion import Fused, rrf
 from pa.memory.ingest_scan import ScanFlag, overlong_line_spans, scan_text
 from pa.memory.retrieval import (
     _BODY_BOUNDED,
@@ -109,6 +109,10 @@ LANE_TOP = CANDIDATE_LIMIT
 # At most this many chunks, in total, may precede the ranked results as pins.
 MAX_PINNED = 2
 MAX_EXACT_TOKENS = 16
+# Crowding limits applied after fusion and before the result limit: one source (a long
+# email, a page) cannot fill the result with its own chunks, and a text that appears in
+# many sources (a hub, a forwarded copy) appears once.
+MAX_CHUNKS_PER_SOURCE = 2
 # The only identifiers a query's own words may pin: the event and obligation IDs this system
 # issues (`new_id`). Words in a query can come from source text, so any other word, including a
 # provider's message ID, pins nothing unless the trusted caller passes it as an exact ID.
@@ -646,7 +650,13 @@ class ChunkIndex:
                         reasons.add(DegradedReason.NO_GENERATION)
                     else:
                         dense_ids, capped, usable = _dense_lane(
-                            conn, scope, params, generation, dense.chunker_version, query_vector
+                            conn,
+                            scope,
+                            params,
+                            generation,
+                            dense.chunker_version,
+                            query_vector,
+                            dense.min_cosine,
                         )
                         if capped:
                             reasons.add(DegradedReason.DENSE_SCAN_CAPPED)
@@ -654,7 +664,13 @@ class ChunkIndex:
                             reasons.add(DegradedReason.MISSING_VECTORS)
                 if lane.truncated:
                     reasons.add(DegradedReason.LEXICAL_SCAN_CAPPED)
-                lexical_ids = [row["chunk_id"] for _, row in lane.scored[:LANE_TOP]]
+                lexical_ids = _thin(
+                    [row["chunk_id"] for _, row in lane.scored],
+                    {
+                        row["chunk_id"]: (row["corpus"], row["source_ref"], row["content_hash"])
+                        for _, row in lane.scored
+                    },
+                )[:LANE_TOP]
                 dense_ids = dense_ids[:LANE_TOP]
                 ranks: dict[str, int] = {}
                 for lane_ids in (lexical_ids, dense_ids):
@@ -662,11 +678,12 @@ class ChunkIndex:
                         ranks[chunk_id] = min(position, ranks.get(chunk_id, position))
                 pinned = _pinned_chunks(conn, ctx, scope, params, tokens, ranks)
                 fused = rrf([lexical_ids, dense_ids], exact_ids=pinned)
-                shown = fused[: query.limit]
                 known = {row["chunk_id"]: row for _, row in lane.scored}
-                absent = [f.item_id for f in shown if f.item_id not in known]
+                absent = [f.item_id for f in fused if f.item_id not in known]
                 if absent:
                     known.update(_rows_by_id(conn, scope, params, absent))
+                kept = _diversify(fused, known, set(pinned))
+                shown = kept[: query.limit]
             finally:
                 conn.execute("ROLLBACK")
         hits = tuple(
@@ -678,7 +695,7 @@ class ChunkIndex:
         return HybridSearchResult(
             hits=hits,
             matched=len(everything),
-            truncated=len(fused) > query.limit
+            truncated=len(kept) > query.limit
             or bool(
                 reasons & {DegradedReason.LEXICAL_SCAN_CAPPED, DegradedReason.DENSE_SCAN_CAPPED}
             ),
@@ -689,6 +706,32 @@ class ChunkIndex:
             dense_chunk_ids=tuple(dense_ids),
             pinned_chunk_ids=tuple(pinned),
         )
+
+
+def _diversify(
+    fused: Sequence[Fused], rows: dict[str, sqlite3.Row], pinned: set[str]
+) -> list[Fused]:
+    """The fused order with crowding removed, before the result limit is applied: at most
+    MAX_CHUNKS_PER_SOURCE chunks of one source (event or source ref), and a chunk text that
+    already appeared (an identical copy in another source, a hub) is dropped. A pin is kept
+    whatever its source or text, and counts towards both limits for the chunks after it."""
+    per_source: Counter[tuple[str, str]] = Counter()
+    texts: set[str] = set()
+    kept: list[Fused] = []
+    for item in fused:
+        row = rows.get(item.item_id)
+        if row is None:
+            continue
+        source = (row["corpus"], row["source_ref"])
+        text = row["content_hash"]
+        if item.item_id not in pinned and (
+            text in texts or per_source[source] >= MAX_CHUNKS_PER_SOURCE
+        ):
+            continue
+        per_source[source] += 1
+        texts.add(text)
+        kept.append(item)
+    return kept
 
 
 def _kind_of(row: sqlite3.Row) -> str:
@@ -770,7 +813,7 @@ def _lexical_lane(
     rows = conn.execute(
         "SELECT c.seq, c.chunk_id, c.corpus, c.source_kind, c.source_ref, c.event_id, "  # noqa: S608 - code-owned SQL, bound values
         "c.connection_id, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
-        f"c.lexical_length FROM retrieval_chunks_fts {_FTS_JOIN} {_JOINS} "
+        f"c.content_hash, c.lexical_length FROM retrieval_chunks_fts {_FTS_JOIN} {_JOINS} "
         f"{scope} AND retrieval_chunks_fts MATCH ? ORDER BY c.seq DESC LIMIT ?",
         [*params, match_all, SCAN_LIMIT + 1],
     ).fetchall()
@@ -783,6 +826,23 @@ def _lexical_lane(
     return _Lexical(total, scored, truncated)
 
 
+def _thin(ordered: Sequence[str], crowding: dict[str, tuple[str, str, str]]) -> list[str]:
+    """One lane's ranking with crowding removed *before* the lane is cut to its top 64: at most
+    MAX_CHUNKS_PER_SOURCE chunks of one source and each chunk text once. Without this a source
+    with a hundred matching chunks fills both lanes and nothing else is ever fused."""
+    per_source: Counter[tuple[str, str]] = Counter()
+    texts: set[str] = set()
+    thinned: list[str] = []
+    for chunk_id in ordered:
+        corpus, source_ref, text = crowding[chunk_id]
+        if text in texts or per_source[(corpus, source_ref)] >= MAX_CHUNKS_PER_SOURCE:
+            continue
+        per_source[(corpus, source_ref)] += 1
+        texts.add(text)
+        thinned.append(chunk_id)
+    return thinned
+
+
 def _dense_lane(
     conn: sqlite3.Connection,
     scope: str,
@@ -790,12 +850,14 @@ def _dense_lane(
     generation: int,
     chunker_version: int,
     query: QueryVector,
+    min_cosine: float,
 ) -> tuple[list[str], bool, int]:
     """Chunk IDs by exact cosine to the query, over the vectors of one generation that belong to
     chunks inside the scope. Returns (order, capped, vectors usable). A vector whose hash no
     longer matches its chunk, or that is malformed, is not in the candidate set at all."""
     rows = conn.execute(
-        "SELECT c.chunk_id, v.vector FROM retrieval_chunks c "  # noqa: S608 - code-owned SQL, bound values
+        "SELECT c.chunk_id, c.corpus, c.source_ref, c.content_hash, v.vector "  # noqa: S608 - code-owned SQL, bound values
+        "FROM retrieval_chunks c "
         "JOIN chunk_vectors v ON v.chunk_id=c.chunk_id AND v.generation_id=? "
         f"AND v.content_hash=c.content_hash {_JOINS} {scope} AND c.chunker_version=? "
         "ORDER BY c.seq DESC LIMIT ?",
@@ -803,7 +865,11 @@ def _dense_lane(
     ).fetchall()
     capped = len(rows) > DENSE_SCAN_LIMIT
     matrix, kept = decode_vectors(rows[:DENSE_SCAN_LIMIT], query.identity.dimension)
-    return cosine_order(query.vector, matrix, kept), capped, len(kept)
+    ordered = cosine_order(query.vector, matrix, kept, min_cosine)
+    crowding = {
+        row["chunk_id"]: (row["corpus"], row["source_ref"], row["content_hash"]) for row in rows
+    }
+    return _thin(ordered, crowding), capped, len(kept)
 
 
 def _exact_tokens(text: str, explicit: Sequence[str]) -> tuple[str, ...]:
@@ -890,7 +956,7 @@ def _rows_by_id(
     rows = conn.execute(
         "SELECT c.seq, c.chunk_id, c.corpus, c.source_kind, c.source_ref, c.event_id, "  # noqa: S608 - code-owned SQL, bound values
         "c.connection_id, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
-        f"c.lexical_length FROM retrieval_chunks c {_JOINS} {scope} "
+        f"c.content_hash, c.lexical_length FROM retrieval_chunks c {_JOINS} {scope} "
         f"AND c.chunk_id IN ({_in(chunk_ids)})",
         [*params, *chunk_ids],
     ).fetchall()

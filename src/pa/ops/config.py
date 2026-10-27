@@ -141,6 +141,14 @@ class Settings(BaseSettings):
         description="Ollama embedding model for the dense lane. A different model (or a "
         "re-pulled one) starts a new index generation and is rebuilt lazily.",
     )
+    dense_min_cosine: float = Field(
+        default=0.2,
+        ge=-1.0,
+        le=1.0,
+        description="Dense lane floor: a chunk whose cosine to the query is lower is not a dense "
+        "candidate. Uncalibrated for nomic-embed-text; the local test prints the numbers to "
+        "choose it from.",
+    )
     embed_query_timeout_s: PositiveFloat = Field(
         default=5.0,
         description="Timeout of the embedding calls a search waits on (the digest check, the "

@@ -55,6 +55,16 @@ OLLAMA_KEEP_ALIVE = "5m"
 OLLAMA_TIMEOUT_S = 30.0
 OLLAMA_QUERY_TIMEOUT_S = 5.0
 BREAKER_SECONDS = 60.0
+# Calls an embed run may spend isolating a bad chunk by halving its batch.
+MAX_FAULT_CALLS = 64
+MAX_SKIPPED = 200
+# Below this cosine a chunk is not a dense candidate at all: the lane returns the nearest
+# chunks of the scope whatever they are, so without a floor an off-topic or hub chunk is
+# always fused in. UNCALIBRATED for nomic-embed-text: see the calibration note in
+# tests/local/test_dense_local.py before relying on it. `PA_DENSE_MIN_COSINE` overrides it.
+DEFAULT_DENSE_MIN_COSINE = 0.2
+# An embedding server's own rejection of one input (bad request, too large, unprocessable).
+_INPUT_REJECTED = frozenset({400, 413, 422})
 
 Matrix = NDArray[np.float32]
 
@@ -132,6 +142,10 @@ class FakeEmbedder:
             prefix_scheme=prefix_scheme,
         )
         self.available = True
+        # Test hooks: a document containing one of these is rejected as data (a whole batch that
+        # holds it fails, like a server's 400) or comes back as a non-finite vector.
+        self.reject_containing: set[str] = set()
+        self.corrupt_containing: set[str] = set()
         self.document_batches: list[list[str]] = []
         self.query_texts: list[str] = []
 
@@ -142,7 +156,13 @@ class FakeEmbedder:
     def embed_documents(self, texts: Sequence[str]) -> Matrix:
         self._require_available()
         self.document_batches.append(list(texts))
-        return np.vstack([self._vector(text) for text in texts]).astype(np.float32)
+        if any(marker in text for text in texts for marker in self.reject_containing):
+            raise PaError(ErrorCategory.INVALID_INPUT, "embedding input was rejected")
+        matrix = np.vstack([self._vector(text) for text in texts]).astype(np.float32)
+        for row, text in enumerate(texts):
+            if any(marker in text for marker in self.corrupt_containing):
+                matrix[row, :] = np.nan
+        return matrix
 
     def embed_query(self, text: str) -> Matrix:
         self._require_available()
@@ -277,6 +297,10 @@ class OllamaEmbedder:
             response.raise_for_status()
             embeddings = response.json()["embeddings"]
             matrix = np.asarray(embeddings, dtype=np.float32)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in _INPUT_REJECTED:
+                raise PaError(ErrorCategory.INVALID_INPUT, "embedding input was rejected") from None
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding request failed") from None
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding request failed") from None
         if matrix.ndim != 2 or matrix.shape[0] != len(inputs) or matrix.shape[1] < 1:
@@ -318,13 +342,16 @@ class QueryVector:
 @dataclass(frozen=True, slots=True)
 class EmbedReport:
     """`pending` counts chunks still without a vector in the generation after the call;
-    `available` is False when the embedder failed (the pending chunks stay pending)."""
+    `available` is False when the embedder was unreachable (the pending chunks stay pending).
+    `skipped` counts chunks the embedder rejected as data (they are in `pending`, are not retried
+    in this process while their text is unchanged, and do not hold the generation open)."""
 
     embedded: int
     pending: int
     generation_id: int | None
     complete: bool
     available: bool
+    skipped: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,14 +375,19 @@ def unit_rows(matrix: Matrix, dimension: int, count: int) -> Matrix:
     return (array / norms[:, np.newaxis]).astype(np.float32)
 
 
-def cosine_order(query: Matrix, vectors: Matrix, chunk_ids: Sequence[str]) -> list[str]:
-    """Chunk IDs by exact cosine similarity to the (unit) query, best first. Ties go to the lower
-    chunk ID so the order is reproducible. `vectors` are unit rows."""
+def cosine_order(
+    query: Matrix, vectors: Matrix, chunk_ids: Sequence[str], min_cosine: float = -1.0
+) -> list[str]:
+    """Chunk IDs by exact cosine similarity to the (unit) query, best first, leaving out any below
+    `min_cosine`. Ties go to the lower chunk ID so the order is reproducible. `vectors` are unit
+    rows."""
     if not len(chunk_ids):
         return []
     scores = vectors.astype(np.float64) @ query.astype(np.float64)
     return [
-        chunk_id for _, chunk_id in sorted(zip((-float(s) for s in scores), chunk_ids, strict=True))
+        chunk_id
+        for score, chunk_id in sorted(zip((-float(s) for s in scores), chunk_ids, strict=True))
+        if -score >= min_cosine
     ]
 
 
@@ -390,13 +422,18 @@ class DenseIndex:
         clock: Clock | None = None,
         chunker_version: int = CHUNKER_VERSION,
         breaker_seconds: float = BREAKER_SECONDS,
+        min_cosine: float | None = None,
     ) -> None:
         self.store = store
         self._embedder = embedder
         self.clock = clock or SystemClock()
         self.chunker_version = chunker_version
         self._breaker_seconds = breaker_seconds
+        self.min_cosine = DEFAULT_DENSE_MIN_COSINE if min_cosine is None else min_cosine
         self._open_until: float | None = None
+        # Chunks the embedder rejected as data, by (chunk, text hash), for this process.
+        self._skipped: dict[str, str] = {}
+        self._skip_identity: EmbedderIdentity | None = None
 
     @property
     def embedder(self) -> Embedder:
@@ -428,7 +465,8 @@ class DenseIndex:
             identity = self._embedder.identity()
             vector = unit_rows(self._embedder.embed_query(text), identity.dimension, 1)[0]
         except _EMBEDDER_FAILURES as exc:
-            self._trip()
+            if not _is_data_fault(exc):
+                self._trip()
             raise _unavailable(exc) from None
         self._recovered()
         return QueryVector(identity, vector)
@@ -438,49 +476,107 @@ class DenseIndex:
     def embed_pending(self, ctx: TrustedContext, *, limit: int = MAX_EMBED_PER_CALL) -> EmbedReport:
         """Embed up to `limit` of the owner's chunks that lack a vector in the generation of the
         current embedder, in batches of 50, then mark the generation complete (and delete the
-        owner's other generations) when nothing is left."""
+        owner's other generations) when no embeddable chunk is left.
+
+        A batch the embedder rejects as data is halved until the bad chunk is alone; that chunk
+        is skipped (kept out of this process's later passes while its text is unchanged) and the
+        rest get vectors. Only an unreachable embedder opens the circuit breaker."""
         if self.circuit_open:
             return EmbedReport(0, self._pending_count(ctx, None), None, False, False)
         try:
             identity = self._embedder.identity()
-        except _EMBEDDER_FAILURES:
-            self._trip()
+        except _EMBEDDER_FAILURES as exc:
+            if not _is_data_fault(exc):
+                self._trip()
             return EmbedReport(0, self._pending_count(ctx, None), None, False, False)
+        if self._skip_identity != identity:
+            self._skipped.clear()
+            self._skip_identity = identity
         embedded = 0
         available = True
         generation: int | None = self._generation(ctx, identity)
-        # Bounded: each pass either writes a chunk or finds the chunk gone or changed.
+        # Bounded: each pass either writes a chunk, skips one, or finds the chunk gone or changed.
         for _ in range(limit // EMBED_BATCH_SIZE + 3):
             if embedded >= limit:
                 break
-            batch = self._pending(ctx, generation, min(EMBED_BATCH_SIZE, limit - embedded))
+            batch = self._pending(
+                ctx, generation, min(EMBED_BATCH_SIZE, limit - embedded), skip_known_bad=True
+            )
             if not batch:
                 break
-            try:
-                vectors = unit_rows(
-                    self._embedder.embed_documents([item.document for item in batch]),
-                    identity.dimension,
-                    len(batch),
-                )
-            except _EMBEDDER_FAILURES:
+            good, vectors, bad, status = self._embed_isolating(batch, identity)
+            for item in bad:
+                self._skip(item)
+            if good:
+                self._recovered()
+                generation, written = self._write(ctx, identity, good, vectors)
+                embedded += written
+            if status == "unavailable":
                 self._trip()
                 available = False
                 break
-            self._recovered()
-            generation, written = self._write(ctx, identity, batch, vectors)
-            embedded += written
+            if status == "budget":
+                break
         pending = self._pending_count(ctx, generation)
-        complete = available and generation is not None and pending == 0
+        skipped = pending - self._pending_count(ctx, generation, skip_known_bad=True)
+        complete = available and pending == skipped
         if complete and generation is not None:
             self._complete(ctx, generation)
-        return EmbedReport(embedded, pending, generation, complete, available)
+        return EmbedReport(embedded, pending, generation, complete, available, skipped)
+
+    def _skip(self, item: _PendingChunk) -> None:
+        if len(self._skipped) >= MAX_SKIPPED:
+            self._skipped.pop(next(iter(self._skipped)))  # forget the oldest, it is retried
+        self._skipped[item.chunk_id] = item.content_hash
+
+    def _embed_isolating(
+        self, batch: Sequence[_PendingChunk], identity: EmbedderIdentity
+    ) -> tuple[list[_PendingChunk], Matrix, list[_PendingChunk], str]:
+        """Embed `batch`; on a data fault halve the failing part until the bad chunk is alone.
+        Returns (embedded chunks, their unit vectors, rejected chunks, status): status is "ok",
+        "unavailable" (the embedder could not be reached: stop, trip the breaker) or "budget"
+        (too many isolation calls this run: stop, the rest stay pending, nothing is skipped
+        unproven)."""
+        good: list[_PendingChunk] = []
+        parts: list[Matrix] = []
+        bad: list[_PendingChunk] = []
+        faults = 0
+        stack: list[list[_PendingChunk]] = [list(batch)]
+        status = "ok"
+        while stack:
+            part = stack.pop()
+            try:
+                vectors = unit_rows(
+                    self._embedder.embed_documents([item.document for item in part]),
+                    identity.dimension,
+                    len(part),
+                )
+            except _EMBEDDER_FAILURES as exc:
+                if not _is_data_fault(exc):
+                    status = "unavailable"
+                    break
+                faults += 1
+                if len(part) == 1:
+                    bad.append(part[0])
+                elif faults > MAX_FAULT_CALLS:
+                    status = "budget"
+                    break
+                else:
+                    middle = len(part) // 2
+                    stack.append(part[middle:])
+                    stack.append(part[:middle])
+                continue
+            good.extend(part)
+            parts.append(vectors)
+        matrix = np.vstack(parts) if parts else np.zeros((0, identity.dimension), np.float32)
+        return good, matrix, bad, status
 
     def _generation(self, ctx: TrustedContext, identity: EmbedderIdentity) -> int | None:
         with self.store.db.reader() as conn:
             return generation_id_for(conn, ctx.owner_id, identity, self.chunker_version)
 
     def _pending_where(
-        self, ctx: TrustedContext, generation: int | None
+        self, ctx: TrustedContext, generation: int | None, *, skip_known_bad: bool = False
     ) -> tuple[str, list[object]]:
         """Chunks worth embedding: the owner's, at this chunker version, that a search could
         return (a personal one needs a retained, live, unretracted source) and that lack a current
@@ -502,12 +598,22 @@ class DenseIndex:
                 "AND v.chunk_id=c.chunk_id AND v.content_hash=c.content_hash)"
             )
             params.append(generation)
+        if skip_known_bad and self._skipped:
+            marks = ",".join("(?,?)" for _ in self._skipped)
+            clauses += f" AND (c.chunk_id, c.content_hash) NOT IN (VALUES {marks})"
+            for chunk_id, digest in self._skipped.items():
+                params.extend((chunk_id, digest))
         return clauses, params
 
     def _pending(
-        self, ctx: TrustedContext, generation: int | None, limit: int
+        self,
+        ctx: TrustedContext,
+        generation: int | None,
+        limit: int,
+        *,
+        skip_known_bad: bool = False,
     ) -> list[_PendingChunk]:
-        where, params = self._pending_where(ctx, generation)
+        where, params = self._pending_where(ctx, generation, skip_known_bad=skip_known_bad)
         with self.store.db.reader() as conn:
             rows = conn.execute(
                 "SELECT c.chunk_id, c.content_hash, c.header, c.text "
@@ -521,8 +627,10 @@ class DenseIndex:
             for row in rows
         ]
 
-    def _pending_count(self, ctx: TrustedContext, generation: int | None) -> int:
-        where, params = self._pending_where(ctx, generation)
+    def _pending_count(
+        self, ctx: TrustedContext, generation: int | None, *, skip_known_bad: bool = False
+    ) -> int:
+        where, params = self._pending_where(ctx, generation, skip_known_bad=skip_known_bad)
         with self.store.db.reader() as conn:
             return conn.execute(f"SELECT count(*) {where}", params).fetchone()[0]
 
@@ -589,6 +697,15 @@ class DenseIndex:
                 "DELETE FROM vector_generations WHERE owner_id=? AND generation_id<>?",
                 (ctx.owner_id, generation),
             )
+
+
+def _is_data_fault(exc: BaseException) -> bool:
+    """A fault of the data, not of the embedder's availability: a malformed, non-finite or zero
+    vector, the wrong shape, or the server rejecting that input. It does not open the circuit
+    breaker (the embedder is fine) and it is isolated to the chunk that caused it."""
+    if isinstance(exc, PaError):
+        return exc.category in {ErrorCategory.VERIFIER_FAILED, ErrorCategory.INVALID_INPUT}
+    return isinstance(exc, ValueError)
 
 
 def _unavailable(exc: BaseException) -> PaError:

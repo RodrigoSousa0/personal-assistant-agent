@@ -555,7 +555,7 @@ Reciprocal Rank Fusion). Anything else is refused at start-up. `ContextBuilder` 
 without them is `invalid_input`. **Nothing in the runtime passes the setting to the builder yet**
 (`agents/runtime.py`, `agents/output_gate.py`), so today the setting is read and not acted on;
 see the wiring recipe below. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
-and `PA_EMBED_QUERY_TIMEOUT_S` (default 5).
+`PA_EMBED_QUERY_TIMEOUT_S` (default 5) and `PA_DENSE_MIN_COSINE` (default 0.2, see below).
 
 - **Embedding model.** `nomic-embed-text` through the local Ollama (`ollama pull
   nomic-embed-text`), loopback only: `OllamaEmbedder` refuses any other host at construction and
@@ -568,7 +568,16 @@ and `PA_EMBED_QUERY_TIMEOUT_S` (default 5).
   keeps its own 30 s. After any embedder failure the embedder is not called at all for 60 seconds
   (by a search or by indexing), so a stopped Ollama costs one timeout, not one per query, and
   every search in that window is lexical and marked `embedder_unavailable`. The first call after
-  the window tries again.
+  the window tries again. Only an unreachable embedder trips it: a malformed query vector does
+  not.
+- **A bad chunk cannot starve the rest.** If the embedder rejects data (a 400, 413 or 422, a
+  non-finite, zero or wrong-shape vector), `embed_pending` halves the failing batch until the
+  bad chunk is alone, embeds everything else and skips that chunk: it is not offered again by
+  this process while its text is unchanged, counts in `pending` and `skipped`, and does not keep
+  the generation open (`complete` means nothing embeddable is left). It costs at most 64
+  isolation calls per run, so a run in which everything is rejected makes progress across
+  runs. No data fault opens the circuit breaker. The skip list is in memory (200 entries): a
+  restart retries.
 - **Index generations.** Vectors (`chunk_vectors`, float32, L2-normalised, migration 022) belong to
   a generation of (owner, model, **model digest**, dimension, prefix scheme, chunker version). A
   re-pulled model has a new digest and starts a new generation: it is rebuilt lazily by
@@ -591,6 +600,17 @@ and `PA_EMBED_QUERY_TIMEOUT_S` (default 5).
   chunked (and embedded, with a dense generation in use). The context builder's
   `build_with_provenance` returns the profile and the reasons beside the built context, and
   `ContextTrace.retrieval_profile` records the profile.
+- **Similarity floor.** The dense lane only offers chunks whose cosine to the query is at least
+  `PA_DENSE_MIN_COSINE` (default 0.2, `DEFAULT_DENSE_MIN_COSINE`), so the nearest off-topic
+  chunks are not always fused in. **The default is uncalibrated for nomic-embed-text.**
+  `tests/local/test_dense_local.py` prints the cosines of relevant and irrelevant pairs
+  (`cosine_calibration`): pick a value between `irrelevant_p95` and `relevant_p10`.
+- **Crowding and hubs.** In each lane, and again after fusion, at most 2 chunks of one source
+  (event or source ref) are kept and a chunk text that already appeared (an identical copy in
+  another source) is dropped, before the lane is cut to its top 64 and before the result
+  limit. One long email or page cannot fill the page, and a text copied into many sources
+  counts once. A pin is exempt. (A per-connection or per-author cap was not added: with one
+  source of evidence it would cut the result to three.)
 - **Scope before ranking.** Owner, corpus, selected connections, retention, connection state and
   generation, the cutoff and `history_since`, expiry, owner commands and retraction are one SQL
   clause shared by the lexical lane, the dense lane, the identifier lookup and the final row
@@ -605,7 +625,7 @@ and `PA_EMBED_QUERY_TIMEOUT_S` (default 5).
   retracting it, forgetting its connection, expiring it and re-chunking changed text all remove
   the vectors in the same statement (`secure_delete` is on). No vector survives the text.
 - **Known limits.** A dense-only hit has no query word to centre its excerpt on, so the excerpt is
-  the first 512 characters of the matching chunk (a chunk can be 1,024). The query is embedded
+  the first 512 characters of the matching chunk (a document chunk is about 1,024 characters and a message chunk can be 4,096). The query is embedded
   with the same model as the documents; a model the owner swaps starts a rebuild and searches are
   lexical and degraded until it completes. DEFER: a dense-only hit's excerpt starts at its chunk
   and cannot centre on the match; and an event whose text cannot be indexed (empty, over-size)
@@ -634,7 +654,9 @@ embedder = OllamaEmbedder(
     settings.embedding_model,
     query_timeout_s=settings.embed_query_timeout_s,
 )
-chunks = ChunkIndex(store, DenseIndex(store, embedder))  # one instance: it holds the breaker
+chunks = ChunkIndex(  # one instance: it holds the breaker and the skip list
+    store, DenseIndex(store, embedder, min_cosine=settings.dense_min_cosine)
+)
 builder = ContextBuilder(
     store,
     clock,
@@ -642,6 +664,8 @@ builder = ContextBuilder(
     chunks=chunks if settings.retrieval_profile is RetrievalProfile.HYBRID else None,
 )
 ```
+
+Pass `min_cosine=settings.dense_min_cosine` to `DenseIndex(...)` as well.
 
 - Share the one `DenseIndex` (so one circuit breaker covers search and indexing) and close the
   embedder (`embedder.close()`) at shutdown. With the `lexical` profile build no embedder at all.

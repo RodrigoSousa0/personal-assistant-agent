@@ -15,9 +15,11 @@ import pytest
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import open_store
 from pa.evaluation.retrieval_eval import (
+    COMPUTATION_ONLY_NOTE,
     SYNTHETIC_CONCEPTS,
     LabelledQuery,
     QueryKind,
+    cosine_calibration,
     evaluate_profile,
     precision_at_k,
     recall_at_k,
@@ -173,8 +175,8 @@ def test_the_two_profiles_are_scored_on_the_same_queries_and_exact_ids_are_pinne
         for r in result.hybrid.results
         if r.query.kind is QueryKind.EXACT_ID
     )
-    # The lexical lane cannot see an ID that is not in the text.
-    assert result.lexical.subset(QueryKind.EXACT_ID).recall < exact.recall
+    # No comparison with the lexical profile here: its lane has no identifier lookup, so its
+    # score on exact-ID queries is zero by construction and would not be a fair contrast.
 
 
 def test_an_embedder_that_is_down_makes_hybrid_equal_lexical(tmp_path: Path) -> None:
@@ -221,6 +223,8 @@ def test_the_ragas_export_has_one_line_per_profile_and_query_and_matches_the_rep
     for line in lines:
         assert set(line) == {
             "profile",
+            "embedder",
+            "note",
             "query_id",
             "corpus",
             "kind",
@@ -250,3 +254,46 @@ def test_the_export_carries_identifiers_not_document_text(tmp_path: Path) -> Non
     exported = path.read_text(encoding="utf-8")
     for doc in synthetic_documents():
         assert doc.text not in exported
+
+
+# --- honesty about what a number means ------------------------------------------------------------
+
+
+def test_numbers_from_the_fake_embedder_are_labelled_computation_only(tmp_path: Path) -> None:
+    result = run(tmp_path)
+    for report in result.reports:
+        assert report.computation_only is True
+        assert COMPUTATION_ONLY_NOTE in report.summary()
+        assert report.embedder == "fake-embed"
+    path = tmp_path / "ragas.jsonl"
+    write_ragas_jsonl(path, result.reports)
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert {line["note"] for line in lines} == {COMPUTATION_ONLY_NOTE}
+    assert {line["embedder"] for line in lines} == {"fake-embed"}
+
+
+def test_a_report_that_is_not_from_the_fake_embedder_carries_no_such_note(tmp_path: Path) -> None:
+    query = LabelledQuery("q1", Corpus.PERSONAL, QueryKind.PARAPHRASE, "one", ("d1",))
+    report = evaluate_profile(
+        RetrievalProfile.HYBRID, (query,), lambda _: ["d1"], embedder="nomic-embed-text"
+    )
+    assert COMPUTATION_ONLY_NOTE not in report.summary()
+    path = tmp_path / "ragas.jsonl"
+    write_ragas_jsonl(path, (report,))
+    (line,) = [json.loads(row) for row in path.read_text(encoding="utf-8").splitlines()]
+    assert (line["note"], line["embedder"]) == ("", "nomic-embed-text")
+
+
+def test_the_cosine_calibration_separates_relevant_from_irrelevant_documents() -> None:
+    numbers = cosine_calibration(FakeEmbedder(concepts=SYNTHETIC_CONCEPTS))
+    assert set(numbers) == {
+        "relevant_min",
+        "relevant_p10",
+        "relevant_median",
+        "irrelevant_median",
+        "irrelevant_p95",
+        "irrelevant_max",
+    }
+    assert numbers["relevant_median"] > numbers["irrelevant_median"]
+    assert numbers["relevant_min"] <= numbers["relevant_p10"] <= numbers["relevant_median"]
+    assert numbers["irrelevant_median"] <= numbers["irrelevant_p95"] <= numbers["irrelevant_max"]

@@ -25,6 +25,7 @@ from pa.core.results import PaError
 from pa.db.store import open_store
 from pa.evaluation.retrieval_eval import (
     QueryKind,
+    cosine_calibration,
     run_synthetic_evaluation,
     synthetic_documents,
     synthetic_queries,
@@ -58,6 +59,7 @@ def test_real_embedder_recall_for_both_profiles(tmp_path: Path) -> None:
                 "SELECT model, model_digest, dimension, prefix_scheme, state "
                 "FROM vector_generations"
             ).fetchall()
+    calibration = cosine_calibration(embedder)
     embedder.close()
 
     out = os.environ.get("PA_EVAL_OUT")
@@ -68,6 +70,11 @@ def test_real_embedder_recall_for_both_profiles(tmp_path: Path) -> None:
         f"\nembedder {identity.model} {identity.digest[:19]} dim={identity.dimension} "
         f"scheme={identity.prefix_scheme}; {chunks} chunks, {vectors} vectors; "
         f"{exported} export lines\n{run.lexical.summary()}\n{run.hybrid.summary()}\n"
+        "cosine calibration (bare text; the index also embeds a header):\n"
+        + "".join(f"  {name:<18} {value:.3f}\n" for name, value in calibration.items())
+        + f"PA_DENSE_MIN_COSINE is {settings.dense_min_cosine}. Calibration: choose a value"
+        " between irrelevant_p95 and relevant_p10, then re-run to see recall@5 at that floor;"
+        " the 0.2 default was set without the real embedder.\n"
     )
 
     assert chunks == len(synthetic_documents()) == vectors

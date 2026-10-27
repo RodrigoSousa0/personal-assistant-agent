@@ -33,6 +33,8 @@ from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
+import numpy as np
+
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
@@ -53,7 +55,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.chunk_index import ChunkIndex, ChunkQuery, TextItem
 from pa.memory.chunks import Corpus
-from pa.memory.dense import DenseIndex, Embedder
+from pa.memory.dense import DenseIndex, Embedder, FakeEmbedder, unit_rows
 from pa.memory.retrieval import CANDIDATE_LIMIT
 from pa.ops.config import RetrievalProfile
 
@@ -63,6 +65,8 @@ EVAL_CONNECTION = ConnectionId("eval_chat")
 _PRINCIPAL = "eval_principal"
 _BASE_DAY = date(2026, 10, 12)
 DEFAULT_K = 5
+# Said wherever a number from the offline fake embedder could be mistaken for a measurement.
+COMPUTATION_ONLY_NOTE = "fake embedder: computation only, not a quality claim"
 
 
 class QueryKind(StrEnum):
@@ -537,6 +541,8 @@ class ProfileReport:
     by_corpus: Mapping[Corpus, Metrics]
     by_kind: Mapping[QueryKind, Metrics]
     results: tuple[QueryResult, ...]
+    embedder: str = ""
+    computation_only: bool = False
 
     def subset(self, kind: QueryKind) -> Metrics:
         return self.by_kind[kind]
@@ -549,6 +555,8 @@ class ProfileReport:
             )
 
         rows = [f"{self.profile.value}", line("overall", self.overall)]
+        if self.computation_only:
+            rows.insert(1, f"  {COMPUTATION_ONLY_NOTE}")
         rows += [line(corpus.value, m) for corpus, m in self.by_corpus.items()]
         rows += [line(kind.value, m) for kind, m in self.by_kind.items()]
         return "\n".join(rows)
@@ -560,6 +568,8 @@ def evaluate_profile(
     search: Callable[[LabelledQuery], Sequence[str]],
     *,
     k: int = DEFAULT_K,
+    embedder: str = "",
+    computation_only: bool = False,
 ) -> ProfileReport:
     """Run `search` for every query and score the ranked document keys. A query the profile
     refuses (`invalid_input`) counts as an empty ranking, which is what the owner would get."""
@@ -575,6 +585,8 @@ def evaluate_profile(
     return ProfileReport(
         profile=profile,
         k=k,
+        embedder=embedder,
+        computation_only=computation_only,
         overall=score(results, k),
         by_corpus={
             corpus: score([r for r in results if r.query.corpus is corpus], k)
@@ -607,6 +619,8 @@ def write_ragas_jsonl(path: Path, reports: Sequence[ProfileReport]) -> int:
                     json.dumps(
                         {
                             "profile": report.profile.value,
+                            "embedder": report.embedder,
+                            "note": COMPUTATION_ONLY_NOTE if report.computation_only else "",
                             "query_id": result.query.query_id,
                             "corpus": result.query.corpus.value,
                             "kind": result.query.kind.value,
@@ -744,7 +758,53 @@ def run_synthetic_evaluation(
     with `embedder`, and score the lexical and hybrid profiles on every labelled query."""
     synthetic = build_synthetic_index(store, DenseIndex(store, embedder))
     queries = synthetic_queries()
+    try:
+        name = embedder.identity().model
+    except PaError:
+        name = "unavailable"  # the profiles still run: hybrid degrades to lexical
+    computation_only = isinstance(embedder, FakeEmbedder)
     return EvaluationRun(
-        lexical=evaluate_profile(RetrievalProfile.LEXICAL, queries, lexical_search(synthetic), k=k),
-        hybrid=evaluate_profile(RetrievalProfile.HYBRID, queries, hybrid_search(synthetic), k=k),
+        lexical=evaluate_profile(
+            RetrievalProfile.LEXICAL,
+            queries,
+            lexical_search(synthetic),
+            k=k,
+            embedder=name,
+            computation_only=computation_only,
+        ),
+        hybrid=evaluate_profile(
+            RetrievalProfile.HYBRID,
+            queries,
+            hybrid_search(synthetic),
+            k=k,
+            embedder=name,
+            computation_only=computation_only,
+        ),
     )
+
+
+def cosine_calibration(embedder: Embedder) -> dict[str, float]:
+    """Cosine of every query to its relevant documents and to the other documents of its corpus,
+    summarised, to choose `PA_DENSE_MIN_COSINE` from. A floor between `irrelevant_p95` and
+    `relevant_p10` drops most off-topic chunks and keeps about nine in ten answers. The numbers
+    describe this synthetic set and this embedder only (documents are embedded as bare text,
+    without the contextual header the index adds), so they are a starting point, not a verdict."""
+    docs = synthetic_documents()
+    dimension = embedder.identity().dimension
+    matrix = unit_rows(embedder.embed_documents([d.text for d in docs]), dimension, len(docs))
+    relevant: list[float] = []
+    irrelevant: list[float] = []
+    for query in synthetic_queries():
+        vector = unit_rows(embedder.embed_query(query.question), dimension, 1)[0]
+        for doc, score in zip(docs, matrix @ vector, strict=True):
+            if doc.corpus is not query.corpus:
+                continue
+            (relevant if doc.key in query.relevant else irrelevant).append(float(score))
+    return {
+        "relevant_min": float(np.min(relevant)),
+        "relevant_p10": float(np.percentile(relevant, 10)),
+        "relevant_median": float(np.median(relevant)),
+        "irrelevant_median": float(np.median(irrelevant)),
+        "irrelevant_p95": float(np.percentile(irrelevant, 95)),
+        "irrelevant_max": float(np.max(irrelevant)),
+    }
