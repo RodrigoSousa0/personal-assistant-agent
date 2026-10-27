@@ -546,6 +546,142 @@ without it and shows `owner_channel: failing (<category>)`.
   - A damaged `last_attempt_at` is tolerated (clamped to one interval, an unreadable row is
     treated as absent); a far-future stored `next_due_at` (backoff) is still honoured as written.
 
+## Retrieval profile and the dense lane (D4.9, AD-26)
+
+`PA_RETRIEVAL_PROFILE` is `lexical` (the default and the reference: the whole-message lexical
+projection, unchanged) or `hybrid` (the chunk index's lexical lane plus a dense lane, fused by
+Reciprocal Rank Fusion). Anything else is refused at start-up. `ContextBuilder` takes
+`retrieval_profile` and `chunks` (a `ChunkIndex` built with a `DenseIndex`); the hybrid profile
+without them is `invalid_input`. **Nothing in the runtime passes the setting to the builder yet**
+(`agents/runtime.py`, `agents/output_gate.py`), so today the setting is read and not acted on;
+see the wiring recipe below. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
+`PA_EMBED_QUERY_TIMEOUT_S` (default 5) and `PA_DENSE_MIN_COSINE` (default 0.2, see below).
+
+- **Embedding model.** `nomic-embed-text` through the local Ollama (`ollama pull
+  nomic-embed-text`), loopback only: `OllamaEmbedder` refuses any other host at construction and
+  before every request, allows only `/api/tags` and `/api/embed`, ignores proxy variables, follows
+  no redirect and never retries. It sends `truncate=false`, so an over-long chunk is an error, not
+  a silent cut. It sits beside the agent model on the one GPU: embedding a batch of 50 is a short
+  job, and nothing else is queued behind it.
+- **Timeouts and the circuit breaker.** A search waits at most `PA_EMBED_QUERY_TIMEOUT_S` (5 s) on
+  the digest check, the dimension probe and the query vector; embedding documents at index time
+  keeps its own 30 s. After any embedder failure the embedder is not called at all for 60 seconds
+  (by a search or by indexing), so a stopped Ollama costs one timeout, not one per query, and
+  every search in that window is lexical and marked `embedder_unavailable`. The first call after
+  the window tries again. Only an unreachable embedder trips it: a malformed query vector does
+  not.
+- **A bad chunk cannot starve the rest.** If the embedder rejects data (a 400, 413 or 422, a
+  non-finite, zero or wrong-shape vector), `embed_pending` halves the failing batch until the
+  bad chunk is alone, embeds everything else and skips that chunk: it is not offered again by
+  this process while its text is unchanged, counts in `pending` and `skipped`, and does not keep
+  the generation open (`complete` means nothing embeddable is left). A whole run (all its
+  batches together) spends at most 64 rejected embedder calls isolating bad chunks, so a run
+  in which much is rejected makes progress across runs. Known-bad chunks are walked past,
+  never retried and never evicted, so more than 200 of them cannot starve the good chunks
+  behind them. No data fault opens the circuit breaker. The skip list is in memory: a
+  restart retries.
+- **Index generations.** Vectors (`chunk_vectors`, float32, L2-normalised, migration 022) belong to
+  a generation of (owner, model, **model digest**, dimension, prefix scheme, chunker version). A
+  re-pulled model has a new digest and starts a new generation: it is rebuilt lazily by
+  `DenseIndex.embed_pending`, which embeds in batches of 50 with no transaction open and writes
+  each batch in one short one; when the new generation is complete the old one is deleted. A search
+  reads exactly one generation, the one that matches the current embedder.
+- **Catching up.** `ChunkIndex.index_missing_personal(ctx)` indexes eligible events that have no
+  chunks (repeat until it reports 0) and, with the dense index, embeds them. The supervisor
+  should call it after each sync publication; it does not yet. `ChunkIndex(store, dense,
+  embed_on_index=True)` also embeds at the end of every `index_personal` and `index_texts`.
+- **Degraded, never failed.** If Ollama is stopped or the model is missing, indexing still stores
+  the chunks (their vectors stay pending) and a search returns the lexical lane's result marked
+  degraded. The reasons are `embedder_unavailable`, `no_generation` (a new model with no
+  vectors yet), `missing_vectors` (some scoped chunk has none), `lexical_scan_capped` and
+  `dense_scan_capped` (more than 512 lexical matches or 8,192 scoped vectors) and
+  `lexical_query_truncated` (more than 8 distinct words: the lexical lane gets the first 8, the
+  dense lane embeds all of it; the `lexical` profile alone still refuses such a query). Only a
+  query with no alphanumeric word, or a word over 64 characters, is an error. The history
+  evidence result is `incomplete` whenever it is degraded or an eligible event is not yet
+  chunked (and embedded, with a dense generation in use). The context builder's
+  `build_with_provenance` returns the profile and the reasons beside the built context, and
+  `ContextTrace.retrieval_profile` records the profile.
+- **Similarity floor.** The dense lane only offers chunks whose cosine to the query is at least
+  `PA_DENSE_MIN_COSINE` (default 0.2, `DEFAULT_DENSE_MIN_COSINE`; `DenseIndex` refuses a value
+  that is not a number from -1 to 1), so the nearest off-topic
+  chunks are not always fused in. **The default is uncalibrated for nomic-embed-text.**
+  `tests/local/test_dense_local.py` prints the cosines of relevant and irrelevant pairs
+  (`cosine_calibration`): pick a value between `irrelevant_p95` and `relevant_p10`.
+- **Crowding and hubs.** In each lane, and again after fusion, at most 2 chunks of one source
+  (event or source ref) are kept and a chunk text that already appeared (an identical copy in
+  another source) is dropped, before the lane is cut to its top 64 and before the result
+  limit. One long email or page cannot fill the page, and a text copied into many sources
+  counts once. A pin is exempt. (A per-connection or per-author cap was not added: with one
+  source of evidence it would cut the result to three.)
+- **Scope before ranking.** Owner, corpus, selected connections, retention, connection state and
+  generation, the cutoff and `history_since`, expiry, owner commands and retraction are one SQL
+  clause shared by the lexical lane, the dense lane, the identifier lookup and the final row
+  fetch. A chunk outside it cannot enter either lane whatever its vector is.
+- **Exact IDs.** At most two chunks in all may precede the ranked results as pins. A pin comes
+  from an ID the trusted caller passes (`exact_ids`, `history_exact_ids`: a provider ID, event
+  ID, source ref or obligation ID) or from a word of the query that has the shape of an event or
+  obligation ID this system issues (`evt_` or `obl_` and 32 hex digits). Any other word in a
+  query, a provider message ID included, pins nothing, because query words can derive from
+  source text. A pin is looked up inside the same scope clause, so it cannot reach out of scope.
+- **Erasure.** A vector is deleted with its chunk by a foreign-key cascade, so erasing a source,
+  retracting it, forgetting its connection, expiring it and re-chunking changed text all remove
+  the vectors in the same statement (`secure_delete` is on). No vector survives the text.
+- **Known limits.** A dense-only hit has no query word to centre its excerpt on, so the excerpt is
+  the first 512 characters of the matching chunk (a document chunk is about 1,024 characters and a message chunk can be 4,096). The query is embedded
+  with the same model as the documents; a model the owner swaps starts a rebuild and searches are
+  lexical and degraded until it completes. DEFER: a dense-only hit's excerpt starts at its chunk
+  and cannot centre on the match; and an event whose text cannot be indexed (empty, over-size)
+  is offered again by every `index_missing_personal` call, so the supervisor should rate-limit
+  that call.
+- **Evaluation (dev only).** `pa.evaluation.retrieval_eval.run_synthetic_evaluation` scores both
+  profiles on 84 synthetic labelled queries (paraphrase, Portuguese/English mix, exact ID,
+  temporal, distractor; personal and observation corpora) and `write_ragas_jsonl` writes the
+  Ragas ID-based export. Offline it uses the fake embedder and proves the computation only; the
+  real number is `uv run pytest -m local_model tests/local/test_dense_local.py -s` (owner's GPU
+  session, `PA_EVAL_OUT` to keep the export outside the repository).
+
+### Wiring recipe for the hybrid profile (for the D3.14 part B slice)
+
+Today `agents/runtime.py` (line `ContextBuilder(self.store, self.clock).build(...)`) and
+`agents/output_gate.py` (`ContextBuilder(self._store, self._clock)`) build the lexical default.
+To honour `PA_RETRIEVAL_PROFILE`, build one retrieval stack per process and pass it to both:
+
+```python
+from pa.memory.chunk_index import ChunkIndex
+from pa.memory.dense import DenseIndex, OllamaEmbedder
+from pa.ops.config import RetrievalProfile
+
+embedder = OllamaEmbedder(
+    settings.ollama_url,
+    settings.embedding_model,
+    query_timeout_s=settings.embed_query_timeout_s,
+)
+chunks = ChunkIndex(  # one instance: it holds the breaker and the skip list
+    store, DenseIndex(store, embedder, min_cosine=settings.dense_min_cosine)
+)
+builder = ContextBuilder(
+    store,
+    clock,
+    retrieval_profile=settings.retrieval_profile,
+    chunks=chunks if settings.retrieval_profile is RetrievalProfile.HYBRID else None,
+)
+```
+
+Pass `min_cosine=settings.dense_min_cosine` to `DenseIndex(...)` as well.
+
+- Share the one `DenseIndex` (so one circuit breaker covers search and indexing) and close the
+  embedder (`embedder.close()`) at shutdown. With the `lexical` profile build no embedder at all.
+- After each sync publication the supervisor calls `chunks.index_missing_personal(ctx)` until it
+  reports `indexed == 0`. Run it outside any write transaction and at most once per sync; it
+  embeds at the end of the call when `embed_on_index` is true.
+- Read the retrieval record from `builder.build_with_provenance(...)` where the degraded reasons
+  matter; `ContextTrace.retrieval_profile` is set by the builder, but
+  `agents/prompt_compiler.py` builds a new `ContextTrace` and does not yet copy the field
+  (`retrieval_profile=built.trace.retrieval_profile`).
+- The hybrid profile needs `ollama pull nomic-embed-text`; without it every search is lexical and
+  marked degraded, never an error.
+
 ## Connection lifecycle and manifest hardening (D2.9; AD-16, AD-27 item 8)
 
 - **Forgotten is terminal.** `set_connection_state` refuses any move out of `forgotten`
