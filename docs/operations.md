@@ -545,3 +545,111 @@ without it and shows `owner_channel: failing (<category>)`.
   - An embedded NUL in `--db` raises a traceback (it fails closed).
   - A damaged `last_attempt_at` is tolerated (clamped to one interval, an unreadable row is
     treated as absent); a far-future stored `next_due_at` (backoff) is still honoured as written.
+
+## Connection lifecycle and manifest hardening (D2.9; AD-16, AD-27 item 8)
+
+- **Forgotten is terminal.** `set_connection_state` refuses any move out of `forgotten`
+  (`permission_denied`, "consent again as a new connection"). Forgetting erased the connection's
+  sources and its sync position; a new consent is a new connection with its own ID and a rebuild.
+- **Re-consent by another account is refused.**
+  `pa google consent [--db <pa.db> --owner <id>]` reads the account from Gmail's
+  `users.getProfile` with the fresh access token and compares it, before storing anything, with
+  every account on record: the owner's live (not forgotten) Gmail and Calendar connections in
+  the database, and `google_principal` beside the stored credential in the Credential Manager.
+  A different account is `permission_denied` and the keyring is left as it was; the message
+  carries no address. A credential that is already stored with no account on record anywhere
+  (every install made before D2.9, run without `--db`) fails closed: the command says to pass
+  `--db` and `--owner`, or to delete the stored `google_*` entries and consent again. On
+  success the revoked connections are resumed (a deliberately paused one stays paused, an
+  active one is only checked again) through
+  `set_connection_state(..., verified_principal=...)`, which refuses a different account again,
+  so another account never inherits a connection's cursor, aliases or evidence. Refusing rather
+  than silently making a new connection is deliberate: the keyring has one Google credential
+  slot, so adopting the other account would swap the token under a live connection.
+  To change accounts: forget the old connection(s), then run the consent with `--db` and
+  `--owner`, and add `--replace-recorded-account`. Without that flag a different account is
+  always refused, because a stale copy of the database or a wrong `--owner` shows the same
+  picture (no live Google connection) while the real database has a live one that would then
+  read the new mailbox. The flag is honoured only when the database shows no live Google
+  connection and the recorded `google_principal` is the account of one of the forgotten ones;
+  the command then prints that the recorded account (masked, like `s***@e***.test`) is being
+  replaced, and the new account takes its place only after it has been verified. A consent that
+  is denied, times out or fails leaves the keyring as it was, and a forgotten connection of
+  some other account proves nothing about the recorded one. The principal is not cleared when
+  a grant is discarded, because a credential without its account on record would let any
+  account in. Without `--db` the stale principal keeps refusing, which is the safe direction;
+  deleting the five `google_*` entries for service `personal-assistant-agent` (the fifth is
+  `google_principal`) is the manual way. `pa whatsapp pair` does not touch a
+  connection record in this code; the supervisor (D3.7) that re-pairs must pass the verified
+  account to `set_connection_state` the same way.
+- **Erasure survives a re-consent under a new connection ID.** Besides the connection-keyed
+  lines, the manifest now writes account-keyed ones: an HMAC of (owner, provider, principal,
+  provider ID, revision) per erased event, and of (owner, provider, principal) as a marker when a
+  connection is forgotten. Forgetting a connection writes one account-keyed line for every event
+  it held, so the same account consenting again cannot bring that history back. It is not banned:
+  a message the assistant never held, or a new revision of an erased one, is accepted. Principals
+  compare case-insensitively and without padding.
+- **What opening a store costs.** Applying the manifest on open used to check every stored event
+  (about 38 s at 100,000 events in the review). A small MACed file beside the database,
+  `<pa.db>.manifest-applied`, now records which manifest state, event sequence, counts of erased
+  events and forgotten connections, and instance ID were checked last. With all of them unchanged
+  the open computes no digest; with only new events it checks just those; a new manifest line (an
+  erasure, in this process or another), a different erased or forgotten count, a restore, or a
+  missing, damaged or foreign-key watermark means one full pass, because a keyed digest cannot be
+  turned back into the event it names. Measured here (Windows, synthetic data, 20,000 events):
+  full pass 1.8 s (about 90 microseconds per event, so roughly 9 s at 100,000), unchanged open
+  0.10 s, open with one new event 0.10 s, the open after one erasure 1.7 s (a full pass). A
+  forgotten connection's account-keyed lines are recomputed only when its batch is not already
+  complete (connections forgotten before D2.9 are backfilled on each full pass).
+- **Objects, not only revisions.** Gmail can re-add an erased message as a new revision
+  (`readded:<historyId>`). An erase therefore writes four lines: the revision and the provider
+  object (owner, connection, provider ID), each also keyed by account. `is_object_forgotten`
+  (and `is_object_forgotten_by_principal`) answer for any revision. Erasing a message erases
+  every other stored revision of the same provider object in the same flow (one transaction,
+  the scrub, then the manifest lines), and reapply on open and restore erases the revisions a
+  copy still holds. `is_forgotten` stays revision-level. **The event intake path does not ask
+  `is_object_forgotten` yet**: until the integration with D3.12 wires it, a re-added revision of
+  an erased message is accepted at intake and erased at the next open.
+- **One writer at a time.** Appends take an OS lock on `deletion-manifest.jsonl.lock` (`msvcrt`
+  on Windows, `fcntl` elsewhere) for the read-tail, append and fsync; a lock held for more than
+  10 seconds is `source_unavailable`. The lock file stays in place; the OS drops the lock if the
+  holder dies.
+- **Chain and head.** New lines carry a `chain` value and `deletion-manifest.head` records the
+  highest sequence and chain, MACed with the manifest key. Opening the manifest fails closed
+  (`verifier_failed`, "cannot be trusted") on a deleted, reordered or edited line, on a head that
+  is ahead of the file (a cut-off tail), and on a missing or invalid head once chained lines
+  exist (lines this key did not write count too). An authentic head only exists while this
+  install's key epoch is the current one, so a line forged into a foreign `key` line, which
+  would make everything after it unverified, is refused. Lines written before D2.9 have no
+  chain: they are a legacy prefix, accepted as they are, and the chain starts after them and
+  covers their bytes. After a key replacement the old head and lines are another key's and do not
+  verify. The first append of the new key writes, before its lines, a head that says "my epoch
+  starts after line N" (`epoch_after`, MACed); a crash between that head and the final head
+  leaves either the file still ending at line N or this key's own verified line right after it,
+  and both open (also when the loss is accepted again). Only a head carrying that field is
+  excused from the epoch rule, and only in those two shapes.
+- **Keyring high-water mark.** After each append batch the Credential Manager also holds the
+  sequence and chain of the last chained line (`deletion_manifest_mark`). The manifest, its head
+  and the backups sit in folders an attacker with file access can rewrite together; the mark is
+  out of their reach. Opening refuses a manifest shorter than the mark, one that disagrees with it
+  at the mark's sequence, and a missing or invalid head while a mark exists, so deleting the head
+  and cutting the file back no longer opens. An install made before the mark existed, or whose
+  mark write failed and was only logged, gets its mark from the head the next open verifies
+  (never from a read-only open; it takes the manifest file lock, re-reads the mark there and
+  never lowers it, and waits for the next open if the lock is busy). A mark write that fails is
+  logged and does not fail the append, so truncation of the lines after the last good mark goes
+  undetected until the next successful append or backfill writes the mark. A foreign `key` line
+  forged onto the tail makes the manifest refuse to open (fail closed) rather than be treated
+  as a lost key. Limits: nothing protects the file before its first chained
+  append and that open (no mark yet) or an edit to a legacy line made before then, and restoring an
+  older manifest, its head and the keyring entry together is a rollback no key can see (compare
+  the sequence in a newer backup's sidecar). Copy the head file with the manifest.
+- **Authenticated backup sidecar.** `<stamp>.manifest.json` is format 2: a MAC, derived from the
+  deletion manifest key, covers every other field, so swapping in an older backup and editing the
+  recorded hash no longer verifies. `verify` and `restore` refuse a sidecar whose MAC fails,
+  that has none, or that is format 1 (taken before D2.9), unless given `--accept-unauthenticated`,
+  which proceeds with a warning. After `--accept-lost-protection` (a replaced key) earlier
+  sidecars fail their MAC too, so both flags are needed. Verifying on a machine that has no key
+  cannot authenticate a sidecar and is refused the same way. The flag is
+  `pa backup verify <backup>.db --accept-unauthenticated` and
+  `pa backup restore <backup>.db --db <pa.db> --accept-unauthenticated`.
