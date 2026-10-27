@@ -362,6 +362,13 @@ therefore taken from the documented response convention, with defensive parsing:
 - **See it.** `/status` appends `N quarantined, oldest gap <age>` to a source that has open
   quarantined items, and `sync failing (<category> xN)` to a source whose last runs failed. A
   clean source shows nothing extra. The text carries counts and ages only, no identifiers.
+- **A gap closes only when it is healed, and reopens if the item comes back.** A later healthy
+  revision published by a later batch releases the gap. Seeing the refused revision again
+  reopens it. A healthy revision in the same batch as the refused one releases nothing.
+- **Too many refused items stop the publication.** More than 50 quarantined in one publication,
+  or at least 5 and over a quarter of its events, is treated as a provider or adapter fault: the
+  batch is not published, the cursor stays, and `/status` shows `sync failing (invalid_input xN)`.
+  The batch is retried with backoff and fails the same way until the cause is fixed.
 - **Forget and erase.** Forgetting a connection deletes its quarantine and sync-state rows.
   Erasing an event deletes the quarantine row for the same revision, and any row of the same
   provider object with the same content hash.

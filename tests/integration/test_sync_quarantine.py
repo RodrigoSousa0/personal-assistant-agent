@@ -22,6 +22,7 @@ from pa.connectors.sync import SyncRunner
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.ids import ConnectionId, EntityId, OwnerId
 from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
     BatchState,
     Connection,
     ConnectionState,
@@ -40,6 +41,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from pa.memory.feedback import FeedbackService
+from pa.ops.deletion_manifest import DeletionManifest
 
 OWNER = OwnerId("owner_quarantine")
 OTHER = OwnerId("owner_other")
@@ -594,3 +596,306 @@ def test_the_schema_refuses_an_unknown_reason_and_a_second_row_for_one_revision(
     insert("invalid_item")
     with pytest.raises(sqlite3.IntegrityError):
         insert("over_size")  # same (owner, connection, provider id, revision)
+
+
+# --- review round: release rules ---------------------------------------------------------------
+
+
+def test_a_healthy_revision_after_the_poison_in_one_batch_does_not_release_it(
+    store: Store,
+) -> None:
+    seed(store)
+    batch = complete(
+        store,
+        ("msg_a", f"a changed {MARKER}"),  # revision 1 again: refused
+        ("msg_a", "a, edited", "2"),  # a healthy revision of the same object, after it
+        final="tok-2",
+        at=T1,
+    )
+    store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    (row,) = quarantine(store)
+    assert row.revision == "1" and row.released_at is None  # the batch itself shows a live gap
+    assert "1 quarantined" in status_reply(store, T3)
+
+
+@pytest.mark.parametrize("text", [f"a changed {MARKER}", "a changed in another way"])
+def test_a_re_sighting_after_release_reopens_the_gap_and_status_shows_it(
+    store: Store, text: str
+) -> None:
+    seed(store)
+    store.sync.publish_batch(ctx_for(), poison_batch(store).batch_id, T1)
+    healthy = complete(store, ("msg_a", "a, edited", "2"), final="tok-3", at=T2)
+    store.sync.publish_batch(ctx_for(), healthy.batch_id, T2)
+    assert quarantine(store)[0].released_at == T2
+    assert "quarantined" not in status_reply(store, T3)
+
+    again = complete(store, ("msg_a", text), final="tok-4", at=T3)  # the old poison, redelivered
+    store.sync.publish_batch(ctx_for(), again.batch_id, T3)
+
+    (row,) = quarantine(store)
+    assert row.released_at is None
+    assert (row.times_seen, row.last_seen_at) == (2, T3)
+    assert row.content_hash == content_hash(text)  # the latest sighting's hash
+    assert "1 quarantined, oldest gap" in status_reply(store, T3)
+
+
+def test_a_revision_that_later_publishes_cleanly_closes_its_own_rejected_gap(
+    store: Store,
+) -> None:
+    rejected = (
+        RejectedItem(provider_id="msg_o", revision="1", reason=QuarantineReason.INVALID_ITEM),
+    )
+    first = complete(store, ("msg_b", "b"), final="tok-1", at=T0, rejected=rejected)
+    store.sync.publish_batch(ctx_for(), first.batch_id, T0)
+    assert quarantine(store)[0].released_at is None
+
+    healthy = complete(store, ("msg_o", "o, usable this time"), final="tok-2", at=T1)
+    store.sync.publish_batch(ctx_for(), healthy.batch_id, T1)
+
+    (row,) = quarantine(store)
+    assert (row.provider_id, row.revision, row.released_at) == ("msg_o", "1", T1)
+
+
+def test_the_same_revision_twice_in_one_batch_is_two_sightings_and_one_row(store: Store) -> None:
+    seed(store)
+    batch = complete(store, ("msg_a", "x one"), ("msg_a", "x two"), final="tok-2", at=T1)
+
+    receipt = store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert receipt.quarantined_count == 1  # rows, not sightings
+    (row,) = quarantine(store)
+    assert row.times_seen == 2  # one increment per sighting, documented on `_quarantine_in`
+    assert row.content_hash == content_hash("x two")
+
+
+# --- review round: the circuit breaker ----------------------------------------------------------
+
+
+def seed_many(store: Store, count: int) -> None:
+    batch = complete(
+        store, *[(f"msg_p{n:02d}", f"p{n}") for n in range(count)], final="tok-1", at=T0
+    )
+    store.sync.publish_batch(ctx_for(), batch.batch_id, T0)
+
+
+def mixed_batch(store: Store, poison: int, total: int) -> SyncBatch:
+    specs = [(f"msg_p{n:02d}", f"p{n} changed") for n in range(poison)]
+    specs += [(f"msg_g{n:03d}", f"g{n}") for n in range(total - poison)]
+    return complete(store, *specs, final="tok-2", at=T1)
+
+
+def test_a_few_poison_items_among_many_good_ones_still_publish(store: Store) -> None:
+    seed_many(store, 6)
+    batch = mixed_batch(store, poison=6, total=100)  # at the minimum count, far below a quarter
+
+    receipt = store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert (receipt.events_new, receipt.quarantined_count) == (94, 6)
+
+
+def test_a_quarter_of_the_batch_refused_stops_the_publication(store: Store) -> None:
+    seed_many(store, 5)
+    batch = mixed_batch(store, poison=5, total=19)  # 5 of 19 is over a quarter
+
+    with pytest.raises(PaError) as err:
+        store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert "too many refused items" in str(err.value)
+    assert len(provider_ids(store)) == 5 and quarantine(store) == ()  # all rolled back
+    cursor = store.sync.get_cursor(ctx_for(), CONN, FP)
+    assert cursor is not None and cursor.version == 1
+
+
+def test_the_absolute_threshold_stops_a_publication_even_in_a_large_batch(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pa.db.sync.QUARANTINE_BREAKER_MAX", 2)
+    seed_many(store, 3)
+    batch = mixed_batch(store, poison=3, total=100)  # under the minimum count and the share
+
+    with pytest.raises(PaError) as err:
+        store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    assert quarantine(store) == ()
+
+
+@pytest.mark.anyio
+async def test_a_mass_refusal_publishes_nothing_and_shows_as_a_failing_sync(store: Store) -> None:
+    runner = SyncRunner(store.sync, store.jobs)
+    originals = tuple(FakeItem(f"m{n:02d}", f"text {n}") for n in range(20))
+    healthy = FakeProvider({None: FakePage(originals, final_token="tok-1")})
+    await runner.run_once(ctx_for(), healthy, CONN, T0)
+    rewritten = FakeProvider(
+        {
+            None: FakePage(
+                tuple(FakeItem(i.provider_id, i.text + " changed") for i in originals),
+                final_token="tok-2",
+            )
+        }
+    )
+
+    with pytest.raises(PaError) as err:  # twenty of twenty conflict: a fault, not twenty poisons
+        await runner.run_once(ctx_for(), rewritten, CONN, T1)
+
+    assert err.value.category is ErrorCategory.INVALID_INPUT
+    cursor = store.sync.get_cursor(ctx_for(), CONN, healthy.query_fingerprint())
+    assert cursor is not None and (cursor.version, cursor.token) == (1, "tok-1")
+    assert len(provider_ids(store)) == 20 and quarantine(store) == ()
+    state = store.sync.get_sync_state(ctx_for(), CONN, healthy.query_fingerprint())
+    assert state is not None
+    assert (state.consecutive_failures, state.last_failure_category) == (
+        1,
+        ErrorCategory.INVALID_INPUT,
+    )
+    assert "sync failing (invalid_input x1)" in status_reply(store, T2)
+
+
+# --- review round: the rejected-item path -------------------------------------------------------
+
+
+def test_a_rejected_item_for_an_erased_identity_leaves_no_row(tmp_path: Path) -> None:
+    manifest = DeletionManifest(tmp_path / "manifest.jsonl", bytes.fromhex("11" * 32))
+    with open_store(tmp_path / "manifest.db", deletion_manifest=manifest) as store:
+        register(store, CONN)
+        manifest.record_event_erased(OWNER, CONN, "msg_gone", "1", T0)
+        rejected = (
+            RejectedItem(
+                provider_id="msg_gone", revision="1", reason=QuarantineReason.INVALID_ITEM
+            ),
+            RejectedItem(
+                provider_id="msg_live", revision="1", reason=QuarantineReason.INVALID_ITEM
+            ),
+        )
+
+        batch = complete(store, ("msg_b", "b"), final="tok-1", at=T0, rejected=rejected)
+
+        assert store.sync.suppressed_count(batch.batch_id) == 1
+        assert [row.provider_id for row in quarantine(store)] == ["msg_live"]
+
+
+def test_a_rejected_item_cannot_use_the_owner_command_prefix(store: Store) -> None:
+    rejected = (
+        RejectedItem(
+            provider_id=f"{OWNER_COMMAND_PROVIDER_PREFIX}x",
+            revision="1",
+            reason=QuarantineReason.INVALID_ITEM,
+        ),
+    )
+    with pytest.raises(PaError) as err:
+        complete(store, ("msg_b", "b"), final="tok-1", at=T0, rejected=rejected)
+    assert err.value.category is ErrorCategory.PERMISSION_DENIED
+    assert quarantine(store) == ()
+
+
+def test_the_rejected_item_cap_is_budget_exhausted_and_rolls_the_new_rows_back(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pa.db.sync.SYNC_BATCH_MAX_ITEMS", 2)
+    batch = store.sync.begin_batch(ctx_for(), CONN, FP, T0)
+    rejected = tuple(
+        RejectedItem(provider_id=f"msg_r{n}", revision="1", reason=QuarantineReason.INVALID_ITEM)
+        for n in range(3)
+    )
+
+    with pytest.raises(PaError) as err:
+        store.sync.stage_page(
+            ctx_for(),
+            batch.batch_id,
+            ProviderPage(items=(), final_token="tok-1", rejected=rejected),
+            T0,
+            requested_page=None,
+        )
+
+    assert err.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    assert quarantine(store) == ()  # the failed transaction took the new rows with it
+    ended = store.sync.get_batch(ctx_for(), batch.batch_id)
+    assert ended is not None and ended.state is BatchState.ABANDONED
+
+
+# --- review round: what the savepoint is really for ---------------------------------------------
+
+
+def tamper_body(store: Store, ordinal: int, text: str) -> None:
+    with store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE sync_staged_events SET body = ? WHERE ordinal = ?",
+            (text, ordinal),
+        )
+
+
+def test_a_body_that_does_not_match_its_hash_is_an_invalid_item_not_a_conflict(
+    store: Store,
+) -> None:
+    seed(store)
+    batch = complete(store, ("msg_b", "b"), ("msg_a", "a changed"), final="tok-2", at=T1)
+    tamper_body(store, 1, "text that is not what was hashed")  # also a clash with stored msg_a
+
+    receipt = store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert (receipt.events_new, receipt.quarantined_count) == (1, 1)
+    (row,) = quarantine(store)
+    assert row.provider_id == "msg_a" and row.reason is QuarantineReason.INVALID_ITEM
+
+
+def test_a_reused_event_id_quarantines_the_loser_and_leaves_none_of_its_text(
+    store: Store,
+) -> None:
+    batch = store.sync.begin_batch(ctx_for(), CONN, FP, T0)
+    first = items(batch, ("msg_p", "text one"))[0]
+    second = items(batch, ("msg_q", f"text two {MARKER}"))[0]
+    second = second.model_copy(
+        update={"event": second.event.model_copy(update={"event_id": first.event.event_id})}
+    )
+    staged = store.sync.stage_page(
+        ctx_for(),
+        batch.batch_id,
+        ProviderPage(items=(first, second), final_token="tok-1"),
+        T0,
+        requested_page=None,
+    )
+
+    receipt = store.sync.publish_batch(ctx_for(), staged.batch_id, T0)
+
+    assert (receipt.events_new, receipt.quarantined_count) == (1, 1)
+    (row,) = quarantine(store)
+    assert (row.provider_id, row.reason) == ("msg_q", QuarantineReason.INVALID_ITEM)
+    # The body row was inserted before the event insert failed: the savepoint took it back.
+    assert MARKER not in dump_text(store, "source_bodies")
+    with store.db.reader() as conn:
+        left = conn.execute(
+            "SELECT COUNT(*) FROM source_bodies WHERE content_hash = ?",
+            (content_hash(f"text two {MARKER}"),),
+        ).fetchone()[0]
+    assert left == 0
+
+
+# --- review round: /status for a failing source -------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_status_shows_a_failing_source_and_nothing_extra_for_a_healthy_one(
+    store: Store,
+) -> None:
+    register(store, CLEAN)
+    runner = SyncRunner(store.sync, store.jobs)
+    broken = FakeProvider({}, fail_with=ConnectionError(f"provider echoed {MARKER}"))
+    for minutes in (0, 10):
+        with pytest.raises(PaError):
+            await runner.run_once(ctx_for(), broken, CONN, T0 + timedelta(minutes=minutes))
+    await runner.run_once(
+        ctx_for(),
+        FakeProvider({None: FakePage((FakeItem("m1", "first"),), final_token="tok-1")}),
+        CLEAN,
+        T0,
+    )
+
+    lines = status_reply(store, T2).splitlines()
+
+    failing = next(line for line in lines if line.startswith(f"- {CONN}"))
+    clean = next(line for line in lines if line.startswith(f"- {CLEAN}"))
+    assert failing.endswith("sync failing (source_unavailable x2)")
+    assert "failing" not in clean
+    assert MARKER not in "\n".join(lines)

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 import random
-import sqlite3
 from datetime import datetime, timedelta
 
 from pa.core.ids import ConnectionId
@@ -99,7 +98,7 @@ class SyncRunner:
                 self._sync.record_sync_failure(
                     ctx, connection_id, fingerprint, now, category, self._rng
                 )
-        except sqlite3.Error:
+        except Exception:  # bookkeeping must not change the run result, whatever failed
             _LOG.warning("could not record the sync state")
 
     async def _run(

@@ -23,6 +23,7 @@ import random
 import sqlite3
 from datetime import datetime, timedelta
 
+from pa.core.canonical import content_hash as hash_content
 from pa.core.ids import BatchId, ConnectionId, new_id
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
@@ -49,7 +50,6 @@ from pa.db.codec import (
     from_text,
     opt_from_text,
     opt_to_text,
-    staged_event_from_row,
     to_text,
 )
 from pa.db.connection import Database
@@ -63,6 +63,13 @@ _OPEN = (BatchState.STAGING.value, BatchState.COMPLETE.value)
 SYNC_BACKOFF_BASE = timedelta(seconds=60)
 SYNC_BACKOFF_CAP = timedelta(hours=1)
 _JITTER_FLOOR = 0.75
+
+# Circuit breaker on one publication: more than QUARANTINE_BREAKER_MAX quarantined, or at least
+# QUARANTINE_BREAKER_MIN of them and over 1/QUARANTINE_BREAKER_SHARE_DENOMINATOR of the staged
+# events (a quarter), stops it. One or two poison items among many good ones still pass.
+QUARANTINE_BREAKER_MAX = 50
+QUARANTINE_BREAKER_MIN = 5
+QUARANTINE_BREAKER_SHARE_DENOMINATOR = 4
 
 
 class SyncRepository:
@@ -255,6 +262,18 @@ class SyncRepository:
                     [(ctx.owner_id, batch_id, *row) for row in rows],
                 )
                 for rejected in page.rejected:
+                    if rejected.provider_id.startswith(OWNER_COMMAND_PROVIDER_PREFIX):
+                        raise PaError(
+                            ErrorCategory.PERMISSION_DENIED,
+                            "a rejected item cannot use the owner-command provider prefix",
+                        )
+                    if self._events.is_identity_forgotten(
+                        ctx.owner_id, batch.connection_id, rejected.provider_id, rejected.revision
+                    ):
+                        # The owner erased this identity: a row would only record that it
+                        # existed, and a raise would wedge the source on it.
+                        suppressed += 1
+                        continue
                     # Identifiers and a reason only: the adapter has nothing else to say, and
                     # the row must not carry content. The batch carries on without the item.
                     self._quarantine_in(
@@ -489,8 +508,11 @@ class SyncRepository:
         ).fetchall()
         new = duplicate = suppressed = 0
         for row in rows:
-            staged = staged_event_from_row(row)
-            event = staged.event
+            # Not `StagedEvent`: its validator would raise a bare ValueError on a body that no
+            # longer matches its hash and stop the whole publication. The store refuses that
+            # as `invalid_input` below, and the event is quarantined like any refused item.
+            event = SourceEvent.model_validate_json(row["event_json"])
+            body: str = row["body"]
             if self._events.is_listed_forgotten(event):
                 # Staged before the owner erased it: skip instead of rolling the batch back, so
                 # the cursor still advances. Direct `record_source_event` keeps the raise.
@@ -502,7 +524,7 @@ class SyncRepository:
             conn.execute("SAVEPOINT sync_event")
             try:
                 # The one path for dedupe, the content-hash check and the live-connection check.
-                recorded = self._events._record_in(conn, ctx, event, staged.body)
+                recorded = self._events._record_in(conn, ctx, event, body)
             except PaError as exc:
                 conn.execute("ROLLBACK TO SAVEPOINT sync_event")
                 conn.execute("RELEASE SAVEPOINT sync_event")
@@ -513,7 +535,7 @@ class SyncRepository:
                     batch,
                     provider_id=event.provider_id,
                     revision=event.revision,
-                    reason=self._refusal_reason(conn, ctx, event),
+                    reason=self._refusal_reason(conn, ctx, event, body),
                     content_hash=event.content_hash,
                     stamp=stamp,
                 )
@@ -521,17 +543,21 @@ class SyncRepository:
             conn.execute("RELEASE SAVEPOINT sync_event")
             if recorded:
                 new += 1
-                # A healthy new revision of the object closes its earlier gaps. Later in page
-                # order only: a poison revision that follows it in this batch stays open.
-                conn.execute(
-                    "UPDATE sync_quarantine SET released_at = ? WHERE owner_id = ?"
-                    " AND connection_id = ? AND provider_id = ? AND revision <> ?"
-                    " AND released_at IS NULL",
-                    (stamp, ctx.owner_id, event.connection_id, event.provider_id, event.revision),
-                )
+                self._release_gaps(conn, ctx, batch, event, stamp)
             else:
                 duplicate += 1
         quarantined = self._batch_quarantine_count(conn, ctx, batch.batch_id)
+        if quarantined > QUARANTINE_BREAKER_MAX or (
+            quarantined >= QUARANTINE_BREAKER_MIN
+            and quarantined * QUARANTINE_BREAKER_SHARE_DENOMINATOR > len(rows)
+        ):
+            # Quarantine is for the odd poison item. A publication that sets aside this many is
+            # more likely a provider or adapter fault, and publishing it would move the cursor
+            # past a mass loss that nothing reports. Roll back (the caller's transaction ends
+            # with this raise): the runner records the failure, /status shows it.
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "too many refused items; publication stopped"
+            )
         version = batch.base_version + 1
         conn.execute(
             "INSERT INTO source_cursors (owner_id, connection_id, query_fingerprint,"
@@ -577,12 +603,50 @@ class SyncRepository:
     # --- quarantine ---------------------------------------------------------------------------
 
     @staticmethod
+    def _release_gaps(
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        batch: SyncBatch,
+        event: SourceEvent,
+        stamp: str,
+    ) -> None:
+        """A revision was recorded as new, so close the gaps it heals.
+
+        - Another revision of the object, quarantined by an EARLIER batch: a healthy later
+          revision exists. A row set aside by this same batch is never released here, whatever
+          the page order, because the batch shows the object still has a refused revision. (A
+          re-sighting of an older row moves it to this batch and reopens it, so it stays open
+          too.)
+        - The same revision, when its row was never a content conflict: an `invalid_item` or
+          `over_size` row the adapter reported was a false alarm, and this revision just
+          stored cleanly."""
+        conn.execute(
+            "UPDATE sync_quarantine SET released_at = ? WHERE owner_id = ? AND connection_id = ?"
+            " AND provider_id = ? AND released_at IS NULL AND ("
+            "(revision <> ? AND batch_id <> ?) OR (revision = ? AND reason <> ?))",
+            (
+                stamp,
+                ctx.owner_id,
+                event.connection_id,
+                event.provider_id,
+                event.revision,
+                batch.batch_id,
+                event.revision,
+                QuarantineReason.CONFLICTING_CONTENT.value,
+            ),
+        )
+
+    @staticmethod
     def _refusal_reason(
-        conn: sqlite3.Connection, ctx: TrustedContext, event: SourceEvent
+        conn: sqlite3.Connection, ctx: TrustedContext, event: SourceEvent, body: str
     ) -> QuarantineReason:
-        """Conflicting content when the store holds this revision with another hash, else the
-        item itself was unusable. Read after the savepoint rolled back, so it sees only what
-        was stored before. The refusal's own text is never read: it can echo content."""
+        """Conflicting content only when the body really hashes to the event's hash and the
+        store holds this revision with another hash; a body that does not match its own hash,
+        or any other refusal (a reused event ID), is an unusable item. Read after the savepoint
+        rolled back, so it sees only what was stored before. The refusal's own text is never
+        read: it can echo content."""
+        if hash_content(body) != event.content_hash:
+            return QuarantineReason.INVALID_ITEM
         stored = conn.execute(
             "SELECT content_hash FROM source_events WHERE owner_id = ? AND connection_id = ?"
             " AND provider_id = ? AND revision = ?",
@@ -603,8 +667,12 @@ class SyncRepository:
         content_hash: str | None,
         stamp: str,
     ) -> None:
-        """Write or refresh the one row per (owner, connection, provider id, revision). A
-        sighting in a later batch counts and moves the row to that batch; it adds no row."""
+        """Write or refresh the one row per (owner, connection, provider id, revision).
+
+        Every sighting counts once (`times_seen`), including a second sighting of the same
+        revision inside one batch, and moves the row to this batch with the latest reason and
+        content hash. A re-sighting always reopens the gap (`released_at` back to NULL): the
+        refused revision is still being delivered, so the object is not healed for good."""
         conn.execute(
             "INSERT INTO sync_quarantine (owner_id, connection_id, connection_generation,"
             " batch_id, query_fingerprint, provider_id, revision, reason, error_category,"
@@ -614,7 +682,8 @@ class SyncRepository:
             " connection_generation = excluded.connection_generation,"
             " batch_id = excluded.batch_id, query_fingerprint = excluded.query_fingerprint,"
             " reason = excluded.reason, content_hash = excluded.content_hash,"
-            " last_seen_at = excluded.last_seen_at, times_seen = times_seen + 1",
+            " last_seen_at = excluded.last_seen_at, times_seen = times_seen + 1,"
+            " released_at = NULL",
             (
                 batch.owner_id,
                 batch.connection_id,
@@ -635,8 +704,10 @@ class SyncRepository:
     def _batch_quarantine_count(
         conn: sqlite3.Connection, ctx: TrustedContext, batch_id: BatchId
     ) -> int:
+        """Open rows this batch set aside (a row released again since does not count)."""
         return conn.execute(
-            "SELECT COUNT(*) FROM sync_quarantine WHERE owner_id = ? AND batch_id = ?",
+            "SELECT COUNT(*) FROM sync_quarantine WHERE owner_id = ? AND batch_id = ?"
+            " AND released_at IS NULL",
             (ctx.owner_id, batch_id),
         ).fetchone()[0]
 

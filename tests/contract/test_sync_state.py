@@ -263,3 +263,33 @@ async def test_a_failing_run_records_no_provider_text(store: Store) -> None:
     with store.db.reader() as conn:
         dumped = repr([tuple(row) for row in conn.execute("SELECT * FROM source_sync_state")])
     assert MARKER not in dumped and "echoed" not in dumped
+
+
+# --- the bookkeeping never changes the run's result ----------------------------------------------
+
+
+def unavailable(*_args: object, **_kwargs: object) -> None:
+    raise RuntimeError("state store unavailable")
+
+
+@pytest.mark.anyio
+async def test_a_failing_state_write_never_replaces_the_runs_own_error(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store.sync, "record_sync_failure", unavailable)
+    limited = FakeProvider(OK, fail_with=PaError(ErrorCategory.RATE_LIMITED, "synthetic"))
+
+    await fail_once(runner_for(store), limited, T0, ErrorCategory.RATE_LIMITED)
+
+
+@pytest.mark.anyio
+async def test_a_failing_state_write_does_not_skip_job_materialization(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store.sync, "record_sync_success", unavailable)
+
+    receipt = await runner_for(store).run_once(CTX, FakeProvider(OK), CONN, T0)
+
+    assert receipt is not None and receipt.events_new == 1
+    with store.db.reader() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
