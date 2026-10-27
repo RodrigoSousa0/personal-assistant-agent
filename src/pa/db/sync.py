@@ -48,6 +48,14 @@ class SyncRepository:
     def __init__(self, db: Database, events: EventRepository) -> None:
         self._db = db
         self._events = events
+        # Items dropped because the external deletion manifest lists them, per batch. In memory
+        # only: it is a report for the run that staged them, not a record.
+        self._suppressed: dict[BatchId, int] = {}
+
+    def suppressed_count(self, batch_id: BatchId) -> int:
+        """How many forgotten items this repository dropped from the batch (at staging, or at
+        publication for one that was staged before it was erased)."""
+        return self._suppressed.get(batch_id, 0)
 
     # --- reads -----------------------------------------------------------------------------
 
@@ -181,7 +189,8 @@ class SyncRepository:
                     )
                 rows: list[tuple[int, str, str, str]] = []
                 added_bytes = 0
-                for offset, item in enumerate(page.items):
+                suppressed = 0
+                for item in page.items:
                     event = item.event
                     if (
                         event.owner_id != ctx.owner_id
@@ -204,10 +213,16 @@ class SyncRepository:
                             ErrorCategory.STALE_REVISION,
                             "staged item carries another connection generation",
                         )
+                    if self._events.is_listed_forgotten(event):
+                        # The owner erased this identity (AD-27 item 8). Staging it would only
+                        # keep its text and make publication fail, and a raise here would wedge
+                        # the source on one message forever; drop it and count it.
+                        suppressed += 1
+                        continue
                     event_json = event.model_dump_json()
                     added_bytes += len(item.body.encode("utf-8")) + len(event_json.encode("utf-8"))
                     rows.append(
-                        (batch.staged_items + offset, event.content_hash, event_json, item.body)
+                        (batch.staged_items + len(rows), event.content_hash, event_json, item.body)
                     )
                 items = batch.staged_items + len(rows)
                 total = batch.staged_bytes + added_bytes
@@ -236,7 +251,10 @@ class SyncRepository:
                         batch_id,
                     ),
                 )
-                return self._batch_in(conn, ctx, batch_id)
+                staged = self._batch_in(conn, ctx, batch_id)
+            if suppressed:
+                self._suppressed[batch_id] = self._suppressed.get(batch_id, 0) + suppressed
+            return staged
         except PaError as exc:
             if exc.category is ErrorCategory.BUDGET_EXHAUSTED:
                 self.abandon_batch(ctx, batch_id, now)
@@ -429,9 +447,14 @@ class SyncRepository:
             "SELECT * FROM sync_staged_events WHERE owner_id = ? AND batch_id = ? ORDER BY ordinal",
             (ctx.owner_id, batch.batch_id),
         ).fetchall()
-        new = duplicate = 0
+        new = duplicate = suppressed = 0
         for row in rows:
             staged = staged_event_from_row(row)
+            if self._events.is_listed_forgotten(staged.event):
+                # Staged before the owner erased it: skip instead of rolling the batch back, so
+                # the cursor still advances. Direct `record_source_event` keeps the raise.
+                suppressed += 1
+                continue
             # The one path for dedupe, the content-hash check and the live-connection check.
             if self._events._record_in(conn, ctx, staged.event, staged.body):
                 new += 1
@@ -469,6 +492,8 @@ class SyncRepository:
         cursor = self._cursor_in(conn, ctx, batch.connection_id, batch.query_fingerprint)
         if cursor is None:  # written a few lines above, in this transaction
             raise PaError(ErrorCategory.INVALID_INPUT, "cursor missing after publication")
+        if suppressed:
+            self._suppressed[batch.batch_id] = self._suppressed.get(batch.batch_id, 0) + suppressed
         return PublishReceipt(
             batch_id=batch.batch_id, cursor=cursor, events_new=new, events_duplicate=duplicate
         )
