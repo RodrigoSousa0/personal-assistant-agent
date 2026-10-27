@@ -55,9 +55,10 @@ OLLAMA_KEEP_ALIVE = "5m"
 OLLAMA_TIMEOUT_S = 30.0
 OLLAMA_QUERY_TIMEOUT_S = 5.0
 BREAKER_SECONDS = 60.0
-# Calls an embed run may spend isolating a bad chunk by halving its batch.
+# Rejected embedder calls one `embed_pending` run may spend in all (across its batches)
+# isolating bad chunks by halving; the run stops when they are used up.
 MAX_FAULT_CALLS = 64
-MAX_SKIPPED = 200
+_PAGE = 200
 # Below this cosine a chunk is not a dense candidate at all: the lane returns the nearest
 # chunks of the scope whatever they are, so without a floor an off-topic or hub chunk is
 # always fused in. UNCALIBRATED for nomic-embed-text: see the calibration note in
@@ -146,6 +147,7 @@ class FakeEmbedder:
         # holds it fails, like a server's 400) or comes back as a non-finite vector.
         self.reject_containing: set[str] = set()
         self.corrupt_containing: set[str] = set()
+        self.rejected_calls = 0
         self.document_batches: list[list[str]] = []
         self.query_texts: list[str] = []
 
@@ -157,6 +159,7 @@ class FakeEmbedder:
         self._require_available()
         self.document_batches.append(list(texts))
         if any(marker in text for text in texts for marker in self.reject_containing):
+            self.rejected_calls += 1
             raise PaError(ErrorCategory.INVALID_INPUT, "embedding input was rejected")
         matrix = np.vstack([self._vector(text) for text in texts]).astype(np.float32)
         for row, text in enumerate(texts):
@@ -424,12 +427,16 @@ class DenseIndex:
         breaker_seconds: float = BREAKER_SECONDS,
         min_cosine: float | None = None,
     ) -> None:
+        floor = DEFAULT_DENSE_MIN_COSINE if min_cosine is None else min_cosine
+        if not math.isfinite(floor) or not -1.0 <= floor <= 1.0:
+            raise PaError(ErrorCategory.INVALID_INPUT, "min_cosine must be between -1 and 1")
+
         self.store = store
         self._embedder = embedder
         self.clock = clock or SystemClock()
         self.chunker_version = chunker_version
         self._breaker_seconds = breaker_seconds
-        self.min_cosine = DEFAULT_DENSE_MIN_COSINE if min_cosine is None else min_cosine
+        self.min_cosine = floor
         self._open_until: float | None = None
         # Chunks the embedder rejected as data, by (chunk, text hash), for this process.
         self._skipped: dict[str, str] = {}
@@ -494,17 +501,19 @@ class DenseIndex:
             self._skip_identity = identity
         embedded = 0
         available = True
+        faults_left = MAX_FAULT_CALLS
         generation: int | None = self._generation(ctx, identity)
         # Bounded: each pass either writes a chunk, skips one, or finds the chunk gone or changed.
         for _ in range(limit // EMBED_BATCH_SIZE + 3):
-            if embedded >= limit:
+            if embedded >= limit or faults_left <= 0:
                 break
             batch = self._pending(
                 ctx, generation, min(EMBED_BATCH_SIZE, limit - embedded), skip_known_bad=True
             )
             if not batch:
                 break
-            good, vectors, bad, status = self._embed_isolating(batch, identity)
+            good, vectors, bad, status, spent = self._embed_isolating(batch, identity, faults_left)
+            faults_left -= spent
             for item in bad:
                 self._skip(item)
             if good:
@@ -525,18 +534,18 @@ class DenseIndex:
         return EmbedReport(embedded, pending, generation, complete, available, skipped)
 
     def _skip(self, item: _PendingChunk) -> None:
-        if len(self._skipped) >= MAX_SKIPPED:
-            self._skipped.pop(next(iter(self._skipped)))  # forget the oldest, it is retried
+        # Never evicted: a forgotten bad chunk would be retried first in every later run and
+        # could starve the good ones behind it. The list is as long as the bad chunks.
         self._skipped[item.chunk_id] = item.content_hash
 
     def _embed_isolating(
-        self, batch: Sequence[_PendingChunk], identity: EmbedderIdentity
-    ) -> tuple[list[_PendingChunk], Matrix, list[_PendingChunk], str]:
+        self, batch: Sequence[_PendingChunk], identity: EmbedderIdentity, budget: int
+    ) -> tuple[list[_PendingChunk], Matrix, list[_PendingChunk], str, int]:
         """Embed `batch`; on a data fault halve the failing part until the bad chunk is alone.
-        Returns (embedded chunks, their unit vectors, rejected chunks, status): status is "ok",
-        "unavailable" (the embedder could not be reached: stop, trip the breaker) or "budget"
-        (too many isolation calls this run: stop, the rest stay pending, nothing is skipped
-        unproven)."""
+        Returns (embedded chunks, their unit vectors, rejected chunks, status, rejected calls
+        spent): status is "ok", "unavailable" (the embedder could not be reached: stop, trip the
+        breaker) or "budget" (the run's `budget` of rejected calls is used up: stop, the rest stay
+        pending, nothing is skipped unproven)."""
         good: list[_PendingChunk] = []
         parts: list[Matrix] = []
         bad: list[_PendingChunk] = []
@@ -544,6 +553,9 @@ class DenseIndex:
         stack: list[list[_PendingChunk]] = [list(batch)]
         status = "ok"
         while stack:
+            if faults >= budget:
+                status = "budget"
+                break
             part = stack.pop()
             try:
                 vectors = unit_rows(
@@ -558,9 +570,6 @@ class DenseIndex:
                 faults += 1
                 if len(part) == 1:
                     bad.append(part[0])
-                elif faults > MAX_FAULT_CALLS:
-                    status = "budget"
-                    break
                 else:
                     middle = len(part) // 2
                     stack.append(part[middle:])
@@ -569,14 +578,14 @@ class DenseIndex:
             good.extend(part)
             parts.append(vectors)
         matrix = np.vstack(parts) if parts else np.zeros((0, identity.dimension), np.float32)
-        return good, matrix, bad, status
+        return good, matrix, bad, status, faults
 
     def _generation(self, ctx: TrustedContext, identity: EmbedderIdentity) -> int | None:
         with self.store.db.reader() as conn:
             return generation_id_for(conn, ctx.owner_id, identity, self.chunker_version)
 
     def _pending_where(
-        self, ctx: TrustedContext, generation: int | None, *, skip_known_bad: bool = False
+        self, ctx: TrustedContext, generation: int | None
     ) -> tuple[str, list[object]]:
         """Chunks worth embedding: the owner's, at this chunker version, that a search could
         return (a personal one needs a retained, live, unretracted source) and that lack a current
@@ -598,11 +607,6 @@ class DenseIndex:
                 "AND v.chunk_id=c.chunk_id AND v.content_hash=c.content_hash)"
             )
             params.append(generation)
-        if skip_known_bad and self._skipped:
-            marks = ",".join("(?,?)" for _ in self._skipped)
-            clauses += f" AND (c.chunk_id, c.content_hash) NOT IN (VALUES {marks})"
-            for chunk_id, digest in self._skipped.items():
-                params.extend((chunk_id, digest))
         return clauses, params
 
     def _pending(
@@ -613,26 +617,48 @@ class DenseIndex:
         *,
         skip_known_bad: bool = False,
     ) -> list[_PendingChunk]:
-        where, params = self._pending_where(ctx, generation, skip_known_bad=skip_known_bad)
+        where, params = self._pending_where(ctx, generation)
+        found: list[_PendingChunk] = []
+        after = 0
+        # In pages by position, so a long run of known-bad chunks is walked past, not retried
+        # and not given a slot; the first untried chunks behind it are reached.
         with self.store.db.reader() as conn:
-            rows = conn.execute(
-                "SELECT c.chunk_id, c.content_hash, c.header, c.text "
-                f"{where} ORDER BY c.seq LIMIT ?",
-                [*params, limit],
-            ).fetchall()
-        # The header is the deterministic context line; embedding it with the text is the
-        # contextual-retrieval step, done by code and not by a model.
-        return [
-            _PendingChunk(row["chunk_id"], row["content_hash"], f"{row['header']}\n{row['text']}")
-            for row in rows
-        ]
+            while len(found) < limit:
+                rows = conn.execute(
+                    "SELECT c.seq, c.chunk_id, c.content_hash, c.header, c.text "
+                    f"{where} AND c.seq > ? ORDER BY c.seq LIMIT ?",
+                    [*params, after, max(_PAGE, limit)],
+                ).fetchall()
+                if not rows:
+                    break
+                for row in rows:
+                    after = row["seq"]
+                    if skip_known_bad and self._skipped.get(row["chunk_id"]) == row["content_hash"]:
+                        continue
+                    # The header is the deterministic context line; embedding it with the text is
+                    # the contextual-retrieval step, done by code and not by a model.
+                    found.append(
+                        _PendingChunk(
+                            row["chunk_id"],
+                            row["content_hash"],
+                            f"{row['header']}\n{row['text']}",
+                        )
+                    )
+                    if len(found) == limit:
+                        break
+        return found
 
     def _pending_count(
         self, ctx: TrustedContext, generation: int | None, *, skip_known_bad: bool = False
     ) -> int:
-        where, params = self._pending_where(ctx, generation, skip_known_bad=skip_known_bad)
+        where, params = self._pending_where(ctx, generation)
         with self.store.db.reader() as conn:
-            return conn.execute(f"SELECT count(*) {where}", params).fetchone()[0]
+            if not (skip_known_bad and self._skipped):
+                return conn.execute(f"SELECT count(*) {where}", params).fetchone()[0]
+            return sum(
+                self._skipped.get(row["chunk_id"]) != row["content_hash"]
+                for row in conn.execute(f"SELECT c.chunk_id, c.content_hash {where}", params)
+            )
 
     def _write(
         self,

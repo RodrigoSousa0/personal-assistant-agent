@@ -752,11 +752,11 @@ class EvaluationRun:
 
 
 def run_synthetic_evaluation(
-    store: Store, embedder: Embedder, *, k: int = DEFAULT_K
+    store: Store, embedder: Embedder, *, k: int = DEFAULT_K, min_cosine: float | None = None
 ) -> EvaluationRun:
     """Index the synthetic corpus in `store` (which must be empty and is only for this), embed it
     with `embedder`, and score the lexical and hybrid profiles on every labelled query."""
-    synthetic = build_synthetic_index(store, DenseIndex(store, embedder))
+    synthetic = build_synthetic_index(store, DenseIndex(store, embedder, min_cosine=min_cosine))
     queries = synthetic_queries()
     try:
         name = embedder.identity().model

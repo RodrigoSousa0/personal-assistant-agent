@@ -52,7 +52,7 @@ from pa.memory.chunk_index import (
     TextItem,
 )
 from pa.memory.chunks import CHUNKER_VERSION, Corpus
-from pa.memory.dense import DenseIndex, EmbedderIdentity, FakeEmbedder
+from pa.memory.dense import MAX_FAULT_CALLS, DenseIndex, EmbedderIdentity, FakeEmbedder
 
 T0 = datetime(2026, 10, 23, 10, tzinfo=UTC)
 LATER = T0 + timedelta(days=1)
@@ -1522,7 +1522,8 @@ def _poison_world(w: World, *, count: int = 44, bad: tuple[int, ...] = (17,)) ->
         w.event(f"synthetic note number {n} about the trip" + (" poisonword" if n in bad else ""))
         for n in range(count)
     ]
-    w.indexed(*ids)
+    for start in range(0, len(ids), 200):
+        w.indexed(*ids[start : start + 200])
     return fake
 
 
@@ -1737,3 +1738,57 @@ def test_a_pinned_copy_is_kept_and_the_other_copies_still_drop(w: World) -> None
     result = w.search("trip hub", limit=8, exact_ids=(hub[3],))
 
     assert [h.event_id for h in result.hits] == [hub[3]]
+
+
+# --- many bad chunks, and the run-level budget ----------------------------------------------------
+
+
+def test_more_than_two_hundred_bad_chunks_do_not_starve_the_good_ones_behind_them(
+    w: World,
+) -> None:
+    fake = _poison_world(w, count=360, bad=tuple(range(300)))  # 300 bad, then 60 good
+    fake.reject_containing = {"poisonword"}
+
+    reports = []
+    for _ in range(25):
+        reports.append(w.embed())
+        if w.vector_count() == 60:
+            break
+
+    # The good chunks are reached after the bad ones are walked past, within a bounded number of
+    # runs, and the bad ones are skipped, never retried.
+    assert w.vector_count() == 60
+    assert len(reports) <= 20
+    final = w.embed()
+    assert (final.skipped, final.pending, final.complete) == (300, 300, True)
+    batches = len(fake.document_batches)
+    assert w.embed().embedded == 0
+    assert len(fake.document_batches) == batches
+    assert w.dense.circuit_open is False
+
+
+def test_rejected_calls_are_budgeted_per_run_not_per_batch(w: World) -> None:
+    fake = _poison_world(w, count=600, bad=tuple(range(0, 600, 3)))  # one in three is bad
+    fake.reject_containing = {"poisonword"}
+
+    runs = 0
+    while runs < 40:
+        runs += 1
+        rejected, calls = fake.rejected_calls, len(fake.document_batches)
+        report = w.embed()
+        assert fake.rejected_calls - rejected <= MAX_FAULT_CALLS
+        assert len(fake.document_batches) - calls <= 2 * MAX_FAULT_CALLS + 12
+        if report.complete and report.pending == report.skipped and report.embedded == 0:
+            break
+
+    assert (w.vector_count(), w.embed().skipped) == (400, 200)
+    assert runs <= 40
+
+
+def test_a_dense_index_refuses_a_floor_that_is_not_a_cosine(w: World) -> None:
+    for bad in (float("nan"), float("inf"), float("-inf"), 1.5, -1.5):
+        with pytest.raises(PaError) as caught:
+            DenseIndex(w.store, FakeEmbedder(), min_cosine=bad)
+        assert caught.value.category is ErrorCategory.INVALID_INPUT
+    for fine in (-1.0, 0.0, 0.2, 1.0):
+        assert DenseIndex(w.store, FakeEmbedder(), min_cosine=fine).min_cosine == fine

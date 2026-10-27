@@ -297,3 +297,19 @@ def test_the_cosine_calibration_separates_relevant_from_irrelevant_documents() -
     assert numbers["relevant_median"] > numbers["irrelevant_median"]
     assert numbers["relevant_min"] <= numbers["relevant_p10"] <= numbers["relevant_median"]
     assert numbers["irrelevant_median"] <= numbers["irrelevant_p95"] <= numbers["irrelevant_max"]
+
+
+def test_the_settings_floor_and_the_dense_default_agree_and_the_evaluation_takes_a_floor(
+    tmp_path: Path,
+) -> None:
+    from pa.memory import dense
+    from pa.ops.config import Settings
+
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    assert settings.dense_min_cosine == dense.DEFAULT_DENSE_MIN_COSINE
+    with open_store(tmp_path / "floor.db") as store:
+        result = run_synthetic_evaluation(
+            store, FakeEmbedder(concepts=SYNTHETIC_CONCEPTS), min_cosine=0.99
+        )
+    # A floor no chunk reaches empties the dense lane; hybrid is then the lexical result plus pins.
+    assert result.hybrid.subset(QueryKind.PARAPHRASE).recall == 0.0

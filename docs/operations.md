@@ -574,9 +574,11 @@ see the wiring recipe below. Two more settings: `PA_EMBEDDING_MODEL` (default `n
   non-finite, zero or wrong-shape vector), `embed_pending` halves the failing batch until the
   bad chunk is alone, embeds everything else and skips that chunk: it is not offered again by
   this process while its text is unchanged, counts in `pending` and `skipped`, and does not keep
-  the generation open (`complete` means nothing embeddable is left). It costs at most 64
-  isolation calls per run, so a run in which everything is rejected makes progress across
-  runs. No data fault opens the circuit breaker. The skip list is in memory (200 entries): a
+  the generation open (`complete` means nothing embeddable is left). A whole run (all its
+  batches together) spends at most 64 rejected embedder calls isolating bad chunks, so a run
+  in which much is rejected makes progress across runs. Known-bad chunks are walked past,
+  never retried and never evicted, so more than 200 of them cannot starve the good chunks
+  behind them. No data fault opens the circuit breaker. The skip list is in memory: a
   restart retries.
 - **Index generations.** Vectors (`chunk_vectors`, float32, L2-normalised, migration 022) belong to
   a generation of (owner, model, **model digest**, dimension, prefix scheme, chunker version). A
@@ -601,7 +603,8 @@ see the wiring recipe below. Two more settings: `PA_EMBEDDING_MODEL` (default `n
   `build_with_provenance` returns the profile and the reasons beside the built context, and
   `ContextTrace.retrieval_profile` records the profile.
 - **Similarity floor.** The dense lane only offers chunks whose cosine to the query is at least
-  `PA_DENSE_MIN_COSINE` (default 0.2, `DEFAULT_DENSE_MIN_COSINE`), so the nearest off-topic
+  `PA_DENSE_MIN_COSINE` (default 0.2, `DEFAULT_DENSE_MIN_COSINE`; `DenseIndex` refuses a value
+  that is not a number from -1 to 1), so the nearest off-topic
   chunks are not always fused in. **The default is uncalibrated for nomic-embed-text.**
   `tests/local/test_dense_local.py` prints the cosines of relevant and irrelevant pairs
   (`cosine_calibration`): pick a value between `irrelevant_p95` and `relevant_p10`.

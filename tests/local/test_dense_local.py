@@ -51,7 +51,7 @@ def test_real_embedder_recall_for_both_profiles(tmp_path: Path) -> None:
     assert identity.dimension > 0 and identity.digest
 
     with open_store(tmp_path / "eval.db") as store:
-        run = run_synthetic_evaluation(store, embedder)
+        run = run_synthetic_evaluation(store, embedder, min_cosine=settings.dense_min_cosine)
         with store.db.reader() as conn:
             chunks = conn.execute("SELECT count(*) FROM retrieval_chunks").fetchone()[0]
             vectors = conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0]

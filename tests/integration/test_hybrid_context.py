@@ -28,8 +28,9 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.memory import dense
-from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
-from pa.memory.dense import FakeEmbedder
+from pa.memory.chunk_index import ChunkIndex, ChunkQuery, HybridEvidenceRetriever
+from pa.memory.chunks import Corpus
+from pa.memory.dense import DenseIndex, FakeEmbedder
 from pa.ops.config import RetrievalProfile
 from tests.integration.test_dense_lane import (
     CHAT,
@@ -500,3 +501,36 @@ def test_the_lexical_profile_matches_the_golden_made_by_the_pre_d4_9_code(tmp_pa
         assert built["trace"].pop("retrieval_profile") == "lexical"
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert json.loads(json.dumps(results)) == golden
+
+
+def test_at_the_default_floor_hybrid_keeps_the_paraphrase_hit_and_drops_unrelated_chunks(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trigger, target, other = seed_trip(w)  # embedded without a floor
+    monkeypatch.undo()  # drop the autouse fixture: the real default applies again
+    assert dense.DEFAULT_DENSE_MIN_COSINE == 0.2
+    w.dense = DenseIndex(w.store, w.dense.embedder)
+    w.index = ChunkIndex(w.store, w.dense, embed_on_index=False)
+    assert w.dense.min_cosine == 0.2
+
+    found = w.index.hybrid_search(
+        ctx(),
+        ChunkQuery.model_validate(
+            {
+                "corpora": (Corpus.PERSONAL,),
+                "query": "flight december",
+                "cutoff": LATER,
+                "now": LATER,
+            }
+        ),
+    )
+    built = builder(w, RetrievalProfile.HYBRID).build(ctx(), request(trigger, "flight december"))
+
+    chunk_of = {
+        r["event_id"]: r["chunk_id"]
+        for r in w.rows("SELECT event_id, chunk_id FROM retrieval_chunks")
+    }
+    # The paraphrase is similar enough (cosine about 0.30), the two other messages are not.
+    assert found.dense_chunk_ids == (chunk_of[target],)
+    assert [e.evidence.source_event_id for e in built.history] == [target]
+    assert other not in [e.evidence.source_event_id for e in built.history]
