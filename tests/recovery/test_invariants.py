@@ -406,17 +406,46 @@ def test_i5_an_erase_that_dies_between_its_commit_and_its_manifest_line_is_repai
     assert sim.stored()[("o0", "r1")]["retention"] == "erased"
 
 
-def test_i5_a_forgotten_connection_that_consents_again_stores_none_of_the_old_text(
+def test_i5_a_forgotten_account_that_consents_again_as_a_new_connection_gets_none_of_the_old_text(
     sim: Sim,
 ) -> None:
+    """D2.9: forgotten is terminal, so consenting again is a NEW connection for the same account.
+    The account-keyed manifest lines must refuse what the old connection held, whatever the
+    connection ID, while a message the assistant never held is accepted."""
+    old = sim.conn_id
     sim.run_steps([*adds("o0", "o1"), Step("run"), Step("index"), Step("forget")])
     assert all(e["retention"] == "erased" for e in sim.stored().values())
+
     sim.run_steps([Step("reconsent"), *adds("o2"), Step("readd", "o0"), Step("run")])
     sim.settle()
-    assert all(e["retention"] == "erased" for e in sim.stored().values())
-    assert len(sim.stored()) == 2  # the re-consented source stored nothing new
-    assert sim.last_token == len(sim.provider.log)  # and still caught up: empty, not wedged
-    assert scalar(sim, "SELECT COUNT(*) FROM source_bodies WHERE body LIKE '%zq%'") == 0
+
+    assert sim.conn_id != old and sim.conn_state()[0] == "active"
+    stored = sim.stored()  # the new connection's events
+    assert set(stored) == {("o2", "r1")}  # o0 and o1 were held: refused; o2 is new: accepted
+    assert sim.last_token == len(sim.provider.log)  # caught up: refused items are not a wedge
+    assert scalar(sim, "SELECT COUNT(*) FROM source_events WHERE connection_id = ?", old) == 2
+    assert not scalar(
+        sim,
+        "SELECT COUNT(*) FROM source_events WHERE connection_id = ? AND retention <> 'erased'",
+        old,
+    )
+    for obj in ("o0", "o1"):
+        token = token_of(sim, obj, "r1")
+        found = "SELECT COUNT(*) FROM source_bodies WHERE body LIKE ?"
+        assert scalar(sim, found, f"%{token}%") == 0
+        found = "SELECT COUNT(*) FROM retrieval_chunks WHERE text LIKE ?"
+        assert scalar(sim, found, f"%{token}%") == 0
+
+
+def test_i5_an_account_that_consents_again_twice_still_refuses_every_earlier_connections_text(
+    sim: Sim,
+) -> None:
+    sim.run_steps([*adds("o0"), Step("run"), Step("forget"), Step("reconsent"), *adds("o1")])
+    sim.run_steps([Step("run"), Step("forget"), Step("reconsent"), Step("readd", "o0")])
+    sim.run_steps([Step("readd", "o1"), *adds("o2"), Step("run")])
+    sim.settle()
+    assert sim.epoch == 2
+    assert set(sim.stored()) == {("o2", "r1")}
 
 
 # --- I6 retraction follows the author ---------------------------------------------------------

@@ -291,13 +291,21 @@ tests = ["tests/unit/test_skill_procedure.py"]
 [tasks."D8.1"]
 status = "fixture_done"
 code = ["src/pa/evaluation/manifest.py", "src/pa/evaluation/splits.py"]
-tests = ["tests/unit/test_eval_manifest.py", "tests/unit/test_eval_splits.py"]
+tests = [
+    "tests/unit/test_eval_manifest.py",
+    "tests/unit/test_eval_splits.py",
+    "tests/integration/test_dev_families.py",
+]
 
 [tasks."D8.2"]
 status = "partial"
-code = ["src/pa/evaluation/harness.py"]
-tests = ["tests/integration/test_eval_harness.py"]
-gap = "split-specific synthetic month timelines; four development cases exist"
+code = ["src/pa/evaluation/harness.py", "src/pa/evaluation/timelines.py"]
+tests = [
+    "tests/integration/test_eval_harness.py",
+    "tests/unit/test_timelines.py",
+    "tests/integration/test_dev_families.py",
+]
+gap = "the promotion, pilot and final timelines, sources and template packs are authored by the gold custodian in the custodian root; the repository holds the generator and the 16 development families"
 
 [tasks."D8.3"]
 status = "partial"
@@ -312,8 +320,10 @@ tests = ["tests/unit/test_eval_clock.py", "tests/unit/test_eval_provenance.py", 
 gap = "the real condition runner (D8.6) drives triage, obligations, context, the specialist, the gateway with fake adapters and receipts for one run per (case, condition), proven offline with scripted models only; tests/local/test_runner_local.py has not been run on the GPU (orchestrator). Provenance is derived from the requests the models actually received. Not yet wired: the learned procedure is configured but not injected (B2 and B3 are flagged unready and kept out of contrasts) and no frozen profile exists, a window's quiet period cannot absorb an event observed inside it (harness wake-up needed), schedule repair needs a calendar snapshot (a planner seam exists, D3.15 fills it), the pipeline leaves due dates as uncertain labels so the matcher's due_day finds no detection, and an invited obligation has no owner-acceptance transition"
 
 [tasks."D8.5"]
-status = "not_started"
-gap = "freeze 16/12/12/40 case families and content hashes"
+status = "partial"
+code = ["src/pa/evaluation/freeze.py"]
+tests = ["tests/integration/test_freeze.py"]
+gap = "only the 16 development families are frozen (sim/development/freeze.json); the 12/12/40 hidden families are authored and frozen by the gold custodian in the custodian root with the same tooling"
 
 [tasks."D9.1"]
 status = "fixture_done"

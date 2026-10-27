@@ -115,9 +115,19 @@ def dev_report(
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _build_parser(*, scoring: bool) -> argparse.ArgumentParser:
+    """The command line. The `run` command executes the assistant, so a process started with it
+    gets a parser that registers only `run`: the scoring commands live in modules that import the
+    gold store, the verifiers and the splits, and those never enter that process (plan 15.1)."""
     parser = argparse.ArgumentParser(prog="python -m pa.evaluation")
     commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser(
+        "run", help="replay development cases through the real pipeline (no gold is read)"
+    )
+    add_run_arguments(run)
+    run.set_defaults(handler=run_from_arguments)
+    if not scoring:
+        return parser
     check = commands.add_parser("validate", help="validate a manifest folder")
     check.add_argument("directory", type=Path)
     report = commands.add_parser("dev-report", help="run the development cases with the control")
@@ -129,16 +139,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="a FrozenManifest JSON file; the cases are verified against it before any run",
     )
-    run = commands.add_parser(
-        "run", help="replay development cases through the real pipeline (no gold is read)"
-    )
-    add_run_arguments(run)
-    run.set_defaults(handler=run_from_arguments)
-    args = parser.parse_args(argv)
-    handler = getattr(args, "handler", None)
-    if handler is not None:
-        return int(handler(args))
+    from pa.evaluation.freeze import add_freeze_commands
+    from pa.evaluation.timelines import add_timeline_command
+
+    add_freeze_commands(commands)  # validate-split, freeze, verify-freeze (D8.5a)
+    add_timeline_command(commands)  # timeline (D8.2)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    args = _build_parser(scoring=words[:1] != ["run"]).parse_args(words)
     try:
+        handler = getattr(args, "handler", None)
+        if handler is not None:
+            return int(handler(args))
         if args.command == "validate":
             return validate(args.directory)
         return dev_report(args.workdir, args.development_dir, _load_frozen(args.frozen))

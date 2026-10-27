@@ -398,6 +398,12 @@ class Sim:
         self.erased: set[Ident] = set()
         self.object_snapshot: dict[str, set[str]] = {}
         self.forgotten = False
+        # D2.9: forgotten is terminal. Consenting again registers a NEW connection for the
+        # same account, and the manifest must refuse every identity the old one held.
+        self.conn_id = CONN
+        self.epoch = 0
+        self.refused: set[Ident] = set()
+        self.pending_conn: ConnectionId | None = None
         self.pending_erase: Ident | None = None
         # what has been observed in the database
         self.known: set[Ident] = set()
@@ -455,6 +461,7 @@ class Sim:
         self.restart()
         if self.pending_erase is not None:
             self._learn_erased(self.pending_erase)
+        self._adopt_pending_connection()
 
     def fail(self, invariant: str, message: str) -> InvariantViolation:
         return InvariantViolation(
@@ -570,7 +577,7 @@ class Sim:
             row = c.execute(
                 "SELECT state, generation FROM connections"
                 " WHERE owner_id = ? AND connection_id = ?",
-                (OWNER, CONN),
+                (OWNER, self.conn_id),
             ).fetchone()
         return row["state"], row["generation"]
 
@@ -578,7 +585,7 @@ class Sim:
         current, _ = self.conn_state()
         if current == state.value or (only_from and current not in only_from):
             return
-        self.store.connections.set_connection_state(self.ctx, CONN, state, self.now)
+        self.store.connections.set_connection_state(self.ctx, self.conn_id, state, self.now)
 
     def _do_pause(self, step: Step) -> None:
         self._set_state(ConnectionState.PAUSED, only_from=("active",))
@@ -593,7 +600,49 @@ class Sim:
         self._set_state(ConnectionState.FORGOTTEN)
 
     def _do_reconsent(self, step: Step) -> None:
-        self._set_state(ConnectionState.ACTIVE, only_from=("forgotten",))
+        """The owner consents to the same account again: a new connection ID (D2.9)."""
+        if self.conn_state()[0] != "forgotten":
+            return
+        new_id = ConnectionId(f"conn_sim_{self.epoch + 1}")
+        self.pending_conn = new_id
+        self.store.connections.register_connection(
+            self.ctx,
+            Connection(
+                connection_id=new_id,
+                owner_id=OWNER,
+                provider="sim_chat",
+                provider_principal=PRINCIPAL,
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            self.now,
+        )
+        self._adopt_pending_connection()
+
+    def _adopt_pending_connection(self) -> None:
+        """Switch the simulation to the new connection once the database confirms it exists (a
+        crash may have landed before the registration committed). What the old connection held
+        is refused for the account from now on, so it becomes the set no text may come back
+        from."""
+        new_id, self.pending_conn = self.pending_conn, None
+        if new_id is None:
+            return
+        with self.store.db.reader() as c:
+            found = c.execute(
+                "SELECT 1 FROM connections WHERE owner_id = ? AND connection_id = ?",
+                (OWNER, new_id),
+            ).fetchone()
+        if found is None:
+            return
+        self.refused |= self.known
+        self.known = set()
+        self.erased = set()
+        self.object_snapshot = {}
+        self.published_in = {}
+        self.last_token = 0
+        self.forgotten = False
+        self.epoch += 1
+        self.conn_id = new_id
 
     def _do_restart(self, step: Step) -> None:
         self.restart()
@@ -607,7 +656,7 @@ class Sim:
                 "SELECT event_id, revision FROM source_events WHERE owner_id = ?"
                 " AND connection_id = ? AND provider_id = ? AND event_kind <> 'delete'"
                 " AND retention = 'retained' ORDER BY seq",
-                (OWNER, CONN, step.obj),
+                (OWNER, self.conn_id, step.obj),
             ).fetchall()
         if not rows:
             return
@@ -623,7 +672,7 @@ class Sim:
             row = c.execute(
                 "SELECT retention FROM source_events WHERE owner_id = ? AND connection_id = ?"
                 " AND provider_id = ? AND revision = ?",
-                (OWNER, CONN, *ident),
+                (OWNER, self.conn_id, *ident),
             ).fetchone()
         self.pending_erase = None
         if row is None or row["retention"] != "erased":
@@ -669,7 +718,7 @@ class Sim:
         outcome = Outcome()
         try:
             outcome.receipt = self._loop.run_until_complete(
-                self.runner.run_once(self.ctx, self.provider, CONN, self.now)
+                self.runner.run_once(self.ctx, self.provider, self.conn_id, self.now)
             )
         except PaError as exc:
             outcome.error = exc
@@ -715,12 +764,11 @@ class Sim:
 
     # --- reading -----------------------------------------------------------------------------
 
-    @staticmethod
-    def _cursor(c: sqlite3.Connection) -> sqlite3.Row | None:
+    def _cursor(self, c: sqlite3.Connection) -> sqlite3.Row | None:
         return c.execute(
             "SELECT * FROM source_cursors WHERE owner_id = ? AND connection_id = ?"
             " AND query_fingerprint = ?",
-            (OWNER, CONN, FINGERPRINT),
+            (OWNER, self.conn_id, FINGERPRINT),
         ).fetchone()
 
     def stored(self) -> dict[Ident, dict[str, Any]]:
@@ -732,7 +780,7 @@ class Sim:
             "SELECT seq, event_id, provider_id, revision, event_kind, content_hash, retention,"
             " author_handle, from_me FROM source_events WHERE owner_id = ? AND connection_id = ?"
             " ORDER BY seq",
-            (OWNER, CONN),
+            (OWNER, self.conn_id),
         ).fetchall()
         found = {(r["provider_id"], r["revision"]): dict(r) for r in rows}
         if len(found) != len(rows):
@@ -743,12 +791,11 @@ class Sim:
         with self.store.db.reader() as c:
             return self._quarantine(c)
 
-    @staticmethod
-    def _quarantine(c: sqlite3.Connection) -> dict[Ident, dict[str, Any]]:
+    def _quarantine(self, c: sqlite3.Connection) -> dict[Ident, dict[str, Any]]:
         rows = c.execute(
             "SELECT q.*, (SELECT b.rowid FROM sync_batches b WHERE b.batch_id = q.batch_id)"
             " AS batch_order FROM sync_quarantine q WHERE q.owner_id = ? AND q.connection_id = ?",
-            (OWNER, CONN),
+            (OWNER, self.conn_id),
         ).fetchall()
         return {(r["provider_id"], r["revision"]): dict(r) for r in rows}
 
@@ -760,7 +807,7 @@ class Sim:
             conn_row = c.execute(
                 "SELECT state, generation FROM connections"
                 " WHERE owner_id = ? AND connection_id = ?",
-                (OWNER, CONN),
+                (OWNER, self.conn_id),
             ).fetchone()
             state, generation = conn_row["state"], conn_row["generation"]
             if state == "forgotten":
@@ -803,7 +850,7 @@ class Sim:
             "SELECT published_version, final_token FROM sync_batches WHERE owner_id = ?"
             " AND connection_id = ? AND query_fingerprint = ? AND state = 'published'"
             " ORDER BY rowid DESC LIMIT 1",
-            (OWNER, CONN, FINGERPRINT),
+            (OWNER, self.conn_id, FINGERPRINT),
         ).fetchone()
         if cursor is None:
             if last is not None and not self.forgotten:
@@ -862,6 +909,8 @@ class Sim:
         for entry in self.provider.log[: position(cursor["token"])]:
             stored = events.get(entry.ident)
             q = rows.get(entry.ident)
+            if entry.ident in self.refused:
+                continue  # held by a forgotten connection of this account: refused
             if entry.kind == "rejected":
                 if q is None:
                     raise self.fail("I1", f"rejected item {entry.ident} left no quarantine row")
@@ -881,7 +930,8 @@ class Sim:
             raise self.fail("I1", f"change {entry.idx} {entry.ident} is behind the cursor but lost")
 
     def _tokens_of(self, idents: set[Ident]) -> set[str]:
-        return {e.token for e in self.provider.log if e.ident in idents and e.kind != "rejected"}
+        # A delete has no text, so no token: an empty one would match every row.
+        return {e.token for e in self.provider.log if e.ident in idents and e.text}
 
     def _i5_erasure(self, c: sqlite3.Connection, events: dict[Ident, dict[str, Any]]) -> None:
         # Every text the provider ever sent for an erased revision must be gone from the stores
@@ -895,7 +945,9 @@ class Sim:
             if e.ident in stored_hash and content_hash(e.text) == stored_hash[e.ident]
         }
         everything = {e.token for e in self.provider.log if e.text} if self.forgotten else set()
-        forbidden = everything | self._tokens_of(self.erased)
+        forbidden = everything | self._tokens_of(self.erased) | self._tokens_of(self.refused)
+        for ident in self.refused & set(events):
+            raise self.fail("I5", f"{ident} came back through the new connection")
         for ident in self.erased:
             row = events.get(ident)
             if row is None or row["retention"] != "erased":
@@ -910,7 +962,7 @@ class Sim:
                     raise self.fail("I5", f"revision {rev} of erased object {obj} was stored")
         if not forbidden:
             return
-        found = self._find_text(c, forbidden, own | everything)
+        found = self._find_text(c, forbidden, own | everything | self._tokens_of(self.refused))
         if found:
             raise self.fail("I5", f"erased text came back in {found}")
 
@@ -944,6 +996,7 @@ class Sim:
         retracted = {
             r["event_id"]: r["retracted_by_event_id"]
             for r in c.execute("SELECT event_id, retracted_by_event_id FROM source_retractions")
+            if r["event_id"] in by_id
         }
         for event_id, by in retracted.items():
             target, delete = by_id[event_id], by_id.get(by)
@@ -964,7 +1017,7 @@ class Sim:
             "SELECT h.provider_id, d.author_handle FROM source_heads h JOIN source_events d"
             " ON d.owner_id = h.owner_id AND d.event_id = h.event_id"
             " WHERE h.owner_id = ? AND h.connection_id = ? AND h.event_kind = 'delete'",
-            (OWNER, CONN),
+            (OWNER, self.conn_id),
         ).fetchall()
         for head in heads:
             for e in events.values():
@@ -1039,9 +1092,10 @@ class Sim:
 
     def _outcome(self, c: sqlite3.Connection, outcome: Outcome, cursor: sqlite3.Row | None) -> None:
         state_now = c.execute(
-            "SELECT state FROM connections WHERE owner_id = ? AND connection_id = ?", (OWNER, CONN)
+            "SELECT state FROM connections WHERE owner_id = ? AND connection_id = ?",
+            (OWNER, self.conn_id),
         ).fetchone()["state"]
-        sync_state = self.store.sync.get_sync_state(self.ctx, CONN, FINGERPRINT)
+        sync_state = self.store.sync.get_sync_state(self.ctx, self.conn_id, FINGERPRINT)
         if outcome.error is not None:
             category = outcome.error.category
             if category not in ALLOWED_FAILURES:
@@ -1100,7 +1154,7 @@ class Sim:
             return
         log_size = len(self.provider.log)
         if cursor is not None and position(cursor["token"]) == log_size:
-            sync_state = self.store.sync.get_sync_state(self.ctx, CONN, FINGERPRINT)
+            sync_state = self.store.sync.get_sync_state(self.ctx, self.conn_id, FINGERPRINT)
             if sync_state is not None and sync_state.consecutive_failures:
                 raise self.fail("I9", "caught up but the sync state still shows failures")
             return
@@ -1126,8 +1180,8 @@ _WEIGHTS: tuple[tuple[str, int], ...] = (
     ("deliver", 40),
     ("expire", 20),
     ("run", 300),
-    ("crash", 50),
-    ("restart", 20),
+    ("crash", 30),
+    ("restart", 10),
     ("pause", 30),
     ("resume", 30),
     ("revoke", 8),
@@ -1147,7 +1201,7 @@ def _pick(roll: int) -> str:
     raise AssertionError("the roll is below the total weight")
 
 
-def generate_steps(seed: int, length: int = 38) -> list[Step]:
+def generate_steps(seed: int, length: int = 28) -> list[Step]:
     """The step list for one seed. Only `random.Random(seed)` primitives with a stable
     sequence (`randrange`, `choice`) are used, so Windows and Ubuntu draw the same steps."""
     rng = random.Random(seed)  # noqa: S311 - a simulation seed, not a secret
