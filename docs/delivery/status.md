@@ -80,7 +80,7 @@ general harness only (`docs/agents/lessons.md`).
 
 | Package | Est. | Change since 26 Oct | Main gap |
 |---|---:|---|---|
-| D1 | ~80% | vision, 4k/8k, Gmail/Calendar/WhatsApp probes | storage gate (encryption status 3), Leho/bank/flight probes, D1.6 report |
+| D1 | ~85% | vision, 4k/8k, Gmail/Calendar/WhatsApp probes; **personal-mode storage gate passes** (`PA_MODE=personal pa doctor`: volume encrypted, data-directory checks, secret store; exit 0, 27 Oct) | Leho/bank/flight probes, D1.6 report |
 | D2 | ~92% | recovery fencing, backup/restore, deletion manifest | Andrei's review, personal admission |
 | D3 | ~70% | sync publication, Gmail (+scale), Calendar, WhatsApp bridge, owner-channel loop, Telegram | quarantine (D3.9), `pa run` (D3.7), routing and retraction (D3.12), simulation tests, live Telegram pairing, WhatsApp reconnect run |
 | D4 | ~82% | retrieval core (D4.8) | dense lane wiring and evaluation (D4.9) |
