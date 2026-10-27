@@ -69,9 +69,24 @@ _TOKEN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,40}$")
 _TESTID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,59}$")
 # Same shape as the attribute names a FieldBinding accepts.
 _ATTRIBUTE = re.compile(r"^(datetime|value|title|content|data-[a-z0-9]+(-[a-z0-9]+){0,3})$")
-# Unicode-aware: `\w` takes letters of any script, and the final label must be letters only, so
-# "zürich.ch" and "bücher.example" are hosts while "149.90" and "São Paulo (GRU)" are not.
-LINKISH = re.compile(r"(https?://\S+|\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}\b)", re.IGNORECASE)
+# What reads as a place a browser or a script could be sent, applied to text already folded by
+# `fold_link_text`. Unicode-aware: `\w` takes letters of any script and the last label of a host
+# must be letters only, so "zürich.ch" and "bücher.example" are hosts while "149.90",
+# "2026-12-20" and "São Paulo (GRU)" are not. Also matched: schemes that run or open something,
+# `localhost`, dotted-quad, hexadecimal and decimal IPv4 forms, and bracketed IPv6.
+LINKISH = re.compile(
+    r"(?:"
+    r"[a-z0-9+.-]*://\S*"
+    r"|\b(?:javascript|data|vbscript|file|mailto):\S*"
+    r"|\blocalhost\b(?::\d+)?(?:/\S*)?"
+    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b(?::\d+)?(?:/\S*)?"
+    r"|\b0x[0-9a-f]{6,8}\b"
+    r"|\b\d{9,10}\b"
+    r"|\[[0-9a-f:]+\](?::\d+)?(?:/\S*)?"
+    r"|\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}\b"
+    r")",
+    re.IGNORECASE,
+)
 _URL_CHARS = re.compile(r"^[A-Za-z0-9._~-]*$")
 _TEXT_INPUT_TYPES = frozenset({"", "text", "search", "date", "tel"})
 _TEMPLATE_CHECK: TypeAdapter[str] = TypeAdapter(PathTemplate)
@@ -267,11 +282,17 @@ def _classes(node: Node) -> tuple[str, ...]:
     return tuple(token for token in node.attrs.get("class", "").split() if _TOKEN.match(token))
 
 
+def fold_link_text(text: str) -> str:
+    """Text as a link test must read it: compatibility-normalised, so a decomposed (NFD) or
+    full-width spelling is not a way round it, with the ideographic full stops (U+3002, and
+    U+FF61 which NFKC maps to it) folded to the dots a browser treats them as."""
+    return unicodedata.normalize("NFKC", text).replace("\u3002", ".")
+
+
 def is_linkish(text: str) -> bool:
-    """Whether text is, or contains, a URL or a host name. Compatibility-normalised first, so a
-    decomposed (NFD) or full-width spelling is not a way round the test."""
-    flat = unicodedata.normalize("NFKC", text)
-    return "://" in flat or LINKISH.search(flat) is not None
+    """Whether text is, or contains, a URL, a host name, an IP address or a scheme that opens
+    or runs something."""
+    return LINKISH.search(fold_link_text(text)) is not None
 
 
 class _Flags:
@@ -330,7 +351,7 @@ def sanitize_sample(text: str) -> str:
     """What a page may say to the labeller: control and separator characters gone, links and
     host names replaced, capped. It is still page text, which is why the labeller is quarantined."""
     flat = "".join(" " if unicodedata.category(char)[0] == "C" else char for char in text)
-    flat = " ".join(unicodedata.normalize("NFKC", flat).replace("|", "/").split())
+    flat = " ".join(fold_link_text(flat).replace("|", "/").split())
     return LINKISH.sub("<link>", flat)[:SAMPLE_CHARS]
 
 
@@ -350,9 +371,14 @@ def _locator(
     ):
         flags.note(node, f"locator_{kind.value}")
         return None
+    if not value:
+        return None  # nothing to locate by: not a refusal
     try:
         return Locator(kind=kind, value=value, name=name)
     except ValidationError:
+        # Not a plain locator value (zero-width or bidi characters, not NFC, over the length
+        # cap): the page offered it, so the refusal is counted, not silent.
+        flags.note(node, f"locator_invalid_{kind.value}")
         return None
 
 

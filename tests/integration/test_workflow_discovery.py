@@ -1209,8 +1209,8 @@ def test_a_form_whose_only_locators_are_links_is_refused_and_says_how_many() -> 
 
 def test_a_decomposed_label_is_not_a_locator_and_a_decomposed_host_is_still_a_host() -> None:
     plain = analyse_form(parse_markup(form_markup(label="Zürich", extra="data-testid='o1'")))
-    assert plain is not None and plain.flagged == 0
-    # NFD text is not NFC, which a locator value must be: no label rung, and no crash.
+    # NFD text is not NFC, which a locator value must be: no label rung, counted, no crash.
+    assert plain is not None and plain.flagged == 1
     assert LocatorKind.LABEL not in [loc.kind for loc in plain.inputs[0].ladder]
     host = analyse_form(parse_markup(form_markup(label="bücher.example", extra="data-testid='o1'")))
     assert host is not None and host.flagged == 1
@@ -1537,3 +1537,77 @@ async def test_the_discovered_candidate_shows_its_origin_and_fingerprints_on_the
     shown = world.approvals.show(ctx(), stored.workflow.workflow_id, 1)
     assert f"origin: found by discovery (trace {result.trace_id})" in shown
     assert "extract_list FlightOption from test_id" in shown and "fingerprint sha256:" in shown
+
+
+# --- Final round: more ways to say "somewhere else", and refusals that are counted ------------
+
+LINK_LIKE = [
+    "pay。evil。com",  # ideographic full stops
+    "pay｡evil｡com",  # halfwidth ideographic full stops (NFKC maps them to U+3002)
+    "pay．evil．com",  # noqa: RUF001 - the full-width spelling is the point of the case
+    "127.0.0.1",
+    "127.0.0.1:8080/x",
+    "[::1]",
+    "[2001:db8::1]:8080",
+    "2130706433",  # a decimal IPv4
+    "0x7f000001",  # a hexadecimal IPv4
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    "data:text/html,x",
+    "vbscript:x",
+    "file:///etc/x",
+    "mailto:a@b.c",
+    "localhost:8080",
+    "localhost",
+    "://x",
+]
+ORDINARY = ["149.90", "2026-12-20", "São Paulo (GRU)", "EUR 149,90", "14990", "09:15", "1.5"]
+
+
+@pytest.mark.parametrize("text", LINK_LIKE)
+def test_every_way_of_naming_another_place_is_a_link(text: str) -> None:
+    assert is_linkish(text)
+    shown = sanitize_sample(f"go to {text} now")
+    assert "<link>" in shown and "evil" not in shown and "127." not in shown
+    assert "javascript" not in shown.lower() and "localhost" not in shown.lower()
+    answer = LabelAnswer(assignments=(LabelAssignment(slot="provider", element=text),))
+    with pytest.raises(PaError):
+        validate_labels(answer, ("provider",), frozenset({text}))
+
+
+@pytest.mark.parametrize("text", LINK_LIKE)
+def test_a_label_or_test_id_that_is_one_is_flagged_and_never_stored(text: str) -> None:
+    form = analyse_form(parse_markup(form_markup(label=text, extra="data-testid='o1'")))
+    assert form is not None
+    assert LocatorKind.LABEL not in [loc.kind for loc in form.inputs[0].ladder]
+    assert form.flagged == 1 and form.inputs[0].sample.count("<link>") >= 1
+    row = analyse_results(parse_markup(result_rows(row_attrs=f"data-testid='{text}'")))
+    assert row is not None and row.flagged >= 1
+    assert all(loc.kind is not LocatorKind.TEST_ID for loc in row.row_ladder)
+
+
+@pytest.mark.parametrize("text", ORDINARY)
+def test_prices_dates_and_accented_names_are_not_links(text: str) -> None:
+    assert not is_linkish(text) and sanitize_sample(text) == text
+    form = analyse_form(parse_markup(form_markup(label=text, extra="data-testid='o1'")))
+    assert form is not None and form.flagged == 0
+    assert form.inputs[0].sample == text
+
+
+@pytest.mark.parametrize(
+    ("label", "why"),
+    [
+        ("Fr​om", "a zero-width space"),
+        ("‮Morf", "a bidi override"),
+        ("x" * 130, "over the length cap"),
+    ],
+)
+def test_a_value_the_locator_model_rejects_is_counted_not_silently_dropped(
+    label: str, why: str
+) -> None:
+    form = analyse_form(parse_markup(form_markup(label=label, extra="data-testid='o1'")))
+    assert form is not None, why
+    assert LocatorKind.LABEL not in [loc.kind for loc in form.inputs[0].ladder], why
+    assert form.flagged == 1, why
+    clean = analyse_form(parse_markup(form_markup(label="From", extra="data-testid='o1'")))
+    assert clean is not None and clean.flagged == 0  # a missing test id or label is no refusal
