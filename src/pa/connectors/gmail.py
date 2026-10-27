@@ -74,6 +74,12 @@ REVISION_DELETED = "deleted"
 # the message would stay retracted for good (D3.12). A rebuild, which lists the message as
 # currently labelled, still stages "1".
 REVISION_READDED_PREFIX = "readded:"
+# Each label loss is a DELETE revision of its own (`lost:<history ID of the read that reported
+# it>`). A second loss after a re-add must not repeat the first one's revision, which would be
+# a duplicate: no head move, no retraction, and the re-added text would stay retrievable. A
+# provider deletion (`messagesDeleted`) keeps the stable REVISION_DELETED: the message cannot
+# come back, so repeating it is harmless.
+REVISION_LOST_PREFIX = "lost:"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _SURROGATES = re.compile("[\ud800-\udfff]")
@@ -442,7 +448,15 @@ class GmailAdapter:
                 [ref for is_add, ref, _ in window if is_add],
                 readded={ref.id for is_add, ref, gained in window if is_add and gained},
             ),
-            *(self._deleted_event(batch, ref) for is_add, ref, _ in window if not is_add),
+            *(
+                self._deleted_event(
+                    batch,
+                    ref,
+                    f"{REVISION_LOST_PREFIX}{history_id}" if via_label else REVISION_DELETED,
+                )
+                for is_add, ref, via_label in window
+                if not is_add
+            ),
         )
         if stop < len(work):
             return ProviderPage(
@@ -530,7 +544,7 @@ class GmailAdapter:
                     and not self._in_excluded_category(ref.label_ids)
                     and not self._in_filter(ref.label_ids)
                 ):
-                    final[ref.id] = (False, ref, False)
+                    final[ref.id] = (False, ref, True)
         return [
             *(entry for entry in final.values() if entry[0]),
             *(entry for entry in final.values() if not entry[0]),
@@ -644,12 +658,14 @@ class GmailAdapter:
             return address if "SENT" in message.label_ids else None
         return address
 
-    def _deleted_event(self, batch: SyncBatch, ref: GmailMessageRef) -> StagedEvent:
+    def _deleted_event(
+        self, batch: SyncBatch, ref: GmailMessageRef, revision: str = REVISION_DELETED
+    ) -> StagedEvent:
         return StagedEvent(
             event=self._event(
                 batch,
                 provider_id=ref.id,
-                revision=REVISION_DELETED,
+                revision=revision,
                 kind=EventKind.DELETE,
                 thread_id=ref.thread_id,
                 author=None,

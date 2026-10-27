@@ -244,8 +244,15 @@ class EventRepository:
         retracts the object's earlier revisions and their dependents; a revision that cannot
         replace a delete head is retracted on arrival. The ingest module is imported here, not
         at the top, because it depends on the stores that depend on this module.
+
+        A chat delete names its sender (`author_handle`), and only the author of a revision can
+        delete it: a delete from anyone else, whether it arrives after the message or before it,
+        is stored and recorded as refused (`refused_deletes`) or loses to the message, and
+        retracts nothing. A delete with no author (Gmail, from the owner's own mailbox) binds
+        unconditionally.
         """
         from pa.ingest.retraction import (
+            delete_binds,
             retract_late_arrival_in,
             retract_object_in,
         )
@@ -256,7 +263,54 @@ class EventRepository:
             (event.owner_id, event.connection_id, event.provider_id),
         ).fetchone()
         head = None if row is None else head_from_row(row)
-        if head is not None and not head.yields_to(event):
+        if event.event_kind is EventKind.DELETE and event.author_handle is not None:
+            existing = conn.execute(
+                "SELECT author_handle, from_me, provider_principal FROM source_events"
+                " WHERE owner_id = ? AND connection_id = ? AND provider_id = ?"
+                " AND event_kind <> ? AND event_id <> ?",
+                (
+                    event.owner_id,
+                    event.connection_id,
+                    event.provider_id,
+                    EventKind.DELETE.value,
+                    event.event_id,
+                ),
+            ).fetchall()
+            # Revisions that exist and none is by the sender: someone else's revoke.
+            if existing and not any(
+                delete_binds(
+                    event.author_handle, r["author_handle"], r["from_me"], r["provider_principal"]
+                )
+                for r in existing
+            ):
+                conn.execute(
+                    "INSERT OR IGNORE INTO refused_deletes (owner_id, event_id, reason,"
+                    " recorded_at) VALUES (?, ?, 'delete_not_by_author', ?)",
+                    (event.owner_id, event.event_id, to_text(event.observed_at)),
+                )
+                return
+        replaces_unbound_delete = False
+        if (
+            head is not None
+            and head.event_kind is EventKind.DELETE
+            and event.event_kind is not EventKind.DELETE
+        ):
+            held = conn.execute(
+                "SELECT author_handle FROM source_events WHERE owner_id = ? AND event_id = ?",
+                (head.owner_id, head.event_id),
+            ).fetchone()
+            # A delete by someone other than this revision's author (a revoke that arrived
+            # before the message it names) does not bind it: the revision becomes the head.
+            replaces_unbound_delete = held is not None and not (
+                held["author_handle"] is None
+                or delete_binds(
+                    held["author_handle"],
+                    event.author_handle,
+                    event.from_me,
+                    event.provider_principal,
+                )
+            )
+        if head is not None and not replaces_unbound_delete and not head.yields_to(event):
             if head.event_kind is EventKind.DELETE and event.event_kind is not EventKind.DELETE:
                 retract_late_arrival_in(conn, event, head.event_id)
             return
@@ -297,11 +351,32 @@ class EventRepository:
                 ) from exc
 
     def is_listed_forgotten(self, event: SourceEvent) -> bool:
-        """True when the external deletion manifest lists this revision or its connection."""
+        """True when this revision must not be stored: the external deletion manifest lists it
+        or its connection, or the owner erased another revision of the same provider object in
+        this database. The second rule keeps a Gmail message whose label is lost and regained
+        (a new revision) from bringing erased text back, and it holds on a restored database
+        only for what the database itself still records; the manifest has no object-level key
+        yet. The same revision erased here is not matched: its tombstone is a plain duplicate."""
         manifest = self._manifest
-        return manifest is not None and manifest.is_forgotten(
+        if manifest is not None and manifest.is_forgotten(
             event.owner_id, event.connection_id, event.provider_id, event.revision
-        )
+        ):
+            return True
+        with self._db.reader() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
+                    " AND provider_id = ? AND retention = ? AND revision <> ? LIMIT 1",
+                    (
+                        event.owner_id,
+                        event.connection_id,
+                        event.provider_id,
+                        RetentionState.ERASED.value,
+                        event.revision,
+                    ),
+                ).fetchone()
+                is not None
+            )
 
     def is_identity_forgotten(
         self, owner_id: OwnerId, connection_id: ConnectionId, provider_id: str, revision: str

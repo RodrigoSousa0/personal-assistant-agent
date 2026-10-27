@@ -73,9 +73,13 @@ def event(
     *,
     minute: float = 0,
     connection: ConnectionId = CHAT,
+    body: str | None = None,
     **flags: Any,
 ) -> tuple[SourceEvent, str]:
-    body = "" if kind is EventKind.DELETE else f"synthetic {kind.value} {provider_id} {revision}"
+    if body is None:
+        body = (
+            "" if kind is EventKind.DELETE else f"synthetic {kind.value} {provider_id} {revision}"
+        )
     return (
         SourceEvent(
             event_id=EventId(f"evt_{connection}_{provider_id}_{revision}"),
@@ -542,3 +546,66 @@ def test_a_message_whose_delete_arrives_before_job_creation_gets_no_job(
         ("retraction", "retracted_at_intake"),
         ("skipped", "retracted"),
     ]
+
+
+# --- unchanged content: nothing for the model to read again ---------------------------------------
+
+
+def test_an_email_with_the_content_of_a_live_earlier_revision_is_not_triaged_again(
+    store: Store, no_model: None
+) -> None:
+    text = "synthetic invoice text"
+    first = event("mail1", "1", EventKind.EMAIL, minute=1, connection=MAIL, body=text)
+    second_label = event(
+        "mail1", "readded:7", EventKind.EMAIL, minute=2, connection=MAIL, body=text
+    )
+    edited = event(
+        "mail1", "readded:9", EventKind.EMAIL, minute=3, connection=MAIL, body="new text"
+    )
+    for item in (first, second_label, edited):
+        put(store, item)
+
+    created = store.jobs.materialize_jobs(ctx(), T0 + 10 * MINUTE)
+
+    assert [j.source_event_id for j in created] == [first[0].event_id, edited[0].event_id]
+    assert routes(store)[second_label[0].event_id] == ("skipped", "unchanged_content")
+
+
+def test_a_re_add_after_a_loss_is_triaged_because_the_earlier_revision_is_retracted(
+    store: Store, no_model: None
+) -> None:
+    text = "synthetic invoice text"
+    first = event("mail1", "1", EventKind.EMAIL, minute=1, connection=MAIL, body=text)
+    lost = event("mail1", "lost:5", EventKind.DELETE, minute=2, connection=MAIL)
+    readded = event("mail1", "readded:7", EventKind.EMAIL, minute=3, connection=MAIL, body=text)
+    for item in (first, lost, readded):
+        put(store, item)
+
+    created = store.jobs.materialize_jobs(ctx(), T0 + 10 * MINUTE)
+
+    assert [j.source_event_id for j in created] == [readded[0].event_id]  # first is retracted
+    assert routes(store)[readded[0].event_id] == ("triage", None)
+
+
+def test_a_rebuild_after_a_re_add_does_not_queue_the_unchanged_message_again(
+    store: Store, no_model: None
+) -> None:
+    text = "synthetic invoice text"
+    readded = event("mail1", "readded:7", EventKind.EMAIL, minute=1, connection=MAIL, body=text)
+    rebuilt = event("mail1", "1", EventKind.EMAIL, minute=2, connection=MAIL, body=text)
+    put(store, readded)
+    put(store, rebuilt)
+    created = store.jobs.materialize_jobs(ctx(), T0 + 10 * MINUTE)
+    assert [j.source_event_id for j in created] == [readded[0].event_id]
+    assert routes(store)[rebuilt[0].event_id] == ("skipped", "unchanged_content")
+
+
+def test_the_same_text_with_other_flags_is_still_triaged(store: Store, no_model: None) -> None:
+    plain = event("m1", "a", EventKind.MESSAGE, minute=1, body="see this")
+    forwarded = event("m1", "b", EventKind.MESSAGE, minute=2, body="see this", forwarded=True)
+    same_again = event("m1", "c", EventKind.MESSAGE, minute=3, body="see this", forwarded=True)
+    for item in (plain, forwarded, same_again):
+        put(store, item)
+    created = store.jobs.materialize_jobs(ctx(), T0 + 10 * MINUTE)
+    assert [j.source_event_id for j in created] == [plain[0].event_id, forwarded[0].event_id]
+    assert routes(store)[same_again[0].event_id] == ("skipped", "unchanged_content")

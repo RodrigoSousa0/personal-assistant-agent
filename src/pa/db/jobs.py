@@ -38,6 +38,8 @@ _TRIAGE_KINDS = frozenset({EventKind.MESSAGE.value, EventKind.EDIT.value, EventK
 ROUTE_REASON_RETRACTED = "retracted"
 ROUTE_REASON_DELETE = "retracted_at_intake"
 ROUTE_REASON_CALENDAR = "no_calendar_projection"
+ROUTE_REASON_REFUSED_DELETE = "delete_not_by_author"
+ROUTE_REASON_UNCHANGED = "unchanged_content"
 
 
 class JobRepository:
@@ -76,7 +78,19 @@ class JobRepository:
                 "SELECT e.seq, e.event_id, e.event_kind, e.connection_id,"
                 " e.connection_generation, e.provider_id, e.revision, c.state AS conn_state,"
                 " c.generation AS conn_generation, EXISTS (SELECT 1 FROM source_retractions r"
-                " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id) AS retracted"
+                " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id) AS retracted,"
+                " EXISTS (SELECT 1 FROM refused_deletes f WHERE f.owner_id = e.owner_id"
+                " AND f.event_id = e.event_id) AS refused,"
+                # The same text and flags as a live earlier revision of the object: nothing for the
+                # model to read again (a second selected label, a rebuild after a re-add).
+                " EXISTS (SELECT 1 FROM source_events p WHERE p.owner_id = e.owner_id"
+                " AND p.connection_id = e.connection_id AND p.provider_id = e.provider_id"
+                " AND p.seq < e.seq AND p.event_kind <> 'delete'"
+                " AND p.content_hash = e.content_hash AND p.from_me = e.from_me"
+                " AND p.forwarded = e.forwarded"
+                " AND p.quoted_message_id IS e.quoted_message_id"
+                " AND NOT EXISTS (SELECT 1 FROM source_retractions q WHERE q.owner_id = p.owner_id"
+                " AND q.event_id = p.event_id)) AS unchanged"
                 " FROM source_events e JOIN connections c"
                 " ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
                 " WHERE e.owner_id = ? AND e.seq > ?"
@@ -132,11 +146,15 @@ class JobRepository:
         """(route, reason) for one event row, from stored facts only."""
         kind = event["event_kind"]
         if kind == EventKind.DELETE.value:
+            if event["refused"]:
+                return "skipped", ROUTE_REASON_REFUSED_DELETE
             return "retraction", ROUTE_REASON_DELETE
         if kind == EventKind.CALENDAR_CHANGE.value:
             return "calendar", ROUTE_REASON_CALENDAR
         if kind in _TRIAGE_KINDS and event["retracted"]:
             return "skipped", ROUTE_REASON_RETRACTED
+        if kind in _TRIAGE_KINDS and event["unchanged"]:
+            return "skipped", ROUTE_REASON_UNCHANGED
         return "triage", None
 
     @staticmethod

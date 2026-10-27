@@ -58,6 +58,22 @@ CANCELLABLE_ACTION_STATES = (
 _CLOSED = (ObligationState.CLOSED.value, ObligationState.CANCELLED.value)
 
 
+def delete_binds(
+    delete_author: str,
+    target_author: str | None,
+    target_from_me: bool,
+    target_principal: str,
+) -> bool:
+    """Whether a chat delete sent by `delete_author` may retract a revision.
+
+    Only the author can delete a message, so the sender of the delete must be the revision's
+    author. A revision written from the owner's own account (`from_me`) has the connection's
+    principal as its author. A revision with no known author is never bound (fail safe). Group
+    admin revokes are therefore ignored.
+    """
+    return delete_author == target_author or (target_from_me and delete_author == target_principal)
+
+
 def retract_object_in(
     conn: sqlite3.Connection, delete: SourceEvent, *, sweep: bool = False
 ) -> RetractionResult:
@@ -70,17 +86,27 @@ def retract_object_in(
     could not touch obligations or actions); effects already recorded are skipped by key.
     """
     owner, at = delete.owner_id, delete.observed_at
+    # A delete with a sender retracts only that sender's revisions (`delete_binds`, in SQL).
+    by_author = (
+        ""
+        if delete.author_handle is None
+        else " AND (e.author_handle = ? OR (e.from_me = 1 AND e.provider_principal = ?))"
+    )
+    author_params = (
+        () if delete.author_handle is None else (delete.author_handle, delete.author_handle)
+    )
     rows = conn.execute(
-        "SELECT e.event_id FROM source_events e WHERE e.owner_id = ? AND e.connection_id = ?"
+        "SELECT e.event_id FROM source_events e WHERE e.owner_id = ? AND e.connection_id = ?"  # noqa: S608 - by_author is one of two fixed fragments
         " AND e.provider_id = ? AND e.event_kind <> ? AND e.event_id <> ?"
         " AND NOT EXISTS (SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
-        " AND r.event_id = e.event_id) ORDER BY e.seq",
+        " AND r.event_id = e.event_id)" + by_author + " ORDER BY e.seq",
         (
             owner,
             delete.connection_id,
             delete.provider_id,
             EventKind.DELETE.value,
             delete.event_id,
+            *author_params,
         ),
     ).fetchall()
     fresh = tuple(EventId(r["event_id"]) for r in rows)
@@ -331,6 +357,7 @@ def retraction_result(
 __all__ = [
     "CANCELLABLE_ACTION_STATES",
     "RETRACTION_REASON",
+    "delete_binds",
     "reapply_retractions",
     "retract_late_arrival_in",
     "retract_object_in",

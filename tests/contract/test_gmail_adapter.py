@@ -1162,9 +1162,25 @@ async def test_a_message_that_loses_inbox_is_staged_as_a_delete_revision_without
     page = await fetch(make_adapter(api), start)
 
     assert ids_and_kinds(page) == [("m1", EventKind.DELETE)]
-    assert page.items[0].event.revision == REVISION_DELETED
+    # Each label loss is a revision of its own, named by the history read that reported it.
+    assert page.items[0].event.revision == f"lost:{page.final_token}" != REVISION_DELETED
     assert page.items[0].body == ""
     assert api.get_calls == []
+
+
+@pytest.mark.anyio
+async def test_two_losses_of_the_same_message_are_two_different_revisions() -> None:
+    api = FakeGmailApi()
+    api.add_message("m1")
+    start = str(api.history_id)
+    api.remove_label("m1", "INBOX")
+    first = await fetch(make_adapter(api), start)
+    api.add_label("m1", "INBOX")
+    api.remove_label("m1", "INBOX")
+    second = await fetch(make_adapter(api), first.final_token)
+
+    assert first.items[0].event.revision != second.items[0].event.revision
+    assert second.items[0].event.event_kind is EventKind.DELETE
 
 
 @pytest.mark.anyio

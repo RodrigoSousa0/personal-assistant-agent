@@ -119,6 +119,18 @@ CREATE TABLE retraction_effects (
         ON DELETE CASCADE
 );
 
+-- A chat delete whose sender is not the author of the revisions it names. It is stored for
+-- the record, never becomes a head and retracts nothing (only an author can delete).
+CREATE TABLE refused_deletes (
+    owner_id    TEXT NOT NULL,
+    event_id    TEXT NOT NULL,
+    reason      TEXT NOT NULL CHECK (reason = 'delete_not_by_author'),
+    recorded_at TEXT NOT NULL CHECK (recorded_at GLOB '????-??-??T??:??:??.??????Z'),
+    PRIMARY KEY (owner_id, event_id),
+    FOREIGN KEY (owner_id, event_id) REFERENCES source_events (owner_id, event_id)
+        ON DELETE CASCADE
+);
+
 -- How job materialization routed each event of the intake order, so an event that needed no job
 -- is still accounted for (the watermark passes it) and the reason is kept.
 CREATE TABLE event_routes (

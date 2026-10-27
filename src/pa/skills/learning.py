@@ -218,7 +218,9 @@ class LearningService:
             for source_id in sources:
                 retained = conn.execute(
                     "SELECT 1 FROM source_events WHERE owner_id = ? AND event_id = ?"
-                    " AND retention = 'retained'",
+                    " AND retention = 'retained' AND NOT EXISTS (SELECT 1 FROM"
+                    " source_retractions r WHERE r.owner_id = source_events.owner_id"
+                    " AND r.event_id = source_events.event_id)",
                     (ctx.owner_id, source_id),
                 ).fetchone()
                 if retained is None:
@@ -294,13 +296,17 @@ class LearningService:
                 if correction_event_id(receipt["feedback_key"]) in have:
                     continue
                 sources = conn.execute(
-                    "SELECT s.source_event_id, e.retention FROM fact_supports s"
+                    "SELECT s.source_event_id, e.retention, EXISTS (SELECT 1 FROM"
+                    " source_retractions r WHERE r.owner_id = e.owner_id AND"
+                    " r.event_id = e.event_id) AS retracted FROM fact_supports s"
                     " JOIN source_events e"
                     " ON e.owner_id = s.owner_id AND e.event_id = s.source_event_id"
                     " WHERE s.owner_id = ? AND s.fact_id = ? ORDER BY s.rowid",
                     (ctx.owner_id, receipt["fact_id"]),
                 ).fetchall()
-                if sources and all(row["retention"] == "retained" for row in sources):
+                if sources and all(
+                    row["retention"] == "retained" and not row["retracted"] for row in sources
+                ):
                     missing.append((receipt, tuple(row["source_event_id"] for row in sources)))
         recorded = 0
         for receipt, trace in missing:
@@ -775,7 +781,9 @@ class LearningService:
             elif any(
                 conn.execute(
                     "SELECT 1 FROM source_events WHERE owner_id = ? AND event_id = ?"
-                    " AND retention = 'retained'",
+                    " AND retention = 'retained' AND NOT EXISTS (SELECT 1 FROM"
+                    " source_retractions r WHERE r.owner_id = source_events.owner_id"
+                    " AND r.event_id = source_events.event_id)",
                     (ctx.owner_id, event_id),
                 ).fetchone()
                 is None

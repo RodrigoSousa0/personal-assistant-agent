@@ -226,6 +226,25 @@ class World:
             observed_at=NOW,
         )
 
+    def retract(self, owner: OwnerId, event_id: EventId) -> None:
+        """The provider deletes the object `event_id` is a revision of (a retraction)."""
+        ctx = fixture_ctx(owner)
+        original = self.store.events.get_event(ctx, event_id)
+        assert original is not None
+        self.store.events.record_source_event(
+            ctx,
+            original.model_copy(
+                update=dict(
+                    event_id=EventId(f"{event_id}_deleted"),
+                    revision="deleted",
+                    event_kind=EventKind.DELETE,
+                    content_hash=content_hash(""),
+                    observed_at=NOW,
+                )
+            ),
+            "",
+        )
+
     def correction(
         self,
         owner: OwnerId,

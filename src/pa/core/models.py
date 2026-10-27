@@ -1186,21 +1186,28 @@ class SourceHead(Record):
         """True when `candidate`, published after this head, becomes the head.
 
         - `unordered`: the later publication wins (nothing can prove otherwise; documented).
+        - A chat delete is terminal: a message or edit published after a delete never replaces
+          it, whatever times it carries, because the provider already said the message is gone
+          and a late edit is an out-of-order arrival. An email is the exception: a message can
+          lose a label (a DELETE) and regain it, and Gmail history is delivered in order, so an
+          email published after the delete restores it. This is checked before any time
+          comparison so that a timestamp on the late edit cannot defeat it.
         - Both revisions carry a provider revision time (`provider_ordered` or
           `timestamp_ordered`): the older one never replaces the newer; a tie goes to the later
-          publication.
-        - Otherwise the order is publication order, except that a chat delete is terminal: a
-          message or edit published after a delete does not replace it, because the provider
-          already said the message is gone and a late edit is an out-of-order arrival. An email
-          is the exception: a message can lose a label (a DELETE) and regain it, and Gmail
-          history is delivered in order, so an email published after the delete restores it.
+          publication. A provider time may order revisions only when the adapter proves it is
+          set by the provider's server (Calendar's `updated`); a time the sender controls must
+          not be put in `source_revision_at`.
+        - Otherwise the order is publication order.
         """
         if candidate.revision_authority is RevisionAuthority.UNORDERED:
             return True
+        if self.event_kind is EventKind.DELETE and candidate.event_kind not in (
+            EventKind.DELETE,
+            EventKind.EMAIL,
+        ):
+            return False
         if self.source_revision_at is not None and candidate.source_revision_at is not None:
             return candidate.source_revision_at >= self.source_revision_at
-        if self.event_kind is EventKind.DELETE:
-            return candidate.event_kind in (EventKind.DELETE, EventKind.EMAIL)
         return True
 
 

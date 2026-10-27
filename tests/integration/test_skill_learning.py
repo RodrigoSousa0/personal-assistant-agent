@@ -837,3 +837,37 @@ async def test_an_unguarded_model_is_refused_before_any_call(world: World) -> No
             worker_ctx(OWNER_A), Unguarded(FunctionModel(_never_called)), "worker_one"
         )
     assert reviews(world, OWNER_A)[0]["state"] == "pending"
+
+
+def test_a_lesson_cannot_cite_a_retracted_trace_event(world: World) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    ref = world.event(OWNER_A, "soon_deleted")
+    world.retract(OWNER_A, ref.source_event_id)
+    with pytest.raises(PaError, match="source_unavailable"):
+        world.learning.record(ctx, event(OWNER_A, "le_retracted", ref.source_event_id))
+    assert sequence_numbers(world, OWNER_A) == []
+
+
+def test_reconcile_never_records_a_lesson_whose_support_was_retracted(world: World) -> None:
+    world.enable(OWNER_A)
+    ctx = fixture_ctx(OWNER_A)
+    gone = world.correction(
+        OWNER_A, "gone", "style.tone", "warm", FeedbackKind.STYLE, service=world.plain_feedback
+    )
+    world.retract(OWNER_A, gone.event_id)
+    assert world.learning.reconcile_feedback(ctx) == 0
+    assert sequence_numbers(world, OWNER_A) == []
+
+
+@pytest.mark.anyio
+async def test_a_review_whose_support_was_retracted_publishes_no_learned_version(
+    world: World,
+) -> None:
+    _, timing, style = prepare(world, OWNER_A)
+    world.retract(OWNER_A, timing.event_id)
+    world.retract(OWNER_A, style.event_id)
+    outcome = await run_review(world, OWNER_A, Script([draft_json()]))
+    assert outcome.status is ReviewStatus.DISCARDED and outcome.version is None
+    assert outcome.reason == "a supporting source was erased"  # erased or retracted
+    assert learned_versions(world, OWNER_A) == []

@@ -36,6 +36,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.repositories import EventRepository
 from pa.db.store import Store, open_store
+from pa.ingest.retraction import delete_binds
 
 OWNER = OwnerId("owner_heads")
 OTHER_OWNER = OwnerId("owner_heads_other")
@@ -365,3 +366,30 @@ def test_the_head_row_cannot_exist_without_its_event(store: Store) -> None:
             " '2026-10-26T09:00:00.000000Z')",
             (OWNER, CHAT),
         )
+
+
+def test_a_late_edit_with_a_provider_time_still_cannot_replace_a_chat_delete() -> None:
+    """The terminal-delete rule is checked before any time comparison, so a timestamp the sender
+    could choose cannot resurrect a revoked message."""
+    head = head_of("obj", "revoked", EventKind.DELETE)
+    late_edit, _ = event("obj", "e2", EventKind.EDIT, at=5, revised=500)
+    timestamped_head = head_of("obj", "revoked", EventKind.DELETE, revised=1)
+    assert head.yields_to(late_edit) is False
+    assert timestamped_head.yields_to(late_edit) is False
+
+
+@pytest.mark.parametrize(
+    ("sender", "author", "from_me", "binds"),
+    [
+        ("alice", "alice", False, True),  # the author's own revoke
+        ("mallory", "alice", False, False),  # anyone else, including a group admin
+        ("principal", "owner_lid", True, True),  # the owner's own message, by the principal
+        ("mallory", "owner_lid", True, False),
+        ("alice", None, False, False),  # an unknown author is never bound (fail safe)
+        ("principal", "alice", False, False),  # from_me is not set, so the principal is no author
+    ],
+)
+def test_a_chat_delete_binds_only_the_revisions_its_sender_authored(
+    sender: str, author: str | None, from_me: bool, binds: bool
+) -> None:
+    assert delete_binds(sender, author, from_me, "principal") is binds

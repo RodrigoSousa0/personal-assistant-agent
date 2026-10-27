@@ -375,11 +375,14 @@ class ActionService:
         """Cited source text must still exist for this owner; erased or foreign is the same."""
         for ref in evidence:
             row = conn.execute(
-                "SELECT retention, revision, provider_id FROM source_events"
+                "SELECT retention, revision, provider_id, EXISTS (SELECT 1 FROM"
+                " source_retractions r WHERE r.owner_id = source_events.owner_id AND"
+                " r.event_id = source_events.event_id) AS retracted FROM source_events"
                 " WHERE owner_id = ? AND event_id = ?",
                 (ctx.owner_id, ref.source_event_id),
             ).fetchone()
-            if row is None or row["retention"] != RetentionState.RETAINED.value:
+            # A revision of a deleted provider object is never support for a new action.
+            if row is None or row["retention"] != RetentionState.RETAINED.value or row["retracted"]:
                 raise PaError(
                     ErrorCategory.SOURCE_UNAVAILABLE, "supporting evidence is unavailable"
                 )

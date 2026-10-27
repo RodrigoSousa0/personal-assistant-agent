@@ -51,6 +51,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.retention import erase_event_body
+from pa.db.runs import RunRepository
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.retraction import reapply_retractions
@@ -59,6 +60,7 @@ from pa.memory.chunk_index import ChunkIndex, ChunkQuery
 from pa.memory.chunks import Corpus
 from pa.memory.retrieval import EvidenceRetriever
 from tests.integration.d6_support import (
+    CONTROL_CONN,
     FAMILY,
     OTHER,
     OTHER_CONN,
@@ -72,6 +74,7 @@ from tests.integration.d6_support import (
     approve,
     approved_move,
     build_world,
+    cancel_obligation,
     count,
     ctx,
     notice_payload,
@@ -110,6 +113,8 @@ def source_event(
     minute: float = 1,
     owner: OwnerId = OWNER,
     connection: ConnectionId = SOURCE_CONN,
+    author: str | None = None,
+    from_me: bool = False,
 ) -> tuple[SourceEvent, str]:
     text = "" if kind is EventKind.DELETE else (body or f"synthetic {provider_id} {revision}")
     return (
@@ -132,6 +137,8 @@ def source_event(
             ),
             observed_at=T0 + minute * MINUTE,
             content_hash=content_hash(text),
+            author_handle=author,
+            from_me=from_me,
         ),
         text,
     )
@@ -776,3 +783,311 @@ def test_any_other_error_during_retraction_also_aborts_the_publication(
             _publish(store, ("m1", "", "gone", EventKind.DELETE), final="t2", at=T0 + MINUTE)
         assert store.sync.list_quarantine(ctx(), SOURCE_CONN) == ()
         assert len(store.events.list_events(ctx())) == 1
+
+
+# --- deletes are bound to the author -------------------------------------------------------------
+
+ALICE = "alice_handle"
+MALLORY = "mallory_handle"
+
+
+def evidence_of(event: SourceEvent) -> EvidenceRef:
+    return EvidenceRef(
+        source_event_id=event.event_id,
+        revision=event.revision,
+        provider_id=event.provider_id,
+        span_start=0,
+        span_end=5,
+        observed_at=event.observed_at,
+    )
+
+
+def obligation_citing(
+    w: World,
+    event: SourceEvent,
+    window_id: str,
+    when: str,
+    *,
+    connection: ConnectionId = SOURCE_CONN,
+) -> Any:
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
+            " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
+            " VALUES (?, ?, ?, ?, 'closed', ?, ?, 10, ?, 'quiet')",
+            (window_id, OWNER, connection, FAMILY, to_text(T0), to_text(T0), to_text(T0)),
+        )
+    result = w.obligations.create_or_link(
+        w.ctx,
+        ObligationLinkCommand(
+            owner_id=OWNER,
+            connection_id=connection,
+            resource_id=FAMILY,
+            window_id=window_id,
+            intent=LinkIntent.UPSERT,
+            kind=ObligationKind.DEADLINE,
+            state=ObligationState.ACTIVE,
+            tentative=True,
+            title=f"Synthetic task {when}",
+            due=TimeWindow(label=when, uncertain=True),
+            when_key=normalise_when(when),
+            evidence=(evidence_of(event),),
+            requested_at=T0,
+        ),
+    )
+    assert result.obligation_id is not None
+    return result.obligation_id
+
+
+def notice_citing(w: World, event: SourceEvent, key: str) -> Any:
+    proposed = w.actions.propose(
+        w.ctx,
+        notice_payload(w, f"Note {key}"),
+        intent_key=f"n:{key}",
+        evidence=(evidence_of(event),),
+        now=w.clock.now(),
+    )
+    assert proposed.state is ActionState.READY
+    return proposed.proposal.action_id
+
+
+def routes_of(w: World) -> dict[str, tuple[str, str | None]]:
+    return {
+        r["event_id"]: (r["route"], r["reason"])
+        for r in rows(w.store, "SELECT event_id, route, reason FROM event_routes")
+    }
+
+
+def test_a_revoke_from_another_sender_retracts_nothing_and_cancels_nothing(w: World) -> None:
+    message = source_event("msg_a", "1", body="synthetic plan by alice", author=ALICE)
+    record(w, message)
+    obligation = obligation_citing(w, message[0], "win_a", "friday")
+    action = notice_citing(w, message[0], "a")
+    before = snapshot(w)
+
+    revoke = source_event("msg_a", "revoked", EventKind.DELETE, minute=5, author=MALLORY)
+    assert record(w, revoke) is True  # stored for the record
+
+    assert snapshot(w) == before  # nothing retracted, flagged or cancelled
+    assert not w.store.events.is_retracted(w.ctx, message[0].event_id)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_a")
+    assert head is not None and head.event_id == message[0].event_id  # the head did not move
+    assert action_state(w.store, action) == "ready"
+    still = w.obligations.get_obligation(w.ctx, obligation)
+    assert still is not None and still.state is ObligationState.ACTIVE
+    assert w.store.events.get_body(w.ctx, message[0].event_id) == "synthetic plan by alice"
+    w.store.jobs.materialize_jobs(w.ctx, LATER)
+    assert routes_of(w)[revoke[0].event_id] == ("skipped", "delete_not_by_author")
+
+
+def test_a_pre_emptive_revoke_from_a_non_author_does_not_retract_the_later_real_message(
+    w: World,
+) -> None:
+    record(w, source_event("msg_late", "revoked", EventKind.DELETE, minute=1, author=MALLORY))
+    real = source_event("msg_late", "1", body="synthetic plan by alice", minute=2, author=ALICE)
+    record(w, real)
+
+    assert not w.store.events.is_retracted(w.ctx, real[0].event_id)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_late")
+    assert head is not None and head.event_id == real[0].event_id  # the message is the head
+    created = w.store.jobs.materialize_jobs(w.ctx, LATER)
+    assert real[0].event_id in {j.source_event_id for j in created}  # and it is triaged
+
+
+def test_the_authors_own_revoke_retracts_and_cancels(w: World) -> None:
+    message = source_event("msg_a", "1", body="synthetic plan by alice", author=ALICE)
+    record(w, message)
+    obligation = obligation_citing(w, message[0], "win_a", "friday")
+    action = notice_citing(w, message[0], "a")
+
+    record(w, source_event("msg_a", "revoked", EventKind.DELETE, minute=5, author=ALICE))
+
+    assert w.store.events.is_retracted(w.ctx, message[0].event_id)
+    flagged = w.obligations.get_obligation(w.ctx, obligation)
+    assert flagged is not None and flagged.state is ObligationState.WAITING_USER
+    assert action_state(w.store, action) == "cancelled"
+
+
+def test_the_owners_revoke_of_their_own_message_binds_through_the_connection_principal(
+    w: World,
+) -> None:
+    """A from_me revision's author is the connection's principal, whatever handle form the
+    bridge reported for the sender."""
+    mine = source_event("msg_mine", "1", author="owner_lid_form", from_me=True)
+    record(w, mine)
+    record(w, source_event("msg_mine", "revoked", EventKind.DELETE, minute=5, author="principal_1"))
+    assert w.store.events.is_retracted(w.ctx, mine[0].event_id)
+
+    other = source_event("msg_other", "1", author="owner_lid_form", from_me=True)
+    record(w, other)
+    record(w, source_event("msg_other", "revoked", EventKind.DELETE, minute=5, author=MALLORY))
+    assert not w.store.events.is_retracted(w.ctx, other[0].event_id)
+
+
+def test_a_delete_for_a_never_seen_object_retracts_the_late_original_only_by_its_author(
+    w: World,
+) -> None:
+    record(w, source_event("msg_x", "revoked", EventKind.DELETE, minute=1, author=ALICE))
+    original = source_event("msg_x", "1", minute=2, author=ALICE)
+    record(w, original)
+    assert w.store.events.is_retracted(w.ctx, original[0].event_id)  # by its author: hidden
+
+    record(w, source_event("msg_y", "revoked", EventKind.DELETE, minute=1, author=ALICE))
+    stranger = source_event("msg_y", "1", minute=2, author=MALLORY)
+    record(w, stranger)
+    assert not w.store.events.is_retracted(w.ctx, stranger[0].event_id)  # not the revoker's
+
+
+def test_a_delete_with_no_sender_binds_unconditionally_as_gmail_deletes_do(w: World) -> None:
+    mail = source_event("mail_1", "1", EventKind.EMAIL, author="someone@example.test")
+    record(w, mail)
+    record(w, source_event("mail_1", "gone", EventKind.DELETE, minute=5, author=None))
+    assert w.store.events.is_retracted(w.ctx, mail[0].event_id)
+
+
+# --- the same provider ID on two connections ---------------------------------------------------
+
+
+def test_a_delete_on_one_connection_leaves_the_same_provider_id_on_another_alone(
+    w: World,
+) -> None:
+    other = source_event("msg_1", "1", body="synthetic twin on B", connection=CONTROL_CONN)
+    record(w, other)
+    b_obligation = obligation_citing(w, other[0], "win_b", "monday", connection=CONTROL_CONN)
+    b_action = notice_citing(w, other[0], "b")
+    a_action = w.actions.propose(
+        w.ctx,
+        notice_payload(w, "Note a"),
+        intent_key="n:a",
+        evidence=(ref(1),),
+        now=w.clock.now(),
+    ).proposal.action_id
+
+    delete_msg(w, 1)  # on SOURCE_CONN
+
+    assert w.store.events.is_retracted(w.ctx, EventId("evt_1"))
+    assert not w.store.events.is_retracted(w.ctx, other[0].event_id)
+    assert w.store.events.get_head(w.ctx, CONTROL_CONN, "msg_1") is not None
+    kept = w.obligations.get_obligation(w.ctx, b_obligation)
+    assert kept is not None and kept.state is ObligationState.ACTIVE and kept.revision == 1
+    assert action_state(w.store, b_action) == "ready"
+    assert action_state(w.store, a_action) == "cancelled"  # A's own dependent was cancelled
+
+
+# --- a delete and quarantined poison items in one batch -------------------------------------------
+
+
+def test_a_delete_and_a_poison_item_in_one_batch_both_take_effect_correctly(
+    tmp_path: Path,
+) -> None:
+    with _sync_store(tmp_path) as store:
+        _publish(
+            store,
+            ("m1", "plan one", "1", EventKind.MESSAGE),
+            ("poison", "original", "1", EventKind.MESSAGE),
+            final="t1",
+            at=T0,
+        )
+        receipt = _publish(
+            store,
+            ("m1", "", "gone", EventKind.DELETE),
+            ("poison", "other text under the same revision", "1", EventKind.MESSAGE),
+            ("m3", "fresh", "1", EventKind.MESSAGE),
+            final="t2",
+            at=T0 + MINUTE,
+        )
+        assert receipt.quarantined_count == 1  # the poison item was set aside alone
+        first = store.events.find_event(ctx(), SOURCE_CONN, "m1", "1")
+        assert first is not None and store.events.is_retracted(ctx(), first.event_id)
+        assert store.events.find_event(ctx(), SOURCE_CONN, "m3", "1") is not None
+        poison = store.events.find_event(ctx(), SOURCE_CONN, "poison", "1")
+        assert poison is not None and not store.events.is_retracted(ctx(), poison.event_id)
+        cursor = store.sync.get_cursor(ctx(), SOURCE_CONN, FINGERPRINT)
+        assert cursor is not None and cursor.token == "t2"
+
+
+# --- intake of a revision of an erased object -----------------------------------------------------
+
+
+def test_a_new_revision_of_an_object_the_owner_erased_is_not_stored_again(w: World) -> None:
+    first = source_event("msg_erased", "1", body="synthetic erased words", minute=1)
+    record(w, first)
+    assert erase_event_body(w.store, w.ctx, first[0].event_id) is True
+
+    # Direct intake refuses it; the same erased revision is still a plain duplicate.
+    again = source_event("msg_erased", "readded:9", body="synthetic erased words", minute=2)
+    with pytest.raises(PaError) as caught:
+        record(w, again)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert record(w, first) is False
+    assert count(w.store, "source_bodies", "body LIKE '%erased words%'") == 0
+    assert w.store.events.is_listed_forgotten(again[0]) is True
+
+
+# --- the write fences ---------------------------------------------------------------------------
+
+
+def test_a_new_action_cannot_cite_a_retracted_revision(w: World) -> None:
+    delete_msg(w, 1)
+    with pytest.raises(PaError) as caught:
+        w.actions.propose(
+            w.ctx,
+            notice_payload(w, "Cites a deleted message"),
+            intent_key="n:fence",
+            evidence=(ref(1),),
+            now=w.clock.now(),
+        )
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+def test_a_new_obligation_link_cannot_cite_a_retracted_revision_but_a_cancel_still_works(
+    w: World,
+) -> None:
+    delete_msg(w, 1)
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
+            " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
+            " VALUES ('win_fence', ?, ?, ?, 'closed', ?, ?, 10, ?, 'quiet')",
+            (OWNER, SOURCE_CONN, FAMILY, to_text(T0), to_text(T0), to_text(T0)),
+        )
+    command = ObligationLinkCommand(
+        owner_id=OWNER,
+        connection_id=SOURCE_CONN,
+        resource_id=FAMILY,
+        window_id="win_fence",
+        intent=LinkIntent.UPSERT,
+        kind=ObligationKind.DEADLINE,
+        state=ObligationState.ACTIVE,
+        tentative=True,
+        title="Cites a deleted message",
+        due=TimeWindow(label="friday", uncertain=True),
+        when_key=normalise_when("friday"),
+        evidence=(ref(1),),
+        requested_at=T0,
+    )
+    with pytest.raises(PaError) as caught:
+        w.obligations.create_or_link(w.ctx, command)
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+    # The flagged obligation cites the retracted revision; the owner can still cancel it.
+    cancel_obligation(w)
+    cancelled = w.obligations.get_obligation(w.ctx, w.obligation_id)
+    assert cancelled is not None and cancelled.state is ObligationState.CANCELLED
+
+
+def test_a_triage_result_cannot_publish_over_a_retracted_source(w: World) -> None:
+    w.store.jobs.materialize_jobs(w.ctx, LATER)
+    leased = w.store.jobs.lease_next(w.ctx, "worker_1", LATER, timedelta(minutes=5))
+    assert leased is not None
+    gone = w.store.events.get_event(w.ctx, EventId("evt_2"))
+    kept = w.store.events.get_event(w.ctx, EventId("evt_3"))
+    assert gone is not None and kept is not None
+    delete_msg(w, 2)
+    runs = RunRepository(w.store.db)
+
+    with w.store.writer.transaction() as conn:
+        runs.validate_in(conn, w.ctx, leased.job_id, "worker_1", LATER, (kept,))  # still fine
+    with pytest.raises(PaError) as caught, w.store.writer.transaction() as conn:
+        runs.validate_in(conn, w.ctx, leased.job_id, "worker_1", LATER, (gone,))
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE

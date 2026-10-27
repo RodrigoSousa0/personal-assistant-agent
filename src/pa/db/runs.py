@@ -199,12 +199,19 @@ class RunRepository:
             raise PaError(ErrorCategory.STALE_REVISION, "triage connection changed")
         for event in sources:
             row = conn.execute(
-                "SELECT e.retention, e.content_hash, e.revision, b.body FROM source_events e"
+                "SELECT e.retention, e.content_hash, e.revision, b.body, EXISTS (SELECT 1 FROM"
+                " source_retractions r WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)"
+                " AS retracted FROM source_events e"
                 " LEFT JOIN source_bodies b ON b.owner_id = e.owner_id AND"
                 " b.content_hash = e.content_hash"
                 " WHERE e.owner_id = ? AND e.event_id = ?",
                 (ctx.owner_id, event.event_id),
             ).fetchone()
+            if row is not None and row["retracted"]:
+                # The delete landed after the context was built: the result must not publish.
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE, "triage evidence was retracted by a delete"
+                )
             if (
                 row is None
                 or row["retention"] != "retained"

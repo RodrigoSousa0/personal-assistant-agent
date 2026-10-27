@@ -37,6 +37,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from pa.memory.chunk_index import ChunkIndex, ChunkQuery
 from pa.memory.chunks import Corpus
@@ -689,3 +690,113 @@ async def test_a_first_sync_leaves_out_old_and_category_mail_and_reports_the_cov
     assert [e.provider_id for e in events(store)] == ["recent"]
     assert api.get_calls == ["recent"]  # the other two were never fetched
     assert adapter.coverage_start == T0 - timedelta(days=90)
+
+
+@pytest.mark.anyio
+async def test_lose_regain_lose_hides_the_message_again_and_retracts_the_readded_revision(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("invoice", body="zebracorn payment reminder")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    (original,) = events(store)
+    api.remove_label("invoice", "INBOX")
+    await runner.run_once(CTX, adapter, CONN, T2)
+    api.add_label("invoice", "INBOX")
+    await runner.run_once(CTX, adapter, CONN, T3)
+    api.remove_label("invoice", "INBOX")  # the second loss
+    second_loss = await runner.run_once(CTX, adapter, CONN, T3 + timedelta(minutes=5))
+
+    assert second_loss is not None and second_loss.events_new == 1  # not a duplicate
+    mine = [e for e in events(store) if e.provider_id == "invoice"]
+    assert [e.event_kind for e in mine] == [
+        EventKind.EMAIL,
+        EventKind.DELETE,
+        EventKind.EMAIL,
+        EventKind.DELETE,
+    ]
+    assert len({e.revision for e in mine}) == 4  # every loss and re-add is its own revision
+    head = store.events.get_head(CTX, CONN, "invoice")
+    assert head is not None and head.event_id == mine[3].event_id
+    assert store.events.is_retracted(CTX, original.event_id)
+    assert store.events.is_retracted(CTX, mine[2].event_id)  # the readded revision is hidden again
+    index = ChunkIndex(store)
+    index.index_personal(CTX, [e.event_id for e in mine])
+    query = ChunkQuery.model_validate(
+        {
+            "corpora": (Corpus.PERSONAL,),
+            "query": "zebracorn",
+            "cutoff": T3 + timedelta(days=1),
+            "now": T3 + timedelta(days=1),
+        }
+    )
+    assert index.search(CTX, query).hits == ()
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_after_a_loss_fails_closed_and_the_next_re_add_restores_the_message(
+    store: Store, runner: SyncRunner
+) -> None:
+    """A rebuild lists the message as revision "1", a duplicate of the stored original, so the
+    DELETE head stays: the message is hidden until the label is re-added. Documented, fail-safe."""
+    api = FakeGmailApi()
+    api.add_message("invoice", body="zebracorn payment reminder")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    api.remove_label("invoice", "INBOX")
+    await runner.run_once(CTX, adapter, CONN, T2)
+    api.add_label("invoice", "INBOX")
+    api.expire_history_before(api.history_id + 1)
+    assert await runner.run_once(CTX, adapter, CONN, T3) is None  # the expired cursor ends this run
+    rebuilt = await runner.run_once(CTX, adapter, CONN, T3 + timedelta(minutes=1))
+    assert rebuilt is not None and rebuilt.events_new == 0  # "1" again: a duplicate
+    api.expire_history_before(0)  # history is available again after the rebuild
+    head = store.events.get_head(CTX, CONN, "invoice")
+    assert head is not None and head.event_kind is EventKind.DELETE
+    api.remove_label("invoice", "INBOX")
+    api.add_label("invoice", "INBOX")
+    await runner.run_once(CTX, adapter, CONN, T3 + timedelta(minutes=5))
+    head = store.events.get_head(CTX, CONN, "invoice")
+    assert head is not None and head.event_kind is EventKind.EMAIL
+
+
+@pytest.mark.anyio
+async def test_a_message_the_owner_erased_is_not_stored_again_when_its_label_is_lost_and_regained(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi()
+    api.add_message("invoice", body="quokkaword payment reminder")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    (original,) = events(store)
+    assert erase_event_body(store, CTX, original.event_id) is True
+
+    api.remove_label("invoice", "INBOX")
+    lost = await runner.run_once(CTX, adapter, CONN, T2)  # the sync is not stalled by the erase
+    api.add_label("invoice", "INBOX")
+    regained = await runner.run_once(CTX, adapter, CONN, T3)
+
+    assert lost is not None and lost.events_new == 0
+    assert regained is not None and regained.events_new == 0
+    assert [e.event_id for e in events(store)] == [original.event_id]  # nothing was stored again
+    with store.db.reader() as conn:
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM source_bodies WHERE body LIKE '%quokkaword%'"
+            ).fetchone()[0]
+            == 0
+        )
+    index = ChunkIndex(store)
+    report = index.index_personal(CTX, [original.event_id])
+    assert report.indexed == 0
+    query = ChunkQuery.model_validate(
+        {
+            "corpora": (Corpus.PERSONAL,),
+            "query": "quokkaword",
+            "cutoff": T3 + timedelta(days=1),
+            "now": T3 + timedelta(days=1),
+        }
+    )
+    assert index.search(CTX, query).hits == ()
+    assert staged_count(store) == 0
