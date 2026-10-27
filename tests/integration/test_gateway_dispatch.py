@@ -36,6 +36,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from tests.integration.d6_support import (
+    CALENDAR_CONN,
     CONTROL_CHAT,
     CONTROL_CONN,
     EVENT_END,
@@ -131,7 +132,7 @@ class LyingCalendar(FakeCalendar):
 
 
 def test_a_failed_readback_is_reported_and_leaves_no_domain_receipt(w: World) -> None:
-    liar = LyingCalendar(w.clock)
+    liar = LyingCalendar(w.clock, CALENDAR_CONN)
     liar.add_event(EVENT_ID, EVENT_START, EVENT_END, etag="etag-1")
     action_id = approved_move(w)
 
@@ -454,6 +455,15 @@ def test_another_owner_cannot_dispatch_and_an_unknown_id_is_invalid(w: World) ->
 
 def test_an_unregistered_owner_channel_connection_is_reported_after_the_send(w: World) -> None:
     action_id = ready_notice(w)
+    # A row from before migration 020 has no target connection, so the claim's adapter binding
+    # does not apply to it; a targeted action is only ever sent through its own connection.
+    with w.store.writer.transaction() as conn:
+        conn.execute("DROP TRIGGER actions_target_connection_fixed")
+        conn.execute(
+            "UPDATE actions SET target_connection_id = NULL, target_connection_generation = NULL"
+            " WHERE action_id = ?",
+            (action_id,),
+        )
     stray = FakeOwnerChannel("conn_never_registered", CONTROL_CHAT, w.clock)
 
     with pytest.raises(PaError) as caught:

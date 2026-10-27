@@ -57,6 +57,7 @@ OTHER = OwnerId("owner_b")
 SOURCE_CONN = ConnectionId("conn_family_chat")
 CONTROL_CONN = ConnectionId("conn_owner_control")
 OTHER_CONN = ConnectionId("conn_other_owner")
+CALENDAR_CONN = ConnectionId("conn_calendar")
 CONTROL_CHAT = "chat_owner_control"
 FAMILY = "chat_family"
 OWNER_HANDLE = "+00 000 000 002"
@@ -88,6 +89,68 @@ def _evidence(n: int) -> EvidenceRef:
     )
 
 
+class _DefaultTarget:
+    """Marks "the caller said nothing about the target", as opposed to an explicit None."""
+
+
+DEFAULT_TARGET = _DefaultTarget()
+
+
+def default_target(payload: ActionPayload) -> ConnectionId:
+    """The connection a synthetic world's action acts on: the owner's control connection for a
+    notice, the calendar connection for a move (what the real proposers pass)."""
+    if payload.capability is CapabilityId.NOTIFY_OWNER:
+        return CONTROL_CONN
+    return CALENDAR_CONN
+
+
+def ensure_calendar(store: Store, ctx: TrustedContext, now: datetime) -> None:
+    """Register the synthetic calendar connection once. It is not part of the base world, so the
+    connection counts and recovery holds of the older tests stay what they were."""
+    if store.connections.get_connection(ctx, CALENDAR_CONN) is None:
+        store.connections.register_connection(
+            ctx,
+            Connection(
+                connection_id=CALENDAR_CONN,
+                owner_id=ctx.owner_id,
+                provider="calendar_fixture",
+                provider_principal="principal_calendar",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            now,
+        )
+
+
+class TargetedActionService(ActionService):
+    """`ActionService` for the synthetic world: a proposal that does not name its target gets
+    the one its real proposer would pass. An explicit `target_connection_id=None` still reaches
+    the service, which refuses it (D6.6, fail-closed)."""
+
+    def propose(
+        self,
+        ctx: TrustedContext,
+        payload: ActionPayload,
+        *,
+        intent_key: str,
+        evidence: tuple[EvidenceRef, ...] = (),
+        now: datetime,
+        target_connection_id: ConnectionId | _DefaultTarget | None = DEFAULT_TARGET,
+    ) -> ProposedAction:
+        if isinstance(target_connection_id, _DefaultTarget):
+            target_connection_id = default_target(payload)
+            if target_connection_id == CALENDAR_CONN:
+                ensure_calendar(self._store, ctx, now)
+        return super().propose(
+            ctx,
+            payload,
+            intent_key=intent_key,
+            evidence=evidence,
+            now=now,
+            target_connection_id=target_connection_id,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class World:
     store: Store
@@ -104,7 +167,11 @@ class World:
 
 def build_world(tmp_path: Path) -> World:
     store = open_store(tmp_path / "pa.db")
-    for owner, conn_id in ((OWNER, SOURCE_CONN), (OWNER, CONTROL_CONN), (OTHER, OTHER_CONN)):
+    for owner, conn_id in (
+        (OWNER, SOURCE_CONN),
+        (OWNER, CONTROL_CONN),
+        (OTHER, OTHER_CONN),
+    ):
         store.connections.register_connection(
             ctx(owner),
             Connection(
@@ -172,7 +239,7 @@ def build_world(tmp_path: Path) -> World:
     )
     assert result.obligation_id is not None
     clock = VirtualClock(DUE)
-    calendar = FakeCalendar(clock)
+    calendar = FakeCalendar(clock, CALENDAR_CONN)
     calendar.add_event(EVENT_ID, EVENT_START, EVENT_END, etag="etag-1")
     return World(
         store=store,
@@ -180,7 +247,7 @@ def build_world(tmp_path: Path) -> World:
         ctx=ctx(),
         obligation_id=result.obligation_id,
         obligations=obligations,
-        actions=ActionService(store),
+        actions=TargetedActionService(store),
         approvals=ApprovalService(store),
         outbox=Outbox(store),
         channel=FakeOwnerChannel(CONTROL_CONN, CONTROL_CHAT, clock, owner_handle=OWNER_HANDLE),
@@ -286,7 +353,10 @@ class ProcessDied(BaseException):
 
 
 class DiesBeforeProvider:
-    """An adapter whose process dies right after the claim, before any provider call."""
+    """An adapter whose process dies right after the claim, before any provider call. It serves
+    the calendar connection, the target of every move the tests dispatch through it."""
+
+    connection_id = CALENDAR_CONN
 
     def execute(self, payload: ActionPayload, correlation: str) -> Any:
         raise ProcessDied

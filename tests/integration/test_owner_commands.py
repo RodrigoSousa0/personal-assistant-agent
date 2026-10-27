@@ -276,7 +276,11 @@ def test_status_reports_exact_counts_and_no_content(w: World, s: Session) -> Non
     with w.store.writer.transaction() as conn:
         # A second action that is already in `unknown`: copy the first row's shape.
         conn.execute(
-            "INSERT INTO actions SELECT owner_id, ?, capability, capability_version,"
+            "INSERT INTO actions (owner_id, action_id, capability, capability_version,"
+            " payload_schema_version, policy_revision, logical_effect_key, effect_occurrence,"
+            " payload_hash, payload_json, preview, evidence_json, obligation_id,"
+            " obligation_revision, state, nonce_hash, attempts, redacted, created_at, expires_at,"
+            " updated_at) SELECT owner_id, ?, capability, capability_version,"
             " payload_schema_version, policy_revision, 'sha256:other', 1, payload_hash,"
             " payload_json, preview, evidence_json, obligation_id, obligation_revision,"
             " 'unknown', NULL, 1, redacted, created_at, expires_at, updated_at"
@@ -303,7 +307,8 @@ def test_status_reports_exact_counts_and_no_content(w: World, s: Session) -> Non
     lines = reply.splitlines()
     assert len(lines) <= 12
     assert "fixture" in lines[0]
-    assert "Connections: 2 active, 1 paused, 1 revoked" in reply
+    # The default-targeted move registered the synthetic calendar connection: 3 active.
+    assert "Connections: 3 active, 1 paused, 1 revoked" in reply
     assert f"Jobs: {pending} pending, 1 leased" in reply
     assert f"Open obligations: {open_obligations}" in reply
     assert "Actions: 1 awaiting approval, 1 unknown" in reply

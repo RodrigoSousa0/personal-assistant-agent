@@ -653,3 +653,68 @@ without it and shows `owner_channel: failing (<category>)`.
   cannot authenticate a sidecar and is refused the same way. The flag is
   `pa backup verify <backup>.db --accept-unauthenticated` and
   `pa backup restore <backup>.db --db <pa.db> --accept-unauthenticated`.
+
+## Renewing an approval and effects on paused connections (D6.6)
+
+**`pa reissue --db <file> --owner <owner> <action_id>`** gives you a new approve line when the old
+one is gone. The database keeps only the SHA-256 of the one-use nonce, and the approval-request
+notice that held the clear value is redacted once it was sent, so a lost line cannot be read back.
+
+- It works only for an action still `awaiting_approval` and inside its window. A new nonce is
+  drawn, a fresh 10-minute window starts from now, and the previous nonce stops working at once.
+  The command prints `Approve: /approve <action_id> <payload_hash> <nonce>` one time; copy it
+  into `pa approve` (the nonce stays in your shell history, as with any `pa approve`).
+- The action's content and payload hash do not change. Past its window an action is closed
+  (`approval_expired`), not renewed: the assistant proposes again with current data.
+- It is refused for any other state (`permission_denied`), for an unknown or another owner's
+  action (`invalid_input`, the same answer for both), and while a recovery hold applies to the
+  action's obligation, its source connection or its target connection.
+- Each reissue writes one `approval_reissues` row: who (owner, channel `cli`), when, and the hash
+  of the nonce it replaced. A clear nonce is never stored.
+- There is no chat command, no tool and no model path for it; only the CLI can reissue.
+- `pa inbox` points to `pa reissue <action_id>` when it cannot show an approve line.
+- Reissue can be repeated without a limit (it is CLI-only and each one kills the previous nonce);
+  the audit table shows every one.
+
+**Development databases.** Migration 020 was edited in place before it was merged. A dev
+database that already applied the earlier 020 must be recreated; the version number is the same,
+so the migration runner will not apply the new text to it.
+
+**Target connections.** An action now records the connection it acts on (a calendar move: the
+calendar connection; an owner notice: the owner control connection) and that connection's
+generation when it was proposed. Callers pass it as `target_connection_id` to
+`ActionService.propose`. Both capabilities require it (`target_required`): a proposal without a
+target is refused with `invalid_input`. Rows from before migration 020 have no target and are
+dispatched as before.
+
+- Pausing, revoking or forgetting a connection, or any change of its generation, cancels the
+  actions that target it and provably sent nothing (`proposed`, `awaiting_approval`, `ready` and
+  `known_not_sent`), with `cancel_reason = connection_unavailable`. A database trigger does this,
+  so every code path that changes a connection gets it. A `known_not_sent` action is included
+  because left at the old generation it would reserve its effect and block the same reminder or
+  move for good.
+- Actions already handed to a provider are left alone: `dispatching`, `unknown` and `confirmed`
+  keep their state, and an `unknown` outcome is still never retried. Resuming a connection does
+  not revive a cancelled action; the assistant proposes a new one for the new generation.
+- The dispatch claim checks the same things again and refuses with `known_not_sent` (nothing sent,
+  no attempt recorded):
+  - a connection that is not active, or is held by recovery, is transient: the action keeps its
+    state (`ready`), so it dispatches after the connection resumes or the hold is released. After
+    a restore, release the target connection with `pa recovery release connection <id>` as well as
+    the obligation and its source connection;
+  - a generation mismatch is permanent (the consent can never match again): the claim closes the
+    action as `cancelled` with `connection_unavailable`, for `ready` and `known_not_sent` alike, so
+    a fresh proposal can replace it;
+  - an adapter that says it serves another connection than the action's target is refused with
+    `permission_denied`, with no write.
+- The same intent and payload proposed for a different target connection is `ambiguous`; it is
+  never linked to the existing action. A due reminder that meets this (an action from before
+  migration 020, with no target) is counted `ambiguous` and looked at again after its lease: a
+  pending old action expires within 24 hours, then the next pass sends a targeted one once.
+- An adapter must name the connection it serves (`EffectAdapter.connection_id`); the claim refuses
+  one that names none or another one, with `permission_denied` and no write.
+- A due reminder whose control connection is not active is **deferred**, not failed: nothing is
+  proposed and the reminder is looked at again after its lease runs out (five minutes, the
+  existing pass interval). Resume the connection and it is sent once. A reminder already stored
+  as an action when the connection was paused was cancelled; after the resume the next pass
+  proposes a new action for it. The pass report counts these as `deferred`.
