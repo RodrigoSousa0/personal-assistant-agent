@@ -751,9 +751,12 @@ def test_a_readded_revision_of_an_erased_object_is_forgotten_before_and_after_a_
     first = add(store, "msg-M", OLD_CONN)  # revision "1"
     older = backup_of(install, store)  # before the erase: holds the text
     erase_event_body(store, ctx(), first.event_id)
-    # The provider re-adds the message afterwards (intake does not ask the object question yet).
+    # The provider re-adds the message afterwards. Intake refuses any new revision of an object
+    # the owner erased (the D3.12 database-side rule), so the text never comes back at all.
     readded, body = make_event("msg-M", connection=OLD_CONN, revision="readded:7", body="again")
-    assert store.events.record_source_event(ctx(), readded, body)
+    with pytest.raises(PaError) as refused:
+        store.events.record_source_event(ctx(), readded, body)
+    assert refused.value.failure.category is ErrorCategory.PERMISSION_DENIED
     register(store, NEW_CONN)  # the same account under a new connection ID
     register(store, OTHER_CONN, principal=OTHER_PRINCIPAL)
     manifest = store.deletion_manifest
@@ -770,13 +773,11 @@ def test_a_readded_revision_of_an_erased_object_is_forgotten_before_and_after_a_
     assert not manifest.is_forgotten(owner, str(OLD_CONN), "msg-M", "readded:7")
     store.close()
 
-    # Opening the live database erases the re-added revision through the object line.
+    # Reopening finds no re-added revision to erase: it was never stored.
     with install.open() as reopened, reopened.db.reader() as conn:
         assert (
-            conn.execute(
-                "SELECT retention FROM source_events WHERE revision = 'readded:7'"
-            ).fetchone()[0]
-            == "erased"
+            conn.execute("SELECT 1 FROM source_events WHERE revision = 'readded:7'").fetchone()
+            is None
         )
 
     # A restore of the older copy: revision 1 goes by its own line.
