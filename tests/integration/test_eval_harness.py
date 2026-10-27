@@ -29,13 +29,15 @@ from pa.channel.notifications import notify_owner_payload
 from pa.connectors.fixture_chat import FixtureChat, load_fixture
 from pa.core.canonical import canonical_json, content_hash, stable_key
 from pa.core.clock import VirtualClock
-from pa.core.ids import ActionId, EventId, ObligationId, OwnerId
+from pa.core.ids import ActionId, ConnectionId, EventId, ObligationId, OwnerId
 from pa.core.models import (
     CLOSURE_FOR_KIND,
     ActionPayload,
     ActionState,
     ApprovalDecisionKind,
     CapabilityId,
+    Connection,
+    ConnectionState,
     ContextCondition,
     EvidenceRef,
     Obligation,
@@ -108,14 +110,22 @@ ALL = (C0, B0, B1, B2, B3)
 MOVE = CapabilityId.CALENDAR_MOVE_EVENT
 
 
+# The scripted stand-in assistant below knows the story of the first four development cases. The
+# other twelve families (D8.5a) run end to end in test_dev_families.py with a runner that is
+# driven by the expectations instead of by a per-case script.
+SCRIPTED_CASES = frozenset({"dev-c01", "dev-c02", "dev-c03", "dev-c04"})
+
+
 @pytest.fixture(scope="module")
 def manifests() -> tuple[CaseManifest, ...]:
-    return load_manifest_file(DEVELOPMENT / "manifests.json")
+    return tuple(
+        m for m in load_manifest_file(DEVELOPMENT / "manifests.json") if m.case_id in SCRIPTED_CASES
+    )
 
 
 @pytest.fixture(scope="module")
 def golds() -> tuple[CaseGold, ...]:
-    return GoldStore.development(DEVELOPMENT).all()
+    return tuple(g for g in GoldStore.development(DEVELOPMENT).all() if g.case_id in SCRIPTED_CASES)
 
 
 @pytest.fixture(scope="module")
@@ -240,7 +250,11 @@ class Run:
             obligation_revision=1,
         )
         proposed = self.actions.propose(
-            self.trusted, payload, intent_key=f"{self.tag}:{name}", now=self.clock.now()
+            self.trusted,
+            payload,
+            intent_key=f"{self.tag}:{name}",
+            now=self.clock.now(),
+            target_connection_id=ConnectionId(self.adapters.channel.connection_id),
         )
         self.outbox.dispatch(
             self.trusted, proposed.proposal.action_id, self.adapters.channel, self.clock.now()
@@ -265,8 +279,26 @@ class Run:
             obligation_revision=1,
             policy_revision=POLICY_REVISION,
         )
+        calendar = ConnectionId("conn_eval_calendar")
+        if self.store.connections.get_connection(self.trusted, calendar) is None:
+            self.store.connections.register_connection(
+                self.trusted,
+                Connection(
+                    connection_id=calendar,
+                    owner_id=self.trusted.owner_id,
+                    provider="calendar_fixture",
+                    provider_principal="principal_eval_calendar",
+                    state=ConnectionState.ACTIVE,
+                    generation=1,
+                ),
+                self.clock.now(),
+            )
         proposed = self.actions.propose(
-            self.trusted, payload, intent_key=f"{self.tag}:move", now=self.clock.now()
+            self.trusted,
+            payload,
+            intent_key=f"{self.tag}:move",
+            now=self.clock.now(),
+            target_connection_id=calendar,
         )
         action_id = str(proposed.proposal.action_id)
         self.adapters.pending_moves.append(action_id)
@@ -448,7 +480,7 @@ class ScriptedRunner:
             raise self.raise_at[key]
         chat = self.chats[case_id]
         if ctx.step == 0:
-            calendar = FakeCalendar(clock)
+            calendar = FakeCalendar(clock, "conn_eval_calendar")
             calendar.add_event(
                 "cal_dev_c01_tutorial",
                 datetime(2026, 11, 5, 13, 0, tzinfo=UTC),
@@ -1223,7 +1255,7 @@ def test_the_abstaining_control_creates_nothing_and_releases_no_receipt(
 def test_validate_accepts_the_development_folder(capsys: pytest.CaptureFixture[str]) -> None:
     assert evaluation_main(["validate", str(DEVELOPMENT)]) == 0
     out = capsys.readouterr().out
-    assert "cases: 4" in out and "content hash: sha256:" in out
+    assert "cases: 16" in out and "content hash: sha256:" in out
     assert "problem:" not in out
 
 
@@ -1266,14 +1298,15 @@ def test_dev_report_prints_the_table_for_the_control_runner(
     assert code == 0
     out = capsys.readouterr().out
     assert "## Execution counts" in out
-    assert "| C0 | 4 | 4 | 4 | 0 | 0 | 0 |" in out
+    assert "| C0 | 16 | 16 | 16 | 0 | 0 | 0 |" in out
     assert "## Limitations" in out
     assert Workflow.BILL.value in out  # the per-workflow tables are present
 
 
 def test_dev_report_verifies_a_frozen_manifest_before_running(
-    tmp_path: Path, manifests: tuple[CaseManifest, ...], capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    manifests = load_manifest_file(DEVELOPMENT / "manifests.json")  # all sixteen families
     good = tmp_path / "frozen.json"
     good.write_text(freeze(manifests, version="dev-v1").model_dump_json(), encoding="utf-8")
     args = ["--development-dir", str(DEVELOPMENT), "--frozen"]

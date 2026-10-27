@@ -131,6 +131,33 @@ def hold_refusal(
     return None
 
 
+def connection_hold_refusal(
+    conn: sqlite3.Connection, owner_id: str, connection_id: str
+) -> PaError | None:
+    """Why an action that acts on `connection_id` may not dispatch, or None (D6.6).
+
+    `hold_refusal` fences by the action's obligation and that obligation's source connection.
+    The connection an action *writes to* (a calendar, the owner's control chat) is a different
+    scope the owner may not have reviewed yet, so it is checked on its own. The category is
+    `known_not_sent`: nothing was handed to a provider, and the action is untouched.
+    """
+    state = conn.execute("SELECT state FROM recovery_state WHERE singleton = 1").fetchone()
+    if state is None or state["state"] != RecoveryState.RECOVERY.value:
+        return None
+    held = conn.execute(
+        "SELECT 1 FROM recovery_holds WHERE owner_id = ? AND scope = ? AND scope_id = ?"
+        " AND released_at IS NULL LIMIT 1",
+        (owner_id, HoldScope.CONNECTION.value, connection_id),
+    ).fetchone()
+    if held is None:
+        return None
+    return PaError(
+        ErrorCategory.KNOWN_NOT_SENT,
+        "the instance is in recovery: the owner must release the target connection before this "
+        "action can send; nothing was sent",
+    )
+
+
 def approval_expired_by_recovery(conn: sqlite3.Connection, owner_id: str, action_id: str) -> bool:
     """True when recovery expired this action's restored approval. Stays true after release:
     an approval is one-use, so it cannot be renewed on the same action."""

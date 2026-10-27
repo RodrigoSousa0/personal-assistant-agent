@@ -23,11 +23,12 @@ from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService
 from pa.channel.previews import render_reminder_text
 from pa.core.clock import Clock
-from pa.core.ids import ObligationId, OwnerId
+from pa.core.ids import ConnectionId, ObligationId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
     CapabilityId,
+    ConnectionState,
     DispatchOutcome,
     DispatchResult,
     Job,
@@ -54,6 +55,11 @@ class ReminderReport:
     verifier_failed: int = 0
     failed: int = 0
     skipped_recovery: int = 0
+    # The owner control connection is not active: nothing was proposed, the reminder stays due.
+    deferred: int = 0
+    # An equivalent action for another target connection exists (a row from before migration
+    # 020): neither linked nor duplicated, the reminder is looked at again later.
+    ambiguous: int = 0
 
 
 def notify_owner_payload(
@@ -122,6 +128,15 @@ def deliver_due_reminders(
         ):
             return "suppressed_stale", JobState.SUCCEEDED
 
+        # A paused, revoked or forgotten control connection defers the reminder instead of
+        # consuming it: nothing is proposed, the job keeps its lease until it expires (the
+        # existing pass interval, never a tighter re-lease) and is evaluated again then, so the
+        # owner still gets it after resuming. A copy already stored as an action was cancelled
+        # by the connection change; the next pass proposes a new one for the new generation.
+        control = store.connections.get_connection(ctx, ConnectionId(adapter.connection_id))
+        if control is None or control.state is not ConnectionState.ACTIVE:
+            return "deferred", None
+
         payload = notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
@@ -131,8 +146,14 @@ def deliver_due_reminders(
         )
         result: DispatchResult | None = None
         try:
+            # The notice acts on the owner's control connection: pausing or revoking it cancels
+            # this reminder instead of sending it later (migration 020).
             proposed = actions.propose(
-                ctx, payload, intent_key=f"reminder:{job.dedupe_key}", now=now
+                ctx,
+                payload,
+                intent_key=f"reminder:{job.dedupe_key}",
+                now=now,
+                target_connection_id=ConnectionId(adapter.connection_id),
             )
             action_id = proposed.proposal.action_id
             if proposed.state is ActionState.READY:
@@ -144,6 +165,19 @@ def deliver_due_reminders(
                 return "suppressed_stale", JobState.SUCCEEDED
             if exc.category is ErrorCategory.VERIFIER_FAILED:
                 return "verifier_failed", JobState.SUCCEEDED
+            if exc.category is ErrorCategory.AMBIGUOUS:
+                # Same intent and payload, but the stored action has no target or another one
+                # (an action from before migration 020). Linking would spend consent for one
+                # connection on another and a second action would duplicate the reminder, so
+                # nothing is proposed. Deferred, not failed and not closed: a pending legacy
+                # action expires within its lifetime (24 hours), after which the next pass
+                # proposes a targeted one and the reminder is sent once; closing the job now
+                # could lose a reminder whose legacy action was never dispatched.
+                return "ambiguous", None
+            if exc.category in {ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.KNOWN_NOT_SENT}:
+                # The connection changed after the check above, or its target is held by
+                # recovery: nothing was sent and the action keeps its state. Same deferral.
+                return "deferred", None
             raise
 
         if result is None:

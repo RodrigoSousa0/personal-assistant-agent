@@ -412,6 +412,12 @@ def test_releasing_both_scopes_lets_a_newly_approved_action_dispatch_but_one_doe
 
     result = w.store.recovery.release(owner, HoldScope.CONNECTION, SOURCE_CONN, w.clock.now())
     assert result.state is RecoveryState.RECOVERY  # the control connection is still held
+    # The notice acts on the control connection (its target), a scope of its own (D6.6).
+    with pytest.raises(PaError) as target_held:
+        w.outbox.dispatch(w.ctx, notice, w.channel, w.clock.now())
+    assert target_held.value.category is ErrorCategory.KNOWN_NOT_SENT
+    assert w.channel.log == []
+    w.store.recovery.release(owner, HoldScope.CONNECTION, CONTROL_CONN, w.clock.now())
     sent = w.outbox.dispatch(w.ctx, notice, w.channel, w.clock.now())
     assert sent.outcome.value == "confirmed" and len(w.channel.log) == 1
 

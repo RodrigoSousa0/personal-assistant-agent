@@ -1,4 +1,4 @@
-"""The CLI owner channel: `pa inbox|status|tasks|why|approve|deny` (AD-27 owner decision 1).
+"""The CLI owner channel: `pa inbox|status|tasks|why|approve|deny|reissue` (AD-27 owner decision 1).
 
 The CLI is the testing channel and the permanent fallback when the remote channel is down. It is
 not a second implementation of the commands: every verb except `inbox` builds the same command
@@ -13,6 +13,10 @@ nonce's SHA-256 (the clear nonce lives in the approval-request notice and is red
 notice was sent), so the line can be shown only while the unsent request still holds it; the
 recovered nonce is checked against the stored hash before it is printed. Otherwise the item says
 where the owner already has the line.
+
+`reissue` is the other verb with no chat command: when the line is gone, it issues a new nonce
+for one action still awaiting approval, kills the old one and prints the new approve line once.
+It is reachable only from here, never from the chat router, a tool or the model.
 """
 
 from __future__ import annotations
@@ -52,7 +56,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store, open_store
 from pa.memory.feedback import FeedbackService
 
-CLI_VERBS = ("inbox", "status", "tasks", "why", "approve", "deny")
+CLI_VERBS = ("inbox", "status", "tasks", "why", "approve", "deny", "reissue")
 APPROVE_NOTE = (
     "The nonce is one-use, bound to the payload hash and valid for 10 minutes. It appears in "
     "your shell history."
@@ -185,7 +189,8 @@ def render_inbox(inbox: Inbox) -> str:
             if item.approve_line is None:
                 lines.append(
                     "  the one-use nonce is not stored; use the approval request already sent"
-                    " to the control chat"
+                    " to the control chat, or run `pa reissue "
+                    f"{item.action_id}` for a new approve line"
                 )
             else:
                 lines.append(f"  approve: {item.approve_line}")
@@ -233,6 +238,25 @@ class OwnerCli:
 
     def inbox(self) -> CliResult:
         return CliResult(0, render_inbox(read_inbox(self._store, self._ctx, self._clock.now())))
+
+    def reissue(self, action_id: str) -> CliResult:
+        """A new approve line for one action awaiting approval. The nonce appears in this result
+        only; the database keeps its hash."""
+        try:
+            issued = ApprovalService(self._store).reissue(self._ctx, action_id, self._clock.now())
+        except PaError as exc:
+            return CliResult(1, f"{exc.category.value}: {exc}")
+        return CliResult(
+            0,
+            "\n".join(
+                (
+                    f"Reissued {issued.action_id}. The previous nonce no longer works.",
+                    f"Valid until {local_time(issued.expires_at)} (Europe/Brussels).",
+                    f"Approve: /approve {issued.action_id} {issued.payload_hash} {issued.nonce}",
+                    "(pa approve takes the three values after /approve. " + APPROVE_NOTE + ")",
+                )
+            ),
+        )
 
     def command(self, text: str) -> CliResult:
         """Run `text` as an owner command. A refusal is the typed category and its fixed
@@ -283,6 +307,7 @@ def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.Argument
         "why": "why one obligation exists: evidence, next action, pending actions",
         "approve": "approve one action with the exact values from its preview",
         "deny": "deny one action",
+        "reissue": "new one-use nonce and a fresh 10-minute window for an action awaiting approval",
     }
     for verb in CLI_VERBS:
         sub = commands.add_parser(
@@ -294,7 +319,7 @@ def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.Argument
         sub.add_argument("--owner", required=True, help="owner ID")
         if verb == "why":
             sub.add_argument("obligation_id")
-        if verb in {"approve", "deny"}:
+        if verb in {"approve", "deny", "reissue"}:
             sub.add_argument("action_id")
         if verb == "approve":
             sub.add_argument("payload_hash", help="sha256:... from the preview")
@@ -308,14 +333,19 @@ def run_owner_cli(
     emit: Callable[[str], None],
     clock: Clock | None = None,
 ) -> int:
-    """`pa inbox|status|tasks|why|approve|deny`. Never creates a database."""
+    """`pa inbox|status|tasks|why|approve|deny|reissue`. Never creates a database."""
     if not args.db.is_file():
         emit("no database at that path; nothing was created")
         return 1
     try:
         with open_store(args.db) as store:
             cli = OwnerCli(store, OwnerId(args.owner), clock or SystemClock())
-            result = cli.inbox() if args.command == "inbox" else cli.command(command_text(args))
+            if args.command == "inbox":
+                result = cli.inbox()
+            elif args.command == "reissue":
+                result = cli.reissue(args.action_id)
+            else:
+                result = cli.command(command_text(args))
     except PaError as exc:
         emit(f"{exc.category.value}: {exc}")
         return 1

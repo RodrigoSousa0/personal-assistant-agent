@@ -1,0 +1,25 @@
+{
+  "connection_id": "<CONNECTION_ID: CARRIES THE SPLIT TOKEN>",
+  "provider": "<PROVIDER: FIXTURE_CHAT>",
+  "owner_channel": {
+    "owner_handle": "<OWNER_HANDLE: AN OPAQUE ID, NEVER A PHONE NUMBER>",
+    "control_chat_id": "<CONTROL_CHAT_ID: CARRIES THE SPLIT TOKEN>"
+  },
+  "chats": [
+    {
+      "chat_id": "<CHAT_ID: CARRIES THE SPLIT TOKEN>",
+      "selected": "<BOOLEAN>",
+      "messages": [
+        {
+          "provider_message_id": "<PROVIDER_MESSAGE_ID: CARRIES THE SPLIT TOKEN>",
+          "revision": "<REVISION>",
+          "sender_handle": "<SENDER_HANDLE: AN OPAQUE ID, NEVER A PHONE NUMBER OR AN E-MAIL ADDRESS>",
+          "sent_at": "<LOCAL_ISO_TIME_WITH_OFFSET>",
+          "sender_zone": "<ZONE: EUROPE/BRUSSELS UNLESS THE CASE SAYS OTHERWISE>",
+          "text": "<MESSAGE_TEXT: INVENTED, NEVER REAL>",
+          "event_kind": "<EVENT_KIND: MESSAGE|EDIT|DELETE>"
+        }
+      ]
+    }
+  ]
+}

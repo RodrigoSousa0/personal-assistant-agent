@@ -10,6 +10,7 @@ from pathlib import Path
 from pa.connectors.fixture_chat import load_fixture
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
+from pa.evaluation.freeze import add_freeze_commands
 from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore, find_repository_root
 from pa.evaluation.harness import abstaining_runner, check_case_sources, run_matrix
 from pa.evaluation.manifest import (
@@ -20,6 +21,7 @@ from pa.evaluation.manifest import (
 )
 from pa.evaluation.report import build_report, render_markdown
 from pa.evaluation.splits import validate_splits
+from pa.evaluation.timelines import add_timeline_command
 from pa.evaluation.verifiers import verify_matrix
 
 MANIFEST_FILE = "manifests.json"
@@ -122,8 +124,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="a FrozenManifest JSON file; the cases are verified against it before any run",
     )
+    add_freeze_commands(commands)  # validate-split, freeze, verify-freeze (D8.5a)
+    add_timeline_command(commands)  # timeline (D8.2)
     args = parser.parse_args(argv)
     try:
+        handler = getattr(args, "handler", None)
+        if handler is not None:
+            return int(handler(args))
         if args.command == "validate":
             return validate(args.directory)
         return dev_report(args.workdir, args.development_dir, _load_frozen(args.frozen))

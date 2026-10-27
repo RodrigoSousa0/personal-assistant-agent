@@ -10,6 +10,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -26,15 +27,23 @@ from pa.db.store import Store, open_store
 from pa.ops import backup as backup_module
 from pa.ops.backup import (
     BACKUP_KEEP,
+    BackupRecord,
     RestoreResult,
     create_backup,
     instance_lock,
     list_backups,
     restore_backup,
+    run_backup_command,
     sidecar_path,
     verify_backup,
 )
-from pa.ops.deletion_manifest import KEY_SECRET_NAME, DeletionManifest, open_deletion_manifest
+from pa.ops.config import Settings
+from pa.ops.deletion_manifest import (
+    KEY_SECRET_NAME,
+    MARK_SECRET_NAME,
+    DeletionManifest,
+    open_deletion_manifest,
+)
 from pa.ops.recovery import (
     RecoveryReason,
     RecoveryState,
@@ -78,7 +87,12 @@ class Env:
         return open_store(self.db, now=NOW, deletion_manifest=self.manifest())
 
     def restore(
-        self, backup_db: Path, *, now: datetime = NOW, accept_lost_protection: bool = False
+        self,
+        backup_db: Path,
+        *,
+        now: datetime = NOW,
+        accept_lost_protection: bool = False,
+        accept_unauthenticated: bool = False,
     ) -> RestoreResult:
         return restore_backup(
             backup_db,
@@ -88,6 +102,7 @@ class Env:
             mode=RuntimeMode.FIXTURE,
             now=now,
             accept_lost_protection=accept_lost_protection,
+            accept_unauthenticated=accept_unauthenticated,
         )
 
 
@@ -112,6 +127,15 @@ def live_scalar(store: Store, sql: str, *args: object) -> int:
 def seeded_backup(env: Env) -> Path:
     with env.open() as store:
         return create_backup(store, env.backups, now=NOW).path
+
+
+def resign(env: Env, backup: Path, *, sha256: str) -> None:
+    """Rewrite a sidecar's recorded hash and sign it again, so a test about a *later* check
+    (hash, integrity, schema) is not stopped by the MAC (the MAC has its own tests in
+    test_manifest_hardening)."""
+    record = BackupRecord.from_json(sidecar_path(backup).read_text(encoding="utf-8"))
+    forged = replace(record, sha256=sha256, mac=None).signed(env.manifest())
+    sidecar_path(backup).write_text(forged.to_json(), encoding="utf-8")
 
 
 # --- 1. create, verify, tamper, repository refusal ----------------------------------------
@@ -149,7 +173,7 @@ def test_a_tampered_byte_fails_verify(env: Env) -> None:
     data[len(data) // 2] ^= 0xFF
     backup.write_bytes(bytes(data))
     with pytest.raises(PaError) as caught:
-        verify_backup(backup)
+        verify_backup(backup, deletion_manifest=env.manifest())
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
     assert "hash" in str(caught.value)
 
@@ -161,12 +185,11 @@ def test_a_corrupt_database_with_a_forged_hash_still_fails_the_integrity_check(e
     data = bytearray(backup.read_bytes())
     data[:16] = b"not a database!!"
     backup.write_bytes(bytes(data))
-    record = json.loads(sidecar_path(backup).read_text(encoding="utf-8"))
-    record["sha256"] = hashlib.sha256(bytes(data)).hexdigest()
-    sidecar_path(backup).write_text(json.dumps(record), encoding="utf-8")
+    resign(env, backup, sha256=hashlib.sha256(bytes(data)).hexdigest())
     with pytest.raises(PaError) as caught:
-        verify_backup(backup)
+        verify_backup(backup, deletion_manifest=env.manifest())
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    assert "integrity" in str(caught.value)
 
 
 def test_a_backup_without_its_sidecar_or_with_a_newer_schema_does_not_verify(env: Env) -> None:
@@ -183,17 +206,16 @@ def test_a_backup_without_its_sidecar_or_with_a_newer_schema_does_not_verify(env
     )
     conn.commit()
     conn.close()
-    record = json.loads(sidecar_path(backup).read_text(encoding="utf-8"))
-    record["sha256"] = hashlib.sha256(newer.read_bytes()).hexdigest()
-    sidecar_path(newer).write_text(json.dumps(record), encoding="utf-8")
+    shutil.copyfile(sidecar_path(backup), sidecar_path(newer))
+    resign(env, newer, sha256=hashlib.sha256(newer.read_bytes()).hexdigest())
     with pytest.raises(PaError) as caught:
-        verify_backup(newer)
+        verify_backup(newer, deletion_manifest=env.manifest())
     assert caught.value.category is ErrorCategory.INVALID_INPUT
     assert "newer" in str(caught.value)
 
     sidecar_path(backup).unlink()
     with pytest.raises(PaError) as caught:
-        verify_backup(backup)
+        verify_backup(backup, deletion_manifest=env.manifest())
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
 
 
@@ -362,8 +384,22 @@ def test_restore_with_a_manifest_older_than_the_backup_is_refused(env: Env) -> N
     with env.open() as store:
         erase_event_body(store, ctx(), EventId("evt_1"))
         backup = create_backup(store, env.backups, now=NOW).path
-    assert verify_backup(backup).record.deletion_manifest_sequence == 2
-    env.manifest_path.write_text("", encoding="utf-8")  # entries lost since the backup
+    sequence = verify_backup(backup, deletion_manifest=env.manifest()).record
+    assert sequence.deletion_manifest_sequence == 5  # key epoch and one erase's four lines
+    # Cut back without its head file, the manifest is not merely old, it is untrustworthy.
+    full = env.manifest_path.read_bytes()
+    env.manifest_path.write_text("", encoding="utf-8")
+    with pytest.raises(PaError, match="cannot be trusted"):
+        env.restore(backup)
+    env.manifest_path.write_bytes(full)
+
+    # Rolled back as a pair with its head file, the keyring's high-water mark still refuses it.
+    env.manifest_path.unlink()
+    env.manifest_path.with_suffix(".head").unlink()
+    with pytest.raises(PaError, match="high-water mark"):
+        env.restore(backup)
+    # Only with that mark gone too is it a valid but older manifest: refused as old.
+    del env.keyring.items[(SERVICE_NAME, MARK_SECRET_NAME)]
     other_db = env.data / "other.db"  # a database that cannot repair the manifest by itself
     before = snapshot_of_files(env)
 
@@ -431,12 +467,18 @@ def test_verify_warns_when_the_manifest_key_was_replaced_or_the_manifest_is_behi
     assert key_name in env.keyring.items  # the key lives in the keyring, never in a file
 
     # A different key in the keyring voids every earlier entry; verify says so.
+    original_key = env.keyring.items[key_name]
     env.keyring.items[key_name] = "22" * 32
+    # The sidecars were signed under the old key, so they also need the unauthenticated flag.
     replaced = open_deletion_manifest(env.manifest_path, env.secrets)
-    warnings = verify_backup(before_erase, deletion_manifest=replaced).warnings
-    assert any("key was replaced" in w and "1 earlier" in w for w in warnings)
+    warnings = verify_backup(
+        before_erase, deletion_manifest=replaced, accept_unauthenticated=True
+    ).warnings
+    assert any("key was replaced" in w and "4 earlier" in w for w in warnings)
+    assert any("not authenticated" in w for w in warnings)
 
-    behind = tmp_manifest_copy(env, truncate_to=1)
+    env.keyring.items[key_name] = original_key  # the right key again: the MAC verifies
+    behind = behind_manifest(env)
     assert any("behind" in w for w in verify_backup(after_erase, deletion_manifest=behind).warnings)
 
 
@@ -467,6 +509,7 @@ def test_restore_under_a_replaced_key_fails_closed_unless_the_owner_accepts_the_
         mode=RuntimeMode.FIXTURE,
         now=NOW,
         accept_lost_protection=True,
+        accept_unauthenticated=True,  # the sidecar was signed under the key that was replaced
     )
     assert any("key was replaced" in w for w in result.warnings)
     assert result.events_erased == 0
@@ -475,7 +518,7 @@ def test_restore_under_a_replaced_key_fails_closed_unless_the_owner_accepts_the_
 
     # Into the live database, which still holds the tombstone, the restore re-records it under
     # the new key first, so the text stays gone.
-    result = env.restore(before_erase, accept_lost_protection=True)
+    result = env.restore(before_erase, accept_lost_protection=True, accept_unauthenticated=True)
     assert result.events_erased == 1
     with env.open() as store:
         assert store.events.get_body(ctx(), EventId("evt_1")) is None
@@ -499,7 +542,7 @@ def test_a_missing_key_with_existing_entries_raises_instead_of_making_a_new_key(
     # Only the owner's explicit acceptance makes a new key, and the old entries are then void.
     reopened = open_deletion_manifest(env.manifest_path, env.secrets, replace_lost_key=True)
     assert key_name in env.keyring.items
-    assert reopened.unusable_entries == 1
+    assert reopened.unusable_entries == 4  # the four lines one erase writes
 
 
 def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
@@ -514,10 +557,19 @@ def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
     monkeypatch.setenv("PA_DATA_DIR", str(env.data))
     monkeypatch.setattr(backup_module, "_runtime_secrets", lambda: env.secrets)
 
-    assert main(["backup", "verify", str(backup)]) == 0
+    # Without the key the sidecar cannot be authenticated (D2.9): refused, and still no writes.
+    assert main(["backup", "verify", str(backup)]) == 1
+    assert "cannot be authenticated" in capsys.readouterr().out
     assert env.keyring.items == {}
     assert not env.manifest_path.exists()
-    capsys.readouterr()
+
+    # The owner's acceptance is the parsed flag.
+    args = build_parser().parse_args(["backup", "verify", str(backup), "--accept-unauthenticated"])
+    assert args.accept_unauthenticated is True
+    assert run_backup_command(args, Settings(), print) == 0
+    assert "not authenticated" in capsys.readouterr().out
+    assert env.keyring.items == {}
+    assert not env.manifest_path.exists()
 
     # With entries on disk but no key the check is skipped with a reason, still without writes.
     env.manifest_path.write_text(
@@ -525,7 +577,7 @@ def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
         encoding="utf-8",
     )
     before = env.manifest_path.read_bytes()
-    assert main(["backup", "verify", str(backup)]) == 0
+    assert run_backup_command(args, Settings(), print) == 0
     assert "deletion manifest not checked (the deletion manifest has entries" in (
         capsys.readouterr().out
     )
@@ -536,6 +588,37 @@ def test_verify_is_read_only_and_never_writes_the_keyring_or_the_manifest(
     read_only = open_deletion_manifest(env.manifest_path, env.secrets, read_only=True)
     with pytest.raises(PaError):
         read_only.record_connection_forgotten(OWNER, SOURCE_CONN, NOW)
+
+
+def legacy_sidecar(backup: Path) -> None:
+    body = json.loads(sidecar_path(backup).read_text(encoding="utf-8"))
+    del body["mac"]
+    body["format_version"] = 1
+    sidecar_path(backup).write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_the_accept_unauthenticated_flag_parses_and_reaches_verify_and_restore(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = build_world(env.data)
+    world.store.close()
+    backup = seeded_backup(env)
+    legacy_sidecar(backup)
+    monkeypatch.setenv("PA_DATA_DIR", str(env.data))
+    monkeypatch.setattr(backup_module, "_runtime_secrets", lambda: env.secrets)
+
+    parsed = build_parser().parse_args(["backup", "verify", str(backup)])
+    assert parsed.accept_unauthenticated is False  # off unless asked for
+    assert main(["backup", "verify", str(backup)]) == 1
+    assert "--accept-unauthenticated" in capsys.readouterr().out
+    assert main(["backup", "verify", str(backup), "--accept-unauthenticated"]) == 0
+    assert "not authenticated" in capsys.readouterr().out
+
+    restore = ["backup", "restore", str(backup), "--db", str(env.db)]
+    assert main(restore) == 1
+    assert "--accept-unauthenticated" in capsys.readouterr().out
+    assert main([*restore, "--accept-unauthenticated"]) == 0
+    assert "not authenticated" in capsys.readouterr().out
 
 
 def test_open_store_warns_when_the_manifest_key_was_replaced(
@@ -729,11 +812,14 @@ async def test_a_redelivered_erased_message_is_not_staged_or_published_and_the_c
         )
 
 
-def tmp_manifest_copy(env: Env, *, truncate_to: int) -> DeletionManifest:
-    lines = env.manifest_path.read_text(encoding="utf-8").splitlines(keepends=True)
-    copy = env.data / "behind.jsonl"
-    copy.write_text("".join(lines[:truncate_to]), encoding="utf-8")
-    return open_deletion_manifest(copy, env.secrets)
+def behind_manifest(env: Env) -> DeletionManifest:
+    """A manifest under the same key that holds nothing: behind any backup that has entries.
+
+    (A real manifest cannot be cut back any more: since D2.9 that is a chain or head failure,
+    covered in test_manifest_hardening. This is how a manifest that never saw the erasures
+    looks.)"""
+    key = bytes.fromhex(env.keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)])
+    return DeletionManifest(env.data / "behind.jsonl", key)
 
 
 # --- 7. retention --------------------------------------------------------------------------
@@ -750,8 +836,9 @@ def test_retention_keeps_seven_backups_and_deletes_the_oldest(env: Env) -> None:
     assert not created[0].path.exists() and not sidecar_path(created[0].path).exists()
     assert not created[1].path.exists() and not sidecar_path(created[1].path).exists()
     assert all(sidecar_path(p).exists() for p in remaining)
+    manifest = env.manifest()
     for path in remaining:
-        verify_backup(path)
+        verify_backup(path, deletion_manifest=manifest)
     # Files that are not backups are never touched.
     stray = env.backups / "notes.db"
     stray.write_bytes(b"x")

@@ -75,6 +75,7 @@ from pa.ops.probes import (
 from pa.ops.recovery import HoldScope
 from pa.ops.runtime import RuntimeParts, Supervisor, TriageDeps, install_stop_signals, sync_now
 from pa.ops.sources import SourceRegistry
+from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
 NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
@@ -116,7 +117,21 @@ def build_parser() -> argparse.ArgumentParser:
         "import-client", help="store a downloaded desktop OAuth client in the keyring"
     )
     import_client.add_argument("path", type=Path, help="path to the downloaded client JSON")
-    google_commands.add_parser("consent", help="consent to read-only Gmail and Calendar access")
+    consent = google_commands.add_parser(
+        "consent", help="consent to read-only Gmail and Calendar access"
+    )
+    consent.add_argument(
+        "--db",
+        type=Path,
+        help="SQLite file whose Google connections the account must match (with --owner)",
+    )
+    consent.add_argument("--owner", help="owner ID of those connections (with --db)")
+    consent.add_argument(
+        "--replace-recorded-account",
+        action="store_true",
+        help="consent as another account when every connection of the recorded one is "
+        "forgotten in --db (otherwise a different account is refused)",
+    )
 
     whatsapp = commands.add_parser("whatsapp", help="link the spare test number (D1.4)")
     whatsapp_commands = whatsapp.add_subparsers(dest="whatsapp_command", required=True)
@@ -151,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
     backup_create.add_argument("--keep", type=int, default=7, help="backups to keep (default 7)")
     backup_verify = backup_commands.add_parser("verify", help="check a backup's hash and integrity")
     backup_verify.add_argument("backup", type=Path, help="the backup .db file")
+    backup_verify.add_argument(
+        "--accept-unauthenticated",
+        action="store_true",
+        help="accept a sidecar that cannot be authenticated (older format, no key, or no MAC)",
+    )
     backup_restore = backup_commands.add_parser(
         "restore", help="replace the database with a backup and enter recovery"
     )
@@ -160,6 +180,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--accept-lost-protection",
         action="store_true",
         help="restore even though the deletion manifest key was lost: erased text may return",
+    )
+    backup_restore.add_argument(
+        "--accept-unauthenticated",
+        action="store_true",
+        help="accept a sidecar that cannot be authenticated (older format, replaced key, no MAC)",
     )
 
     run = commands.add_parser(
@@ -181,6 +206,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
+    add_workflow_subcommands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -510,6 +536,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "recovery":
         return run_recovery(args)
+    if args.command == "workflow":
+        return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
         return run_owner_cli(args, print)
     if args.command == "fixture":
