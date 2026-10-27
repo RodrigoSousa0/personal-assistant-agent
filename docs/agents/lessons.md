@@ -61,3 +61,9 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   014 fixed the staged-copy trigger from 013).
 - **Concurrency needs a compare-and-set on position, not only on version.** Two runs that resume
   one batch double-staged a page until `stage_page` checked the requested page token (D3.1b).
+- **The repository is the general harness only.** Nothing derived from the owner's real accounts
+  goes into a commit: no message text, contacts, chat or account IDs (hashed ones included),
+  bot usernames, client IDs, or counts and timings that describe the owner's own mail, chats or
+  calendar. Live-probe reports stay in the owner's data directory; `docs/probes/results.md`
+  records capability facts only (works or fails, which API behaviour was observed). Docs use
+  placeholders so a second developer can fill in their own accounts.
