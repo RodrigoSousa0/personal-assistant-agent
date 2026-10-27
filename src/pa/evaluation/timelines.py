@@ -523,13 +523,29 @@ def _family_ids(split: Split, count: int) -> list[str]:
     return [f"fam-{SPLIT_NAMESPACE[split]}-{index:02d}" for index in range(1, count + 1)]
 
 
+def _parse_month_end(text: str) -> datetime:
+    """A date or an ISO instant. A date means 00:00 UTC; an offset is converted to UTC, never
+    relabelled, so `2026-11-03T00:00:00+01:00` is 23:00 UTC on the 2nd."""
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "--month-end is not an ISO date or time"
+        ) from exc
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
 def _generate_command(args: argparse.Namespace) -> int:
     from pa.evaluation.freeze import check_output_root  # custodian-root rule lives there
 
     split = Split(args.split)
     check_output_root(split, args.out_dir)
     pack = load_pack(args.pack) if args.pack else default_pack(split)
-    month_end = datetime.fromisoformat(args.month_end).replace(tzinfo=UTC)
+    month_end = _parse_month_end(args.month_end)
+    if args.seed_base < 0:
+        raise PaError(ErrorCategory.INVALID_INPUT, "--seed-base must not be negative")
+    if args.variants < 1 or args.families < 1:
+        raise PaError(ErrorCategory.INVALID_INPUT, "--variants and --families must be at least 1")
     families = list(args.family) or _family_ids(split, args.families)
     timelines = [
         generate_timeline(

@@ -9,6 +9,8 @@ material, which never enters this repository.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import tempfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -467,3 +469,130 @@ def test_a_clean_pack_passes_the_pack_check(
     other.write_text(placeholder_pack(Split.FINAL).model_dump_json(), encoding="utf-8")
     assert run_cli("pack-check", "--pack", str(own), "--other", str(other)) == 0
     assert "problem:" not in capsys.readouterr().out
+
+
+# --- review round: output location, arguments, relative roots, junctions -------------------------
+
+
+def test_a_freeze_file_can_never_be_written_into_the_repository_for_a_hidden_split(
+    root: Path, outside_temp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = REPO / "sim" / "not-a-custodian-root" / FREEZE_FILE
+    base = ["--split", "pilot", "--root", str(root)]
+    assert run_cli("freeze", *base, "--out", str(target)) == 1
+    assert "custodian root refused: inside the repository" in capsys.readouterr().out
+    assert not target.parent.exists()
+    elsewhere = root.parent / "frozen" / FREEZE_FILE  # outside the repository: accepted
+    elsewhere.parent.mkdir()
+    assert run_cli("freeze", *base, "--out", str(elsewhere)) == 0
+    assert elsewhere.is_file()
+
+
+def test_the_development_freeze_may_be_written_anywhere(tmp_path: Path) -> None:
+    out = tmp_path / "dev-freeze.json"
+    assert run_cli("freeze", "--split", "development", "--out", str(out)) == 0
+    assert out.read_bytes() == (DEVELOPMENT / FREEZE_FILE).read_bytes()
+
+
+def test_the_public_custody_rule_is_the_one_freeze_uses(tmp_path: Path) -> None:
+    from pa.evaluation import freeze as freeze_module
+    from pa.evaluation.gold import root_refusal
+
+    assert freeze_module.root_refusal is root_refusal
+    assert not hasattr(freeze_module, "_refusal")
+    assert root_refusal(REPO / "sim", REPO, [], {}) == "inside the repository"
+    assert root_refusal(tmp_path / "elsewhere", REPO, [], {}) is None
+
+
+@pytest.mark.parametrize(
+    "flag", [["--seed-base", "-1"], ["--variants", "0"], ["--variants", "-2"], ["--families", "0"]]
+)
+def test_bad_numbers_give_a_typed_error_not_a_traceback(
+    tmp_path: Path,
+    outside_temp: Path,
+    capsys: pytest.CaptureFixture[str],
+    flag: list[str],
+) -> None:
+    out = tmp_path / "out"
+    assert run_cli("timeline", "--split", "pilot", "--out-dir", str(out), *flag) == 1
+    assert "error: invalid_input" in capsys.readouterr().out
+    assert not out.exists()
+
+
+def test_a_bad_month_end_is_a_typed_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = run_cli(
+        "timeline", "--split", "development", "--out-dir", str(tmp_path), "--month-end", "soon"
+    )
+    assert code == 1
+    assert "error: invalid_input" in capsys.readouterr().out
+
+
+def test_a_month_end_with_an_offset_is_converted_to_utc_never_relabelled(
+    tmp_path: Path,
+) -> None:
+    def bytes_for(month_end: str) -> dict[str, bytes]:
+        out = tmp_path / month_end.replace(":", "-").replace("+", "p")
+        args = ["timeline", "--split", "development", "--family", "fam-dev-01"]
+        assert run_cli(*args, "--out-dir", str(out), "--month-end", month_end) == 0
+        return {p.name: p.read_bytes() for p in out.iterdir()}
+
+    utc = bytes_for("2026-11-03T00:00:00")  # no offset: UTC by definition
+    assert bytes_for("2026-11-03T01:00:00+01:00") == utc  # the same instant
+    assert bytes_for("2026-11-03T00:00:00+01:00") != utc  # 23:00 UTC on the 2nd, not relabelled
+    assert bytes_for("2026-11-03") == utc
+
+
+def test_a_relative_root_is_resolved_before_the_custody_check(
+    root: Path,
+    outside_temp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(REPO)
+    assert run_cli("validate-split", "--split", "pilot", "--root", "sim/hidden-by-relative") == 1
+    assert "custodian root refused: inside the repository" in capsys.readouterr().out
+    monkeypatch.chdir(REPO / "sim")
+    assert run_cli("validate-split", "--split", "pilot", "--root", "../tests") == 1
+    assert "inside the repository" in capsys.readouterr().out
+
+    monkeypatch.chdir(root.parent)  # a relative path that really is outside the repository
+    assert run_cli("validate-split", "--split", "pilot", "--root", root.name) == 0
+    assert "cases: 12" in capsys.readouterr().out
+
+
+def _link(link: Path, target: Path) -> None:
+    if sys.platform == "win32":  # a junction needs no privilege, unlike a symlink
+        done = subprocess.run(  # noqa: S603  # fixed command, paths are our own temp folders
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip("cannot create a directory junction here")
+    else:
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("cannot create a symlink here")
+
+
+def test_a_junction_or_symlink_into_the_repository_is_refused(
+    tmp_path: Path, outside_temp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    link = tmp_path / "looks-outside"
+    _link(link, REPO / "sim")
+    with pytest.raises(PaError) as caught:
+        load_split(Split.PILOT, link / "pilot", **CUSTODY)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert "inside the repository" in caught.value.failure.message
+    assert run_cli("validate-split", "--split", "pilot", "--root", str(link / "pilot")) == 1
+    assert "custodian root refused: inside the repository" in capsys.readouterr().out
+    out = tmp_path / "freeze-through-link"
+    out.mkdir()
+    _link(out / "inside", REPO / "sim")
+    assert run_cli("timeline", "--split", "pilot", "--out-dir", str(out / "inside" / "t")) == 1
+    assert "custodian root refused" in capsys.readouterr().out
+    assert not (REPO / "sim" / "t").exists()

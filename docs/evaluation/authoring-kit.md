@@ -155,8 +155,10 @@ uv run python -m pa.evaluation verify-freeze  --split promotion --root "$root\pr
 
 - `gold\` and `templates.json` stay in the custodian root. Do not open them in a session that has
   repository tools, and do not paste them into a coding-tool message, a commit or a summary.
-- Share only `freeze.json` and counts (for example "12 families, version 1, hash sha256:...").
-  Its hashes reveal nothing about the content.
+- Keep `freeze.json` custodian-local until the final run. The hashes are unsalted SHA-256: they
+  reveal no text, but whoever holds the file can confirm a guessed expectation or message offline
+  by hashing the guess. Until a salt exists (see Deferred), share only counts (for example
+  "12 families, version 1") and share the hashes after the run is locked.
 - The evaluator process (the one that loads `GoldStore`) runs from the custodian session. The
   harness hands a runner only the public manifest and the revealed events, never gold; permuting
   `skill_applicable` must leave the captured runtime inputs identical (tested).
@@ -175,3 +177,14 @@ uv run python -m pa.evaluation verify-freeze  --split promotion --root "$root\pr
    the harness works end to end (`uv run python -m pa.evaluation dev-report <workdir>`).
 4. Planned executions: pilot 12 x 5 = 60, promotion 12 paired baseline/candidate = 24, final
    40 x 5 = 200 (plan 15.1). Failed and timed-out runs stay in the denominator.
+
+## 9. Deferred (recorded, not built)
+
+- DEFER: an HMAC salt held only by the custodian for the freeze hashes, so a guessed expectation
+  cannot be confirmed from `freeze.json`. Until then the file stays custodian-local (section 7).
+- DEFER: weekday names in generated chatter come from the C locale of the machine; make them
+  locale-independent before generating on a non-English system.
+- DEFER: a check that a custodian split's own message texts do not overlap development texts.
+  Today only template packs and generated timelines are compared with the development split.
+- DEFER: a strict `--allow-new` option for `freeze`, so adding a family to a frozen split needs an
+  explicit flag as a change needs `--bump`. Today a new family starts at version 1 silently.

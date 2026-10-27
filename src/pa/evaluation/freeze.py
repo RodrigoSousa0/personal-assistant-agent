@@ -40,8 +40,8 @@ from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.gold import (
     DEVELOPMENT_EXPECTATIONS,
     GoldStore,
-    _refusal,  # the one custody rule, reused so the root checks cannot drift apart
     find_repository_root,
+    root_refusal,  # the one custody rule, reused so the root checks cannot drift apart
 )
 from pa.evaluation.harness import check_case_sources
 from pa.evaluation.manifest import (
@@ -82,7 +82,7 @@ def check_custodian_root(
     """
     if split is Split.DEVELOPMENT:
         return
-    reason = _refusal(
+    reason = root_refusal(
         root,
         find_repository_root() if repo_root is None else repo_root,
         [Path(tempfile.gettempdir())] if temp_dirs is None else temp_dirs,
@@ -405,6 +405,8 @@ def _freeze_command(args: argparse.Namespace) -> int:
     root = _root(args, split)
     material = load_split(split, root)
     out = Path(args.out) if args.out else root / FREEZE_FILE
+    # The freeze file is written wherever --out says, so that folder obeys the custodian rule too.
+    check_output_root(split, out.parent)
     previous = read_freeze(out) if out.is_file() else None
     frozen = build_freeze(material, previous, args.bump)
     write_freeze(out, frozen)
