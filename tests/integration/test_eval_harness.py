@@ -472,7 +472,7 @@ class ScriptedRunner:
             raise self.raise_at[key]
         chat = self.chats[case_id]
         if ctx.step == 0:
-            calendar = FakeCalendar(clock)
+            calendar = FakeCalendar(clock, "conn_eval_calendar")
             calendar.add_event(
                 "cal_dev_c01_tutorial",
                 datetime(2026, 11, 5, 13, 0, tzinfo=UTC),

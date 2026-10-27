@@ -36,6 +36,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from tests.integration.d6_support import (
+    CALENDAR_CONN,
     CONTROL_CHAT,
     CONTROL_CONN,
     EVENT_END,
@@ -131,7 +132,7 @@ class LyingCalendar(FakeCalendar):
 
 
 def test_a_failed_readback_is_reported_and_leaves_no_domain_receipt(w: World) -> None:
-    liar = LyingCalendar(w.clock)
+    liar = LyingCalendar(w.clock, CALENDAR_CONN)
     liar.add_event(EVENT_ID, EVENT_START, EVENT_END, etag="etag-1")
     action_id = approved_move(w)
 

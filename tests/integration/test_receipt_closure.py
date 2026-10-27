@@ -115,7 +115,7 @@ def _confirmed_move(store: Store, obligation_id: ObligationId, revision: int) ->
         ),
         T0,
     )
-    calendar = FakeCalendar(VirtualClock(T0))
+    calendar = FakeCalendar(VirtualClock(T0), str(CONN))
     calendar.add_event("evt", T0, T0 + timedelta(hours=1), etag="etag-1")
     Outbox(store).dispatch(ctx(), proposed.proposal.action_id, calendar, T0)
     with store.db.reader() as conn:

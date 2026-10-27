@@ -409,7 +409,7 @@ async def run_g2_demo(path: Path | None = None) -> dict[str, Any]:
         if schedule.schedule is None:
             raise PaError(ErrorCategory.VERIFIER_FAILED, "schedule handoff has no snapshot")
 
-        calendar = FakeCalendar(clock)
+        calendar = FakeCalendar(clock, str(CALENDAR_CONNECTION))
         current = schedule.schedule.current
         calendar.add_event(
             schedule.schedule.provider_event_id,

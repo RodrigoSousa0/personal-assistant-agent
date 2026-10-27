@@ -413,13 +413,13 @@ class Outbox:
 def _adapter_connection_problem(action: StoredAction, adapter: EffectAdapter) -> PaError | None:
     """The adapter must be the one for the connection the action was proposed against.
 
-    Checked only when the action has a target and the adapter says which connection it serves
-    (owner-channel adapters do); a calendar adapter with no such property is not compared.
+    Fail-closed: an adapter that names no connection, or another one, is refused. Only an action
+    with no target (a row from before migration 020) is not compared.
     """
     if action.target_connection_id is None:
         return None
     served = getattr(adapter, "connection_id", None)
-    if isinstance(served, str) and served != action.target_connection_id:
+    if served != action.target_connection_id:
         return PaError(
             ErrorCategory.PERMISSION_DENIED,
             "the adapter does not serve this action's target connection",

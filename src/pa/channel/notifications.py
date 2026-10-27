@@ -57,6 +57,9 @@ class ReminderReport:
     skipped_recovery: int = 0
     # The owner control connection is not active: nothing was proposed, the reminder stays due.
     deferred: int = 0
+    # An equivalent action for another target connection exists (a row from before migration
+    # 020): neither linked nor duplicated, the reminder is looked at again later.
+    ambiguous: int = 0
 
 
 def notify_owner_payload(
@@ -162,6 +165,15 @@ def deliver_due_reminders(
                 return "suppressed_stale", JobState.SUCCEEDED
             if exc.category is ErrorCategory.VERIFIER_FAILED:
                 return "verifier_failed", JobState.SUCCEEDED
+            if exc.category is ErrorCategory.AMBIGUOUS:
+                # Same intent and payload, but the stored action has no target or another one
+                # (an action from before migration 020). Linking would spend consent for one
+                # connection on another and a second action would duplicate the reminder, so
+                # nothing is proposed. Deferred, not failed and not closed: a pending legacy
+                # action expires within its lifetime (24 hours), after which the next pass
+                # proposes a targeted one and the reminder is sent once; closing the job now
+                # could lose a reminder whose legacy action was never dispatched.
+                return "ambiguous", None
             if exc.category in {ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.KNOWN_NOT_SENT}:
                 # The connection changed after the check above, or its target is held by
                 # recovery: nothing was sent and the action keeps its state. Same deferral.

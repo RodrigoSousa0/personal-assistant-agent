@@ -57,7 +57,7 @@ def channel() -> FakeOwnerChannel:
 
 
 def calendar() -> FakeCalendar:
-    fake = FakeCalendar(VirtualClock(NOW))
+    fake = FakeCalendar(VirtualClock(NOW), "conn_unit_calendar")
     fake.add_event("evt_dinner", START, END)
     return fake
 
@@ -146,7 +146,7 @@ def test_a_stale_etag_is_known_not_sent_with_the_stale_marker_and_changes_nothin
 
 
 def test_a_move_for_a_missing_event_is_known_not_sent() -> None:
-    fake = FakeCalendar(VirtualClock(NOW))
+    fake = FakeCalendar(VirtualClock(NOW), "conn_unit_calendar")
     with pytest.raises(KnownNotSent):
         fake.execute(move(), "act_1")
 

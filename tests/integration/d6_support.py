@@ -239,7 +239,7 @@ def build_world(tmp_path: Path) -> World:
     )
     assert result.obligation_id is not None
     clock = VirtualClock(DUE)
-    calendar = FakeCalendar(clock)
+    calendar = FakeCalendar(clock, CALENDAR_CONN)
     calendar.add_event(EVENT_ID, EVENT_START, EVENT_END, etag="etag-1")
     return World(
         store=store,
@@ -353,7 +353,10 @@ class ProcessDied(BaseException):
 
 
 class DiesBeforeProvider:
-    """An adapter whose process dies right after the claim, before any provider call."""
+    """An adapter whose process dies right after the claim, before any provider call. It serves
+    the calendar connection, the target of every move the tests dispatch through it."""
+
+    connection_id = CALENDAR_CONN
 
     def execute(self, payload: ActionPayload, correlation: str) -> Any:
         raise ProcessDied

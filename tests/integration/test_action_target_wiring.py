@@ -281,3 +281,39 @@ def test_g2_calendar_move_carries_the_calendar_connection_and_its_approval_reque
     assert move == (str(CALENDAR_CONNECTION), 1, "confirmed")
     assert request == [(str(OWNER_CONNECTION),)]  # redacted once sent, still targeted
     assert provider == ("calendar_fixture",)
+
+
+def test_a_reminder_that_meets_a_pre_020_untargeted_action_is_deferred_then_sent_once(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored action for the same intent has no target (it predates migration 020), so
+    `propose` says `ambiguous`: counted, not failed, not consumed. Its pending action expires
+    within its lifetime, after which the next pass sends a targeted one exactly once."""
+
+    def process_dies_before_the_claim(*args: object, **kwargs: object) -> None:
+        raise ProcessDied
+
+    monkeypatch.setattr(notifications.Outbox, "dispatch", process_dies_before_the_claim)
+    with pytest.raises(ProcessDied):
+        deliver(w)
+    monkeypatch.undo()
+    with w.store.writer.transaction() as conn:  # make the stored `ready` action look pre-020
+        conn.execute("DROP TRIGGER actions_target_connection_fixed")
+        conn.execute(
+            "UPDATE actions SET target_connection_id = NULL, target_connection_generation = NULL"
+        )
+    w.clock.advance(timedelta(minutes=6))  # the dead worker's lease runs out
+
+    assert deliver(w) == ReminderReport(ambiguous=1)
+
+    assert w.channel.log == [] and count(w.store, "dispatch_attempts") == 0
+    assert reminder_job(w).state is JobState.LEASED  # not failed, not closed
+    assert count(w.store, "actions") == 1  # and no duplicate was proposed
+
+    w.clock.advance(timedelta(hours=25))  # past the old action's 24 hour lifetime
+    assert deliver(w) == ReminderReport(delivered=1)
+
+    assert len(w.channel.log) == 1 and count(w.store, "sent_messages") == 1
+    states = [r["state"] for r in rows(w.store, "SELECT state FROM actions ORDER BY rowid")]
+    assert states == ["expired", "confirmed"]
+    assert deliver(w) == ReminderReport()

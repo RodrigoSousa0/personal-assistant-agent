@@ -16,10 +16,17 @@ import sqlite3
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from pa.actions.adapters import AdapterAck, FakeOwnerChannel
+from pa.actions.adapters import (
+    AdapterAck,
+    CalendarEvent,
+    EffectAdapter,
+    FakeCalendar,
+    FakeOwnerChannel,
+)
 from pa.actions.policy import CAPABILITIES
 from pa.actions.proposals import ProposedAction
 from pa.core.ids import ActionId, ConnectionId
@@ -612,3 +619,56 @@ def test_existing_actions_backfill_to_a_null_target_when_migration_020_runs(
     ).fetchone()
     conn.close()
     assert tuple(row) == (None, None, None, "ready")
+
+
+# --- the adapter binding fails closed ------------------------------------------------------------
+
+
+class AnonymousCalendar:
+    """A calendar adapter that works but names no connection (the omission the binding must
+    refuse): everything is delegated to the world's fake."""
+
+    def __init__(self, inner: FakeCalendar) -> None:
+        self._inner = inner
+
+    def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        return self._inner.execute(payload, correlation)
+
+    def lookup(self, correlation: str) -> tuple[AdapterAck, ...]:
+        return self._inner.lookup(correlation)
+
+    def readback(self, event_id: str) -> CalendarEvent | None:
+        return self._inner.readback(event_id)
+
+
+def test_a_targeted_move_is_refused_through_an_adapter_that_names_no_connection(w: World) -> None:
+    action_id = approved_move_on(w)
+
+    with pytest.raises(PaError) as caught:
+        # Deliberately not an EffectAdapter any more: it has no connection_id.
+        anonymous = cast("EffectAdapter", AnonymousCalendar(w.calendar))
+        w.outbox.dispatch(w.ctx, action_id, anonymous, w.clock.now())
+
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert w.calendar.moves == 0 and attempts(w, action_id) == 0
+    assert action_state(w.store, action_id) == "ready"  # no write: the right adapter still works
+
+
+def test_a_targeted_move_is_refused_through_a_calendar_for_another_connection(w: World) -> None:
+    action_id = approved_move_on(w)
+    elsewhere = FakeCalendar(w.clock, "conn_some_other_calendar")
+
+    with pytest.raises(PaError) as caught:
+        w.outbox.dispatch(w.ctx, action_id, elsewhere, w.clock.now())
+
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert elsewhere.moves == 0 and attempts(w, action_id) == 0
+
+
+def test_a_targeted_move_dispatches_through_the_adapter_of_its_connection(w: World) -> None:
+    action_id = approved_move_on(w)
+
+    assert w.calendar.connection_id == CALENDAR_CONN
+    result = w.outbox.dispatch(w.ctx, action_id, w.calendar, w.clock.now())
+
+    assert result.outcome is DispatchOutcome.CONFIRMED and w.calendar.moves == 1

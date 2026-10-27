@@ -370,6 +370,10 @@ notice that held the clear value is redacted once it was sent, so a lost line ca
 - Reissue can be repeated without a limit (it is CLI-only and each one kills the previous nonce);
   the audit table shows every one.
 
+**Development databases.** Migration 020 was edited in place before it was merged. A dev
+database that already applied the earlier 020 must be recreated; the version number is the same,
+so the migration runner will not apply the new text to it.
+
 **Target connections.** An action now records the connection it acts on (a calendar move: the
 calendar connection; an owner notice: the owner control connection) and that connection's
 generation when it was proposed. Callers pass it as `target_connection_id` to
@@ -398,7 +402,11 @@ dispatched as before.
   - an adapter that says it serves another connection than the action's target is refused with
     `permission_denied`, with no write.
 - The same intent and payload proposed for a different target connection is `ambiguous`; it is
-  never linked to the existing action.
+  never linked to the existing action. A due reminder that meets this (an action from before
+  migration 020, with no target) is counted `ambiguous` and looked at again after its lease: a
+  pending old action expires within 24 hours, then the next pass sends a targeted one once.
+- An adapter must name the connection it serves (`EffectAdapter.connection_id`); the claim refuses
+  one that names none or another one, with `permission_denied` and no write.
 - A due reminder whose control connection is not active is **deferred**, not failed: nothing is
   proposed and the reminder is looked at again after its lease runs out (five minutes, the
   existing pass interval). Resume the connection and it is sent once. A reminder already stored

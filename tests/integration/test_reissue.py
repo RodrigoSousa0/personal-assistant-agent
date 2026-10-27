@@ -24,6 +24,7 @@ from pa.core.ids import ActionId, OwnerId
 from pa.core.models import (
     ActionState,
     ApprovalDecisionKind,
+    OwnerCommand,
     OwnerCommandKind,
     TrustedChannel,
     TrustedContext,
@@ -519,3 +520,26 @@ def test_the_inbox_points_to_pa_reissue_when_the_nonce_is_not_recoverable(
     out = capsys.readouterr().out
     assert "the one-use nonce is not stored" in out
     assert f"pa reissue {action_id}" in out
+
+
+def test_the_nonce_is_not_in_the_repr_of_an_owner_command_or_an_approval_decision(
+    w: World,
+) -> None:
+    proposed = propose_move(w)
+    assert proposed.nonce is not None
+    decision = approve(w, proposed)
+    command = OwnerCommand(
+        owner_id=OWNER,
+        kind=OwnerCommandKind.APPROVE,
+        channel=TrustedChannel.OWNER_CHAT,
+        provider_message_id="pm_repr",
+        received_at=w.clock.now(),
+        action_id=proposed.proposal.action_id,
+        payload_hash=proposed.proposal.payload_hash,
+        nonce=proposed.nonce,
+    )
+
+    assert decision.nonce == proposed.nonce and command.nonce == proposed.nonce  # still carried
+    assert proposed.nonce not in repr(decision)
+    assert proposed.nonce not in repr(command)
+    assert proposed.proposal.payload_hash in repr(command)  # the rest is still shown
