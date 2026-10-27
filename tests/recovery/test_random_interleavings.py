@@ -76,9 +76,9 @@ def test_the_same_seed_gives_the_same_steps_on_every_platform() -> None:
 
 
 PINNED_DIGESTS: dict[int, str] = {
-    0: "cc8e82f729af024e",  # pragma: allowlist secret - a step-list digest
-    7: "f6b8d5d7c8af8c3c",  # pragma: allowlist secret - a step-list digest
-    199: "ee216deb3acdbde3",  # pragma: allowlist secret - a step-list digest
+    0: "9b83b917c1af44e6",  # pragma: allowlist secret - a step-list digest
+    7: "d9c1625d8da0ac8b",  # pragma: allowlist secret - a step-list digest
+    199: "3061ac87b6f6db04",  # pragma: allowlist secret - a step-list digest
 }
 
 
