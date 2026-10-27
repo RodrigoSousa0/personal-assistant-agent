@@ -135,7 +135,9 @@ class ObligationRepository:
         for ref in evidence:
             row = conn.execute(
                 "SELECT e.retention, e.revision, e.provider_id, e.connection_id, e.resource_id,"
-                " e.connection_generation, c.state, c.generation FROM source_events e"
+                " e.connection_generation, c.state, c.generation, EXISTS (SELECT 1 FROM"
+                " source_retractions r WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)"
+                " AS retracted FROM source_events e"
                 " JOIN connections c ON c.owner_id = e.owner_id"
                 " AND c.connection_id = e.connection_id WHERE e.owner_id = ? AND e.event_id = ?",
                 (command.owner_id, ref.source_event_id),
@@ -144,6 +146,12 @@ class ObligationRepository:
             if row is None or (
                 row["retention"] != RetentionState.RETAINED.value and not (allow_erased and erased)
             ):
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE, "supporting evidence is unavailable"
+                )
+            # A revision of a deleted provider object cannot support linking or reopening; like
+            # erased support, it may still be named by a cancellation, which only removes work.
+            if row["retracted"] and not allow_erased:
                 raise PaError(
                     ErrorCategory.SOURCE_UNAVAILABLE, "supporting evidence is unavailable"
                 )

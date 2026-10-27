@@ -53,6 +53,8 @@ def seed_fixture_owner(
             " JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
             " WHERE e.owner_id=? AND e.connection_id=? AND e.author_handle=?"
             " AND e.retention='retained' AND c.state='active'"
+            " AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+            " WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)"
             " AND c.generation=e.connection_generation"
             " AND c.provider_principal=e.provider_principal"
             " AND length(b.body) BETWEEN 1 AND 16384 AND length(CAST(b.body AS BLOB))<=65536"

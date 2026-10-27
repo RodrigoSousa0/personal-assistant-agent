@@ -8,6 +8,7 @@ look absent rather than forbidden. Repositories return the core records.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -17,9 +18,12 @@ from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
     Connection,
     ConnectionState,
+    EventKind,
     JobState,
     RetentionState,
+    RetractionResult,
     SourceEvent,
+    SourceHead,
     TrustedChannel,
     TrustedContext,
 )
@@ -27,6 +31,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import (
     connection_from_row,
     event_from_row,
+    head_from_row,
     opt_to_text,
     to_text,
 )
@@ -157,6 +162,10 @@ class EventRepository:
         Redelivery of the same (owner, connection, provider_id, revision) with the same content
         is a no-op returning False. The same identity with different content is an error and
         changes nothing: a revision is immutable, an edit is a new revision.
+
+        The object's current-revision head moves in this same transaction, and a delete that
+        becomes the head retracts the object's earlier revisions and their dependents here too
+        (`pa.ingest.retraction`), so no crash can leave an event without its head.
         """
         with self._db.writer.transaction() as conn:
             return self._record_in(conn, ctx, event, body)
@@ -199,14 +208,36 @@ class EventRepository:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "event belongs to another owner")
         if content_hash(body) != event.content_hash:
             raise PaError(ErrorCategory.INVALID_INPUT, "body does not match the content hash")
+        if event.event_kind is EventKind.DELETE and body != "":
+            # A delete only says "this object is gone". Refusing text here, at the one intake, is
+            # what makes it safe for a delete to pass the erased-object rule (below): a delete can
+            # never be used to carry erased or new text past it.
+            raise PaError(ErrorCategory.INVALID_INPUT, "a delete carries no text")
         self._require_live_connection(conn, ctx.owner_id, event)
         existing = conn.execute(
-            "SELECT content_hash FROM source_events WHERE owner_id = ? AND connection_id = ?"
-            " AND provider_id = ? AND revision = ?",
+            "SELECT content_hash, from_me, forwarded, quoted_message_id, event_kind, author_handle"
+            " FROM source_events"
+            " WHERE owner_id = ? AND connection_id = ? AND provider_id = ? AND revision = ?",
             (ctx.owner_id, event.connection_id, event.provider_id, event.revision),
         ).fetchone()
         if existing is not None:
-            if existing["content_hash"] != event.content_hash:
+            if (
+                existing["content_hash"] != event.content_hash
+                or (
+                    bool(existing["from_me"]),
+                    bool(existing["forwarded"]),
+                    existing["quoted_message_id"],
+                )
+                != (event.from_me, event.forwarded, event.quoted_message_id)
+                # A delete's sender is part of its identity (only an author can delete): the same
+                # revision from another sender must fail loudly, never pass as a duplicate of a
+                # refused delete and so hide the author's real one.
+                or (
+                    event.event_kind is EventKind.DELETE
+                    and existing["event_kind"] == EventKind.DELETE.value
+                    and existing["author_handle"] != event.author_handle
+                )
+            ):
                 raise PaError(
                     ErrorCategory.INVALID_INPUT,
                     "this revision was already stored with different content",
@@ -215,18 +246,162 @@ class EventRepository:
         self._refuse_forgotten(event)
         self._insert_body(conn, event, body)
         try:
-            self._insert_event_row(conn, event)
+            seq = self._insert_event_row(conn, event)
         except sqlite3.IntegrityError as exc:
             # The identity check above passed, so the clash is the event_id itself.
             raise PaError(ErrorCategory.INVALID_INPUT, "event_id is already used") from exc
+        if not owner_command:
+            self._advance_head(conn, event, seq)
         return True
 
-    def is_listed_forgotten(self, event: SourceEvent) -> bool:
-        """True when the external deletion manifest lists this revision or its connection."""
-        manifest = self._manifest
-        return manifest is not None and manifest.is_forgotten(
-            event.owner_id, event.connection_id, event.provider_id, event.revision
+    @staticmethod
+    def _advance_head(conn: sqlite3.Connection, event: SourceEvent, seq: int) -> None:
+        """Set the object's head in the caller's transaction (AD-27 item 6).
+
+        The head moves forward only by `SourceHead.yields_to`. A delete that becomes the head
+        retracts the object's earlier revisions and their dependents; a revision that cannot
+        replace a delete head is retracted on arrival. The ingest module is imported here, not
+        at the top, because it depends on the stores that depend on this module.
+
+        A chat delete names its sender (`author_handle`), and only the author of a revision can
+        delete it: a delete from anyone else, whether it arrives after the message or before it,
+        is stored and recorded as refused (`refused_deletes`) or loses to the message, and
+        retracts nothing. A delete with no author (Gmail, from the owner's own mailbox) binds
+        unconditionally.
+        """
+        from pa.ingest.retraction import (
+            delete_binds,
+            retract_late_arrival_in,
+            retract_object_in,
         )
+
+        row = conn.execute(
+            "SELECT * FROM source_heads WHERE owner_id = ? AND connection_id = ?"
+            " AND provider_id = ?",
+            (event.owner_id, event.connection_id, event.provider_id),
+        ).fetchone()
+        head = None if row is None else head_from_row(row)
+        if event.event_kind is EventKind.DELETE and event.author_handle is not None:
+            existing = conn.execute(
+                "SELECT author_handle, from_me, provider_principal FROM source_events"
+                " WHERE owner_id = ? AND connection_id = ? AND provider_id = ?"
+                " AND event_kind <> ? AND event_id <> ?",
+                (
+                    event.owner_id,
+                    event.connection_id,
+                    event.provider_id,
+                    EventKind.DELETE.value,
+                    event.event_id,
+                ),
+            ).fetchall()
+            # Revisions that exist and none is by the sender: someone else's revoke.
+            if existing and not any(
+                delete_binds(
+                    event.author_handle, r["author_handle"], r["from_me"], r["provider_principal"]
+                )
+                for r in existing
+            ):
+                conn.execute(
+                    "INSERT OR IGNORE INTO refused_deletes (owner_id, event_id, reason,"
+                    " recorded_at) VALUES (?, ?, 'delete_not_by_author', ?)",
+                    (event.owner_id, event.event_id, to_text(event.observed_at)),
+                )
+                return
+        replaces_unbound_delete = False
+        if (
+            head is not None
+            and head.event_kind is EventKind.DELETE
+            and event.event_kind is not EventKind.DELETE
+        ):
+            held = conn.execute(
+                "SELECT author_handle FROM source_events WHERE owner_id = ? AND event_id = ?",
+                (head.owner_id, head.event_id),
+            ).fetchone()
+            # A delete by someone other than this revision's author (a revoke that arrived
+            # before the message it names) does not bind it: the revision becomes the head.
+            replaces_unbound_delete = held is not None and not (
+                held["author_handle"] is None
+                or delete_binds(
+                    held["author_handle"],
+                    event.author_handle,
+                    event.from_me,
+                    event.provider_principal,
+                )
+            )
+        if head is not None and not replaces_unbound_delete and not head.yields_to(event):
+            if head.event_kind is EventKind.DELETE and event.event_kind is not EventKind.DELETE:
+                retract_late_arrival_in(conn, event, head.event_id)
+            return
+        conn.execute(
+            "INSERT INTO source_heads (owner_id, connection_id, provider_id, event_id,"
+            " event_kind, revision_authority, source_revision_at, head_seq, observed_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (owner_id, connection_id, provider_id) DO UPDATE SET"
+            " event_id = excluded.event_id, event_kind = excluded.event_kind,"
+            " revision_authority = excluded.revision_authority,"
+            " source_revision_at = excluded.source_revision_at, head_seq = excluded.head_seq,"
+            " observed_at = excluded.observed_at",
+            (
+                event.owner_id,
+                event.connection_id,
+                event.provider_id,
+                event.event_id,
+                event.event_kind.value,
+                event.revision_authority.value,
+                opt_to_text(event.source_revision_at),
+                seq,
+                to_text(event.observed_at),
+            ),
+        )
+        if event.event_kind is EventKind.DELETE:
+            try:
+                retract_object_in(conn, event)
+            except PaError as exc:
+                if exc.category is not ErrorCategory.INVALID_INPUT:
+                    raise
+                # Sync publication quarantines an `invalid_input` event and publishes the rest,
+                # which for a delete would leave the deleted text retrievable and move the cursor
+                # past it. A delete that cannot be applied must stop the publication (it rolls
+                # back and is retried), so it leaves under another category.
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE,
+                    "a provider delete could not be applied; nothing was stored",
+                ) from exc
+
+    def is_listed_forgotten(self, event: SourceEvent) -> bool:
+        """True when this revision must not be stored: the external deletion manifest lists it
+        or its connection, or the owner erased another revision of the same provider object in
+        this database. The second rule keeps a Gmail message whose label is lost and regained
+        (a new revision) from bringing erased text back, and it holds on a restored database
+        only for what the database itself still records; the manifest has no object-level key
+        yet. The same revision erased here is not matched: its tombstone is a plain duplicate. A
+        delete is never suppressed by the database-side rule."""
+        manifest = self._manifest
+        if manifest is not None and manifest.is_forgotten(
+            event.owner_id, event.connection_id, event.provider_id, event.revision
+        ):
+            return True
+        if event.event_kind is EventKind.DELETE and event.content_hash == content_hash(""):
+            # A delete only removes content, so an erased sibling must not stop it: the author's
+            # revoke of an original the owner erased still has to retract the live edit. Only an
+            # empty one: a delete that carries text is refused at intake and is treated here as
+            # the content it carries.
+            return False
+        with self._db.reader() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
+                    " AND provider_id = ? AND retention = ? AND revision <> ? LIMIT 1",
+                    (
+                        event.owner_id,
+                        event.connection_id,
+                        event.provider_id,
+                        RetentionState.ERASED.value,
+                        event.revision,
+                    ),
+                ).fetchone()
+                is not None
+            )
 
     def is_identity_forgotten(
         self, owner_id: OwnerId, connection_id: ConnectionId, provider_id: str, revision: str
@@ -273,13 +448,15 @@ class EventRepository:
         )
 
     @staticmethod
-    def _insert_event_row(conn: sqlite3.Connection, event: SourceEvent) -> None:
-        conn.execute(
+    def _insert_event_row(conn: sqlite3.Connection, event: SourceEvent) -> int:
+        """Insert the event and return its intake `seq`."""
+        cursor = conn.execute(
             "INSERT INTO source_events (event_id, owner_id, connection_id, connection_generation,"
             " provider_id, revision, revision_authority, event_kind, provider_principal,"
             " resource_id, author_handle, occurrence_key, source_created_at, source_revision_at,"
-            " anchor_json, observed_at, content_hash, body_ref, retention, origin_action_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " anchor_json, observed_at, content_hash, body_ref, retention, origin_action_id,"
+            " from_me, forwarded, quoted_message_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 event.event_id,
                 event.owner_id,
@@ -301,8 +478,14 @@ class EventRepository:
                 event.body_ref or body_ref_for(event.owner_id, event.content_hash),
                 event.retention.value,
                 event.origin_action_id,
+                int(event.from_me),
+                int(event.forwarded),
+                event.quoted_message_id,
             ),
         )
+        if cursor.lastrowid is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "event row was not stored")
+        return cursor.lastrowid
 
     def get_event(self, ctx: TrustedContext, event_id: EventId) -> SourceEvent | None:
         with self._db.reader() as conn:
@@ -344,3 +527,46 @@ class EventRepository:
                 (ctx.owner_id, event_id, RetentionState.RETAINED.value),
             ).fetchone()
         return None if row is None else row["body"]
+
+    # --- heads and retractions -------------------------------------------------------------
+
+    def get_head(
+        self, ctx: TrustedContext, connection_id: ConnectionId, provider_id: str
+    ) -> SourceHead | None:
+        """The current revision of one provider object, or None when nothing was stored."""
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM source_heads WHERE owner_id = ? AND connection_id = ?"
+                " AND provider_id = ?",
+                (ctx.owner_id, connection_id, provider_id),
+            ).fetchone()
+        return None if row is None else head_from_row(row)
+
+    def is_retracted(self, ctx: TrustedContext, event_id: EventId) -> bool:
+        """True for a revision of a deleted object: stored, never retrieved or used again."""
+        return event_id in self.retracted_ids(ctx, (event_id,))
+
+    def retracted_ids(
+        self, ctx: TrustedContext, event_ids: Sequence[EventId]
+    ) -> frozenset[EventId]:
+        """Which of `event_ids` are retracted, in one read."""
+        if not event_ids:
+            return frozenset()
+        marks = ", ".join("?" for _ in event_ids)
+        with self._db.reader() as conn:
+            rows = conn.execute(
+                "SELECT event_id FROM source_retractions WHERE owner_id = ?"  # noqa: S608 - marks holds only "?" placeholders
+                f" AND event_id IN ({marks})",
+                (ctx.owner_id, *event_ids),
+            ).fetchall()
+        return frozenset(EventId(row["event_id"]) for row in rows)
+
+    def retraction_for(
+        self, ctx: TrustedContext, delete_event_id: EventId
+    ) -> RetractionResult | None:
+        """What a stored delete retracted and did; None if the event is not one of this owner's
+        deletes."""
+        from pa.ingest.retraction import retraction_result
+
+        with self._db.reader() as conn:
+            return retraction_result(conn, ctx.owner_id, delete_event_id)

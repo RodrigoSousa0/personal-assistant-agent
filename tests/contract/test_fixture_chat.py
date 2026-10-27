@@ -235,6 +235,19 @@ def test_edit_and_delete_kinds_map_to_event_kinds(tmp_path: Path) -> None:
     assert [i.revision for i in items] == ["1", "2", "3"]
 
 
+def test_a_delete_in_a_fixture_carries_no_text_even_when_the_fixture_line_has_some(
+    tmp_path: Path,
+) -> None:
+    path = write_fixture(
+        tmp_path,
+        [message(provider_message_id="m1", revision="2", event_kind="delete", text="old words")],
+    )
+    (item,) = load_fixture(path).messages()
+    event, body = normalise(item, CONNECTION, item.sent_at)
+    assert event.event_kind is EventKind.DELETE
+    assert body == "" and event.content_hash == content_hash("")
+
+
 # --- Bad fixtures are typed errors -------------------------------------------------------------
 
 

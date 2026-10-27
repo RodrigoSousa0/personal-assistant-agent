@@ -1152,10 +1152,78 @@ class SourceEvent(Record):
     body_ref: str | None = None
     retention: RetentionState = RetentionState.RETAINED
     origin_action_id: ActionId | None = None
+    # Transport flags the adapter writes from bridge fields (AD-27 item 4). They live in columns,
+    # never in the body, so message text cannot set or spoof them. The defaults are the old
+    # behaviour: an adapter that does not know them reports "not set".
+    from_me: bool = False
+    forwarded: bool = False
+    quoted_message_id: Text | None = None
 
     @property
     def dedupe_key(self) -> tuple[str, str, str, str]:
         return (self.owner_id, self.connection_id, self.provider_id, self.revision)
+
+
+class SourceHead(Record):
+    """The current revision of one provider object (AD-27 item 6): the event that is the head,
+    its kind (a delete is a head) and the intake `seq` of the event that set it.
+
+    `yields_to` is the one ordering rule. Opaque revision tokens (ETags, `msg:<digest>`) are
+    never ordered, lexically or otherwise; only a provider timestamp or the kind can order.
+    """
+
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    provider_id: Text
+    event_id: EventId
+    event_kind: EventKind
+    revision_authority: RevisionAuthority
+    source_revision_at: UtcDatetime | None = None
+    head_seq: Annotated[StrictInt, Field(ge=1)]
+    observed_at: UtcDatetime
+
+    def yields_to(self, candidate: SourceEvent) -> bool:
+        """True when `candidate`, published after this head, becomes the head.
+
+        - `unordered`: the later publication wins (nothing can prove otherwise; documented).
+        - A chat delete is terminal: a message or edit published after a delete never replaces
+          it, whatever times it carries, because the provider already said the message is gone
+          and a late edit is an out-of-order arrival. An email is the exception: a message can
+          lose a label (a DELETE) and regain it, and Gmail history is delivered in order, so an
+          email published after the delete restores it. This is checked before any time
+          comparison so that a timestamp on the late edit cannot defeat it.
+        - Both revisions carry a provider revision time (`provider_ordered` or
+          `timestamp_ordered`): the older one never replaces the newer; a tie goes to the later
+          publication. A provider time may order revisions only when the adapter proves it is
+          set by the provider's server (Calendar's `updated`); a time the sender controls must
+          not be put in `source_revision_at`.
+        - Otherwise the order is publication order.
+        """
+        if candidate.revision_authority is RevisionAuthority.UNORDERED:
+            return True
+        if self.event_kind is EventKind.DELETE and candidate.event_kind not in (
+            EventKind.DELETE,
+            EventKind.EMAIL,
+        ):
+            return False
+        if self.source_revision_at is not None and candidate.source_revision_at is not None:
+            return candidate.source_revision_at >= self.source_revision_at
+        return True
+
+
+class RetractionResult(Record):
+    """What one provider delete did (AD-27 owner decision 2). Text and history are kept; the
+    revisions are hidden from retrieval, windows and context, the obligations citing them are
+    flagged for owner review and pending actions are cancelled. Everything carries the reason
+    `source_retracted`. A delete that finds nothing new to retract yields empty tuples."""
+
+    delete_event_id: EventId
+    provider_id: Text
+    retracted_event_ids: tuple[EventId, ...] = ()
+    flagged_obligation_ids: tuple[ObligationId, ...] = ()
+    cancelled_action_ids: tuple[ActionId, ...] = ()
+    cancelled_job_ids: tuple[JobId, ...] = ()
+    reason: Literal["source_retracted"] = "source_retracted"
 
 
 class Job(Record):
@@ -1651,7 +1719,7 @@ QuoteText = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class TriageExtraction(ModelOutput):
-    """The triage model's whole answer for one window (prompt `triage-v1.1`). Untrusted data.
+    """The triage model's whole answer for one window (prompt `triage-v1.2`). Untrusted data.
 
     Field order is the order the model writes them in; keep it. Quotes are copied words that code
     must find verbatim in the window or its lead-in, or they are dropped. Nothing here names an

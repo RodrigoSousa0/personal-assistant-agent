@@ -68,6 +68,30 @@ def add_event(store: Store, key: str, body: str) -> EventId:
     return event_id
 
 
+def add_old_schema_event(store: Store, key: str, body: str) -> EventId:
+    """An event written the way code before migration 019 wrote it, for a database that is held
+    at an older schema (the current repository also writes columns that schema lacks)."""
+    event_id = EventId(f"event_{key}")
+    digest = content_hash(body)
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+        at=NOW,
+        zone="Europe/Brussels",
+    )
+    with store.writer.transaction() as conn:
+        conn.execute("INSERT OR IGNORE INTO source_bodies VALUES (?, ?, ?)", (OWNER, digest, body))
+        conn.execute(
+            "INSERT INTO source_events (event_id, owner_id, connection_id, connection_generation,"
+            " provider_id, revision, revision_authority, event_kind, provider_principal,"
+            " resource_id, anchor_json, observed_at, content_hash, retention)"
+            " VALUES (?, ?, ?, 1, ?, 'r1', 'provider_ordered', 'message', 'principal_chunks',"
+            " 'thread', ?, ?, ?, 'retained')",
+            (event_id, OWNER, CONN, f"object_{key}", anchor.model_dump_json(), STAMP, digest),
+        )
+    return event_id
+
+
 def add_connection(store: Store) -> None:
     store.connections.register_connection(
         CTX,
@@ -235,7 +259,10 @@ def test_a_database_that_holds_events_migrates_and_then_indexes(
     monkeypatch.setattr(connection_module, "load_migrations", lambda: older)
     with open_store(path) as store:
         add_connection(store)
-        ids = [add_event(store, "a", "christmas flights to lisbon"), add_event(store, "b", "hotel")]
+        ids = [
+            add_old_schema_event(store, "a", "christmas flights to lisbon"),
+            add_old_schema_event(store, "b", "hotel"),
+        ]
         with store.db.reader() as conn:
             assert schema_version(conn) == 15
             assert not conn.execute(

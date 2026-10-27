@@ -22,7 +22,8 @@ and are staged in listing order. `getProfile` is read once per rebuild: the anch
 the page token.
 
 Label replay: history is requested with `labelAdded` and `labelRemoved` as well. A message that
-gains a selected label is fetched and staged as EMAIL (a duplicate when already stored); one that
+gains a selected label is fetched and staged as EMAIL under a new revision derived from its
+history ID (`readded:<id>`), so a re-add after a label loss replaces the DELETE head; one that
 loses a selected label is staged as a DELETE revision, which the routing slice treats as a
 retraction (the text stays for audit; it is no longer used). Label changes on a message in an
 excluded category are ignored, and so are added messages in one.
@@ -32,7 +33,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -66,6 +67,19 @@ GMAIL_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
 # the event store rejects two contents under one identity.
 REVISION_ADDED = "1"
 REVISION_DELETED = "deleted"
+# A message that gains a selected label in history gets a revision of its own, built from the
+# message's history ID at the fetch (the ID of the change that last touched it, which for a
+# re-add is the labelAdded record). Without it the re-add would repeat revision "1", a duplicate
+# of the stored original, and the DELETE head left by the label loss would never be replaced:
+# the message would stay retracted for good (D3.12). A rebuild, which lists the message as
+# currently labelled, still stages "1".
+REVISION_READDED_PREFIX = "readded:"
+# Each label loss is a DELETE revision of its own (`lost:<history ID of the read that reported
+# it>`). A second loss after a re-add must not repeat the first one's revision, which would be
+# a duplicate: no head move, no retraction, and the re-added text would stay retrievable. A
+# provider deletion (`messagesDeleted`) keeps the stable REVISION_DELETED: the message cannot
+# come back, so repeating it is harmless.
+REVISION_LOST_PREFIX = "lost:"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _SURROGATES = re.compile("[\ud800-\udfff]")
@@ -429,8 +443,20 @@ class GmailAdapter:
         stop = position.offset + SYNC_PAGE_MAX_ITEMS
         window = work[position.offset : stop]
         items = (
-            *await self._staged_added(batch, [ref for is_add, ref in window if is_add]),
-            *(self._deleted_event(batch, ref) for is_add, ref in window if not is_add),
+            *await self._staged_added(
+                batch,
+                [ref for is_add, ref, _ in window if is_add],
+                readded={ref.id for is_add, ref, gained in window if is_add and gained},
+            ),
+            *(
+                self._deleted_event(
+                    batch,
+                    ref,
+                    f"{REVISION_LOST_PREFIX}{history_id}" if via_label else REVISION_DELETED,
+                )
+                for is_add, ref, via_label in window
+                if not is_add
+            ),
         )
         if stop < len(work):
             return ProviderPage(
@@ -489,7 +515,7 @@ class GmailAdapter:
 
     def _history_work(
         self, records: Sequence[GmailHistoryRecord]
-    ) -> list[tuple[bool, GmailMessageRef]]:
+    ) -> list[tuple[bool, GmailMessageRef, bool]]:
         """The final disposition of each message in the replayed window: True fetches and stages
         it as EMAIL, False stages a DELETE revision. The last change wins, so a message added
         and then archived or deleted in the same window is never fetched. Adds come first, then
@@ -498,17 +524,17 @@ class GmailAdapter:
         A provider deletion is an erasure signal and is never dropped by the label filter. A
         label change counts only when it touches a selected label, and none counts on a message
         in an excluded category."""
-        final: dict[str, tuple[bool, GmailMessageRef]] = {}
+        final: dict[str, tuple[bool, GmailMessageRef, bool]] = {}
         for record in records:
             for ref in record.messages_added:
                 if self._added_is_wanted(ref):
-                    final[ref.id] = (True, ref)
+                    final[ref.id] = (True, ref, False)
             for ref in record.messages_deleted:
-                final[ref.id] = (False, ref)
+                final[ref.id] = (False, ref, False)
             for change in record.labels_added:
                 # An empty `label_ids` on the message means "not said": the fetch decides.
                 if self._touches_selection(change) and self._added_is_wanted(change.message):
-                    final[change.message.id] = (True, change.message)
+                    final[change.message.id] = (True, change.message, True)
             for change in record.labels_removed:
                 # Gmail reports a message with no labels left as an empty list, so empty cannot
                 # mean "not said" here: a removed selected label with the filter unmet is a loss.
@@ -518,7 +544,7 @@ class GmailAdapter:
                     and not self._in_excluded_category(ref.label_ids)
                     and not self._in_filter(ref.label_ids)
                 ):
-                    final[ref.id] = (False, ref)
+                    final[ref.id] = (False, ref, True)
         return [
             *(entry for entry in final.values() if entry[0]),
             *(entry for entry in final.values() if not entry[0]),
@@ -569,7 +595,10 @@ class GmailAdapter:
         return fetched
 
     async def _staged_added(
-        self, batch: SyncBatch, refs: Sequence[GmailMessageRef]
+        self,
+        batch: SyncBatch,
+        refs: Sequence[GmailMessageRef],
+        readded: Collection[str] = frozenset(),
     ) -> tuple[StagedEvent, ...]:
         staged: list[StagedEvent] = []
         for ref, message in zip(refs, await self._fetch_all(refs), strict=True):
@@ -584,7 +613,12 @@ class GmailAdapter:
             if message.id != ref.id:
                 raise _invalid("message id")  # the provider answered for another message
             try:
-                staged.append(self._added_event(batch, message))
+                revision = (
+                    REVISION_READDED_PREFIX + _check_history_id(message.history_id)
+                    if message.id in readded
+                    else REVISION_ADDED
+                )
+                staged.append(self._added_event(batch, message, revision))
             except PaError:
                 raise
             except (ValueError, TypeError, OverflowError) as exc:
@@ -593,7 +627,9 @@ class GmailAdapter:
                 raise _invalid("message") from exc
         return tuple(staged)
 
-    def _added_event(self, batch: SyncBatch, message: GmailMessage) -> StagedEvent:
+    def _added_event(
+        self, batch: SyncBatch, message: GmailMessage, revision: str = REVISION_ADDED
+    ) -> StagedEvent:
         _check_id(message.id, "message id")
         _check_id(message.thread_id, "thread id")
         text = message_text(message.subject, message.body)
@@ -602,7 +638,7 @@ class GmailAdapter:
             event=self._event(
                 batch,
                 provider_id=message.id,
-                revision=REVISION_ADDED,
+                revision=revision,
                 kind=EventKind.EMAIL,
                 thread_id=message.thread_id,
                 author=self._author(message),
@@ -622,12 +658,14 @@ class GmailAdapter:
             return address if "SENT" in message.label_ids else None
         return address
 
-    def _deleted_event(self, batch: SyncBatch, ref: GmailMessageRef) -> StagedEvent:
+    def _deleted_event(
+        self, batch: SyncBatch, ref: GmailMessageRef, revision: str = REVISION_DELETED
+    ) -> StagedEvent:
         return StagedEvent(
             event=self._event(
                 batch,
                 provider_id=ref.id,
-                revision=REVISION_DELETED,
+                revision=revision,
                 kind=EventKind.DELETE,
                 thread_id=ref.thread_id,
                 author=None,

@@ -73,7 +73,9 @@ def validate_evidence(
             " FROM source_events e"
             " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
             " LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
-            " WHERE e.owner_id=? AND e.event_id=?",
+            " WHERE e.owner_id=? AND e.event_id=?"
+            " AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+            " WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)",
             (ctx.owner_id, ref.source_event_id),
         ).fetchone()
         if (
@@ -99,7 +101,9 @@ def validate_evidence(
         " FROM source_events e"
         " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
         " LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
-        " WHERE e.owner_id=? AND e.event_id=?",
+        " WHERE e.owner_id=? AND e.event_id=?"
+        " AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+        " WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)",
         (ctx.owner_id, ref.source_event_id),
     ).fetchone()
     if row is None or row["retention"] != RetentionState.RETAINED.value or row["body"] is None:

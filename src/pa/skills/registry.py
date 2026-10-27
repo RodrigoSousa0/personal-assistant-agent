@@ -175,7 +175,9 @@ def store_version_in(
         raise PaError(ErrorCategory.INVALID_INPUT, "every trace event must be a support event")
     for event_id in support:
         retained = conn.execute(
-            "SELECT 1 FROM source_events WHERE owner_id = ? AND event_id = ? AND retention = ?",
+            "SELECT 1 FROM source_events WHERE owner_id = ? AND event_id = ? AND retention = ?"
+            " AND NOT EXISTS (SELECT 1 FROM source_retractions r WHERE"
+            " r.owner_id = source_events.owner_id AND r.event_id = source_events.event_id)",
             (ctx.owner_id, event_id, "retained"),
         ).fetchone()
         if retained is None:

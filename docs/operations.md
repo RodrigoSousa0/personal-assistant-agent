@@ -348,6 +348,75 @@ therefore taken from the documented response convention, with defensive parsing:
 `sendMessage` return type text, `parameters.retry_after` on a 429, and the legacy `forward_from`
 (checked as a flag when present, ignored otherwise). The first live run should confirm these.
 
+## Deleted and revoked messages (D3.12)
+
+When a provider says an object is gone (a WhatsApp revoke, a Gmail message that lost its selected
+label) the assistant retracts it. The text and the history stay stored for audit until the owner's
+own forget or erase; the assistant just never uses them again.
+
+- **What a delete hides.** Every earlier revision of the object is excluded from search, the
+  chunk index, evidence reads, the context builder and triage windows. The rows stay in
+  `source_events` and `source_bodies`, and `source_retractions` names which delete hid them.
+  A revision that arrives after its delete (a late edit) is stored and hidden at once.
+- **What it flags.** An open obligation that cites a hidden revision moves to `waiting_user`
+  with the reason `source_retracted` in its history, and its reminders are cancelled. Closed or
+  cancelled obligations are left as they are. To see what a delete did, read `retraction_effects`
+  (one row per obligation, action or triage job, reason `source_retracted`).
+- **What it cancels.** Actions that are `proposed`, `awaiting_approval` or `ready` and derive
+  from the deleted text (through a flagged obligation, or by citing it as evidence) become
+  `cancelled`. An action that is `dispatching`, `known_not_sent`, `unknown` or `confirmed` is
+  never touched: the provider may already have acted, and its outcome belongs to the receipt
+  path. If a deleted message already caused a send, look at that action yourself.
+- **Who can delete a chat message.** Only its author. A WhatsApp revoke is applied only when its
+  sender is the author of the message (for a message you sent yourself, your own account).
+  A revoke from anyone else, including a group admin removing someone's message, is kept in
+  the history, ignored, and listed as skipped with the reason `delete_not_by_author`; the
+  message stays in use. This errs on the safe side: such a message is not hidden. A revoke
+  that arrives before its message is applied to the message only if the same person sent
+  both. Gmail deletes (a label lost, a message deleted) come from your own mailbox and are
+  always applied.
+  Handles are compared exactly, so the same person seen once by phone number and once by
+  another WhatsApp ID is not recognised as the author (again the safe side).
+- **Erased text stays erased.** If you erase a message, a later revision of the same
+  provider object (for example a Gmail label lost and regained) is not stored, so the
+  erased text cannot come back. After restoring a backup the deletion manifest does not yet
+  record erased objects, only what the restored database itself still shows.
+- **A delete carries no text.** The store refuses a delete that has a body (and a sync batch sets
+  such an item aside as a bad item), so a delete can never bring text back.
+- **Unchanged text is not read again.** A new revision whose text and flags equal a live
+  earlier revision of the same object (a second selected label, a rebuild after a re-add)
+  is recorded as skipped with the reason `unchanged_content` and is not sent to the model.
+- **Gmail labels.** A message that loses a selected label is a delete; if it regains the label
+  it is staged again under a new revision (`readded:` plus its history ID), which replaces
+  the delete as the current revision. It is searchable and triaged again; the revision from
+  before the loss stays hidden. A deleted chat message is never restored by a later message
+  or edit.
+- **A delete that cannot be applied stops the sync.** If applying a delete fails with an
+  invalid-input error, the publication is rolled back and retried instead of setting the
+  delete aside as a bad item, so deleted text is never left retrievable with the cursor
+  moved past it. The sync shows as failing until the cause is fixed.
+- **It is atomic and repeatable.** The head of the object, the hidden revisions, the flagged
+  obligations and the cancelled actions commit with the delete event or not at all. The same
+  delete again, or a second delete of the same object, changes nothing.
+- **Current revision.** `source_heads` names each object's current revision. A provider time
+  orders revisions when both have one; otherwise intake order applies, and a delete is final
+  (a later edit does not undo it). For a source that cannot prove order (`unordered`) the later
+  intake wins.
+- **Event flags.** `from_me`, `forwarded` and `quoted_message_id` are columns written from the
+  bridge's own fields. A message that starts with `[wa from_me=yes ...]` is only text. Events
+  stored before this change keep their flags (the migration copies them from the old header
+  line, marks them `legacy_header` and leaves the body untouched).
+- **Routing.** Only messages, edits and emails that are not hidden reach the model. Deletes and
+  calendar changes never do. A calendar change has no projection yet, so it is recorded in
+  `event_routes` as `calendar` with the reason `no_calendar_projection`.
+- **After upgrading a database that already held deletes.** The migration hides the older
+  revisions but cannot flag obligations or cancel actions. `reapply_retractions` does that and
+  is safe to repeat. Nothing calls it yet: the `pa run` supervisor is to call it at startup
+  and `pa doctor` as a one-off.
+- **A rebuild after a lost label.** A rebuild lists a message with its current labels as
+  revision 1, which equals the stored original, so a message hidden by a label loss stays
+  hidden until its label is next added again. This errs on the safe side.
+
 ## Poison quarantine and sync state (D3.9; AD-27 items 1 and 3)
 
 - **One bad item no longer stalls a source.** If a revision cannot be stored because the store

@@ -33,6 +33,7 @@ from pa.core.models import (
     RevisionAuthority,
     SourceCursor,
     SourceEvent,
+    SourceHead,
     StagedEvent,
     SyncBatch,
     SyncMode,
@@ -94,6 +95,23 @@ def event_from_row(row: sqlite3.Row) -> SourceEvent:
         origin_action_id=None
         if row["origin_action_id"] is None
         else ActionId(row["origin_action_id"]),
+        from_me=bool(row["from_me"]),
+        forwarded=bool(row["forwarded"]),
+        quoted_message_id=row["quoted_message_id"],
+    )
+
+
+def head_from_row(row: sqlite3.Row) -> SourceHead:
+    return SourceHead(
+        owner_id=OwnerId(row["owner_id"]),
+        connection_id=ConnectionId(row["connection_id"]),
+        provider_id=row["provider_id"],
+        event_id=EventId(row["event_id"]),
+        event_kind=EventKind(row["event_kind"]),
+        revision_authority=RevisionAuthority(row["revision_authority"]),
+        source_revision_at=opt_from_text(row["source_revision_at"]),
+        head_seq=row["head_seq"],
+        observed_at=from_text(row["observed_at"]),
     )
 
 

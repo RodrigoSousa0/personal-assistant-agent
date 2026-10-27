@@ -75,11 +75,15 @@ HEADER_WEIGHT = 0.5
 BM25_K1 = 1.2
 BM25_B = 0.75
 _CHAT_LABEL_HEX = 8
+RETRACTED_EVENT = (
+    "NOT EXISTS (SELECT 1 FROM source_retractions r "
+    "WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)"
+)
 
 _ELIGIBLE_EVENT = (
     "e.retention='retained' AND k.state='active' AND k.generation=e.connection_generation "
     "AND k.provider_principal=e.provider_principal AND e.provider_id NOT GLOB ? "
-    "AND e.event_kind<>'delete'"
+    "AND e.event_kind<>'delete' AND " + RETRACTED_EVENT
 )
 _JOINS = (
     "LEFT JOIN source_events e ON e.owner_id=c.owner_id AND e.event_id=c.event_id "
@@ -241,11 +245,11 @@ def _chat_label(event: SourceEvent) -> str:
     return f"chat {digest[:_CHAT_LABEL_HEX]}"
 
 
-def _role(event: SourceEvent, from_me: bool | None) -> AuthorRole:
-    """From trusted fields only: the adapter's flags header, then the author handle against the
-    connection's principal. Text never decides it."""
-    if from_me is not None:
-        return AuthorRole.OWNER if from_me else AuthorRole.CONTACT
+def _role(event: SourceEvent) -> AuthorRole:
+    """From trusted fields only: the adapter's `from_me` column, then the author handle against
+    the connection's principal. Text never decides it."""
+    if event.from_me:
+        return AuthorRole.OWNER
     if event.author_handle is None:
         return AuthorRole.UNKNOWN
     return (
@@ -283,14 +287,15 @@ def _personal_drafts(row: sqlite3.Row) -> list[_Draft]:
     if content_hash(body) != event.content_hash:
         return []
     provider: str = row["provider"]
-    text, offset, from_me = body, 0, None
-    if provider == WHATSAPP_PROVIDER:
-        # The adapter's flags line is metadata, never searchable text; only the message is.
+    text, offset = body, 0
+    if provider == WHATSAPP_PROVIDER and row["legacy_header"]:
+        # Only an event stored before migration 019 starts with the adapter's flags line, which
+        # is metadata and never searchable text. A newer body is the message verbatim, even when
+        # it begins with header-looking text; its flags are the columns.
         split = split_message_header(body, provider=provider)
         if split is not None:
-            header, text = split
+            _, text = split
             offset = len(body) - len(text)
-            from_me = header.from_me
     anchor = event.anchor
     subject: str | None = None
     extra: tuple[ScanFlag, ...] = ()
@@ -309,7 +314,7 @@ def _personal_drafts(row: sqlite3.Row) -> list[_Draft]:
         source_kind=kind,
         label=label,
         subject=subject,
-        role=_role(event, from_me),
+        role=_role(event),
         day=anchor.local_date(),
         zone=anchor.zone,
     )
@@ -523,6 +528,7 @@ def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
     ]
     personal = [
         "e.retention='retained'",
+        RETRACTED_EVENT,
         "k.state='active'",
         "k.generation=c.connection_generation",
         "e.connection_generation=c.connection_generation",

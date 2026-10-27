@@ -3,6 +3,12 @@
 Intake and job creation are separate transactions (H-15): `record_source_event` never makes a
 job, and `materialize_jobs` turns events past the owner's watermark into jobs, bounded by a
 capacity, moving the watermark in the same transaction as the jobs it covers.
+
+Routing by kind (AD-27 item 5, H-6): only a message, edit or email that is not retracted gets a
+triage job, so the model never sees a delete, a calendar change or a revision of a deleted
+object. A delete was retracted when it was recorded (`pa.ingest.retraction`); a calendar change
+has no projection to hand it to yet. Every other event is still passed by the watermark, and
+`event_routes` records where it went and why.
 """
 
 from __future__ import annotations
@@ -13,13 +19,27 @@ from datetime import datetime, timedelta
 
 from pa.core.canonical import stable_key
 from pa.core.ids import JobId, new_id
-from pa.core.models import ConnectionState, Job, JobKind, JobState, TrustedContext
+from pa.core.models import (
+    ConnectionState,
+    EventKind,
+    Job,
+    JobKind,
+    JobState,
+    TrustedContext,
+)
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import job_from_row, to_text
 from pa.db.connection import Database
 
 DEFAULT_CAPACITY = 1000
 _FINISHING = frozenset({JobState.SUCCEEDED, JobState.FAILED})
+# The kinds a model may read. Everything else is routed without a job.
+_TRIAGE_KINDS = frozenset({EventKind.MESSAGE.value, EventKind.EDIT.value, EventKind.EMAIL.value})
+ROUTE_REASON_RETRACTED = "retracted"
+ROUTE_REASON_DELETE = "retracted_at_intake"
+ROUTE_REASON_CALENDAR = "no_calendar_projection"
+ROUTE_REASON_REFUSED_DELETE = "delete_not_by_author"
+ROUTE_REASON_UNCHANGED = "unchanged_content"
 
 
 class JobRepository:
@@ -32,6 +52,11 @@ class JobRepository:
         self, ctx: TrustedContext, now: datetime, capacity: int = DEFAULT_CAPACITY
     ) -> tuple[Job, ...]:
         """Create triage jobs, in intake order, for events past the owner's watermark.
+
+        Only `message`, `edit` and `email` events that are not retracted get a job. A `delete`
+        was already retracted at intake; a `calendar_change` is a no-op route until a calendar
+        projection exists (reported as a gap). Neither calls a model. The watermark passes every
+        event, and `event_routes` keeps the route and the reason.
 
         Stops when the owner has `capacity` pending-or-leased jobs, so a burst of intake waits
         as events, not as an unbounded queue. An event whose connection moved on since intake
@@ -50,9 +75,22 @@ class JobRepository:
             if room <= 0:
                 return ()
             events = conn.execute(
-                "SELECT e.seq, e.event_id, e.connection_id, e.connection_generation,"
-                " e.provider_id, e.revision, c.state AS conn_state,"
-                " c.generation AS conn_generation"
+                "SELECT e.seq, e.event_id, e.event_kind, e.connection_id,"
+                " e.connection_generation, e.provider_id, e.revision, c.state AS conn_state,"
+                " c.generation AS conn_generation, EXISTS (SELECT 1 FROM source_retractions r"
+                " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id) AS retracted,"
+                " EXISTS (SELECT 1 FROM refused_deletes f WHERE f.owner_id = e.owner_id"
+                " AND f.event_id = e.event_id) AS refused,"
+                # The same text and flags as a live earlier revision of the object: nothing for the
+                # model to read again (a second selected label, a rebuild after a re-add).
+                " EXISTS (SELECT 1 FROM source_events p WHERE p.owner_id = e.owner_id"
+                " AND p.connection_id = e.connection_id AND p.provider_id = e.provider_id"
+                " AND p.seq < e.seq AND p.event_kind <> 'delete'"
+                " AND p.content_hash = e.content_hash AND p.from_me = e.from_me"
+                " AND p.forwarded = e.forwarded"
+                " AND p.quoted_message_id IS e.quoted_message_id"
+                " AND NOT EXISTS (SELECT 1 FROM source_retractions q WHERE q.owner_id = p.owner_id"
+                " AND q.event_id = p.event_id)) AS unchanged"
                 " FROM source_events e JOIN connections c"
                 " ON c.owner_id = e.owner_id AND c.connection_id = e.connection_id"
                 " WHERE e.owner_id = ? AND e.seq > ?"
@@ -63,6 +101,14 @@ class JobRepository:
                 return ()
             created: list[Job] = []
             for ev in events:
+                route, reason = self._route(ev)
+                conn.execute(
+                    "INSERT OR IGNORE INTO event_routes (owner_id, event_id, route, reason,"
+                    " routed_at) VALUES (?, ?, ?, ?, ?)",
+                    (ctx.owner_id, ev["event_id"], route, reason, stamp),
+                )
+                if route != "triage":
+                    continue
                 runnable = (
                     ev["conn_state"] == ConnectionState.ACTIVE.value
                     and ev["conn_generation"] == ev["connection_generation"]
@@ -94,6 +140,22 @@ class JobRepository:
                 (ctx.owner_id, events[-1]["seq"], stamp),
             )
         return tuple(created)
+
+    @staticmethod
+    def _route(event: sqlite3.Row) -> tuple[str, str | None]:
+        """(route, reason) for one event row, from stored facts only."""
+        kind = event["event_kind"]
+        if kind == EventKind.DELETE.value:
+            if event["refused"]:
+                return "skipped", ROUTE_REASON_REFUSED_DELETE
+            return "retraction", ROUTE_REASON_DELETE
+        if kind == EventKind.CALENDAR_CHANGE.value:
+            return "calendar", ROUTE_REASON_CALENDAR
+        if kind in _TRIAGE_KINDS and event["retracted"]:
+            return "skipped", ROUTE_REASON_RETRACTED
+        if kind in _TRIAGE_KINDS and event["unchanged"]:
+            return "skipped", ROUTE_REASON_UNCHANGED
+        return "triage", None
 
     @staticmethod
     def insert_job(conn: sqlite3.Connection, job: Job) -> bool:

@@ -888,3 +888,15 @@ def test_a_worker_needs_standing_consent_to_activate_or_roll_back(world: World) 
     assert world.registry.active_version(owner, SKILL) == "2"
     _move(world, worker, "1", "", rollback=True)
     assert world.registry.active_version(owner, SKILL) == "1"
+
+
+def test_a_version_cannot_cite_a_retracted_support_event(world: World) -> None:
+    world.enable(OWNER_A)
+    ref = world.event(OWNER_A, "retracted_trace")
+    manifest = world.manifest(OWNER_A, trace=(ref.source_event_id,))
+    world.retract(OWNER_A, ref.source_event_id)
+    with pytest.raises(PaError, match="source_unavailable"):
+        world.registry.store_version(
+            fixture_ctx(OWNER_A), manifest, BASE_BODY, support_event_ids=(ref.source_event_id,)
+        )
+    assert world.registry.list_versions(fixture_ctx(OWNER_A)) == ()
