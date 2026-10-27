@@ -18,11 +18,14 @@ from pa.core.canonical import canonical_json, payload_hash
 from pa.core.clock import Clock
 from pa.core.ids import OwnerId
 from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext
-from pa.core.results import ErrorCategory, PaError
+from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.codec import from_text, opt_from_text, to_text
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 from pa.workflows.model import (
+    LadderOutcomeKind,
+    LadderRecord,
+    Rung,
     Workflow,
     WorkflowRole,
     WorkflowRunResult,
@@ -30,6 +33,7 @@ from pa.workflows.model import (
     parse_workflow,
     validate_workflow,
 )
+from pa.workflows.trace import DiscoveryRecord
 
 _TRUSTED = frozenset(
     {TrustedChannel.WORKER, TrustedChannel.OWNER_CHAT, TrustedChannel.CLI, TrustedChannel.FIXTURE}
@@ -66,6 +70,32 @@ class StoredRun:
     drift_steps: int
     model_calls: int
     step_outcomes_json: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredDiscovery:
+    """One stored discovery trace. `steps_json` and `hosts_json` are content-free."""
+
+    trace_id: str
+    site_key: str
+    task_family: str
+    host: str
+    route_kind: str | None
+    outcome: str
+    failure_category: str | None
+    trace_hash: str | None
+    steps_json: str
+    hosts_json: str
+    request_count: int
+    non_get_requests: int
+    locators_flagged: int
+    labeller_calls: int
+    input_tokens: int
+    output_tokens: int
+    elapsed_ms: int
+    candidate_workflow_id: str | None
+    candidate_version: int | None
+    candidate_hash: str | None
 
 
 class WorkflowStore:
@@ -131,10 +161,22 @@ class WorkflowStore:
                 raise PaError(ErrorCategory.VERIFIER_FAILED, "approval names a different payload")
             if stored.state is not WorkflowState.CANDIDATE:
                 raise PaError(ErrorCategory.STALE_REVISION, "only a candidate can be approved")
+            newest = conn.execute(
+                "SELECT max(version) FROM workflows WHERE owner_id = ? AND workflow_id = ?"
+                " AND approved_at IS NOT NULL",
+                (ctx.owner_id, workflow_id),
+            ).fetchone()[0]
+            if newest is not None and version < newest:
+                # Approving an older candidate would roll the workflow back past a version the
+                # owner already approved; a rollback is a new candidate, not a stale approval.
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, "a newer version of this workflow was approved"
+                )
             conn.execute(
                 "UPDATE workflows SET state = 'retired', retired_at = ? WHERE owner_id = ?"
-                " AND workflow_id = ? AND state = 'approved'",
-                (now, ctx.owner_id, workflow_id),
+                " AND workflow_id = ? AND (state = 'approved' OR (state = 'candidate'"
+                " AND version < ?))",
+                (now, ctx.owner_id, workflow_id, version),
             )
             conn.execute(
                 "UPDATE workflows SET state = 'approved', approved_at = ? WHERE owner_id = ?"
@@ -275,6 +317,150 @@ class WorkflowStore:
             for row in rows
         )
 
+    def list_versions(self, ctx: TrustedContext) -> tuple[StoredWorkflow, ...]:
+        """Every version this owner has, workflows and fragments, by id and version."""
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflows WHERE owner_id = ? ORDER BY workflow_id, version",
+                (ctx.owner_id,),
+            ).fetchall()
+        return tuple(_load(row) for row in rows)
+
+    # --- discovery traces and ladder records (D5.6b) -------------------------------------------
+
+    def record_discovery(self, ctx: TrustedContext, record: DiscoveryRecord) -> None:
+        """Store the content-free trace of one discovery. A trace never changes."""
+        _require_trusted(ctx)
+        trace = record.trace
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO workflow_discovery_traces (owner_id, trace_id, site_key, task_family,"
+                " host, route_kind, outcome, failure_category, trace_hash, steps_json, hosts_json,"
+                " request_count, non_get_requests, locators_flagged, labeller_calls, input_tokens,"
+                " output_tokens, elapsed_ms, candidate_workflow_id, candidate_version,"
+                " candidate_hash,"
+                " started_at, finished_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    record.trace_id,
+                    trace.site_key,
+                    trace.task_family,
+                    trace.host,
+                    trace.route_kind,
+                    record.outcome,
+                    record.failure.category.value if record.failure else None,
+                    None if record.failure else trace.trace_hash,
+                    canonical_json(trace.steps).decode("utf-8"),
+                    canonical_json(trace.hosts_contacted).decode("utf-8"),
+                    trace.request_count,
+                    trace.non_get_requests,
+                    trace.locators_flagged,
+                    record.labeller_calls,
+                    record.input_tokens,
+                    record.output_tokens,
+                    record.elapsed_ms,
+                    record.candidate_workflow_id,
+                    record.candidate_version,
+                    record.candidate_hash,
+                    to_text(record.started_at),
+                    to_text(record.finished_at),
+                ),
+            )
+
+    def discoveries(
+        self, ctx: TrustedContext, site_key: str | None = None
+    ) -> tuple[StoredDiscovery, ...]:
+        _require_trusted(ctx)
+        sql = "SELECT * FROM workflow_discovery_traces WHERE owner_id = ?"
+        args: list[str] = [ctx.owner_id]
+        if site_key is not None:
+            sql += " AND site_key = ?"
+            args.append(site_key)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(sql + " ORDER BY started_at, rowid", args).fetchall()
+        return tuple(
+            StoredDiscovery(**{name: row[name] for name in StoredDiscovery.__slots__})
+            for row in rows
+        )
+
+    def record_ladder(self, ctx: TrustedContext, record: LadderRecord) -> None:
+        """Store the cost line of one request. It never changes."""
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO workflow_ladder_requests (owner_id, request_id, task_family, site_key,"
+                " phrase_hash, phrase_length, search_hash, rungs_tried, final_rung, outcome,"
+                " failure_category, workflow_id, workflow_version, candidate_workflow_id,"
+                " candidate_version, candidate_hash, derived_from_id, derived_from_version,"
+                " model_calls, input_tokens, output_tokens,"
+                " elapsed_ms, records_returned, started_at, finished_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                " ?, ?)",
+                (
+                    ctx.owner_id,
+                    record.request_id,
+                    record.task_family,
+                    record.site_key,
+                    record.phrase_hash,
+                    record.phrase_length,
+                    record.search_hash,
+                    ",".join(rung.value for rung in record.rungs_tried),
+                    record.final_rung.value,
+                    record.outcome.value,
+                    record.failure.category.value if record.failure else None,
+                    record.workflow_id,
+                    record.workflow_version,
+                    record.candidate_workflow_id,
+                    record.candidate_version,
+                    record.candidate_hash,
+                    record.derived_from_id,
+                    record.derived_from_version,
+                    record.model_calls,
+                    record.input_tokens,
+                    record.output_tokens,
+                    record.elapsed_ms,
+                    record.records_returned,
+                    to_text(record.started_at),
+                    to_text(record.finished_at),
+                ),
+            )
+
+    def origin(self, ctx: TrustedContext, workflow_id: str, version: int) -> str | None:
+        """Where a version came from, for the approval page: a rung 2 re-parameterisation (with
+        its source), or a discovery. None for a hand-authored or older version."""
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            derived = conn.execute(
+                "SELECT derived_from_id, derived_from_version FROM workflow_ladder_requests"
+                " WHERE owner_id = ? AND candidate_workflow_id = ? AND candidate_version = ?"
+                " AND derived_from_id IS NOT NULL ORDER BY started_at, rowid LIMIT 1",
+                (ctx.owner_id, workflow_id, version),
+            ).fetchone()
+            if derived is not None:
+                return (
+                    f"reparameterised from {derived[0]} version {derived[1]}, "
+                    "not yet tested on this site"
+                )
+            traced = conn.execute(
+                "SELECT trace_id FROM workflow_discovery_traces WHERE owner_id = ?"
+                " AND candidate_workflow_id = ? AND candidate_version = ?"
+                " ORDER BY started_at, rowid LIMIT 1",
+                (ctx.owner_id, workflow_id, version),
+            ).fetchone()
+        return None if traced is None else f"found by discovery (trace {traced[0]})"
+
+    def ladder_requests(self, ctx: TrustedContext) -> tuple[LadderRecord, ...]:
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflow_ladder_requests WHERE owner_id = ?"
+                " ORDER BY started_at, rowid",
+                (ctx.owner_id,),
+            ).fetchall()
+        return tuple(_ladder_from_row(row) for row in rows)
+
     @staticmethod
     def _row_in(
         conn: sqlite3.Connection, owner_id: OwnerId, workflow_id: str, version: int
@@ -308,4 +494,40 @@ def _load(row: sqlite3.Row) -> StoredWorkflow:
         created_at=from_text(row["created_at"]),
         approved_at=opt_from_text(row["approved_at"]),
         retired_at=opt_from_text(row["retired_at"]),
+    )
+
+
+def _ladder_from_row(row: sqlite3.Row) -> LadderRecord:
+    failure = (
+        None
+        if row["failure_category"] is None
+        else Failure(
+            category=ErrorCategory(row["failure_category"]), message="recorded failure category"
+        )
+    )
+    return LadderRecord(
+        request_id=row["request_id"],
+        task_family=row["task_family"],
+        site_key=row["site_key"],
+        phrase_hash=row["phrase_hash"],
+        phrase_length=row["phrase_length"],
+        search_hash=row["search_hash"],
+        rungs_tried=tuple(Rung(name) for name in row["rungs_tried"].split(",")),
+        final_rung=Rung(row["final_rung"]),
+        outcome=LadderOutcomeKind(row["outcome"]),
+        failure=failure,
+        workflow_id=row["workflow_id"],
+        workflow_version=row["workflow_version"],
+        candidate_workflow_id=row["candidate_workflow_id"],
+        candidate_version=row["candidate_version"],
+        candidate_hash=row["candidate_hash"],
+        derived_from_id=row["derived_from_id"],
+        derived_from_version=row["derived_from_version"],
+        model_calls=row["model_calls"],
+        input_tokens=row["input_tokens"],
+        output_tokens=row["output_tokens"],
+        elapsed_ms=row["elapsed_ms"],
+        records_returned=row["records_returned"],
+        started_at=from_text(row["started_at"]),
+        finished_at=from_text(row["finished_at"]),
     )

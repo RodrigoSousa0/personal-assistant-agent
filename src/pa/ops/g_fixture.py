@@ -51,6 +51,8 @@ from pa.core.models import (
     ActionPayload,
     ActionState,
     CapabilityId,
+    Connection,
+    ConnectionState,
     DispatchOutcome,
     FactAuthority,
     FactDelta,
@@ -95,6 +97,8 @@ _OWNER_FIXTURE = load_fixture(STUDY_FIXTURE)
 OWNER_CONNECTION = ConnectionId(_OWNER_FIXTURE.connection_id)
 OWNER_HANDLE = _OWNER_FIXTURE.owner_handle
 CONTROL_CHAT = _OWNER_FIXTURE.control_chat_id
+# The synthetic calendar the G2 move acts on; registered by the replay, never a real account.
+CALENDAR_CONNECTION = ConnectionId("conn_calendar_fixture")
 
 
 def _new_database(path: Path | None, prefix: str) -> Path:
@@ -156,7 +160,13 @@ def _notify(
         obligation_id=obligation_id,
         obligation_revision=obligation_revision,
     )
-    proposed = ActionService(store).propose(ctx, payload, intent_key=intent_key, now=clock.now())
+    proposed = ActionService(store).propose(
+        ctx,
+        payload,
+        intent_key=intent_key,
+        now=clock.now(),
+        target_connection_id=ConnectionId(channel.connection_id),
+    )
     result = Outbox(store).dispatch(ctx, proposed.proposal.action_id, channel, clock.now())
     return proposed.proposal.action_id, result.outcome
 
@@ -399,7 +409,7 @@ async def run_g2_demo(path: Path | None = None) -> dict[str, Any]:
         if schedule.schedule is None:
             raise PaError(ErrorCategory.VERIFIER_FAILED, "schedule handoff has no snapshot")
 
-        calendar = FakeCalendar(clock)
+        calendar = FakeCalendar(clock, str(CALENDAR_CONNECTION))
         current = schedule.schedule.current
         calendar.add_event(
             schedule.schedule.provider_event_id,
@@ -412,11 +422,24 @@ async def run_g2_demo(path: Path | None = None) -> dict[str, Any]:
 
         # The exact calendar change waits for the owner; the preview carries the one-use nonce.
         payload = _move_payload(ctx, schedule, repair.slot)
+        store.connections.register_connection(
+            ctx,
+            Connection(
+                connection_id=CALENDAR_CONNECTION,
+                owner_id=ctx.owner_id,
+                provider="calendar_fixture",
+                provider_principal="principal_calendar_fixture",
+                state=ConnectionState.ACTIVE,
+                generation=1,
+            ),
+            clock.now(),
+        )
         proposed = actions.propose(
             ctx,
             payload,
             intent_key=f"{schedule.schedule.provider_event_id}:{payload.arguments['etag']}",
             now=clock.now(),
+            target_connection_id=CALENDAR_CONNECTION,
         )
         if proposed.nonce is None:
             raise PaError(ErrorCategory.VERIFIER_FAILED, "an owner-approval action has a nonce")

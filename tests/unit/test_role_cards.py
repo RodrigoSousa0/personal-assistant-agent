@@ -10,6 +10,7 @@ from pa.agents.roles import ORCHESTRATOR, ROLE_CARDS, SPECIALIST, RoleCard, Role
 from pa.core.models import EpisodeBudget
 from pa.ingest import triage_prompt
 from pa.skills import learning
+from pa.workflows import distill
 
 
 def test_every_role_has_exactly_one_card() -> None:
@@ -45,6 +46,20 @@ def test_nested_roles_fit_one_episode_together() -> None:
 def test_prompt_versions_match_the_text_owners() -> None:
     assert ROLE_CARDS[RoleName.TRIAGE].prompt_version == triage_prompt.PROMPT_VERSION
     assert ROLE_CARDS[RoleName.SKILL_AUTHOR].prompt_version == learning.PROMPT_VERSION
+    assert ROLE_CARDS[RoleName.LABELLER].prompt_version == distill.PROMPT_VERSION
     # runtime.py owns the orchestrator and specialist text; it is versioned through the cards.
     assert runtime.ORCHESTRATOR is ORCHESTRATOR
     assert runtime.SPECIALIST is SPECIALIST
+
+
+def test_the_labeller_is_tool_free_makes_one_call_and_has_a_small_output_budget() -> None:
+    card = ROLE_CARDS[RoleName.LABELLER]
+    assert card is distill.LABELLER
+    assert card.tool_calls_limit == 0 and card.request_limit == 1 and card.thinking is False
+    assert card.max_output_tokens < ROLE_CARDS[RoleName.TRIAGE].max_output_tokens
+    assert distill.LABELLER_BUDGET.output_tokens == card.max_output_tokens
+    # Three labeller calls are all a discovery may spend of the episode's eight.
+    assert (
+        distill.MAX_LABELLER_CALLS * card.request_limit
+        <= EpisodeBudget.model_fields["max_calls"].default
+    )

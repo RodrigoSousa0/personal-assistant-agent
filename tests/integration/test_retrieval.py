@@ -467,8 +467,16 @@ def test_rebuild_is_owned_transactional_and_survives_restart(world: World) -> No
 def test_forget_reactivation_rebuild_never_resurrects_old_generation(world: World) -> None:
     old = world.source("old")
     service = retriever(world)
-    for state in (ConnectionState.FORGOTTEN, ConnectionState.ACTIVE):
-        world.store.connections.set_connection_state(context(), CID, state, T0)
+    world.store.connections.set_connection_state(context(), CID, ConnectionState.FORGOTTEN, T0)
+    with pytest.raises(PaError) as refused:  # forgotten is terminal (D2.9)
+        world.store.connections.set_connection_state(context(), CID, ConnectionState.ACTIVE, T0)
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+    # The index must still never resurrect data from a database reactivated in SQL.
+    with world.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE connections SET state='active', generation=generation+1 WHERE connection_id=?",
+            (CID,),
+        )
     service.rebuild(context())
     assert service.search(context(), world.query()).excerpts == ()
     assert service.read(

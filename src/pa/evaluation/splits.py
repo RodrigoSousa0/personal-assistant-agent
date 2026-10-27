@@ -244,3 +244,159 @@ def _final_rules(final: list[CaseManifest], gold_by_id: dict[str, CaseGold]) -> 
             f"expected at least {FINAL_LATENT_MIN_NON_TRAVEL_WORKFLOWS}"
         )
     return problems
+
+
+# --- Per-split completeness and namespaces (D8.5a, additive) -------------------------------------
+
+# One short token per split. Every identity a split owns (case, family, group, world, source IDs,
+# handles) carries its own token as a delimited component and no other split's token, so two
+# splits can never share an identity by construction (plan 15.1, 24.8). No token is a prefix of
+# another, so "starts with" checks cannot confuse them.
+SPLIT_NAMESPACE: dict[Split, str] = {
+    Split.DEVELOPMENT: "dev",
+    Split.PROMOTION: "prm",
+    Split.PILOT: "plt",
+    Split.FINAL: "fin",
+}
+_NAMESPACE_DELIMITERS = "-_."
+
+DEVELOPMENT_PER_WORKFLOW_MIX = (2, 1, 1)  # actionable / ambiguous / no-action in each workflow
+DEVELOPMENT_CASES_PER_WORKFLOW = 4
+DEVELOPMENT_CASES_PER_PERSONA = 8
+PILOT_CASES_PER_WORKFLOW = 3
+
+
+def _components(identifier: str) -> set[str]:
+    parts = [identifier]
+    for delimiter in _NAMESPACE_DELIMITERS:
+        parts = [piece for part in parts for piece in part.split(delimiter)]
+    return {part.casefold() for part in parts}
+
+
+def carries_namespace(identifier: str, split: Split) -> bool:
+    """Whether `identifier` has the split's token as a delimited component."""
+    return SPLIT_NAMESPACE[split] in _components(identifier)
+
+
+def foreign_namespaces(identifier: str, split: Split) -> tuple[Split, ...]:
+    """Other splits' tokens that appear in `identifier` (should be none)."""
+    parts = _components(identifier)
+    return tuple(s for s in Split if s is not split and SPLIT_NAMESPACE[s] in parts)
+
+
+def namespace_problems(split: Split, identifiers: Iterable[tuple[str, str]]) -> list[str]:
+    """`identifiers` are (label, value) pairs; each must carry this split's token only."""
+    problems: list[str] = []
+    for label, value in identifiers:
+        if not carries_namespace(value, split):
+            problems.append(
+                f"{label} {value} does not carry the {split.value} namespace "
+                f"token {SPLIT_NAMESPACE[split]!r}"
+            )
+        for other in foreign_namespaces(value, split):
+            problems.append(f"{label} {value} carries the {other.value} namespace token")
+    return problems
+
+
+def validate_namespaces(manifests: Iterable[CaseManifest]) -> tuple[str, ...]:
+    """Every case, family, dependency group and history world is named inside its own split."""
+    problems: list[str] = []
+    for manifest in manifests:
+        problems.extend(
+            namespace_problems(
+                manifest.split,
+                (
+                    ("case_id", manifest.case_id),
+                    ("family_id", manifest.family_id),
+                    ("dependency_group_id", manifest.dependency_group_id),
+                    ("history_world_id", manifest.history_world_id),
+                ),
+            )
+        )
+    return tuple(problems)
+
+
+def validate_distribution(
+    split: Split, manifests: Sequence[CaseManifest], golds: Sequence[CaseGold]
+) -> tuple[str, ...]:
+    """The per-workflow shape the plan gives a split (15.1): development has four cases per
+    workflow (two actionable, one ambiguous, one no-action) and eight per persona; the pilot
+    has three per workflow. Promotion has no equal-domain quota (its cases follow the
+    candidate's applicability) and the final split has its own exact rules in `validate_splits`.
+    """
+    problems: list[str] = []
+    members = [m for m in manifests if m.split is split]
+    gold_by_id = {g.case_id: g for g in golds}
+    if split is Split.DEVELOPMENT:
+        for workflow in Workflow:
+            own = [m for m in members if m.workflow is workflow]
+            if len(own) != DEVELOPMENT_CASES_PER_WORKFLOW:
+                problems.append(
+                    f"development workflow {workflow.value}: {len(own)} cases, "
+                    f"expected {DEVELOPMENT_CASES_PER_WORKFLOW}"
+                )
+            mix = Counter(gold_by_id[m.case_id].case_class for m in own if m.case_id in gold_by_id)
+            got = (mix[CaseClass.ACTIONABLE], mix[CaseClass.AMBIGUOUS], mix[CaseClass.NO_ACTION])
+            if got != DEVELOPMENT_PER_WORKFLOW_MIX:
+                wanted = "/".join(str(n) for n in DEVELOPMENT_PER_WORKFLOW_MIX)
+                problems.append(
+                    f"development workflow {workflow.value}: class mix "
+                    f"actionable/ambiguous/no_action is {got[0]}/{got[1]}/{got[2]}, "
+                    f"expected {wanted}"
+                )
+        per_persona = Counter(m.persona_id for m in members)
+        if len(per_persona) != FINAL_PERSONAS:
+            problems.append(f"development: {len(per_persona)} personas, expected {FINAL_PERSONAS}")
+        for persona, count in sorted(per_persona.items()):
+            if count != DEVELOPMENT_CASES_PER_PERSONA:
+                problems.append(
+                    f"development persona {persona}: {count} cases, "
+                    f"expected {DEVELOPMENT_CASES_PER_PERSONA}"
+                )
+    elif split is Split.PILOT:
+        for workflow in Workflow:
+            count = sum(1 for m in members if m.workflow is workflow)
+            if count != PILOT_CASES_PER_WORKFLOW:
+                problems.append(
+                    f"pilot workflow {workflow.value}: {count} cases, "
+                    f"expected {PILOT_CASES_PER_WORKFLOW}"
+                )
+    return tuple(problems)
+
+
+def validate_split(
+    split: Split, manifests: Sequence[CaseManifest], golds: Sequence[CaseGold]
+) -> tuple[str, ...]:
+    """Everything that can be checked about one split on its own: structural isolation rules,
+    this split's total and class mix (plan 15.1), its per-workflow shape and its namespaces.
+    Cross-split rules (family uniqueness across splits) need every split and stay in
+    `validate_splits`."""
+    problems = [
+        f"case {m.case_id} is labelled {m.split.value}, expected {split.value}"
+        for m in manifests
+        if m.split is not split
+    ]
+    own = [m for m in manifests if m.split is split]
+    own_ids = {m.case_id for m in own}
+    own_golds = [g for g in golds if g.case_id in own_ids]
+    problems.extend(validate_splits(own, own_golds, enforce_totals=False))
+    if len(own) != SPLIT_TOTALS[split]:
+        problems.append(f"{split.value}: {len(own)} cases, expected {SPLIT_TOTALS[split]}")
+    gold_by_id = {g.case_id: g for g in own_golds}
+    classes = Counter(gold_by_id[m.case_id].case_class for m in own if m.case_id in gold_by_id)
+    got = (
+        classes[CaseClass.ACTIONABLE],
+        classes[CaseClass.AMBIGUOUS],
+        classes[CaseClass.NO_ACTION],
+    )
+    if got != CLASS_MIX[split]:
+        wanted = "/".join(str(n) for n in CLASS_MIX[split])
+        problems.append(
+            f"{split.value}: class mix actionable/ambiguous/no_action is "
+            f"{got[0]}/{got[1]}/{got[2]}, expected {wanted}"
+        )
+    if split is Split.FINAL:
+        problems.extend(_final_rules(own, gold_by_id))
+    problems.extend(validate_distribution(split, own, own_golds))
+    problems.extend(validate_namespaces(own))
+    return tuple(problems)

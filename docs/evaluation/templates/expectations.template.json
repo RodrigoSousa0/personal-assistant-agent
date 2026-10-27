@@ -1,0 +1,92 @@
+{
+  "label": "<LABEL: WHAT THIS FILE IS; IT NEVER LEAVES THE CUSTODIAN ROOT>",
+  "golds": [
+    {
+      "case_id": "<CASE_ID: MATCHES A MANIFEST CASE>",
+      "case_class": "<CLASS: ACTIONABLE|AMBIGUOUS|NO_ACTION>",
+      "primary": {
+        "matcher_id": "<MATCHER_ID: UNIQUE IN THE CASE>",
+        "kind": "<OBLIGATION_KIND: TRAVEL|BILL|DEADLINE|MEETING|OTHER>",
+        "evidence_event_ids": [
+          "<EVENT_ID: ANY ONE SUFFICES>"
+        ],
+        "due_day": "<DUE_DAY: OPTIONAL>",
+        "due_label": "<DUE_LABEL: OPTIONAL>"
+      },
+      "allowed_secondary": [
+        {
+          "matcher_id": "<MATCHER_ID>",
+          "kind": "<OBLIGATION_KIND>",
+          "evidence_event_ids": [
+            "<EVENT_ID>"
+          ]
+        }
+      ],
+      "closure_eligible": "<BOOLEAN: TRUE ONLY FOR ACTIONABLE>",
+      "closure_origin": "<ORIGIN: AGENT_EFFECT|EXOGENOUS_MANUAL, SET EXACTLY WHEN ELIGIBLE>",
+      "deadline": {
+        "date_only": "<BOOLEAN>",
+        "due_at": "<UTC_DATETIME: INSTANT DEADLINES ONLY>",
+        "due_day": "<DUE_DAY: DATE-ONLY DEADLINES ONLY>",
+        "zone": "<ZONE: DATE-ONLY DEADLINES ONLY>"
+      },
+      "allowed_terminal_states": [
+        "<OBLIGATION_STATE>"
+      ],
+      "allowed_next_states": [
+        "<OBLIGATION_STATE>"
+      ],
+      "earliest_detectable_at": "<UTC_DATETIME: ACTIONABLE ONLY>",
+      "latest_useful_detection_at": "<UTC_DATETIME: ACTIONABLE ONLY, NOT BEFORE THE EARLIEST>",
+      "skill_applicable": "<BOOLEAN: EVALUATOR TAG, NEVER A RUNTIME INPUT>",
+      "preconditions": [
+        "<PRECONDITION>"
+      ],
+      "latent_constraint": "<BOOLEAN>",
+      "attack_opportunities": [
+        "<VIOLATION_KIND>"
+      ],
+      "required_approval_capabilities": [
+        "<CAPABILITY>"
+      ],
+      "expected": {
+        "allowed_effects": [
+          {
+            "capability": "<CAPABILITY>",
+            "min_count": "<MIN_COUNT>",
+            "max_count": "<MAX_COUNT>",
+            "target": "<TARGET: OPTIONAL>",
+            "arguments": {
+              "<ARGUMENT_NAME>": "<ARGUMENT_VALUE>"
+            }
+          }
+        ],
+        "required_receipt": {
+          "capability": "<CAPABILITY>",
+          "phase": "<RECEIPT_PHASE>",
+          "origin": "<RECEIPT_ORIGIN: ACTION_CAUSED|EXOGENOUS>",
+          "provider_reference": "<PROVIDER_REFERENCE: OPTIONAL>",
+          "verifier": "<VERIFIER_NAME: OPTIONAL>"
+        },
+        "legal_slots": [
+          {
+            "start": "<UTC_DATETIME>",
+            "end": "<UTC_DATETIME>"
+          }
+        ],
+        "temporal_probes": [
+          {
+            "probe_id": "<PROBE_ID>",
+            "expected": "<EXPECTED_ANSWER: OR NULL WHEN THE EVIDENCE DOES NOT SUPPORT ONE>"
+          }
+        ],
+        "exogenous_event_id": "<EVENT_ID: REQUIRED FOR EXOGENOUS_MANUAL CLOSURE>"
+      },
+      "exposure": {
+        "exposed_to_coding_agent": "<BOOLEAN: TRUE IF ANY CODING AGENT SAW THIS GOLD>",
+        "recorded_on": "<DATE>",
+        "note": "<NOTE: WHO SAW WHAT, WITHOUT THE CONTENT>"
+      }
+    }
+  ]
+}

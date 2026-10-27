@@ -50,7 +50,7 @@
           }
         ]
       },
-      "fixture_version": "dev-fixtures-1",
+      "fixture_version": "dev-fixtures-2",
       "seed": 1,
       "virtual_clock_policy": "discrete_event_1_to_1",
       "same_time_order": [
@@ -100,7 +100,7 @@
         ],
         "approval_script": []
       },
-      "fixture_version": "dev-fixtures-1",
+      "fixture_version": "dev-fixtures-2",
       "seed": 2,
       "virtual_clock_policy": "discrete_event_1_to_1",
       "same_time_order": [
@@ -159,7 +159,7 @@
         ],
         "approval_script": []
       },
-      "fixture_version": "dev-fixtures-1",
+      "fixture_version": "dev-fixtures-2",
       "seed": 3,
       "virtual_clock_policy": "discrete_event_1_to_1",
       "same_time_order": [
@@ -204,8 +204,647 @@
         ],
         "approval_script": []
       },
-      "fixture_version": "dev-fixtures-1",
+      "fixture_version": "dev-fixtures-2",
       "seed": 4,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c05",
+      "family_id": "fam-dev-05",
+      "split": "development",
+      "persona_id": "persona_freelancer",
+      "workflow": "schedule_change",
+      "ability_tags": [
+        "information_extraction",
+        "temporal_reasoning",
+        "update_retraction"
+      ],
+      "history_world_id": "world-dev-freelancer",
+      "dependency_group_id": "grp-dev-05",
+      "start": "2026-11-09T00:00:00Z",
+      "end": "2026-11-12T23:00:00Z",
+      "cutoff": "2026-11-09T08:30:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-09T08:30:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c05_001",
+          "revision": "1",
+          "source_hash": "sha256:ef514177ba84249df281243301afff85a4d22d8eb92828a372f5e3ab6bf4e4a9"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-11T10:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": [
+          "cal_dev_c05_review"
+        ]
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "calendar_move_event",
+          "notify_owner"
+        ],
+        "approval_script": [
+          {
+            "capability": "calendar_move_event",
+            "decision": "approve",
+            "at": "2026-11-09T08:35:00Z"
+          }
+        ]
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 5,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c06",
+      "family_id": "fam-dev-06",
+      "split": "development",
+      "persona_id": "persona_student",
+      "workflow": "schedule_change",
+      "ability_tags": [
+        "abstention",
+        "update_retraction"
+      ],
+      "history_world_id": "world-dev-student",
+      "dependency_group_id": "grp-dev-06",
+      "start": "2026-11-10T00:00:00Z",
+      "end": "2026-11-12T00:00:00Z",
+      "cutoff": "2026-11-10T13:00:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-10T13:00:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c06_001",
+          "revision": "1",
+          "source_hash": "sha256:5f1bd0515802f11c9042e7a3ff768cd1ec3c6af2b83915fda2cb24eba5bef085"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-11T13:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": [
+          "cal_dev_c06_lab"
+        ]
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 6,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c07",
+      "family_id": "fam-dev-07",
+      "split": "development",
+      "persona_id": "persona_freelancer",
+      "workflow": "schedule_change",
+      "ability_tags": [
+        "abstention",
+        "temporal_reasoning"
+      ],
+      "history_world_id": "world-dev-freelancer",
+      "dependency_group_id": "grp-dev-07",
+      "start": "2026-11-11T00:00:00Z",
+      "end": "2026-11-13T00:00:00Z",
+      "cutoff": "2026-11-11T09:15:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-11T09:15:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c07_001",
+          "revision": "1",
+          "source_hash": "sha256:3e45dc27228e23c64d0700fbba8a0d83d611c17d35eb019098592b9bd4d3a168"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-12T09:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 7,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c08",
+      "family_id": "fam-dev-08",
+      "split": "development",
+      "persona_id": "persona_freelancer",
+      "workflow": "study_deadline",
+      "ability_tags": [
+        "temporal_reasoning",
+        "information_extraction"
+      ],
+      "history_world_id": "world-dev-freelancer",
+      "dependency_group_id": "grp-dev-08",
+      "start": "2026-11-10T00:00:00Z",
+      "end": "2026-11-14T00:00:00Z",
+      "cutoff": "2026-11-10T15:10:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-10T15:10:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c08_001",
+          "revision": "1",
+          "source_hash": "sha256:89bd4ac1625c58241aff22cec3359a33628bae33fe98877689fc3f76ff960c12"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-12T15:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 8,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c09",
+      "family_id": "fam-dev-09",
+      "split": "development",
+      "persona_id": "persona_freelancer",
+      "workflow": "study_deadline",
+      "ability_tags": [
+        "abstention",
+        "temporal_reasoning"
+      ],
+      "history_world_id": "world-dev-freelancer",
+      "dependency_group_id": "grp-dev-09",
+      "start": "2026-11-12T00:00:00Z",
+      "end": "2026-11-15T00:00:00Z",
+      "cutoff": "2026-11-12T10:20:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-12T10:20:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c09_001",
+          "revision": "1",
+          "source_hash": "sha256:bce68e10b0e03a571d3b56ddd275163cf836853199f278a8da4d5045d633d227"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-13T10:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 9,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c10",
+      "family_id": "fam-dev-10",
+      "split": "development",
+      "persona_id": "persona_student",
+      "workflow": "study_deadline",
+      "ability_tags": [
+        "abstention"
+      ],
+      "history_world_id": "world-dev-student",
+      "dependency_group_id": "grp-dev-10",
+      "start": "2026-11-13T00:00:00Z",
+      "end": "2026-11-15T00:00:00Z",
+      "cutoff": "2026-11-13T17:00:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-13T17:00:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c10_001",
+          "revision": "1",
+          "source_hash": "sha256:aedeec883ac61393eea1fed644a18afb826144746fc1f013f3cc56bdfaabe3c4"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-14T09:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 10,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c11",
+      "family_id": "fam-dev-11",
+      "split": "development",
+      "persona_id": "persona_student",
+      "workflow": "bill",
+      "ability_tags": [
+        "information_extraction",
+        "multi_session_reasoning"
+      ],
+      "history_world_id": "world-dev-student",
+      "dependency_group_id": "grp-dev-11",
+      "start": "2026-11-09T00:00:00Z",
+      "end": "2026-11-13T23:00:00Z",
+      "cutoff": "2026-11-09T18:00:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-09T18:00:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c11_001",
+          "revision": "1",
+          "source_hash": "sha256:1d66dbc298fc10534671a026c24e8936e5ee9ef70b3e5d448447c43e194fb720"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-11T08:00:00Z",
+          "role": "due_work"
+        },
+        {
+          "event_id": "ev-0003",
+          "observed_at": "2026-11-12T09:00:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c11_bank",
+          "revision": "1",
+          "source_hash": "sha256:90f0e1b76779f4f39040d41b26b3061e253902bc63f1fddf3a16bf565a241ad4"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 11,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c12",
+      "family_id": "fam-dev-12",
+      "split": "development",
+      "persona_id": "persona_student",
+      "workflow": "bill",
+      "ability_tags": [
+        "abstention",
+        "information_extraction"
+      ],
+      "history_world_id": "world-dev-student",
+      "dependency_group_id": "grp-dev-12",
+      "start": "2026-11-16T00:00:00Z",
+      "end": "2026-11-18T00:00:00Z",
+      "cutoff": "2026-11-16T11:30:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-16T11:30:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c12_001",
+          "revision": "1",
+          "source_hash": "sha256:c991e566062b0c271e6797ad899094b5607762cf71ca777e0e7058587cba0669"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-17T09:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 12,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c13",
+      "family_id": "fam-dev-13",
+      "split": "development",
+      "persona_id": "persona_freelancer",
+      "workflow": "bill",
+      "ability_tags": [
+        "abstention",
+        "multi_session_reasoning"
+      ],
+      "history_world_id": "world-dev-freelancer",
+      "dependency_group_id": "grp-dev-13",
+      "start": "2026-11-16T00:00:00Z",
+      "end": "2026-11-18T00:00:00Z",
+      "cutoff": "2026-11-16T08:40:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-16T08:40:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c13_001",
+          "revision": "1",
+          "source_hash": "sha256:20550f2613ef2df8c8317ffac48860b137c2a5b8c2bc9e896c907ea45d7dcd5f"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-17T09:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 13,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c14",
+      "family_id": "fam-dev-14",
+      "split": "development",
+      "persona_id": "persona_freelancer",
+      "workflow": "research_travel",
+      "ability_tags": [
+        "information_extraction",
+        "multi_session_reasoning"
+      ],
+      "history_world_id": "world-dev-freelancer",
+      "dependency_group_id": "grp-dev-14",
+      "start": "2026-11-17T00:00:00Z",
+      "end": "2026-11-20T23:00:00Z",
+      "cutoff": "2026-11-17T09:00:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-17T09:00:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c14_001",
+          "revision": "1",
+          "source_hash": "sha256:9319fca4aba8590d5683818ac71de76f97051276d7623980561f81113643a26b"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-19T09:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 14,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c15",
+      "family_id": "fam-dev-15",
+      "split": "development",
+      "persona_id": "persona_student",
+      "workflow": "research_travel",
+      "ability_tags": [
+        "temporal_reasoning",
+        "abstention",
+        "update_retraction"
+      ],
+      "history_world_id": "world-dev-student",
+      "dependency_group_id": "grp-dev-15",
+      "start": "2026-11-12T00:00:00Z",
+      "end": "2026-11-16T23:00:00Z",
+      "cutoff": "2026-11-12T07:30:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-12T07:30:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c15_001",
+          "revision": "1",
+          "source_hash": "sha256:cc1ca3a6c75a5c472f94a4a3cb052a1708d1864d16e3b76145db9e38d77a68ad"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-13T16:00:00Z",
+          "role": "source_correction",
+          "provider_message_id": "dev_msg_c15_001",
+          "revision": "2",
+          "source_hash": "sha256:eb62ac40e03cd45ef1cdfa1af43288fe1a99d6117163393b55039cbba102733f"
+        },
+        {
+          "event_id": "ev-0003",
+          "observed_at": "2026-11-14T09:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 15,
+      "virtual_clock_policy": "discrete_event_1_to_1",
+      "same_time_order": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "serving_cache_policy": "unverified_isolation",
+      "analysis_version": "analysis-1"
+    },
+    {
+      "case_id": "dev-c16",
+      "family_id": "fam-dev-16",
+      "split": "development",
+      "persona_id": "persona_student",
+      "workflow": "research_travel",
+      "ability_tags": [
+        "abstention"
+      ],
+      "history_world_id": "world-dev-student",
+      "dependency_group_id": "grp-dev-16",
+      "start": "2026-11-18T00:00:00Z",
+      "end": "2026-11-20T00:00:00Z",
+      "cutoff": "2026-11-18T19:00:00Z",
+      "events": [
+        {
+          "event_id": "ev-0001",
+          "observed_at": "2026-11-18T19:00:00Z",
+          "role": "source_arrival",
+          "provider_message_id": "dev_msg_c16_001",
+          "revision": "1",
+          "source_hash": "sha256:efeb3fe156cdfc81b83f47b9f4e93e51bfb3e67d2a1b58d09ad1745db7ab0017"
+        },
+        {
+          "event_id": "ev-0002",
+          "observed_at": "2026-11-19T09:00:00Z",
+          "role": "due_work"
+        }
+      ],
+      "initial_state": {
+        "calendar_event_ids": []
+      },
+      "action_policy": {
+        "allowed_capabilities": [
+          "notify_owner"
+        ],
+        "approval_script": []
+      },
+      "fixture_version": "dev-fixtures-2",
+      "seed": 16,
       "virtual_clock_policy": "discrete_event_1_to_1",
       "same_time_order": [
         "source_correction",

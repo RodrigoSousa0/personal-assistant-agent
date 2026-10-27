@@ -283,7 +283,18 @@ def test_sole_support_erasure_is_permanent_even_after_reconnect_and_republish(
         w.store.connections.set_connection_state(
             ctx(), CID, ConnectionState.FORGOTTEN, w.clock.now()
         )
-        w.store.connections.set_connection_state(ctx(), CID, ConnectionState.ACTIVE, w.clock.now())
+        with pytest.raises(PaError) as refused:  # forgotten is terminal (D2.9)
+            w.store.connections.set_connection_state(
+                ctx(), CID, ConnectionState.ACTIVE, w.clock.now()
+            )
+        assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+        # The projection must still never resurrect data from a database reactivated in SQL.
+        with w.store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE connections SET state='active', generation=generation+1"
+                " WHERE connection_id=?",
+                (CID,),
+            )
         assert w.service().get(ctx(), "travel") is None
         assert w.service().refresh(ctx(), "travel") is None
         with pytest.raises(PaError):

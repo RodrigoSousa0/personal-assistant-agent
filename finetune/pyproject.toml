@@ -32,3 +32,13 @@ train = [
 
 [tool.uv]
 package = false  # scripts only; nothing here is built or installed as a package
+
+# The default PyPI torch wheel is CPU-only on Windows. Take torch, and only torch, from the
+# PyTorch CUDA 12.8 index (driver 617.14 supports CUDA 13.4, so 12.8 runs; 27 Oct 2026).
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]

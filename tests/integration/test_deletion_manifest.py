@@ -171,8 +171,19 @@ def test_the_manifest_holds_no_plaintext_identifier_and_the_key_lives_in_the_key
     key = keyring.items[(SERVICE_NAME, KEY_SECRET_NAME)]
     assert key not in raw
     kinds = [row["kind"] for row in lines(manifest_path)]
-    assert kinds == ["key", "event_erased", "connection_forgotten"]
-    assert [row["seq"] for row in lines(manifest_path)] == [1, 2, 3]
+    # Each erase writes four lines (D2.9): the revision and the object, each keyed by
+    # connection and by account. A forget with no events writes the account marker and
+    # then the connection line.
+    assert kinds == [
+        "key",
+        "event_erased",
+        "object_erased",
+        "principal_event_erased",
+        "principal_object_erased",
+        "principal_forgotten",
+        "connection_forgotten",
+    ]
+    assert [row["seq"] for row in lines(manifest_path)] == [1, 2, 3, 4, 5, 6, 7]
 
 
 def test_erase_and_forget_append_once_and_repeats_add_nothing(
@@ -188,7 +199,8 @@ def test_erase_and_forget_append_once_and_repeats_add_nothing(
     assert manifest.has_connection(OWNER, OTHER_CONN)
     assert not manifest.has_connection(OWNER, CONN)
     assert not manifest.has_event(OWNER, CONN, "msg-1", "2")  # another revision is another identity
-    assert len(lines(manifest_path)) == 3  # key epoch, event, connection
+    # key epoch, event and object (connection- and account-keyed), account marker, connection
+    assert len(lines(manifest_path)) == 7
 
 
 # --- losing the key ------------------------------------------------------------------------
@@ -199,14 +211,15 @@ def test_a_new_key_cannot_match_old_entries_and_the_loss_is_reported(
 ) -> None:
     event = add(store, "msg-1", "synthetic text one")
     erase_event_body(store, ctx(), event.event_id)
-    assert DeletionManifest(manifest_path, bytes.fromhex("11" * 32)).unusable_entries == 1
+    # Four lines per erase since D2.9: revision and object, by connection and by account.
+    assert DeletionManifest(manifest_path, bytes.fromhex("11" * 32)).unusable_entries == 4
 
-    # This is the documented cost of losing the keyring entry: the old line stays in the file
-    # but no longer protects anything, and the manifest says so instead of pretending.
+    # This is the documented cost of losing the keyring entry: the old lines stay in the file
+    # but no longer protect anything, and the manifest says so instead of pretending.
     lost = DeletionManifest(manifest_path, bytes.fromhex("22" * 32))
-    assert lost.unusable_entries == 1
+    assert lost.unusable_entries == 4
     assert not lost.has_event(OWNER, CONN, "msg-1", "1")
-    assert lost.highest_sequence == 2
+    assert lost.highest_sequence == 5
 
     # New deletions start a new key epoch, so the file stays one append-only history.
     assert lost.record_connection_forgotten(OWNER, OTHER_CONN, NOW)
@@ -214,10 +227,13 @@ def test_a_new_key_cannot_match_old_entries_and_the_loss_is_reported(
     assert [row["kind"] for row in lines(manifest_path)] == [
         "key",
         "event_erased",
+        "object_erased",
+        "principal_event_erased",
+        "principal_object_erased",
         "key",
         "connection_forgotten",
     ]
-    assert DeletionManifest(manifest_path, bytes.fromhex("22" * 32)).unusable_entries == 1
+    assert DeletionManifest(manifest_path, bytes.fromhex("22" * 32)).unusable_entries == 4
 
 
 # --- fail closed and torn tails ------------------------------------------------------------
@@ -252,10 +268,10 @@ def test_a_torn_final_line_is_ignored_and_cut_off_by_the_next_append(
         handle.write(b'{"seq":3,"kind":"event_er')  # the process died mid-append
 
     reopened = open_deletion_manifest(manifest_path, SecretStore(keyring))
-    assert reopened.highest_sequence == 2
+    assert reopened.highest_sequence == 5  # key epoch and the four lines of one erase
     assert reopened.has_event(OWNER, CONN, "msg-1", "1")
     assert reopened.record_connection_forgotten(OWNER, OTHER_CONN, NOW)
-    assert [row["seq"] for row in lines(manifest_path)] == [1, 2, 3]
+    assert [row["seq"] for row in lines(manifest_path)] == [1, 2, 3, 4, 5, 6]
     open_deletion_manifest(manifest_path, SecretStore(keyring))  # and it parses again
 
 
@@ -355,7 +371,13 @@ def test_crash_between_the_erase_and_the_append_is_repaired_once_on_reopen(
     with open_store(path, now=NOW, deletion_manifest=fresh):
         pass
     assert manifest_path.stat().st_size == size
-    assert [row["kind"] for row in lines(manifest_path)] == ["key", "event_erased"]
+    assert [row["kind"] for row in lines(manifest_path)] == [
+        "key",
+        "event_erased",
+        "object_erased",
+        "principal_event_erased",
+        "principal_object_erased",
+    ]
 
 
 def test_a_forgotten_connection_is_reconciled_without_a_line_per_event(
@@ -371,7 +393,18 @@ def test_a_forgotten_connection_is_reconciled_without_a_line_per_event(
     manifest = open_deletion_manifest(manifest_path, SecretStore(keyring))
     with open_store(path, now=NOW, deletion_manifest=manifest):
         pass
-    assert [row["kind"] for row in lines(manifest_path)] == ["key", "connection_forgotten"]
+    # The forget batch carries no per-event line of the original kind: the connection's own line
+    # covers its events. Since D2.9 it also holds one account-keyed line per event it held, plus
+    # the account marker, all written before the connection line.
+    assert [row["kind"] for row in lines(manifest_path)] == [
+        "key",
+        "principal_event_erased",
+        "principal_event_erased",
+        "principal_object_erased",
+        "principal_object_erased",
+        "principal_forgotten",
+        "connection_forgotten",
+    ]
 
 
 # --- reapply on open -----------------------------------------------------------------------

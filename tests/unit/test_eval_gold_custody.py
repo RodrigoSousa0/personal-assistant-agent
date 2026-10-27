@@ -142,7 +142,7 @@ def test_the_development_gold_loads_from_the_repository_and_nothing_else_does(
     tmp_path: Path,
 ) -> None:
     golds = GoldStore.development(DEVELOPMENT).all()
-    assert [g.case_id for g in golds] == ["dev-c01", "dev-c02", "dev-c03", "dev-c04"]
+    assert [g.case_id for g in golds] == [f"dev-c{n:02d}" for n in range(1, 17)]
 
     hidden = tmp_path / "expected.json"
     hidden.write_text(json.dumps({"split": "final", "golds": []}), encoding="utf-8")

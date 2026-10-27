@@ -1637,7 +1637,8 @@ class OwnerCommand(Record):
     received_at: UtcDatetime
     action_id: ActionId | None = None
     payload_hash: Sha256 | None = None
-    nonce: str | None = None
+    # Not in the repr: a log line or traceback must never carry a live one-use nonce.
+    nonce: str | None = Field(default=None, repr=False)
     argument: str | None = None
 
     @model_validator(mode="after")
@@ -1948,7 +1949,7 @@ class ApprovalDecision(Record):
     action_id: ActionId
     decision: ApprovalDecisionKind
     payload_hash: Sha256 | None = None
-    nonce: str | None = None
+    nonce: str | None = Field(default=None, repr=False)
     received_at: UtcDatetime
 
     @model_validator(mode="after")

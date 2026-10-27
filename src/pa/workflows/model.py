@@ -625,3 +625,77 @@ class WorkflowRunResult(Record):
         if len(self.rung_hits) != RUNG_COUNT:
             raise ValueError("rung_hits has one slot per rung")
         return self
+
+
+# --- Ladder records (D5.6b) -------------------------------------------------------------------
+
+
+class Rung(StrEnum):
+    """The cheapest-first ladder of AD-25, in the order a request tries them."""
+
+    REPLAY = "replay"
+    REPARAMETERISE = "reparameterise"
+    REGISTERED_SOURCE = "registered_source"
+    OWNER_DEMONSTRATION = "owner_demonstration"
+    DISCOVERY = "discovery"
+
+
+LADDER_ORDER = tuple(Rung)
+
+
+class LadderOutcomeKind(StrEnum):
+    SERVED = "served"  # records came from an approved workflow
+    CANDIDATE_CREATED = "candidate_created"  # an inactive candidate waits for owner approval
+    WAITING_FOR_OWNER = "waiting_for_owner"
+    FAILED = "failed"
+
+
+class LadderRecord(Record):
+    """The cost line of one request. It holds a hash and the length of the owner's phrase,
+    never the phrase, and never page text."""
+
+    request_id: Annotated[str, Field(min_length=1, max_length=100)]
+    task_family: Identifier
+    site_key: Identifier
+    phrase_hash: Sha256
+    phrase_length: NonNegativeInt
+    search_hash: Sha256
+    rungs_tried: Annotated[tuple[Rung, ...], Field(min_length=1, max_length=len(LADDER_ORDER))]
+    final_rung: Rung
+    outcome: LadderOutcomeKind
+    failure: Failure | None = None
+    workflow_id: Identifier | None = None
+    workflow_version: Annotated[int, Field(ge=1, strict=True)] | None = None
+    candidate_workflow_id: Identifier | None = None
+    candidate_version: Annotated[int, Field(ge=1, strict=True)] | None = None
+    candidate_hash: Sha256 | None = None
+    # Rung 2: the approved workflow this candidate was re-parameterised from.
+    derived_from_id: Identifier | None = None
+    derived_from_version: Annotated[int, Field(ge=1, strict=True)] | None = None
+    model_calls: NonNegativeInt = 0
+    input_tokens: NonNegativeInt = 0
+    output_tokens: NonNegativeInt = 0
+    elapsed_ms: NonNegativeInt = 0
+    records_returned: NonNegativeInt = 0
+    started_at: UtcDatetime
+    finished_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.final_rung is not self.rungs_tried[-1]:
+            raise ValueError("the final rung is the last rung tried")
+        if (self.outcome is LadderOutcomeKind.FAILED) != (self.failure is not None):
+            raise ValueError("a failed request carries a failure, and only a failed request does")
+        if self.final_rung is not Rung.DISCOVERY and self.model_calls:
+            raise ValueError("only discovery spends model calls")
+        if (self.candidate_workflow_id is None) != (self.candidate_version is None):
+            raise ValueError("a candidate is named by workflow and version together")
+        if (self.candidate_workflow_id is None) != (self.candidate_hash is None):
+            raise ValueError("a candidate carries its payload hash")
+        if self.outcome is LadderOutcomeKind.CANDIDATE_CREATED and not self.candidate_hash:
+            raise ValueError("a created candidate is named")
+        if (self.derived_from_id is None) != (self.derived_from_version is None):
+            raise ValueError("a source is named by workflow and version together")
+        if self.derived_from_id is not None and self.final_rung is not Rung.REPARAMETERISE:
+            raise ValueError("only rung 2 derives a candidate from another workflow")
+        return self
