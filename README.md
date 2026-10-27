@@ -78,6 +78,24 @@ use `TestModel`/`FunctionModel` and cannot reach the network beyond loopback;
 anything that needs the GPU is marked `local_model` and runs only on a
 developer machine.
 
+- **Jobs.** Ubuntu runs everything in one job. Windows runs unit, policy and
+  contract tests in one job, and the integration tests in two shards balanced by
+  `tests/ci_durations.json` (`scripts/ci.py`). Each job writes its counts, its
+  failing tests and its slowest files to the run summary.
+- **Docs-only changes** (`docs/`, top-level Markdown) skip the Windows jobs,
+  since Windows minutes cost double.
+- **Branch protection.** Require the single check `ci-ok`.
+- **Refreshing the shard timings.** After adding slow tests, run:
+  `uv run pytest tests/integration --junitxml=junit.xml`, then
+  `uv run python scripts/ci.py durations junit.xml`.
+- **Releases.** Pushing a tag `v<version>` that matches `pyproject.toml` reruns
+  the CI gate on that commit. It then attaches the wheel, the sdist, the locked
+  requirements and `SHA256SUMS` to a GitHub release. Nothing is published to
+  PyPI.
+- **Dependency updates.** Dependabot proposes grouped updates for Actions
+  (weekly) and uv (monthly), each at least 14 days old. The integration owner
+  reviews and merges them.
+
 ## Synthetic fixture replay
 
 ```powershell

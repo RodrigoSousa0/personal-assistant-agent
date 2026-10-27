@@ -114,6 +114,8 @@ def fixture_support_quota_predicates(monkeypatch: pytest.MonkeyPatch) -> None:
 # Production limits are unchanged; tests that monkeypatch a limit themselves still win.
 _CI_BROWSER_STEP_MS = 5000
 _CI_BROWSER_SETTLE_MS = 5000
+# A cold Edge start on a hosted Windows runner overran the 10 s launch bound (27 Oct).
+_CI_BROWSER_LAUNCH_MS = 60000
 
 
 @pytest.fixture(autouse=True)
@@ -124,3 +126,4 @@ def _browser_limits_for_slow_ci(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(driver, "_STEP_TIMEOUT_MS", _CI_BROWSER_STEP_MS)
     monkeypatch.setattr(driver, "_SETTLE_TIMEOUT_MS", _CI_BROWSER_SETTLE_MS)
+    monkeypatch.setattr(driver, "_LAUNCH_TIMEOUT_MS", _CI_BROWSER_LAUNCH_MS)

@@ -10,6 +10,7 @@ tabs, no new hosts, step and navigation limits.
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
 from typing import Any, cast
 
@@ -559,14 +560,17 @@ async def test_the_browser_launch_is_not_charged_to_the_active_time_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     original = driver.FixtureBrowser._start
+    # The cap must leave room for the three page steps themselves, which take several seconds on
+    # a hosted Windows runner; the launch delay only has to exceed it.
+    cap = 10.0 if os.environ.get("CI", "").lower() == "true" else 1.0
 
     async def slow_start(self: driver.FixtureBrowser, workflow: Any) -> Any:
-        await anyio.sleep(1.5)  # longer than the cap below
+        await anyio.sleep(cap + 0.5)  # longer than the cap
         return await original(self, workflow)
 
     env = make_env(tmp_path)
     approve(env, workflow_a())
-    monkeypatch.setattr(driver, "_ACTIVE_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(driver, "_ACTIVE_TIMEOUT_SECONDS", cap)
     monkeypatch.setattr(driver.FixtureBrowser, "_start", slow_start)
     async with env.browser:
         result = await env.interpreter.run(

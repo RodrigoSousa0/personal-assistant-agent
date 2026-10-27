@@ -47,6 +47,8 @@ _ACTIVE_TIMEOUT_SECONDS = 15
 # hosted runners may raise them (tests/conftest.py); production keeps these values.
 _STEP_TIMEOUT_MS = 1000
 _SETTLE_TIMEOUT_MS = 1500
+# Starting Edge is not page work: it gets its own bound, which tests on slow runners may raise.
+_LAUNCH_TIMEOUT_MS = 10000
 # A routed-site session may navigate this many times (goto, link or form submit) and no more.
 _MAX_SITE_NAVIGATIONS = 8
 _CLOSE_TIMEOUT_SECONDS = 5
@@ -290,7 +292,7 @@ class FixtureBrowser:
                 service_workers="block",
                 permissions=[],
                 args=["--disable-gpu", "--disable-background-networking", "--disable-extensions"],
-                timeout=10000,
+                timeout=_LAUNCH_TIMEOUT_MS,
             )
             await self._context.clear_permissions()
             await self._context.route("**/*", self._route)

@@ -1,0 +1,56 @@
+name: Release
+
+# A release is a reviewed, reproducible snapshot of the harness (for a gate, the report or the
+# defence replay), not a deployment: the assistant runs locally and nothing is published to an
+# index. Pushing a tag `v<version>` that matches pyproject.toml runs the full CI gate on that
+# commit, builds the wheel and sdist, and attaches them with checksums and the locked
+# requirements to a GitHub release.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
+  build:
+    name: build and publish the release
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+      - name: The tag matches the project version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(uv version --short)
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match version $version"; exit 1; }
+      - name: Build
+        run: |
+          uv build --no-sources
+          uv export --locked --no-dev --no-emit-project --format requirements.txt \
+            --output-file dist/requirements.lock.txt
+          cd dist && sha256sum * > SHA256SUMS
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" dist/* --repo "$REPO" --title "$TAG" --generate-notes --verify-tag

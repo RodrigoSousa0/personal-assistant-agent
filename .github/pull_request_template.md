@@ -11,7 +11,7 @@ gate checks. Say what was not verified. -->
 
 ## Checklist
 
-- [ ] CI is green (ruff, pyright, pytest, pre-commit)
+- [ ] CI is green: `ci-ok` passed (ruff, pyright, pytest on Windows and Ubuntu, pre-commit, plan snapshot)
 - [ ] No personal data, tokens or sessions in the diff; fixtures are synthetic
 - [ ] New dependencies are in `uv.lock` and `THIRD_PARTY_NOTICES.md`
 - [ ] External writes follow the action rules (approval, correlation key, readback)

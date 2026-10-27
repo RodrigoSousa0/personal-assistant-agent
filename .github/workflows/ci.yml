@@ -5,22 +5,87 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The release workflow runs the same gate on the tagged commit before it builds anything.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  # Hosted Windows minutes bill at twice the Linux rate; the shard count trades minutes for speed.
+  INTEGRATION_SHARDS: "2"
+
 jobs:
+  plan:
+    name: plan (what changed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - name: Classify the change
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          # Docs-only changes (ledger, slice reports, plan) skip the Windows jobs. Anything that
+          # cannot be classified runs everything.
+          files=""
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh pr diff "$PR" --name-only --repo "$REPO") || files=""
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ]; then
+            files=$(gh api "repos/$REPO/compare/$BEFORE...$SHA" -q '.files[].filename') || files=""
+          fi
+          count=$(printf '%s' "$files" | grep -c . || true)
+          if [ -z "$files" ] || [ "$count" -ge 300 ]; then
+            code=true
+          elif printf '%s\n' "$files" | grep -qvE '^(docs/.*|[^/]*\.md|\.github/pull_request_template\.md)$'; then
+            code=true
+          else
+            code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "changed files: $count; code changes: $code"
+      - name: Build the test matrix
+        id: matrix
+        env:
+          CODE: ${{ steps.changes.outputs.code }}
+        shell: bash
+        run: |
+          rows='{"os":"ubuntu-latest","name":"all","suites":"tests","static":true}'
+          if [ "$CODE" = true ]; then
+            rows="$rows,"'{"os":"windows-latest","name":"unit, policy, contract","suites":"tests/unit tests/policy tests/contract","static":true}'
+            for k in $(seq 1 "$INTEGRATION_SHARDS"); do
+              rows="$rows,"'{"os":"windows-latest","name":"integration '"$k/$INTEGRATION_SHARDS"'","shard":"tests/integration '"$k $INTEGRATION_SHARDS"'","static":false}'
+            done
+          fi
+          echo "matrix={\"include\":[$rows]}" >> "$GITHUB_OUTPUT"
+
   checks:
-    name: checks (${{ matrix.os }})
+    name: ${{ matrix.os == 'windows-latest' && 'windows' || 'ubuntu' }} (${{ matrix.name }})
+    needs: plan
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,18 +95,43 @@ jobs:
           enable-cache: true
       - name: Install (lockfile must be current)
         run: uv sync --locked
-      - name: Lint
-        run: uv run ruff check .
-      - name: Format
-        run: uv run ruff format --check .
+      - name: Lint and format
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
       - name: Type-check
-        run: uv run pyright
+        if: matrix.static
+        run: uv run --no-sync pyright
       - name: Test (no model requests; local_model suite excluded)
-        run: uv run pytest
+        env:
+          SUITES: ${{ matrix.suites }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ -n "$SHARD" ]; then
+            targets=$(uv run --no-sync python scripts/ci.py shard $SHARD)
+          else
+            targets="$SUITES"
+          fi
+          uv run --no-sync pytest $targets --junitxml=junit.xml
+      - name: Summarize
+        if: always()
+        env:
+          TITLE: ${{ matrix.os }} · ${{ matrix.name }}
+        run: uv run --no-sync python scripts/ci.py summary junit.xml "$TITLE"
+      - name: Keep the test report of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-${{ strategy.job-index }}
+          path: junit.xml
+          retention-days: 7
+          if-no-files-found: ignore
 
   hygiene:
-    name: hygiene (secrets, personal data, file checks)
+    name: hygiene (secrets, personal data, plan, file checks)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,3 +141,27 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --only-dev
       - run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
+      - name: Plan snapshot matches its manifest
+        run: uv run --no-sync python scripts/verify_plan_snapshot.py
+      - name: Every integration test file lands in exactly one shard
+        run: |
+          all=$(ls tests/integration/test_*.py | sort)
+          got=$(for k in 1 2 3; do uv run --no-sync python scripts/ci.py shard tests/integration $k 3; done | tr ' ' '\n' | sort)
+          [ "$all" = "$got" ] || { echo "shards do not cover the files exactly once"; exit 1; }
+
+  # One stable check name to require in branch protection, whatever the matrix contains.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [plan, checks, hygiene]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: All required jobs passed or were skipped on purpose
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) exit 1 ;; esac
+          done
