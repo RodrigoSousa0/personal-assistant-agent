@@ -1,12 +1,15 @@
-"""Bounded interval arithmetic for one flexible block; never dispatches Calendar changes."""
+"""Bounded interval arithmetic for one flexible block, and a per-day availability check from the
+calendar projection; never dispatches Calendar changes."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
+from enum import StrEnum
 
 from pydantic import ValidationError
 
 from pa.core.models import (
+    Record,
     RepairState,
     ScheduleRepairRequest,
     ScheduleRepairResult,
@@ -14,8 +17,11 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.memory.calendar_projection import CalendarProjection, Coverage, SlotKind, local_day_start
 
 MAX_CANDIDATES = 4096
+# A run of local days fits the projection's 31-day window even across a 25-hour day.
+MAX_TRAVEL_DAYS = 30
 
 
 def _working_union(windows: tuple[ScheduleWindow, ...]) -> tuple[ScheduleWindow, ...]:
@@ -135,3 +141,78 @@ def repair_schedule(ctx: TrustedContext, request: ScheduleRepairRequest) -> Sche
         all_reasons.add("working_window")
     # Stable public reason codes are data, never instructions or inferred permission.
     return result(RepairState.BLOCKED, None, considered, tuple(sorted(all_reasons)))
+
+
+class DayState(StrEnum):
+    FREE = "free"
+    TENTATIVE = "tentative"
+    BUSY = "busy"
+
+
+class CalendarDay(Record):
+    day: date
+    state: DayState
+
+
+class TravelWindowCheck(Record):
+    """The owner's local days (Europe/Brussels) in a trip window, each free, tentative or busy.
+
+    `coverage` says what the projection could not see (an excluded connection, a pending update,
+    recurring series that are not expanded), so a free day is a lower bound on what is free.
+    """
+
+    days: tuple[CalendarDay, ...]
+    coverage: Coverage
+
+
+def check_travel_window(
+    ctx: TrustedContext, calendar: CalendarProjection, first_day: date, last_day: date
+) -> TravelWindowCheck:
+    """Classify each local day from `first_day` to `last_day` (inclusive) from the projection.
+
+    A day is busy when a busy slot touches any part of it, tentative when only tentative slots do.
+    The calendar read is one query for the whole window, with no model call and no event text.
+    """
+    if not isinstance(ctx, TrustedContext):
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "trusted owner context is required")
+    count = (last_day - first_day).days + 1
+    if not 1 <= count <= MAX_TRAVEL_DAYS:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, f"a travel window is 1 to {MAX_TRAVEL_DAYS} days"
+        )
+    report = calendar.busy(
+        ctx, local_day_start(first_day), local_day_start(last_day + timedelta(1))
+    )
+    days: list[CalendarDay] = []
+    for offset in range(count):
+        day = first_day + timedelta(offset)
+        start, end = local_day_start(day), local_day_start(day + timedelta(1))
+        kinds = {slot.kind for slot in report.slots if slot.start < end and slot.end > start}
+        state = (
+            DayState.BUSY
+            if SlotKind.BUSY in kinds
+            else DayState.TENTATIVE
+            if kinds
+            else DayState.FREE
+        )
+        days.append(CalendarDay(day=day, state=state))
+    return TravelWindowCheck(days=tuple(days), coverage=report.coverage)
+
+
+def earliest_free_run(
+    check: TravelWindowCheck, length: int, *, tentative_blocks: bool = True
+) -> tuple[date, date] | None:
+    """The first run of `length` consecutive local days with no busy day (and no tentative day,
+    unless `tentative_blocks` is false), or None when the window has none."""
+    if length < 1:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a run is at least one day")
+    blocked = {DayState.BUSY} | ({DayState.TENTATIVE} if tentative_blocks else set())
+    run: list[date] = []
+    for item in check.days:
+        if item.state in blocked:
+            run = []
+            continue
+        run.append(item.day)
+        if len(run) == length:
+            return run[0], run[-1]
+    return None

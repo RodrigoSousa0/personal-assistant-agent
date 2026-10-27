@@ -407,8 +407,8 @@ own forget or erase; the assistant just never uses them again.
   stored before this change keep their flags (the migration copies them from the old header
   line, marks them `legacy_header` and leaves the body untouched).
 - **Routing.** Only messages, edits and emails that are not hidden reach the model. Deletes and
-  calendar changes never do. A calendar change has no projection yet, so it is recorded in
-  `event_routes` as `calendar` with the reason `no_calendar_projection`.
+  calendar changes never do. A calendar change is projected (see "Calendar projection") and
+  recorded in `event_routes` as `calendar` with the outcome as the reason.
 - **After upgrading a database that already held deletes.** The migration hides the older
   revisions but cannot flag obligations or cancel actions. `reapply_retractions` does that and
   is safe to repeat. Nothing calls it yet: the `pa run` supervisor is to call it at startup
@@ -545,3 +545,39 @@ without it and shows `owner_channel: failing (<category>)`.
   - An embedded NUL in `--db` raises a traceback (it fails closed).
   - A damaged `last_attempt_at` is tolerated (clamped to one interval, an unreadable row is
     treated as absent); a far-future stored `next_due_at` (backoff) is still honoured as written.
+
+## Calendar projection (D3.15)
+
+A calendar change becomes busy and free time the assistant can check without a model call and
+without reading the event's text. `materialize_jobs` projects each `calendar_change` into
+`calendar_slots` (migration 023) in the same transaction as its `event_routes` row; there is no
+triage job.
+
+- **What a row holds.** UTC start and end, the source zone, the all-day date range, status
+  (confirmed, tentative, cancelled), transparency (busy or free), the source event ID and the
+  connection generation. There is no title or description column, and the projection reads only
+  the adapter's header lines (before the first blank line), never the author's text.
+- **Current state.** Only the head of `source_heads` is projected. An older revision published
+  late is routed `calendar/superseded_by_head`. A cancellation keeps a row without times. A
+  provider delete (retraction) and an erase (owner erase, forgetting the connection) remove the
+  row by trigger. A head that cannot be parsed removes the object's row (`unprojectable`).
+- **Queries.** `CalendarProjection.busy(ctx, start, end)` merges overlapping and touching slots
+  (busy wins over tentative); `free(ctx, start, end, min_minutes)` returns the gaps, and a
+  tentative slot blocks unless `tentative_blocks=False`. A window is at most 31 days. An all-day
+  event blocks the owner's whole Europe/Brussels day (23 h on 29 March 2026, 25 h on 25 October
+  2026). Slots of a paused, revoked, forgotten or re-generationed connection do not count.
+- **Read the coverage.** Every report carries `coverage`: `excluded_connections`,
+  `pending_updates` (a newer head not projected yet) and `recurring_series`. An answer with a
+  non-zero coverage is a lower bound on what is busy, never proof that the owner is free.
+- **The specialist tool.** `calendar_busy(start, end)` on the pinned context server returns the
+  same typed slots (start, end, kind, all_day) and coverage, no titles. The owner is bound by the
+  caller's lookup, never an argument. It is not yet listed in `SpecialistHandoff.allowed_tool_ids`
+  (a core `Literal`), so no live specialist is offered it until the integration owner adds it.
+- **Planning.** `check_travel_window` classifies each local day of a trip window (at most 30
+  days) as free, tentative or busy; `earliest_free_run` picks the first run of free days.
+- **Known gaps.** The Calendar adapter does not carry the provider's `transparency`: the
+  projection reads an optional `transparency: transparent` header line (absent means busy), so
+  until the adapter writes it a free event over-blocks. A recurring master is projected as its
+  first occurrence only; RRULE is not expanded (the provider's exception instances are their own
+  slots). A resumed connection stays excluded until its events are published again under the new
+  generation, the same limit retrieval has.
