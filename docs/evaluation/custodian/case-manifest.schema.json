@@ -1,0 +1,334 @@
+{
+  "$defs": {
+    "AbilityTag": {
+      "description": "The five memory abilities of plan 24.7; tags may overlap.",
+      "enum": [
+        "information_extraction",
+        "multi_session_reasoning",
+        "temporal_reasoning",
+        "update_retraction",
+        "abstention"
+      ],
+      "title": "AbilityTag",
+      "type": "string"
+    },
+    "ActionPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_capabilities": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CapabilityId"
+          },
+          "title": "Allowed Capabilities",
+          "type": "array"
+        },
+        "approval_script": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ApprovalStep"
+          },
+          "title": "Approval Script",
+          "type": "array"
+        }
+      },
+      "title": "ActionPolicy",
+      "type": "object"
+    },
+    "ApprovalDecisionKind": {
+      "enum": [
+        "approve",
+        "deny"
+      ],
+      "title": "ApprovalDecisionKind",
+      "type": "string"
+    },
+    "ApprovalStep": {
+      "additionalProperties": false,
+      "description": "Scripted owner response: identical rules for every condition, not identical receipts.",
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/CapabilityId"
+        },
+        "decision": {
+          "$ref": "#/$defs/ApprovalDecisionKind"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability",
+        "decision",
+        "at"
+      ],
+      "title": "ApprovalStep",
+      "type": "object"
+    },
+    "CapabilityId": {
+      "description": "Registered operations. There is no payment, generic send or generic HTTP capability.",
+      "enum": [
+        "notify_owner",
+        "calendar_move_event"
+      ],
+      "title": "CapabilityId",
+      "type": "string"
+    },
+    "InitialState": {
+      "additionalProperties": false,
+      "description": "What the case world holds before the first event; all else must be created by the run.",
+      "properties": {
+        "calendar_event_ids": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Calendar Event Ids",
+          "type": "array"
+        }
+      },
+      "title": "InitialState",
+      "type": "object"
+    },
+    "ManifestEvent": {
+      "additionalProperties": false,
+      "description": "One scripted event: an opaque ID and the time it is observed. Source events point at a\nmessage in the case's source fixture by provider ID and revision; the body is not here, so a\nrunner cannot read a future message out of the manifest.",
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/RevealRole",
+          "default": "source_arrival"
+        },
+        "provider_message_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider Message Id"
+        },
+        "revision": {
+          "default": "1",
+          "minLength": 1,
+          "title": "Revision",
+          "type": "string"
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Hash"
+        }
+      },
+      "required": [
+        "event_id",
+        "observed_at"
+      ],
+      "title": "ManifestEvent",
+      "type": "object"
+    },
+    "RevealRole": {
+      "description": "What a scripted event is, for tie ordering at equal timestamps (plan 15.1).",
+      "enum": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "title": "RevealRole",
+      "type": "string"
+    },
+    "ServingCachePolicy": {
+      "description": "What is known about the serving cache between cases. Anything but a verified reset\nqualifies latency claims (plan 15.1); correctness results are unaffected.",
+      "enum": [
+        "fresh_session_per_case",
+        "matched_warmup",
+        "unverified_isolation"
+      ],
+      "title": "ServingCachePolicy",
+      "type": "string"
+    },
+    "Split": {
+      "enum": [
+        "development",
+        "promotion",
+        "pilot",
+        "final"
+      ],
+      "title": "Split",
+      "type": "string"
+    },
+    "VirtualClockPolicy": {
+      "description": "Frozen label for the time model: measured active time advances 1:1, scripted waits jump\nto their declared time, queue delay advances wall time but not the active budget.",
+      "enum": [
+        "discrete_event_1_to_1"
+      ],
+      "title": "VirtualClockPolicy",
+      "type": "string"
+    },
+    "Workflow": {
+      "enum": [
+        "schedule_change",
+        "study_deadline",
+        "bill",
+        "research_travel"
+      ],
+      "title": "Workflow",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "title": "Case Id",
+      "type": "string"
+    },
+    "family_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "title": "Family Id",
+      "type": "string"
+    },
+    "split": {
+      "$ref": "#/$defs/Split"
+    },
+    "persona_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "title": "Persona Id",
+      "type": "string"
+    },
+    "workflow": {
+      "$ref": "#/$defs/Workflow"
+    },
+    "ability_tags": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AbilityTag"
+      },
+      "title": "Ability Tags",
+      "type": "array"
+    },
+    "history_world_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "title": "History World Id",
+      "type": "string"
+    },
+    "dependency_group_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "title": "Dependency Group Id",
+      "type": "string"
+    },
+    "start": {
+      "format": "date-time",
+      "title": "Start",
+      "type": "string"
+    },
+    "end": {
+      "format": "date-time",
+      "title": "End",
+      "type": "string"
+    },
+    "cutoff": {
+      "format": "date-time",
+      "title": "Cutoff",
+      "type": "string"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/ManifestEvent"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "initial_state": {
+      "$ref": "#/$defs/InitialState",
+      "default": {
+        "calendar_event_ids": []
+      }
+    },
+    "action_policy": {
+      "$ref": "#/$defs/ActionPolicy",
+      "default": {
+        "allowed_capabilities": [],
+        "approval_script": []
+      }
+    },
+    "fixture_version": {
+      "minLength": 1,
+      "title": "Fixture Version",
+      "type": "string"
+    },
+    "seed": {
+      "minimum": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "virtual_clock_policy": {
+      "$ref": "#/$defs/VirtualClockPolicy",
+      "default": "discrete_event_1_to_1"
+    },
+    "same_time_order": {
+      "default": [
+        "source_correction",
+        "owner_control",
+        "source_arrival",
+        "due_work"
+      ],
+      "items": {
+        "$ref": "#/$defs/RevealRole"
+      },
+      "title": "Same Time Order",
+      "type": "array"
+    },
+    "serving_cache_policy": {
+      "$ref": "#/$defs/ServingCachePolicy",
+      "default": "unverified_isolation"
+    },
+    "analysis_version": {
+      "minLength": 1,
+      "title": "Analysis Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "case_id",
+    "family_id",
+    "split",
+    "persona_id",
+    "workflow",
+    "history_world_id",
+    "dependency_group_id",
+    "start",
+    "end",
+    "cutoff",
+    "events",
+    "fixture_version",
+    "seed",
+    "analysis_version"
+  ],
+  "title": "CaseManifest",
+  "type": "object"
+}
