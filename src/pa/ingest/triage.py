@@ -43,11 +43,25 @@ class TriageMessage:
     is_owner: bool
 
     @property
+    def flags(self) -> tuple[str, ...]:
+        """The system flags shown to the model, read from the event columns and never from the
+        body. `from_me` is omitted on an owner line, where it adds nothing."""
+        event = self.event
+        found = []
+        if event.from_me and not self.is_owner:
+            found.append("from_me")
+        if event.forwarded:
+            found.append("forwarded")
+        if event.quoted_message_id is not None:
+            found.append("quoted")
+        return tuple(found)
+
+    @property
     def line(self) -> str:
         anchor = self.event.anchor
         at = anchor.at or self.event.observed_at
         local = at.astimezone(ZoneInfo(anchor.zone or OWNER_TIMEZONE)).strftime("%H:%M")
-        return message_line("owner" if self.is_owner else "contact", local, self.body)
+        return message_line("owner" if self.is_owner else "contact", local, self.body, self.flags)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +79,12 @@ def build_triage_context(
 
     def messages(source: ConversationWindow) -> tuple[TriageMessage, ...]:
         found: list[TriageMessage] = []
+        # A revision of a deleted object may already sit in a closed window; the model never
+        # sees it (retraction keeps the text, it does not reuse it).
+        retracted = store.events.retracted_ids(ctx, source.event_ids)
         for event_id in source.event_ids:
+            if event_id in retracted:
+                continue
             event = store.events.get_event(ctx, event_id)
             body = store.events.get_body(ctx, event_id)
             if event is not None and body:

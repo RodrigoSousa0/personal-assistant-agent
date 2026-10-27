@@ -1152,10 +1152,69 @@ class SourceEvent(Record):
     body_ref: str | None = None
     retention: RetentionState = RetentionState.RETAINED
     origin_action_id: ActionId | None = None
+    # Transport flags the adapter writes from bridge fields (AD-27 item 4). They live in columns,
+    # never in the body, so message text cannot set or spoof them. The defaults are the old
+    # behaviour: an adapter that does not know them reports "not set".
+    from_me: bool = False
+    forwarded: bool = False
+    quoted_message_id: Text | None = None
 
     @property
     def dedupe_key(self) -> tuple[str, str, str, str]:
         return (self.owner_id, self.connection_id, self.provider_id, self.revision)
+
+
+class SourceHead(Record):
+    """The current revision of one provider object (AD-27 item 6): the event that is the head,
+    its kind (a delete is a head) and the intake `seq` of the event that set it.
+
+    `yields_to` is the one ordering rule. Opaque revision tokens (ETags, `msg:<digest>`) are
+    never ordered, lexically or otherwise; only a provider timestamp or the kind can order.
+    """
+
+    owner_id: OwnerId
+    connection_id: ConnectionId
+    provider_id: Text
+    event_id: EventId
+    event_kind: EventKind
+    revision_authority: RevisionAuthority
+    source_revision_at: UtcDatetime | None = None
+    head_seq: Annotated[StrictInt, Field(ge=1)]
+    observed_at: UtcDatetime
+
+    def yields_to(self, candidate: SourceEvent) -> bool:
+        """True when `candidate`, published after this head, becomes the head.
+
+        - `unordered`: the later publication wins (nothing can prove otherwise; documented).
+        - Both revisions carry a provider revision time (`provider_ordered` or
+          `timestamp_ordered`): the older one never replaces the newer; a tie goes to the later
+          publication.
+        - Otherwise the order is publication order, except that a delete is terminal: a
+          non-delete revision published after a delete does not replace it, because the provider
+          already said the object is gone and a late edit is an out-of-order arrival.
+        """
+        if candidate.revision_authority is RevisionAuthority.UNORDERED:
+            return True
+        if self.source_revision_at is not None and candidate.source_revision_at is not None:
+            return candidate.source_revision_at >= self.source_revision_at
+        if self.event_kind is EventKind.DELETE:
+            return candidate.event_kind is EventKind.DELETE
+        return True
+
+
+class RetractionResult(Record):
+    """What one provider delete did (AD-27 owner decision 2). Text and history are kept; the
+    revisions are hidden from retrieval, windows and context, the obligations citing them are
+    flagged for owner review and pending actions are cancelled. Everything carries the reason
+    `source_retracted`. A delete that finds nothing new to retract yields empty tuples."""
+
+    delete_event_id: EventId
+    provider_id: Text
+    retracted_event_ids: tuple[EventId, ...] = ()
+    flagged_obligation_ids: tuple[ObligationId, ...] = ()
+    cancelled_action_ids: tuple[ActionId, ...] = ()
+    cancelled_job_ids: tuple[JobId, ...] = ()
+    reason: Literal["source_retracted"] = "source_retracted"
 
 
 class Job(Record):

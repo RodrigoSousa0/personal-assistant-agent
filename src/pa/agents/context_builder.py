@@ -285,7 +285,10 @@ class ContextBuilder:
             " FROM source_events e"
             " JOIN connections c ON c.owner_id=e.owner_id AND c.connection_id=e.connection_id"
             " LEFT JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
-            " WHERE e.owner_id=? AND e.event_id=?",
+            " WHERE e.owner_id=? AND e.event_id=?"
+            # A revision of a deleted provider object is never context (AD-27 owner decision 2).
+            " AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+            " WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)",
             (ctx.owner_id, event_id),
         ).fetchone()
         if (

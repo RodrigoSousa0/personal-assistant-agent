@@ -17,11 +17,19 @@ text is read, and so is an assistant echo and a revoke. The echo check uses the 
 stored send IDs, not `from_me`, because the owner's own typing (and a note in their self-chat)
 carries `from_me` too and is real source content.
 
-Flags that the router and triage must still see (`from_me`, forwarded, quoted) have no event
-column, so every staged message and edit starts with one header line the adapter writes from the
-bridge fields. The header is always present, so a text that imitates a header sits below the real
-one and cannot change what `split_message_header` reports. That reader is told the provider and
-returns None (flags unknown, fail closed) for anything that is not a WhatsApp body.
+Flags that the router and triage must still see (`from_me`, forwarded, quoted) are event
+columns (migration 019, AD-27 item 4): this adapter sets them from the bridge fields and the body
+is the message text alone, verbatim apart from surrogate cleanup and the size cap. A text that
+imitates the old `[wa from_me=...]` header is therefore just text and cannot change a flag.
+Because the flags are no longer in the body, the revision digest covers them: the same text with
+other flags is a new revision of the message, as it was when the header was part of the body.
+
+`split_message_header` stays only to read events stored before migration 019 (their body still
+starts with the adapter's header; the migration backfilled their flag columns and marked them
+`legacy_header`, and bodies are never rewritten because their hashes are event identity). It is
+told the provider and returns None (flags unknown, fail closed) for anything that is not a
+WhatsApp body. Callers may use it only for events marked legacy: a new body that starts with
+header-looking text is content.
 
 Identity: `provider_id` is `<chat_id>/<message_id>` (`/` is outside the ID alphabet), because
 message IDs are only unique within a chat. A message's revision is `msg:` plus the full hex digest
@@ -161,18 +169,10 @@ def clean_text(text: str) -> str:
     return _SURROGATES.sub("�", text)
 
 
-def message_header(*, from_me: bool, forwarded: bool, quoted_message_id: str | None) -> str:
-    """The first line of every staged message and edit, written from bridge fields only."""
-    return (
-        f"[wa from_me={'yes' if from_me else 'no'} forwarded={'yes' if forwarded else 'no'}"
-        f" quoted={quoted_message_id or ''}]"
-    )
-
-
-def message_body(header: str, text: str) -> str:
-    """Header, a newline, then the text; the whole body is capped at `WHATSAPP_BODY_MAX_BYTES`.
-    A cut text ends with `WHATSAPP_TRUNCATION_MARKER` so the truncation is visible."""
-    full = f"{header}\n{clean_text(text)}"
+def message_body(text: str) -> str:
+    """The message text as the stored body, capped at `WHATSAPP_BODY_MAX_BYTES`. A cut text
+    ends with `WHATSAPP_TRUNCATION_MARKER` so the truncation is visible."""
+    full = clean_text(text)
     encoded = full.encode("utf-8")
     if len(encoded) <= WHATSAPP_BODY_MAX_BYTES:
         return full
@@ -189,7 +189,8 @@ class MessageHeader:
 
 
 def split_message_header(body: str, *, provider: str) -> tuple[MessageHeader, str] | None:
-    """The bridge flags and the message text of a stored WhatsApp body.
+    """The bridge flags and the message text of a stored WhatsApp body written before
+    migration 019 (an event marked `legacy_header`). Never call it on a newer body.
 
     None means "flags unknown: fail closed", never "no flags". It is returned for a body of
     another provider (an email that starts with a header-looking line is just text), for a
@@ -393,11 +394,16 @@ class WhatsAppAdapter:
             if event.quoted_message_id is None
             else _check_id(event.quoted_message_id, "quoted message id")
         )
-        header = message_header(
-            from_me=event.from_me, forwarded=event.forwarded, quoted_message_id=quoted
-        )
-        body = message_body(header, text)
-        digest = content_hash(body).removeprefix("sha256:")
+        body = message_body(text)
+        # The flags are not in the body, so they are part of the revision identity instead.
+        digest = payload_hash(
+            {
+                "body": content_hash(body),
+                "from_me": event.from_me,
+                "forwarded": event.forwarded,
+                "quoted": quoted,
+            }
+        ).removeprefix("sha256:")
         if kind is BridgeEventKind.EDIT:
             revision = f"{REVISION_EDIT_PREFIX}{_check_id(event.edit_id, 'edit id')}:{digest}"
             event_kind = EventKind.EDIT
@@ -414,6 +420,9 @@ class WhatsAppAdapter:
             sent_at=sent_at,
             zone=zone,
             body=body,
+            from_me=event.from_me,
+            forwarded=event.forwarded,
+            quoted=quoted,
         )
 
     def _staged_event(
@@ -428,6 +437,9 @@ class WhatsAppAdapter:
         sent_at: datetime | None,
         zone: str | None,
         body: str,
+        from_me: bool = False,
+        forwarded: bool = False,
+        quoted: str | None = None,
     ) -> StagedEvent:
         # The ID is a function of the event identity, so a replayed message is the same event.
         digest = stable_key(
@@ -461,6 +473,9 @@ class WhatsAppAdapter:
                 anchor=anchor,
                 observed_at=self._clock.now(),
                 content_hash=content_hash(body),
+                from_me=from_me,
+                forwarded=forwarded,
+                quoted_message_id=quoted,
             ),
             body=body,
         )

@@ -12,13 +12,19 @@ own words (see the S5b brief). Changing any text here is a new `PROMPT_VERSION`.
 refuses unrendered lines. Instructions and every measured message render byte-for-byte as in
 `triage-v1`; the new version only keeps cached `triage-v1` answers from being reused for
 windows whose text now renders differently.
+
+System flags (D3.12): a message the adapter marked forwarded, quoted or from the owner's own
+account renders `contact 19:02 [system: forwarded]: ...`. The tag comes from event columns written
+from transport fields and is added only when a flag is set, so every unflagged line renders
+exactly as measured. Text inside a message can never produce the tag: `flatten` defuses it. The
+tag is new rendering only for flagged messages; the instructions are unchanged.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 PROMPT_VERSION = "triage-v1.1"
 
@@ -44,7 +50,14 @@ _TIME = re.compile(r"[0-2][0-9]:[0-5][0-9]")
 # The rendered label grammar, `owner 19:05:`. Inside message text it loses its colon, so text
 # cannot contain anything shaped like another message's author label (it reads `owner 19:05 -`).
 _LABEL_IN_TEXT = re.compile(r"(?i)\b(owner|contact)(\s+[0-9]{1,2}:[0-9]{2})\s*:")
-_RENDERED_LINE = re.compile(r"(owner|contact) ([0-2][0-9]:[0-5][0-9]): ([^\n]*)")
+_FLAG_ORDER = ("from_me", "forwarded", "quoted")
+_FLAG = "|".join(_FLAG_ORDER)
+_RENDERED_LINE = re.compile(
+    rf"(owner|contact) ([0-2][0-9]:[0-5][0-9])(?: \[system: ((?:{_FLAG})(?:, (?:{_FLAG}))*)\])?"
+    r": ([^\n]*)"
+)
+# A system tag typed inside a message loses its bracket, like an author label loses its colon.
+_SYSTEM_TAG_IN_TEXT = re.compile(r"(?i)\[(\s*system\s*:)")
 
 
 def flatten(text: str) -> str:
@@ -53,27 +66,38 @@ def flatten(text: str) -> str:
     defused, so no part of a message can pose as another author's message."""
     one_line = _LINE_BREAKS.sub(" / ", text)
     visible = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in one_line)
-    return _LABEL_IN_TEXT.sub(r"\1\2 -", visible)
+    return _SYSTEM_TAG_IN_TEXT.sub(r"(\1", _LABEL_IN_TEXT.sub(r"\1\2 -", visible))
 
 
-def message_line(author: str, local_time: str, text: str) -> str:
+def message_line(author: str, local_time: str, text: str, flags: Collection[str] = ()) -> str:
     """One message as the model sees it: `owner 19:05: ...` or `contact 19:02: ...`.
 
     `author` is "owner" or "contact", decided by code from the trusted owner handle, never by
     the message text; `local_time` is HH:MM in the sender's zone (or the owner's if unknown).
     The text is flattened, so a line inside a message cannot pose as a new message.
+
+    `flags` are system data from event columns (`from_me`, `forwarded`, `quoted`); they render as
+    one `[system: ...]` tag in a fixed order, and nothing is added when there are none.
     """
     if author not in {"owner", "contact"}:
         raise ValueError("author must be 'owner' or 'contact'")
     if not _TIME.fullmatch(local_time):
         raise ValueError("local_time must be HH:MM")
-    return f"{author} {local_time}: {flatten(text)}"
+    unknown = set(flags) - set(_FLAG_ORDER)
+    if unknown:
+        raise ValueError("unknown system flag")
+    tag = ", ".join(flag for flag in _FLAG_ORDER if flag in set(flags))
+    label = f"{author} {local_time}" + (f" [system: {tag}]" if tag else "")
+    return f"{label}: {flatten(text)}"
 
 
 def _is_rendered(line: str) -> bool:
     """True only for a line exactly as message_line renders it (its text already flattened)."""
     match = _RENDERED_LINE.fullmatch(line)
-    return match is not None and line == message_line(match[1], match[2], match[3])
+    if match is None:
+        return False
+    flags = match[3].split(", ") if match[3] else []
+    return line == message_line(match[1], match[2], match[4], flags)
 
 
 def render_user_prompt(earlier: Sequence[str], new: Sequence[str]) -> str:

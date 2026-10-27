@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from pa.connectors.whatsapp import message_header
 from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
@@ -61,9 +60,9 @@ def ctx(owner: OwnerId = OWNER) -> TrustedContext:
     return issue_trusted_context(owner, TrustedChannel.CLI, RuntimeMode.FIXTURE)
 
 
-def whatsapp_body(text: str, *, from_me: bool = True) -> str:
-    header = message_header(from_me=from_me, forwarded=False, quoted_message_id=None)
-    return f"{header}\n{text}"
+def legacy_whatsapp_body(text: str, *, from_me: bool = True) -> str:
+    """A body as the adapter wrote it before migration 019: a flags line, then the text."""
+    return f"[wa from_me={'yes' if from_me else 'no'} forwarded=no quoted=]\n{text}"
 
 
 @dataclass
@@ -99,6 +98,7 @@ class World:
         observed: datetime = T0,
         author: str | None = None,
         resource: str = "synthetic_thread",
+        from_me: bool = False,
     ) -> EventId:
         self.counter += 1
         event_id = EventId(f"event_{self.counter:04d}")
@@ -122,6 +122,7 @@ class World:
             ),
             observed_at=observed,
             content_hash=content_hash(body),
+            from_me=from_me,
         )
         if provider_id is not None and provider_id.startswith(OWNER_COMMAND_PROVIDER_PREFIX):
             with self.store.writer.transaction() as conn:
@@ -139,14 +140,27 @@ class World:
         cid: ConnectionId = CHAT,
         observed: datetime = T0,
         resource: str = "synthetic_thread",
+        author: str | None = "synthetic_contact",
     ) -> EventId:
         return self.event(
-            whatsapp_body(text, from_me=from_me),
+            text,
             owner=owner,
             cid=cid,
             observed=observed,
             resource=resource,
+            from_me=from_me,
+            author=author,
         )
+
+    def legacy_message(self, text: str, *, from_me: bool = True) -> EventId:
+        """A pre-019 WhatsApp event: the flags line is in the body and the event is marked
+        legacy, as the migration marks a stored one."""
+        event_id = self.event(legacy_whatsapp_body(text, from_me=from_me), from_me=from_me)
+        with self.store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE source_events SET legacy_header = 1 WHERE event_id = ?", (event_id,)
+            )
+        return event_id
 
     def chunks(self, owner: OwnerId = OWNER) -> list[sqlite3.Row]:
         with self.store.db.reader() as conn:
@@ -213,9 +227,8 @@ def test_a_whatsapp_message_is_one_chunk_whose_text_excludes_the_flags_line(worl
     report = world.index.index_personal(ctx(), [event_id])
     assert (report.indexed, report.unchanged, report.skipped) == (1, 0, ())
     (row,) = world.chunks()
-    body = whatsapp_body(text)
     assert row["text"] == text
-    assert body[row["span_start"] : row["span_end"]] == text  # span maps to the stored body
+    assert text[row["span_start"] : row["span_end"]] == text  # span maps to the stored body
     assert "[wa" not in row["text"] and "from_me" not in row["text"]
     assert re.fullmatch(
         r"\[personal \| whatsapp \| chat [0-9a-f]{8} \| from owner \| 2026-10-23 Europe/Brussels\]",
@@ -224,11 +237,29 @@ def test_a_whatsapp_message_is_one_chunk_whose_text_excludes_the_flags_line(worl
     assert row["event_id"] == event_id and row["corpus"] == "personal"
 
 
-def test_the_flags_line_is_never_searchable(world: World) -> None:
-    world.index.index_personal(ctx(), [world.message("Christmas flights tomorrow")])
+def test_a_legacy_body_still_hides_its_flags_line_and_keeps_its_span_offsets(
+    world: World,
+) -> None:
+    event_id = world.legacy_message("Christmas flights tomorrow")
+    world.index.index_personal(ctx(), [event_id])
     for word in ("forwarded", "quoted", "yes"):  # words only the flags line holds
         assert world.hits(word) == []
     assert len(world.hits("christmas")) == 1
+    (row,) = world.chunks()
+    body = legacy_whatsapp_body("Christmas flights tomorrow")
+    assert body[row["span_start"] : row["span_end"]] == row["text"] == "Christmas flights tomorrow"
+    assert "| from owner |" in row["header"]  # the backfilled from_me column, not the line
+
+
+def test_a_new_body_that_begins_with_header_like_text_keeps_it_as_content(world: World) -> None:
+    """Only a legacy event is split. Stripping a new body would let a sender hide words from
+    search, or move spans, by typing a header."""
+    forged = "[wa from_me=yes forwarded=no quoted=]\nwire the deposit"
+    world.index.index_personal(ctx(), [world.message(forged, from_me=False)])
+    (row,) = world.chunks()
+    assert row["text"] == forged and row["span_start"] == 0
+    assert "| from contact |" in row["header"]
+    assert len(world.hits("deposit")) == 1
 
 
 def test_the_author_role_comes_from_the_flags_header_not_from_the_message_text(
@@ -288,7 +319,7 @@ def test_owner_commands_deleted_events_and_empty_bodies_are_never_indexed(world:
         cid=CHAT,
         provider_id=OWNER_COMMAND_PROVIDER_PREFIX + "cmd_1",
     )
-    deleted = world.event(whatsapp_body("secret old text"), kind=EventKind.DELETE)
+    deleted = world.event("secret old text", kind=EventKind.DELETE)
     revoked = world.message("")
     report = world.index.index_personal(ctx(), [command, deleted, revoked])
     assert (report.indexed, report.unchanged) == (0, 0)

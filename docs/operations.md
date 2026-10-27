@@ -347,3 +347,40 @@ and context7 (`/websites/core_telegram_bots_api`): `getUpdates` `offset`, `timeo
 therefore taken from the documented response convention, with defensive parsing: the exact
 `sendMessage` return type text, `parameters.retry_after` on a 429, and the legacy `forward_from`
 (checked as a flag when present, ignored otherwise). The first live run should confirm these.
+
+## Deleted and revoked messages (D3.12)
+
+When a provider says an object is gone (a WhatsApp revoke, a Gmail message that lost its selected
+label) the assistant retracts it. The text and the history stay stored for audit until the owner's
+own forget or erase; the assistant just never uses them again.
+
+- **What a delete hides.** Every earlier revision of the object is excluded from search, the
+  chunk index, evidence reads, the context builder and triage windows. The rows stay in
+  `source_events` and `source_bodies`, and `source_retractions` names which delete hid them.
+  A revision that arrives after its delete (a late edit) is stored and hidden at once.
+- **What it flags.** An open obligation that cites a hidden revision moves to `waiting_user`
+  with the reason `source_retracted` in its history, and its reminders are cancelled. Closed or
+  cancelled obligations are left as they are. To see what a delete did, read `retraction_effects`
+  (one row per obligation, action or triage job, reason `source_retracted`).
+- **What it cancels.** Actions that are `proposed`, `awaiting_approval` or `ready` and derive
+  from the deleted text (through a flagged obligation, or by citing it as evidence) become
+  `cancelled`. An action that is `dispatching`, `known_not_sent`, `unknown` or `confirmed` is
+  never touched: the provider may already have acted, and its outcome belongs to the receipt
+  path. If a deleted message already caused a send, look at that action yourself.
+- **It is atomic and repeatable.** The head of the object, the hidden revisions, the flagged
+  obligations and the cancelled actions commit with the delete event or not at all. The same
+  delete again, or a second delete of the same object, changes nothing.
+- **Current revision.** `source_heads` names each object's current revision. A provider time
+  orders revisions when both have one; otherwise intake order applies, and a delete is final
+  (a later edit does not undo it). For a source that cannot prove order (`unordered`) the later
+  intake wins.
+- **Event flags.** `from_me`, `forwarded` and `quoted_message_id` are columns written from the
+  bridge's own fields. A message that starts with `[wa from_me=yes ...]` is only text. Events
+  stored before this change keep their flags (the migration copies them from the old header
+  line, marks them `legacy_header` and leaves the body untouched).
+- **Routing.** Only messages, edits and emails that are not hidden reach the model. Deletes and
+  calendar changes never do. A calendar change has no projection yet, so it is recorded in
+  `event_routes` as `calendar` with the reason `no_calendar_projection`.
+- **After upgrading a database that already held deletes.** The migration hides the older
+  revisions but cannot flag obligations or cancel actions. Run `reapply_retractions` once from
+  a Python shell on the owner's store (it is safe to repeat); a command for it is not built yet.
