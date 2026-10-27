@@ -958,7 +958,12 @@ async def test_a_scheduled_backup_runs_each_period_and_keeps_seven_copies(tmp_pa
     assert len(kept) == 7  # ten were taken, only the newest seven remain
     stamps = [p.stem for p in kept]
     assert stamps == sorted(stamps) and len(set(stamps)) == 7
-    verified = verify_backup(kept[-1])
+    # Backups are signed with the deletion manifest's key (D2.9), so verify with the same one.
+    assert rig.parts.secrets is not None
+    manifest = open_deletion_manifest(
+        rig.settings.data_dir / MANIFEST_FILE_NAME, rig.parts.secrets, read_only=True
+    )
+    verified = verify_backup(kept[-1], deletion_manifest=manifest)
     assert verified.record.schema_version >= 1 and healthy
 
 
