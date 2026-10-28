@@ -15,8 +15,15 @@ Verified against core.telegram.org/bots/api and context7 on 27 October 2026 (see
   `from` (`id`, `is_bot`), optional `text`, `forward_origin`, `reply_to_message`,
   `external_reply`, `quote`, `caption`.
 - `sendMessage` takes `chat_id`, `text` (1 to 4096 characters after entity parsing),
-  `parse_mode` (never sent here) and `link_preview_options` (`is_disabled`); it returns the sent
-  `Message`.
+  `parse_mode` (never sent here), `entities` (offsets and lengths in UTF-16 code units; only one
+  `code` span, over the approval line) and `link_preview_options` (`is_disabled`); it returns
+  the sent `Message`.
+- `setMyCommands` takes `commands` (name of 1 to 32 lowercase letters, digits or underscores; a
+  description of 1 to 256 characters) and a `scope`; the menu here is the fixed `OWNER_MENU`,
+  scoped to the paired chat.
+- Telegram keeps an unconfirmed update for at most 24 hours, and numbers updates anew after a
+  week without any ("the identifier of the next update will be chosen randomly instead of
+  sequentially"), so an update offset older than a day proves nothing.
 - Every reply has `ok`; a failure also has `error_code`, `description` (never shown here) and
   optionally `parameters.retry_after`.
 
@@ -26,10 +33,14 @@ Rules this module keeps:
   The bot token sits in the URL path, so no error, repr or log line ever carries a request URL:
   errors name a status or an exception class, and the `httpx` logger (which logs every request
   line at INFO) is filtered.
-- Five Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
-  `deleteWebhook`), no webhook, no listening port, no inline buttons, no `parse_mode`.
-  `sendChatAction` carries `{chat_id, action: "typing"}` and nothing else, and only to the paired
-  chat (D4.11, integration-owner decision): the "typing..." bubble while John answers a question.
+- Six Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
+  `deleteWebhook`, `setMyCommands`), no webhook, no listening port, no inline buttons, no
+  `parse_mode`. `sendChatAction` carries `{chat_id, action: "typing"}` and nothing else, and only
+  to the paired chat (D4.11, integration-owner decision): the "typing..." bubble while John AI
+  answers a question. `setMyCommands` (D11.3a, integration-owner decision) is called by code
+  with the fixed `OWNER_MENU` and nothing a person or a model wrote, at most once per start.
+  `sendMessage` may carry `entities` of type `code` over the code-authored approval line, never
+  `parse_mode`.
 - The token lives in the keyring and nowhere else. The pairing binding (user, chat and bot IDs)
   is a keyring entry too.
 - An update from anything but the paired user in the paired private chat is dropped before its
@@ -46,6 +57,20 @@ rewritten for this module's stricter rules (see docs/upstream-reuse.md):
   code from its CLI; here the code is typed in the owner's private chat and binds the numeric ID.
 - `hermes_cli/status_report.py`: `pa telegram status` as ordered "label: value" lines with a
   tolerant timestamp parse (`_poll_stamp`), shown in Europe/Brussels.
+
+Adapted from OpenClaw (MIT, Copyright (c) 2026 OpenClaw Foundation;
+openclaw/openclaw@2e5c67e203e66b27d598370fba591a2cc91b201c), ideas and constants only, rewritten
+for this module's stricter rules (see docs/upstream-reuse.md, D11.3a):
+
+- `extensions/telegram/src/network-errors.ts`: a 404 on a bot method is an authentication failure
+  like a 401 (`isTelegramAuthenticationError`), and Telegram's `retry_after` is read from the
+  error's `parameters` (`readTelegramRetryAfterMs`). Here the wait becomes a capped cooldown that
+  the outbox checks before it claims an attempt; no sleeping inside the send path.
+- `extensions/telegram/src/sendchataction-401-backoff.ts`: a backoff with 10 percent jitter
+  (`jitter: 0.1`). Here it only ever adds time, so a wait Telegram asked for is never shortened.
+- `extensions/telegram/src/update-offset-store.ts`: the stored offset belongs to one bot (already
+  true here: the file is keyed by bot ID); the state it stores is a mark and a bot identity with
+  no age, so the 24 hour rule is ours.
 """
 
 from __future__ import annotations
@@ -63,7 +88,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -115,7 +140,7 @@ from pa.ops.secrets import SecretStore, open_windows_secret_store
 API_HOST = "api.telegram.org"
 API_BASE = f"https://{API_HOST}"
 ALLOWED_METHODS = frozenset(
-    {"getMe", "getUpdates", "sendMessage", "sendChatAction", "deleteWebhook"}
+    {"getMe", "getUpdates", "sendMessage", "sendChatAction", "deleteWebhook", "setMyCommands"}
 )
 
 TOKEN_SHAPE = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")  # ASCII digits only
@@ -147,6 +172,18 @@ REPLY_COOLDOWN = timedelta(minutes=10)  # the bot answers one chat once per this
 MAX_REPLIES_PER_COOLDOWN = 10  # across all chats: a flood of accounts is ignored, not answered
 REPLIED_KEPT = 50
 MAX_BACKOFF_S = 60.0
+BACKOFF_JITTER = 0.1  # at most this fraction is added to a wait, never taken from it
+# Telegram keeps an unconfirmed update for 24 hours; an offset written longer ago says nothing
+# about today's numbering (it restarts at a random value after a quiet week). The small skew
+# lets a clock that was set back a little still read its own fresh file.
+OFFSET_MAX_AGE = timedelta(hours=24)
+OFFSET_FUTURE_SKEW_S = 300
+COOLDOWN_CAP_S = 300  # the longest flood wait honoured, whatever `retry_after` says
+COOLDOWN_DEFAULT_S = 5  # when a 429 names no wait
+MAX_CODE_ENTITIES = 1  # the approval line is the only thing ever marked
+BLOCKED_NOTE = "John AI's bot is blocked in Telegram; unblock it there, then send any message"
+HOLD_COOLING = "Telegram asked John AI to slow down; nothing is sent until the wait is over"
+HOLD_BLOCKED = "the owner chat blocked the bot; nothing is sent until the owner writes again"
 TYPING_TIMEOUT_S = 5.0  # a typing bubble is not worth a long wait
 TYPING_MAX_REJECTIONS = 3  # consecutive 4xx answers (token, block, chat) before typing stops
 MAX_KEPT_RESULTS = 100
@@ -154,6 +191,9 @@ REPLY_TEMPLATE = "owner_reply"  # the loop's template; only these replies are mi
 
 _SEND_NOT_STARTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _LOG = logging.getLogger(__name__)
+# Not for secrets: jitter only has to differ between runs, but `secrets` keeps the linter quiet
+# about a module-level random generator and is seeded from the operating system.
+_JITTER = secrets.SystemRandom()
 
 
 class _DropTokenLogs(logging.Filter):
@@ -177,13 +217,17 @@ def _silence_url_logs() -> None:
 # --- errors ------------------------------------------------------------------------------------
 
 
+_TOKEN_REJECTED = (401, 404)
+
+
 class TelegramApiError(PaError):
     """A typed Bot API failure. The text is fixed: never a body, a URL or an exception message.
 
     `maybe_sent` is True when the request may have reached Telegram and acted (the outcome of a
     `sendMessage` is then unknown); False when nothing can have been sent. `conflict` is True for
     HTTP 409: a webhook is set or another process is polling this bot, which the runtime shows
-    to the owner instead of retrying silently.
+    to the owner instead of retrying silently. `blocked` is True for HTTP 403 "bot was blocked by
+    the user": the owner chat cannot be reached until the owner unblocks the bot.
     """
 
     def __init__(
@@ -194,11 +238,13 @@ class TelegramApiError(PaError):
         maybe_sent: bool = False,
         retry_after: int | None = None,
         conflict: bool = False,
+        blocked: bool = False,
     ) -> None:
         super().__init__(category, message)
         self.maybe_sent = maybe_sent
         self.retry_after = retry_after
         self.conflict = conflict
+        self.blocked = blocked
 
 
 # --- the one HTTP client shape -----------------------------------------------------------------
@@ -250,8 +296,100 @@ def _object(value: object) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+@dataclass(frozen=True, slots=True)
+class MenuCommand:
+    """One entry of the owner's command menu: a router command word and its description."""
+
+    name: str
+    description: str
+
+
+# The command menu Telegram shows the owner (D11.3a). It is the ONE table the menu is built from:
+# fixed by code, never model or source text. Commands that take an argument are listed too; the
+# owner types the argument after choosing (the descriptions say so). Left out on purpose:
+# `/start` (Telegram sends it itself; it is an alias of `/help`) and `/forget` (destructive, and
+# it needs the word `chat`). `tests/contract/test_telegram_channel.py` fails when a command here
+# is not accepted by `owner_router`, when a command without an argument is missing here, and when
+# an entry has no `john` verb in `pa.cli.program.OWNER_COMMAND_VERBS`.
+OWNER_MENU: tuple[MenuCommand, ...] = (
+    MenuCommand("status", "What John AI is doing right now"),
+    MenuCommand("tasks", "Your tasks, as John AI sees them"),
+    MenuCommand("help", "What John AI can do for you"),
+    MenuCommand("new", "Start a fresh chat with John AI"),
+    MenuCommand("accept", "Keep a task John AI proposed (add its ID)"),
+    MenuCommand("dismiss", "Drop a task John AI proposed (add its ID)"),
+    MenuCommand("done", "Tell John AI a task is finished (add its ID)"),
+    MenuCommand("why", "Why John AI has a task (add its ID)"),
+    MenuCommand("approve", "Approve what John AI prepared (paste its line)"),
+    MenuCommand("deny", "Refuse what John AI prepared (add its ID)"),
+    MenuCommand("correct", "Tell John AI what it got wrong (add your words)"),
+    MenuCommand("pause", "Pause a source for John AI (add its ID)"),
+    MenuCommand("resume", "Let John AI read a source again (add its ID)"),
+)
+
+
+def _utf16_units(text: str) -> int:
+    """Telegram counts entity offsets and lengths in UTF-16 code units: a character outside the
+    basic plane (an emoji) is two. A lone surrogate is counted, not an error here."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+# The code-authored tail of an approval request (`previews.render_approval_request`): the two
+# lines are the last thing in the text and name the same action. Anchored at the end so a line
+# a preview or a source could carry earlier in the text is never marked, and built from the same
+# character classes as the router's `/approve` grammar so a marked span is a command it accepts.
+_APPROVAL_TAIL = re.compile(
+    r"(?m)^Approve: (?P<command>/approve (?P<id>[A-Za-z0-9_.-]{1,128}) "
+    r"sha256:[0-9a-f]{64} [A-Za-z0-9_-]{8,128})\nDeny: /deny (?P=id)\Z"
+)
+
+
+def approval_entities(text: str) -> list[dict[str, object]] | None:
+    """One `code` entity over the `/approve ...` command of the approval line, so the owner can
+    tap it to copy exactly what the router needs. Computed by code from text code rendered; None
+    when the text does not end with that exact two-line shape."""
+    found = _APPROVAL_TAIL.search(text)
+    if found is None:
+        return None
+    start, end = found.span("command")
+    return [
+        {
+            "type": "code",
+            "offset": _utf16_units(text[:start]),
+            "length": _utf16_units(text[start:end]),
+        }
+    ]
+
+
+def _checked_entities(
+    text: str, entities: Sequence[Mapping[str, object]]
+) -> list[dict[str, object]]:
+    """Refuse anything but the one plain `code` span inside the text (no links, no mentions, no
+    other style). Raised before a request exists."""
+    units = _utf16_units(text)
+    checked: list[dict[str, object]] = []
+    for entity in entities:
+        offset, length = entity.get("offset"), entity.get("length")
+        if (
+            set(entity) != {"type", "offset", "length"}
+            or entity.get("type") != "code"
+            or not _is_int(offset)
+            or not _is_int(length)
+            or offset < 0
+            or length < 1
+            or offset + length > units
+        ):
+            break
+        checked.append({"type": "code", "offset": offset, "length": length})
+    if not checked or len(checked) != len(entities) or len(checked) > MAX_CODE_ENTITIES:
+        raise TelegramApiError(
+            ErrorCategory.INVALID_INPUT, "entities must be one code span inside the text"
+        )
+    return checked
+
+
 class TelegramClient:
-    """The five allowed Bot API methods. No retries: one HTTP call per operation."""
+    """The six allowed Bot API methods. No retries: one HTTP call per operation."""
 
     def __init__(
         self,
@@ -316,10 +454,21 @@ class TelegramClient:
         effective = code if _is_int(code) else status
         if status == 200 and body is not None and body.get("ok") is True and "result" in body:
             return body["result"]
-        if status == 401 or effective == 401:
+        if status in _TOKEN_REJECTED or effective in _TOKEN_REJECTED:
+            # 404 is what a revoked or malformed token path answers (OpenClaw network-errors.ts,
+            # isTelegramAuthenticationError); no method of ours is addressed by anything else.
             raise TelegramApiError(
                 ErrorCategory.PERMISSION_DENIED, f"telegram rejected the bot token ({method})"
             )
+        if status == 403 or effective == 403:
+            description = body.get("description") if body is not None else None
+            if isinstance(description, str) and "blocked by the user" in description.lower():
+                # The description is read here and nowhere else: it is never kept or shown.
+                raise TelegramApiError(
+                    ErrorCategory.PERMISSION_DENIED,
+                    f"telegram will not deliver to the chat ({method})",
+                    blocked=True,
+                )
         if status == 429 or effective == 429:
             parameters = _object(body.get("parameters")) if body is not None else None
             retry = parameters.get("retry_after") if parameters is not None else None
@@ -396,24 +545,28 @@ class TelegramClient:
             updates.append(update)
         return updates
 
-    def send_message(self, chat_id: int, text: str) -> SentMessage:
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        entities: Sequence[Mapping[str, object]] | None = None,
+    ) -> SentMessage:
         """Plain text to the paired chat, previews off. `maybe_sent` on the error says whether
-        the outcome is unknown."""
+        the outcome is unknown. `entities` may mark one `code` span (see `approval_entities`);
+        there is no `parse_mode`, so nothing in `text` is ever read as markup."""
         if self._owner_chat_id is None or chat_id != self._owner_chat_id:
             raise TelegramApiError(
                 ErrorCategory.PERMISSION_DENIED, "only the paired chat can be addressed"
             )
-        result = _object(
-            self._call(
-                "sendMessage",
-                {
-                    "chat_id": chat_id,
-                    "text": text,
-                    "link_preview_options": {"is_disabled": True},
-                },
-                read_timeout_s=15.0,
-            )
-        )
+        body: dict[str, object] = {
+            "chat_id": chat_id,
+            "text": text,
+            "link_preview_options": {"is_disabled": True},
+        }
+        if entities is not None:
+            body["entities"] = _checked_entities(text, entities)
+        result = _object(self._call("sendMessage", body, read_timeout_s=15.0))
         chat = _object(result.get("chat")) if result is not None else None
         message_id = result.get("message_id") if result is not None else None
         if chat is None or not _is_int(message_id) or chat.get("id") != chat_id:
@@ -437,6 +590,26 @@ class TelegramClient:
             "sendChatAction",
             {"chat_id": chat_id, "action": "typing"},
             read_timeout_s=TYPING_TIMEOUT_S,
+        )
+
+    def set_owner_commands(self) -> None:
+        """Show the fixed `OWNER_MENU` in the paired chat (`setMyCommands` with a chat scope).
+        It takes no argument: the list is code, so no person, model or source text can reach
+        the menu. A failure raises; the caller treats the menu as housekeeping, never retries."""
+        if self._owner_chat_id is None:
+            raise TelegramApiError(
+                ErrorCategory.PERMISSION_DENIED, "only the paired chat can be addressed"
+            )
+        self._call(
+            "setMyCommands",
+            {
+                "commands": [
+                    {"command": entry.name, "description": entry.description}
+                    for entry in OWNER_MENU
+                ],
+                "scope": {"type": "chat", "chat_id": self._owner_chat_id},
+            },
+            read_timeout_s=15.0,
         )
 
     def send_pairing_reply(self, chat_id: int, code: str | None) -> None:
@@ -519,11 +692,16 @@ class TelegramFiles:
     """Non-secret state under `<data_dir>/telegram/`: the update offset, the last poll time and
     the bot username. Numbers and a public name only, never content."""
 
-    def __init__(self, data_dir: Path, bot_id: int | None = None) -> None:
+    def __init__(
+        self, data_dir: Path, bot_id: int | None = None, *, clock: Clock | None = None
+    ) -> None:
         self._dir = data_dir / "telegram"
         # The offset belongs to one bot: another bot starts its update numbers elsewhere, so an
         # offset left by a previous bot would hide every new update.
         self._bot_id = bot_id
+        # Real time unless a test ages the file: it is the age of the file on disk that matters,
+        # and every reader of the offset file must agree on which clock that is.
+        self._clock = clock if clock is not None else SystemClock()
 
     def _write(self, name: str, text: str, *, private: bool = False) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -543,20 +721,33 @@ class TelegramFiles:
 
     def read_offset(self) -> int:
         """The highest `update_id` already handled for this bot; 0 when none, when the file
-        names another bot, or when it is unusable (the router's durable replay store is then
-        the guard). The file is `<bot_id>:<update_id>`, ASCII digits only and bounded."""
+        names another bot, when it is older than 24 hours or unusable (the router's durable
+        replay store is then the guard). The file is `<bot_id>:<update_id>:<written_at>`, ASCII
+        digits only and bounded; `written_at` is Unix seconds.
+
+        Telegram keeps an unconfirmed update for 24 hours at most, so nothing is lost by asking
+        again from the start, and after a quiet week it numbers updates anew, so an old offset
+        would hide every new update. A file without a time (written before this rule) has an
+        unknown age and counts as old."""
         text = self._read("offset")
         if text is None or self._bot_id is None:
             return 0
-        bot, _, offset = text.partition(":")
-        if not (_plain_number(bot) and _plain_number(offset)) or int(bot) != self._bot_id:
+        parts = text.split(":")
+        if len(parts) != 3 or not all(_plain_number(part) for part in parts):
+            return 0
+        bot, offset, written = parts
+        if int(bot) != self._bot_id:
+            return 0
+        age_s = int(self._clock.now().timestamp()) - int(written)
+        if age_s > OFFSET_MAX_AGE.total_seconds() or age_s < -OFFSET_FUTURE_SKEW_S:
             return 0
         return int(offset)
 
     def write_offset(self, update_id: int) -> None:
         if self._bot_id is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "the update offset needs a bot")
-        self._write("offset", f"{self._bot_id}:{update_id}")
+        stamp = int(self._clock.now().timestamp())
+        self._write("offset", f"{self._bot_id}:{update_id}:{stamp}")
 
     def read_last_poll(self) -> str | None:
         """The last poll time as an ISO timestamp, None when there is none, "unknown" when the
@@ -1147,6 +1338,10 @@ class TelegramOwnerChannel:
         self._connection_id = connection_id
         self._clock = clock
         self._minimal = minimal_replies
+        # In memory only, shared by the poller thread and the outbox thread.
+        self._lock = threading.Lock()
+        self._cooldown_until = 0.0  # on `clock.monotonic()`: a wall-clock jump cannot stretch it
+        self._blocked = False
 
     @property
     def connection_id(self) -> str:
@@ -1155,6 +1350,41 @@ class TelegramOwnerChannel:
     @property
     def chat_id(self) -> str:
         return str(self._binding.chat_id)
+
+    # --- when not to send (D11.3a) ------------------------------------------------------------
+
+    def hold_reason(self) -> str | None:
+        """A fixed sentence when no send should be tried now, else None. The outbox asks before
+        it claims an attempt (`pa.actions.adapters.SendHold`), so a flood wait or a blocked bot
+        costs no attempt and no HTTP call. The text names no chat, account or message."""
+        with self._lock:
+            if self._blocked:
+                return HOLD_BLOCKED
+            cooling = self._cooldown_until > self._clock.monotonic()
+        return HOLD_COOLING if cooling else None
+
+    def blocked_note(self) -> str | None:
+        """The health line for a blocked bot, else None (shown by `pa run` beside the channel)."""
+        with self._lock:
+            return BLOCKED_NOTE if self._blocked else None
+
+    def owner_is_reachable(self) -> None:
+        """The owner wrote in the paired chat, so it is not blocked any more."""
+        with self._lock:
+            self._blocked = False
+
+    def _note_refusal(self, exc: TelegramApiError) -> None:
+        if exc.blocked:
+            with self._lock:
+                already, self._blocked = self._blocked, True
+            if not already:
+                _LOG.warning("owner channel: the bot is blocked in the paired chat")
+        elif exc.category is ErrorCategory.RATE_LIMITED:
+            # Telegram's own wait, capped: a hint of a day must not silence the channel for a
+            # day, and a missing hint gets a short wait.
+            seconds = min(float(exc.retry_after or COOLDOWN_DEFAULT_S), float(COOLDOWN_CAP_S))
+            with self._lock:
+                self._cooldown_until = max(self._cooldown_until, self._clock.monotonic() + seconds)
 
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         text = payload.arguments.get("text")
@@ -1165,6 +1395,10 @@ class TelegramOwnerChannel:
             or not text
         ):
             raise KnownNotSent("the Telegram channel only accepts notices for the paired chat")
+        held = self.hold_reason()
+        if held is not None:
+            # The outbox checks first; this is the backstop for a caller that did not.
+            raise KnownNotSent(held)
         outgoing = text
         if self._minimal and payload.arguments.get("template") == REPLY_TEMPLATE:
             outgoing = minimal_reply(text)
@@ -1172,13 +1406,17 @@ class TelegramOwnerChannel:
         if not outgoing.strip():
             raise KnownNotSent("the notice has no text to send")
         try:
-            sent = self._client.send_message(self._binding.chat_id, outgoing)
+            sent = self._client.send_message(
+                self._binding.chat_id, outgoing, entities=approval_entities(outgoing)
+            )
         except TelegramApiError as exc:
             if not exc.maybe_sent:
+                self._note_refusal(exc)
                 raise KnownNotSent(
                     f"telegram did not send the message ({exc.category.value})"
                 ) from None
             raise  # unknown: the outbox settles it as unknown and never resends
+        self.owner_is_reachable()  # a delivered message proves the chat is not blocked
         return AdapterAck(
             provider_reference=f"{sent.chat_id}:{sent.message_id}",
             content_hash=effect_content_hash(payload),
@@ -1271,6 +1509,7 @@ class TelegramPoller:
         files: TelegramFiles,
         clock: Clock,
         intake: PairingIntake | None = None,
+        on_owner_message: Callable[[], object] | None = None,
     ) -> None:
         self._client = client
         self._binding = binding
@@ -1279,6 +1518,9 @@ class TelegramPoller:
         self._files = files
         self._clock = clock
         self._intake = intake
+        # Called when a message from the paired owner arrives: proof that the chat is reachable
+        # (the owner unblocked the bot), so a dead-target hold on the adapter can end.
+        self._on_owner_message = on_owner_message
         self.stats = PollStats()
         # The last results only: a long run must not grow without bound.
         self.results: deque[LoopResult] = deque(maxlen=MAX_KEPT_RESULTS)
@@ -1297,27 +1539,34 @@ class TelegramPoller:
                 self.stats.dropped[DropReason.ALREADY_HANDLED] += 1
                 continue
             highest = max(highest, update_id)
-            mapped = map_update(update, self._binding, self._connection_id)
-            if isinstance(mapped, DropReason):
-                self.stats.dropped[mapped] += 1
-                if self._intake is not None and mapped in _STRANGER_DROPS:
-                    # Another account (or a group) wrote to the bot. Only while the owner has
-                    # opened the replace window does this record a request; it never reads text.
-                    try:
-                        self._intake.offer(update)
-                    except (PaError, OSError):
-                        self.stats.loop_errors += 1
-                continue
             try:
-                self.results.append(self._loop.process(mapped))
-                self.stats.delivered += 1
-            except PaError:
-                # One message that cannot be handled must not stall the channel; it is counted.
+                self._handle(update)
+            except Exception as exc:  # one update must never stall the channel (any library error)
+                # Counted and logged by class (and category) only: an exception message can hold
+                # the message text or the request URL, which carries the token. The update is
+                # still confirmed below, so a poison update is not fetched again.
                 self.stats.loop_errors += 1
+                kind = exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+                _LOG.warning("owner channel: one update could not be handled (%s)", kind)
         if highest != confirmed:
             self._files.write_offset(highest)
         self._files.write_last_poll(self._clock.now())
         return len(updates)
+
+    def _handle(self, update: Mapping[str, Any]) -> None:
+        mapped = map_update(update, self._binding, self._connection_id)
+        if isinstance(mapped, DropReason):
+            self.stats.dropped[mapped] += 1
+            if self._intake is not None and mapped in _STRANGER_DROPS:
+                # Another account (or a group) wrote to the bot. Only while the owner has
+                # opened the replace window does this record a request; it never reads text.
+                self._intake.offer(update)
+            return
+        if self._on_owner_message is not None:
+            with contextlib.suppress(Exception):  # a flag reset must not cost the message
+                self._on_owner_message()
+        self.results.append(self._loop.process(mapped))
+        self.stats.delivered += 1
 
     def run(
         self,
@@ -1326,10 +1575,14 @@ class TelegramPoller:
         sleep: Callable[[float], None] = time.sleep,
         timeout_s: int = POLL_TIMEOUT_S,
         after_batch: Callable[[], object] | None = None,
+        jitter: Callable[[], float] | None = None,
     ) -> None:
         """Poll until `stop()`. Failures back off here (never in the client); a rejected token
-        ends the run. `after_batch` runs after every poll that returned (the standalone runner
-        prunes old replay keys there)."""
+        (HTTP 401 or 404) ends the run. `after_batch` runs after every poll that returned (the
+        standalone runner prunes old replay keys there). `jitter` returns a fraction between 0
+        and 1 of `BACKOFF_JITTER` to add to a wait, so restarts after one outage do not retry in
+        step; it only ever lengthens a wait, never a flood wait Telegram asked for."""
+        draw = _JITTER.random if jitter is None else jitter
         delay = 1.0
         while not stop():
             try:
@@ -1337,13 +1590,15 @@ class TelegramPoller:
                 if after_batch is not None:
                     after_batch()
             except TelegramApiError as exc:
-                if exc.category is ErrorCategory.PERMISSION_DENIED:
+                if exc.category is ErrorCategory.PERMISSION_DENIED and not exc.blocked:
+                    _LOG.warning("telegram poller stopped: Telegram rejected the bot token")
                     raise
                 if exc.category is ErrorCategory.RATE_LIMITED:
-                    sleep(min(float(exc.retry_after or 5), MAX_BACKOFF_S))
+                    wait = min(float(exc.retry_after or 5), MAX_BACKOFF_S)
                 else:
-                    sleep(delay)
+                    wait = delay
                     delay = min(delay * 2, MAX_BACKOFF_S)
+                sleep(wait * (1.0 + BACKOFF_JITTER * max(0.0, min(1.0, draw()))))
                 continue
             delay = 1.0
 
@@ -1370,6 +1625,7 @@ class TelegramChannel:
         self._adapter = adapter
         self._loop = loop
         self.typing = typing
+        self._menu_tried = False
 
     @property
     def adapter(self) -> TelegramOwnerChannel:
@@ -1380,8 +1636,15 @@ class TelegramChannel:
         `TypingIndicator`). The supervisor repeats it while a question is being answered."""
         return False if self.typing is None else self.typing.send()
 
+    def blocked_note(self) -> str | None:
+        """The health line while the owner has blocked the bot, else None (`pa run` shows it
+        beside the channel)."""
+        return self._adapter.blocked_note()
+
     def prepare(self) -> BotIdentity:
-        """Confirm the token belongs to the paired bot and free `getUpdates` (blocking)."""
+        """Confirm the token belongs to the paired bot, free `getUpdates` and show the command
+        menu (blocking). `pa run` calls this once per start; the menu is tried once per channel
+        object even if a failed start calls it again."""
         bot = self._client.get_me()
         if bot.bot_id != self._binding.bot_id:
             raise PaError(
@@ -1389,7 +1652,20 @@ class TelegramChannel:
                 "the bot behind the token is not the paired bot",
             )
         self._client.delete_webhook()
+        self._show_menu_once()
         return bot
+
+    def _show_menu_once(self) -> None:
+        """Housekeeping: the menu is a convenience, so a refusal or an outage is logged by
+        category and the start goes on. Never retried: a retry loop on a method that keeps
+        failing is how a bot gets rate limited."""
+        if self._menu_tried:
+            return
+        self._menu_tried = True
+        try:
+            self._client.set_owner_commands()
+        except PaError as exc:  # every client failure is a TelegramApiError, a PaError
+            _LOG.warning("owner channel: the command menu was not set (%s)", exc.category.value)
 
     def poll_once(self, timeout_s: int) -> int:
         """One long poll and its batch (blocking, so run it in a worker thread)."""
@@ -1507,6 +1783,7 @@ def build_telegram_channel(
         files=files,
         clock=env.clock,
         intake=build_pairing_intake(files, env.clock, client, env.secret_store()),
+        on_owner_message=adapter.owner_is_reachable,
     )
     return TelegramChannel(
         client=client, binding=binding, poller=poller, adapter=adapter, loop=loop, typing=typing
