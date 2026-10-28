@@ -14,11 +14,18 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import urlsplit
 
+import anyio
 import pytest
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Route
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -32,8 +39,9 @@ from pa.core.models import FlightSearch, RuntimeMode, TrustedChannel, issue_trus
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import open_store
+from pa.workflows import interpreter as interpreter_module
 from pa.workflows.approval import WorkflowApprovals, quote_page_text, render_candidate
-from pa.workflows.discovery import DiscoveryResult, DiscoveryRunner
+from pa.workflows.discovery import DiscoveryResult, DiscoveryRunner, _State
 from pa.workflows.distill import (
     LABELLER,
     MAX_LABELLER_CALLS,
@@ -42,6 +50,7 @@ from pa.workflows.distill import (
     LabelSession,
     validate_labels,
 )
+from pa.workflows.interpreter import NavFailure
 from pa.workflows.ladder import OwnerDemonstrations, WorkflowLadder
 from pa.workflows.memory import WorkflowMemory, task_text
 from pa.workflows.model import (
@@ -1611,3 +1620,272 @@ def test_a_value_the_locator_model_rejects_is_counted_not_silently_dropped(
     assert form.flagged == 1, why
     clean = analyse_form(parse_markup(form_markup(label="From", extra="data-testid='o1'")))
     assert clean is not None and clean.flagged == 0  # a missing test id or label is no refusal
+
+
+# --- Navigation on a slow runner (D5.6c) ------------------------------------------------------
+# CI failed `SOURCE_UNAVAILABLE "the entry page did not load"` on the hosted Windows runner:
+# once as a first `goto` in a cold Edge, once as a `goto` interrupted by the error page of the
+# probe that was blocked just before. The scripted tests need no browser; the browser tests
+# slow the fixture down on purpose instead of hoping the runner does.
+
+INTERRUPTED = (
+    'Page.goto: Navigation to "https://x.invalid/" is interrupted by another navigation to '
+    '"chrome-error://chromewebdata/"'
+)
+
+
+class ScriptedPage:
+    """The few `Page` members a navigation touches, scripted: no browser, no timing."""
+
+    def __init__(self, browser: ScriptedBrowser, *outcomes: Exception | None) -> None:
+        self.browser = browser
+        self.outcomes = list(outcomes)
+        self.urls: list[str] = []
+        self.timeouts: list[float] = []
+        self.url = "about:blank"
+        self.handlers: list[Any] = []
+
+    async def goto(self, url: str, **options: Any) -> None:
+        self.browser.navigations += 1  # as the route handler counts a served navigation
+        self.urls.append(url)
+        self.timeouts.append(options["timeout"])
+        outcome = self.outcomes.pop(0)
+        if outcome is not None:
+            self.commit_error_page()
+            raise outcome
+        self.url = url
+
+    def on(self, event: str, handler: Any) -> None:
+        assert event == "framenavigated"
+        self.handlers.append(handler)
+
+    async def wait_for_load_state(self, state: str, **options: Any) -> None:
+        return None
+
+    def commit_error_page(self) -> None:
+        """The browser's error page commits, as it does after a blocked or aborted goto."""
+        for handler in self.handlers:
+            handler(SimpleNamespace(parent_frame=None))
+
+
+@dataclass(slots=True)
+class ScriptedBrowser:
+    navigations: int = 0
+    max_navigations: int = 8
+    settle_timeout_ms: int = 5
+    step_timeout_ms: int = 5
+    active_timeout_seconds: float = 15
+    boundary_events: tuple[str, ...] = ()
+    hosts_seen: tuple[str, ...] = ()
+
+
+def scripted_goto(
+    *outcomes: Exception | None, budget: int = 8
+) -> tuple[ScriptedPage, ScriptedBrowser, _State, DiscoveryRunner]:
+    browser = ScriptedBrowser(max_navigations=budget)
+    runner = DiscoveryRunner(cast(Any, None), VirtualClock(T0))
+    return ScriptedPage(browser, *outcomes), browser, _State(TARGET_B), runner
+
+
+async def go(
+    runner: DiscoveryRunner, page: ScriptedPage, browser: ScriptedBrowser, state: _State
+) -> bool:
+    return await runner._goto(
+        cast(Any, page), cast(Any, browser), state, sites.SITE_B_HOST, "/", {}
+    )
+
+
+@pytest.mark.anyio
+async def test_a_navigation_interrupted_by_the_error_page_is_retried_once_to_the_same_url() -> None:
+    page, browser, state, runner = scripted_goto(PlaywrightError(INTERRUPTED), None)
+    assert await go(runner, page, browser, state) is True
+    assert len(page.urls) == 2 and page.urls[0] == page.urls[1]
+    assert state.nav_failures == [NavFailure.INTERRUPTED]  # the retry is visible
+    assert state.nav_retries == 1
+    assert browser.navigations == 2  # and it spent navigation budget
+
+
+@pytest.mark.anyio
+async def test_a_second_interruption_stops_after_exactly_two_attempts() -> None:
+    page, browser, state, runner = scripted_goto(
+        PlaywrightError(INTERRUPTED), PlaywrightError(INTERRUPTED), None
+    )
+    assert await go(runner, page, browser, state) is False
+    assert len(page.urls) == 2  # the third scripted outcome is never reached
+    assert state.nav_failures == [NavFailure.INTERRUPTED, NavFailure.INTERRUPTED]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (PlaywrightTimeoutError("Page.goto: Timeout 5000ms exceeded."), NavFailure.TIMEOUT),
+        (
+            PlaywrightError("Page.goto: net::ERR_BLOCKED_BY_CLIENT at https://x.invalid/"),
+            NavFailure.BLOCKED,
+        ),
+        (PlaywrightError("Page.goto: net::ERR_ABORTED at https://x.invalid/"), NavFailure.ABORTED),
+        (PlaywrightError("Page.goto: something else"), NavFailure.OTHER),
+    ],
+)
+async def test_a_timeout_a_blocked_route_or_anything_else_is_never_retried(
+    error: PlaywrightError, kind: NavFailure
+) -> None:
+    page, browser, state, runner = scripted_goto(error, None)
+    assert await go(runner, page, browser, state) is False
+    assert len(page.urls) == 1 and state.nav_failures == [kind] and state.nav_retries == 0
+
+
+@pytest.mark.anyio
+async def test_a_retry_that_would_pass_the_navigation_budget_is_not_taken() -> None:
+    page, browser, state, runner = scripted_goto(PlaywrightError(INTERRUPTED), None, budget=1)
+    assert await go(runner, page, browser, state) is False
+    assert len(page.urls) == 1 and browser.navigations == 1
+    # And a spent budget is still refused before any attempt, as before.
+    with pytest.raises(PaError) as refused:
+        await go(runner, page, browser, state)
+    assert refused.value.category is ErrorCategory.BUDGET_EXHAUSTED
+
+
+@pytest.mark.anyio
+async def test_only_the_first_navigation_of_a_session_gets_the_longer_bound() -> None:
+    page, browser, state, runner = scripted_goto(None, None)
+    assert await go(runner, page, browser, state) and await go(runner, page, browser, state)
+    first, later = page.timeouts
+    assert first == interpreter_module._FIRST_GOTO_TIMEOUT_MS
+    assert later == interpreter_module._GOTO_TIMEOUT_MS < first
+    assert first / 1000 < browser.active_timeout_seconds  # the active timeout stays the outer bound
+
+
+@pytest.mark.anyio
+async def test_the_entry_failure_names_a_kind_and_never_the_address() -> None:
+    """The browser's text carries the address and so the typed values; none of it may leave."""
+    error = PlaywrightTimeoutError(
+        'Page.goto: Timeout 5000ms exceeded. navigating to "https://x.invalid/?q=SECRET"'
+    )
+    page, browser, state, runner = scripted_goto(error)
+    with pytest.raises(PaError) as refused:
+        await runner._form_path(cast(Any, page), cast(Any, browser), {}, state, cast(Any, None))
+    assert refused.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert refused.value.failure.message == "the entry page did not load (timeout)"
+    for text in (str(refused.value), refused.value.failure.message, *map(str, refused.value.args)):
+        assert "SECRET" not in text and "x.invalid" not in text
+
+
+def slow_route(monkeypatch: pytest.MonkeyPatch, path: str, seconds: float) -> None:
+    """The fixture site answers `path` late, as a cold browser on a loaded runner would."""
+    original = FixtureBrowser._site_route
+
+    async def late(self: FixtureBrowser, route: Route, responder: Any) -> None:
+        if urlsplit(route.request.url).path == path:
+            await anyio.sleep(seconds)
+        with suppress(PlaywrightError):  # the page may have given up and moved on by now
+            await original(self, route, responder)
+
+    monkeypatch.setattr(FixtureBrowser, "_site_route", late)
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_blocked_probe_does_not_leave_the_next_navigation_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race, made certain: the settle that normally hides it returns at once, as it does when
+    the runner is slow, so the entry page is requested while the tab is still moving to the
+    browser's error page for the blocked probe."""
+
+    async def returns_at_once(self: DiscoveryRunner, page: Any, browser: Any) -> None:
+        return None
+
+    monkeypatch.setattr(DiscoveryRunner, "_settle", returns_at_once)
+    world = make_world(tmp_path)
+    target = DiscoveryTarget(
+        site_key="site_b",
+        host=sites.SITE_B_HOST,
+        route_templates=("/find?from={departure_airport}",),
+    )
+    site = sites.site_b()
+    async with world.discovery_browser:
+        result, _ = await discover(world, target, site)
+    stored = only(result)
+    assert stored.workflow.approved_path_templates == (B_ROUTE,)
+    assert result.navigation_failures == ("blocked",)  # the probe, by design, and nothing else
+    assert result.navigation_retries == 0
+    assert world.discovery_browser.boundary_events == ("http_blocked",)
+    assert site.refused == ["https://flights-b.fixture.invalid/find?from=BRU"]
+
+
+PROBES = (
+    "/find?from={departure_airport}",
+    "/lookup?from={departure_airport}",
+    "/flights?from={departure_airport}",
+)
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_consecutive_blocked_probes_each_finish_before_the_next_navigation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second blocked probe starts with the tab already on the error page, so waiting for that
+    address returns at once. Only the retry rescued it, which this test refuses to count."""
+
+    async def returns_at_once(self: DiscoveryRunner, page: Any, browser: Any) -> None:
+        return None
+
+    monkeypatch.setattr(DiscoveryRunner, "_settle", returns_at_once)
+    world = make_world(tmp_path)
+    target = DiscoveryTarget(site_key="site_b", host=sites.SITE_B_HOST, route_templates=PROBES)
+    site = sites.site_b()
+    async with world.discovery_browser:
+        result, _ = await discover(world, target, site)
+    only(result)
+    assert result.navigation_failures == ("blocked",) * 3
+    assert result.navigation_retries == 0
+    assert len(site.refused) == 3
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_blocked_probe_does_not_use_up_the_longer_bound_of_the_first_real_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow_route(monkeypatch, "/", 6.5)
+    world = make_world(tmp_path)
+    target = DiscoveryTarget(site_key="site_b", host=sites.SITE_B_HOST, route_templates=PROBES[:1])
+    async with world.discovery_browser:
+        result, _ = await discover(world, target, sites.site_b())
+    only(result)
+    assert result.navigation_failures == ("blocked",)  # the probe, then the slow entry page loaded
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_first_page_slower_than_the_old_bound_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert interpreter_module._GOTO_TIMEOUT_MS < 6500 < interpreter_module._FIRST_GOTO_TIMEOUT_MS
+    slow_route(monkeypatch, "/", 6.5)
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_B, sites.site_b())
+    only(result)
+    assert result.navigation_failures == () and result.navigations >= 1
+
+
+@pytest.mark.anyio
+@browser_only
+async def test_a_first_page_slower_than_the_new_bound_fails_typed_within_the_active_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(interpreter_module, "_FIRST_GOTO_TIMEOUT_MS", 1500)  # keeps the test short
+    slow_route(monkeypatch, "/", 3.0)
+    world = make_world(tmp_path)
+    async with world.discovery_browser:
+        result, _ = await discover(world, TARGET_B, sites.site_b())
+        await anyio.sleep(2)  # the late handler finishes before the browser closes
+    assert result.candidate is None and result.failure is not None
+    assert result.failure.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert result.failure.message == "the entry page did not load (timeout)"
+    assert result.navigation_failures == ("timeout",)
+    assert result.elapsed_ms < world.discovery_browser.active_timeout_seconds * 1000

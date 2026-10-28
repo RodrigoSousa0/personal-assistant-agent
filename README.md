@@ -60,6 +60,11 @@ tokens before every model call.
 Optional settings go in `.env` (copy `.env.example`). Tokens and passwords never
 go in `.env`: they go in the Windows Credential Manager through `keyring`.
 
+**Running your own assistant** (your own Google, Telegram and optional WhatsApp
+accounts, `pa setup`, `pa connect`, `pa run`, testing from Telegram) is a separate
+step-by-step guide: [docs/setup.md](docs/setup.md). Everything personal stays in your
+data directory and keyring; the repository holds no account values.
+
 ## Daily commands
 
 ```powershell
@@ -133,6 +138,27 @@ Slices are briefed and reported in `docs/slices/` and run in separate git
 worktrees under `.claude/worktrees/`. `.claude/settings.json` denies agent reads
 of the runtime data folder, `.env` and credentials, and turns off commit
 attribution.
+
+Setting up the harness on a new machine:
+
+1. Do the [Setup](#setup) above, including `uv run pre-commit install`. The
+   commit-msg hook rejects AI attribution lines.
+2. Install [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and open it
+   in the repository. The committed parts load automatically: `CLAUDE.md` and
+   `AGENTS.md`, the subagents in `.claude/agents/`, the procedures in
+   `.claude/skills/` (`slice-cycle`, `integrated-verify`, `plan-sync`,
+   `correct-course`), the shared permissions in `.claude/settings.json`, and the
+   context7 documentation server in `.mcp.json`.
+3. Start a session with the prompt in
+   [docs/agents/orchestrator-kickoff.md](docs/agents/orchestrator-kickoff.md). Each
+   slice follows a brief from `docs/slices/` (template: `docs/slices/TEMPLATE.md`).
+   Agents read [docs/agents/lessons.md](docs/agents/lessons.md) first.
+4. Personal pieces stay local and are not committed: `.claude/settings.local.json`
+   (your own permission overrides), Claude Code's per-user memory, any skills you
+   write for your own accounts or habits, `.env`, and the data directory. Add your
+   own there; do not commit them.
+5. Only one session runs `-m local_model` or `pa probe` at a time, since the GPU is
+   shared.
 
 ## Layout
 

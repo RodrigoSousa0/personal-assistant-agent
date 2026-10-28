@@ -1722,7 +1722,7 @@ QuoteText = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class TriageExtraction(ModelOutput):
-    """The triage model's whole answer for one window (prompt `triage-v1.2`). Untrusted data.
+    """The triage model's whole answer for one window (prompt `triage-v1.3`). Untrusted data.
 
     Field order is the order the model writes them in; keep it. Quotes are copied words that code
     must find verbatim in the window or its lead-in, or they are dropped. Nothing here names an
