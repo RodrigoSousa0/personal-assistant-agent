@@ -1860,7 +1860,8 @@ says so.
    skill's procedure in a `<procedure-data>` fence and the owner's message in an
    `<owner-message-data>` fence, and returns the tool's slots as typed JSON. A tool request is
    therefore exactly **two** calls of the episode's eight.
-4. **Code.** Every phrase must appear verbatim in the owner's message (otherwise it is dropped);
+4. **Code.** Every phrase must be whole words of the owner's message, at least two characters
+   (otherwise it is dropped);
    times are resolved by `resolve_time` anchored at the message's own sent time, and a repeated
    or skipped wall hour (25 October 2026) is a question; the calendar, connection and event ID
    come from trusted state; the proposal is built and stored. The reply is the preview, the exact
@@ -1881,12 +1882,23 @@ says so.
 - `/skills` (Telegram), `john skills` and `john`'s `/skills` list the skills; `/skills enable
   <name>` stores, validates and activates the shipped version; `/skills disable <name>` switches
   it off. Names are lowercase words joined by hyphens or the command is refused. Activating an
-  *effect* skill is the owner's consent: the registry accepts it only from an owner channel
-  (Telegram owner chat, the CLI, fixture mode) with `owner_consent=True`; the worker, the learning
-  path and an imported blueprint can never activate one.
-- The first `/skills enable` on a database with no learning policy also sets the policy to
-  `development` with automatic activation of non-effect skills **off** (the registry needs a policy
-  row to activate anything). A `paused` or `frozen` policy refuses `/skills enable`.
+  *effect* skill is the owner's consent: the registry accepts it only with a typed `OwnerConsent`
+  (made by `ChatSkills.enable` and nowhere else, naming the owner and the skill) from an owner
+  channel (Telegram owner chat, the CLI, fixture mode); the worker, the learning path and an
+  imported blueprint can never activate one.
+- `/skills` never writes the learning policy. The registry lets an owner-consented activation of
+  exactly the shipped skill (name, version and content hash of the packaged file) through without
+  the `development` mode, so a fresh database has no `skill_learning_policy` row after enable and
+  disable. A `paused` or `frozen` policy still refuses it, and every check that can fail (the text
+  checks, a different skill stored under the shipped name and version) runs before the first write.
+  A different skill stored under a shipped name and version is named plainly ("A different skill
+  with the name ... is stored") and nothing is changed.
+- The chat offers a stored skill only if it is exactly the shipped one (name, version and content
+  hash), so a learned or imported version with the same name and another body is never offered,
+  never pinned into a prompt and adds no cue word.
+- For an *effect* tool the code also requires a word of that tool's own in the owner's message
+  (`CHAT_TOOLS[skill].cues`) before it accepts the model's choice, so "list my tasks tomorrow at
+  5pm" cannot become a calendar event whatever the model picked.
 - A newer shipped version (after an upgrade) shows as "a newer version is shipped" in `/skills`;
   `/skills enable` again moves to it. An episode keeps the version it started with.
 

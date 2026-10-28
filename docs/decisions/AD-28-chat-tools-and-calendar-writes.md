@@ -148,11 +148,29 @@ switches is a **skill**, and a tool is what a skill is tied to:
 - **Activation is the owner's consent.** `/skills enable <name>` (Telegram, `john skills`, the
   session) stores the shipped version, validates it with no model, and activates it through the
   skill registry. The registry accepts an effect-bearing activation (`required_capabilities`
-  names the tool's capability) only with `owner_consent=True` from an owner channel (the owner
-  chat, the CLI, fixture mode); the worker, the learning path and an imported blueprint never get
-  it. Imported skills stay unactivatable. The first `/skills enable` on a database with no learning
-  policy sets `development` with automatic activation of non-effect skills off, because the
-  registry activates nothing without a policy row; a `paused` or `frozen` policy refuses it.
+  names the tool's capability) only with a typed, sealed `OwnerConsent` (it names the owner and
+  the skill; `issue_owner_consent` is called from `ChatSkills.enable` alone, which the
+  router-handled `/skills enable`, the CLI verb and onboarding all reach) from an owner channel
+  (the owner chat, the CLI, fixture mode); the worker, the learning path and an imported blueprint
+  never get one. Imported skills stay unactivatable. `/skills` never writes the learning policy:
+  a second argument to `activate`, `shipped_content_hash`, lets a consented activation of exactly
+  the packaged skill skip the `development`-mode requirement (a paused or frozen policy still
+  refuses it). Everything that can fail is checked before the first write, and a different skill
+  stored under a shipped name and version is reported in plain words.
+- **The offer is pinned by content.** A stored version is offered only if its name, version and
+  content hash equal the shipped file's, and the cue words of a skill count only then; name, family
+  and capability alone are not enough, because a learned or imported version can borrow them.
+  For an effect tool the classifier's choice is accepted only if the message holds a cue word of
+  that tool, and a slot phrase must be whole words of the message, two characters or more.
+- **Replies that quote third parties keep no title.** An agenda reply cites `event:<id>` for each
+  line shown and a task list cites `obligation:<id>` for each task, so erasing a source scrubs the
+  stored reply; the stored text also holds times and counts only.
+- **Approval requests from chat are real approval requests.** The footer sits above the request,
+  the text ends with the three lines the Telegram adapter marks, and the reply travels under the
+  `approval_request` template (`NlReply.template` through `PlainOutcome`, the supervisor's
+  delivery and its retry), so the approve command is tap-to-copy and the stored notice is redacted
+  once settled. The intent key of a chat create or move includes the control connection, so a
+  message ID that repeats after a re-pair is a new message.
 - **Offered but blocked.** A calendar skill can be on while calendar writes are not allowed
   (no write scope, account changed, no connection). The request then gets one reply (naming `john
   google consent`, or saying no calendar is connected) before any slot call, and nothing is queued.
@@ -216,7 +234,7 @@ switches is a **skill**, and a tool is what a skill is tied to:
 
 - Phase 2 code: `src/pa/agents/chat_slots.py`, `src/pa/agents/tool_slots.py`,
   `src/pa/agents/intent.py`, `src/pa/agents/roles.py`, `src/pa/skills/chat.py`,
-  `src/pa/skills/builtin/*/SKILL.md`, `src/pa/skills/registry.py` (`owner_consent`),
+  `src/pa/skills/builtin/*/SKILL.md`, `src/pa/skills/registry.py` (`OwnerConsent`),
   `src/pa/channel/chat_tools.py`, `src/pa/channel/plain_action.py`,
   `src/pa/channel/nl_actions.py`, `src/pa/channel/owner_router.py`,
   `src/pa/channel/inbound.py`, `src/pa/cli/*` (the `skills` verb), `src/pa/ops/runtime.py`
