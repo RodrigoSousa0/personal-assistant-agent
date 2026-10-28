@@ -68,6 +68,10 @@ _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = 
     (ObligationDecisionKind.DISMISS, re.compile(rf"/dismiss (?P<obligation_id>{_ID})")),
 )
 
+# `/help` takes no argument and changes nothing, so it is answered with fixed text by the loop and
+# needs no command record; like `/accept` it has its own result type (core enum, see above).
+_HELP = re.compile(r"/help")
+
 _BARE_CONFIRMATIONS = frozenset(
     {
         "yes",
@@ -128,6 +132,13 @@ class ObligationDecision:
     def __post_init__(self) -> None:
         if not (self.owner_id and self.provider_message_id and self.obligation_id):
             raise PaError(ErrorCategory.INVALID_INPUT, "an obligation decision names its parts")
+
+
+@dataclass(frozen=True, slots=True)
+class HelpRequest:
+    """The owner sent `/help` in the control chat. Carries no text: the reply is fixed."""
+
+    message: InboundMessage
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,7 +249,7 @@ class OwnerRouter:
 
     def route(
         self, message: InboundMessage
-    ) -> OwnerCommand | ObligationDecision | SourceContent | AssistantEcho:
+    ) -> OwnerCommand | ObligationDecision | HelpRequest | SourceContent | AssistantEcho:
         config = self._config
         # First, before any owner, command or replay check: an echo of the assistant's own
         # message is recognised by its stored provider ID. `from_me` is not consulted, because
@@ -309,6 +320,9 @@ class OwnerRouter:
                 obligation_id=obligation_id,
             )
 
+        if _HELP.fullmatch(message.text):
+            return HelpRequest(message)
+
         if message.text.startswith("/"):
             raise PaError(
                 ErrorCategory.INVALID_INPUT,
@@ -323,5 +337,5 @@ class OwnerRouter:
         raise PaError(
             ErrorCategory.INVALID_INPUT,
             "the control chat accepts commands only (/status, /tasks, /why, /correct, /pause, "
-            "/resume, /accept, /dismiss, /deny, /approve)",
+            "/resume, /accept, /dismiss, /deny, /approve, /help)",
         )

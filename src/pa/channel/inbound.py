@@ -46,6 +46,7 @@ from pa.channel.commands import OwnerCommandHandler
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
+    HelpRequest,
     OwnerChannelConfig,
     OwnerRouter,
     SourceContent,
@@ -73,13 +74,20 @@ REFUSAL_TEXT: dict[ErrorCategory, str] = {
     ),
     ErrorCategory.INVALID_INPUT: (
         "I did not understand that. Commands: /status, /tasks, /why, /correct, /pause, /resume, "
-        "/accept, /dismiss, /deny, /approve."
+        "/accept, /dismiss, /deny, /approve, /help."
     ),
     ErrorCategory.PERMISSION_DENIED: (
         "That message cannot be used as a command. It may be a repeat, forwarded, quoted, "
         "edited, or not matching the request."
     ),
 }
+# The answer to `/help` and to plain text that is not a command (a first "hello"). Fixed: nothing
+# the owner typed is echoed, and it does not start with "/", so it can never read as a command.
+HELP_TEXT = (
+    "Hi, I'm John AI. I read your selected sources and keep your tasks. Try: /status (how things "
+    "are), /tasks (open and proposed tasks), /why <id> (the evidence), /accept <id> or "
+    "/dismiss <id> (proposed tasks), /help (this list)."
+)
 DEFAULT_REFUSAL_TEXT = (
     "That command could not be completed. Send /status to see where things stand."
 )
@@ -168,10 +176,16 @@ class OwnerChannelLoop:
         try:
             routed = self._router.route(message)
         except PaError as exc:
+            if exc.category is ErrorCategory.INVALID_INPUT and not message.text.startswith("/"):
+                # Plain words in the control chat: say what the assistant is and can do. A
+                # slash command that did not parse keeps the "did not understand" refusal.
+                return self._reply(message, HELP_TEXT, now, refused=True)
             return self._reply(message, _refusal_text(exc.category), now, refused=True)
         if isinstance(routed, SourceContent | AssistantEcho):
             self.stats.ignored += 1
             return LoopResult(LoopOutcome.IGNORED)
+        if isinstance(routed, HelpRequest):
+            return self._reply(message, HELP_TEXT, now, refused=False)
         try:
             result = self._handler.handle(self._ctx, routed, now)
         except PaError as exc:

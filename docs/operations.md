@@ -1236,3 +1236,8 @@ B slice" are superseded by this one.
   see the report of this slice for the one place in `obligations/service.py` that has to call it.
 - **Chat deletes carry an author.** A contract test pins it for the fixture chat and WhatsApp
   adapters, and that Telegram has no delete to stage.
+- **Help in the control chat.** `/help`, and any plain text that is not a command (a first
+  "hello"), gets one fixed help message that names `/status`, `/tasks`, `/why`, `/accept`,
+  `/dismiss` and `/help`. It never repeats what was typed and counts against the reply cap. A
+  malformed slash command (`/help me`, `/frobnicate`) still gets "I did not understand that", and
+  a bare "yes" still gets the approval explanation.

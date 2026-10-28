@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pa.channel.owner_router import (
+    HelpRequest,
     InMemorySeenMessages,
     OwnerChannelConfig,
     OwnerRouter,
@@ -423,3 +424,29 @@ def test_no_state_or_read_command_survives_a_forwarded_quoted_or_edited_message(
 ) -> None:
     # D3.5: the commands that now execute are refused for the same transport reasons as approve.
     assert category_of(router(), msg(text, **flags)) is ErrorCategory.PERMISSION_DENIED
+
+
+# --- /help (the first real Telegram test) ------------------------------------------------------
+
+
+def test_help_from_the_owner_is_a_help_request_that_carries_no_text() -> None:
+    routed = router().route(msg("/help"))
+    assert isinstance(routed, HelpRequest) and routed.message.text == "/help"
+
+
+@pytest.mark.parametrize("text", ["/help me", "/help ", " /help", "/HELP", "/help\n/status"])
+def test_only_the_exact_help_command_is_a_help_request(text: str) -> None:
+    assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.parametrize("flags", [{"forwarded": True}, {"quoted_message_id": "pm_q"}])
+def test_a_forwarded_or_quoted_help_is_permission_denied(flags: dict[str, Any]) -> None:
+    assert category_of(router(), msg("/help", **flags)) is ErrorCategory.PERMISSION_DENIED
+
+
+def test_help_from_a_contact_is_source_content_and_a_replayed_help_is_denied() -> None:
+    assert isinstance(router().route(msg("/help", sender_handle="+00 000 000 009")), SourceContent)
+    shared = router()
+    first = msg("/help", provider_message_id="pm_help")
+    shared.route(first)
+    assert category_of(shared, first) is ErrorCategory.PERMISSION_DENIED
