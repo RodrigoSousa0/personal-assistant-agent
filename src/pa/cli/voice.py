@@ -252,6 +252,21 @@ COMMANDS: tuple[CommandSpec, ...] = (
         detail="John AI starts reading a paused source again.",
     ),
     CommandSpec(
+        "skills",
+        "",
+        "Skills John AI can use; turn one on or off",
+        GROUPS[2],
+        mutating=True,
+        optional_arg=True,
+        short="Skills John AI can use",
+        detail=(
+            "Lists the skills John AI can use when you ask in plain words, such as adding an "
+            "event to your calendar. /skills enable <skill> turns one on (a skill that changes "
+            "your calendar still waits for your exact approval line for every change); "
+            "/skills disable <skill> turns it off."
+        ),
+    ),
+    CommandSpec(
         "new",
         "",
         "Start a new conversation",

@@ -67,6 +67,7 @@ from pydantic import ValidationError
 
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
+from pa.agents.chat_slots import CHAT_TOOLS
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.telegram import (
     BINDING_KEY,
@@ -116,6 +117,7 @@ from pa.ops.doctor import (
     Check,
     Status,
     check_admission,
+    check_calendar_changes,
     check_data_dir,
     check_ollama,
     check_ollama_host,
@@ -1367,6 +1369,100 @@ def _google_run(ctx: OnboardContext) -> str:
     return "Gmail and Google Calendar connected"
 
 
+# --- skills -----------------------------------------------------------------------------------
+
+
+def _skills_on(ctx: OnboardContext) -> set[str] | None:
+    """The chat skills that are on, read from the database without opening it for writing (the
+    same read-only way `_google_states` reads), or None before there is a database or an owner."""
+    owner = ctx.settings.run_owner
+    db = ctx.db
+    if not owner or not db.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        rows = conn.execute(
+            "SELECT p.name FROM skill_pointers p JOIN skill_versions v"
+            " ON v.owner_id = p.owner_id AND v.name = p.name AND v.version = p.active_version"
+            " WHERE p.owner_id = ? AND p.suspended = 0 AND v.state = 'validated'",
+            (owner,),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return {str(name) for (name,) in rows}
+
+
+def _skills_check(ctx: OnboardContext) -> SectionStatus:
+    on = _skills_on(ctx)
+    action = f"{ONBOARD} skills"
+    if on is None:
+        return SectionStatus("skills", False, "no database yet", action, required=False)
+    missing = [name for name in CHAT_TOOLS if name not in on]
+    if not missing:
+        return SectionStatus("skills", True, f"all {len(CHAT_TOOLS)} skills on", required=False)
+    detail = f"{len(CHAT_TOOLS) - len(missing)} of {len(CHAT_TOOLS)} on"
+    return SectionStatus("skills", False, detail, action, required=False)
+
+
+def _skills_run(ctx: OnboardContext) -> str:
+    """Ask, skill by skill, whether John AI may use it when the owner asks in plain words. A yes
+    is the owner's consent (the same switch as `/skills enable`); a skill that changes the
+    calendar says so, and says that every change still needs the exact approval line. Nothing is
+    turned on without an answer, so a run with no terminal asks nothing."""
+    console = ctx.console
+    if not _instance_check(ctx).done:
+        raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    if not ctx.interactive:  # a consent needs the owner
+        raise OnboardStop("skills need you at the keyboard", f"{ONBOARD} skills")
+    from pa.core.models import TrustedChannel, issue_trusted_context
+    from pa.db.store import open_store
+    from pa.skills.chat import ChatSkills
+
+    owner_ctx = issue_trusted_context(ctx.owner, TrustedChannel.CLI, ctx.settings.mode)
+    changed = False
+    with open_store(ctx.db, mode=ctx.settings.mode) as store:
+        skills = ChatSkills(store, ctx.clock)
+        for entry in skills.entries(owner_ctx):
+            if entry.on:
+                continue
+            if entry.effect:
+                console.say(
+                    f"{entry.name}: {entry.summary}. John AI would prepare the change and wait; "
+                    "nothing is written to your calendar until you send the exact approval line "
+                    "for that change.",
+                    kind="hint",
+                )
+            if console.confirm(
+                f"Let John AI use {entry.name} ({entry.summary})?", default=not entry.effect
+            ):
+                skills.enable(owner_ctx, entry.name)
+                changed = True
+                console.step(f"skills: {entry.name}", StepState.DONE, "On")
+                if entry.effect and not _calendar_changes_enabled(ctx):
+                    console.say(
+                        "Calendar changes also need your Google consent: run john google consent.",
+                        kind="hint",
+                    )
+        on = {entry.name for entry in skills.entries(owner_ctx) if entry.on}
+    if not changed:
+        console.say(
+            "No skill was changed. /skills in the chat lists and switches them.", kind="hint"
+        )
+    return f"{len(on)} of {len(CHAT_TOOLS)} skills on"
+
+
+def _calendar_changes_enabled(ctx: OnboardContext) -> bool:
+    try:
+        return check_calendar_changes(ctx.secret_store()).status is Status.OK
+    except OnboardStop:
+        return False  # no secret store here: the consent hint is the useful thing to say
+
+
 # --- next -------------------------------------------------------------------------------------
 
 _LABELS = {
@@ -1375,6 +1471,7 @@ _LABELS = {
     "telegram": "Telegram",
     "model": "Model",
     "google": "Google",
+    "skills": "Skills",
 }
 _TITLES = {
     "settings": "Settings",
@@ -1383,6 +1480,7 @@ _TITLES = {
     "telegram": "Telegram",
     "model": "Model",
     "google": "Google",
+    "skills": "Skills",
 }
 
 
@@ -1460,12 +1558,13 @@ _SECTIONS: list[Section] = [
     Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
     Section("model", "Local model", _model_check, _model_run, required=False, live=True),
     Section("google", "Gmail and Google Calendar", _google_check, _google_run, required=False),
+    Section("skills", "Skills John AI may use", _skills_check, _skills_run, required=False),
     Section("next", "Summary and next steps", _next_check, _next_run, always=True),
 ]
 # Sections a full run leaves out unless `--flow advanced` asks for them: Telegram does not depend
 # on the local model check, and Google needs the owner's own Google Cloud client. Naming one
 # (`john onboard model`) always runs it.
-ADVANCED_ONLY = frozenset({"model", "google"})
+ADVANCED_ONLY = frozenset({"model", "google", "skills"})
 FLOWS = ("quickstart", "advanced")
 NO_TERMINAL = "No terminal, so nothing was asked."
 

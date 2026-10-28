@@ -44,7 +44,7 @@ from pydantic import ValidationError
 
 from pa.actions.approvals import ApprovalService
 from pa.actions.policy import POLICY_REVISION, spec_for
-from pa.actions.proposals import ActionService
+from pa.actions.proposals import ActionService, ProposedAction
 from pa.agents.ask_text import action_hint, clean_text, detect_language, fold
 from pa.agents.intent import Clarify, IntentLabel, ValidIntent, clarification
 from pa.channel.commands import (
@@ -63,6 +63,7 @@ from pa.channel.owner_router import (
     ObligationDecisionKind,
     OwnerChannelConfig,
 )
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.previews import render_approval_request
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, ObligationId, OwnerId
@@ -75,6 +76,8 @@ from pa.core.models import (
     ConnectionState,
     Obligation,
     ObligationState,
+    OwnerCommand,
+    OwnerCommandKind,
     TemporalAnchor,
     TemporalPrecision,
     TrustedChannel,
@@ -129,18 +132,26 @@ class NlReply:
     outcome: str
     cited: tuple[str, ...] = ()
     log_text: str | None = None
+    # The notice template this text is sent under when code made it an approval request (set only
+    # by `proposal_reply`): the channel then marks the approve command for tapping. None: an
+    # ordinary answer.
+    template: str | None = None
 
+
+# The conversation log holds at most this many references per reply (`MAX_CITED`).
+MAX_LISTED_CITES = 32
 
 # --- fixed texts --------------------------------------------------------------------------------
 
 _TEXT: dict[str, tuple[str, str]] = {
     "unsupported": (
         "I can't do that from chat yet. I can set reminders, accept, dismiss or finish tasks, "
-        "record a correction, pause or resume a source, and prepare a calendar move for your "
-        "approval.",
+        "record a correction, pause or resume a source, and use the skills you turned on "
+        "(/skills lists them: adding or moving a calendar event, the agenda, your tasks).",
         "Ainda não consigo fazer isso por aqui. Sei criar lembretes, aceitar, descartar ou "
-        "concluir tarefas, registar uma correção, pausar ou retomar uma fonte e preparar uma "
-        "mudança no calendário para aprovares.",
+        "concluir tarefas, registar uma correção, pausar ou retomar uma fonte e usar as "
+        "capacidades que ligaste (/skills lista-as: criar ou mover um evento, a agenda, as "
+        "tuas tarefas).",
     ),
     "time_passed": (
         "That time has already passed. When should I remind you? Say the day and time.",
@@ -748,8 +759,8 @@ class NlActions:
                 # The message names the proposal: this message again finds this proposal, and a
                 # later request for the same move is a new one with its own nonce.
                 intent_key=(
-                    f"nl_move:{turn.provider_message_id or turn.seq}:{row['provider_id']}:"
-                    f"{row['revision']}"
+                    f"nl_move:{self._control_connection}:{turn.provider_message_id or turn.seq}:"
+                    f"{row['provider_id']}:{row['revision']}"
                 ),
                 now=self._clock.now(),
                 target_connection_id=ConnectionId(row["connection_id"]),
@@ -765,9 +776,26 @@ class NlActions:
             }:
                 return NlReply(_t("move_blocked", language), "move_blocked")
             raise
+        return self.proposal_reply(
+            proposed, language, what="a calendar move", outcome="move_proposed"
+        )
+
+    def proposal_reply(
+        self,
+        proposed: ProposedAction,
+        language: str,
+        *,
+        what: str,
+        outcome: str,
+        notes: Sequence[str] = (),
+        footer: str = "",
+    ) -> NlReply:
+        """The reply to a proposal that code just made: the exact approval request, or the fixed
+        sentence when the proposal already existed (its one-use nonce is shown once, by the call
+        that created it). `notes` are lines of code-read facts shown above the request;
+        `footer` is fixed text below it. The conversation log keeps everything but the nonce."""
         action_id = proposed.proposal.action_id
         if proposed.nonce is None:
-            # The nonce is shown once, by the call that created the proposal.
             if proposed.state is ActionState.AWAITING_APPROVAL:
                 return NlReply(
                     _t("already_prepared", language, action=action_id), "already_prepared"
@@ -789,12 +817,59 @@ class NlActions:
             else "Preparado, ainda nada mudou. Para avançar, envia exatamente a linha de "
             'aprovação abaixo; "sim" não chega.\n'
         )
-        # The log keeps everything but the live nonce.
-        kept = (
-            f"Prepared a calendar move for approval: {proposed.proposal.preview} "
-            f"(action {action_id})."
+        middle = "".join(f"{note}\n" for note in notes)
+        # The footer is above the request: the request's own three lines (Valid until, Approve,
+        # Deny) must end the text, because only that shape is marked as a command to copy.
+        above = f"{footer}\n" if footer else ""
+        kept = f"Prepared {what} for approval: {proposed.proposal.preview} (action {action_id})."
+        return NlReply(
+            intro + middle + above + request, outcome, log_text=kept, template=APPROVAL_TEMPLATE
         )
-        return NlReply(intro + request, "move_proposed", log_text=kept)
+
+    def list_tasks(self, ctx: TrustedContext, turn: Turn) -> NlReply:
+        """The same list `/tasks` shows, as a reply (and remembered, so "the second one" means
+        the second line of it)."""
+        if ctx.channel is not self._channel:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "this requires the owner's own chat")
+        now = self._clock.now()
+        command = OwnerCommand(
+            owner_id=ctx.owner_id,
+            kind=OwnerCommandKind.TASKS,
+            channel=self._channel,
+            provider_message_id=turn.provider_message_id or f"turn_{turn.seq}",
+            received_at=now,
+        )
+        text = self._handler.handle(ctx, command, now).reply
+        listing = self._listing.recall(ctx.owner_id, now)
+        ids = () if listing is None else (*listing.open_ids, *listing.proposed_ids)
+        # Task titles can quote third-party text, so the stored reply cites every task it lists
+        # (erasing a source scrubs the reply) and keeps no title: counts only.
+        kept = (
+            "Showed the task list."
+            if listing is None
+            else f"Showed {len(listing.open_ids)} open and {len(listing.proposed_ids)} proposed "
+            "tasks."
+        )
+        return NlReply(
+            text, "listed", tuple(f"obligation:{i}" for i in ids[:MAX_LISTED_CITES]), kept
+        )
+
+    @property
+    def obligations(self) -> ObligationService:
+        return self._obligations
+
+    @property
+    def control_connection(self) -> ConnectionId:
+        return self._control_connection
+
+    @property
+    def control_chat(self) -> str:
+        return self._control_chat
+
+    @property
+    def minimal(self) -> bool:
+        """Replies carry IDs and times only, no titles (`PA_TELEGRAM_MINIMAL_REPLIES`)."""
+        return self._minimal
 
 
 # --- small pure helpers ------------------------------------------------------------------------

@@ -7,9 +7,13 @@ is in this repository, and nothing leaves your machine except calls to Google, T
 WhatsApp) the linked-device connection. Placeholders look like `<your-...>`; replace them with your
 own values and never paste a real value into a file that is committed.
 
-Read-only means read-only: the Google consent is limited to `gmail.readonly` and
-`calendar.readonly`, WhatsApp is linked as a device that never sends, and the assistant writes only
-to your own Telegram chat.
+Your mail and chats stay read-only: the Google consent asks for `gmail.readonly` and
+`calendar.readonly`, WhatsApp is linked as a device that never sends, and the assistant writes to
+your own Telegram chat. The one exception is optional and yours to switch on: the consent can also
+carry `calendar.events.owned`, which lets John AI add or move events on calendars you own, and
+only after you approve the exact change (section 8, "Calendar changes"). Google's scope is wider
+than what John AI does with it: John AI only creates and moves events; it never deletes one and
+never invites anyone.
 
 ## 1. What you need
 
@@ -215,7 +219,8 @@ never pass through the terminal at all.
 2. Enable the **Gmail API** and the **Google Calendar API**.
 3. Configure the OAuth consent screen as an external app in **Testing** status. Add
    `<your-gmail-address>` as a test user and add only the scopes `gmail.readonly` and
-   `calendar.readonly`.
+   `calendar.readonly`, plus `calendar.events.owned` if you want John AI to add or move
+   calendar events for you (you can leave it out and add it later).
 4. Create credentials: **OAuth client ID**, application type **Desktop app**. A web client is
    refused. Download the JSON to `<path-to-client_secret.json>`.
 5. Import it (it goes to the Credential Manager; only the last six characters of the ID are
@@ -226,8 +231,10 @@ never pass through the terminal at all.
    ```
 
 6. Consent in the browser. A page from Google opens; sign in as `<your-gmail-address>` and accept
-   the two read scopes. The command stores a refresh token in the Credential Manager and prints the
-   granted scopes:
+   the two read scopes and, if you want calendar changes, the scope to see and edit events on
+   calendars you own. Google lets you untick a scope: without that one John AI reads your calendar
+   and cannot change it (`john doctor` then shows "calendar changes: needs consent"). The command
+   stores a refresh token in the Credential Manager and prints the granted scopes:
 
    ```powershell
    uv run pa google consent
@@ -235,6 +242,10 @@ never pass through the terminal at all.
 
    In Testing status Google expires the refresh token after about seven days. When Gmail starts
    failing with "consent expired or revoked", stop `pa run` (consent is refused while it runs) and run `pa google consent` again.
+
+   If you consented before calendar changes existed, run the consent again (the same account; any
+   other account is refused) and accept the extra scope. Nothing else changes: reading keeps
+   working in between.
 
 ### 5.2 Telegram, your own bot (by hand; `pa onboard telegram` does all of this)
 
@@ -368,6 +379,16 @@ never a message or a title. Then, in your Telegram chat with the bot:
      `/approve ...` line it shows. A plain "yes" or "ok do it" approves nothing and John AI says so.
    - "pause the calendar" and "resume the calendar" pause and resume that source (never the
      Telegram chat you are talking on). A correction in plain words is recorded like `/correct`.
+   - **Calendar changes and other tools** are skills, off until you switch them on (see
+     "Calendar changes and skills" below). With `calendar-create-event` on, "add dentist Friday at
+     3pm" (or "marca dentista sexta às 15h") answers with a preview of the event and the exact
+     `/approve ...` line; nothing is written to your calendar until you send that line, once. The
+     time is worked out from when you sent the message, in Brussels time, and John AI asks
+     when a time is unclear (for example the repeated 02:30 on 25 October 2026). To change the
+     request, send a new message; a prepared event is never edited in place.
+   - "What do I have on Friday?" and "what are my tasks" answer from your own data and change
+     nothing. "Find me a flight to Lisbon in December" only notes a task of your own; it does not
+     search, book or pay yet (a flight search for a task you wrote yourself is not built).
    - Anything else ("book a flight", "send Ana a message") gets "I can't do that from chat yet".
      If John AI is unsure what you meant it asks one short question and changes nothing. A message
      from anyone else, a forwarded or edited message, or text inside an email or a calendar title
@@ -397,9 +418,29 @@ the assistant already handled. A task with your own words ("I will ...") is acti
 a reminder.
 
 Other commands in the chat: `/done <task-id>` (finish an active task), `/pause <connection-id>`,
-`/resume <connection-id>`, `/correct <text>`, `/approve ...` and `/deny ...`. An action that changes something outside the
-assistant (a calendar move) is only ever sent after you approve the exact action ID, payload hash
+`/resume <connection-id>`, `/correct <text>`, `/skills`, `/approve ...` and `/deny ...`. An action that changes something outside the
+assistant (a calendar event added or moved) is only ever sent after you approve the exact action ID, payload hash
 and one-time code that the approval request shows. Saying "yes" never approves anything.
+
+**Calendar changes and skills.** What John AI can do in plain words is a list of skills, and each
+one is off until you switch it on, in the chat or in the John AI session (`john skills`):
+
+| Skill | What it does | Changes something? |
+|---|---|---|
+| `calendar-create-event` | adds an event to your primary calendar | yes: waits for your exact `/approve` line |
+| `calendar-move-event` | moves one of your events | yes: waits for your exact `/approve` line |
+| `agenda-lookup` | shows what is in your calendar on a day | no |
+| `task-list` | lists your open tasks | no |
+| `flight-search` | notes a flight search as a task of your own | no (it records a task) |
+
+`/skills` lists them with their state; `/skills enable calendar-create-event` turns one on and
+`/skills disable calendar-create-event` turns it off. Switching on a skill that changes your
+calendar is your consent to that skill; every single change still needs your exact approval line.
+`john onboard --flow advanced` asks about each skill in turn. A skill works only once calendar
+changes are allowed by Google too: run `uv run pa google consent` (section 5.1, step 6) and accept
+the calendar scope. Until then John AI answers a calendar request with that one instruction and
+prepares nothing. `john doctor` shows the state as "calendar changes", and `john status` shows a
+line while changes are off for a connected calendar.
 
 If the bot is down, the same views are available on the command line:
 
@@ -454,9 +495,10 @@ resets.
 - `pa run` prepares the next step of each active task once per revision and, when a preparation
   yields a calendar move, asks you to approve that exact move; after your `/approve` it sends it
   once and closes a meeting only on the verified receipt. This is proven in the test-suite against
-  a fake calendar. In personal mode no calendar write adapter is connected yet, so a real run
-  prepares and announces but proposes no move. The prepared next-step text is stored; no command
-  shows it yet.
+  a fake calendar. In personal mode the preparation step still has no planner, so a real run
+  prepares and announces but proposes no move by itself; a calendar change you ask for in the
+  chat (above) is sent through the live Google writer once you have consented to calendar changes.
+  The prepared next-step text is stored; no command shows it yet.
 - **WhatsApp as a source is not live yet.** `pa whatsapp pair`, `pa connect whatsapp --list` and
   `--chat` work, but the bridge that exists today records only hashed IDs and flags, never message
   text, so `pa run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a

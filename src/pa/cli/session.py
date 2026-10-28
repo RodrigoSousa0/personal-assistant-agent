@@ -325,6 +325,8 @@ class Session:
                 self._simple(name, f"/correct {argument}" if argument else "", argument)
             case "pause" | "resume":
                 self._pause_resume(name, argument)
+            case "skills":
+                self._simple("skills", f"/skills {argument}".strip(), argument)
             case "new":
                 self._send("new", "/new", "")
             case "forget":

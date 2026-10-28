@@ -19,12 +19,15 @@ from typing import Protocol
 from pydantic_ai.models import Model
 
 from pa.agents.intent import IntentLabel, classify_intent, needs_intent
+from pa.channel.chat_tools import ChatTools
 from pa.channel.nl_actions import NlActions
 from pa.core.clock import Clock
 from pa.core.models import EpisodeBudget, TrustedContext
 from pa.memory.conversation import Exchange, Turn
 
 __all__ = ["PlainOutcome", "plain_action"]
+
+_TOOL_LABELS = frozenset({IntentLabel.TOOL_REQUEST, IntentLabel.CALENDAR_CHANGE})
 
 
 class Blocking(Protocol):
@@ -42,6 +45,8 @@ class PlainOutcome:
     send_text: str
     cited: tuple[str, ...]
     plan: dict[str, object]
+    # The notice template of `send_text` when it is an approval request (see `NlReply`).
+    template: str | None = None
 
 
 async def plain_action(
@@ -54,12 +59,22 @@ async def plain_action(
     *,
     blocking: Blocking,
     recent: Callable[[], Sequence[Exchange]],
+    chat: ChatTools | None = None,
 ) -> tuple[PlainOutcome | None, EpisodeBudget]:
     """Do what the owner's own message asked, or say what is missing. `blocking` runs a database
-    function off the event loop; `recent` reads the turns before `turn`."""
-    if not needs_intent(turn.text):
+    function off the event loop; `recent` reads the turns before `turn`.
+
+    With `chat` (D4.15), the owner's active chat skills are offered to the one classification call,
+    which may pick one (`tool_request`) and which sends a calendar move down the same path; the
+    skill's tool then fills its slots in a second call and code runs it. A task command (remind,
+    accept, dismiss, done, pause, resume, correct) stays one call, as before. Without `chat`
+    nothing changes."""
+    cues = frozenset() if chat is None else await blocking(lambda: chat.active_cues(ctx))
+    if not needs_intent(turn.text, cues):
         return None, episode
-    result = await classify_intent(model, clock, turn.text, episode=episode)
+    offer = None if chat is None else await blocking(lambda: chat.offer(ctx, turn))
+    tools = None if offer is None else offer.catalog
+    result = await classify_intent(model, clock, turn.text, episode=episode, tools=tools)
     episode = result.episode or episode
     plan: dict[str, object] = {"model_calls": episode.calls_used}
     if result.intent is None:
@@ -68,9 +83,27 @@ async def plain_action(
         reply = actions.clarify(result.clarify, turn.text)
     elif result.intent.label is IntentLabel.QUESTION:
         return None, episode
+    elif chat is not None and result.intent.label in _TOOL_LABELS:
+        intent = result.intent
+        skill = (
+            intent.skill
+            if intent.label is IntentLabel.TOOL_REQUEST
+            else chat.skill_for_label(intent.label, offer)
+        )
+        if skill is None or offer is None:
+            reply = chat.off_reply(turn)
+        else:
+            reply, episode = await chat.run(
+                model, ctx, turn, skill, offer, episode, blocking=blocking, recent=recent
+            )
+            plan["model_calls"] = episode.calls_used
+            plan["skill"] = skill
     else:
         intent = result.intent
         earlier = await blocking(recent)
         reply = await blocking(lambda: actions.execute(ctx, turn, intent, earlier))
     plan["outcome"] = reply.outcome
-    return PlainOutcome(reply.log_text or reply.text, reply.text, reply.cited, plan), episode
+    return (
+        PlainOutcome(reply.log_text or reply.text, reply.text, reply.cited, plan, reply.template),
+        episode,
+    )

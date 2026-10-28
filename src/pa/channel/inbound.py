@@ -73,6 +73,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
+    SkillsRequest,
     SourceContent,
     StoredSentMessages,
 )
@@ -85,6 +86,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
 from pa.memory.owner_profile import OwnerProfile
+from pa.skills.chat import ChatSkillCommands, ChatSkills
 
 RECEIPT_RETENTION = timedelta(days=30)
 REPLY_WINDOW = timedelta(minutes=1)
@@ -106,7 +108,7 @@ REFUSAL_TEXT: dict[ErrorCategory, str] = {
     ),
     ErrorCategory.INVALID_INPUT: (
         "I did not understand that. Commands: /status, /tasks, /why, /correct, /pause, /resume, "
-        "/accept, /dismiss, /done, /deny, /approve, /new, /forget chat, /help."
+        "/accept, /dismiss, /done, /deny, /approve, /skills, /new, /forget chat, /help."
     ),
     ErrorCategory.PERMISSION_DENIED: (
         "That message cannot be used as a command. It may be a repeat, forwarded, quoted, "
@@ -119,7 +121,8 @@ HELP_TEXT = (
     "Hi, I'm John AI. I read your selected sources and keep your tasks. Ask me about your day, "
     'for example "What time is my meeting today?". Or try: /status (how things are), /tasks '
     "(open and proposed tasks), /why <id> (the evidence), /accept <id> or /dismiss <id> "
-    "(proposed tasks), /done <id> (finish a task), /new (start a new conversation), "
+    "(proposed tasks), /done <id> (finish a task), /skills (what I can do for you in plain "
+    "words, and turn it on or off), /new (start a new conversation), "
     "/forget chat (erase our conversation), /help (this list). You can also just tell me: "
     '"remind me to call the dentist Friday at 10", "accept that task", "move my 3pm to 4pm".'
 )
@@ -203,6 +206,7 @@ class OwnerChannelLoop:
         self._max_replies = max_replies
         self._window = window
         self._actions = ActionService(store)
+        self._skill_commands = ChatSkillCommands(ChatSkills(store, clock))
         self._outbox = Outbox(store)
         self._sent = StoredSentMessages(store, ctx.owner_id)
         self._recent: deque[datetime] = deque()
@@ -258,6 +262,8 @@ class OwnerChannelLoop:
             return self._question(routed.message, now)
         if isinstance(routed, ConversationRequest):
             return self._conversation_request(routed, now)
+        if isinstance(routed, SkillsRequest):
+            return self._skills_request(routed, now)
         try:
             result = self._handler.handle(self._ctx, routed, now)
         except PaError as exc:
@@ -303,6 +309,13 @@ class OwnerChannelLoop:
             self._typing()  # best effort by contract: it never raises
         self._bump("queued")
         return LoopResult(LoopOutcome.QUEUED)
+
+    def _skills_request(self, request: SkillsRequest, now: datetime) -> LoopResult:
+        try:
+            reply = self._skill_commands.handle(self._ctx, request.action, request.name)
+        except PaError as exc:
+            return self._reply(request.message, _refusal_text(exc.category), now, refused=True)
+        return self._reply(request.message, reply, now, refused=False)
 
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
         commands = self._conversation_commands
@@ -446,8 +459,12 @@ def deliver_owner_answer(
     *,
     provider_message_id: str,
     text: str,
+    template: str = ANSWER_TEMPLATE,
 ) -> DispatchOutcome | None:
     """Send John's answer to one question through the ordinary effects path (D4.11).
+
+    `template` is `ANSWER_TEMPLATE` unless code made the text an approval request (D4.15), which
+    the channel then marks for tapping; both are redacted from the stored action once settled.
 
     The supervisor's ask step calls this, off the event loop (it is a network call). The intent
     key names the question's transport message, so a retry or a restart finds the same action
@@ -461,7 +478,7 @@ def deliver_owner_answer(
         ctx.owner_id,
         target=adapter.chat_id,
         text=text[:MAX_REPLY_CHARS],
-        template=ANSWER_TEMPLATE,
+        template=template,
     )
     intent_key = f"owner_answer:{adapter.connection_id}:{adapter.chat_id}:{provider_message_id}"
     try:

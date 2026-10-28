@@ -792,7 +792,7 @@ def test_no_writer_is_built_without_the_stored_write_scope() -> None:
     assert build(store_with(None)) is None
     assert build(store_with((CALENDAR_EVENTS_SCOPE,))) is not None  # the scope is what counts
     assert build(store_with(GOOGLE_SCOPES)) is not None
-    assert "pa google consent" in NO_WRITE_SCOPE_REPLY
+    assert "john google consent" in NO_WRITE_SCOPE_REPLY
 
 
 def test_the_sync_token_source_refreshes_once_and_caches_in_memory() -> None:
@@ -816,7 +816,7 @@ def test_the_sync_token_source_refuses_when_the_stored_grant_has_no_write_scope(
     with pytest.raises(PaError) as caught:
         tokens.access_token()
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
-    assert "pa google consent" in str(caught.value)
+    assert "john google consent" in str(caught.value)
     assert seen == []  # not even a refresh request
 
 
@@ -937,7 +937,7 @@ def test_a_write_after_the_account_switched_from_a_to_b_is_refused_before_any_re
         writer.readback("evt_dinner")
     assert len(server.requests) == sent  # not a single request with B's credential
     problem = writer.health()
-    assert problem is not None and "pa google consent" in problem
+    assert problem is not None and "john google consent" in problem
     assert ACCOUNT_B not in problem and ACCOUNT_A not in problem
 
 

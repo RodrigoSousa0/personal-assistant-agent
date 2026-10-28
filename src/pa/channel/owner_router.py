@@ -35,6 +35,7 @@ from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
+from pa.skills.chat import SkillsAction
 
 _ID = r"[A-Za-z0-9_.-]{1,128}"
 _NONCE = r"[A-Za-z0-9_-]{8,128}"
@@ -95,6 +96,16 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
     (ConversationAction.NEW, re.compile(r"/new")),
     (ConversationAction.FORGET_ASK, re.compile(r"/forget chat")),
     (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
+)
+
+# `/skills`, `/skills enable <name>` and `/skills disable <name>` (D4.15): the owner's list and
+# switches for the chat skills. A skill name is lowercase words joined by hyphens, as the strict
+# SKILL.md reader requires; anything else is the "did not understand" refusal.
+_SKILL_NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+_SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
+    (SkillsAction.LIST, re.compile(r"/skills")),
+    (SkillsAction.ENABLE, re.compile(rf"/skills enable (?P<name>{_SKILL_NAME})")),
+    (SkillsAction.DISABLE, re.compile(rf"/skills disable (?P<name>{_SKILL_NAME})")),
 )
 
 # The words that make an agreeing phrase read as consent ("do it" alone is not one).
@@ -178,6 +189,16 @@ class ConversationRequest:
     """The owner sent `/new` or `/forget chat [confirm]`. Carries no text: replies are fixed."""
 
     action: ConversationAction
+    message: InboundMessage
+
+
+@dataclass(frozen=True, slots=True)
+class SkillsRequest:
+    """The owner sent `/skills [enable|disable <name>]`. The name is the only thing the text
+    supplies, and code looks it up in the closed list of chat skills."""
+
+    action: SkillsAction
+    name: str | None
     message: InboundMessage
 
 
@@ -336,6 +357,7 @@ class OwnerRouter:
         | ObligationDecision
         | HelpRequest
         | ConversationRequest
+        | SkillsRequest
         | OwnerQuestion
         | SourceContent
         | AssistantEcho
@@ -416,6 +438,11 @@ class OwnerRouter:
         for action, conversation_pattern in _CONVERSATION_GRAMMAR:
             if conversation_pattern.fullmatch(message.text):
                 return ConversationRequest(action, message)
+
+        for skills_action, skills_pattern in _SKILLS_GRAMMAR:
+            matched = skills_pattern.fullmatch(message.text)
+            if matched is not None:
+                return SkillsRequest(skills_action, matched.groupdict().get("name"), message)
 
         if message.text.startswith("/") or _is_malformed_command(message.text):
             raise PaError(

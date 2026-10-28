@@ -75,6 +75,20 @@ def test_no_skill_module_defines_a_tool_or_toolset(path: Path) -> None:
         assert marker not in text, f"{path.name} mentions {marker}"
 
 
+def test_an_owner_consent_is_made_in_one_place_and_only_the_skill_commands_reach_it() -> None:
+    """The consent that lets an effect skill be switched on is a sealed value. Only `ChatSkills`
+    (the router-handled `/skills enable`, the CLI verb and onboarding all go through it) issues
+    one; no agent, channel, worker or connector module makes or imports it."""
+    root = SKILLS.parent
+    users = {
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if "issue_owner_consent" in p.read_text(encoding="utf-8")
+        or "OwnerConsent(" in p.read_text(encoding="utf-8")
+    }
+    assert users == {"skills/registry.py", "skills/chat.py"}
+
+
 def test_the_learning_role_is_tool_free_and_typed() -> None:
     calls = [
         node

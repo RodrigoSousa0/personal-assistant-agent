@@ -72,12 +72,14 @@ from pa.agents.ask import (
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.runtime import recover_interrupted_specialist_claims
-from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
+from pa.channel.chat_tools import ChatTools
+from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.plain_action import plain_action
 from pa.channel.telegram import TelegramApiError
+from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
@@ -253,6 +255,16 @@ class BlockedPort(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class ChatWiring:
+    """What the owner's chat tools (D4.15) need from the real wiring: why the calendar cannot be
+    changed right now (no write consent, the account changed), as owner-facing text or None.
+    Absent from `AskDeps` means no chat tools: a plain request is then answered as before."""
+
+    calendar_problem: Callable[[], str | None] | None = None
+    calendar_provider: str = CALENDAR_PROVIDER
+
+
+@dataclass(frozen=True, slots=True)
 class AskDeps:
     """What the ask step needs (D4.11). `model` is the guarded local model, the same one triage
     uses; `service` answers one question; `log` and `profile` are the conversation memory.
@@ -264,6 +276,7 @@ class AskDeps:
     profile: OwnerProfile
     minimal_replies: bool = False
     stale_after: timedelta = ASK_STALE_AFTER
+    chat: ChatWiring | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +300,9 @@ class RuntimeParts:
     triage: Callable[[Store], TriageDeps] | None = None
     owner_channel: Callable[[Store], OwnerChannelPort | None] | None = None
     effect_adapters: Mapping[CapabilityId, EffectAdapter] = field(default_factory=dict)
+    # Why calendar changes are off right now (no consent, the account changed), or None; read each
+    # outbox tick for the health lines. None: no calendar writer in this wiring.
+    calendar_health: Callable[[], str | None] | None = None
     clock: Clock = field(default_factory=SystemClock)
     sleep: Callable[[float], Awaitable[None]] = field(default=anyio.sleep)
     blocking: BlockingRunner = field(default=run_in_thread)
@@ -566,6 +582,8 @@ class _Composed:
     # a one-use nonce. It travels in the notify_owner payload (outbox.py redacts it once settled)
     # and in `_undelivered` until delivered; never in the log, plan, cited set or model context.
     send_text: str | None = None
+    # The notice template of `send_text` when it is an approval request (D4.15); None: an answer.
+    template: str | None = None
 
 
 class Supervisor:
@@ -614,10 +632,11 @@ class Supervisor:
         self._window_hold_until: datetime | None = None
         self._ask: AskDeps | None = None
         self._nl: NlActions | None = None
+        self._chat: ChatTools | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
-        self._undelivered: dict[str, tuple[str, int, datetime]] = {}
+        self._undelivered: dict[str, tuple[str, int, datetime, str | None]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
         # take turns. Public so any model step takes the same `Supervisor.model_lock`.
@@ -1273,9 +1292,17 @@ class Supervisor:
             # and nothing is sent.
             await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
             return
-        await self._deliver(channel, turn.provider_message_id or "", final.send_text or final.text)
+        await self._deliver(
+            channel, turn.provider_message_id or "", final.send_text or final.text, final.template
+        )
 
-    async def _deliver(self, channel: OwnerChannelPort, message_id: str, text: str) -> None:
+    async def _deliver(
+        self,
+        channel: OwnerChannelPort,
+        message_id: str,
+        text: str,
+        template: str | None = None,
+    ) -> None:
         outcome = await self._parts.blocking(
             lambda: deliver_owner_answer(
                 self._ctx,
@@ -1284,13 +1311,14 @@ class Supervisor:
                 self._clock,
                 provider_message_id=message_id,
                 text=text,
+                template=template or ANSWER_TEMPLATE,
             )
         )
         if outcome is DispatchOutcome.KNOWN_NOT_SENT:
             # Provably not sent (the gateway retries these): keep the stored text, try again on
             # the next passes. An unknown outcome is never sent again.
             due = self._clock.now() + ASK_RETRY_DELAY
-            self._undelivered.setdefault(message_id, (text, 0, due))
+            self._undelivered.setdefault(message_id, (text, 0, due, template))
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
@@ -1305,14 +1333,19 @@ class Supervisor:
 
     async def _retry_undelivered(self, channel: OwnerChannelPort) -> None:
         now = self._clock.now()
-        for message_id, (text, tries, due) in list(self._undelivered.items()):
+        for message_id, (text, tries, due, template) in list(self._undelivered.items()):
             if due > now:
                 continue  # an outage is given time; not three tries in a row
             if tries + 1 >= ASK_DELIVERY_TRIES:
                 del self._undelivered[message_id]  # given up; the owner can ask again
                 continue
-            self._undelivered[message_id] = (text, tries + 1, now + ASK_RETRY_DELAY * (tries + 2))
-            await self._deliver(channel, message_id, text)
+            self._undelivered[message_id] = (
+                text,
+                tries + 1,
+                now + ASK_RETRY_DELAY * (tries + 2),
+                template,
+            )
+            await self._deliver(channel, message_id, text, template)
 
     async def _keep_typing(self, typing: TypingPort) -> None:
         while True:
@@ -1384,13 +1417,32 @@ class Supervisor:
             episode,
             blocking=self._parts.blocking,
             recent=lambda: self._ask_ctx_recent(deps, turn),
+            chat=self._chat_tools(deps, actions),
         )
         if outcome is None:
             return None, episode
-        return _Composed(outcome.log_text, outcome.cited, outcome.plan, outcome.send_text), episode
+        composed = _Composed(
+            outcome.log_text, outcome.cited, outcome.plan, outcome.send_text, outcome.template
+        )
+        return composed, episode
 
     def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
         return recent_exchanges(deps, self._ask_ctx, turn.session_id, turn.seq)
+
+    def _chat_tools(self, deps: AskDeps, actions: NlActions) -> ChatTools | None:
+        """The owner's chat tools, built once over the same `NlActions`; None when the wiring
+        has none (a test or a mode that does not offer them)."""
+        if deps.chat is None:
+            return None
+        if self._chat is None:
+            self._chat = ChatTools(
+                self.store,
+                self._clock,
+                actions,
+                calendar_problem=deps.chat.calendar_problem,
+                calendar_provider=deps.chat.calendar_provider,
+            )
+        return self._chat
 
     def _nl_actions(self, deps: AskDeps) -> NlActions | None:
         """The plain-language actions for the paired control chat, built once from the channel's
@@ -1521,6 +1573,7 @@ class Supervisor:
                         ctx, store, self._parts.effect_adapters, self._clock, self._settled_effects
                     )
                 )
+        await self._note_calendar_health()
         if report.skipped_recovery:
             self.health.note("notices", "paused: the instance is in recovery")
         else:
@@ -1532,6 +1585,23 @@ class Supervisor:
         else:
             self.health.ok("outbox")
         return float(self._settings.run_outbox_tick_s)
+
+    async def _note_calendar_health(self) -> None:
+        """A standing, content-free line while calendar changes are off for an owner who has a
+        calendar connected; gone again when a consent makes them work (D4.15)."""
+        check = self._parts.calendar_health
+        if check is None:
+            return
+        try:
+            problem = await self._parts.blocking(check)
+        except Exception:  # a health probe must never stop the outbox tick
+            # A failed read says nothing new: keep what the board showed, never clear it to healthy.
+            _LOG.info("calendar health could not be read")
+            return
+        if problem is None:
+            self.health.clear("calendar")
+        else:
+            self.health.note("calendar", "changes are off; run john google consent")
 
     def _reconcile_unknown(self) -> None:
         """Ask the provider about actions left `unknown`. Never sends: `reconcile` only confirms

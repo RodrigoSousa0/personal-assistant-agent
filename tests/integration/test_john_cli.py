@@ -49,8 +49,12 @@ class ScriptedRich(RichConsole):
         self.countdowns: list[int] = []
         self.steps: list[tuple[str, StepState, str]] = []
 
+        self.skills_reply = "n"  # the answer to "Let John AI use <skill>?" when none is scripted
+
         def read(prompt: str) -> str:
             self.prompts.append(prompt)
+            if "Let John AI use " in prompt and not self.answers:
+                return self.skills_reply
             return self.answers.pop(0)
 
         def read_secret(prompt: str) -> str:

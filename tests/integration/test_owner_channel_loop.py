@@ -618,7 +618,8 @@ def test_the_unknown_command_refusal_lists_every_command_the_router_accepts() ->
     accepted = {f"/{kind.value}" for kind in OwnerCommandKind} | {
         f"/{kind.value}" for kind in ObligationDecisionKind
     }
-    assert listed == accepted | {"/help", "/new", "/forget"}  # D4.11 conversation commands
+    # D4.11 conversation commands and the D4.15 skills command (not OwnerCommands).
+    assert listed == accepted | {"/help", "/new", "/forget", "/skills"}
     assert {"/accept", "/dismiss"} <= listed
 
 
