@@ -23,8 +23,10 @@ Rules the loop keeps:
 - Replies are capped per window. A command beyond the cap still runs, because the owner asked
   for it; only its reply is skipped and counted, so no feedback loop can form.
 - The assistant's own echoes and ordinary source content get no reply and no work.
-- Keys in `owner_command_receipts` older than the retention are pruned on every call. They hold
-  transport IDs only.
+- Keys in `owner_command_receipts` older than the retention are pruned by `prune_receipts`, which
+  the `pa run` supervisor calls once per period (D3.14). `process` never prunes: a prune is a
+  write transaction, and one per message would put it on every command's latency path. The keys
+  hold transport IDs only, and the stale-owner rule below keeps a pruned key from being replayed.
 
 A crash between running a command and sending its reply leaves the command done and unanswered;
 the replayed message is refused as already handled and answered with that fixed text.
@@ -155,7 +157,6 @@ class OwnerChannelLoop:
     def process(self, message: InboundMessage) -> LoopResult:
         """Handle one inbound message. Refusals of the command are replies, not exceptions."""
         now = self._clock.now()
-        self.stats.pruned_receipts += self.prune_receipts(now)
         if self._is_stale_owner_message(message, now):
             if self._sent.find(message.connection_id, message.chat_id, message.provider_message_id):
                 # An old echo of the assistant's own message is still an echo.
@@ -193,7 +194,8 @@ class OwnerChannelLoop:
                 "DELETE FROM owner_command_receipts WHERE owner_id = ? AND recorded_at < ?",
                 (self._ctx.owner_id, to_text(now - RECEIPT_RETENTION)),
             )
-            return cursor.rowcount
+        self.stats.pruned_receipts += cursor.rowcount
+        return cursor.rowcount
 
     # --- reply ------------------------------------------------------------------------------
 

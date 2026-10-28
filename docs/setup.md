@@ -1,0 +1,305 @@
+# Setting up your own assistant (Windows 11)
+
+This guide takes you from a fresh clone to a running assistant that reads **your** Gmail and
+Calendar (and, later, selected WhatsApp chats), triages them on a local model and tells you what it
+found through **your** Telegram bot. Every account, token and ID below is yours: nothing personal
+is in this repository, and nothing leaves your machine except calls to Google, Telegram and (for
+WhatsApp) the linked-device connection. Placeholders look like `<your-...>`; replace them with your
+own values and never paste a real value into a file that is committed.
+
+Read-only means read-only: the Google consent is limited to `gmail.readonly` and
+`calendar.readonly`, WhatsApp is linked as a device that never sends, and the assistant writes only
+to your own Telegram chat.
+
+## 1. What you need
+
+| Need | Check |
+|---|---|
+| Windows 11 (x64) | `winver` |
+| [uv](https://docs.astral.sh/uv/) 0.11 or later | `uv --version` |
+| Git | `git --version` |
+| [Ollama](https://ollama.com/) 0.30 or later, running | `ollama --version` |
+| An NVIDIA GPU with at least 8 GB of VRAM | `nvidia-smi` |
+| Microsoft Edge (used by consent pages and later browser steps) | open it once |
+| A Google account **you own** and may test with | |
+| A Telegram account | |
+| (optional) a spare phone number with WhatsApp, linked as a read-only device | |
+
+GPU note: the model runs fully on the GPU with an 8192-token context. Close other GPU-heavy
+programs while `pa run` is going; the assistant runs one model job at a time.
+
+Personal mode (the mode that stores your real data) refuses to start until `pa doctor` is happy
+with the machine: the data folder must be on an encrypted volume (BitLocker or Windows device
+encryption reports it as on), readable by your account only, and the Windows Credential Manager
+must round-trip a secret. Section 9 covers what to do if a check fails.
+
+## 2. Clone and install
+
+```powershell
+git clone <your-fork-or-the-repository-url> personal-assistant-agent
+cd personal-assistant-agent
+uv sync --locked
+```
+
+For WhatsApp, also install the optional extra:
+
+```powershell
+uv sync --locked --extra whatsapp
+```
+
+Run every command in this guide from the repository folder: settings are read from a `.env` file
+there.
+
+## 3. Settings
+
+Create a `.env` file in the repository folder (it is git-ignored; copy `.env.example` if you want
+every key). It holds locations and names only, never a token or a password:
+
+```text
+PA_MODE=personal
+PA_RUN_OWNER=<your-owner-id>
+```
+
+**`PA_MODE=personal` must be in `.env` before any `pa connect`.** Without it the assistant runs
+in fixture mode, which skips the storage checks (encryption, access control) and is for
+synthetic data only: `pa connect` refuses Gmail, Calendar and WhatsApp there, and `pa run` reads
+no real provider. Everything below, `pa doctor` included, reads this file.
+
+`<your-owner-id>` is any short name you choose, for example `owner_<your-first-name>`. It is only
+a label inside your own database. The data folder defaults to
+`%LOCALAPPDATA%\personal-assistant-agent`; set `PA_DATA_DIR` only if you want it elsewhere, and
+never inside the repository (the assistant refuses that).
+
+## 4. The local model
+
+With `.env` in place (section 3), the model and the machine can be checked in one go:
+
+```powershell
+ollama pull qwen3.5:4b
+ollama create pa-qwen3.5-4b:8k -f models/Modelfile
+uv run pa doctor --load
+```
+
+`pa doctor --load` must end with "environment ready". It checks the Python, the time-zone data, the
+SQLite build, the data folder, that Ollama listens on this machine only, that the model exists with
+an 8192-token context and that it actually runs fully on the GPU.
+
+## 5. Create your own accounts' keys
+
+### 5.1 Google (Gmail and Calendar), your own OAuth client
+
+Everything here happens in **your** Google Cloud project, in Testing mode.
+
+1. Open the Google Cloud console and create or pick `<your-google-cloud-project>`.
+2. Enable the **Gmail API** and the **Google Calendar API**.
+3. Configure the OAuth consent screen as an external app in **Testing** status. Add
+   `<your-gmail-address>` as a test user and add only the scopes `gmail.readonly` and
+   `calendar.readonly`.
+4. Create credentials: **OAuth client ID**, application type **Desktop app**. A web client is
+   refused. Download the JSON to `<path-to-client_secret.json>`.
+5. Import it (it goes to the Credential Manager; only the last six characters of the ID are
+   printed), then delete the downloaded file:
+
+   ```powershell
+   uv run pa google import-client <path-to-client_secret.json>
+   ```
+
+6. Consent in the browser. A page from Google opens; sign in as `<your-gmail-address>` and accept
+   the two read scopes. The command stores a refresh token in the Credential Manager and prints the
+   granted scopes:
+
+   ```powershell
+   uv run pa google consent
+   ```
+
+   In Testing status Google expires the refresh token after about seven days. When Gmail starts
+   failing with "consent expired or revoked", stop `pa run` (consent is refused while it runs) and run `pa google consent` again.
+
+### 5.2 Telegram, your own bot
+
+1. In Telegram, message `@BotFather`, send `/newbot` and follow the prompts. Keep the token to
+   yourself: it is a password. The bot's name is `<your-bot-username>`.
+2. Store the token (hidden input; it is checked with Telegram and kept in the Credential Manager):
+
+   ```powershell
+   uv run pa telegram import-token
+   ```
+
+Pairing comes after `pa setup`, in section 6, because it registers the chat in your database.
+
+Telegram bot chats are not end-to-end encrypted. If you do not want task titles to pass through
+Telegram, add `PA_TELEGRAM_MINIMAL_REPLIES=true` to `.env` (the same file as section 3): `/tasks` and `/why` then show IDs,
+states and dates only.
+
+### 5.3 WhatsApp (optional, read-only linked device)
+
+Use a spare number if you can. This links a device that only listens: the assistant never sends a
+WhatsApp message, read receipt or presence. The library underneath does acknowledge delivery (the
+sender sees "delivered").
+
+```powershell
+uv run pa whatsapp pair
+```
+
+A QR code appears in the terminal. On the phone: WhatsApp, Linked devices, Link a device, scan it.
+The command prints `paired` and a hashed account reference (`acct_...`), then stays up for a minute
+to receive the history WhatsApp sends once, right after linking. Do not interrupt it. While it is
+up, send one message from the linked phone to any chat so the assistant can tell which messages
+are yours.
+
+## 6. Prepare the instance and connect your sources
+
+```powershell
+uv run pa setup --owner <your-owner-id>
+```
+
+This creates the data folder, the database, the deletion manifest (and its key in the Credential
+Manager), the instance identity and your owner entity. It is safe to run again, it refuses a data
+folder inside the repository, and in personal mode it runs `pa doctor`'s storage checks first.
+
+Pair Telegram. The command prints a one-time code; in a **private** chat with `<your-bot-username>`
+send exactly `/pair <the-code>`:
+
+```powershell
+uv run pa telegram pair --db <path-to-pa.db> --owner <your-owner-id>
+```
+
+`<path-to-pa.db>` is `%LOCALAPPDATA%\personal-assistant-agent\pa.db` (in fixture mode it is under
+a `fixture` subfolder). Then register each source. Gmail and Calendar ask Google which account the
+stored credential belongs to; you never type an address:
+
+```powershell
+uv run pa connect gmail
+uv run pa connect google_calendar
+uv run pa connect telegram
+```
+
+For WhatsApp, list the chats the bridge saw (hashed references, no names or numbers), then pick the
+ones to read:
+
+```powershell
+uv run pa connect whatsapp --list
+uv run pa connect whatsapp --chat <chat-ref-from-the-list>
+```
+
+Take a chat off the selection again with `uv run pa connect whatsapp --remove <chat-ref-from-the-list>`.
+This stops future reads only: messages already ingested stay in the database until you erase them, and erasure goes through the forget path (section 11), not through `--remove`.
+
+Each `connect` prints the connection ID and an **owner alias** state. The alias ties your own
+handle on that source (your mailbox address, your WhatsApp sender reference) to your owner entity,
+and it is what lets the assistant record a dated fact for a task. It starts as `pending` because
+an alias needs evidence: a message **you** sent that has been synced. For Gmail, send yourself one
+short email (it lands in INBOX and in SENT, and the sync reads INBOX). The next time a task is
+created, the alias is confirmed on its own.
+
+`pa connect` and `pa setup` refuse to run while `pa run` is running (they need the same lock).
+Stop it first.
+
+## 7. Run it, and what to try first
+
+```powershell
+uv run pa run --owner <your-owner-id>
+```
+
+Keep the window open; Ctrl-C stops it cleanly. Then, in your Telegram chat with the bot:
+
+1. Send `/status`. You should see `Runtime: running`, your connections and counts. If a source is
+   failing you will see why (a category, never message text) under the runtime line.
+2. Send yourself an email such as "I will send the signed form to Dana by Friday." It appears in
+   the next sync (about five minutes; Gmail syncs every five minutes, Calendar every ten).
+3. Send `/tasks`. The task appears once the local model has read the email; the first model call
+   after a pause takes a few seconds to load.
+4. Send `/why <the-task-id-from-/tasks>`. It shows the evidence (the event it came from and when
+   it was observed), the next action and any pending action.
+5. At the next morning digest time the assistant sends a reminder to the same Telegram chat.
+
+An email from someone else that asks you for something becomes a **proposed** task, not an active
+one: the assistant does not assume you agreed. A task with your own words ("I will ...") is active
+and gets a reminder.
+
+Other commands in the chat: `/pause <connection-id>`, `/resume <connection-id>`,
+`/correct <text>`, `/approve ...` and `/deny ...`. An action that changes something outside the
+assistant (a calendar move) is only ever sent after you approve the exact action ID, payload hash
+and one-time code that the approval request shows. Saying "yes" never approves anything.
+
+If the bot is down, the same views are available on the command line:
+
+```powershell
+uv run pa status --db <path-to-pa.db> --owner <your-owner-id>
+uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
+```
+
+## 8. What works today, and what does not yet
+
+- Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to
+  end against fakes in the test-suite and are meant for your first real run.
+- **WhatsApp as a source is not live yet.** `pa whatsapp pair`, `pa connect whatsapp --list` and
+  `--chat` work, but the bridge that exists today records only hashed IDs and flags, never message
+  text, so `pa run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a
+  separate decision (it stores message text on disk) and is not part of this guide.
+- A `pa forget` command does not exist yet. Section 11 lists how to remove your data by hand.
+
+## 9. Troubleshooting
+
+| You see | What it means and what to do |
+|---|---|
+| `pa doctor`: `volume_encryption` not verified | Personal mode needs the data folder's volume reported as encrypted. Turn on BitLocker or Windows device encryption, or point `PA_DATA_DIR` at an encrypted volume. Fixture mode (the default) runs none of these checks, which is why it refuses real accounts: set `PA_MODE=personal` in `.env` (section 3). |
+| `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `uv run pa doctor`, try again. |
+| `pa run is active; stop it first` | `pa setup` and `pa connect` need the instance lock that `pa run` holds. Press Ctrl-C in its window. |
+| `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |
+| `consent expired or revoked` | Testing-status tokens last about seven days. Stop `pa run` first (`pa google consent` is refused while it runs), run `uv run pa google consent`, then `uv run pa connect gmail` and `uv run pa run` again. |
+| `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): a `pa forget` command is not built yet. |
+| `/status` shows `Runtime: not running (stale ...)` | Nothing is running. Start `pa run`. If it is running, check that you are talking to the right bot. |
+| `owner_channel: failing (...)` in the status lines | The Telegram poller is down. `409 conflict` means another program is polling the same bot or a webhook is set. Stop the other one. |
+| `not ready: no adapter for gmail yet` | Consent or the client is missing from the Credential Manager (repeat section 5.1), or the stored credential is no longer the one `pa connect` verified for this connection (for example after consenting again). Stop `pa run`, then run `uv run pa connect gmail` again: it asks Google whose credential it is and refuses another account. |
+| Sources show `sync failing (rate_limited ...)` | Google or Telegram is throttling. Nothing to do; it backs off and retries. |
+| The first task never gets a dated fact | The owner alias is still `pending`: send yourself an email (section 6) and wait for the next task. |
+| `/tasks` is empty | The sync runs every few minutes and triage runs after it. Send `/status` to see the last publication time per source. |
+
+Check one source on its own, without `pa run`:
+
+```powershell
+uv run pa probe gmail
+uv run pa probe calendar
+uv run pa sync --now <connection-id>
+```
+
+## 10. What stays on your machine
+
+Data folder `%LOCALAPPDATA%\personal-assistant-agent` (outside the repository):
+
+| Path | Holds |
+|---|---|
+| `pa.db`, `pa.db-wal`, `pa.db-shm` | the database: messages, obligations, facts, actions |
+| `pa.db.instance.id`, `pa.db.instance.lock` | the instance identity and the one-process lock |
+| `pa.db.run-status.json` | the supervisor's health lines (no content) |
+| `deletion-manifest.jsonl` | keyed hashes of what you erased, so it cannot come back from a backup |
+| `backups\` | the last seven daily backups |
+| `whatsapp\session.db`, `whatsapp\bridge-log.db`, `whatsapp\selected-chats.json` | the linked-device session, the hashed log and your chat selection |
+| `telegram\` | the update offset and the bot username |
+| `probes\` | read-only probe reports (no content, no account) |
+
+Windows Credential Manager, service `personal-assistant-agent`: `google_client_id`,
+`google_client_secret`, `google_refresh_token`, `google_granted_scopes`, `telegram_bot_token`,
+`telegram_owner_binding`, `whatsapp_id_hash_key`, `deletion_manifest_key`.
+
+The local model runs on this machine through Ollama on `127.0.0.1`. No hosted model is used.
+
+## 11. Stop, back up, forget
+
+- **Stop**: Ctrl-C in the `pa run` window. In-flight work gets about ten seconds, then the lock is
+  released.
+- **Back up** (a snapshot also happens daily while `pa run` is running):
+
+  ```powershell
+  uv run pa backup create --db <path-to-pa.db>
+  uv run pa backup verify <path-to-backup.db>
+  ```
+
+  Only the newest seven are kept, because older ones still hold text you may have erased since.
+  Restoring a backup puts the instance into recovery until you review it with
+  `uv run pa recovery status --db <path-to-pa.db> --owner <your-owner-id>`.
+- **Forget everything** (by hand, with `pa run` stopped): in Google's account settings remove the
+  app's access; in WhatsApp on the phone remove the linked device; in Telegram revoke the bot with
+  `@BotFather`; delete the Credential Manager entries listed above; delete the data folder. Nothing
+  else holds your data.

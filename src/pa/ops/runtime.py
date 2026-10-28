@@ -91,8 +91,9 @@ from pa.ops.deletion_manifest import (
     synchronise_on_open,
 )
 from pa.ops.doctor import Status, check_admission
+from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
-from pa.ops.sources import SourceRegistry
+from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 
 __all__ = [
@@ -117,7 +118,6 @@ __all__ = [
 _LOG = logging.getLogger(__name__)
 
 DB_FILE_NAME = "pa.db"
-STATUS_FILE_SUFFIX = ".run-status.json"
 RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
 
 # Providers that are never a sync source. The Telegram connection is the control channel:
@@ -189,6 +189,9 @@ class TriageDeps:
     model: Model
     linker: ObligationLinker
     owner_handles: frozenset[str]
+    # A content-free standing note about the linker (for example "owner alias not confirmed"),
+    # shown beside the health lines; None while there is nothing to say.
+    note: Callable[[], str | None] | None = None
 
 
 @dataclass(slots=True)
@@ -209,6 +212,9 @@ class RuntimeParts:
     poll_gap_s: float = (
         POLL_MIN_GAP_S  # a poll that returns sooner than this is followed by a pause
     )
+    # Called with the opened store, before anything else uses it (also by `pa sync --now`), so a
+    # source factory that needs the store (the WhatsApp echo lookup) can be handed it.
+    on_store: Callable[[Store], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,16 +322,6 @@ def _age(now: datetime, item: _Component) -> str:
     return f"{seconds} s ago"
 
 
-def read_run_status(db_path: Path) -> dict[str, object] | None:
-    """The status file `pa run` keeps beside the database, or None when absent or unreadable."""
-    path = db_path.with_name(db_path.name + STATUS_FILE_SUFFIX)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
 # --- start-up ---------------------------------------------------------------------------------
 
 
@@ -405,6 +401,8 @@ def open_runtime_store(
     # recovery or any loop can read the database.
     reapplied = synchronise_on_open(store, manifest, settings.mode, now)
     entered = store.recovery.verify_identity(existing=existing, now=now)
+    if parts.on_store is not None:
+        parts.on_store(store)
     return store, reapplied, entered
 
 
@@ -632,7 +630,10 @@ class Supervisor:
                 self.health.fail(name, exc.category.value)
                 continue
             if adapter is None:
-                self.health.note(name, f"no adapter is configured for {connection.provider}")
+                self.health.note(
+                    name,
+                    f"not ready: no adapter for {connection.provider} yet (consent, chats, bridge)",
+                )
                 continue
             self.health.clear(name)
             self._sync_tasks.add(connection_id)
@@ -747,6 +748,14 @@ class Supervisor:
         with self._work():
             try:
                 receipt = await runner.run_once(ctx, adapter, connection_id, now)
+            except CredentialMismatch:
+                # The stored credential is another account's: nothing was fetched and no cursor
+                # moved. Say so without detail and wait a full interval before looking again.
+                task.not_before = now + interval
+                self.health.note(
+                    name, "not ready: the stored credential is not this connection's account"
+                )
+                return 0.0
             except PaError as exc:
                 self._note_failed_run(
                     connection_id, fingerprint, task, now, retry, exc.category, name
@@ -854,6 +863,11 @@ class Supervisor:
                 TRIAGE_LEASE,
             )
         self.health.ok("triage")
+        remark = None if deps.note is None else deps.note()
+        if remark is None:
+            self.health.clear("owner_alias")
+        else:
+            self.health.note("owner_alias", remark)
         return 0.0 if (created or admitted or done) else idle
 
     # --- delivery ---------------------------------------------------------------------------

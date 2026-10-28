@@ -78,6 +78,7 @@ from pa.core.models import (
     ConnectionState,
     RuntimeMode,
     TrustedChannel,
+    TrustedContext,
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
@@ -887,13 +888,17 @@ class TelegramPoller:
         *,
         sleep: Callable[[float], None] = time.sleep,
         timeout_s: int = POLL_TIMEOUT_S,
+        after_batch: Callable[[], object] | None = None,
     ) -> None:
         """Poll until `stop()`. Failures back off here (never in the client); a rejected token
-        ends the run."""
+        ends the run. `after_batch` runs after every poll that returned (the standalone runner
+        prunes old replay keys there)."""
         delay = 1.0
         while not stop():
             try:
                 self.poll_once(timeout_s)
+                if after_batch is not None:
+                    after_batch()
             except TelegramApiError as exc:
                 if exc.category is ErrorCategory.PERMISSION_DENIED:
                     raise
@@ -953,6 +958,13 @@ class TelegramChannel:
         self._client.close()
 
 
+def _owner_entity(store: Store, ctx: TrustedContext) -> EntityId:
+    from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
+
+    found = find_owner_entity(store, ctx)
+    return found if found is not None else EntityId("telegram_has_no_owner_entity_yet")
+
+
 def build_telegram_channel(
     store: Store,
     *,
@@ -991,9 +1003,9 @@ def build_telegram_channel(
             store=store,
             feedback=FeedbackService(store, env.clock),
             channel=config,
-            # No owner entity exists in production wiring yet (D3.7), so /correct fails
-            # loudly instead of writing a fact about an invented subject.
-            owner_entity=EntityId("telegram_has_no_owner_entity_yet"),
+            # The owner entity `pa setup` made. Without one (setup was never run) /correct
+            # fails loudly instead of writing a fact about an invented subject.
+            owner_entity=_owner_entity(store, ctx),
         ),
     )
     adapter = TelegramOwnerChannel(
@@ -1025,9 +1037,12 @@ def build_telegram_channel(
 
 
 class TelegramSettings(BaseSettings):
-    """`PA_TELEGRAM_MINIMAL_REPLIES`. Not read from a `.env` file."""
+    """`PA_TELEGRAM_MINIMAL_REPLIES`, read from the environment and from `.env` exactly as
+    `pa.ops.config.Settings` is (docs/setup.md tells the owner to put it there)."""
 
-    model_config = SettingsConfigDict(env_prefix="PA_", env_file=None, extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="PA_", env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
 
     telegram_minimal_replies: bool = False
 
@@ -1278,8 +1293,14 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
             )
             bot = channel.prepare()
             emit(f"polling as @{bot.username}; Ctrl-C stops")
+            # No supervisor prunes here, so this runner does: at start and after every batch.
+            channel.prune_receipts(env.clock.now())
             try:
-                channel.poller.run(lambda: False, sleep=env.sleep)
+                channel.poller.run(
+                    lambda: False,
+                    sleep=env.sleep,
+                    after_batch=lambda: channel.prune_receipts(env.clock.now()),
+                )
             except KeyboardInterrupt:
                 emit("stopped")
             stats = channel.poller.stats
