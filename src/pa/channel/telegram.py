@@ -318,6 +318,7 @@ OWNER_MENU: tuple[MenuCommand, ...] = (
     MenuCommand("accept", "Keep a task John AI proposed (add its ID)"),
     MenuCommand("dismiss", "Drop a task John AI proposed (add its ID)"),
     MenuCommand("done", "Tell John AI a task is finished (add its ID)"),
+    MenuCommand("snooze", "Move a task's reminder for John AI (add its ID and when)"),
     MenuCommand("why", "Why John AI has a task (add its ID)"),
     MenuCommand("approve", "Approve what John AI prepared (paste its line)"),
     MenuCommand("deny", "Refuse what John AI prepared (add its ID)"),

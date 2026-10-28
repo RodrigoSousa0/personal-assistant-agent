@@ -315,6 +315,8 @@ class Session:
                 self._inbox()
             case "accept" | "dismiss" | "done":
                 self._decide(name, argument)
+            case "snooze":
+                self._snooze(argument)
             case "approve":
                 self._approve(argument)
             case "deny":
@@ -434,6 +436,19 @@ class Session:
         full = self._resolve("task", argument, ids, "/tasks", pick=lambda: self._task_picker(name))
         if full is not None:
             self._simple(name, f"/{name} {full}", full)
+
+    def _snooze(self, argument: str) -> None:
+        """`/snooze <task> <when>`: the task by the first characters of its ID, then the owner's
+        own words about when, which the command service reads (D4.10) and never guesses."""
+        typed, _, when = argument.partition(" ")
+        if not typed or not when.strip():
+            self.failed = True
+            self._ui.note(Marker.FAILED, "Say which task and when.")
+            self._ui.fix(self._ui.fix_copy("`/help snooze` shows how."), indent=2)
+            return
+        full = self._resolve("task", typed, self._decidable_ids("snooze"), "/tasks")
+        if full is not None:
+            self._simple("snooze", f"/snooze {full} {when.strip()}", full)
 
     def _deny(self, argument: str) -> None:
         full = self._resolve(
@@ -793,7 +808,7 @@ class Session:
             if kind == "task":
                 ids = (
                     self._decidable_ids(command)
-                    if command in {"accept", "dismiss", "done"}
+                    if command in {"accept", "dismiss", "done", "snooze"}
                     else self._task_ids(None)
                 )
             elif kind == "approval":

@@ -11,10 +11,14 @@ from pa.actions.calendar_events import calendar_create_payload
 from pa.actions.policy import POLICY_REVISION
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.previews import (
+    MAX_DIGEST_CHARS,
     MAX_PREVIEW_CHARS,
     MAX_REMINDER_CHARS,
+    DigestItem,
+    digest_item,
     render_approval_request,
     render_preview,
+    render_reminder_digest,
     render_reminder_text,
 )
 from pa.core.ids import ActionId, EventId, ObligationId, OwnerId
@@ -268,3 +272,45 @@ def test_an_unusable_create_is_invalid_input_before_the_owner_is_asked(
     with pytest.raises(PaError) as caught:
         render_preview(forged)
     assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+# --- D11.3b: the lateness label and the digest of reminders ---------------------------------
+
+
+def test_a_late_reminder_ends_with_when_it_was_due() -> None:
+    task = obligation(TimeWindow(start_day=date(2026, 10, 30), uncertain=False), tentative=False)
+    text = render_reminder_text(task, was_due="08:00")
+    assert text == "Reminder: Travel home — 2026-10-30 (was due 08:00)"
+    assert render_reminder_text(task) == "Reminder: Travel home — 2026-10-30"  # on time: unchanged
+
+
+def test_the_label_survives_when_the_text_has_to_be_clipped() -> None:
+    long = obligation(TimeWindow(label="x" * 5000, uncertain=True), tentative=True)
+    text = render_reminder_text(long, was_due="Sun 08:00")
+    assert len(text) <= MAX_REMINDER_CHARS and text.endswith(" (was due Sun 08:00)")
+
+
+def test_a_reminders_summary_lists_typed_records_only() -> None:
+    private_title = "Wire the SYNTHETIC-PRIVATE deposit"
+    certain = obligation(TimeWindow(start_day=date(2026, 11, 20), uncertain=False), tentative=False)
+    unclear = obligation(
+        TimeWindow(label="Natal", uncertain=True), tentative=True, title=private_title
+    )
+    second = unclear.model_copy(update={"obligation_id": ObligationId("obl_2")})
+    items = [digest_item(certain, "2026-10-25 08:00"), digest_item(second, "Sun 08:00")]
+
+    text = render_reminder_digest(items)
+
+    lines = text.split("\n")
+    assert lines[0] == "2 reminders came due together:"
+    assert lines[1] == "- obl_1 (travel), due 2026-11-20, reminder was set for 2026-10-25 08:00"
+    assert lines[2] == "- obl_2 (travel), due date unclear, reminder was set for Sun 08:00"
+    assert lines[3].startswith("Send /tasks") and "/why <id>" in lines[3]
+    assert private_title not in text and "Natal" not in text and "Travel home" not in text
+    assert len(text) <= MAX_DIGEST_CHARS
+
+
+def test_fifteen_lines_fit_one_message_with_the_longest_kind() -> None:
+    item = DigestItem("obl_" + "f" * 32, "follow_up", "2026-11-20", "2026-10-25 02:30 CEST")
+    text = render_reminder_digest([item] * 15)
+    assert len(text) <= MAX_DIGEST_CHARS and "…" not in text

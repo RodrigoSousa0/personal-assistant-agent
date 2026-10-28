@@ -1,12 +1,46 @@
-"""Reminder-time policy: pure, so the daylight-saving cases are tested without a database."""
+"""Reminder-time policy: pure, so the daylight-saving cases are tested without a database.
+
+The last section (D11.3b) is the one part that writes: `snooze_reminder` moves the owner's own
+reminder in one short transaction. `snooze_target` and the lateness helpers are pure functions of
+their arguments, like everything above them.
+"""
 
 from __future__ import annotations
 
+import re
+import unicodedata
 import zoneinfo
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from enum import StrEnum
 
-from pa.core.clock import ensure_utc
-from pa.core.models import TimeWindow
+from pa.core.clock import OWNER_TIMEZONE, ensure_utc
+from pa.core.ids import JobId, new_id
+from pa.core.models import (
+    AnchorProvenance,
+    Job,
+    JobKind,
+    JobState,
+    ObligationState,
+    TemporalAnchor,
+    TemporalPrecision,
+    TimeWindow,
+    TrustedContext,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
+from pa.db.jobs import JobRepository
+from pa.db.obligations import ObligationRepository
+from pa.db.store import Store
+from pa.memory.temporal_resolve import (
+    ANCHOR_EARLIEST,
+    ANCHOR_LATEST,
+    MAX_QUOTE_CHARS,
+    Reason,
+    ResolvedPrecision,
+    ResolvedTime,
+    resolve_time,
+)
 
 
 def next_digest_time(after: datetime, zone: zoneinfo.ZoneInfo, hour: int = 8) -> datetime:
@@ -102,3 +136,295 @@ def heads_up_time(
     if start - now <= FAR_DUE:
         return None
     return datetime.combine(day - HEADS_UP_LEAD, time(hour), tzinfo=zone).astimezone(UTC)
+
+
+# --- a reminder that arrives late (D11.3b) ----------------------------------------------------
+
+# A reminder job is a one-shot, so there is no period to take half of (Hermes' grace window). The
+# worker passes every few seconds; a quarter of an hour is far above any normal delay and far
+# below the gap after an outage, so the label appears exactly when the owner would otherwise read
+# an old reminder as new.
+LATE_AFTER = timedelta(minutes=15)
+_RECENT_DAYS = 7  # within a week the weekday names the day; beyond it the date does
+
+
+def is_late(due_at: datetime, now: datetime) -> bool:
+    """Is a reminder due at `due_at` being delivered more than `LATE_AFTER` after its time?"""
+    return ensure_utc(now) - ensure_utc(due_at) > LATE_AFTER
+
+
+def was_due_text(due_at: datetime, now: datetime) -> str:
+    """When a late reminder was due, as the owner reads it: `08:00` the same Brussels day,
+    `Sun 08:00` within the last week, `2026-10-25 08:00` before that. In the hour of 25 October
+    2026 that happens twice the zone is added (`02:30 CEST`, `02:30 CET`), because the clock time
+    alone names two moments."""
+    zone = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    today = ensure_utc(now).astimezone(zone).date()
+    same_day, weekday, dated = was_due_forms(due_at)
+    age = (today - ensure_utc(due_at).astimezone(zone).date()).days
+    if age <= 0:
+        return same_day
+    return weekday if age < _RECENT_DAYS else dated
+
+
+def was_due_forms(due_at: datetime) -> tuple[str, str, str]:
+    """The three ways `was_due_text` can write one due time: clock only, weekday and clock, date
+    and clock. They depend on the due time alone, so a retry can recognise a notice it sent
+    earlier whichever form the day then called for."""
+    zone = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    due = ensure_utc(due_at).astimezone(zone)
+    clock = due.strftime("%H:%M")
+    wall = due.replace(tzinfo=None)
+    first, second = wall.replace(tzinfo=zone, fold=0), wall.replace(tzinfo=zone, fold=1)
+    if first.utcoffset() != second.utcoffset():
+        clock += f" {due.tzname()}"
+    return clock, f"{due:%a} {clock}", f"{due.date().isoformat()} {clock}"
+
+
+# --- /snooze (D11.3b) -------------------------------------------------------------------------
+
+MAX_SNOOZE = timedelta(days=366)
+_ELAPSED = re.compile(
+    r"(?:in )?(?P<count>\d{1,4}) ?(?P<unit>m|min|mins|minute|minutes|h|hr|hrs|hour|hours)"
+)
+_ZONE_WORD = re.compile(r"(?P<rest>.+?)\s+(?P<zone>CEST|CET)", re.IGNORECASE | re.DOTALL)
+# Words the resolver skips without a trace. A snooze takes the owner's whole line, so a word the
+# reader did not use ("friday maybe") is a reason to ask again, except these connectors.
+_CONNECTORS = frozenset(
+    {"at", "on", "in", "the", "um", "em", "as", "às", "no", "na", "de", "do", "a", "o"}
+)
+_WORDS = re.compile(r"\w+")
+
+
+class SnoozeProblem(StrEnum):
+    UNREADABLE = "unreadable"  # no time in it, or words the reader did not use
+    AMBIGUOUS = "ambiguous"  # it can be read more than one way
+    REPEATED_HOUR = "repeated_hour"  # the hour that happens twice when the clocks go back
+    SKIPPED_HOUR = "skipped_hour"  # the hour that does not exist when the clocks go forward
+    NEEDS_TIME = "needs_time"  # a week, or a morning that has already passed: give a time
+    PAST = "past"  # the moment has already passed
+    TOO_FAR = "too_far"  # more than a year away
+
+
+@dataclass(frozen=True, slots=True)
+class SnoozeOutcome:
+    """Exactly one of the two is set: the instant to remind at, or what stops it."""
+
+    run_at: datetime | None = None
+    problem: SnoozeProblem | None = None
+
+
+def _refused(problem: SnoozeProblem) -> SnoozeOutcome:
+    return SnoozeOutcome(problem=problem)
+
+
+def _anchor(sent: datetime) -> TemporalAnchor:
+    return TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.TRANSPORT_RECEIVED,
+        at=sent,
+        zone=OWNER_TIMEZONE,
+    )
+
+
+def _all_words_used(text: str, resolved: ResolvedTime) -> bool:
+    span = resolved.span
+    if span is None:
+        return False
+    rest = unicodedata.normalize("NFC", text)
+    leftover = f"{rest[: span[0]]} {rest[span[1] :]}".casefold()
+    return all(word in _CONNECTORS for word in _WORDS.findall(leftover))
+
+
+def _clock_only(text: str, sent: datetime) -> tuple[ResolvedTime, str] | None:
+    """ "18:00" alone is its next occurrence after the message: tonight, else tomorrow. Returns the
+    reading and the text it was read from."""
+    for day_word in ("today", "tomorrow"):
+        candidate = f"{day_word} {text}"
+        resolved = resolve_time(candidate, _anchor(sent))
+        if not resolved.resolved:
+            return None
+        if resolved.start is not None and resolved.start > sent:
+            return resolved, candidate
+    return None
+
+
+def snooze_target(when: str, *, sent_at: datetime, now: datetime, hour: int = 8) -> SnoozeOutcome:
+    """The instant to remind at for the owner's words `when`, or the one thing in the way.
+
+    The words are read against the message's own time `sent_at` in Brussels (the D4.10 resolver),
+    never against `now`: a "tomorrow 9am" sent on Saturday evening and handled on Tuesday was
+    Sunday, which has passed, and is refused instead of becoming Wednesday. A day without a time
+    is the digest hour of that day, the rule a due-day reminder follows. Nothing is guessed:
+
+    - the hour that happens twice on 25 October 2026 is asked (`REPEATED_HOUR`) unless the owner
+      adds `CEST` (the first) or `CET` (the second); the hour that does not exist is asked too;
+    - a phrase the resolver marks uncertain, a deadline phrase ("by friday") and words it did not
+      use are refused, not turned into a confident time;
+    - a time already past, or more than a year away, is refused.
+
+    Elapsed times ("30m", "2h", "in 2 hours") count real time from the message, so a change of
+    the clocks in between does not move them.
+    """
+    sent = ensure_utc(sent_at)
+    current = ensure_utc(now)
+    if not ANCHOR_EARLIEST <= sent <= ANCHOR_LATEST:
+        return _refused(SnoozeProblem.UNREADABLE)
+    text = " ".join(when.split())
+    if not text or len(text) > MAX_QUOTE_CHARS:
+        return _refused(SnoozeProblem.UNREADABLE)
+    zone = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+
+    elapsed = _ELAPSED.fullmatch(text.casefold())
+    if elapsed is not None:
+        minutes = int(elapsed["count"]) * (60 if elapsed["unit"].startswith("h") else 1)
+        return _checked(sent + timedelta(minutes=minutes), current)
+
+    zone_word: str | None = None
+    word = _ZONE_WORD.fullmatch(text)
+    if word is not None:
+        text, zone_word = word["rest"], word["zone"].upper()
+
+    resolved = resolve_time(text, _anchor(sent))
+    if not resolved.resolved and Reason.TIME_WITHOUT_DATE in resolved.reasons:
+        found = _clock_only(text, sent)
+        if found is None:
+            return _refused(SnoozeProblem.UNREADABLE)
+        resolved, text = found
+    if resolved.resolved and resolved.deadline:
+        return _refused(SnoozeProblem.AMBIGUOUS)  # "by friday" is a limit, not a moment
+    if not resolved.resolved or not _all_words_used(text, resolved):
+        return _refused(SnoozeProblem.UNREADABLE)
+
+    reasons = set(resolved.reasons)
+    if Reason.PAST_DATE in reasons:
+        return _refused(SnoozeProblem.PAST)
+    if zone_word is not None and Reason.REPEATED_HOUR not in reasons:
+        return _refused(SnoozeProblem.UNREADABLE)  # a zone word on a time that is not repeated
+    if Reason.SKIPPED_HOUR in reasons:
+        return _refused(SnoozeProblem.SKIPPED_HOUR)
+    run_at: datetime | None = resolved.start
+    if Reason.REPEATED_HOUR in reasons:
+        if zone_word is None:
+            return _refused(SnoozeProblem.REPEATED_HOUR)
+        run_at = _pick_occurrence(resolved, zone, zone_word)
+        if run_at is None:
+            return _refused(SnoozeProblem.UNREADABLE)
+        reasons.discard(Reason.REPEATED_HOUR)
+    if reasons:
+        return _refused(SnoozeProblem.AMBIGUOUS)
+
+    if resolved.precision is not ResolvedPrecision.INSTANT:
+        if resolved.precision is not ResolvedPrecision.DAY or resolved.start_day is None:
+            return _refused(SnoozeProblem.NEEDS_TIME)
+        midnight = datetime.combine(resolved.start_day, time.min, tzinfo=zone).astimezone(UTC)
+        run_at = next_digest_time(midnight - timedelta(seconds=1), zone, hour)
+        if run_at <= current:
+            return _refused(SnoozeProblem.NEEDS_TIME)  # that morning has gone: give a time
+    if run_at is None:
+        return _refused(SnoozeProblem.UNREADABLE)
+    return _checked(run_at, current)
+
+
+def _pick_occurrence(
+    resolved: ResolvedTime, zone: zoneinfo.ZoneInfo, zone_word: str
+) -> datetime | None:
+    """The instant of the repeated wall time whose zone abbreviation is `zone_word`."""
+    if resolved.start is None:
+        return None
+    wall = resolved.start.astimezone(zone).replace(tzinfo=None)
+    for fold in (0, 1):
+        candidate = wall.replace(tzinfo=zone, fold=fold)
+        if candidate.tzname() == zone_word:
+            return candidate.astimezone(UTC)
+    return None
+
+
+def _checked(run_at: datetime, now: datetime) -> SnoozeOutcome:
+    try:
+        if run_at <= now:
+            return _refused(SnoozeProblem.PAST)
+        if run_at - now > MAX_SNOOZE:
+            return _refused(SnoozeProblem.TOO_FAR)
+    except OverflowError:
+        return _refused(SnoozeProblem.UNREADABLE)
+    return SnoozeOutcome(run_at=run_at)
+
+
+SNOOZE_KEY_PREFIX = "snooze:"
+
+
+@dataclass(frozen=True, slots=True)
+class SnoozeResult:
+    run_at: datetime
+    # False when this very message had already moved the reminder (a replay): nothing changed.
+    applied: bool
+
+
+def snooze_reminder(
+    store: Store,
+    ctx: TrustedContext,
+    obligation_id: str,
+    *,
+    expected_revision: int,
+    run_at: datetime,
+    receipt_key: str,
+    now: datetime,
+) -> SnoozeResult:
+    """Move the owner's reminder for an active task to `run_at`, in one short transaction.
+
+    The task itself is not touched (its revision stays), so nothing else moves with it. Only a
+    reminder that the new time makes redundant is cancelled: an earlier pending one, which this
+    one replaces, and any earlier snooze of this task, so a second snooze supersedes the first
+    even when it asks for a sooner time. A later reminder (the due-day one, when a heads-up is
+    snoozed) is kept, so snoozing never silences the reminder that comes after it. A task that
+    changed since the caller read it is `stale_revision` and nothing is written. The new job's
+    key names the transport message, so a replay finds it and changes nothing.
+    """
+    key = f"{SNOOZE_KEY_PREFIX}{obligation_id}:{receipt_key}"
+    own_prefix = f"{SNOOZE_KEY_PREFIX}{obligation_id}:"
+    with store.writer.transaction() as conn:
+        current = ObligationRepository.get(conn, ctx.owner_id, obligation_id)
+        if current is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+        if current.state is not ObligationState.ACTIVE:
+            raise PaError(ErrorCategory.INVALID_INPUT, "only an active task has a reminder")
+        if current.revision != expected_revision:
+            raise PaError(ErrorCategory.STALE_REVISION, "the task changed since it was read")
+        replay = conn.execute(
+            "SELECT 1 FROM jobs WHERE owner_id = ? AND dedupe_key = ?", (ctx.owner_id, key)
+        ).fetchone()
+        if replay is not None:
+            return SnoozeResult(run_at, applied=False)
+        # `substr` and not LIKE: an obligation ID may hold "_", which LIKE reads as a wildcard.
+        conn.execute(
+            "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
+            " WHERE owner_id = ? AND obligation_id = ? AND kind = ? AND state IN (?, ?)"
+            " AND (run_at < ? OR substr(dedupe_key, 1, ?) = ?)",
+            (
+                JobState.CANCELLED.value,
+                ctx.owner_id,
+                obligation_id,
+                JobKind.OBLIGATION_REMINDER.value,
+                JobState.PENDING.value,
+                JobState.LEASED.value,
+                to_text(run_at),
+                len(own_prefix),
+                own_prefix,
+            ),
+        )
+        JobRepository.insert_job(
+            conn,
+            Job(
+                job_id=JobId(new_id("job")),
+                owner_id=ctx.owner_id,
+                kind=JobKind.OBLIGATION_REMINDER,
+                dedupe_key=key,
+                run_at=run_at,
+                state=JobState.PENDING,
+                obligation_id=current.obligation_id,
+                obligation_revision=current.revision,
+                created_at=now,
+            ),
+        )
+    return SnoozeResult(run_at, applied=True)

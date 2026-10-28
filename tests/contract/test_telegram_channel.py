@@ -1271,6 +1271,8 @@ def test_minimal_mode_leaves_other_replies_alone() -> None:
     for text in (
         "Status (fixture mode)\nJobs: 0 pending",
         "Obligation not found.",
+        "No task with that ID. Send /tasks to see yours.",
+        "Snoozed obl_1: I will remind you on 2026-11-03 09:00 CET.",
         "No open tasks.",
     ):
         assert minimal_reply(text) == text
@@ -1588,6 +1590,7 @@ SAMPLE_LINES = {
     "accept": "/accept obl_1",
     "dismiss": "/dismiss obl_1",
     "done": "/done obl_1",
+    "snooze": "/snooze obl_1 tomorrow 9am",
     "why": "/why obl_1",
     "approve": f"/approve act_1 sha256:{'0' * 64} nonce12345",
     "deny": "/deny act_1",

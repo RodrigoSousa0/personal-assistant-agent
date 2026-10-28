@@ -15,6 +15,7 @@ from pa.channel.owner_router import (
     HelpRequest,
     InMemorySeenMessages,
     ObligationDecision,
+    ObligationDecisionKind,
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
@@ -621,3 +622,63 @@ def test_a_skills_command_from_anyone_else_is_never_a_command() -> None:
     assert not isinstance(routed, SkillsRequest)
     group = router().route(msg("/skills enable task-list", chat_id=FAMILY_CHAT))
     assert not isinstance(group, SkillsRequest)
+
+
+# --- /snooze (D11.3b): a strict command with an ID and the owner's words about when ---------------
+
+
+def test_snooze_is_a_strict_command_that_carries_the_id_and_the_words() -> None:
+    sent = datetime(2026, 10, 24, 17, 5, tzinfo=UTC)
+    result = router().route(msg("/snooze obl_123 tomorrow 9am", sent_at=sent))
+    assert isinstance(result, ObligationDecision)
+    assert result.kind is ObligationDecisionKind.SNOOZE
+    assert (result.obligation_id, result.when) == ("obl_123", "tomorrow 9am")
+    assert result.sent_at == sent  # the words are read against the message's own time
+    assert result.owner_id == OWNER and result.channel is TrustedChannel.OWNER_CHAT
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/snooze",
+        "/snooze obl_123",
+        "/snooze  obl_123 tomorrow",
+        "/snooze obl_123  tomorrow",
+        " /snooze obl_123 tomorrow",
+        "/Snooze obl_123 tomorrow",
+        "/snooze obl_123 tomorrow\n/done obl_123",
+        "/snooze obl_123 tomorrow‮9am",
+        "/snooze obl_123 tomorrow\x0b9am",
+        "/snooze " + "x" * 200 + " tomorrow",
+        "please /snooze obl_123 tomorrow",
+    ],
+)
+def test_a_malformed_or_embedded_snooze_is_not_a_command(text: str) -> None:
+    result: Any
+    try:
+        result = router().route(msg(text))
+    except PaError as exc:
+        assert exc.category is ErrorCategory.INVALID_INPUT
+        return
+    assert isinstance(result, OwnerQuestion | HelpRequest)  # plain words, never a decision
+
+
+@pytest.mark.parametrize(
+    "flag", [{"forwarded": True}, {"quoted_message_id": "pm_q"}, {"edited": True}]
+)
+def test_a_forwarded_quoted_or_edited_snooze_is_refused(flag: dict[str, Any]) -> None:
+    assert (
+        category_of(router(), msg("/snooze obl_1 tomorrow", **flag))
+        is ErrorCategory.PERMISSION_DENIED
+    )
+
+
+def test_a_snooze_from_anyone_else_is_source_content_and_a_repeat_is_refused() -> None:
+    other = router().route(msg("/snooze obl_1 tomorrow", sender_handle=CONTACT_HANDLE))
+    assert isinstance(other, SourceContent)
+    elsewhere = router().route(msg("/snooze obl_1 tomorrow", chat_id=FAMILY_CHAT))
+    assert isinstance(elsewhere, SourceContent)
+    r = router()
+    first = msg("/snooze obl_1 tomorrow", provider_message_id="pm_snooze")
+    assert isinstance(r.route(first), ObligationDecision)
+    assert category_of(r, first) is ErrorCategory.PERMISSION_DENIED

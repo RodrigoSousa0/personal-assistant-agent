@@ -11,7 +11,10 @@ Rules the loop keeps:
 - The reply's intent key is built from the message's own transport IDs, so the same message
   delivered again finds the same intent and never sends a second reply.
 - A refusal gets fixed text chosen by its category. It never echoes the owner's message, so
-  nothing typed in the control chat comes back verbatim.
+  nothing typed in the control chat comes back verbatim. The one exception (D11.3b) is an error
+  the raising code marked `owner_visible`: a sentence the code wrote itself ("that task changed in
+  the meantime ... send /tasks"), shown as written. The message of any other error, and anything a
+  library raised, never reaches the chat.
 - A command reply is built by the handler from stored records. `/tasks` and `/why` carry titles
   and next actions that derive from source text; the handler cleans and bounds them. Every reply
   starts with a fixed prefix of its own ("Status", "Open tasks", "Obligation", "Approved", ...)
@@ -22,6 +25,10 @@ Rules the loop keeps:
   after re-pairing) must not run again. It gets the fixed permission-denied text.
 - Replies are capped per window. A command beyond the cap still runs, because the owner asked
   for it; only its reply is skipped and counted, so no feedback loop can form.
+- A reply longer than `MAX_REPLY_CHARS` is clipped on a line boundary by `clip_reply`, with a
+  visible "+N more lines" line, and is still one send (D11.3b). The cap sits under the 2,000
+  character limit of a payload argument, so the Telegram adapter's own 4,096-unit `fit_message`
+  never has anything left to cut.
 - The assistant's own echoes and ordinary source content get no reply and no work.
 - Keys in `owner_command_receipts` older than the retention are pruned by `prune_receipts`, which
   the `pa run` supervisor calls once per period (D3.14). `process` never prunes: a prune is a
@@ -108,11 +115,42 @@ REFUSAL_TEXT: dict[ErrorCategory, str] = {
     ),
     ErrorCategory.INVALID_INPUT: (
         "I did not understand that. Commands: /status, /tasks, /why, /correct, /pause, /resume, "
-        "/accept, /dismiss, /done, /deny, /approve, /skills, /new, /forget chat, /help."
+        "/accept, /dismiss, /done, /snooze, /deny, /approve, /skills, /new, /forget chat, /help."
     ),
     ErrorCategory.PERMISSION_DENIED: (
         "That message cannot be used as a command. It may be a repeat, forwarded, quoted, "
         "edited, or not matching the request."
+    ),
+    # What each remaining category says when the error carries no sentence of its own: what
+    # happened, then what to do. None of it depends on the message.
+    ErrorCategory.STALE_REVISION: (
+        "That changed while you were deciding, so nothing was changed. Send /status to see where "
+        "things stand, then try again."
+    ),
+    ErrorCategory.APPROVAL_EXPIRED: (
+        "That approval expired, so nothing was sent. Ask John AI to prepare it again and it will "
+        "send you a new approval line."
+    ),
+    ErrorCategory.SOURCE_UNAVAILABLE: (
+        "John AI could not reach that source, so nothing was changed. It tries again by itself; "
+        "send /status to see what is failing."
+    ),
+    ErrorCategory.RATE_LIMITED: (
+        "The service is limiting requests right now, so nothing was changed. Wait a few minutes "
+        "and try again."
+    ),
+    ErrorCategory.BUDGET_EXHAUSTED: (
+        "John AI used its work budget for this, so nothing was changed. Try again later; send "
+        "/status to see where things stand."
+    ),
+    ErrorCategory.KNOWN_NOT_SENT: ("Nothing was sent. Send /status to see why, then try again."),
+    ErrorCategory.UNKNOWN_AFTER_DISPATCH: (
+        "It may have been sent, but John AI could not confirm it and will not send it again. "
+        "Check the result yourself."
+    ),
+    ErrorCategory.VERIFIER_FAILED: (
+        "John AI could not confirm the result. Check it yourself; send /status to see where "
+        "things stand."
     ),
 }
 # The answer to `/help` and to plain text that is not a command (a first "hello"). Fixed: nothing
@@ -123,7 +161,8 @@ HELP_TEXT = (
     "(open and proposed tasks), /why <id> (the evidence), /accept <id> or /dismiss <id> "
     "(proposed tasks), /done <id> (finish a task), /skills (what I can do for you in plain "
     "words, and turn it on or off), /new (start a new conversation), "
-    "/forget chat (erase our conversation), /help (this list). You can also just tell me: "
+    "/snooze <id> <when> (move a task's reminder), /forget chat (erase our conversation), "
+    "/help (this list). You can also just tell me: "
     '"remind me to call the dentist Friday at 10", "accept that task", "move my 3pm to 4pm".'
 )
 DEFAULT_REFUSAL_TEXT = (
@@ -252,7 +291,7 @@ class OwnerChannelLoop:
                 usage = bare_command_reply(message.text, self._ctx, self._store, now)
                 if usage is not None:
                     return self._reply(message, usage, now, refused=False)
-            return self._reply(message, _refusal_text(exc.category), now, refused=True)
+            return self._reply(message, _refusal_for(exc), now, refused=True)
         if isinstance(routed, SourceContent | AssistantEcho):
             self._bump("ignored")
             return LoopResult(LoopOutcome.IGNORED)
@@ -267,7 +306,7 @@ class OwnerChannelLoop:
         try:
             result = self._handler.handle(self._ctx, routed, now)
         except PaError as exc:
-            return self._reply(message, _refusal_text(exc.category), now, refused=True)
+            return self._reply(message, _refusal_for(exc), now, refused=True)
         return self._reply(message, result.reply, now, refused=False)
 
     # --- free text (D4.11) ------------------------------------------------------------------
@@ -304,7 +343,7 @@ class OwnerChannelLoop:
                 sent_at=message.sent_at,
             )
         except PaError as exc:
-            return self._reply(message, _refusal_text(exc.category), now, refused=True)
+            return self._reply(message, _refusal_for(exc), now, refused=True)
         if self._typing is not None:
             self._typing()  # best effort by contract: it never raises
         self._bump("queued")
@@ -314,7 +353,7 @@ class OwnerChannelLoop:
         try:
             reply = self._skill_commands.handle(self._ctx, request.action, request.name)
         except PaError as exc:
-            return self._reply(request.message, _refusal_text(exc.category), now, refused=True)
+            return self._reply(request.message, _refusal_for(exc), now, refused=True)
         return self._reply(request.message, reply, now, refused=False)
 
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
@@ -325,7 +364,7 @@ class OwnerChannelLoop:
         try:
             reply = commands.handle(self._ctx, request.action)
         except PaError as exc:
-            return self._reply(request.message, _refusal_text(exc.category), now, refused=True)
+            return self._reply(request.message, _refusal_for(exc), now, refused=True)
         return self._reply(request.message, reply, now, refused=False)
 
     def _admit_question(self, now: datetime) -> bool:
@@ -387,7 +426,7 @@ class OwnerChannelLoop:
         payload = notify_owner_payload(
             self._ctx.owner_id,
             target=self._adapter.chat_id,
-            text=text[:MAX_REPLY_CHARS],
+            text=clip_reply(text, MAX_REPLY_CHARS, hint="send /tasks"),
             template=REPLY_TEMPLATE,
         )
         # Transport IDs only, never text. The revision is part of the key: an edit of a message
@@ -451,6 +490,60 @@ def _refusal_text(category: ErrorCategory) -> str:
     return REFUSAL_TEXT.get(category, DEFAULT_REFUSAL_TEXT)
 
 
+def _refusal_for(exc: PaError) -> str:
+    """What the owner reads for a refused command: the sentence the raising code wrote when it
+    marked it `owner_visible`, else the fixed text of the category. Never `str(exc)`."""
+    if exc.owner_visible:
+        return exc.failure.message
+    return _refusal_text(exc.category)
+
+
+def clip_reply(text: str, limit: int = MAX_REPLY_CHARS, *, hint: str | None = None) -> str:
+    """`text` if it fits in `limit` characters, else a clip that says it is one (D11.3b).
+
+    The clip keeps whole lines and ends with `+N more lines` (and `, <hint>` when given, for
+    example `, send /tasks`), so the owner sees that something is missing and how to get it. A
+    first line that alone does not fit is cut at a word and ends with `+N more characters`.
+    Nothing is cut silently and nothing is split in two: the result is one message, so one send
+    and one receipt. Telegram's own 4,096-unit limit (`pa.channel.telegram.fit_message`) stays
+    the adapter's last guard; `limit` sits under the 2,000-character payload cap, so it is never
+    reached from here."""
+    if len(text) <= limit:
+        return text
+    lines = text.split("\n")
+    total = len(lines)
+    used = 0  # characters of the kept lines, with the line breaks between them
+    best = 0
+    for count, line in enumerate(lines[:-1], start=1):
+        used += len(line) + (1 if count > 1 else 0)
+        left = total - count
+        if used + 1 + len(_more_lines(left, hint)) <= limit:
+            best = count
+        elif used > limit:
+            break
+    if best:
+        return "\n".join(lines[:best]) + "\n" + _more_lines(total - best, hint)
+    return _clip_words(text, limit)
+
+
+def _more_lines(left: int, hint: str | None) -> str:
+    noun = "line" if left == 1 else "lines"
+    return f"+{left} more {noun}" + (f", {hint}" if hint else "")
+
+
+def _clip_words(text: str, limit: int) -> str:
+    """Cut at a word when there is no line to stop at; the footer counts what is left out."""
+    footer_room = len(f"\n+{len(text)} more characters")
+    room = max(limit - footer_room, 0)
+    head = text[:room]
+    if len(text) > room and not text[room].isspace():
+        space = max(head.rfind(" "), head.rfind("\n"), head.rfind("\t"))
+        if space > 0:
+            head = head[:space]
+    body = head.rstrip()
+    return f"{body}\n+{len(text) - len(body)} more characters"
+
+
 def deliver_owner_answer(
     ctx: TrustedContext,
     store: Store,
@@ -477,7 +570,7 @@ def deliver_owner_answer(
     payload = notify_owner_payload(
         ctx.owner_id,
         target=adapter.chat_id,
-        text=text[:MAX_REPLY_CHARS],
+        text=clip_reply(text, MAX_REPLY_CHARS),
         template=template,
     )
     intent_key = f"owner_answer:{adapter.connection_id}:{adapter.chat_id}:{provider_message_id}"

@@ -1,6 +1,6 @@
 """What John AI says to a command sent without its argument (D11.3a, review fix S2).
 
-Telegram's command menu sends `/done` bare when the owner taps it, and nine commands need an
+Telegram's command menu sends `/done` bare when the owner taps it, and ten commands need an
 argument. The router refuses a bare one like any malformed command; `OwnerChannelLoop` asks this
 module first, so the owner gets the exact next command and the IDs to use instead of "I did not
 understand".
@@ -9,7 +9,9 @@ Rules:
 
 - Only the word decides: the text matched the whole message (`/done`, nothing else), and the loop
   asks only after the router refused it as malformed, which it does after every owner, replay,
-  forward, quote and edit check. A repeat, a forward or a stranger never reaches this.
+  forward, quote and edit check. A repeat, a forward or a stranger never reaches this. The one
+  other shape is `/snooze <id>` (an ID and no time): it gets the same guidance as a bare
+  `/snooze`, and the ID is not repeated back.
 - The reply is code-authored. Task lines carry the ID, the state and the due date (the `/tasks`
   line without its title), so a title or any source text never appears here and
   `PA_TELEGRAM_MINIMAL_REPLIES` loses nothing.
@@ -37,9 +39,11 @@ __all__ = ["BARE_COMMANDS", "bare_command_reply"]
 # The router commands that need an argument and so arrive bare from the menu. `/start`, `/help`,
 # `/new`, `/status` and `/tasks` take none; `/forget` is not in the menu.
 BARE_COMMANDS = frozenset(
-    {"accept", "dismiss", "done", "why", "approve", "deny", "correct", "pause", "resume"}
+    {"accept", "dismiss", "done", "snooze", "why", "approve", "deny", "correct", "pause", "resume"}
 )
 _BARE = re.compile(r"/([a-z]+)")
+# `/snooze <id>` with no time: the ID is a charset-bound token and is never echoed.
+_SNOOZE_WITHOUT_TIME = re.compile(r"/snooze [A-Za-z0-9_.-]{1,128}")
 MAX_ACTIONS_SHOWN = 5
 MAX_CONNECTIONS_SHOWN = 10
 
@@ -105,9 +109,12 @@ def _with_list(head: str, heading: str, lines: list[str] | None, *, none: str) -
 def bare_command_reply(text: str, ctx: TrustedContext, store: Store, now: datetime) -> str | None:
     """The reply to a message that is exactly one of `BARE_COMMANDS`, else None."""
     found = _BARE.fullmatch(text)
-    if found is None or found.group(1) not in BARE_COMMANDS:
+    if _SNOOZE_WITHOUT_TIME.fullmatch(text):
+        word = "snooze"
+    elif found is None or found.group(1) not in BARE_COMMANDS:
         return None
-    word = found.group(1)
+    else:
+        word = found.group(1)
     proposed = frozenset({ObligationState.PROPOSED})
     match word:
         case "accept" | "dismiss":
@@ -124,6 +131,14 @@ def bare_command_reply(text: str, ctx: TrustedContext, store: Store, now: dateti
                 "Tasks you can finish:",
                 _tasks(ctx, store, states=COMPLETABLE_STATES, cap=MAX_TASKS_SHOWN),
                 none="There is no open task to finish. Send /tasks to see your tasks.",
+            )
+        case "snooze":
+            return _with_list(
+                "To move a task's reminder, send /snooze <id> <when>, for example "
+                "/snooze <id> tomorrow 9am, /snooze <id> 2h or /snooze <id> friday.",
+                "Tasks with a reminder you can move:",
+                _tasks(ctx, store, states=frozenset({ObligationState.ACTIVE}), cap=MAX_TASKS_SHOWN),
+                none="There is no active task to snooze. Send /tasks to see your tasks.",
             )
         case "why":
             return _with_list(

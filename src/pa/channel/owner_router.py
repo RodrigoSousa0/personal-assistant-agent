@@ -2,7 +2,8 @@
 
 Inputs are an `InboundMessage` (transport facts) and an `OwnerChannelConfig` from trusted runtime
 configuration. The result is an `OwnerCommand`, an `ObligationDecision` (`/accept` and `/dismiss`
-of an invited obligation, `/done` of an active one), `SourceContent`, or a raised `PaError`
+of an invited obligation, `/done` of an active one, `/snooze` of an active one's reminder),
+`SourceContent`, or a raised `PaError`
 (`AMBIGUOUS`, `PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
 whole text, so a command embedded in a longer message, quoted, forwarded or edited text never
 becomes one. Rejection messages never echo the message text.
@@ -66,16 +67,23 @@ class ObligationDecisionKind(StrEnum):
     ACCEPT = "accept"
     DISMISS = "dismiss"
     COMPLETE = "done"
+    SNOOZE = "snooze"
 
 
-# `/accept` and `/dismiss` act on an obligation the owner was only invited to, and `/done` finishes
-# one that is already theirs (D4.12). They have their own grammar and result type because
-# `OwnerCommandKind` is a shared core enum; every router rule (owner handle, control chat, no
-# forward or quote, no replay) applies before any of them is matched.
+# `/accept` and `/dismiss` act on an obligation the owner was only invited to, `/done` finishes
+# one that is already theirs (D4.12) and `/snooze <id> <when>` moves its reminder (D11.3b). They
+# have their own grammar and result type because `OwnerCommandKind` is a shared core enum; every
+# router rule (owner handle, control chat, no forward or quote, no replay) applies before any of
+# them is matched. The words after the ID of a snooze are one line of the owner's own text: the
+# router only bounds them, and the handler reads them with the D4.10 resolver.
 _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = (
     (ObligationDecisionKind.ACCEPT, re.compile(rf"/accept (?P<obligation_id>{_ID})")),
     (ObligationDecisionKind.DISMISS, re.compile(rf"/dismiss (?P<obligation_id>{_ID})")),
     (ObligationDecisionKind.COMPLETE, re.compile(rf"/done (?P<obligation_id>{_ID})")),
+    (
+        ObligationDecisionKind.SNOOZE,
+        re.compile(rf"/snooze (?P<obligation_id>{_ID}) (?P<when>{_FREE_TEXT})"),
+    ),
 )
 
 # `/help` takes no argument and changes nothing, so it is answered with fixed text by the loop and
@@ -161,9 +169,11 @@ class OwnerChannelConfig:
 
 @dataclass(frozen=True, slots=True)
 class ObligationDecision:
-    """The owner's `/accept`, `/dismiss` or `/done` of one obligation, built from transport
-    facts: by the router for a command, or by the plain-language actions (D4.12) for an ID that
-    code resolved from the owner's own message. The ID is the only thing the text supplies."""
+    """The owner's `/accept`, `/dismiss`, `/done` or `/snooze` of one obligation, built from
+    transport facts: by the router for a command, or by the plain-language actions (D4.12) for an
+    ID that code resolved from the owner's own message. The ID is the only thing the text
+    supplies, except for a snooze, which also carries the owner's words about when (`when`) and the
+    time the message itself was sent (`sent_at`): the words are read against that time."""
 
     owner_id: OwnerId
     kind: ObligationDecisionKind
@@ -171,10 +181,18 @@ class ObligationDecision:
     provider_message_id: str
     received_at: datetime
     obligation_id: str
+    when: str | None = None
+    sent_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not (self.owner_id and self.provider_message_id and self.obligation_id):
             raise PaError(ErrorCategory.INVALID_INPUT, "an obligation decision names its parts")
+        snoozing = self.kind is ObligationDecisionKind.SNOOZE
+        if snoozing != (self.when is not None) or (snoozing and self.sent_at is None):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "only a snooze carries words about when, and it carries the message time",
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,7 +439,8 @@ class OwnerRouter:
             if decided is None:
                 continue
             obligation_id = decided["obligation_id"]
-            if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in obligation_id):
+            when = decided.groupdict().get("when")
+            if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in obligation_id + (when or "")):
                 raise PaError(ErrorCategory.INVALID_INPUT, "command text has control characters")
             return ObligationDecision(
                 owner_id=config.owner_id,
@@ -430,6 +449,8 @@ class OwnerRouter:
                 provider_message_id=message.provider_message_id,
                 received_at=self._clock.now(),
                 obligation_id=obligation_id,
+                when=when,
+                sent_at=message.sent_at if when is not None else None,
             )
 
         if _HELP.fullmatch(message.text):

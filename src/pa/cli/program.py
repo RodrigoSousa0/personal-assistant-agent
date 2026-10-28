@@ -140,6 +140,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "accept": "accept",
     "dismiss": "dismiss",
     "done": "done",
+    "snooze": "snooze",
     "approve": "approve",
     "deny": "deny",
     "correct": "correct",
@@ -175,6 +176,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "accept": lambda a: f"/accept {a.task}",
     "dismiss": lambda a: f"/dismiss {a.task}",
     "done": lambda a: f"/done {a.task}",
+    "snooze": lambda a: f"/snooze {a.task} {' '.join(a.when)}",
     "pause": lambda a: f"/pause {a.source}",
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
@@ -256,6 +258,11 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     dismiss.add_argument("task", help="the task ID, or the first characters of it")
     done = commands.add_parser("done", help="mark one of your tasks as finished")
     done.add_argument("task", help="the task ID, or the first characters of it")
+    snooze = commands.add_parser("snooze", help="move the reminder of one of your tasks")
+    snooze.add_argument("task", help="the task ID, or the first characters of it")
+    snooze.add_argument(
+        "when", nargs="+", help="when to remind you, for example tomorrow 9am, 2h or friday"
+    )
     correct = commands.add_parser("correct", help="tell John AI something it got wrong")
     correct.add_argument("text", nargs="+", help="what John AI should know")
     for name, text in (("pause", "stop reading a source"), ("resume", "read a source again")):
@@ -278,7 +285,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     forget.add_argument("--yes", action="store_true", help="skip the question")
     help_ = commands.add_parser("help", help="the commands John AI understands")
     help_.add_argument("topic", nargs="?", help="one command, for example approve")
-    for sub in (accept, dismiss, done, correct, skills, new, forget, help_):
+    for sub in (accept, dismiss, done, snooze, correct, skills, new, forget, help_):
         owner(sub)
 
     logs = commands.add_parser(

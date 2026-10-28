@@ -120,6 +120,8 @@ _MISSING: dict[tuple[str, str], tuple[str, str]] = {
     ("accept", "task"): ("a task ID", "john tasks lists them."),
     ("dismiss", "task"): ("a task ID", "john tasks lists them."),
     ("done", "task"): ("a task ID", "john tasks lists them."),
+    ("snooze", "task"): ("a task ID", "john tasks lists them."),
+    ("snooze", "when"): ("a time", "For example: john snooze <task> tomorrow 9am."),
     ("correct", "text"): ("what John AI should know", "Write it after the command."),
     ("pause", "source"): ("a source", "gmail, calendar, or a connection ID."),
     ("resume", "source"): ("a source", "gmail, calendar, or a connection ID."),
