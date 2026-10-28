@@ -110,12 +110,11 @@ nothing is proposed, and the reply tells the owner to run `pa google consent`.
 
 ## Consequences and open points
 
-- **Schema.** Migration 011 limits `actions.capability` and `action_receipts.capability` with a
-  CHECK listing only `notify_owner` and `calendar_move_event`. Storing a create therefore needs
-  a migration that rebuilds both tables (SQLite cannot alter a CHECK). That change is the
-  integration owner's; until it lands a create proposal fails with `ambiguous` (the insert's
-  integrity error), and the create tests in `tests/integration/test_calendar_create_gateway.py`
-  are strict expected failures that flip when it does.
+- **Schema.** Migration 011 limited `actions.capability` and `action_receipts.capability` to
+  `notify_owner` and `calendar_move_event`. Migration 027 rebuilds both tables with the third
+  capability and nothing else changed: rows keep their values and `rowid` positions, the seven
+  child tables get their rows back (they are emptied and refilled, not dropped), and every
+  trigger and index is recreated as it was (`tests/integration/test_migration_027.py`).
 - **Wiring** (phase 2, after D4.12 and D11.2): build the adapters for both calendar capabilities
   in `app.py` from the consented connection when the write scope is granted; the chat tools in
   the classifier and router; the same behaviour from Telegram, the `john` session and
@@ -128,11 +127,13 @@ nothing is proposed, and the reply tells the owner to run `pa google consent`.
 
 ## Code and tests
 
-- Code: `src/pa/core/models.py` (one enum member), `src/pa/actions/policy.py`,
+- Code: `src/pa/core/models.py` (one enum member),
+  `src/pa/db/migrations/027_calendar_create_capability.sql`, `src/pa/actions/policy.py`,
   `src/pa/actions/calendar_events.py`, `src/pa/actions/adapters.py` (create on `FakeCalendar`,
   `provider_content_hash`), `src/pa/actions/receipts.py`, `src/pa/channel/previews.py`,
   `src/pa/connectors/calendar_write.py`, `src/pa/connectors/google_auth.py` (scope list).
 - Tests: `tests/unit/test_calendar_events.py`, `tests/unit/test_calendar_create_receipt.py`,
   `tests/unit/test_effect_adapters.py`, `tests/unit/test_previews.py`,
   `tests/unit/test_action_policy.py`, `tests/unit/test_google_auth.py`,
-  `tests/contract/test_calendar_write.py`, `tests/integration/test_calendar_create_gateway.py`.
+  `tests/contract/test_calendar_write.py`, `tests/integration/test_calendar_create_gateway.py`,
+  `tests/integration/test_migration_027.py`.

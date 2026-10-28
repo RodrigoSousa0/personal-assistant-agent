@@ -1,12 +1,6 @@
 """D4.15 acceptance at the gateway: a calendar create (and a move through the live writer) goes
 proposal -> exact one-use approval -> atomic dispatch -> read-back receipt over a real database,
 and survives the three failure shapes of plan 24.2.
-
-The create cases need the `actions` and `action_receipts` tables to allow the new capability.
-Migration 011 pins `capability` with a CHECK listing only `notify_owner` and
-`calendar_move_event`, so until the integration owner adds the migration (reported with this
-slice) those cases cannot store a row. They are marked as strict expected failures: the day the
-migration lands they pass, strict mode turns that into a failure, and the marker is removed.
 """
 
 from __future__ import annotations
@@ -45,12 +39,6 @@ from tests.integration.d6_support import (
     count,
     propose_move,
     rows,
-)
-
-needs_migration = pytest.mark.xfail(
-    strict=True,
-    reason="migration 011 limits actions.capability and action_receipts.capability to the two "
-    "original capabilities; the integration owner adds the migration (D4.15 report)",
 )
 
 START = datetime(2026, 10, 30, 14, 0, tzinfo=UTC)  # Friday 15:00 Brussels
@@ -138,7 +126,6 @@ def test_a_payload_built_for_the_old_policy_revision_is_refused(w: World) -> Non
 # --- the fake calendar, through the real gateway --------------------------------------------------
 
 
-@needs_migration
 def test_a_create_waits_for_the_exact_approval_then_dispatches_once_and_is_receipted(
     w: World,
 ) -> None:
@@ -173,7 +160,6 @@ def test_a_create_waits_for_the_exact_approval_then_dispatches_once_and_is_recei
     assert action_state(w.store, action_id) == "confirmed"
 
 
-@needs_migration
 def test_a_redelivered_request_proposes_nothing_new(w: World) -> None:
     first = propose_create(w)
     again = propose_create(w)
@@ -182,7 +168,6 @@ def test_a_redelivered_request_proposes_nothing_new(w: World) -> None:
     assert count(w.store, "actions") == 1
 
 
-@needs_migration
 def test_a_wrong_nonce_or_hash_approves_nothing(w: World) -> None:
     proposed = propose_create(w)
     for changes in ({"nonce": "wrong-nonce-0000"}, {"payload_hash": "sha256:" + "0" * 64}):
@@ -192,7 +177,6 @@ def test_a_wrong_nonce_or_hash_approves_nothing(w: World) -> None:
     assert w.calendar.creates == 0
 
 
-@needs_migration
 def test_a_crash_after_the_provider_accepted_is_unknown_and_reconcile_finds_the_one_event(
     w: World,
 ) -> None:
@@ -211,7 +195,6 @@ def test_a_crash_after_the_provider_accepted_is_unknown_and_reconcile_finds_the_
     assert len(receipts_of(w, action_id)) == 1
 
 
-@needs_migration
 def test_a_timeout_is_unknown_never_retried_and_reconcile_without_a_record_stays_unknown(
     w: World,
 ) -> None:
@@ -227,7 +210,6 @@ def test_a_timeout_is_unknown_never_retried_and_reconcile_without_a_record_stays
     assert w.calendar.creates == 0
 
 
-@needs_migration
 def test_a_different_event_at_the_id_is_not_confirmed_and_is_never_retried(w: World) -> None:
     proposed = propose_create(w)
     w.approvals.record(w.ctx, approve(w, proposed), w.clock.now())
@@ -241,7 +223,6 @@ def test_a_different_event_at_the_id_is_not_confirmed_and_is_never_retried(w: Wo
         w.outbox.retry_known_not_sent(w.ctx, proposed.proposal.action_id, w.calendar, w.clock.now())
 
 
-@needs_migration
 def test_a_create_cannot_be_dispatched_through_the_wrong_connection(w: World) -> None:
     action_id = approved_create(w)
     other = FakeCalendar(VirtualClock(w.clock.now()), "conn_somewhere_else")
@@ -278,7 +259,6 @@ def live_writer(
     )
 
 
-@needs_migration
 def test_the_live_writer_creates_once_and_a_lost_answer_is_reconciled_from_the_provider(
     w: World,
 ) -> None:
@@ -297,7 +277,6 @@ def test_the_live_writer_creates_once_and_a_lost_answer_is_reconciled_from_the_p
     assert len(receipts_of(w, action_id)) == 1
 
 
-@needs_migration
 def test_the_live_writer_confirms_and_receipts_a_create(w: World) -> None:
     server = FakeCalendarServer(calendar_id=CALENDAR)
     action_id = approved_create(w)
