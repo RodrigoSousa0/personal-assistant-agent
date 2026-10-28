@@ -105,3 +105,7 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   a Windows runner the tests read the real (empty) Credential Manager and said "not set up",
   while on Linux the missing keyring made the same test pass. A seam that exists must reach every
   call that touches the real resource (D11.2 merge).
+- **Check every gate line before pushing, not a chosen few.** A push condition that tested unit,
+  integration and pyright let a red policy suite through (two new workflow modules were never
+  classified for the learning-boundary test, D5.6f merge). The orchestrator's push script now
+  refuses unless all eight checks report exit 0.
