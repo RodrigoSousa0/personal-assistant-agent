@@ -581,7 +581,9 @@ class ChatTools:
         if not events:
             return NlReply(_t("agenda_empty", language, day=label), "agenda_empty")
         lines = [_t("agenda_head", language, day=label)]
-        for event in events[:MAX_AGENDA_LINES]:
+        kept = [lines[0]]  # the conversation log keeps the same lines without the titles
+        shown = events[:MAX_AGENDA_LINES]
+        for event in shown:
             when = (
                 _t("all_day", language)
                 if event.all_day
@@ -589,9 +591,19 @@ class ChatTools:
             )
             title = "" if self._nl.minimal else f" {clean_line(event.title, 60)}"
             lines.append(f"{when}{title}")
+            kept.append(when)
         if len(events) > MAX_AGENDA_LINES:
-            lines.append(_t("agenda_more", language, n=str(len(events) - MAX_AGENDA_LINES)))
-        return NlReply("\n".join(lines), "agenda")
+            more = _t("agenda_more", language, n=str(len(events) - MAX_AGENDA_LINES))
+            lines.append(more)
+            kept.append(more)
+        # The titles are third-party text. The reply cites each event it shows, so erasing or
+        # retracting one scrubs the stored reply, and the stored text holds no title at all.
+        return NlReply(
+            "\n".join(lines),
+            "agenda",
+            tuple(f"event:{event.event_id}" for event in shown),
+            "\n".join(kept),
+        )
 
     # flights ---------------------------------------------------------------------------------
 

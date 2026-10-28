@@ -40,6 +40,7 @@ from pa.core.models import (
     ValidationReport,
     issue_trusted_context,
 )
+from pa.db.retention import erase_event_body
 from pa.memory.conversation import Turn
 from pa.memory.identity import IdentityService
 from pa.skills.chat import ChatSkills
@@ -50,11 +51,13 @@ from tests.integration.d6_support import (
     CONTROL_CHAT,
     CONTROL_CONN,
     OWNER,
+    T0,
     World,
     build_world,
     count,
     rows,
 )
+from tests.integration.test_owner_commands import day, seed_obligation
 
 pytestmark = pytest.mark.anyio
 
@@ -951,3 +954,86 @@ async def test_a_move_request_with_a_repeated_message_id_after_a_repair_is_a_new
     second, _ = await other.say(Model(*script), "move my 3pm Friday to 4pm", mid="tg_7")
     assert second is not None and second.plan["outcome"] == "move_proposed"
     assert len(rig.actions()) == 2
+
+
+# --- a stored agenda or task list reply goes when its source goes (S2) ---------------------
+
+
+def stored_reply(rig: Rig, outcome: Any, text: str) -> Any:
+    """What the supervisor does with a plain-action outcome: store the owner's message and the
+    reply the way the conversation log keeps it (the log text, with what it cites)."""
+    from pa.memory.conversation import ConversationLog
+
+    log = ConversationLog(rig.w.store, rig.w.clock)
+    turn = log.record_owner_message(
+        owner_chat(),
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        provider_message_id="tg_store",
+        text=text,
+    )
+    log.record_reply(owner_chat(), turn, outcome.log_text, cited=outcome.cited, plan=outcome.plan)
+    return log
+
+
+def reply_texts(rig: Rig) -> list[str]:
+    return [
+        r["text"]
+        for r in rows(
+            rig.w.store, "SELECT text FROM conversation_turns WHERE role = 'assistant' ORDER BY seq"
+        )
+    ]
+
+
+async def test_the_agenda_reply_cites_its_events_and_the_log_keeps_no_title(rig: Rig) -> None:
+    rig.on("agenda-lookup")
+    first = put_event(
+        rig.w, "evt_d", "Dentist", "2026-10-30T15:00:00+01:00", "2026-10-30T16:00:00+01:00"
+    )
+    second = put_event(
+        rig.w, "evt_e", f"Secret {MARKER}", "2026-10-30T17:00:00+01:00", "2026-10-30T18:00:00+01:00"
+    )
+    model = Model(
+        tool_request("agenda-lookup"), json.dumps(dict(day_text="Friday", ambiguous=False))
+    )
+    result, _ = await rig.say(model, "show my agenda for Friday")
+    assert result is not None and result.plan["outcome"] == "agenda"
+    assert f"{MARKER}" in result.send_text  # the owner sees the titles
+    assert set(result.cited) == {f"event:{first}", f"event:{second}"}
+    assert MARKER not in result.log_text and "Dentist" not in result.log_text
+    assert "15:00-16:00" in result.log_text  # the times stay, so memory still knows what was shown
+
+
+async def test_erasing_a_calendar_event_scrubs_the_stored_agenda_reply(rig: Rig) -> None:
+    rig.on("agenda-lookup")
+    event = put_event(
+        rig.w,
+        "evt_d",
+        f"Dentist {MARKER}",
+        "2026-10-30T15:00:00+01:00",
+        "2026-10-30T16:00:00+01:00",
+    )
+    model = Model(
+        tool_request("agenda-lookup"), json.dumps(dict(day_text="Friday", ambiguous=False))
+    )
+    result, _ = await rig.say(model, "show my agenda for Friday")
+    assert result is not None
+    stored_reply(rig, result, "show my agenda for Friday")
+    assert reply_texts(rig) == [result.log_text]
+    assert erase_event_body(rig.w.store, owner_chat(), event) is True
+    assert reply_texts(rig) == ["[erased]"]
+
+
+async def test_the_task_list_reply_cites_each_listed_task_and_scrubs_with_the_source(
+    rig: Rig,
+) -> None:
+    rig.on("task-list")
+    oid = seed_obligation(rig.w, 1, f"Wire {MARKER}", day(T0.date()))
+    model = Model(tool_request("task-list"), '{"ambiguous": false}')
+    result, _ = await rig.say(model, "what are my tasks")
+    assert result is not None and result.plan["outcome"] == "listed"
+    assert f"obligation:{oid}" in result.cited
+    assert MARKER in result.send_text and MARKER not in result.log_text
+    stored_reply(rig, result, "what are my tasks")
+    assert erase_event_body(rig.w.store, rig.w.ctx, "evt_1") is True  # type: ignore[arg-type] # a plain id string in the test
+    assert reply_texts(rig) == ["[erased]"]

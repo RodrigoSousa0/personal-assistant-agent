@@ -133,6 +133,9 @@ class NlReply:
     log_text: str | None = None
 
 
+# The conversation log holds at most this many references per reply (`MAX_CITED`).
+MAX_LISTED_CITES = 32
+
 # --- fixed texts --------------------------------------------------------------------------------
 
 _TEXT: dict[str, tuple[str, str]] = {
@@ -827,7 +830,20 @@ class NlActions:
             provider_message_id=turn.provider_message_id or f"turn_{turn.seq}",
             received_at=now,
         )
-        return NlReply(self._handler.handle(ctx, command, now).reply, "listed")
+        text = self._handler.handle(ctx, command, now).reply
+        listing = self._listing.recall(ctx.owner_id, now)
+        ids = () if listing is None else (*listing.open_ids, *listing.proposed_ids)
+        # Task titles can quote third-party text, so the stored reply cites every task it lists
+        # (erasing a source scrubs the reply) and keeps no title: counts only.
+        kept = (
+            "Showed the task list."
+            if listing is None
+            else f"Showed {len(listing.open_ids)} open and {len(listing.proposed_ids)} proposed "
+            "tasks."
+        )
+        return NlReply(
+            text, "listed", tuple(f"obligation:{i}" for i in ids[:MAX_LISTED_CITES]), kept
+        )
 
     @property
     def obligations(self) -> ObligationService:
