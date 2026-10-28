@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import anyio
 import pytest
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Route
+from tests.integration.workflow_support import describe_read
 
+from pa.browser.driver import FixtureBrowser
 from pa.core.clock import VirtualClock
 from pa.core.models import BrowserStop, FlightOption, FlightSearch, Money
 from pa.core.results import ErrorCategory, PaError
@@ -37,7 +43,7 @@ async def test_missing_input_after_success_cannot_relabel_the_previous_observati
     clock = VirtualClock(T0)
     async with FixtureBrowser(tmp_path / "browser", clock) as browser:
         first = await browser.search_flights(search())
-        assert first.stop is BrowserStop.COMPLETED and first.snapshot
+        assert first.stop is BrowserStop.COMPLETED and first.snapshot, describe_read(first, browser)
         clock.advance(timedelta(minutes=5))
         stopped = await browser.search_flights(FlightSearch())
         assert stopped.stop is BrowserStop.MISSING_CONTEXT
@@ -118,7 +124,7 @@ async def test_real_browser_reads_typed_flights_and_browser_only_leho(tmp_path: 
         pytest.skip("installed Edge is required for the Windows browser acceptance")
     async with FixtureBrowser(tmp_path / "flights", VirtualClock(T0)) as browser:
         result = await browser.search_flights(search())
-    assert result.stop is BrowserStop.COMPLETED
+    assert result.stop is BrowserStop.COMPLETED, describe_read(result, browser)
     assert [o.offer_id for o in result.offers] == ["fixture-direct", "fixture-connection"]
     assert all(o.observed_at == T0 and o.availability_uncertain for o in result.offers)
     assert result.observation_hash and result.snapshot
@@ -126,7 +132,7 @@ async def test_real_browser_reads_typed_flights_and_browser_only_leho(tmp_path: 
     assert len(result.snapshot.encode()) <= 8192
     async with FixtureBrowser(tmp_path / "leho", VirtualClock(T0)) as browser:
         leho = await browser.read_leho()
-    assert leho.stop is BrowserStop.COMPLETED
+    assert leho.stop is BrowserStop.COMPLETED, describe_read(leho, browser)
     assert leho.items[0].title == "Synthetic study report"
     assert leho.items[0].due.start == datetime(2026, 10, 26, 16, tzinfo=UTC)
     assert leho.page_url == "https://leho.fixture.invalid/courses"
@@ -173,7 +179,9 @@ async def test_no_results_is_a_completed_observation_not_a_fabricated_offer(tmp_
         fixture_html='<main data-testid="flight-results"><p>No observed offers</p></main>',
     ) as browser:
         result = await browser.search_flights(search())
-    assert result.stop is BrowserStop.COMPLETED and result.offers == ()
+    assert result.stop is BrowserStop.COMPLETED and result.offers == (), describe_read(
+        result, browser
+    )
 
 
 def test_known_search_constraints_and_observation_time_are_not_floats() -> None:
@@ -218,3 +226,38 @@ async def test_forged_search_is_rejected_with_a_typed_failure_before_launch(tmp_
         with pytest.raises(PaError) as failure:
             await browser.search_flights(search().model_copy(update={"passengers": 999}))
     assert failure.value.category is ErrorCategory.INVALID_INPUT
+
+
+def _late_first_page(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """The page is answered late, as a cold browser on a stalled runner would answer it."""
+    original = FixtureBrowser._route
+
+    async def late(self: FixtureBrowser, route: Route) -> None:
+        await anyio.sleep(seconds)
+        with suppress(PlaywrightError):  # the page may have given up and moved on by now
+            await original(self, route)
+
+    monkeypatch.setattr(FixtureBrowser, "_route", late)
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not EDGE_AVAILABLE, reason="installed Edge fixture browser unavailable")
+async def test_a_read_page_is_judged_against_the_read_navigation_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read goto's bound is the module constant (so hosted CI can widen it), not a literal:
+    the same 2.5 s answer passes under a 5 s bound and fails typed under a 1 s bound."""
+    from pa.browser import driver
+
+    _late_first_page(monkeypatch, 2.5)
+    monkeypatch.setattr(driver, "_READ_GOTO_TIMEOUT_MS", 5000)
+    async with FixtureBrowser(tmp_path / "ok", VirtualClock(T0)) as browser:
+        slow = await browser.search_flights(search())
+    assert slow.stop is BrowserStop.COMPLETED, describe_read(slow)
+    monkeypatch.setattr(driver, "_READ_GOTO_TIMEOUT_MS", 1000)
+    async with FixtureBrowser(tmp_path / "short", VirtualClock(T0)) as browser:
+        late = await browser.search_flights(search())
+        await anyio.sleep(2)  # the late handler finishes before the browser closes
+    assert late.stop is BrowserStop.SOURCE_UNAVAILABLE and late.explanation.endswith(
+        "did not load."
+    )

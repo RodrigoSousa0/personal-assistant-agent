@@ -112,8 +112,8 @@ def test_a_consistent_database_reports_each_index_ok(db_path: Path) -> None:
     checks = by_name(check_fts(db_path))
     assert checks["index evidence_fts"].status is Status.OK
     assert checks["index retrieval_chunks_fts"].status is Status.OK
-    # The conversation index does not exist at this schema version: no row, no failure.
-    assert "index conversation_turns_fts" not in checks
+    # Migration 025 (D4.11) adds the conversation index; it is checked like the others.
+    assert checks["index conversation_turns_fts"].status is Status.OK
 
 
 def test_a_drifted_index_is_reported_with_its_fix_and_fix_restores_search(db_path: Path) -> None:

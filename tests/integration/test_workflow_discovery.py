@@ -15,7 +15,7 @@ import json
 import re
 import sqlite3
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -31,6 +31,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from pa import app
+from pa.browser import driver as browser_driver
 from pa.browser.driver import FixtureBrowser
 from pa.browser.fixtures import sites
 from pa.browser.fixtures.sites import FixtureSite
@@ -1674,7 +1675,11 @@ class ScriptedBrowser:
     max_navigations: int = 8
     settle_timeout_ms: int = 5
     step_timeout_ms: int = 5
-    active_timeout_seconds: float = 15
+    # The real cap, which hosted CI widens (tests/conftest.py), so the first-navigation bound is
+    # checked against the cap the browser would actually have.
+    active_timeout_seconds: float = field(
+        default_factory=lambda: browser_driver._ACTIVE_TIMEOUT_SECONDS
+    )
     boundary_events: tuple[str, ...] = ()
     hosts_seen: tuple[str, ...] = ()
 

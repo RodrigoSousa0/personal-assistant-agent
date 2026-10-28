@@ -16,7 +16,12 @@ from typing import Any
 import pytest
 
 from pa.channel.commands import CommandResult
-from pa.channel.owner_router import ObligationDecision, ObligationDecisionKind
+from pa.channel.owner_router import (
+    HelpRequest,
+    ObligationDecision,
+    ObligationDecisionKind,
+    OwnerQuestion,
+)
 from pa.core.ids import EventId, OwnerId
 from pa.core.models import (
     JobKind,
@@ -355,8 +360,12 @@ def test_a_third_party_or_another_chat_cannot_decide_and_a_replay_is_refused(
     ],
 )
 def test_only_the_exact_command_shape_is_a_decision(w: World, s: Session, text: str) -> None:
-    with pytest.raises(PaError):
-        s.router.route(msg(text))
+    # Plain words are a question for John since D4.11; what matters is that they never decide.
+    try:
+        routed = s.router.route(msg(text))
+    except PaError:
+        return
+    assert isinstance(routed, OwnerQuestion | HelpRequest)
 
 
 def test_the_reminder_of_an_accepted_task_is_at_its_due_day_digest(w: World, s: Session) -> None:

@@ -18,6 +18,7 @@ from pa.channel.owner_router import (
     DurableSeenMessages,
     InMemorySeenMessages,
     OwnerChannelConfig,
+    OwnerQuestion,
     OwnerRouter,
     SourceContent,
     StoredSentMessages,
@@ -166,9 +167,9 @@ def test_the_same_provider_id_on_another_chat_or_connection_is_not_an_echo(w: Wo
 def test_without_a_sent_lookup_the_router_behaves_as_before(w: World) -> None:
     echo = send_reminder(w)
     router = OwnerRouter(config(), InMemorySeenMessages(), w.clock)
-    with pytest.raises(PaError) as caught:
-        router.route(echo)  # the text is no command: this is why the echo must be recognised
-    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    # The text is no command, and since D4.11 plain owner words are a question for John: this is
+    # why the echo must be recognised (John's own reply would otherwise be asked about).
+    assert isinstance(router.route(echo), OwnerQuestion)
 
 
 def test_another_owners_sent_ids_are_not_visible(w: World) -> None:

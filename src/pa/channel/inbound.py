@@ -30,11 +30,24 @@ Rules the loop keeps:
 
 A crash between running a command and sending its reply leaves the command done and unanswered;
 the replayed message is refused as already handled and answered with that fixed text.
+
+**Free text (D4.11).** Plain words from the paired owner are a question for John. This loop only
+*submits* one: it stores the question (`ConversationLog.record_owner_message`, idempotent on
+a redelivery) and sends the "typing..." action, then returns `QUEUED`. It never calls the model:
+it runs in the poller's worker thread, which cannot run the async agent, and the model is one
+GPU job at a time, owned by the supervisor's ask step. Greetings, thanks and requests to *do*
+something are answered here with fixed text and no model. A per-hour cap bounds how many
+questions are accepted; over it the owner gets one fixed line and nothing is stored. `/new` and
+`/forget chat [confirm]` change the conversation memory. The loop is used from the poller thread
+and, for `prune_receipts`, from the supervisor's thread, so its counters and the reply window are
+guarded by a lock.
 """
 
 from __future__ import annotations
 
+import threading
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -42,12 +55,15 @@ from enum import StrEnum
 from pa.actions.adapters import OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.channel.commands import OwnerCommandHandler
+from pa.agents.ask_text import MAX_QUESTION_CHARS, action_hint, detect_language, fixed, small_talk
+from pa.channel.commands import ConversationCommands, OwnerCommandHandler
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
+    ConversationRequest,
     HelpRequest,
     OwnerChannelConfig,
+    OwnerQuestion,
     OwnerRouter,
     SourceContent,
     StoredSentMessages,
@@ -59,12 +75,20 @@ from pa.core.models import ActionState, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
+from pa.memory.conversation import ConversationLog
+from pa.memory.owner_profile import OwnerProfile
 
 RECEIPT_RETENTION = timedelta(days=30)
 REPLY_WINDOW = timedelta(minutes=1)
 MAX_REPLIES_PER_WINDOW = 10
 MAX_REPLY_CHARS = 1500
 REPLY_TEMPLATE = "owner_reply"
+ANSWER_TEMPLATE = "owner_answer"  # John's answer to a question: rendered by code, never minimised
+DEFAULT_ASK_PER_HOUR = 20
+# A question the transport says was sent longer ago than this is not answered (the bot was off):
+# "today" would be read against the wrong day, and the owner has moved on.
+STALE_QUESTION_AFTER = timedelta(minutes=10)
+ASK_WINDOW = timedelta(hours=1)
 
 # Fixed refusal text per category. None of it depends on the message.
 REFUSAL_TEXT: dict[ErrorCategory, str] = {
@@ -74,7 +98,7 @@ REFUSAL_TEXT: dict[ErrorCategory, str] = {
     ),
     ErrorCategory.INVALID_INPUT: (
         "I did not understand that. Commands: /status, /tasks, /why, /correct, /pause, /resume, "
-        "/accept, /dismiss, /deny, /approve, /help."
+        "/accept, /dismiss, /deny, /approve, /new, /forget chat, /help."
     ),
     ErrorCategory.PERMISSION_DENIED: (
         "That message cannot be used as a command. It may be a repeat, forwarded, quoted, "
@@ -84,9 +108,11 @@ REFUSAL_TEXT: dict[ErrorCategory, str] = {
 # The answer to `/help` and to plain text that is not a command (a first "hello"). Fixed: nothing
 # the owner typed is echoed, and it does not start with "/", so it can never read as a command.
 HELP_TEXT = (
-    "Hi, I'm John AI. I read your selected sources and keep your tasks. Try: /status (how things "
-    "are), /tasks (open and proposed tasks), /why <id> (the evidence), /accept <id> or "
-    "/dismiss <id> (proposed tasks), /help (this list)."
+    "Hi, I'm John AI. I read your selected sources and keep your tasks. Ask me about your day, "
+    'for example "What time is my meeting today?". Or try: /status (how things are), /tasks '
+    "(open and proposed tasks), /why <id> (the evidence), /accept <id> or /dismiss <id> "
+    "(proposed tasks), /new (start a new conversation), /forget chat (erase our conversation), "
+    "/help (this list)."
 )
 DEFAULT_REFUSAL_TEXT = (
     "That command could not be completed. Send /status to see where things stand."
@@ -99,6 +125,7 @@ class LoopOutcome(StrEnum):
     DUPLICATE = "duplicate"  # this message already has its reply; nothing was sent again
     SKIPPED_RATE_LIMITED = "skipped_rate_limited"  # the cap was reached; no reply was sent
     REPLY_NOT_CONFIRMED = "reply_not_confirmed"  # proposed, but the send was refused or unknown
+    QUEUED = "queued"  # a question was stored; the supervisor's ask step answers it
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +146,8 @@ class LoopStats:
     skipped_rate_limited: int = 0
     not_confirmed: int = 0
     pruned_receipts: int = 0
+    queued: int = 0  # questions stored for the ask step
+    ask_rate_limited: int = 0  # questions refused by the hourly cap
 
 
 class OwnerChannelLoop:
@@ -134,6 +163,10 @@ class OwnerChannelLoop:
         clock: Clock,
         max_replies: int = MAX_REPLIES_PER_WINDOW,
         window: timedelta = REPLY_WINDOW,
+        conversation: ConversationLog | None = None,
+        profile: OwnerProfile | None = None,
+        typing: Callable[[], object] | None = None,
+        ask_per_hour: int = DEFAULT_ASK_PER_HOUR,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -145,8 +178,12 @@ class OwnerChannelLoop:
             raise PaError(
                 ErrorCategory.INVALID_INPUT, "the adapter is not the configured control chat"
             )
-        if max_replies < 1 or window <= timedelta(0):
+        if max_replies < 1 or window <= timedelta(0) or ask_per_hour < 1:
             raise PaError(ErrorCategory.INVALID_INPUT, "the reply cap must be positive")
+        if (conversation is None) != (profile is None):
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "conversation and profile are given together"
+            )
         self._ctx = ctx
         self._store = store
         self._config = config
@@ -160,7 +197,22 @@ class OwnerChannelLoop:
         self._outbox = Outbox(store)
         self._sent = StoredSentMessages(store, ctx.owner_id)
         self._recent: deque[datetime] = deque()
+        self._asked: deque[datetime] = deque()
+        self._conversation = conversation
+        self._conversation_commands = (
+            None
+            if conversation is None or profile is None
+            else ConversationCommands(conversation, profile)
+        )
+        self._typing = typing
+        self._ask_per_hour = ask_per_hour
+        # The poller thread and the supervisor's thread both touch the counters and the windows.
+        self._lock = threading.Lock()
         self.stats = LoopStats()
+
+    def _bump(self, name: str) -> None:
+        with self._lock:
+            setattr(self.stats, name, getattr(self.stats, name) + 1)
 
     def process(self, message: InboundMessage) -> LoopResult:
         """Handle one inbound message. Refusals of the command are replies, not exceptions."""
@@ -168,7 +220,7 @@ class OwnerChannelLoop:
         if self._is_stale_owner_message(message, now):
             if self._sent.find(message.connection_id, message.chat_id, message.provider_message_id):
                 # An old echo of the assistant's own message is still an echo.
-                self.stats.ignored += 1
+                self._bump("ignored")
                 return LoopResult(LoopOutcome.IGNORED)
             return self._reply(
                 message, _refusal_text(ErrorCategory.PERMISSION_DENIED), now, refused=True
@@ -176,21 +228,101 @@ class OwnerChannelLoop:
         try:
             routed = self._router.route(message)
         except PaError as exc:
-            if exc.category is ErrorCategory.INVALID_INPUT and not message.text.startswith("/"):
-                # Plain words in the control chat: say what the assistant is and can do. A
-                # slash command that did not parse keeps the "did not understand" refusal.
-                return self._reply(message, HELP_TEXT, now, refused=True)
+            if self._is_stored_question(message, exc):
+                # A redelivery (the poller re-reads a batch after a crash) of a question that is
+                # already stored: it is answered once, by the ask step; no second reply.
+                self._bump("duplicates")
+                return LoopResult(LoopOutcome.DUPLICATE)
             return self._reply(message, _refusal_text(exc.category), now, refused=True)
         if isinstance(routed, SourceContent | AssistantEcho):
-            self.stats.ignored += 1
+            self._bump("ignored")
             return LoopResult(LoopOutcome.IGNORED)
         if isinstance(routed, HelpRequest):
             return self._reply(message, HELP_TEXT, now, refused=False)
+        if isinstance(routed, OwnerQuestion):
+            return self._question(routed.message, now)
+        if isinstance(routed, ConversationRequest):
+            return self._conversation_request(routed, now)
         try:
             result = self._handler.handle(self._ctx, routed, now)
         except PaError as exc:
             return self._reply(message, _refusal_text(exc.category), now, refused=True)
         return self._reply(message, result.reply, now, refused=False)
+
+    # --- free text (D4.11) ------------------------------------------------------------------
+
+    def _question(self, message: InboundMessage, now: datetime) -> LoopResult:
+        """Submit a question: store it, send the typing action. Never calls the model."""
+        log = self._conversation
+        if log is None:
+            # No conversation here (the standalone runner has no model): say what John can do.
+            return self._reply(message, HELP_TEXT, now, refused=True)
+        text = message.text
+        language = detect_language(text)
+        if len(text.strip()) > MAX_QUESTION_CHARS:
+            return self._reply(message, fixed("too_long", language), now, refused=False)
+        quick = small_talk(text) or action_hint(text)
+        if quick is not None:
+            # Thanks, goodbye, "remind me to ...": fixed text, no model and nothing stored.
+            return self._reply(message, quick, now, refused=False)
+        if now - message.sent_at > STALE_QUESTION_AFTER:
+            return self._reply(message, fixed("offline", language), now, refused=False)
+        if not self._admit_question(now):
+            self._bump("ask_rate_limited")
+            return self._reply(message, fixed("rate", language), now, refused=False)
+        try:
+            log.record_owner_message(
+                self._ctx,
+                connection_id=message.connection_id,
+                chat_id=message.chat_id,
+                provider_message_id=message.provider_message_id,
+                text=text,
+                sent_at=message.sent_at,
+            )
+        except PaError as exc:
+            return self._reply(message, _refusal_text(exc.category), now, refused=True)
+        if self._typing is not None:
+            self._typing()  # best effort by contract: it never raises
+        self._bump("queued")
+        return LoopResult(LoopOutcome.QUEUED)
+
+    def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
+        commands = self._conversation_commands
+        if commands is None:
+            return self._reply(request.message, fixed("not_ready", "en"), now, refused=False)
+        try:
+            reply = commands.handle(self._ctx, request.action)
+        except PaError as exc:
+            return self._reply(request.message, _refusal_text(exc.category), now, refused=True)
+        return self._reply(request.message, reply, now, refused=False)
+
+    def _admit_question(self, now: datetime) -> bool:
+        """The hourly cap on accepted questions (in memory: a restart starts a new window)."""
+        with self._lock:
+            while self._asked and now - self._asked[0] >= ASK_WINDOW:
+                self._asked.popleft()
+            if len(self._asked) >= self._ask_per_hour:
+                return False
+            self._asked.append(now)
+            return True
+
+    def _is_stored_question(self, message: InboundMessage, exc: PaError) -> bool:
+        config = self._config
+        log = self._conversation
+        return (
+            log is not None
+            and exc.category is ErrorCategory.PERMISSION_DENIED
+            and not message.text.startswith("/")
+            and message.connection_id == config.control_connection_id
+            and message.chat_id == config.control_chat_id
+            and message.sender_handle == config.owner_handle
+            and log.find_message(
+                self._ctx,
+                connection_id=message.connection_id,
+                provider_message_id=message.provider_message_id,
+            )
+            is not None
+        )
 
     def _is_stale_owner_message(self, message: InboundMessage, now: datetime) -> bool:
         config = self._config
@@ -208,7 +340,8 @@ class OwnerChannelLoop:
                 "DELETE FROM owner_command_receipts WHERE owner_id = ? AND recorded_at < ?",
                 (self._ctx.owner_id, to_text(now - RECEIPT_RETENTION)),
             )
-        self.stats.pruned_receipts += cursor.rowcount
+        with self._lock:
+            self.stats.pruned_receipts += cursor.rowcount
         return cursor.rowcount
 
     # --- reply ------------------------------------------------------------------------------
@@ -217,7 +350,7 @@ class OwnerChannelLoop:
         self, message: InboundMessage, text: str, now: datetime, *, refused: bool
     ) -> LoopResult:
         if self._capped(now):
-            self.stats.skipped_rate_limited += 1
+            self._bump("skipped_rate_limited")
             return LoopResult(LoopOutcome.SKIPPED_RATE_LIMITED, refused=refused)
         payload = notify_owner_payload(
             self._ctx.owner_id,
@@ -242,12 +375,12 @@ class OwnerChannelLoop:
         except PaError as exc:
             if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
                 # The control connection is no longer active: nothing is proposed or sent.
-                self.stats.not_confirmed += 1
+                self._bump("not_confirmed")
                 return LoopResult(LoopOutcome.REPLY_NOT_CONFIRMED, refused=refused)
             if exc.category is ErrorCategory.AMBIGUOUS:
                 # The message already has a reply with other text (a replay of a handled
                 # command is refused with fixed text, which differs from the first reply).
-                self.stats.duplicates += 1
+                self._bump("duplicates")
                 return LoopResult(LoopOutcome.DUPLICATE, refused=refused)
             raise
         action_id = proposed.proposal.action_id
@@ -255,10 +388,11 @@ class OwnerChannelLoop:
             ActionState.READY,
             ActionState.KNOWN_NOT_SENT,
         }:
-            self.stats.duplicates += 1
+            self._bump("duplicates")
             return LoopResult(LoopOutcome.DUPLICATE, action_id, refused)
         if not proposed.linked:
-            self._recent.append(now)
+            with self._lock:
+                self._recent.append(now)
         try:
             if proposed.state is ActionState.KNOWN_NOT_SENT:
                 sent = self._outbox.retry_known_not_sent(self._ctx, action_id, self._adapter, now)
@@ -266,19 +400,65 @@ class OwnerChannelLoop:
                 sent = self._outbox.dispatch(self._ctx, action_id, self._adapter, now)
         except PaError:
             # A held, expired or stale reply is not sent; the loop goes on with the next message.
-            self.stats.not_confirmed += 1
+            self._bump("not_confirmed")
             return LoopResult(LoopOutcome.REPLY_NOT_CONFIRMED, action_id, refused)
         if sent.outcome is not DispatchOutcome.CONFIRMED:
-            self.stats.not_confirmed += 1
+            self._bump("not_confirmed")
             return LoopResult(LoopOutcome.REPLY_NOT_CONFIRMED, action_id, refused)
-        self.stats.replied += 1
+        self._bump("replied")
         return LoopResult(LoopOutcome.REPLIED, action_id, refused)
 
     def _capped(self, now: datetime) -> bool:
-        while self._recent and now - self._recent[0] >= self._window:
-            self._recent.popleft()
-        return len(self._recent) >= self._max_replies
+        with self._lock:
+            while self._recent and now - self._recent[0] >= self._window:
+                self._recent.popleft()
+            return len(self._recent) >= self._max_replies
 
 
 def _refusal_text(category: ErrorCategory) -> str:
     return REFUSAL_TEXT.get(category, DEFAULT_REFUSAL_TEXT)
+
+
+def deliver_owner_answer(
+    ctx: TrustedContext,
+    store: Store,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    *,
+    provider_message_id: str,
+    text: str,
+) -> DispatchOutcome | None:
+    """Send John's answer to one question through the ordinary effects path (D4.11).
+
+    The supervisor's ask step calls this, off the event loop (it is a network call). The intent
+    key names the question's transport message, so a retry or a restart finds the same action
+    and never sends a second answer; a different text for the same question is refused, not
+    sent. The target is the control chat from trusted configuration, never from the model.
+    Returns the dispatch outcome, or None when nothing was sent from here (the control
+    connection is inactive, the action was already settled, or it is held)."""
+    now = clock.now()
+    actions = ActionService(store)
+    payload = notify_owner_payload(
+        ctx.owner_id,
+        target=adapter.chat_id,
+        text=text[:MAX_REPLY_CHARS],
+        template=ANSWER_TEMPLATE,
+    )
+    intent_key = f"owner_answer:{adapter.connection_id}:{adapter.chat_id}:{provider_message_id}"
+    try:
+        proposed = actions.propose(
+            ctx,
+            payload,
+            intent_key=intent_key,
+            now=now,
+            target_connection_id=ConnectionId(adapter.connection_id),
+        )
+        action_id = proposed.proposal.action_id
+        outbox = Outbox(store)
+        if proposed.state is ActionState.READY:
+            return outbox.dispatch(ctx, action_id, adapter, now).outcome
+        if proposed.state is ActionState.KNOWN_NOT_SENT:
+            return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
+    except PaError:
+        return None
+    return None  # confirmed, in flight or unresolved: nothing to send from here
