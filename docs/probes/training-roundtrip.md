@@ -21,6 +21,7 @@ reason). Do not use `done`.
 |---|---|---|---|
 | 1. Environment ready | Separate lock `finetune/uv.lock`, actual GPU/driver/CUDA/library versions, one successful base forward pass | `passed` (27 Oct 2026) | `finetune/uv.lock` (67 packages; torch from the PyTorch cu128 index only); RTX 4070 Laptop 8 GB, driver 617.14 (CUDA 13.4 capable); torch 2.11.0+cu128, transformers 5.21.0, peft 0.21.2, bitsandbytes 0.50.2, accelerate 1.15.0, safetensors 0.8.0; base forward and backward passes ran in training (stage 2) |
 | 2. Training attempted / finished | `runs/train-01/run.json`: configuration, dataset hashes, steps, losses, peak memory, errors, adapter file hashes, base id and commit, chat-template hash; `status: finished` for "finished"; declining loss alone is insufficient | `passed` (27 Oct 2026) | `run.json` status `finished`; base `Qwen/Qwen3-4B-Instruct-2507` (Qwen3ForCausalLM; commit not recorded by the script); QLoRA NF4, bf16 compute, rank 16, alpha 32, lr 2e-4, 20 steps x grad-accum 2, max_seq_len 2048, seed 20261025; 33,030,144 trainable parameters; 20 training windows, 8,095 tokens (longest 422); dataset hashes train `e17f8158…`, checks.inputs `2a2e96cb…`, checks.labels `a970e9c6…`; chat template sha256 `64f85b19…`, first prompt sha256 `dc4df449…`; loss 2.44 at step 1 to 0.02 at step 20 (declining loss on 20 examples is memorisation, not evidence of improvement); peak GPU memory 5,563 MiB; no errors; about 35 s of training after the base download |
+| 2b. Retrained for `triage-v1.3` | The application prompt changed (28 Oct, `triage-v1.3`); the dataset copy moved with it (parity test), so `train-01` no longer matches the app | `passed` (28 Oct 2026) | `runs/data-v13`: train `bcab8583…`, checks.inputs `c9635cab…`, checks.labels `a970e9c6…` (labels unchanged); `runs/train-02/run.json` status `finished`, same configuration and seed as train-01, loss 2.32 at step 1 to 0.015 at step 20, peak GPU memory about 5.7 GB. **Export `train-02`, not `train-01`** (stages 3 to 5 below use `runs/train-02` and `runs/data-v13`). |
 | 3. Exported | `runs/export-01/export.json`: GGUF hash, template provenance, Modelfile hash; not merely a saved adapter | `not_run` | |
 | 4. Locally served | `ollama create` succeeded, the model loads at `num_ctx 8192` (`ollama ps`: 100% GPU) and returns valid structured output **after an Ollama restart** | `not_run` | |
 | 5. Evaluated | `results.md` for base zero-shot, base few-shot and tuned on the same 8 checks, including invalid, truncated and failed outputs | `not_run` | |
@@ -39,11 +40,11 @@ $OllamaBase = "<ollama tag of that checkpoint>"
 uv lock; uv sync --extra train                       # stage 1; record `uv pip list` and `nvidia-smi`
 uv run python dataset.py --out runs/data             # prints the three file hashes (same on every run)
 uv run python train.py  --data runs/data --out runs/train-01 --base $Base          # stage 2
-uv run python export.py --run runs/train-01 --out runs/export-01 --llama-cpp <llama.cpp> --ollama-base $OllamaBase --create   # stages 3 and 4
+uv run python export.py --run runs/train-02 --out runs/export-02 --llama-cpp <llama.cpp> --ollama-base $OllamaBase --create   # stages 3 and 4
 # restart Ollama, then (tuned scored cold; base conditions may use --allow-warm):
-uv run python evaluate.py --data runs/data --model pa-triage-ft:8k --label tuned --out runs/eval-tuned --confirm-restarted
-uv run python evaluate.py --data runs/data --model $OllamaBase --label base-zero-shot --shots 0 --out runs/eval-base0 --confirm-restarted --allow-warm
-uv run python evaluate.py --data runs/data --model $OllamaBase --label base-few-shot --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
+uv run python evaluate.py --data runs/data-v13 --model pa-triage-ft:8k --label tuned --out runs/eval-tuned --confirm-restarted
+uv run python evaluate.py --data runs/data-v13 --model $OllamaBase --label base-zero-shot --shots 0 --out runs/eval-base0 --confirm-restarted --allow-warm
+uv run python evaluate.py --data runs/data-v13 --model $OllamaBase --label base-few-shot --shots 3 --out runs/eval-base3 --confirm-restarted --allow-warm
 ```
 
 The default `--format schema` mirrors the application's constrained `NativeOutput` call. If time
