@@ -1099,7 +1099,7 @@ B slice" are superseded by this one.
     configuration, no forwarded, quoted, edited or replayed message.
   - `ObligationService.decide_proposed` moves it to `active` (and derives its reminder) or to
     `cancelled` (there is no `dismissed` state; the history reason is `owner_dismissed`), with a
-    compare-and-set on the revision the owner was shown (`stale_revision` on a race).
+    compare-and-set on the revision read when the command runs (`stale_revision` if it moves between that read and the write). The owner is not shown a revision: nothing ties the decision to what the notice or `/tasks` said, so an obligation can change between the notice and the accept. Accepting is refused (`invalid_input`) when the source was erased or retracted; dismissing stays allowed.
   - Any other state is answered "not waiting for a decision", an unknown or another owner's ID
     "Obligation not found."
   - `/tasks` keeps `Open tasks (N)` for non-proposed tasks and lists proposed ones under

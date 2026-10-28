@@ -20,6 +20,7 @@ from pa.channel.new_task_notices import (
     deliver_new_task_notices,
 )
 from pa.channel.previews import render_new_task_notice
+from pa.core.ids import EventId
 from pa.core.models import (
     ConnectionState,
     LinkIntent,
@@ -31,6 +32,7 @@ from pa.core.models import (
     normalise_when,
 )
 from pa.db.codec import to_text
+from pa.db.retention import erase_event_body
 from pa.ops.recovery import RecoveryReason
 from tests.integration.d6_support import (
     CONTROL_CONN,
@@ -321,3 +323,14 @@ async def test_without_the_flag_the_supervisor_sends_reminders_only(tmp_path: Pa
         await rig.vt.run_for(timedelta(minutes=10))
 
     assert [r.text for r in channel.adapter.log if r.text.startswith("New task")] == []
+
+
+def test_an_invitation_whose_source_the_owner_erased_gets_no_notice(w: World) -> None:
+    """Erasure redacts the obligation's text; announcing it would send what is gone."""
+    invite(w)
+    assert erase_event_body(w.store, w.ctx, EventId("evt_3")) is True
+
+    assert send(w) == NewTaskReport()
+
+    assert sent(w) == []
+    assert count(w.store, "actions", "capability = 'notify_owner'") == 0

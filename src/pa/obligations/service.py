@@ -37,6 +37,7 @@ from pa.core.models import (
     ObligationState,
     ReceiptOrigin,
     ReceiptPhase,
+    RetentionState,
     TransitionCommand,
     TrustedContext,
 )
@@ -49,6 +50,7 @@ from pa.db.obligations import (
     StoredLink,
 )
 from pa.db.store import Store
+from pa.memory.evidence import require_owner_channel
 from pa.obligations.reminders import reminder_time
 
 _CLOSED_STATES = frozenset({ObligationState.CLOSED, ObligationState.CANCELLED})
@@ -397,10 +399,17 @@ class ObligationService:
         """The owner accepts (`proposed` to `active`, which derives its reminder) or dismisses
         (`proposed` to `cancelled`) an obligation that was only invited.
 
-        `expected_revision` is the revision the owner was shown: a change made since (a link, a
-        retraction, another decision) is `stale_revision`, never a silent overwrite. Only a
-        `proposed` obligation can be decided here; any other state is `invalid_input`. The
-        transition is the table-driven one on `Obligation`, so nothing else is reachable."""
+        `expected_revision` is the revision the caller read just before deciding: a change made
+        since (a link, a retraction, another decision) is `stale_revision`, never a silent
+        overwrite. Only a `proposed` obligation can be decided here; any other state is
+        `invalid_input`. The transition is the table-driven one on `Obligation`, so nothing else
+        is reachable.
+
+        Accepting is refused (`invalid_input`) when the obligation's support was erased or
+        retracted: activating it would give an erased invitation a live reminder, which
+        `create_or_link` already refuses (plan 24.8). Dismissing stays allowed, because it only
+        removes work. Only the owner's own channel decides."""
+        require_owner_channel(ctx)
         with self._store.writer.transaction() as conn:
             current = self._repo.get(conn, ctx.owner_id, obligation_id)
             if current is None:
@@ -411,6 +420,8 @@ class ObligationService:
                     ErrorCategory.INVALID_INPUT,
                     f"only a proposed obligation can be decided, this one is {current.state.value}",
                 )
+            if accept:
+                self._require_live_support(conn, ctx.owner_id, current)
             target = ObligationState.ACTIVE if accept else ObligationState.CANCELLED
             reason = "owner_accepted" if accept else "owner_dismissed"
             decided = current.transitioned(
@@ -429,6 +440,31 @@ class ObligationService:
             else:
                 self._repo.cancel_reminders(conn, ctx.owner_id, decided.obligation_id, None)
             return decided
+
+    @staticmethod
+    def _require_live_support(
+        conn: sqlite3.Connection, owner_id: str, obligation: Obligation
+    ) -> None:
+        """The obligation's text is still its own: no redaction row, and every cited revision is
+        retained and not retracted. Read in the transaction that writes the decision, so an
+        erasure cannot land in between."""
+        redacted = conn.execute(
+            "SELECT 1 FROM obligation_redactions WHERE owner_id = ? AND obligation_id = ? LIMIT 1",
+            (owner_id, obligation.obligation_id),
+        ).fetchone()
+        if redacted is not None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the source of this obligation was erased")
+        for ref in obligation.evidence:
+            row = conn.execute(
+                "SELECT e.retention, EXISTS (SELECT 1 FROM source_retractions r"
+                " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id) AS retracted"
+                " FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?",
+                (owner_id, ref.source_event_id),
+            ).fetchone()
+            if row is None or row["retention"] != RetentionState.RETAINED.value or row["retracted"]:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "the source of this obligation is no longer there"
+                )
 
     # --- receipt-driven closure (D6.4) ------------------------------------------------------
 

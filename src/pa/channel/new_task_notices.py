@@ -49,6 +49,9 @@ _FIND = (
     "SELECT o.obligation_id FROM obligations o JOIN obligation_events e"
     " ON e.owner_id = o.owner_id AND e.obligation_id = o.obligation_id AND e.reason = ?"
     " WHERE o.owner_id = ? AND o.state IN (?, ?) AND e.recorded_at >= ?"
+    # An obligation whose source the owner erased is not announced: its text is gone.
+    " AND NOT EXISTS (SELECT 1 FROM obligation_redactions d WHERE d.owner_id = o.owner_id"
+    " AND d.obligation_id = o.obligation_id)"
     " AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.owner_id = o.owner_id"
     " AND a.obligation_id = o.obligation_id AND a.capability = 'notify_owner'"
     " AND json_extract(a.payload_json, '$.arguments.template') = ?"

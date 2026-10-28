@@ -33,10 +33,11 @@ and kept in the keyring, so the file alone cannot be used to test guesses agains
   object-level line (owner, connection, provider ID) and its account-keyed twin, and
   `is_object_forgotten` answers for any revision, and reapply erases every stored revision of a
   listed object. `erase_event_body` erases the sibling revisions at once (same flow), so nothing
-  waits for the next open. **The event intake path does not consult `is_object_forgotten` yet**:
-  `EventRepository` still asks only the revision-level `is_forgotten`, so a re-added revision of
-  an erased object is accepted at intake and erased at the next open. The intake check is wired
-  at integration with D3.12 (repositories.py is not this slice's to edit).
+  waits for the next open. The event intake path asks both questions (D3.14b):
+  `EventRepository.is_listed_forgotten` consults `is_object_forgotten` beside the revision-level
+  `is_forgotten`, so a re-added revision of an erased object is refused at intake with
+  `permission_denied`, even on a database that never held the erased row. An empty delete of the
+  object is not refused.
 * **One writer at a time.** An append holds an OS file lock (`<file>.lock`, `msvcrt` or `fcntl`)
   for its read-tail, append and fsync, so two processes cannot both claim one sequence number. A
   lock still held after `lock_timeout_s` ends in `source_unavailable`.

@@ -17,7 +17,7 @@ import pytest
 
 from pa.channel.commands import CommandResult
 from pa.channel.owner_router import ObligationDecision, ObligationDecisionKind
-from pa.core.ids import OwnerId
+from pa.core.ids import EventId, OwnerId
 from pa.core.models import (
     JobKind,
     ObligationState,
@@ -27,7 +27,8 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.codec import from_text
+from pa.db.codec import from_text, to_text
+from pa.db.retention import erase_event_body
 from pa.obligations.service import ObligationService
 from tests.integration.d6_support import OTHER, OWNER, T0, World, build_world, count, rows
 from tests.integration.test_owner_commands import (
@@ -370,3 +371,94 @@ def test_the_reminder_of_an_accepted_task_is_at_its_due_day_digest(w: World, s: 
         JobKind.OBLIGATION_REMINDER.value,
     )
     assert from_text(reminder["run_at"]) == datetime(2026, 10, 30, 7, 0, tzinfo=UTC)
+
+
+# --- an erased invitation cannot be activated ---------------------------------------------------
+
+
+def erase_source(w: World, event_id: str = "evt_1") -> None:
+    """The owner erases the message the invitation came from, through the real erasure."""
+    assert erase_event_body(w.store, w.ctx, EventId(event_id)) is True
+
+
+def test_accepting_an_invitation_whose_source_was_erased_is_refused_and_leaves_no_reminder(
+    w: World, s: Session
+) -> None:
+    obligation_id = invited(w)
+    erase_source(w)
+    before = state_of(w, obligation_id)
+
+    with pytest.raises(PaError) as refused:
+        s.run(f"/accept {obligation_id}")
+
+    assert refused.value.category is ErrorCategory.INVALID_INPUT
+    assert state_of(w, obligation_id) == before == (ObligationState.PROPOSED.value, 1)
+    assert count(w.store, "obligation_events", "obligation_id = ?", obligation_id) == 0
+    assert (
+        count(
+            w.store, "jobs", "obligation_id = ? AND kind = ?", obligation_id, "obligation_reminder"
+        )
+        == 0
+    )
+
+
+def test_a_deleted_source_takes_the_invitation_out_of_proposed_so_accept_has_nothing_to_do(
+    w: World, s: Session
+) -> None:
+    from tests.integration.test_retraction import delete_msg
+
+    obligation_id = invited(w)  # cites msg_1 / evt_1
+    delete_msg(w, 1)  # the retraction flags it, as it does for any open obligation
+
+    result = s.run(f"/accept {obligation_id}")
+
+    assert result.executed is False and "not waiting for a decision" in result.reply
+    assert state_of(w, obligation_id)[0] == ObligationState.WAITING_USER.value
+
+
+def test_the_service_refuses_to_accept_when_a_cited_revision_is_retracted(w: World) -> None:
+    obligation_id = invited(w)
+    with w.store.writer.transaction() as conn:  # a retraction the flagging has not reached yet
+        conn.execute(
+            "INSERT INTO source_retractions (owner_id, event_id, retracted_by_event_id,"
+            " retracted_at) VALUES (?, 'evt_1', 'evt_2', ?)",
+            (OWNER, to_text(T0)),
+        )
+
+    with pytest.raises(PaError) as refused:
+        ObligationService(w.store).decide_proposed(
+            owner_ctx(), obligation_id, accept=True, expected_revision=1, now=T0
+        )
+
+    assert refused.value.category is ErrorCategory.INVALID_INPUT
+    assert state_of(w, obligation_id)[0] == ObligationState.PROPOSED.value
+
+
+def test_dismissing_an_invitation_whose_source_was_erased_still_works(w: World, s: Session) -> None:
+    obligation_id = invited(w)
+    erase_source(w)
+
+    result = s.run(f"/dismiss {obligation_id}")
+
+    assert result.executed is True
+    assert state_of(w, obligation_id) == (ObligationState.CANCELLED.value, 2)
+
+
+def test_the_service_refuses_to_accept_an_erased_invitation_and_a_non_owner_channel(
+    w: World,
+) -> None:
+    obligation_id = invited(w)
+    service = ObligationService(w.store)
+    worker = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.PERSONAL)
+
+    with pytest.raises(PaError) as wrong_channel:
+        service.decide_proposed(worker, obligation_id, accept=False, expected_revision=1, now=T0)
+    assert wrong_channel.value.category is ErrorCategory.PERMISSION_DENIED
+
+    erase_source(w)
+    with pytest.raises(PaError) as erased:
+        service.decide_proposed(
+            owner_ctx(), obligation_id, accept=True, expected_revision=1, now=T0
+        )
+    assert erased.value.category is ErrorCategory.INVALID_INPUT
+    assert state_of(w, obligation_id)[0] == ObligationState.PROPOSED.value

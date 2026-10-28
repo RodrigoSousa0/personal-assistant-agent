@@ -966,6 +966,18 @@ class Sim:
             for (o, rev), e in events.items():
                 if o == obj and e["event_kind"] != "delete" and rev not in before:
                     raise self.fail("I5", f"revision {rev} of erased object {obj} was stored")
+        # D3.14b: an under-refusal of a sibling revision shows here. Nothing but a delete may be
+        # stored for an object a forgotten connection of this account held, and an object with an
+        # erased revision keeps no live revision of any kind.
+        refused_objects = {obj for obj, _rev in self.refused}
+        erased_objects = {obj for (obj, _rev), e in events.items() if e["retention"] == "erased"}
+        for (obj, rev), e in events.items():
+            if e["event_kind"] == "delete":
+                continue
+            if obj in refused_objects:
+                raise self.fail("I5", f"revision {rev} of refused object {obj} was stored")
+            if obj in erased_objects and e["retention"] != "erased":
+                raise self.fail("I5", f"revision {rev} of erased object {obj} is still live")
         if not forbidden:
             return
         found = self._find_text(c, forbidden, own | everything | self._tokens_of(self.refused))
