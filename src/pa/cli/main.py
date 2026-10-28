@@ -1,0 +1,280 @@
+"""Command runners and process-level behaviour for the John AI command line (spec 5.6 to 5.8).
+
+Part 2 wires `pa.app.main` to these: each `run_*` takes plain data and a `Ui` and returns the exit
+code, so a test drives it with fakes. Exit codes: 0 done or nothing to do, 1 something is wrong or
+missing and the screen said what, 2 wrong usage (argparse), 130 interrupted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from typing import TextIO
+
+from pa.cli import screens
+from pa.cli.render import Marker, Ui, command_prefix, mask_id, t
+from pa.cli.theme import Flags, Profile, Role, build_console, detect_profile
+from pa.cli.views import (
+    LogEntry,
+    LogsView,
+    SectionLike,
+    StatusInputs,
+    build_doctor_view,
+    build_logs_view,
+    build_sections_view,
+    build_status_view,
+    sections_to_json,
+    status_to_json,
+)
+from pa.core.results import PaError
+from pa.ops.doctor import Check, checks_to_json
+
+__all__ = [
+    "EXIT_INTERRUPTED",
+    "add_global_flags",
+    "build_ui",
+    "flags_from_args",
+    "follow_logs",
+    "guarded",
+    "run_doctor",
+    "run_first_run",
+    "run_logs",
+    "run_sections",
+    "run_status",
+]
+
+EXIT_INTERRUPTED = 130
+
+
+def add_global_flags(parser: argparse.ArgumentParser) -> None:
+    """The flags every screen understands (spec 5.7). Add them to a parent parser."""
+    parser.add_argument("-v", "--verbose", action="store_true", help="add internal names")
+    parser.add_argument("--json", action="store_true", help="print one JSON document")
+    parser.add_argument("--no-color", action="store_true", help="same as NO_COLOR=1")
+    parser.add_argument("--ascii", action="store_true", help="use ASCII symbols")
+
+
+def flags_from_args(args: argparse.Namespace) -> Flags:
+    return Flags(
+        no_color=bool(getattr(args, "no_color", False)),
+        ascii=bool(getattr(args, "ascii", False)),
+        verbose=bool(getattr(args, "verbose", False)),
+        json=bool(getattr(args, "json", False)),
+    )
+
+
+def build_ui(
+    stream: TextIO,
+    env: Mapping[str, str] | None = None,
+    flags: Flags | None = None,
+    *,
+    prog: str = "john",
+    in_session: bool = False,
+) -> Ui:
+    """The `Ui` for this run. A stream that cannot carry the Unicode glyphs gets the ASCII set,
+    and its errors mode becomes `replace`, so a stray character can never raise on output."""
+    environment = os.environ if env is None else env
+    flags = flags or Flags()
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        reconfigure = stream.reconfigure  # type: ignore[attr-defined]  # only a real text stream has it
+        reconfigure(errors="replace")
+    profile: Profile = detect_profile(stream, environment, flags)
+    return Ui(
+        build_console(profile, stream),
+        profile,
+        prog=prog,
+        prefix=command_prefix(prog, dict(environment)),
+        in_session=in_session,
+        verbose=flags.verbose,
+    )
+
+
+def _stdout(text: str) -> None:
+    sys.stdout.write(text)
+
+
+def _emit_json(data: object, out: Callable[[str], None]) -> None:
+    out(json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+# --- the verbs -----------------------------------------------------------------------------------
+
+
+def run_status(
+    ui: Ui,
+    inputs: StatusInputs,
+    *,
+    mask: Callable[[int], str] | None = None,
+    as_json: bool = False,
+    check: bool = False,
+    out: Callable[[str], None] = _stdout,
+) -> int:
+    """`john status`: exit 0 whenever it could render; with `--check`, 1 when something needs
+    attention (for scripts)."""
+    view = build_status_view(
+        inputs,
+        compact=ui.profile.compact,
+        mask=mask or (lambda uid: mask_id(uid, ui.glyphs)),
+    )
+    if as_json:
+        _emit_json(status_to_json(view), out)
+    else:
+        screens.draw_status(ui, view)
+    return 1 if check and view.attention else 0
+
+
+def run_doctor(
+    ui: Ui,
+    checks: Sequence[Check],
+    *,
+    load: bool,
+    mode: str,
+    ollama_url: str,
+    as_json: bool = False,
+    out: Callable[[str], None] = _stdout,
+) -> int:
+    """`john doctor`: the checks as a list with the fix under each failure. Exit 1 when any
+    check failed; warnings are listed but do not fail."""
+    if as_json:
+        _emit_json(checks_to_json(list(checks)), out)
+    else:
+        screens.draw_doctor(
+            ui, build_doctor_view(checks, load=load, mode=mode), ollama_url=ollama_url
+        )
+    return 1 if any(c.status.value == "fail" for c in checks) else 0
+
+
+def run_logs(
+    ui: Ui,
+    entries: Sequence[LogEntry],
+    *,
+    lines: int = 20,
+    as_json: bool = False,
+    out: Callable[[str], None] = _stdout,
+) -> int:
+    view: LogsView = build_logs_view(entries, lines)
+    if as_json:
+        for entry in view.entries:
+            out(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "at": entry.at.isoformat(),
+                        "area": entry.area,
+                        "what": entry.phrase,
+                        "ref": entry.ref or None,
+                    },
+                    sort_keys=True,
+                )
+                + "\n"
+            )
+        return 0
+    screens.draw_logs(ui, view)
+    return 0
+
+
+def follow_logs(
+    ui: Ui,
+    fetch: Callable[[], Sequence[LogEntry]],
+    *,
+    lines: int = 20,
+    sleep: Callable[[float], None] = time.sleep,
+    poll_s: float = 1.0,
+    rounds: int | None = None,
+) -> int:
+    """`john logs --follow`: the last entries, then every new one. Ctrl-C ends it silently with
+    exit 0. `rounds` bounds the loop for a test."""
+    view = build_logs_view(fetch(), lines)
+    screens.draw_logs(ui, view, follow=True)
+    seen = {(e.at, e.area, e.ref, e.phrase) for e in view.entries}
+    try:
+        count = 0
+        while rounds is None or count < rounds:
+            count += 1
+            sleep(poll_s)
+            for entry in build_logs_view(fetch(), 200).entries:
+                key = (entry.at, entry.area, entry.ref, entry.phrase)
+                if key not in seen:
+                    seen.add(key)
+                    screens.log_follow_line(ui, entry)
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+def run_sections(
+    ui: Ui,
+    statuses: Sequence[SectionLike],
+    *,
+    as_json: bool = False,
+    out: Callable[[str], None] = _stdout,
+) -> int:
+    """`john onboard --non-interactive`: what is missing and the one next action for each. Exit 1
+    when a required section is missing."""
+    view = build_sections_view(statuses)
+    if as_json:
+        _emit_json(sections_to_json(view), out)
+    else:
+        screens.draw_sections(ui, view)
+    return 1 if view.missing_required else 0
+
+
+def run_first_run(
+    ui: Ui,
+    *,
+    bare: bool,
+    tty: bool,
+    read: Callable[[str], str],
+) -> tuple[int, bool]:
+    """John is not set up. Draw the card; at a terminal a bare `john` asks whether to set up now.
+    Returns (exit code, whether to run `john onboard` now). Bare `john` only guides (exit 0);
+    any verb that needs setup exits 1."""
+    screens.draw_not_set_up(ui)
+    if bare and tty:
+        ui.blank()
+        answer = ui.read_line(
+            read, t(("Set it up now?", Role.ACCENT), " ", ("[Y/n]", Role.MUTED), ": "), tty=tty
+        )
+        if answer.strip().lower() in {"", "y", "yes"}:
+            return 0, True
+        return 0, False
+    return (0 if bare else 1), False
+
+
+# --- process-level guard -------------------------------------------------------------------------
+
+
+def guarded(command: Callable[[], int], ui: Ui) -> int:
+    """Run a command so nothing leaves as a traceback: Ctrl-C ends with `Stopped.` (130), a closed
+    pipe (`john logs | head`) ends quietly with 0, and an unexpected error says so without its
+    details (exit 1)."""
+    try:
+        return command()
+    except KeyboardInterrupt:
+        ui.line("")
+        ui.note(Marker.SKIPPED, "Stopped.")
+        return EXIT_INTERRUPTED
+    except EOFError:
+        ui.line("")
+        return EXIT_INTERRUPTED
+    except BrokenPipeError:
+        # Point stdout at the null device so the interpreter's own flush at exit stays quiet.
+        with contextlib.suppress(OSError, ValueError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
+    except PaError as exc:
+        ui.error(
+            "John could not do that.",
+            None,
+            ui.fix_copy("`john doctor` checks this computer."),
+            category=exc.category.value,
+        )
+        return 1
+    except Exception as exc:
+        screens.draw_unexpected(ui, exc)
+        return 1

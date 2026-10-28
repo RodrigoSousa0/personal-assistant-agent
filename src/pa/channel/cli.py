@@ -315,8 +315,10 @@ def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.Argument
             help=helps[verb],
             description=helps[verb] + (f". {APPROVE_NOTE}" if verb == "approve" else ""),
         )
-        sub.add_argument("--db", type=Path, required=True, help="SQLite file to use")
-        sub.add_argument("--owner", required=True, help="owner ID")
+        sub.add_argument(
+            "--db", type=Path, help="SQLite file to use (default: from PA_DATA_DIR and PA_MODE)"
+        )
+        sub.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
         if verb == "why":
             sub.add_argument("obligation_id")
         if verb in {"approve", "deny", "reissue"}:
@@ -334,12 +336,25 @@ def run_owner_cli(
     clock: Clock | None = None,
 ) -> int:
     """`pa inbox|status|tasks|why|approve|deny|reissue`. Never creates a database."""
-    if not args.db.is_file():
+    db, owner = args.db, args.owner
+    if db is None or not owner:
+        # The same defaults as `pa run`: the database from PA_DATA_DIR and PA_MODE, the owner
+        # from PA_RUN_OWNER. Imported here because the runtime imports this package's neighbours.
+        from pa.ops.config import Settings
+        from pa.ops.runtime import database_path
+
+        settings = Settings()
+        db = db if db is not None else database_path(settings)
+        owner = owner or settings.run_owner
+    if not owner:
+        emit(f"pa {args.command}: set PA_RUN_OWNER or pass --owner")
+        return 1
+    if not db.is_file():
         emit("no database at that path; nothing was created")
         return 1
     try:
-        with open_store(args.db) as store:
-            cli = OwnerCli(store, OwnerId(args.owner), clock or SystemClock())
+        with open_store(db) as store:
+            cli = OwnerCli(store, OwnerId(owner), clock or SystemClock())
             if args.command == "inbox":
                 result = cli.inbox()
             elif args.command == "reissue":

@@ -14,6 +14,7 @@ carry, and the legacy Windows console, and it is the only place that reads those
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from collections.abc import Mapping
@@ -36,6 +37,7 @@ __all__ = [
     "Role",
     "build_console",
     "detect_profile",
+    "readline_safe",
     "theme_for",
 ]
 
@@ -263,10 +265,20 @@ def build_console(profile: Profile, file: TextIO | None = None) -> Console:
         soft_wrap=True,
         width=profile.width,
         legacy_windows=profile.legacy,
-        color_system="standard" if profile.color else None,
+        # `no_color` strips the hues and keeps bold and dim, which are not colour (NO_COLOR).
+        color_system="standard" if emits_ansi else None,
         no_color=not profile.color,
         force_terminal=True
         if emits_ansi and not profile.legacy
         else (None if profile.live else False),
         force_interactive=False,
     )
+
+
+_ANSI = re.compile(r"(\x1b\[[0-9;]*m)")
+
+
+def readline_safe(prompt: str) -> str:
+    """Wrap the escape sequences of a prompt in the markers `readline` needs (`\\001` and `\\002`)
+    so line editing and history redraw keep the cursor in the right column."""
+    return _ANSI.sub("\x01\\1\x02", prompt)

@@ -1,0 +1,22 @@
+John AI · personal mode · owner_demo
+
+! 3 things need attention. Start with: john run
+
+Runtime
+  ○ John               not running, last seen 09:12 today
+      → john run  (keep that window open)
+Model
+  ✓ pa-qwen3.5-4b:8k   installed, loads when needed
+  ! Search             exact words only (meaning search needs a model)
+      → ollama pull nomic-embed-text
+Sources
+  ! Gmail              Google is limiting requests (3 tries in a row)
+      → Nothing to do: John retries on its own.
+  ✓ Google Calendar    last read 6 min ago
+Telegram
+  ✓ @john_example_bot  paired with •••••4821, last poll 14 min ago
+Tasks
+  ✓ Open               2
+  ✓ Proposed           none waiting
+  ! Approvals          1 sent but never confirmed (John will not retry)
+      → Check the result yourself, then run john why obl_3f2a9c

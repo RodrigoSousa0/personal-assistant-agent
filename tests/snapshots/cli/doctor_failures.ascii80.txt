@@ -1,0 +1,21 @@
+John AI health check | personal mode
+
+This computer
+  + Python           3.12.13
+  + Time zones       Europe/Brussels, 25 Oct clock change handled
+  + SQLite           3.53.1 (search, WAL, foreign keys)
+Storage and secrets
+  + Data folder      C:\Users\demo\AppData\Local\personal-assistant-agent
+  + Secret store     Windows Credential Manager works
+  x Disk encryption  Not verified for the data folder
+      -> Turn on BitLocker or Windows device encryption, or set PA_DATA_DIR to a
+        folder on an encrypted drive. Then run john doctor.
+Local model
+  + Ollama           0.40.6 at http://127.0.0.1:11434 (this computer only)
+  x Model            pa-qwen3.5-4b:8k is not installed
+      -> ollama pull qwen3.5:4b
+      -> ollama create pa-qwen3.5-4b:8k -f models/Modelfile
+  - Context size     not checked: the model is missing
+  - Tool calling     not checked: the model is missing
+
+x 2 problems. Fix the first one, then run john doctor again.

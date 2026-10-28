@@ -32,7 +32,7 @@ from rich.live import Live
 from rich.status import Status
 from rich.text import Text
 
-from pa.cli.theme import Glyphs, Profile, Role
+from pa.cli.theme import Glyphs, Profile, Role, readline_safe
 from pa.core.clock import OWNER_TIMEZONE
 
 __all__ = [
@@ -305,7 +305,8 @@ def fmt_ago(value: datetime, now: datetime) -> str:
     if seconds < 2:
         return "just now"
     if seconds >= 14 * 86400:
-        return fmt_when(value, now).removeprefix("today ").removeprefix("tomorrow ")
+        local = _local(value)
+        return fmt_when(local.date() if local else None, now)
     amount, unit = _span(seconds)
     return f"{amount} {unit} ago"
 
@@ -474,6 +475,25 @@ class Ui:
         """At most one blank line in a row, never at the start of the output."""
         self._blank_pending = True
 
+    def flush_blank(self) -> None:
+        """Print the pending blank line now (before a prompt, which is not drawn by `_emit`)."""
+        if self._blank_pending and self._printed:
+            self.console.print(Text(), soft_wrap=True)
+        self._blank_pending = False
+
+    def read_line(self, read: Callable[[str], str], prompt: Text, *, tty: bool) -> str:
+        """Print `prompt` and read one line. On a terminal the prompt is handed to `read` (with
+        the markers `readline` needs); without one the answer is echoed on the same line, so a
+        transcript of a scripted run reads like a real one."""
+        if tty:
+            with self.console.capture() as captured:
+                self.console.print(prompt, end="", soft_wrap=True, no_wrap=True, overflow="ignore")
+            return read(readline_safe(captured.get()))
+        self.console.print(prompt, end="", soft_wrap=True, no_wrap=True, overflow="ignore")
+        answer = read("")
+        self.console.print(t(answer), soft_wrap=True)
+        return answer
+
     def reset_spacing(self) -> None:
         """Forget what was printed, so the next screen neither starts with a blank line nor adds
         one before its first line (the session prints one blank between a result and the next
@@ -572,7 +592,7 @@ class Ui:
         self._emit(t(" " * indent, (text, Role.ACCENT), extra))
 
     def verdict(self, marker: Marker, bold: str, rest: str | Text = "") -> None:
-        head = t(self._marker(marker), " ", (bold, Role.BOLD))
+        head = t(self.marker(marker), " ", (bold, Role.BOLD))
         if not rest:
             self._emit(head)
         elif self.profile.compact or _w(head) + 1 + _w(rest) > self.width:
@@ -583,7 +603,7 @@ class Ui:
 
     def note(self, marker: Marker, *parts: Part) -> None:
         """A single result line: a marker and a sentence, wrapped under the marker."""
-        self.line(self._marker(marker), " ", *parts, hang=2)
+        self.line(self.marker(marker), " ", *parts, hang=2)
 
     def para(self, text: str | Text, *, indent: int = 0, muted: bool = False) -> None:
         body = t(text) if isinstance(text, str) else text
@@ -592,7 +612,7 @@ class Ui:
         for piece in wrap_text(body, self.width - indent):
             self._emit(t(" " * indent, piece))
 
-    def _marker(self, marker: Marker) -> Text:
+    def marker(self, marker: Marker) -> Text:
         glyphs = self.glyphs
         table = {
             Marker.DONE: (glyphs.done, Role.OK),
@@ -627,7 +647,7 @@ class Ui:
         detail_text = t(detail) if isinstance(detail, str) else detail
         if self.verbose and verbose:
             detail_text = t(detail_text, " ", (f"({verbose})", Role.MUTED))
-        lead = t(" " * indent, self._marker(marker), " ")
+        lead = t(" " * indent, self.marker(marker), " ")
         if not detail_text.plain:
             self._emit(t(lead, label_text))
         else:
@@ -768,7 +788,7 @@ class Ui:
         category: str | None = None,
     ) -> None:
         """What happened, why if known, and the exact next step (spec section 3.3)."""
-        self.line(self._marker(Marker.FAILED), " ", what, hang=2)
+        self.line(self.marker(Marker.FAILED), " ", what, hang=2)
         if why:
             self.para(why, indent=INDENT, muted=True)
         if self.verbose and category:

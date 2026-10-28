@@ -1,0 +1,19 @@
+John AI · personal mode · owner_demo
+
+✓ Healthy. 1 thing is waiting for you.
+
+Runtime
+  ✓ John               running, last tick 12 s ago
+Model
+  ✓ pa-qwen3.5-4b:8k   loaded, context 8192
+  ✓ Search             exact words and meaning
+Sources
+  ✓ Gmail              last read 6 min ago
+  ✓ Google Calendar    last read 6 min ago
+Telegram
+  ✓ @john_example_bot  paired with •••••4821, last poll 3 s ago
+Tasks
+  ✓ Open               2
+  ! Proposed           1 waiting for your decision
+      → john tasks
+  ✓ Approvals          none waiting

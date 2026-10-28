@@ -1,0 +1,19 @@
+What is happening
+  /status              How John is doing: run state, model, sources
+  /tasks               Your open tasks and the ones John proposes
+  /why <task>          Why a task exists: evidence and next step
+  /inbox               Approvals waiting for you
+Decide
+  /accept <task>       Keep a proposed task
+  /dismiss <task>      Drop a proposed task
+  /approve <approval>  Approve an action, after you have seen it
+  /deny <approval>     Refuse an action
+  /reissue <approval>  New approval code when the old one is lost
+Teach and control
+  /correct <text>      Tell John something it got wrong
+  /pause <source>      Stop reading a source, for example gmail
+  /resume <source>     Start reading it again
+This session
+  /help [command]      This list, or details for one command
+  /clear               Clear the screen
+  /quit                Leave (Ctrl-D works too)

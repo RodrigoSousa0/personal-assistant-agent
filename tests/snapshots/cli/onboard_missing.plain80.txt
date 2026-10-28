@@ -1,0 +1,12 @@
+John AI setup · what is left
+
+  ✓ Settings   personal mode, owner_demo
+  ✓ Checks     environment and storage are fine
+  ○ Your data  no database for owner_demo yet
+      → john onboard instance
+  ○ Telegram   no bot token saved
+      → john onboard telegram  (needs you at the keyboard)
+  ○ Model      optional: Ollama is not reachable at http://127.0.0.1:11434
+      → Start the Ollama app, then run john onboard model
+
+! 2 required steps are left. Next: john onboard instance

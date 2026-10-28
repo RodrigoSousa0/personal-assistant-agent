@@ -47,6 +47,7 @@ from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
 from pa.ops.config import RetrievalProfile, Settings
 from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host
+from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
 
@@ -624,7 +625,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             code="not_paired",
         )
     poll = ""
-    if i.runtime.running and info.last_poll_at is not None:
+    if info.last_poll_at is not None:
         poll = f", last poll {fmt_ago(info.last_poll_at, i.now)}"
     return VRow(
         Marker.DONE, bot, f"paired with {mask(info.user_id)}{poll}", area="telegram", code="ok"
@@ -1006,7 +1007,7 @@ DOCTOR_NAMES = {
     "resident models": "Other models",
 }
 DOCTOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("This computer", ("python", "time zone", "sqlite", "mode")),
+    ("This computer", ("python", "time zone", "sqlite")),
     ("Storage and secrets", ("data dir", "secret store", "storage")),
     (
         "Local model",
@@ -1123,6 +1124,39 @@ def build_logs_view(entries: Sequence[LogEntry], lines: int) -> LogsView:
     lines = max(1, min(lines, 200))
     ordered = sorted(entries, key=lambda e: (e.at, e.area, e.ref))
     return LogsView(entries=tuple(ordered[-lines:]), total=len(ordered), lines=lines)
+
+
+def activity_entries(records: Sequence[ActivityRecord]) -> list[LogEntry]:
+    """Log-file records as entries. The phrase comes from the closed table; a record whose
+    (area, code) is not in it is dropped, so no unknown text reaches the screen."""
+    out: list[LogEntry] = []
+    for record in records:
+        spec = voice.ACTIVITY_PHRASES.get((record.area, record.code))
+        if spec is None:
+            continue
+        marker, template = spec
+        source = voice.source_name(record.source) if record.source else "A source"
+        count = record.count or 0
+        phrase = template.format(src=source, n=count).replace("1 new items", "1 new item")
+        out.append(LogEntry(record.at, record.area, marker, phrase, record.ref or ""))
+    return out
+
+
+def gather_log_entries(
+    store: Store, ctx: TrustedContext, data_dir: Path, now: datetime
+) -> list[LogEntry]:
+    """The log file plus action, task and job states of the last week, merged without repeats."""
+    entries = activity_entries(read_activity(log_path(data_dir)))
+    entries += db_log_entries(store, ctx, now - timedelta(days=7))
+    seen: set[tuple[str, str, str]] = set()
+    unique: list[LogEntry] = []
+    for entry in sorted(entries, key=lambda e: e.at):
+        key = (entry.area, entry.ref, entry.phrase)
+        if entry.ref and key in seen:
+            continue
+        seen.add(key)
+        unique.append(entry)
+    return unique
 
 
 def log_time(entry: LogEntry) -> str:

@@ -265,16 +265,6 @@ ERROR_COPY: dict[str, tuple[str, str]] = {
     "verifier_failed": ("John could not confirm the result.", "Check it by hand."),
 }
 
-_CATEGORY_PREFIX = re.compile(r"^(?P<category>[a-z_]+): (?P<message>.*)$", re.DOTALL)
-
-
-def split_refusal(text: str) -> tuple[str | None, str]:
-    """`stale_revision: ...` as `OwnerCli.command` renders a typed refusal -> (category, text)."""
-    match = _CATEGORY_PREFIX.match(text)
-    if match and match["category"] in ERROR_COPY:
-        return match["category"], match["message"]
-    return None, text
-
 
 @dataclass(frozen=True, slots=True)
 class Reply:
@@ -290,16 +280,16 @@ _ID = r"[A-Za-z0-9_.-]+"
 
 
 def reword_reply(
-    command: str, text: str, *, refused: bool, source_label: str | None = None
+    command: str, text: str, *, category: str | None = None, source_label: str | None = None
 ) -> Reply:
-    """Rewrite what `OwnerCommandHandler` replied (or the typed refusal) for the session.
+    """Rewrite what `OwnerCommandHandler` replied, or its typed refusal (`category`), for the
+    session.
 
     `command` is the slash command John sent (`accept`, `pause`, ...). `source_label` is the
     friendly name of the connection a pause or resume named, resolved by the caller.
     """
-    if refused:
-        category, message = split_refusal(text)
-        return _reword_refusal(command, category, message, source_label)
+    if category is not None:
+        return _reword_refusal(command, category, text, source_label)
     patterns: tuple[tuple[str, Marker, str, str | None], ...] = (
         (
             rf"^Accepted (?P<id>{_ID}); it is now an open task\.$",
@@ -394,6 +384,13 @@ def _reword_refusal(
             Marker.FAILED,
             f"{name} was disconnected, so it cannot be paused or resumed.",
             "`john onboard google`",
+            category,
+        )
+    if category == "source_unavailable" and command == "correct":
+        return Reply(
+            Marker.FAILED,
+            "A correction is recorded through your Telegram channel, which is not set up yet.",
+            "`john onboard telegram`",
             category,
         )
     if category == "approval_expired":
