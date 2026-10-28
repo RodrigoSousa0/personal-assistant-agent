@@ -40,7 +40,7 @@ from pa.channel.inbound import (
 )
 from pa.channel.notifications import ReminderReport, deliver_due_reminders
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
-from pa.channel.previews import REMINDER_HINT, render_approval_request
+from pa.channel.previews import REMINDER_HINT, reminder_hint, render_approval_request
 from pa.core.ids import ActionId, JobId, ObligationId
 from pa.core.models import (
     Job,
@@ -442,7 +442,7 @@ def test_a_reminder_delivered_late_after_an_outage_says_when_it_was_due(w: World
     assert report == ReminderReport(delivered=1, late=1)
     first, hint = last_reply(w).split("\n")  # the text, then the fixed line of next moves
     assert first.endswith("(was due 08:00)") and first.startswith("Possible task")
-    assert hint == REMINDER_HINT
+    assert hint == reminder_hint(str(w.obligation_id)) and str(w.obligation_id) in hint
 
 
 def test_a_reminder_a_day_late_names_the_day(w: World) -> None:
@@ -499,6 +499,7 @@ def test_the_digest_holds_typed_records_only_never_a_title(w: World) -> None:
     text = last_reply(w)
     assert MARKER not in text and "Secret title" not in text and "Travel home" not in text
     assert "/tasks" in text and "/why" in text
+    assert text.endswith(f"\n{REMINDER_HINT}")  # several tasks: the generic line
     assert "(other)" in text and "(travel)" in text and "due 2026-11-2" in text
     assert "08:00" in text  # the time each was due
     assert len(text) < 1500
@@ -1254,3 +1255,28 @@ def test_a_snooze_that_has_already_passed_is_not_carried(w: World) -> None:
 
     pending_now = [r for r in jobs_of(w) if r["state"] == "pending"]
     assert [r["dedupe_key"].startswith("snooze:") for r in pending_now] == [False]
+
+
+def test_a_single_reminder_names_its_task_in_the_hint(w: World) -> None:
+    deliver(w)
+
+    assert last_reply(w).endswith(
+        f"\nDone? /done {w.obligation_id} · Later? /snooze {w.obligation_id} <when>"
+    )
+
+
+def test_minimal_replies_mode_does_not_touch_a_reminder_so_its_hint_is_kept(
+    tmp_path: Path,
+) -> None:
+    """Minimal mode reduces replies to commands only (`owner_reply`). A reminder is a different
+    template, so it goes out as built and keeps its hint line."""
+    rig = build_rig(tmp_path, minimal=True)
+    try:
+        report = deliver_due_reminders(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock, "w1")
+
+        assert report.delivered == 1
+        text = str(rig.fake.sent[-1]["text"])
+        assert text.endswith(f"\n{reminder_hint(str(rig.w.obligation_id))}")
+    finally:
+        rig.client.close()
+        rig.w.store.close()

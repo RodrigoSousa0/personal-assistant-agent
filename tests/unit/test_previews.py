@@ -17,6 +17,7 @@ from pa.channel.previews import (
     REMINDER_HINT,
     DigestItem,
     digest_item,
+    reminder_hint,
     render_approval_request,
     render_preview,
     render_reminder_digest,
@@ -89,9 +90,10 @@ def test_an_uncertain_window_says_dates_are_unclear_and_invents_none() -> None:
     text = render_reminder_text(
         obligation(TimeWindow(label="Natal", uncertain=True), tentative=True)
     )
-    assert text.startswith("Possible task — dates unclear: Travel home")
-    assert '"Natal"' in text
-    assert not any(ch.isdigit() for ch in text)
+    first_line = text.split("\n")[0]  # the hint line below it carries the task's ID
+    assert first_line.startswith("Possible task — dates unclear: Travel home")
+    assert '"Natal"' in first_line
+    assert not any(ch.isdigit() for ch in first_line)
 
 
 def test_a_tentative_task_with_a_known_day_is_still_only_possible() -> None:
@@ -101,7 +103,7 @@ def test_a_tentative_task_with_a_known_day_is_still_only_possible() -> None:
             tentative=True,
         )
     )
-    assert text == f"Possible task: Travel home — 2026-12-24\n{REMINDER_HINT}"
+    assert text == f"Possible task: Travel home — 2026-12-24\n{reminder_hint('obl_1')}"
 
 
 def test_a_confirmed_task_is_a_plain_reminder_with_its_local_time() -> None:
@@ -112,7 +114,7 @@ def test_a_confirmed_task_is_a_plain_reminder_with_its_local_time() -> None:
         )
     )
     # 07:00Z on 25 Oct 2026 is 08:00 in Brussels: the clocks went back at 01:00Z that day.
-    assert text == f"Reminder: Travel home — 2026-10-25 08:00 CET\n{REMINDER_HINT}"
+    assert text == f"Reminder: Travel home — 2026-10-25 08:00 CET\n{reminder_hint('obl_1')}"
 
 
 def test_a_window_with_an_end_shows_both_ends() -> None:
@@ -123,7 +125,7 @@ def test_a_window_with_an_end_shows_both_ends() -> None:
         )
     )
     # A day window's end is exclusive: 24 to 26 December is the 24th and the 25th.
-    assert text == f"Reminder: Travel home — 2026-12-24 to 2026-12-25\n{REMINDER_HINT}"
+    assert text == f"Reminder: Travel home — 2026-12-24 to 2026-12-25\n{reminder_hint('obl_1')}"
 
 
 def test_a_one_day_window_shows_one_date() -> None:
@@ -133,7 +135,7 @@ def test_a_one_day_window_shows_one_date() -> None:
             tentative=False,
         )
     )
-    assert text == f"Reminder: Travel home — 2026-10-30\n{REMINDER_HINT}"
+    assert text == f"Reminder: Travel home — 2026-10-30\n{reminder_hint('obl_1')}"
 
 
 def test_reminder_text_is_bounded_to_fit_an_argument_value() -> None:
@@ -281,8 +283,11 @@ def test_an_unusable_create_is_invalid_input_before_the_owner_is_asked(
 def test_a_late_reminder_ends_with_when_it_was_due() -> None:
     task = obligation(TimeWindow(start_day=date(2026, 10, 30), uncertain=False), tentative=False)
     text = render_reminder_text(task, was_due="08:00")
-    assert text == f"Reminder: Travel home — 2026-10-30 (was due 08:00)\n{REMINDER_HINT}"
-    assert render_reminder_text(task) == f"Reminder: Travel home — 2026-10-30\n{REMINDER_HINT}"
+    assert text == f"Reminder: Travel home — 2026-10-30 (was due 08:00)\n{reminder_hint('obl_1')}"
+    assert (
+        render_reminder_text(task)
+        == f"Reminder: Travel home — 2026-10-30\n{reminder_hint('obl_1')}"
+    )
 
 
 def test_the_label_survives_when_the_text_has_to_be_clipped() -> None:
@@ -290,7 +295,7 @@ def test_the_label_survives_when_the_text_has_to_be_clipped() -> None:
     text = render_reminder_text(long, was_due="Sun 08:00")
     first_line, hint = text.split("\n")
     assert len(text) <= MAX_REMINDER_CHARS and first_line.endswith(" (was due Sun 08:00)")
-    assert hint == REMINDER_HINT
+    assert hint == reminder_hint("obl_1")
 
 
 def test_a_reminders_summary_lists_typed_records_only() -> None:
@@ -320,12 +325,20 @@ def test_fifteen_lines_fit_one_message_with_the_longest_kind() -> None:
     assert len(text) <= MAX_DIGEST_CHARS and "…" not in text
 
 
+def test_a_reminder_names_its_own_task_in_the_hint_and_the_digest_stays_generic() -> None:
+    task = obligation(TimeWindow(label="Natal", uncertain=True), tentative=True)
+    assert render_reminder_text(task).endswith("\nDone? /done obl_1 · Later? /snooze obl_1 <when>")
+    other = task.model_copy(update={"obligation_id": ObligationId("obl_other_7")})
+    assert "obl_other_7" in render_reminder_text(other).split("\n")[-1]
+    assert "obl_1" not in render_reminder_text(other)
+    assert REMINDER_HINT == "Done? /done <id> · Later? /snooze <id> <when>"  # the digest's line
+
+
 def test_every_reminder_ends_with_the_two_next_moves() -> None:
-    assert REMINDER_HINT == "Done? /done <id> · Later? /snooze <id> <when>"
     for window in (
         TimeWindow(label="Natal", uncertain=True),
         TimeWindow(start_day=date(2026, 10, 30), uncertain=False),
     ):
         for tentative in (True, False):
             text = render_reminder_text(obligation(window, tentative=tentative), was_due="08:00")
-            assert text.endswith(f"\n{REMINDER_HINT}") and text.count("\n") == 1
+            assert text.endswith(f"\n{reminder_hint('obl_1')}") and text.count("\n") == 1

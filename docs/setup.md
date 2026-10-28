@@ -418,7 +418,7 @@ the assistant already handled. A task with your own words ("I will ...") is acti
 a reminder.
 
 **Moving a reminder: `/snooze <task-id> <when>`.** Every reminder ends with the two next moves,
-`Done? /done <id> · Later? /snooze <id> <when>`. `<when>` is read against the time you sent the
+`Done? /done <the task's id> · Later? /snooze <the task's id> <when>`, with the real ID filled in. `<when>` is read against the time you sent the
 message (Brussels time), never the moment John AI handles it:
 
 | You write | The reminder comes |

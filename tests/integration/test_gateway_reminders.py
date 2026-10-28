@@ -55,10 +55,13 @@ from tests.integration.d6_support import (
     rows,
 )
 
-EXPECTED_TEXT = (
-    'Possible task — dates unclear: Travel home for Christmas (source wording: "Natal")\n'
-    "Done? /done <id> · Later? /snooze <id> <when>"
-)
+
+def expected_text(w: World) -> str:
+    """The world's reminder: the text, then the hint with the task's own ID."""
+    return (
+        'Possible task — dates unclear: Travel home for Christmas (source wording: "Natal")\n'
+        f"Done? /done {w.obligation_id} · Later? /snooze {w.obligation_id} <when>"
+    )
 
 
 @pytest.fixture
@@ -83,7 +86,7 @@ def test_a_due_reminder_is_sent_once_with_a_receipt_and_a_sent_message_id(w: Wor
     report = deliver(w)
 
     assert report == ReminderReport(delivered=1)
-    assert [r.text for r in w.channel.log] == [EXPECTED_TEXT]
+    assert [r.text for r in w.channel.log] == [expected_text(w)]
     assert reminder_job(w).state is JobState.SUCCEEDED
     (action,) = rows(w.store, "SELECT * FROM actions")
     assert action["state"] == "confirmed" and action["capability"] == "notify_owner"
