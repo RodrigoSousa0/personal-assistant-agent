@@ -58,10 +58,14 @@ def local_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 async def until(world: World, ready: Callable[[], bool], what: str) -> None:
-    """Advance virtual time in steps while the model works in real time, until `ready`."""
+    """Advance virtual time in steps while the model works in real time, until `ready`.
+
+    Small steps: virtual time must not outrun a real model call, or the triage job's lease
+    (`TRIAGE_LEASE`, three virtual minutes) lapses while the model is still answering and the
+    publish is refused as stale. 2 virtual seconds per 0.5 real seconds keeps a 45 s call inside."""
     deadline = time.monotonic() + PATIENCE_S
     while time.monotonic() < deadline:
-        await world.vt.run_for(timedelta(seconds=30))
+        await world.vt.run_for(timedelta(seconds=2))
         if ready():
             return
         await anyio.sleep(0.5)

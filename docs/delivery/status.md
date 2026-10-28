@@ -99,9 +99,10 @@ hygiene, Windows unit/policy/contract/recovery and both Windows integration shar
 Ubuntu failed one test (`pa sync --now` built the secret store before checking the run lock), fixed
 in `7954d0c`.
 
-**Local model (`pa-qwen3.5-4b:8k`, 28 October):** the local-model suite passes 11 of 11 on
-`triage-v1.3`, including the Christmas replay and the dev-c02 deadline family through the
-condition runner.
+**Local model (`pa-qwen3.5-4b:8k`, 28 October):** the local-model suite passes 12 of 12 on
+`triage-v1.3`, including the Christmas replay, the dev-c02 deadline family through the
+condition runner, and the D3.14b end to end on the real model (email synced, triaged, a task
+with a dated fact, `/tasks`, `/why`, the reminder delivered to the fake Telegram; 322 s).
 
 **Triage prompt finding.** Under C0 on the real model, `triage-v1.2` labelled almost every
 window `travel` and matched 0 of the 8 primary obligations of the 16 development families.
@@ -125,7 +126,10 @@ days; this is the gap the D10 fine-tune route tests. Development data only.
 when the specialist cites unavailable evidence; an hourly cap on new-task notices; `pa run` does
 not yet propose or dispatch a calendar move by itself; the dense lane is not yet used by
 `NextStepService`; group-admin deletes; occasional `source_unavailable` from the model under
-heavy CPU load (to re-check on an idle machine).
+heavy CPU load (to re-check on an idle machine); a triage answer whose job lease lapsed
+before publish is not kept, and the no-re-prompt rule then leaves that window untriaged
+(`budget_exhausted` at recovery): safe, but the message is lost to triage. The lease is 3
+minutes against a 120 s model timeout, so only a stalled machine reaches it.
 
 | Package | Est. | Main gap |
 |---|---:|---|
