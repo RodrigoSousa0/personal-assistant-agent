@@ -339,3 +339,27 @@ def test_personal_mode_with_a_non_viable_secret_store_fails_the_secret_check(
     )
     assert checks["secret store"].status is Status.FAIL
     assert "no approved backend" in checks["secret store"].detail
+
+
+def test_a_data_directory_that_failed_admission_is_not_opened_for_the_index_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the database must not be opened on an unadmitted volume")
+
+    monkeypatch.setattr("pa.db.connection.connect", forbidden)
+    settings = _personal(tmp_path)
+    database = settings.data_dir / "pa.db"
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b"")
+    checks = by_name(
+        run_checks(
+            settings,
+            repo_root=tmp_path / "repo",
+            transport=fake_ollama(),
+            guard=_personal_guard(tmp_path, encryption=0),
+            fix=True,
+        )
+    )
+    assert checks["storage"].status is Status.FAIL
+    assert checks["search indexes"].status is Status.SKIP

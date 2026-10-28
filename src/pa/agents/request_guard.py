@@ -27,10 +27,22 @@ FRAMING_RESERVE = 256
 _MODEL = "pa-qwen3.5-4b:8k"
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
+# The post-call tripwire (below) judges what the provider evaluated against what the guard
+# admitted. `CONTEXT_WINDOW` is the Modelfile's `num_ctx` for the fixed 8k profile.
+CONTEXT_WINDOW = 8192
+# Measured (docs/probes/results.md): above the window Ollama answers HTTP 200 having evaluated only
+# `num_ctx / 2 + 2` tokens, the start of the prompt gone. Real usage near this count while the
+# admitted estimate was far larger is the signature of that cut.
+SILENT_CUT_PROMPT_TOKENS = CONTEXT_WINDOW // 2 + 2
+_SILENT_CUT_TOLERANCE = 8
+
 RequestObserver = Callable[[RequestAccounting, dict[str, Any]], None]
 _observer: ContextVar[RequestObserver | None] = ContextVar(
     "request_admission_observer", default=None
 )
+# A sink for the estimates of requests admitted in this task. Separate from the observer
+# because observers replace one another, while the tripwire must see every request.
+_estimates: ContextVar[list[int] | None] = ContextVar("request_estimate_sink", default=None)
 
 
 def _invalid() -> PaError:
@@ -118,6 +130,44 @@ def observe_requests(callback: RequestObserver) -> Iterator[None]:
         _observer.reset(token)
 
 
+@contextmanager
+def track_estimates() -> Iterator[list[int]]:
+    """Collect the admitted input estimate of each wire request made while the block runs."""
+    sink: list[int] = []
+    token = _estimates.set(sink)
+    try:
+        yield sink
+    finally:
+        _estimates.reset(token)
+
+
+def check_response_usage(
+    estimated_input_tokens: int | None, input_tokens: int | None, output_tokens: int | None
+) -> None:
+    """Refuse a model result whose provider-reported usage cannot be trusted (D4.14a).
+
+    Admission counts before the call; Ollama can still evaluate less than it was sent (silent
+    truncation) or accept prompt plus output beyond the window. So after each call the provider's
+    own counts must be present, within the input cap, within the window together with the output,
+    and not at the silent-cut count while the admitted estimate was larger. A refused result is
+    never used: the caller gets a typed failure and no content. The estimate is bytes plus
+    framing, so it is above the true token count for any ordinary text; a genuine prompt of
+    about 4,098 tokens is refused as well, which costs a retry, never a wrong answer.
+    """
+    if input_tokens is None or input_tokens <= 0:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply carries no prompt usage")
+    if input_tokens > INPUT_LIMIT:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model evaluated more than the input cap")
+    if input_tokens + max(output_tokens or 0, 0) > CONTEXT_WINDOW:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model prompt and output exceed the window")
+    if (
+        abs(input_tokens - SILENT_CUT_PROMPT_TOKENS) <= _SILENT_CUT_TOLERANCE
+        and estimated_input_tokens is not None
+        and estimated_input_tokens > input_tokens + _SILENT_CUT_TOLERANCE
+    ):
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply shows a silently cut prompt")
+
+
 def _loopback(host: str) -> bool:
     if host.lower() == "localhost":
         return True
@@ -142,3 +192,6 @@ async def request_hook(request: httpx2.Request) -> None:
     callback = _observer.get()
     if callback is not None:
         callback(accounting, parsed)
+    sink = _estimates.get()
+    if sink is not None:
+        sink.append(accounting.estimated_input_tokens)

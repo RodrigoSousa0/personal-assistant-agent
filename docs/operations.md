@@ -1354,3 +1354,30 @@ procedures on the real model and expects two different, code-computed slots.
     published answer would also be retried once.
   - An obligation the builder cannot serve (no window, paused source) is looked at again every
     five minutes, not on every tick.
+
+## Admission, bursts, truncation tripwire and index integrity (D4.14a)
+
+- **A burst becomes consecutive windows.** Admission asks the question triage asks
+  (`window_fits_triage`, in `ingest/triage_fit.py`) before adding an event. If the window plus the
+  new event would not fit one triage prompt (worst-case labels, repair instruction included, no
+  lead-in), the window closes with reason `max_bytes` and the event opens the next one. Each window
+  has its own job and run, so each is triaged once and a re-run asks nothing. The earlier window is
+  the next one's lead-in and is dropped first when room is short. Twenty messages of 140 bytes
+  now become two windows instead of one window that was refused and never read.
+- **One message too large alone** is isolated in its own window and fails with category
+  `budget_exhausted` (run status `budget_exhausted`, stage `context`), without a model call.
+  This was `invalid_input` before.
+- **Windows closed before this change** that are over budget are not re-split; they stay refused.
+  Look with `SELECT status, failure_stage FROM runs WHERE failure_category = 'budget_exhausted'`.
+- **Truncation tripwire.** After every call on the local model, whatever the role, the provider's
+  usage must be present, at most 6,144 prompt tokens, at most 8,192 with the output, and not at the
+  silent-cut count (about 4,098) while our estimate was larger. Otherwise the call fails with
+  category `verifier_failed` and its content is never used (triage ends the job `failed`; the
+  episode keeps the charged call). Offline test models are not judged. If real runs show
+  `verifier_failed` with "carries no prompt usage", Ollama omitted `prompt_eval_count`; report it,
+  do not disable the check.
+- **`pa doctor` checks the lexical indexes.** For `evidence_fts`, `retrieval_chunks_fts` and (when
+  the table exists) `conversation_turns_fts` it runs FTS5 `integrity-check` against the content
+  table. A drifted index is a `fail` row naming `pa doctor --fix`. `pa doctor --fix` rebuilds that
+  index from its content table under the instance lock, so it is refused while `pa run` is running
+  and changes nothing in the canonical tables. A database that does not exist yet is skipped.

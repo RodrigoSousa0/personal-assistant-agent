@@ -25,7 +25,6 @@ from pa.core.models import (
     SourceEvent,
     TriageExtraction,
     TrustedContext,
-    WindowState,
 )
 from pa.core.ports import ObligationLinker
 from pa.core.results import ErrorCategory, Failure, PaError
@@ -62,13 +61,10 @@ async def _process(
     budget = episodes.get_or_create(ctx, job.job_id, started_at)
     initial_calls = budget.calls_used
     windows = WindowRepository(store.db)
-    window = next(
-        (
-            w
-            for w in windows.list_windows(ctx, WindowState.CLOSED)
-            if w.event_ids[-1] == job.source_event_id
-        ),
-        None,
+    window = (
+        None
+        if job.source_event_id is None
+        else windows.closed_window_ending_with(ctx, job.source_event_id)
     )
     context: TriageContext | None = None
     output: TriageExtraction | None = None
@@ -87,14 +83,8 @@ async def _process(
         cached = runs.completed(ctx, window.window_id, PROMPT_VERSION, model.model_name)
         if cached is not None and cached.output is not None:
             # A completed output is reusable only while its source revisions remain retained.
-            previous = [
-                w
-                for w in windows.list_windows(ctx, WindowState.CLOSED)
-                if w.connection_id == window.connection_id
-                and w.resource_id == window.resource_id
-                and w.opened_at < window.opened_at
-            ]
-            dependencies = (*window.event_ids, *(previous[-1].event_ids if previous else ()))
+            previous = windows.previous_closed_window(ctx, window)
+            dependencies = (*window.event_ids, *(previous.event_ids if previous else ()))
             if any(store.events.get_body(ctx, event_id) is None for event_id in dependencies):
                 raise PaError(ErrorCategory.STALE_REVISION, "cached triage evidence was erased")
             context, _, _ = fit_context(context, repair=budget.repairs_used > 0)

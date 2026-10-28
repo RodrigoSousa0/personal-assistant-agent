@@ -126,6 +126,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="load the agent model and check its running context and GPU placement",
     )
+    doctor.add_argument(
+        "--fix",
+        action="store_true",
+        help="rebuild a drifted full-text index (refused while pa run is active)",
+    )
 
     probe = commands.add_parser("probe", help="measure the runtime or local model (gate G0)")
     probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE))
@@ -781,7 +786,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return run_live_probe_command(args.name, args.out, settings.data_dir / "probes", print)
     if args.command == "doctor":
-        checks = run_checks(settings, load=args.load)
+        checks = run_checks(settings, load=args.load, fix=args.fix)
         print(format_report(checks))
         return 1 if has_failures(checks) else 0
     if args.command == "probe":
