@@ -1442,6 +1442,8 @@ class Supervisor:
             indexed += done.indexed
             if done.indexed == 0:
                 break
+        # The memory index is derived and best effort; the embedding of the messages just chunked
+        # never waits on it (`_sync_memory` keeps its own failures to itself).
         self._sync_memory(index)
         dense = index.dense
         return indexed, None if dense is None else dense.embed_pending(self._ctx)
@@ -1453,18 +1455,20 @@ class Supervisor:
         failure here is logged without content and tried again on the next pass, never raised."""
         from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
 
-        with self.store.db.reader() as conn:
-            row = conn.execute(
-                "SELECT epoch FROM context_versions WHERE owner_id = ?", (self._ctx.owner_id,)
-            ).fetchone()
-        epoch = 0 if row is None else int(row[0])
-        if epoch == self._memory_epoch:
-            return
-        entity = find_owner_entity(self.store, self._ctx) or EntityId("no_owner_entity_yet")
         try:
+            with self.store.db.reader() as conn:
+                row = conn.execute(
+                    "SELECT epoch FROM context_versions WHERE owner_id = ?", (self._ctx.owner_id,)
+                ).fetchone()
+            epoch = 0 if row is None else int(row[0])
+            if epoch == self._memory_epoch:
+                return
+            entity = find_owner_entity(self.store, self._ctx) or EntityId("no_owner_entity_yet")
             MemoryIndex(self.store, index, self._clock, owner_entity=entity).sync(self._ctx)
-        except PaError as exc:
-            _LOG.warning("memory index not synced (%s)", exc.category.value)
+        except Exception as exc:  # derived data: whatever went wrong, the messages go on
+            # The category or the type only: the message of a fault may hold a record's text.
+            kind = exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+            _LOG.warning("memory index not synced (%s)", kind)
             return
         self._memory_epoch = epoch
 

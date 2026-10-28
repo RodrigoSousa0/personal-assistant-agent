@@ -222,6 +222,10 @@ class EvidenceItem:
     kind: EvidenceKind
     line: str
     when: str
+    # Source events the item rests on. They are not shown as sources, but a stored reply cites
+    # them too (`AskReply.stored_refs`), so erasing or retracting any of them scrubs the reply
+    # through the same triggers an `event:` citation has.
+    also: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -813,10 +817,16 @@ class AskReply:
     evidence_count: int = 0
     dropped_blocks: tuple[str, ...] = ()
     episode: EpisodeBudget | None = None
+    also_cited: tuple[str, ...] = ()
 
     @property
     def cited_refs(self) -> tuple[str, ...]:
         return tuple(source.ref for source in self.sources)
+
+    @property
+    def stored_refs(self) -> tuple[str, ...]:
+        """What the stored reply is tied to: the sources shown, and the events they rest on."""
+        return tuple(dict.fromkeys((*self.cited_refs, *self.also_cited)))
 
 
 def render_reply(reply: AskReply, *, minimal: bool = False) -> str:
@@ -834,12 +844,24 @@ def render_reply(reply: AskReply, *, minimal: bool = False) -> str:
     return "\n".join([reply.text, "", f"{heading}:", *lines])
 
 
+@dataclass(frozen=True, slots=True)
+class RetrievedMessages:
+    """What a message search found. `complete` is True only when the search ran to a complete
+    index status without an error: an empty result is then an absence, and only then may the
+    prompt say that no message was sent. An incomplete index, a stale revision or a failure leave
+    "none found" as the most that can be said."""
+
+    items: list[EvidenceItem]
+    complete: bool
+
+
 class RetrievedEvidence(Protocol):
-    """Evidence found by retrieval over the index (D4.14b): typed memory (`fact:`, `obligation:`,
-    `profile:` items rendered from live records) and messages with their neighbours, flags and an
-    optional day range. `agents/ask_memory.AskRetrieval` is the implementation; this protocol keeps
-    this module free of it. Every method returns finished `EvidenceItem`s, so the aliases, the
-    citation check and the prompt budget below apply unchanged."""
+    """Evidence found by retrieval over the index (D4.14b): typed memory (`fact:` and
+    `obligation:` items rendered from live records, profile lines among the facts) and messages
+    with their neighbours, flags and an optional day range. `agents/ask_memory.AskRetrieval` is
+    the implementation; this protocol keeps this module free of it. Every method returns
+    finished `EvidenceItem`s, so the aliases, the citation check and the prompt budget below
+    apply unchanged."""
 
     def memory_items(
         self,
@@ -850,7 +872,7 @@ class RetrievedEvidence(Protocol):
         connection_ids: tuple[ConnectionId, ...],
     ) -> list[EvidenceItem]: ...
 
-    def message_items(
+    def message_search(
         self,
         ctx: TrustedContext,
         query: str,
@@ -859,7 +881,7 @@ class RetrievedEvidence(Protocol):
         connection_ids: tuple[ConnectionId, ...],
         window: DayWindow | None = None,
         exclude: Sequence[EventId] = (),
-    ) -> list[EvidenceItem]: ...
+    ) -> RetrievedMessages: ...
 
     def past_days(self, question: str, sent_at: datetime) -> DayWindow | None: ...
 
@@ -1014,25 +1036,32 @@ class AskService:
             memory = retrieval.memory_items(
                 ctx, question, sent_at=sent_at, connection_ids=connections
             )
-        except (PaError, sqlite3.Error):
-            memory = []
-        if not memory:
-            # The memory index may not be built yet; the slot-name match still reads the facts.
-            memory = self._fact_items(ctx, question, sent_at)
+            if not memory:
+                # The memory index may not be built yet; the slot-name match still reads facts.
+                memory = self._fact_items(ctx, question, sent_at)
+        except (PaError, sqlite3.Error, ValueError):
+            memory = []  # a corrupt row or an unreadable index is no evidence, not an error
         window = self._message_window(plan, question, sent_at)
-        messages = self._retrieved_messages(
+        found = self._retrieved_messages(
             retrieval, ctx, question, sent_at, connections, window, exclude
         )
+        messages = found.items
         if window is not None:
             if messages:
                 notes.append(f"Messages were looked up among those sent {window.label}.")
                 if window.reasons:
                     notes.append("That day was ambiguous (" + ", ".join(window.reasons) + ").")
             else:
-                notes.append(f"No message was sent {window.label}; the closest matches follow.")
+                # Absence is claimed only for a search that ran to a complete index status.
+                notes.append(
+                    f"No message was sent {window.label}; the closest matches follow."
+                    if found.complete
+                    else f"None found among messages sent {window.label}; the closest matches "
+                    "follow."
+                )
                 messages = self._retrieved_messages(
                     retrieval, ctx, question, sent_at, connections, None, exclude
-                )
+                ).items
         return [*memory, *messages]
 
     @staticmethod
@@ -1044,9 +1073,9 @@ class AskService:
         connections: tuple[ConnectionId, ...],
         window: DayWindow | None,
         exclude: Sequence[EventId],
-    ) -> list[EvidenceItem]:
+    ) -> RetrievedMessages:
         try:
-            return retrieval.message_items(
+            return retrieval.message_search(
                 ctx,
                 question,
                 sent_at=sent_at,
@@ -1055,7 +1084,7 @@ class AskService:
                 exclude=exclude,
             )
         except (PaError, sqlite3.Error, ValueError):
-            return []
+            return RetrievedMessages([], complete=False)
 
     def _message_window(self, plan: Plan, question: str, sent_at: datetime) -> DayWindow | None:
         """The days a message must have been sent on, when the question names them. A message
@@ -1303,14 +1332,17 @@ class AskService:
             # One line per source: the same message can be both a recalled turn and a profile
             # line, and the owner should see it once.
             by_ref: dict[str, CitedSource] = {}
+            also: dict[str, None] = {}
             for alias in cited:
                 item = rendered.supplied[alias]
                 by_ref.setdefault(item.ref, CitedSource(item.ref, item.kind, item.when))
+                also.update(dict.fromkeys(item.also))
             return AskReply(
                 AskOutcome.ANSWERED,
                 scrub_output(answer.text, MAX_ANSWER_CHARS),
                 language,
                 sources=tuple(by_ref.values()),
+                also_cited=tuple(ref for ref in also if ref not in by_ref),
                 model_calls=calls,
                 estimated_input_tokens=estimate,
                 input_tokens=input_tokens,

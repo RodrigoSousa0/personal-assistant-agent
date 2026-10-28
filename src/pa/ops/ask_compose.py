@@ -44,7 +44,7 @@ class Blocking(Protocol):
 @dataclass(frozen=True, slots=True)
 class Answered:
     """What one question produced: the reply, the text to keep and send, the sources it was
-    built from (`event:`, `obligation:`, `fact:`, `profile:` references) and a content-free plan
+    built from (`event:`, `obligation:`, `fact:` references) and a content-free plan
     (outcome and counts)."""
 
     reply: AskReply
@@ -155,4 +155,4 @@ async def answer_question(
         exclude_events=() if question_event is None else (question_event,),
     )
     rendered = render_reply(reply, minimal=deps.minimal_replies)
-    return Answered(reply, rendered, dedupe(reply.cited_refs), reply_plan(reply))
+    return Answered(reply, rendered, dedupe(reply.stored_refs), reply_plan(reply))
