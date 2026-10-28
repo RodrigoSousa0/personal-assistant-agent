@@ -8,10 +8,16 @@ shown with step and navigation counts, which are deterministic.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
+import anyio
 import pytest
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Route
 from tests.integration.workflow_support import (
     EDGE_AVAILABLE,
     SEARCH,
@@ -26,6 +32,7 @@ from tests.integration.workflow_support import (
     workflow_c,
 )
 
+from pa.browser.driver import FixtureBrowser
 from pa.browser.fixtures import sites
 from pa.browser.flights import rank_offers
 from pa.core.models import FlightOption
@@ -333,3 +340,48 @@ async def test_replacing_an_approved_fragment_without_reapproving_the_parent_is_
         result = await run(env, repinned, sites.site_c())
     assert result.stop is WorkflowStop.COMPLETED
     assert result.steps[1].via == "cookie_decline" and result.steps[1].via_version == newer.version
+
+
+def late_search_page(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """The site answers the search page late, as a cold browser on a loaded runner would."""
+    original = FixtureBrowser._site_route
+
+    async def late(self: FixtureBrowser, route: Route, responder: Any) -> None:
+        if urlsplit(route.request.url).path == "/search":
+            await anyio.sleep(seconds)
+        with suppress(PlaywrightError):  # the page may have given up and moved on by now
+            await original(self, route, responder)
+
+    monkeypatch.setattr(FixtureBrowser, "_site_route", late)
+
+
+async def test_a_replay_whose_first_page_is_slower_than_the_old_bound_still_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    async with env.browser:
+        a, _ = await publish(env, workflow_a(), sites.site_a())
+        assert (
+            interpreter_module._GOTO_TIMEOUT_MS < 6500 < interpreter_module._FIRST_GOTO_TIMEOUT_MS
+        )
+        late_search_page(monkeypatch, 6.5)
+        result = await run(env, a, sites.site_a())
+    assert result.stop is WorkflowStop.COMPLETED and result.failure is None
+    assert len(result.records) == 3
+
+
+async def test_a_replay_whose_first_page_is_slower_than_the_new_bound_fails_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(tmp_path)
+    async with env.browser:
+        a, _ = await publish(env, workflow_a(), sites.site_a())
+        monkeypatch.setattr(interpreter_module, "_FIRST_GOTO_TIMEOUT_MS", 1500)  # short test
+        late_search_page(monkeypatch, 3.0)
+        result = await run(env, a, sites.site_a())
+        await anyio.sleep(2)  # the late handler finishes before the browser closes
+    assert result.stop is WorkflowStop.FAILED and result.records == ()
+    assert result.failure is not None
+    assert result.failure.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert result.failure.message == "the page did not load (timeout)"
+    assert result.elapsed_ms < env.browser.active_timeout_seconds * 1000

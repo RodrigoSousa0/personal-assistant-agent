@@ -49,7 +49,14 @@ from pa.workflows.distill import (
 
 # Shared with replay on purpose: discovery must read a row exactly as replay will, so a binding
 # that validates here validates there.
-from pa.workflows.interpreter import read_row
+from pa.workflows.interpreter import (
+    NavFailure,
+    classify_goto_error,
+    goto_timeout_ms,
+    leave_failed_navigation,
+    may_retry_goto,
+    read_row,
+)
 from pa.workflows.model import (
     FLIGHT_FIELDS,
     MAX_RECORDS,
@@ -86,7 +93,6 @@ from pa.workflows.trace import (
     parse_markup,
 )
 
-_GOTO_TIMEOUT_MS = 5000
 _POLL_SECONDS = 0.1
 _PATH_CHECK: TypeAdapter[str] = TypeAdapter(PathTemplate)
 
@@ -101,6 +107,10 @@ class DiscoveryResult:
     usage: LabelUsage
     elapsed_ms: int
     navigations: int
+    # Content-free: one kind per failed `goto`, in order, never the URL or the browser's text. A
+    # probe the site does not serve shows as "blocked"; a retry shows as a second entry.
+    navigation_failures: tuple[str, ...] = ()
+    navigation_retries: int = 0
 
 
 @dataclass(slots=True)
@@ -119,6 +129,9 @@ class _State:
     flagged_form: int = 0  # locator values refused as links, on the form
     flagged_results: int = 0  # and on the result region
     region_fingerprint: str | None = None
+    gotos: int = 0  # navigations begun, so the first one can have the longer bound
+    nav_failures: list[NavFailure] = field(default_factory=list)
+    nav_retries: int = 0
 
     def log_request(self, request: Request) -> None:
         self.requests += 1
@@ -240,6 +253,8 @@ class DiscoveryRunner:
             usage=usage,
             elapsed_ms=elapsed,
             navigations=browser.navigations,
+            navigation_failures=tuple(kind.value for kind in state.nav_failures),
+            navigation_retries=state.nav_retries,
         )
 
     # --- exploration --------------------------------------------------------------------------
@@ -343,7 +358,10 @@ class DiscoveryRunner:
         target = state.target
         with fail_after(browser.active_timeout_seconds):
             if not await self._goto(page, browser, state, target.host, target.entry_path, {}):
-                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the entry page did not load")
+                kind = state.nav_failures[-1].value if state.nav_failures else "other"
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE, f"the entry page did not load ({kind})"
+                )
             state.add("goto", "entry", host=target.host, path_template=target.entry_path)
             form = analyse_form(await self._root(page, browser))
         if form is None:
@@ -512,14 +530,29 @@ class DiscoveryRunner:
         if browser.navigations >= browser.max_navigations:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "navigation limit reached")
         built = build_url(host, template, values)
-        try:
-            await page.goto(built, wait_until="domcontentloaded", timeout=_GOTO_TIMEOUT_MS)
-        except Error:
+        first = state.gotos == 0
+        state.gotos += 1
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                await page.goto(
+                    built,
+                    wait_until="domcontentloaded",
+                    timeout=goto_timeout_ms(first_attempt=first and attempts == 1),
+                )
+                break
+            except Error as exc:
+                kind = classify_goto_error(exc)
+            state.nav_failures.append(kind)
             self._check_boundary(browser, state, extra_blocked=1)
             # The tab is moving to the browser's error page; let that finish, or the next
             # navigation is "interrupted by another navigation".
-            await self._settle(page, browser)
-            return False
+            await leave_failed_navigation(page, browser, kind)
+            if not may_retry_goto(kind, attempts, browser):
+                await self._settle(page, browser)
+                return False
+            state.nav_retries += 1
         await self._settle(page, browser)
         self._check_boundary(browser, state)
         self._check_location(page, state.target)

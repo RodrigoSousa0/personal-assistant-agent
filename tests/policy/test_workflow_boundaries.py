@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import ast
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 import anyio
 import pytest
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from tests.integration.workflow_support import (
     EDGE_AVAILABLE,
     SEARCH,
@@ -35,10 +38,12 @@ from tests.integration.workflow_support import (
 
 from pa.browser import driver
 from pa.browser.fixtures import sites
+from pa.core.clock import VirtualClock
 from pa.core.results import ErrorCategory, PaError
 from pa.workflows import interpreter as interpreter_module
 from pa.workflows.model import (
     ClickStep,
+    GotoStep,
     Postcondition,
     PostconditionKind,
     WaitForStep,
@@ -377,6 +382,135 @@ async def test_a_workflow_that_expands_past_the_step_limit_is_refused_before_a_b
         )
     assert refused.value.category is ErrorCategory.BUDGET_EXHAUSTED
     assert env.browser.hosts_seen == () and env.workflows.runs(ctx(), "flights_c") == ()
+
+
+# --- Navigation holds on a slow runner without widening what a run may do (D5.6c) -------------
+
+
+class ScriptedPage:
+    """The `Page` members a replay navigation touches, scripted: no browser, no timing."""
+
+    def __init__(self, browser: ScriptedBrowser, *outcomes: Exception | None) -> None:
+        self.browser = browser
+        self.outcomes = list(outcomes)
+        self.urls: list[str] = []
+        self.timeouts: list[float] = []
+        self.url = "about:blank"
+
+    async def goto(self, url: str, **options: Any) -> None:
+        self.browser.navigations += 1
+        self.urls.append(url)
+        self.timeouts.append(options["timeout"])
+        outcome = self.outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+
+    async def wait_for_url(self, matcher: object, **options: Any) -> None:
+        self.url = "chrome-error://chromewebdata/"
+
+
+@dataclass(slots=True)
+class ScriptedBrowser:
+    navigations: int = 0
+    max_navigations: int = 8
+    settle_timeout_ms: int = 5
+    boundary_events: tuple[str, ...] = ()
+    hosts_seen: tuple[str, ...] = ()
+
+
+INTERRUPTED = (
+    'Page.goto: Navigation to "https://x.invalid/" is interrupted by another navigation to '
+    '"chrome-error://chromewebdata/"'
+)
+
+
+async def replay_goto(page: ScriptedPage, browser: ScriptedBrowser, *, first: bool = True) -> None:
+    workflow = workflow_a()
+    step = workflow.steps[0]
+    assert isinstance(step, GotoStep)
+    values = interpreter_module.input_values(SEARCH, frozenset(workflow.outbound_fields))
+    interpreter = interpreter_module.WorkflowInterpreter(cast(Any, None), VirtualClock(T0))
+    await interpreter._goto(
+        step, workflow, values, cast(Any, page), cast(Any, browser), first=first
+    )
+
+
+@pytest.mark.anyio
+async def test_a_replay_navigation_interrupted_by_the_error_page_is_retried_once() -> None:
+    browser = ScriptedBrowser()
+    page = ScriptedPage(browser, PlaywrightError(INTERRUPTED), None)
+    await replay_goto(page, browser)
+    assert len(page.urls) == 2 and page.urls[0] == page.urls[1]
+    assert browser.navigations == 2  # the retry spent budget
+
+
+@pytest.mark.anyio
+async def test_a_second_interruption_fails_the_replay_typed_with_a_kind_and_no_address() -> None:
+    browser = ScriptedBrowser()
+    page = ScriptedPage(browser, PlaywrightError(INTERRUPTED), PlaywrightError(INTERRUPTED), None)
+    with pytest.raises(PaError) as refused:
+        await replay_goto(page, browser)
+    assert len(page.urls) == 2
+    assert refused.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+    assert refused.value.failure.message == "the page did not load (interrupted)"
+
+
+@pytest.mark.anyio
+async def test_a_replay_timeout_is_not_retried() -> None:
+    browser = ScriptedBrowser()
+    page = ScriptedPage(browser, PlaywrightTimeoutError("Timeout 5000ms exceeded"), None)
+    with pytest.raises(PaError) as refused:
+        await replay_goto(page, browser)
+    assert len(page.urls) == 1
+    assert refused.value.failure.message == "the page did not load (timeout)"
+
+
+@pytest.mark.anyio
+async def test_a_replay_retry_that_would_pass_the_navigation_budget_is_not_taken() -> None:
+    browser = ScriptedBrowser(max_navigations=1)
+    page = ScriptedPage(browser, PlaywrightError(INTERRUPTED), None)
+    with pytest.raises(PaError) as refused:
+        await replay_goto(page, browser)
+    assert len(page.urls) == 1
+    assert refused.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+@pytest.mark.anyio
+async def test_the_first_replay_navigation_alone_gets_the_longer_bound() -> None:
+    browser = ScriptedBrowser()
+    page = ScriptedPage(browser, None, None)
+    await replay_goto(page, browser, first=True)
+    await replay_goto(page, browser, first=False)
+    first, later = page.timeouts
+    assert first == interpreter_module._FIRST_GOTO_TIMEOUT_MS
+    assert later == interpreter_module._GOTO_TIMEOUT_MS < first
+    # The active timeout stays the outer bound: the longer wait fits inside it with room to spare.
+    assert first / 1000 < driver._ACTIVE_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("message", "kind"),
+    [
+        ("Page.goto: net::ERR_BLOCKED_BY_CLIENT at https://a.invalid/?q=SECRET", "blocked"),
+        ("Page.goto: net::ERR_ABORTED at https://a.invalid/?q=SECRET", "aborted"),
+        (INTERRUPTED + "?q=SECRET", "interrupted"),
+        ("Page.goto: Timeout 5000ms exceeded. https://a.invalid/?q=SECRET", "timeout"),
+        ("Page.goto: net::ERR_NAME_NOT_RESOLVED at https://a.invalid/?q=SECRET", "other"),
+    ],
+)
+def test_a_failed_goto_is_classified_into_a_closed_kind_that_carries_no_content(
+    message: str, kind: str
+) -> None:
+    error = PlaywrightTimeoutError(message) if kind == "timeout" else PlaywrightError(message)
+    found = interpreter_module.classify_goto_error(error)
+    assert found.value == kind and "SECRET" not in found.value and "http" not in found.value
+    assert {k.value for k in interpreter_module.NavFailure} == {
+        "timeout",
+        "interrupted",
+        "aborted",
+        "blocked",
+        "other",
+    }
 
 
 def _visible(value: str) -> Postcondition:
