@@ -9,7 +9,9 @@ on the control chat. This module executes it:
   bumps the generation, cancels queued work and (migration 013) abandons open sync batches;
 - `/correct` records the owner's free-text correction through `FeedbackService`;
 - `/accept`, `/dismiss` and `/done` decide or finish an obligation through the obligation
-  service's compare-and-set (D3.14b, D4.12).
+  service's compare-and-set (D3.14b, D4.12);
+- `/snooze` moves the reminder of one of the owner's active tasks (D11.3b): the words about when
+  are read by `pa.obligations.reminders.snooze_target`, never guessed.
 
 The plain-language actions of D4.12 ("accept that task", "pause the calendar") call the same
 public methods (`decide`, `set_connection_state`, `correct_text`) with ids that code resolved, so
@@ -18,6 +20,12 @@ a sentence and a command share one tested path and one set of refusal rules.
 The handler returns reply text; delivering it is the notify path's job. Replies are short and
 bounded, and never carry source text, tokens, nonces or the correction text itself. A refusal
 raises a typed `PaError`, as approve and deny do.
+
+**What the owner reads of a refusal (D11.3b).** A `PaError` raised here whose sentence the code
+itself wrote is marked `owner_visible=True` and shown as written: the stale-revision and
+expired-approval texts below. Each is a fixed string constant; the message of any other error, and
+anything a library raised, never reaches the chat (`pa.channel.inbound` sends the fixed text of the
+error's category instead).
 """
 
 from __future__ import annotations
@@ -87,6 +95,7 @@ from pa.memory.conversation import ConversationLog
 from pa.memory.evidence import require_owner_channel
 from pa.memory.feedback import FeedbackService
 from pa.memory.owner_profile import OwnerProfile
+from pa.obligations.reminders import SnoozeProblem, snooze_reminder, snooze_target
 from pa.obligations.service import (
     COMPLETABLE_STATES,
     ObligationService,
@@ -123,6 +132,93 @@ class CommandResult:
 
 
 LISTING_TTL = timedelta(minutes=30)
+
+# --- the sentences the owner reads (D11.3b). Each says what happened and what to do, is fixed
+# text, and names nothing the owner or a source wrote. They are the only messages of this module
+# that `PaError(..., owner_visible=True)` carries.
+NOT_FOUND_TEXT = "No task with that ID. Send /tasks to see yours."
+STALE_TASK_TEXT = (
+    "That task changed in the meantime, so nothing was changed. Send /tasks to see it as it is "
+    "now, then try again."
+)
+STALE_CONNECTION_TEXT = (
+    "That connection changed in the meantime, so nothing was changed. Send /status to see it as "
+    "it is now, then try again."
+)
+STALE_CORRECTION_TEXT = (
+    "Something changed while your correction was being recorded, so it was not recorded. Send "
+    "the correction again."
+)
+EXPIRED_APPROVE_TEXT = (
+    "That approval expired, so nothing was sent or changed. Ask John AI to prepare it again and "
+    "it will send you a new approval line."
+)
+EXPIRED_DENY_TEXT = (
+    "That approval has already expired, so there is nothing left to refuse and nothing will be "
+    "sent."
+)
+STALE_APPROVAL_TEXT = (
+    "The task this approval was for has changed or is finished, so it no longer applies and "
+    "nothing was sent. Ask John AI to prepare it again if you still want it."
+)
+# The sentences a `PaError(..., owner_visible=True)` may carry. `pa.channel.inbound` shows a flagged
+# message only when it is one of these, so the flag alone does not put a string in the chat: a
+# future raise site must register its sentence here, next to the others, to be read.
+OWNER_SENTENCES = frozenset(
+    {
+        STALE_TASK_TEXT,
+        STALE_CONNECTION_TEXT,
+        STALE_CORRECTION_TEXT,
+        EXPIRED_APPROVE_TEXT,
+        EXPIRED_DENY_TEXT,
+        STALE_APPROVAL_TEXT,
+    }
+)
+_SNOOZE_EXAMPLE = (
+    "For example: /snooze <id> tomorrow 9am, /snooze <id> in 2 hours or /snooze <id> friday."
+)
+SNOOZE_PROBLEM_TEXT: dict[SnoozeProblem, str] = {
+    SnoozeProblem.UNREADABLE: (
+        f"I could not read a time from that, so nothing was changed. {_SNOOZE_EXAMPLE}"
+    ),
+    SnoozeProblem.AMBIGUOUS: (
+        "That can be read more than one way, so nothing was changed. Give the day and the time, "
+        "for example /snooze <id> 2026-11-03 14:00 or /snooze <id> friday 9am."
+    ),
+    SnoozeProblem.REPEATED_HOUR: (
+        "That clock time happens twice on the day the clocks go back, so I did not guess and "
+        "nothing was changed. Send it again with CEST for the first one or CET for the second, "
+        "for example /snooze <id> 25 Oct 02:30 CEST."
+    ),
+    SnoozeProblem.SKIPPED_HOUR: (
+        "That clock time does not exist on the day the clocks go forward, so nothing was "
+        "changed. Pick another time."
+    ),
+    SnoozeProblem.NEEDS_TIME: (
+        "Give a time of day as well, because that day is not specific enough or its morning has "
+        "passed. Nothing was changed. For example /snooze <id> tomorrow 9am."
+    ),
+    SnoozeProblem.HOURS_OR_CLOCK: (
+        "Do you mean a clock time or a wait in hours? Nothing was changed. Write 14:00 for the "
+        "clock or in 14 hours for the wait."
+    ),
+    SnoozeProblem.PAST: "That time has already passed, so nothing was changed.",
+    SnoozeProblem.TOO_FAR: (
+        "That is too far away (a reminder can be moved up to a year ahead), so nothing was changed."
+    ),
+}
+
+
+def snooze_problem_text(problem: SnoozeProblem, hours: int | None) -> str:
+    """The fixed sentence for a time that cannot be used. The one question that repeats a number
+    ("14h": clock or wait?) builds it from the integer the reader parsed, never from the text."""
+    if problem is SnoozeProblem.HOURS_OR_CLOCK and hours is not None:
+        return (
+            f"Do you mean {hours:02d}:00 or in {hours} hours? Nothing was changed. Send "
+            f"/snooze <id> {hours:02d}:00 for the clock time, or /snooze <id> in {hours} hours "
+            "for the wait."
+        )
+    return SNOOZE_PROBLEM_TEXT[problem]
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,7 +374,13 @@ class OwnerCommandHandler:
         if isinstance(command, ObligationDecision):
             return self._decide(ctx, command, now)
         if command.kind in _DECIDING:
-            receipt = self._approvals.record(ctx, ApprovalDecision.from_command(command), now)
+            try:
+                receipt = self._approvals.record(ctx, ApprovalDecision.from_command(command), now)
+            except PaError as exc:
+                refusal = _approval_refusal(exc, command.kind)
+                if refusal is exc:
+                    raise
+                raise refusal from exc
             if receipt.decision is ApprovalDecisionKind.APPROVE:
                 reply = f"Approved {receipt.action_id}; it is ready to send."
             else:
@@ -446,9 +548,11 @@ class OwnerCommandHandler:
         obligation = service.get_obligation(ctx, decision.obligation_id)
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
-            return CommandResult(executed=False, reply="Obligation not found.")
+            return CommandResult(executed=False, reply=NOT_FOUND_TEXT)
         if decision.kind is ObligationDecisionKind.COMPLETE:
             return self._complete(ctx, service, obligation, decision, now)
+        if decision.kind is ObligationDecisionKind.SNOOZE:
+            return self._snooze(ctx, services, obligation, decision, now)
         if (
             decision.kind is ObligationDecisionKind.DISMISS
             and obligation.state is not ObligationState.PROPOSED
@@ -480,8 +584,7 @@ class OwnerCommandHandler:
             if exc.category is not ErrorCategory.STALE_REVISION:
                 raise
             raise PaError(
-                ErrorCategory.STALE_REVISION,
-                "the task changed in the meantime and nothing was changed; send /tasks to see it",
+                ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
         if accept:
             reply = f"Accepted {decided.obligation_id}; it is now an open task."
@@ -528,10 +631,67 @@ class OwnerCommandHandler:
             if exc.category is not ErrorCategory.STALE_REVISION:
                 raise
             raise PaError(
-                ErrorCategory.STALE_REVISION,
-                "the task changed in the meantime and nothing was changed; send /tasks to see it",
+                ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
         return CommandResult(executed=True, reply=f"Marked {done.obligation_id} as done.")
+
+    @staticmethod
+    def _snooze(
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/snooze <id> <when>`: the reminder of one of the owner's active tasks moves to the
+        time the words name, read against the message's own time. Same refusals as `/done`: an
+        unknown or foreign ID is "not found", a task in the wrong state changes nothing and says
+        what it is, and a revision that moved since the read is `stale_revision`. A time that
+        cannot be read exactly (the repeated hour, a day with no time, a past moment) is asked
+        about in fixed words and changes nothing. No external effect and no model."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return CommandResult(
+                executed=False,
+                reply=(
+                    f"{oid} is only proposed, not a task of yours yet; send /accept {oid} first. "
+                    "Nothing changed."
+                ),
+            )
+        if obligation.state is not ObligationState.ACTIVE:
+            return CommandResult(
+                executed=False,
+                reply=(
+                    f"{oid} is {obligation.state.value}, not an active task, so it has no "
+                    "reminder to move; nothing changed."
+                ),
+            )
+        if decision.when is None or decision.sent_at is None:  # the decision's own invariant
+            raise PaError(ErrorCategory.INVALID_INPUT, "a snooze names when")
+        outcome = snooze_target(decision.when, sent_at=decision.sent_at, now=now)
+        if outcome.run_at is None:
+            problem = outcome.problem or SnoozeProblem.UNREADABLE
+            return CommandResult(executed=False, reply=snooze_problem_text(problem, outcome.hours))
+        receipt_key = hashlib.sha256(decision.provider_message_id.encode("utf-8")).hexdigest()[:32]
+        try:
+            moved = snooze_reminder(
+                services.store,
+                ctx,
+                oid,
+                expected_revision=obligation.revision,
+                run_at=outcome.run_at,
+                receipt_key=receipt_key,
+                now=now,
+            )
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
+            ) from exc
+        return CommandResult(
+            executed=True, reply=f"Snoozed {oid}: I will remind you on {local_time(moved.run_at)}."
+        )
 
     @staticmethod
     def _take_back(
@@ -545,8 +705,7 @@ class OwnerCommandHandler:
             if exc.category is not ErrorCategory.STALE_REVISION:
                 raise
             raise PaError(
-                ErrorCategory.STALE_REVISION,
-                "the task changed in the meantime and nothing was changed; send /tasks to see it",
+                ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True
             ) from exc
         return CommandResult(
             executed=True, reply=f"Dismissed {gone.obligation_id}; it will not be tracked."
@@ -564,7 +723,7 @@ class OwnerCommandHandler:
         )
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
-            return "Obligation not found."
+            return NOT_FOUND_TEXT
         seen: dict[str, datetime] = {}
         for ref in obligation.evidence:
             seen.setdefault(ref.source_event_id, ref.observed_at)
@@ -628,9 +787,7 @@ class OwnerCommandHandler:
             if exc.category is not ErrorCategory.STALE_REVISION:
                 raise
             raise PaError(
-                ErrorCategory.STALE_REVISION,
-                "the connection changed in the meantime and nothing was changed; "
-                "send /status to see its state",
+                ErrorCategory.STALE_REVISION, STALE_CONNECTION_TEXT, owner_visible=True
             ) from exc
         if target is ConnectionState.PAUSED:
             effect = "Queued jobs for it were cancelled and open sync batches abandoned."
@@ -698,13 +855,23 @@ class OwnerCommandHandler:
             if exc.category is not ErrorCategory.STALE_REVISION:
                 raise
             raise PaError(
-                ErrorCategory.STALE_REVISION,
-                "something changed while the correction was being recorded; "
-                "it was not recorded, so send the correction again",
+                ErrorCategory.STALE_REVISION, STALE_CORRECTION_TEXT, owner_visible=True
             ) from exc
         return CommandResult(
             True, _correction_reply(feedback.fact, repeat=False), feedback=feedback
         )
+
+
+def _approval_refusal(exc: PaError, kind: OwnerCommandKind) -> PaError:
+    """What the owner is told when `/approve` or `/deny` meets an approval that ran out or whose
+    task moved on. Every other refusal keeps the fixed text of its category."""
+    if exc.category is ErrorCategory.APPROVAL_EXPIRED:
+        if kind is OwnerCommandKind.DENY:
+            return PaError(ErrorCategory.APPROVAL_EXPIRED, EXPIRED_DENY_TEXT, owner_visible=True)
+        return PaError(ErrorCategory.APPROVAL_EXPIRED, EXPIRED_APPROVE_TEXT, owner_visible=True)
+    if exc.category is ErrorCategory.STALE_REVISION and kind is OwnerCommandKind.APPROVE:
+        return PaError(ErrorCategory.STALE_REVISION, STALE_APPROVAL_TEXT, owner_visible=True)
+    return exc
 
 
 def _apply_correction(

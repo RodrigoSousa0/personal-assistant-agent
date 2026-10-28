@@ -45,11 +45,20 @@ class Failure(BaseModel):
 
 
 class PaError(Exception):
-    """Raised for a typed failure; `failure` is what gets persisted or reported."""
+    """Raised for a typed failure; `failure` is what gets persisted or reported.
 
-    def __init__(self, category: ErrorCategory, message: str) -> None:
+    `owner_visible` (D11.3b) is set by the raising code only when `message` is a sentence the code
+    itself wrote, with nothing interpolated from a message, a source, a model or a library: the
+    owner channel may then show it as written. Everything else stays behind the fixed text of its
+    category. The flag is not part of `Failure`, so it is never stored.
+    """
+
+    def __init__(
+        self, category: ErrorCategory, message: str, *, owner_visible: bool = False
+    ) -> None:
         super().__init__(f"{category.value}: {message}")
         self.failure = Failure(category=category, message=message)
+        self.owner_visible = owner_visible
 
     @property
     def category(self) -> ErrorCategory:

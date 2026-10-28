@@ -264,7 +264,9 @@ def test_a_refused_message_delivered_twice_still_gets_one_reply(w: World) -> Non
     assert len(w.channel.log) == 1
 
 
-def test_unknown_error_categories_use_the_default_text_not_the_error_message(w: World) -> None:
+def test_an_error_message_not_marked_as_code_authored_is_never_shown(w: World) -> None:
+    """The category's own fixed text is sent (D11.3b), not the message, which could be anything."""
+
     class Failing(OwnerCommandHandler):
         def handle(self, ctx: Any, command: Any, now: Any) -> Any:
             raise PaError(ErrorCategory.STALE_REVISION, f"details {MARKER}")
@@ -274,7 +276,8 @@ def test_unknown_error_categories_use_the_default_text_not_the_error_message(w: 
     result = loop.process(msg("/status"))
 
     assert result.refused is True
-    assert w.channel.log[0].text == DEFAULT_REFUSAL_TEXT and MARKER not in w.channel.log[0].text
+    assert w.channel.log[0].text == REFUSAL_TEXT[ErrorCategory.STALE_REVISION]
+    assert w.channel.log[0].text != DEFAULT_REFUSAL_TEXT and MARKER not in w.channel.log[0].text
 
 
 # --- 4. echoes and source content get nothing ---------------------------------------------------

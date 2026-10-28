@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from tests.cli_support import NOW, assert_snapshot, make_ui
 
+from pa.channel.commands import NOT_FOUND_TEXT
 from pa.cli import screens, voice
 from pa.cli.render import Marker
 from pa.cli.views import (
@@ -457,28 +458,29 @@ def test_inbox_is_the_spec_mockup() -> None:
 
 HELP_80 = """\
 What is happening
-  /status              How John AI is doing: run state, model, sources
-  /tasks               Your open tasks and the ones John AI proposes
-  /why <task>          Why a task exists: evidence and next step
-  /inbox               Approvals waiting for you
+  /status                How John AI is doing: run state, model, sources
+  /tasks                 Your open tasks and the ones John AI proposes
+  /why <task>            Why a task exists: evidence and next step
+  /inbox                 Approvals waiting for you
 Decide
-  /accept <task>       Keep a proposed task
-  /dismiss <task>      Drop a proposed task
-  /done <task>         Mark one of your tasks as finished
-  /approve <approval>  Approve an action, after you have seen it
-  /deny <approval>     Refuse an action
-  /reissue <approval>  New approval code when the old one is lost
+  /accept <task>         Keep a proposed task
+  /dismiss <task>        Drop a proposed task
+  /done <task>           Mark one of your tasks as finished
+  /snooze <task> <when>  Move the reminder of one of your tasks
+  /approve <approval>    Approve an action, after you have seen it
+  /deny <approval>       Refuse an action
+  /reissue <approval>    New approval code when the old one is lost
 Teach and control
-  /correct <text>      Tell John AI something it got wrong
-  /pause <source>      Stop reading a source, for example gmail
-  /resume <source>     Start reading it again
-  /skills              Skills John AI can use; turn one on or off
-  /new                 Start a new conversation
-  /forget chat         Erase our conversation
+  /correct <text>        Tell John AI something it got wrong
+  /pause <source>        Stop reading a source, for example gmail
+  /resume <source>       Start reading it again
+  /skills                Skills John AI can use; turn one on or off
+  /new                   Start a new conversation
+  /forget chat           Erase our conversation
 This session
-  /help [command]      This list, or details for one command
-  /clear               Clear the screen
-  /quit                Leave (Ctrl-D works too)
+  /help [command]        This list, or details for one command
+  /clear                 Clear the screen
+  /quit                  Leave (Ctrl-D works too)
 """
 
 
@@ -593,14 +595,14 @@ def test_reply_screen_shortens_ids_and_adds_the_fix() -> None:
     screens.draw_reply(
         ui, voice.reword_reply("accept", f"Accepted {full}; it is now an open task.")
     )
-    screens.draw_reply(ui, voice.reword_reply("why", "Obligation not found."))
+    screens.draw_reply(ui, voice.reword_reply("why", NOT_FOUND_TEXT))
     assert buffer.getvalue() == (
         "✓ Accepted obl_3f2a9c. It is now one of your tasks.\n"
         "✗ No task with that ID.\n"
         "  → /tasks lists yours.\n"
     )
     ui, buffer = make_ui()  # run as `john why`: no slash commands exist there
-    screens.draw_reply(ui, voice.reword_reply("why", "Obligation not found."))
+    screens.draw_reply(ui, voice.reword_reply("why", NOT_FOUND_TEXT))
     assert buffer.getvalue().endswith("  → john tasks lists yours.\n")
 
 

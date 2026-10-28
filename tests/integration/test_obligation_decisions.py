@@ -217,7 +217,10 @@ def test_a_decision_on_an_obligation_that_is_not_proposed_changes_nothing(
 def test_an_unknown_obligation_is_not_found_without_echoing_the_id(w: World, s: Session) -> None:
     result = s.run(f"/accept {UNKNOWN}")
 
-    assert (result.executed, result.reply) == (False, "Obligation not found.")
+    assert (result.executed, result.reply) == (
+        False,
+        "No task with that ID. Send /tasks to see yours.",
+    )
 
 
 def test_a_second_accept_after_the_first_is_not_applied_twice(w: World, s: Session) -> None:
@@ -297,7 +300,7 @@ def test_a_decision_from_another_owner_or_a_non_owner_channel_is_refused(
         ),
         T0,
     )
-    assert unseen.reply == "Obligation not found."
+    assert unseen.reply == "No task with that ID. Send /tasks to see yours."
     assert state_of(w, obligation_id)[0] == ObligationState.PROPOSED.value
     assert OwnerId("owner_a") != OTHER
 

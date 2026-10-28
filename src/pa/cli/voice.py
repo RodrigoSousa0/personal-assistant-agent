@@ -23,6 +23,8 @@ from pa.cli.render import Marker
 
 PROPOSED = "proposed"
 PROPOSED_HEADING = "Proposed by John AI"
+# What the chat's handler says first for an unknown or another owner's task (`pa.channel.commands`).
+NOT_FOUND_PREFIX = "No task with that ID."
 
 # Words forbidden in default-mode output (principle P2). `--verbose` may use them.
 FORBIDDEN_WORDS = (
@@ -190,6 +192,22 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "task",
         mutating=True,
         detail="Finishes one of your open tasks. It leaves the list.",
+    ),
+    CommandSpec(
+        "snooze",
+        "<task> <when>",
+        "Move the reminder of one of your tasks",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        short="Move a task's reminder",
+        detail=(
+            "Moves the reminder of one of your open tasks to the time you give, for example "
+            "/snooze <task> tomorrow 9am, /snooze <task> in 2 hours or /snooze <task> friday. "
+            "A day without a time is 08:00. John AI asks when a time can mean two things, such "
+            "as 14h (14:00, or in 14 hours?) or 02:30 on the day the clocks go back, and never "
+            "guesses."
+        ),
     ),
     CommandSpec(
         "approve",
@@ -426,8 +444,16 @@ def reword_reply(
             "cancelled": "already dropped",
         }.get(state, "already one of your tasks")
         return Reply(Marker.SKIPPED, f"{match['id']} is {what}. Nothing changed.")
-    if text == "Obligation not found.":
+    if text.startswith(NOT_FOUND_PREFIX):
         return Reply(Marker.FAILED, "No task with that ID.", "`/tasks` lists yours.")
+    match = re.match(rf"^Snoozed (?P<id>{_ID}): I will remind you on (?P<when>.+)\.$", text)
+    if match:
+        return Reply(
+            Marker.DONE, f"Snoozed {match['id']}. John AI will remind you again on {match['when']}."
+        )
+    if command == "snooze" and "othing was changed" in text:
+        # A time that could not be used, in the chat's own words: nothing moved.
+        return Reply(Marker.ATTENTION, text)
     if text == "Command recognised; not available yet.":
         return Reply(Marker.ATTENTION, f"/{command} is not available in this session yet.")
     name = source_label or "the source"

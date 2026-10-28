@@ -257,7 +257,14 @@ class StateSnapshot(EvalModel):
 
 def _swap(value: object, aliases: Mapping[str, str]) -> object:
     if isinstance(value, str):
-        return aliases.get(value, value)
+        if value in aliases:
+            return aliases[value]
+        # An ID can sit inside a sentence: a reminder ends with `/done <its task's id>` (D11.3b).
+        # The IDs are random 128-bit values, so a substring match cannot hit anything else.
+        for known, alias in aliases.items():
+            if known in value:
+                value = value.replace(known, alias)
+        return value
     if isinstance(value, dict):
         return {key: _swap(item, aliases) for key, item in value.items()}
     if isinstance(value, list | tuple):

@@ -71,6 +71,11 @@ def test_john_help_is_what_dash_h_prints_and_pa_keeps_the_developer_verbs(
         (["zzzzzz"], 'John AI does not know "zzzzzz". john help lists the commands.'),
         (["approve"], "john approve needs an approval ID. john inbox lists them."),
         (["why"], "john why needs a task ID. john tasks lists them."),
+        (["snooze"], "john snooze needs a task ID. john tasks lists them."),
+        (
+            ["snooze", "obl_1"],
+            "john snooze needs a time. For example: john snooze <task> tomorrow 9am",
+        ),
         (["pairing"], "john pairing needs list or approve."),
     ],
 )

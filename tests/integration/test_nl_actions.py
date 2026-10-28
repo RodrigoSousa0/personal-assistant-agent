@@ -1457,7 +1457,7 @@ async def test_done_command_completes_an_active_task_and_refuses_the_rest_like_a
         (again,) = await say(world, f"/done {invited}")
         assert "not an active task" in again
         (unknown,) = await say(world, "/done obl_does_not_exist")
-        assert unknown == "Obligation not found."
+        assert unknown == "No task with that ID. Send /tasks to see yours."
         (embedded,) = await say(world, f"please /done {invited}")  # not the whole message
     assert dict((r[0], r[1]) for r in obligation_rows(world))[invited] == "closed"
     assert "/done" not in embedded or "did not understand" not in embedded

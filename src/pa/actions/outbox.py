@@ -519,7 +519,10 @@ _APPROVAL_REQUEST_TEMPLATE = "approval_request"
 # John's answer to a free-text question (D4.11). The text is model output built from the owner's
 # private data, so once the send has settled for good the action keeps no copy of it.
 _OWNER_ANSWER_TEMPLATE = "owner_answer"
-_REDACT_WHEN_SETTLED = frozenset({_APPROVAL_REQUEST_TEMPLATE, _OWNER_ANSWER_TEMPLATE})
+# A digest of reminders names tasks by ID, kind and due day (D11.3b review): no copy once settled.
+_REDACT_WHEN_SETTLED = frozenset(
+    {_APPROVAL_REQUEST_TEMPLATE, _OWNER_ANSWER_TEMPLATE, "reminder_digest"}
+)
 
 
 def _forget_approval_nonce(conn: sqlite3.Connection, claim: _Claim) -> None:

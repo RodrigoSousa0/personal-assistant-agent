@@ -462,7 +462,7 @@ def test_why_for_another_owners_obligation_equals_an_unknown_id(w: World, s: Ses
     other = s.run(f"/why {foreign}")
 
     assert other.executed is True and other.reply == unknown.reply
-    assert "not found" in other.reply.lower()
+    assert "no task with that id" in other.reply.lower()
     assert foreign not in other.reply and "Foreign" not in other.reply
 
 
@@ -837,7 +837,7 @@ def test_a_concurrent_change_during_a_correction_asks_the_owner_to_send_it_again
         s.run(f"/correct {CORRECTION}")
 
     assert caught.value.category is ErrorCategory.STALE_REVISION
-    assert "send the correction again" in str(caught.value)
+    assert "send the correction again" in str(caught.value).lower()
     assert CORRECTION not in str(caught.value)
     assert count(w.store, "feedback_receipts") == 0
 

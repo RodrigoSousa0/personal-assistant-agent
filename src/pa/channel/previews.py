@@ -8,6 +8,8 @@ callers decide where the text goes.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -20,6 +22,17 @@ from pa.core.results import ErrorCategory, PaError
 MAX_PREVIEW_CHARS = 2000
 # Reminder text is an argument value (at most 2000 characters); stay well inside it.
 MAX_REMINDER_CHARS = 1000
+# A digest of reminders is one notice too: 15 lines of about 105 characters and its frame.
+MAX_DIGEST_CHARS = 1800
+# The last line of a reminder: the two next moves (review of D11.3b, item 9). The digest lists
+# several tasks, so it keeps this generic line; a single reminder names its own task.
+REMINDER_HINT = "Done? /done <id> · Later? /snooze <id> <when>"
+
+
+def reminder_hint(obligation_id: str) -> str:
+    """The hint line of one task's reminder, with that task's real ID (code-generated, never
+    source text), so the owner can copy the commands as they stand."""
+    return f"Done? /done {obligation_id} · Later? /snooze {obligation_id} <when>"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -149,9 +162,15 @@ def render_new_task_notice(obligation: Obligation) -> str:
     return _clip(text, MAX_REMINDER_CHARS)
 
 
-def render_reminder_text(obligation: Obligation) -> str:
+def render_reminder_text(obligation: Obligation, *, was_due: str | None = None) -> str:
     """Reminder copy from plan 16. An uncertain window stays uncertain: the source's own words
-    are quoted as a label, and no date is made up."""
+    are quoted as a label, and no date is made up.
+
+    A reminder that reaches the owner long after its time ends its first line with
+    ` (was due 08:00)` (D11.3b): `was_due` is the time as `pa.obligations.reminders.was_due_text`
+    writes it. The text is followed by one line with the two next moves for this task
+    (`reminder_hint`).
+    The label and the hint are kept whole when the text has to be clipped to its limit."""
     title = obligation.title
     when = _describe_window(obligation.due)
     if obligation.due.uncertain or when is None:
@@ -162,4 +181,40 @@ def render_reminder_text(obligation: Obligation) -> str:
         text = f"Possible task: {title} — {when}"
     else:
         text = f"Reminder: {title} — {when}"
-    return _clip(text, MAX_REMINDER_CHARS)
+    label = "" if was_due is None else f" (was due {was_due})"
+    tail = f"\n{reminder_hint(obligation.obligation_id)}"
+    return _clip(text, MAX_REMINDER_CHARS - len(label) - len(tail)) + label + tail
+
+
+@dataclass(frozen=True, slots=True)
+class DigestItem:
+    """One line of a reminders digest, from typed records only: the task's ID and kind, the day
+    it is due when that is certain, and the time its reminder was set for. No title, no quote."""
+
+    obligation_id: str
+    kind: str
+    due_day: str | None
+    reminder_time: str
+
+
+def digest_item(obligation: Obligation, reminder_time: str) -> DigestItem:
+    return DigestItem(
+        obligation.obligation_id, obligation.kind.value, _due_day(obligation.due), reminder_time
+    )
+
+
+def render_reminder_digest(items: Sequence[DigestItem]) -> str:
+    """The one message that stands for several reminders that came due together (D11.3b).
+
+    Built from `DigestItem`s only, so nothing a source or the owner wrote can reach it (the same
+    rule as `render_new_task_notice`). The caller keeps the list short enough for one message."""
+    lines = [f"{len(items)} reminders came due together:"]
+    for item in items:
+        due = f"due {item.due_day}" if item.due_day is not None else "due date unclear"
+        lines.append(
+            f"- {item.obligation_id} ({item.kind}), {due}, "
+            f"reminder was set for {item.reminder_time}"
+        )
+    lines.append("Send /tasks for the list, or /why <id> for the evidence.")
+    lines.append(REMINDER_HINT)
+    return _clip("\n".join(lines), MAX_DIGEST_CHARS)

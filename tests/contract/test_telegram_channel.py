@@ -1267,10 +1267,27 @@ def test_minimal_mode_drops_a_line_it_cannot_parse_rather_than_sending_it() -> N
     assert minimal_reply(odd) == "Open tasks (1):"
 
 
+def test_minimal_mode_keeps_the_footer_of_a_clipped_list() -> None:
+    """D11.3b review: the line that says how much was left out must survive the reduction."""
+    text = (
+        "Open tasks (12):\n"
+        "obl_1 [active] A private title - due 2026-11-09\n"
+        "+7 more lines, send /tasks"
+    )
+    assert minimal_reply(text) == (
+        "Open tasks (12):\nobl_1 [active] due 2026-11-09\n+7 more lines, send /tasks"
+    )
+    for footer in ("+2 more", "+1 more line", "+9 more lines", "+9 more lines, send /tasks"):
+        assert minimal_reply(f"Open tasks (3):\n{footer}") == f"Open tasks (3):\n{footer}"
+    assert "elsewhere" not in minimal_reply("Open tasks (3):\n+9 more lines, send elsewhere")
+
+
 def test_minimal_mode_leaves_other_replies_alone() -> None:
     for text in (
         "Status (fixture mode)\nJobs: 0 pending",
         "Obligation not found.",
+        "No task with that ID. Send /tasks to see yours.",
+        "Snoozed obl_1: I will remind you on 2026-11-03 09:00 CET.",
         "No open tasks.",
     ):
         assert minimal_reply(text) == text
@@ -1588,6 +1605,7 @@ SAMPLE_LINES = {
     "accept": "/accept obl_1",
     "dismiss": "/dismiss obl_1",
     "done": "/done obl_1",
+    "snooze": "/snooze obl_1 tomorrow 9am",
     "why": "/why obl_1",
     "approve": f"/approve act_1 sha256:{'0' * 64} nonce12345",
     "deny": "/deny act_1",

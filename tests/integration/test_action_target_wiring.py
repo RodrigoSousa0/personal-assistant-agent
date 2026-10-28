@@ -311,7 +311,7 @@ def test_a_reminder_that_meets_a_pre_020_untargeted_action_is_deferred_then_sent
     assert count(w.store, "actions") == 1  # and no duplicate was proposed
 
     w.clock.advance(timedelta(hours=25))  # past the old action's 24 hour lifetime
-    assert deliver(w) == ReminderReport(delivered=1)
+    assert deliver(w) == ReminderReport(delivered=1, late=1)  # a day late, and it says so (D11.3b)
 
     assert len(w.channel.log) == 1 and count(w.store, "sent_messages") == 1
     states = [r["state"] for r in rows(w.store, "SELECT state FROM actions ORDER BY rowid")]

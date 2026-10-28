@@ -291,9 +291,9 @@ the D3.18 `onboard.py`). Right: the new copy (plain rendering, markers in Unicod
 | 10 | `Accepted obl_...; it is now an open task.` | `✓ Accepted obl_a41b77. It is now one of your tasks.` |
 | 11 | `Dismissed obl_...; it will not be tracked.` | `✓ Dismissed obl_a41b77. John AI will not track it.` |
 | 12 | `obl_... is active, not waiting for a decision; nothing changed.` | `– obl_3f2a9c is already one of your tasks. Nothing changed.` |
-| 13 | `Obligation not found.` | `✗ No task with that ID.` then `→ /tasks lists yours.` |
+| 13 | `No task with that ID. Send /tasks to see yours.` (was `Obligation not found.`) | `✗ No task with that ID.` then `→ /tasks lists yours.` |
 | 14 | `Command recognised; not available yet.` | `! /correct is not available in this session yet.` |
-| 15 | `stale_revision: the task changed in the meantime and nothing was changed; send /tasks to see it` | `✗ That task changed while you were deciding, so nothing was changed.` then `→ /tasks shows it as it is now.` |
+| 15 | `That task changed in the meantime, so nothing was changed. Send /tasks to see it as it is now, then try again.` (the terminal's refusal carries it after `stale_revision:`) | `✗ That task changed while you were deciding, so nothing was changed.` then `→ /tasks shows it as it is now.` |
 | 16 | `permission_denied: connection is revoked` | `✗ Gmail was disconnected, so it cannot be paused or resumed.` then `→ john onboard google` |
 | 17 | `the one-use nonce is not stored; use the approval request already sent to the control chat, or run pa reissue act_... for a new approve line` | `! The approval code for act_5d19e0 is not stored on this computer.` then `→ Use the request John AI sent to Telegram, or get a new code: /reissue act_5d19e0` |
 | 18 | `[fail] storage: ...` and `1 failing check(s)` / `environment ready` | `✗ Disk encryption  Not verified for the data folder` + fix line; `✗ 2 problems. Fix the first one, then run john doctor again.` / `✓ Everything checks out.` |

@@ -87,6 +87,8 @@ SAMPLES: dict[str, str] = {
     "accept": "/accept obl_seed_1",
     "dismiss": "/dismiss obl_seed_2",
     "done": "/done obl_seed_3",
+    # An absolute date: the chat message and the terminal line are sent at different moments.
+    "snooze": "/snooze obl_seed_3 2026-11-03 09:00",
     "approve": f"/approve act_missing sha256:{'0' * 64} nonce_does_not_exist",
     "deny": "/deny act_missing",
     "correct": "/correct my dentist moved to Tuesday",
@@ -103,6 +105,7 @@ VERB_ARGS: dict[str, list[str]] = {
     "accept": ["obl_seed_1"],
     "dismiss": ["obl_seed_2"],
     "done": ["obl_seed_3"],
+    "snooze": ["obl_seed_3", "2026-11-03", "09:00"],
     "approve": ["act_missing", f"sha256:{'0' * 64}", "nonce_does_not_exist"],
     "deny": ["act_missing"],
     "correct": ["my", "dentist", "moved", "to", "Tuesday"],
@@ -554,3 +557,50 @@ def test_the_cli_has_no_sender_to_claim_and_telegram_ignores_another_one(
     assert len(telegram.adapter.log) == before  # no reply, no work
     assert state_of(telegram)[0] == ("obl_seed_1", ObligationState.PROPOSED.value)
     assert list(inspect.signature(LocalOwnerChannel.run).parameters) == ["self", "text"]
+
+
+def test_a_code_authored_refusal_says_the_same_in_both(
+    worlds: tuple[Rig, Rig, Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D11.3b: a stale `/accept` is the same sentence in the chat and in the terminal (the chat
+    shows the message the code wrote; the terminal's refusal carries it too) and, as always, the
+    same typed category."""
+    from pa.channel.commands import STALE_TASK_TEXT
+    from pa.obligations.service import ObligationService
+
+    original = ObligationService.get_obligation
+
+    def racing(self: ObligationService, ctx: object, wanted: str) -> object:
+        found = original(self, ctx, wanted)  # type: ignore[arg-type]  # test double over the read
+        with self._store.writer.transaction() as conn:  # a link lands before the write
+            conn.execute("UPDATE obligations SET revision = revision + 1")
+        return found
+
+    monkeypatch.setattr(ObligationService, "get_obligation", racing)
+    telegram, service, _ = worlds
+
+    text, refused = telegram_says(telegram, "/accept obl_seed_1")
+    local = service.local.run("/accept obl_seed_1")
+
+    assert refused and text == STALE_TASK_TEXT
+    assert local.category == "stale_revision" and local.text.endswith(STALE_TASK_TEXT)
+
+
+def test_snooze_keeps_the_task_and_its_reminder_in_step_in_both(
+    worlds: tuple[Rig, Rig, Rig],
+) -> None:
+    telegram, service, _ = worlds
+    telegram_says(telegram, SAMPLES["snooze"])
+    service.local.run(SAMPLES["snooze"])
+
+    def jobs(rig: Rig) -> list[tuple[object, ...]]:
+        return [
+            tuple(r)
+            for r in rows(
+                rig.w.store,
+                "SELECT state, run_at FROM jobs WHERE kind = 'obligation_reminder'"
+                " AND obligation_id = 'obl_seed_3'",
+            )
+        ]
+
+    assert jobs(telegram) == jobs(service) and len(jobs(telegram)) == 1

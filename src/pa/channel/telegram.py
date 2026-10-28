@@ -318,6 +318,7 @@ OWNER_MENU: tuple[MenuCommand, ...] = (
     MenuCommand("accept", "Keep a task John AI proposed (add its ID)"),
     MenuCommand("dismiss", "Drop a task John AI proposed (add its ID)"),
     MenuCommand("done", "Tell John AI a task is finished (add its ID)"),
+    MenuCommand("snooze", "Move a task's reminder for John AI (add its ID and when)"),
     MenuCommand("why", "Why John AI has a task (add its ID)"),
     MenuCommand("approve", "Approve what John AI prepared (paste its line)"),
     MenuCommand("deny", "Refuse what John AI prepared (add its ID)"),
@@ -1317,6 +1318,12 @@ _TASK_HEADER = re.compile(
 )
 
 
+# The "+N more" marker `/tasks` writes, and the clip marker of `inbound.clip_reply` (D11.3b): both
+# hold a count and a command only, so they are safe to keep, and without them a clipped list
+# would end silently.
+_MORE_MARKER = re.compile(r"\+\d+ more(?: lines?)?(?:, send /tasks)?")
+
+
 def minimal_reply(text: str) -> str:
     """`/tasks` and `/why` replies reduced to IDs, states and dates: no titles, no next action.
 
@@ -1332,7 +1339,7 @@ def minimal_reply(text: str) -> str:
             task = _TASK_LINE.fullmatch(line)
             if task is not None:
                 kept.append(f"{task['id']} [{task['state']}] due {task['due']}")
-            elif re.fullmatch(r"\+\d+ more", line) or _TASK_HEADER.fullmatch(line):
+            elif _MORE_MARKER.fullmatch(line) or _TASK_HEADER.fullmatch(line):
                 kept.append(line)
         return "\n".join(kept)
     if lines[0].startswith("Obligation ") and lines[0] != "Obligation not found.":

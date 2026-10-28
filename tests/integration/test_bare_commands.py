@@ -44,9 +44,10 @@ def ask(rig: Rig, text: str, number: int = 1, **extra: object) -> str:
     return rig.fake.sent[-1]["text"]
 
 
-def test_the_nine_commands_that_need_an_argument_are_exactly_the_bare_ones() -> None:
+def test_the_ten_commands_that_need_an_argument_are_exactly_the_bare_ones() -> None:
     assert {
-        "accept", "dismiss", "done", "why", "approve", "deny", "correct", "pause", "resume",
+        "accept", "dismiss", "done", "snooze", "why", "approve", "deny", "correct", "pause",
+        "resume",
     } == BARE_COMMANDS  # fmt: skip
 
 
@@ -179,3 +180,27 @@ def test_nothing_else_is_sent_for_a_bare_command_and_the_reply_has_no_secret_or_
     assert TITLE not in everything and "Dana" not in everything
     assert "sha256:" not in everything  # no payload hash, and so no approval line
     assert len(rig.fake.sent) == len(BARE_COMMANDS)
+
+
+def test_bare_snooze_says_how_to_snooze_and_lists_the_tasks_with_a_reminder(rig: Rig) -> None:
+    reply = ask(rig, "/snooze")
+
+    assert "/snooze <id> <when>" in reply and rig.w.obligation_id in reply
+    assert "tomorrow 9am" in reply and "[active]" in reply and TITLE not in reply
+    assert reply != GENERIC and not reply.startswith("/")
+
+
+def test_snooze_with_an_id_and_no_time_asks_for_the_time_without_echoing_the_id(rig: Rig) -> None:
+    reply = ask(rig, f"/snooze {rig.w.obligation_id}")
+
+    assert "/snooze <id> <when>" in reply and reply != GENERIC
+    assert reply.count(rig.w.obligation_id) == 1  # once, in the list of tasks, not as an echo
+    assert rig.poller.results[-1].outcome is LoopOutcome.REPLIED
+
+
+def test_snooze_with_nothing_to_move_points_at_tasks(rig: Rig) -> None:
+    cancel_obligation(rig.w)
+
+    reply = ask(rig, "/snooze")
+
+    assert "/tasks" in reply and rig.w.obligation_id not in reply

@@ -10,18 +10,48 @@ A crash between propose and dispatch re-leases the job; proposing again links to
 action and dispatch continues only while it is still `ready`. An `unknown` notice is reported
 and never sent a second time. A provably unsent notice (`known_not_sent`) is retried by the
 gateway on a later lease, up to `MAX_ATTEMPTS`.
+
+**After an outage (D11.3b).** Reminders that come due together because John AI was not running
+are not an undifferentiated burst:
+
+- A reminder delivered more than `LATE_AFTER` after its time ends with `(was due 08:00)`. The
+  label is computed from the job's own time, so every retry can recognise the notice it sent
+  earlier (`_send_notice` tries the other spellings of the same text before it gives up on a
+  conflict).
+- When more than three reminders are deliverable in one pass they become one digest message
+  that lists each task by ID, kind and due day (typed records only, never a title). Every job is
+  completed with the digest's outcome, so none is skipped and none is sent twice; a crash that
+  replays the same set finds the same digest action. A pass takes at most `MAX_PASS_JOBS` jobs,
+  the number one digest lists, so a longer backlog is delivered as several digests, paced one per
+  pass, and nothing is dropped to make a message fit.
+
+**Never twice (security review).** A crash between a send and `jobs.complete` leaves the job
+leased, and the next pass leases it again, perhaps beside new ones. Before it decides between
+singles and a digest, a pass therefore asks, for each job, whether its reminder already went out:
+under the job's own intent (`reminder:<key>`) or inside a digest (a per-job record in
+`owner_command_receipts`, keyed on the job and the digest's intent, written before the digest is
+proposed). A reminder that is confirmed is completed as `already_handled`, one that is `unknown`
+or in flight is completed as `unknown`, and neither is listed or sent again. A refused
+(`known_not_sent`) one is still owed, and goes into the next message.
+
+**Erasure.** A digest names tasks by ID, kind and due day, so it is its own template
+(`reminder_digest`): the outbox keeps no copy of it once it has settled, and it cites the source
+events its members rest on, so erasing one of them cancels a pending digest and strips a refused
+one (`erase_action_payloads`, migration 011). A member whose source is gone is left out.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
-from pa.actions.proposals import ActionService
-from pa.channel.previews import render_reminder_text
+from pa.actions.proposals import ActionService, ProposedAction
+from pa.channel.previews import digest_item, render_reminder_digest, render_reminder_text
+from pa.core.canonical import stable_key
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, ObligationId, OwnerId
 from pa.core.models import (
@@ -31,18 +61,33 @@ from pa.core.models import (
     ConnectionState,
     DispatchOutcome,
     DispatchResult,
+    EvidenceRef,
     Job,
     JobKind,
     JobState,
+    Obligation,
     ObligationState,
+    RetentionState,
     TrustedContext,
+    logical_effect_key,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
+from pa.obligations.reminders import is_late, was_due_forms, was_due_text
 
 LEASE_FOR = timedelta(minutes=5)
 MAX_ATTEMPTS = 3
+# More than this many deliverable reminders in one pass become one digest message.
+DIGEST_AFTER = 3
+# Jobs leased per pass. It is also the number of lines one digest holds (about 105 characters
+# each, inside the 2,000-character limit of a payload argument).
+MAX_PASS_JOBS = 15
+REMINDER_DIGEST_TEMPLATE = "reminder_digest"
+# Notice states that mean the reminder went out, or may have: it is never listed or sent again.
+_SENT_STATES = frozenset({ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING})
+_MEMBER = "digest_member\x1f"
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +105,10 @@ class ReminderReport:
     # An equivalent action for another target connection exists (a row from before migration
     # 020): neither linked nor duplicated, the reminder is looked at again later.
     ambiguous: int = 0
+    # How many of the delivered reminders reached the owner late (they carry "was due ...").
+    late: int = 0
+    # Digest messages delivered, each standing for several reminders (counted in `delivered`).
+    digests: int = 0
     # The owner channel asked not to be used now (Telegram's flood wait, a blocked chat): the
     # pass stopped before leasing, so no job and no attempt was touched.
     held: bool = False
@@ -90,6 +139,20 @@ def notify_owner_payload(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Due:
+    """A leased reminder whose obligation still stands."""
+
+    job: Job
+    obligation: Obligation
+    late: bool
+
+
+# What happened to one job (or to a whole digest) and how to complete it. `None` leaves the lease
+# to expire, so a provably unsent notice is retried on a later lease.
+_Outcome = tuple[str, JobState | None]
+
+
 def deliver_due_reminders(
     ctx: TrustedContext,
     store: Store,
@@ -115,91 +178,23 @@ def deliver_due_reminders(
     outbox = Outbox(store)
     obligations = ObligationRepository(store.db)
     counts: dict[str, int] = {}
+    late = 0
+    digests = 0
 
-    def handle(job: Job) -> tuple[str, JobState | None]:
-        """What happened to this job and how to complete it (None: leave the lease to expire,
-        so a provably unsent notice is retried on a later lease)."""
-        now = clock.now()
-        obligation = (
-            None
-            if job.obligation_id is None
-            else obligations.get_obligation(ctx, job.obligation_id)
-        )
-        if (
-            obligation is None
-            or job.obligation_revision is None
-            or obligation.state is not ObligationState.ACTIVE
-            or obligation.revision != job.obligation_revision
-        ):
-            return "suppressed_stale", JobState.SUCCEEDED
-
-        # A paused, revoked or forgotten control connection defers the reminder instead of
-        # consuming it: nothing is proposed, the job keeps its lease until it expires (the
-        # existing pass interval, never a tighter re-lease) and is evaluated again then, so the
-        # owner still gets it after resuming. A copy already stored as an action was cancelled
-        # by the connection change; the next pass proposes a new one for the new generation.
-        control = store.connections.get_connection(ctx, ConnectionId(adapter.connection_id))
-        if control is None or control.state is not ConnectionState.ACTIVE:
-            return "deferred", None
-
-        payload = notify_owner_payload(
-            ctx.owner_id,
-            target=adapter.chat_id,
-            text=render_reminder_text(obligation),
-            obligation_id=obligation.obligation_id,
-            obligation_revision=obligation.revision,
-        )
-        result: DispatchResult | None = None
-        try:
-            # The notice acts on the owner's control connection: pausing or revoking it cancels
-            # this reminder instead of sending it later (migration 020).
-            proposed = actions.propose(
-                ctx,
-                payload,
-                intent_key=f"reminder:{job.dedupe_key}",
-                now=now,
-                target_connection_id=ConnectionId(adapter.connection_id),
-            )
-            action_id = proposed.proposal.action_id
-            if proposed.state is ActionState.READY:
-                result = outbox.dispatch(ctx, action_id, adapter, now)
-            elif proposed.state is ActionState.KNOWN_NOT_SENT:
-                result = outbox.retry_known_not_sent(ctx, action_id, adapter, now)
-        except PaError as exc:
-            if exc.category in {ErrorCategory.STALE_REVISION, ErrorCategory.APPROVAL_EXPIRED}:
-                return "suppressed_stale", JobState.SUCCEEDED
-            if exc.category is ErrorCategory.VERIFIER_FAILED:
-                return "verifier_failed", JobState.SUCCEEDED
-            if exc.category is ErrorCategory.AMBIGUOUS:
-                # Same intent and payload, but the stored action has no target or another one
-                # (an action from before migration 020). Linking would spend consent for one
-                # connection on another and a second action would duplicate the reminder, so
-                # nothing is proposed. Deferred, not failed and not closed: a pending legacy
-                # action expires within its lifetime (24 hours), after which the next pass
-                # proposes a targeted one and the reminder is sent once; closing the job now
-                # could lose a reminder whose legacy action was never dispatched.
-                return "ambiguous", None
-            if exc.category in {ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.KNOWN_NOT_SENT}:
-                # The connection changed after the check above, or its target is held by
-                # recovery: nothing was sent and the action keeps its state. Same deferral.
-                return "deferred", None
-            raise
-
-        if result is None:
-            # Already confirmed, in flight or unresolved: nothing to send from here.
-            confirmed = proposed.state is ActionState.CONFIRMED
-            return ("already_handled" if confirmed else "unknown"), JobState.SUCCEEDED
-        if result.outcome is DispatchOutcome.CONFIRMED:
-            return "delivered", JobState.SUCCEEDED
-        if result.outcome is DispatchOutcome.UNKNOWN:
-            return "unknown", JobState.SUCCEEDED
-        if result.attempt >= MAX_ATTEMPTS:
-            return "failed", JobState.FAILED
-        # Provably unsent: leave the lease to expire, then the gateway retries.
-        return "known_not_sent", None
+    def finish(job: Job, outcome: _Outcome) -> None:
+        tag, final = outcome
+        counts[tag] = counts.get(tag, 0) + 1
+        if final is not None:
+            try:
+                store.jobs.complete(ctx, job.job_id, worker_id, final, clock.now())
+            except PaError as exc:
+                # The lease was lost: another worker owns the job now. Anything else is real.
+                if exc.category is not ErrorCategory.STALE_REVISION:
+                    raise
 
     held = False
-    while True:
+    leased: list[Job] = []
+    while len(leased) < MAX_PASS_JOBS:
         if send_hold(adapter) is not None:
             # A send in this pass met the flood wait or a blocked chat: lease nothing more, so
             # the remaining jobs keep their state and attempt count until the hold ends.
@@ -210,16 +205,371 @@ def deliver_due_reminders(
         )
         if job is None:
             break
+        leased.append(job)
+
+    due: list[_Due] = []
+    for job in leased:
         try:
-            tag, final = handle(job)
+            obligation = (
+                None
+                if job.obligation_id is None
+                else obligations.get_obligation(ctx, job.obligation_id)
+            )
         except PaError:
-            tag, final = "failed", JobState.FAILED
-        counts[tag] = counts.get(tag, 0) + 1
-        if final is not None:
+            finish(job, ("failed", JobState.FAILED))
+            continue
+        if (
+            obligation is None
+            or job.obligation_revision is None
+            or obligation.state is not ObligationState.ACTIVE
+            or obligation.revision != job.obligation_revision
+        ):
+            finish(job, ("suppressed_stale", JobState.SUCCEEDED))
+            continue
+        due.append(_Due(job, obligation, is_late(job.run_at, clock.now())))
+
+    # A paused, revoked or forgotten control connection defers the reminders instead of
+    # consuming them: nothing is proposed, each job keeps its lease until it expires (the
+    # existing pass interval, never a tighter re-lease) and is evaluated again then, so the
+    # owner still gets them after resuming. A copy already stored as an action was cancelled by
+    # the connection change; the next pass proposes a new one for the new generation.
+    if due:
+        control = store.connections.get_connection(ctx, ConnectionId(adapter.connection_id))
+        if control is None or control.state is not ConnectionState.ACTIVE:
+            for item in due:
+                finish(item.job, ("deferred", None))
+            due = []
+
+    # What already went out (a crash left its job leased) is completed, not sent again.
+    remaining: list[_Due] = []
+    for item in due:
+        went = _went_out(store, ctx, adapter, item)
+        if went is None:
+            remaining.append(item)
+        else:
+            finish(item.job, went)
+    due = remaining
+
+    cited: list[EvidenceRef] = []
+    if len(due) > DIGEST_AFTER:
+        due, cited = _sources_of(store, ctx, due, finish)
+
+    if len(due) > DIGEST_AFTER:
+        try:
+            outcome = _send_digest(ctx, store, actions, outbox, adapter, clock, due, cited)
+        except PaError:
+            outcome = ("failed", JobState.FAILED)
+        for item in due:
+            finish(item.job, outcome)
+        if outcome[0] == "delivered":
+            digests += 1
+            late += sum(1 for item in due if item.late)
+    else:
+        for item in due:
+            if send_hold(adapter) is not None:
+                held = True  # the rest keep their leases and are looked at after the hold
+                break
             try:
-                store.jobs.complete(ctx, job.job_id, worker_id, final, clock.now())
-            except PaError as exc:
-                # The lease was lost: another worker owns the job now. Anything else is real.
-                if exc.category is not ErrorCategory.STALE_REVISION:
-                    raise
-    return ReminderReport(**counts, held=held)
+                outcome = _send_single(ctx, actions, outbox, adapter, clock, item)
+            except PaError:
+                outcome = ("failed", JobState.FAILED)
+            finish(item.job, outcome)
+            if outcome[0] == "delivered" and item.late:
+                late += 1
+    return ReminderReport(**counts, late=late, digests=digests, held=held)
+
+
+def _send_single(
+    ctx: TrustedContext,
+    actions: ActionService,
+    outbox: Outbox,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    item: _Due,
+) -> _Outcome:
+    """One reminder, with its lateness label when it is late.
+
+    The label depends on the clock, so a retry can find the notice its first attempt proposed
+    with the other wording. The candidates are therefore every spelling of the same reminder,
+    this pass's first, and a conflict with an earlier spelling moves on to the next."""
+    now = clock.now()
+    plain = render_reminder_text(item.obligation)
+    current = render_reminder_text(item.obligation, was_due=was_due_text(item.job.run_at, now))
+    others = [
+        render_reminder_text(item.obligation, was_due=form)
+        for form in was_due_forms(item.job.run_at)
+    ]
+    ordered = [current, plain, *others] if item.late else [plain, current, *others]
+    return _send_notice(
+        ctx,
+        actions,
+        outbox,
+        adapter,
+        now,
+        texts=list(dict.fromkeys(ordered)),
+        intent_key=f"reminder:{item.job.dedupe_key}",
+        pin=item.obligation,
+    )
+
+
+def _action_state(
+    store: Store,
+    ctx: TrustedContext,
+    adapter: OwnerChannelAdapter,
+    *,
+    intent_key: str,
+    pin: Obligation | None,
+) -> ActionState | None:
+    """The state of the notice stored under `intent_key` that went out or may have, else None.
+    The effect key does not depend on the text, so the notice is found whatever it said."""
+    probe = notify_owner_payload(
+        ctx.owner_id,
+        target=adapter.chat_id,
+        text="-",
+        obligation_id=None if pin is None else pin.obligation_id,
+        obligation_revision=None if pin is None else pin.revision,
+    )
+    key = logical_effect_key(probe, intent_key)
+    with store.db.reader() as conn:
+        found = conn.execute(
+            "SELECT state FROM actions WHERE owner_id = ? AND logical_effect_key = ?"
+            " AND effect_occurrence = 1",
+            (ctx.owner_id, key),
+        ).fetchall()
+    states = {ActionState(row["state"]) for row in found}
+    for state in (ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING):
+        if state in states:
+            return state
+    return None
+
+
+def _went_out(
+    store: Store, ctx: TrustedContext, adapter: OwnerChannelAdapter, item: _Due
+) -> _Outcome | None:
+    """How a reminder that already went out is closed, or None when it is still owed: not sent,
+    refused, or its notice never settled (such a notice expires on its own)."""
+    states = [
+        _action_state(
+            store,
+            ctx,
+            adapter,
+            intent_key=f"reminder:{item.job.dedupe_key}",
+            pin=item.obligation,
+        )
+    ]
+    prefix = f"{_MEMBER}{item.job.dedupe_key}\x1f"
+    with store.db.reader() as conn:
+        records = conn.execute(
+            "SELECT message_key FROM owner_command_receipts"
+            " WHERE owner_id = ? AND substr(message_key, 1, ?) = ?",
+            (ctx.owner_id, len(prefix), prefix),
+        ).fetchall()
+    for record in records:
+        digest_key = str(record["message_key"])[len(prefix) :]
+        states.append(
+            _action_state(
+                store,
+                ctx,
+                adapter,
+                intent_key=f"reminder_digest:{digest_key}",
+                pin=None,
+            )
+        )
+    sent = {state for state in states if state is not None}
+    if ActionState.CONFIRMED in sent:
+        return "already_handled", JobState.SUCCEEDED
+    if sent:
+        return "unknown", JobState.SUCCEEDED
+    return None
+
+
+def _source_gone(store: Store, ctx: TrustedContext, ref: EvidenceRef) -> bool | None:
+    """True when the source event a task rests on is erased or retracted, False when it can be
+    cited, None when it exists but is not the revision the task recorded (not citable)."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT retention, revision, provider_id, EXISTS (SELECT 1 FROM source_retractions r"
+            " WHERE r.owner_id = source_events.owner_id AND r.event_id = source_events.event_id)"
+            " AS retracted FROM source_events WHERE owner_id = ? AND event_id = ?",
+            (ctx.owner_id, ref.source_event_id),
+        ).fetchone()
+    if row is None or row["retention"] != RetentionState.RETAINED.value or row["retracted"]:
+        return True
+    if row["revision"] != ref.revision or row["provider_id"] != ref.provider_id:
+        return None
+    return False
+
+
+MAX_CITED = 16  # the most evidence references one proposal may carry
+
+
+def _sources_of(
+    store: Store,
+    ctx: TrustedContext,
+    due: list[_Due],
+    finish: Callable[[Job, _Outcome], None],
+) -> tuple[list[_Due], list[EvidenceRef]]:
+    """The members whose sources still exist, and the references the digest will cite.
+
+    A member whose source was erased or retracted is closed as stale and left out. Each member
+    contributes its first citable reference, then the spare room is filled with more, so erasing
+    the source of any member cancels a pending digest."""
+    kept: list[_Due] = []
+    per_member: list[list[EvidenceRef]] = []
+    for item in due:
+        usable: list[EvidenceRef] = []
+        gone = False
+        for ref in item.obligation.evidence:
+            verdict = _source_gone(store, ctx, ref)
+            if verdict:
+                gone = True
+                break
+            if verdict is False:
+                usable.append(ref)
+        if gone:
+            finish(item.job, ("suppressed_stale", JobState.SUCCEEDED))
+            continue
+        kept.append(item)
+        per_member.append(usable)
+    cited: dict[tuple[str, str], EvidenceRef] = {}
+    for depth in range(max((len(refs) for refs in per_member), default=0)):
+        for refs in per_member:
+            if depth < len(refs) and len(cited) < MAX_CITED:
+                cited.setdefault((refs[depth].source_event_id, refs[depth].revision), refs[depth])
+    return kept, list(cited.values())
+
+
+def _record_members(
+    store: Store, ctx: TrustedContext, now: datetime, ordered: list[_Due], digest_key: str
+) -> None:
+    """Write, before the digest is proposed, which digest each job is part of. A later pass reads
+    it to keep a reminder that went out in that digest from going out in another."""
+    with store.writer.transaction() as conn:
+        for item in ordered:
+            conn.execute(
+                "INSERT OR IGNORE INTO owner_command_receipts (owner_id, message_key, recorded_at)"
+                " VALUES (?, ?, ?)",
+                (ctx.owner_id, f"{_MEMBER}{item.job.dedupe_key}\x1f{digest_key}", to_text(now)),
+            )
+
+
+def _send_digest(
+    ctx: TrustedContext,
+    store: Store,
+    actions: ActionService,
+    outbox: Outbox,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    due: list[_Due],
+    cited: list[EvidenceRef],
+) -> _Outcome:
+    """The reminders that came due together, as one message.
+
+    The lines and the intent key come from the jobs alone (their time written with its date, not
+    relative to today), so replaying the same set after a crash finds the same action and sends
+    nothing twice. The notice is not pinned to one obligation: it stands for several."""
+    ordered = sorted(due, key=lambda item: (item.job.run_at, item.job.job_id))
+    text = render_reminder_digest(
+        [digest_item(item.obligation, was_due_forms(item.job.run_at)[2]) for item in ordered]
+    )
+    key = stable_key("reminder_digest", ctx.owner_id, *(i.job.dedupe_key for i in ordered))
+    _record_members(store, ctx, clock.now(), ordered, key)
+    return _send_notice(
+        ctx,
+        actions,
+        outbox,
+        adapter,
+        clock.now(),
+        texts=[text],
+        intent_key=f"reminder_digest:{key}",
+        pin=None,
+        template=REMINDER_DIGEST_TEMPLATE,
+        evidence=tuple(cited),
+    )
+
+
+def _send_notice(
+    ctx: TrustedContext,
+    actions: ActionService,
+    outbox: Outbox,
+    adapter: OwnerChannelAdapter,
+    now: datetime,
+    *,
+    texts: list[str],
+    intent_key: str,
+    pin: Obligation | None,
+    template: str = "reminder",
+    evidence: tuple[EvidenceRef, ...] = (),
+) -> _Outcome:
+    """Propose the notice under `intent_key` and dispatch it, then say what became of it.
+
+    `texts` are the wordings of one reminder, preferred first. Only a conflict (`ambiguous`:
+    the same intent exists with other content) moves on to the next one."""
+    proposed: ProposedAction | None = None
+    result: DispatchResult | None = None
+    for index, text in enumerate(texts):
+        payload = notify_owner_payload(
+            ctx.owner_id,
+            target=adapter.chat_id,
+            text=text,
+            template=template,
+            obligation_id=None if pin is None else pin.obligation_id,
+            obligation_revision=None if pin is None else pin.revision,
+        )
+        try:
+            # The notice acts on the owner's control connection: pausing or revoking it cancels
+            # this reminder instead of sending it later (migration 020).
+            proposed = actions.propose(
+                ctx,
+                payload,
+                intent_key=intent_key,
+                evidence=evidence,
+                now=now,
+                target_connection_id=ConnectionId(adapter.connection_id),
+            )
+            if proposed.state is ActionState.READY:
+                result = outbox.dispatch(ctx, proposed.proposal.action_id, adapter, now)
+            elif proposed.state is ActionState.KNOWN_NOT_SENT:
+                result = outbox.retry_known_not_sent(ctx, proposed.proposal.action_id, adapter, now)
+        except PaError as exc:
+            if exc.category is ErrorCategory.AMBIGUOUS and index + 1 < len(texts):
+                continue
+            return _refused(exc)
+        break
+    if proposed is None:  # unreachable: the loop either proposes or returns
+        return "failed", JobState.FAILED
+
+    if result is None:
+        # Already confirmed, in flight or unresolved: nothing to send from here.
+        confirmed = proposed.state is ActionState.CONFIRMED
+        return ("already_handled" if confirmed else "unknown"), JobState.SUCCEEDED
+    if result.outcome is DispatchOutcome.CONFIRMED:
+        return "delivered", JobState.SUCCEEDED
+    if result.outcome is DispatchOutcome.UNKNOWN:
+        return "unknown", JobState.SUCCEEDED
+    if result.attempt >= MAX_ATTEMPTS:
+        return "failed", JobState.FAILED
+    # Provably unsent: leave the lease to expire, then the gateway retries.
+    return "known_not_sent", None
+
+
+def _refused(exc: PaError) -> _Outcome:
+    """What a typed gateway error means for the reminder; an unexpected one is raised again."""
+    if exc.category in {ErrorCategory.STALE_REVISION, ErrorCategory.APPROVAL_EXPIRED}:
+        return "suppressed_stale", JobState.SUCCEEDED
+    if exc.category is ErrorCategory.VERIFIER_FAILED:
+        return "verifier_failed", JobState.SUCCEEDED
+    if exc.category is ErrorCategory.AMBIGUOUS:
+        # Same intent and payload, but the stored action has no target or another one (an
+        # action from before migration 020). Linking would spend consent for one connection on
+        # another and a second action would duplicate the reminder, so nothing is proposed.
+        # Deferred, not failed and not closed: a pending legacy action expires within its
+        # lifetime (24 hours), after which the next pass proposes a targeted one and the
+        # reminder is sent once; closing the job now could lose a reminder whose legacy action
+        # was never dispatched.
+        return "ambiguous", None
+    if exc.category in {ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.KNOWN_NOT_SENT}:
+        # The connection changed after the check above, or its target is held by recovery:
+        # nothing was sent and the action keeps its state. Same deferral.
+        return "deferred", None
+    raise exc

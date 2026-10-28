@@ -259,7 +259,7 @@ class SitesService:
                 pending.host,
                 0,
                 0,
-                f"Registered {pending.host}. John reads it on the next refresh and answers "
+                f"Registered {pending.host}. John AI reads it on the next refresh and answers "
                 "from it, citing the site.",
             )
         report = self._registry.remove(caller.ctx, pending.host)
@@ -288,7 +288,7 @@ class SitesService:
         sites = self.stats(caller)
         if not sites:
             return (
-                "No trusted sites are registered, so John uses no web pages. "
+                "No trusted sites are registered, so John AI uses no web pages. "
                 "Add one with /sites add <url>."
             )
         lines = [f"Trusted sites ({len(sites)}):"]

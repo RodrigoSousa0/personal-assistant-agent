@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pa.channel.commands import NOT_FOUND_TEXT
 from pa.cli import voice
 from pa.cli.render import Marker
 from pa.cli.session import LineEditing, history_allowed
@@ -55,7 +56,7 @@ ACT = "act_5d19e0aaaaaaaaaaaaaaaaaaaaaaaaaa"  # pragma: allowlist secret
         ),
         (
             "why",
-            "Obligation not found.",
+            NOT_FOUND_TEXT,
             Marker.FAILED,
             "No task with that ID.",
             "`/tasks` lists yours.",
@@ -204,6 +205,7 @@ def test_the_command_table_is_consistent() -> None:
         "accept",
         "dismiss",
         "done",
+        "snooze",
         "approve",
         "deny",
         "reissue",
