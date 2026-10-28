@@ -47,12 +47,12 @@ from pa.connectors.google_auth import (
     READ_SCOPES,
     REFRESH_TOKEN_KEY,
     TOKEN_URL,
-    _client_credentials,
-    _parse_token_reply,
-    _scopes_of,
-    _token_failure,
     calendar_writes_granted,
+    client_credentials,
     map_http_error,
+    parse_token_reply,
+    scopes_of,
+    token_failure,
 )
 from pa.core.clock import Clock, SystemClock
 from pa.core.models import ActionPayload, CapabilityId
@@ -65,8 +65,8 @@ _TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 _EXPIRY_MARGIN = timedelta(seconds=60)
 # What the owner is told when no write scope is stored (also what `pa doctor` will say).
 NO_WRITE_SCOPE_REPLY = (
-    "I cannot change your calendar yet: the Google consent does not include calendar changes. "
-    "Run `pa google consent` on the computer where I run to grant it."
+    "John AI cannot change your calendar yet: the Google consent does not include calendar "
+    "changes. Run `pa google consent` on the computer where John AI runs to grant it."
 )
 # Failures before a connection existed: nothing reached Google.
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
@@ -141,7 +141,7 @@ class SyncGoogleTokens:
             self._expires_at = None
 
     def _write_scope_check(self) -> None:
-        stored = _scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or set()
+        stored = scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or set()
         # What the last refresh stated wins over the stored copy, but only for the same refresh
         # token; a new consent replaces both.
         current = self._granted if self._granted is not None else stored
@@ -165,7 +165,7 @@ class SyncGoogleTokens:
                 and now + _EXPIRY_MARGIN < self._expires_at
             ):
                 return self._token
-            client_id, client_secret = _client_credentials(self._store)
+            client_id, client_secret = client_credentials(self._store)
             try:
                 response = self._client.post(
                     TOKEN_URL,
@@ -182,9 +182,9 @@ class SyncGoogleTokens:
                     f"google token endpoint request failed ({type(exc).__name__})",
                 ) from None
             if response.status_code != 200:
-                raise _token_failure(response, refreshing=True)
-            reply = _parse_token_reply(response)
-            granted = _scopes_of(reply.scope)
+                raise token_failure(response, refreshing=True)
+            reply = parse_token_reply(response)
+            granted = scopes_of(reply.scope)
             if granted is not None:
                 if granted - set(GOOGLE_SCOPES) or set(READ_SCOPES) - granted:
                     raise PaError(
@@ -510,7 +510,7 @@ def configure_calendar_writer(
 
     None is the whole answer for "writes are off": nothing is proposed against a calendar that
     cannot be written, and the owner is told `NO_WRITE_SCOPE_REPLY`."""
-    granted = _scopes_of(store.get(GRANTED_SCOPES_KEY)) or set()
+    granted = scopes_of(store.get(GRANTED_SCOPES_KEY)) or set()
     if not calendar_writes_granted(granted):
         return None
     tokens = SyncGoogleTokens(store, client, clock=clock)

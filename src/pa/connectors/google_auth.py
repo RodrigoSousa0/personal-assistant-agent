@@ -191,7 +191,7 @@ def calendar_writes_granted(scopes: Iterable[str]) -> bool:
     return CALENDAR_EVENTS_SCOPE in set(scopes)
 
 
-def _scopes_of(value: object) -> set[str] | None:
+def scopes_of(value: object) -> set[str] | None:
     return set(value.split()) if isinstance(value, str) and value.strip() else None
 
 
@@ -258,7 +258,7 @@ def client_id_fragment(client_id: str) -> str:
     return own[-6:]
 
 
-def _client_credentials(store: SecretStore) -> tuple[str, str]:
+def client_credentials(store: SecretStore) -> tuple[str, str]:
     client_id, client_secret = store.get(CLIENT_ID_KEY), store.get(CLIENT_SECRET_KEY)
     if not client_id or not client_secret:
         raise PaError(
@@ -282,7 +282,7 @@ class _TokenReply:
         return "_TokenReply(...)"
 
 
-def _parse_token_reply(response: httpx.Response) -> _TokenReply:
+def parse_token_reply(response: httpx.Response) -> _TokenReply:
     try:
         body = _object(response.json())
         if body is None:
@@ -306,7 +306,7 @@ def _parse_token_reply(response: httpx.Response) -> _TokenReply:
         ) from None
 
 
-def _token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
+def token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
     status = response.status_code
     if status == 429:
         return PaError(ErrorCategory.RATE_LIMITED, "token endpoint rate limit (HTTP 429)")
@@ -367,7 +367,7 @@ class GoogleTokenSource:
         """The granted scopes: from the last refresh, else what consent stored."""
         if self._scopes is not None:
             return self._scopes
-        return frozenset(_scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or ())
+        return frozenset(scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or ())
 
     def _forget_grant(self) -> None:
         self.invalidate()
@@ -385,7 +385,7 @@ class GoogleTokenSource:
         now = self._clock.now()
         if self._token and self._expires_at and now + _EXPIRY_MARGIN < self._expires_at:
             return self._token
-        client_id, client_secret = _client_credentials(self._store)
+        client_id, client_secret = client_credentials(self._store)
         refresh = self._store.get(REFRESH_TOKEN_KEY)
         if not refresh:
             raise PaError(
@@ -404,9 +404,9 @@ class GoogleTokenSource:
             },
         )
         if response.status_code != 200:
-            raise _token_failure(response, refreshing=True)
-        reply = _parse_token_reply(response)
-        granted = _scopes_of(reply.scope)
+            raise token_failure(response, refreshing=True)
+        reply = parse_token_reply(response)
+        granted = scopes_of(reply.scope)
         # A refresh reply may omit `scope`. Then the grant verified at consent is the best
         # evidence there is, so `scopes` keeps returning the stored value.
         if granted is not None:
@@ -582,7 +582,7 @@ async def run_consent(
     after the new account has been verified, so a consent that fails changes nothing.
     """
     clock = clock or SystemClock()
-    client_id, client_secret = _client_credentials(store)
+    client_id, client_secret = client_credentials(store)
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(32)
     server = _CallbackServer(state)
@@ -625,9 +625,9 @@ async def run_consent(
             },
         )
     if response.status_code != 200:
-        raise _token_failure(response, refreshing=False)
-    reply = _parse_token_reply(response)
-    granted = _scopes_of(reply.scope)
+        raise token_failure(response, refreshing=False)
+    reply = parse_token_reply(response)
+    granted = scopes_of(reply.scope)
     if granted is None:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED, "token reply does not state the granted scopes"
