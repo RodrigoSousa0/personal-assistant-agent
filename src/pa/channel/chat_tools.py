@@ -59,7 +59,7 @@ from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.calendar_write import NO_WRITE_SCOPE_REPLY, NO_WRITE_SCOPE_REPLY_PT
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId
-from pa.core.models import ConnectionState, EpisodeBudget, TrustedContext
+from pa.core.models import ConnectionState, EpisodeBudget, SkillVersion, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
@@ -73,6 +73,7 @@ from pa.memory.temporal_resolve import (
     due_window,
     resolve_time,
 )
+from pa.skills.chat import load_builtin_skills, shipped_content_hash
 from pa.skills.context import SkillContext
 from pa.skills.registry import SkillRegistry
 
@@ -287,6 +288,7 @@ class ChatTools:
         calendar_provider: str = CALENDAR_PROVIDER,
     ) -> None:
         self._calendar_provider = calendar_provider
+        self._shipped = {skill.name: skill for skill in load_builtin_skills()}
         self._store = store
         self._clock = clock
         self._nl = nl
@@ -305,30 +307,35 @@ class ChatTools:
         found: set[str] = set()
         for version in self._registry.active(ctx):
             tool = CHAT_TOOLS.get(version.manifest.name)
-            if tool is not None and version.manifest.family == CHAT_SKILL_FAMILY:
+            if tool is not None and self._is_shipped(ctx, version):
                 found |= tool.cues
         return frozenset(found)
+
+    def _is_shipped(self, ctx: TrustedContext, version: SkillVersion) -> bool:
+        """Is this stored version exactly the one John AI ships (name, version and content hash)?
+        Name, family and capability are not enough: a learned or imported version can borrow all
+        three and carry other text, and what a skill says reaches the model."""
+        shipped = self._shipped.get(version.manifest.name)
+        return (
+            shipped is not None
+            and version.manifest.family == CHAT_SKILL_FAMILY
+            and version.manifest.version == shipped.version
+            and version.content_hash == shipped_content_hash(ctx, shipped)
+        )
 
     def offer(self, ctx: TrustedContext, turn: Turn) -> ChatOffer | None:
         """The active chat skills for this message, or None when the owner has none on (then
         nothing is pinned and the classifier sees no catalog)."""
-        if not any(v.manifest.family == CHAT_SKILL_FAMILY for v in self._registry.active(ctx)):
+        if not any(self._is_shipped(ctx, v) for v in self._registry.active(ctx)):
             return None
         key = f"chat:{turn.provider_message_id or turn.seq}"
         episode = self._episodes.get_or_create_keyed(ctx, key, self._clock.now())
         pinned = self._registry.episode_skills(ctx, episode.episode_id)
         usable: dict[str, str] = {}
         for version in pinned.versions:
-            manifest = version.manifest
-            tool = CHAT_TOOLS.get(manifest.name)
-            expected = () if tool is None or tool.capability is None else (tool.capability,)
-            if (
-                tool is None
-                or manifest.family != CHAT_SKILL_FAMILY
-                or manifest.required_capabilities != expected
-            ):
-                continue  # a stored skill that is not exactly a built-in one is never offered
-            usable[manifest.name] = manifest.description
+            if not self._is_shipped(ctx, version):
+                continue  # a stored skill that is not exactly the shipped one is never offered
+            usable[version.manifest.name] = version.manifest.description
         entries = tuple(
             (summary.name, summary.description)
             for summary in pinned.context.index()
