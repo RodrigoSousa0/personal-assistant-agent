@@ -67,11 +67,16 @@ _EXPIRY_MARGIN = timedelta(seconds=60)
 # What the owner is told when no write scope is stored (also what `pa doctor` will say).
 NO_WRITE_SCOPE_REPLY = (
     "John AI cannot change your calendar yet: the Google consent does not include calendar "
-    "changes. Run `pa google consent` on the computer where John AI runs to grant it."
+    "changes. Run `john google consent` on the computer where John AI runs to grant it."
 )
 ACCOUNT_CHANGED_REPLY = (
     "John AI turned calendar changes off: the Google account is not the one it was set up "
-    "with. Run `pa google consent` to set it up again."
+    "with. Run `john google consent` to set it up again."
+)
+NO_WRITE_SCOPE_REPLY_PT = (
+    "O John AI ainda não pode alterar o teu calendário: o consentimento da Google não inclui "
+    "alterações ao calendário. Corre `john google consent` no computador onde o John AI corre "
+    "para o dar."
 )
 # Failures before a connection existed: nothing reached Google.
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
@@ -212,7 +217,7 @@ class SyncGoogleTokens:
             if not refresh:
                 raise PaError(
                     ErrorCategory.PERMISSION_DENIED,
-                    "no Google consent is stored; run pa google consent",
+                    "no Google consent is stored; run john google consent",
                 )
             now = self._clock.now()
             if (
@@ -246,7 +251,8 @@ class SyncGoogleTokens:
                 if granted - ACCEPTED_SCOPES or set(READ_SCOPES) - granted:
                     raise PaError(
                         ErrorCategory.PERMISSION_DENIED,
-                        "the Google grant is not the one that was asked for; run pa google consent",
+                        "the Google grant is not the one that was asked for; "
+                        "run john google consent",
                     )
                 self._granted = frozenset(granted)
                 self._write_scope_check()

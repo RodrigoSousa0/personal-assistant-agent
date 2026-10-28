@@ -27,6 +27,7 @@ class RoleName(StrEnum):
     ASK = "ask"
     ASK_PROFILE = "ask_profile"
     INTENT = "intent"
+    TOOL_SLOTS = "tool_slots"
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,14 +119,34 @@ ASK_PROFILE = RoleCard(
 INTENT = RoleCard(
     role=RoleName.INTENT,
     purpose="Tool-free classification of what the owner's own message asks John to do (D4.12).",
-    prompt_version="intent-v1",
+    prompt_version="intent-v2",
     thinking=False,
     max_output_tokens=256,  # a flat record of nine short fields
     request_limit=1,  # one call; a bad answer is never repaired, the message goes on to `ask`
     tool_calls_limit=0,
 )
+TOOL_SLOTS = RoleCard(
+    role=RoleName.TOOL_SLOTS,
+    purpose="Tool-free filling of the text slots of one chat tool from the owner's message, "
+    "following one pinned built-in procedure (D4.15).",
+    prompt_version="tool-slots-v1",
+    thinking=False,
+    max_output_tokens=256,  # a flat record of at most five short fields
+    request_limit=1,  # one call; a bad answer is never repaired, the owner is asked instead
+    tool_calls_limit=0,
+)
 
 ROLE_CARDS: dict[RoleName, RoleCard] = {
     card.role: card
-    for card in (TRIAGE, ORCHESTRATOR, SPECIALIST, SKILL_AUTHOR, LABELLER, ASK, ASK_PROFILE, INTENT)
+    for card in (
+        TRIAGE,
+        ORCHESTRATOR,
+        SPECIALIST,
+        SKILL_AUTHOR,
+        LABELLER,
+        ASK,
+        ASK_PROFILE,
+        INTENT,
+        TOOL_SLOTS,
+    )
 }

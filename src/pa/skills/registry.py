@@ -52,6 +52,18 @@ MAX_REPORT_BYTES = 65_536
 MAX_REASON_CHARS = 200
 MAX_DESCRIPTION_BYTES = 1_024  # SkillContext refuses a longer description for every episode
 
+# The channels an owner types a command on: only these can give the consent an action-bearing
+# skill needs (the worker acts on nobody's approval).
+_CONSENTING_CHANNELS = frozenset({TrustedChannel.OWNER_CHAT, TrustedChannel.CLI})
+
+
+def _may_consent(ctx: TrustedContext) -> bool:
+    """An owner channel, as `require_owner_channel` reads it (fixture mode stands in for one)."""
+    return ctx.channel in _CONSENTING_CHANNELS or (
+        ctx.channel is TrustedChannel.FIXTURE and ctx.mode is RuntimeMode.FIXTURE
+    )
+
+
 _TRUSTED_CHANNELS = frozenset(
     {TrustedChannel.WORKER, TrustedChannel.OWNER_CHAT, TrustedChannel.CLI, TrustedChannel.FIXTURE}
 )
@@ -321,6 +333,20 @@ class SkillRegistry:
             ).fetchall()
         return tuple(version_from_row(row) for row in rows)
 
+    def passed_report_id(self, ctx: TrustedContext, name: str, version: str) -> str | None:
+        """The newest passed report for this exact stored version, or None."""
+        require_trusted(ctx)
+        with self.store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT r.report_id FROM skill_validation_reports r JOIN skill_versions v"
+                " ON v.owner_id = r.owner_id AND v.name = r.name AND v.version = r.version"
+                " AND v.content_hash = r.content_hash"
+                " WHERE r.owner_id = ? AND r.name = ? AND r.version = ? AND r.passed = 1"
+                " ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1",
+                (ctx.owner_id, name, version),
+            ).fetchone()
+        return None if row is None else str(row["report_id"])
+
     def record_validation(self, ctx: TrustedContext, report: ValidationReport) -> ValidationReport:
         """Store one report for an exact candidate and move it to validated or rejected.
 
@@ -447,14 +473,20 @@ class SkillRegistry:
         expected_active_version: str | None,
         expected_catalog_revision: int,
         reason: str,
+        owner_consent: bool = False,
     ) -> ActivationReceipt:
+        """Point the skill at one validated version.
+
+        `owner_consent` is what an action-bearing version (one that names a capability) needs:
+        the owner's own command from an owner channel, which the caller passes only after the
+        owner typed it. The worker never has it, and nothing a model returns can set it."""
         require_trusted(ctx)
         _check_reason(reason)
         with self.store.writer.transaction() as conn:
             _require_development_in(conn, ctx)
             _require_activation_authority_in(conn, ctx)
             row = _validated_row(conn, ctx, name, version)
-            _require_activatable(row)
+            _require_activatable(row, ctx, owner_consent=owner_consent)
             _require_passed_report(conn, ctx, row, report_id)
             current = _pointer_version(conn, ctx.owner_id, name)
             if current != expected_active_version:
@@ -517,7 +549,7 @@ class SkillRegistry:
             _require_development_in(conn, ctx)
             _require_activation_authority_in(conn, ctx)
             row = _validated_row(conn, ctx, name, to_version)
-            _require_activatable(row)
+            _require_activatable(row, ctx, owner_consent=False)
             report = conn.execute(
                 "SELECT report_id FROM skill_validation_reports WHERE owner_id = ? AND name = ?"
                 " AND version = ? AND content_hash = ? AND passed = 1"
@@ -795,7 +827,7 @@ def _validated_row(
     return row
 
 
-def _require_activatable(row: sqlite3.Row) -> None:
+def _require_activatable(row: sqlite3.Row, ctx: TrustedContext, *, owner_consent: bool) -> None:
     if row["state"] != SkillVersionState.VALIDATED.value or row["body"] is None:
         raise PaError(ErrorCategory.PERMISSION_DENIED, "only a validated version can be active")
     manifest = version_from_row(row).manifest
@@ -804,10 +836,14 @@ def _require_activatable(row: sqlite3.Row) -> None:
             ErrorCategory.PERMISSION_DENIED,
             "an imported blueprint is not the owner's own version and cannot be activated",
         )
-    if is_effect_bearing(manifest.required_capabilities):
+    if is_effect_bearing(manifest.required_capabilities) and not (
+        owner_consent and _may_consent(ctx)
+    ):
+        # Plan 3.6: an action-bearing procedure is switched on by the owner's own command from
+        # their own channel, never by the worker, by a learning path or by anything a model said.
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            "action-bearing activation needs owner consent, not available in this slice",
+            "action-bearing activation needs the owner's own consent",
         )
 
 
