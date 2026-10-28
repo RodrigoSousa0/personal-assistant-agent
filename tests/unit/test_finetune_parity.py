@@ -134,7 +134,7 @@ def test_prompt_is_the_applications_triage_prompt_and_the_dataset_version_is_kno
     # dataset's instructions and unflagged user turns are byte-identical (the next test), so its
     # own label stays v1.1 until the dataset is regenerated; this pins the pair so that a
     # further prompt change cannot pass unnoticed.
-    assert (ds.PROMPT_VERSION, PROMPT_VERSION) == ("triage-v1.1", "triage-v1.2")
+    assert (ds.PROMPT_VERSION, PROMPT_VERSION) == ("triage-v1.3", "triage-v1.3")
 
 
 def test_every_user_turn_is_what_the_application_would_render(dataset: Any) -> None:

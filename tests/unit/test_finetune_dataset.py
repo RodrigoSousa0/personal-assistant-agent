@@ -58,13 +58,14 @@ def test_same_seed_gives_identical_bytes_and_other_seed_differs(tmp_path: Path) 
 
 def test_default_seed_output_is_pinned() -> None:
     """A template or label edit changes these hashes. Update them on purpose, with Andrei's
-    label review, never to make the test pass."""
+    label review, never to make the test pass. 28 Oct: train and checks.inputs moved with the
+    `triage-v1.3` system prompt; the labels file is unchanged."""
     files = ds.render_files(ds.build_dataset())
     assert {n: ds.sha256_hex(files[n]) for n in ds.HASHED_FILES} == {
         # pragma: allowlist nextline secret
-        "train.jsonl": "e17f8158be205b90bd0033d6a6f92ffd7610f1f90efc23111206bfc7b042f9b5",
+        "train.jsonl": "6acfced841f7ea2804d2c9ab40bbe854d04415a4d148d0bcf778d915df98310a",
         # pragma: allowlist nextline secret
-        "checks.inputs.jsonl": "2a2e96cb3a9870fcce01b07a2e2a113598bcc39b661615b4f3442091ab904f66",
+        "checks.inputs.jsonl": "c647362d88379e7eb5a27367768566bb160ac77fd30dbf9c6546fe6b516910b3",
         # pragma: allowlist nextline secret
         "checks.labels.jsonl": "a970e9c6243f748e7888aabd378dcc671d83f20539f02700be218bd56d4d94d9",
     }
