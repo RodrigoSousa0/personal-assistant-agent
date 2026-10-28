@@ -35,7 +35,7 @@ ACT = "act_5d19e0aaaaaaaaaaaaaaaaaaaaaaaaaa"  # pragma: allowlist secret
             "dismiss",
             f"Dismissed {OBL}; it will not be tracked.",
             Marker.DONE,
-            f"Dismissed {OBL}. John will not track it.",
+            f"Dismissed {OBL}. John AI will not track it.",
             None,
         ),
         (
@@ -77,7 +77,7 @@ ACT = "act_5d19e0aaaaaaaaaaaaaaaaaaaaaaaaaa"  # pragma: allowlist secret
             "deny",
             f"Denied {ACT}; it will not be proposed again unchanged.",
             Marker.DONE,
-            f"Refused {ACT}. John will not propose it again unchanged.",
+            f"Refused {ACT}. John AI will not propose it again unchanged.",
             None,
         ),
     ],
@@ -96,11 +96,11 @@ def test_connection_replies_use_the_friendly_source_name() -> None:
         "batches abandoned.",
         source_label="Gmail",
     )
-    assert paused.text == "Paused Gmail. John stops reading it and drops its queued work."
+    assert paused.text == "Paused Gmail. John AI stops reading it and drops its queued work."
     assert paused.fix == "`/resume gmail` starts it again."
     assert voice.reword_reply(
         "resume", "Resumed con_gmail; generation 4.", source_label="Gmail"
-    ).text == ("Resumed Gmail. John reads it again.")
+    ).text == ("Resumed Gmail. John AI reads it again.")
     already = voice.reword_reply(
         "pause",
         "con_gmail is already paused; nothing changed (generation 3).",
@@ -147,7 +147,7 @@ def test_connection_replies_use_the_friendly_source_name() -> None:
             "pause",
             "invalid_input",
             "unknown connection",
-            "John does not know that source.",
+            "John AI does not know that source.",
             "`/status` lists your sources.",
         ),
         (

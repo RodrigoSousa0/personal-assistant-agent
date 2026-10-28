@@ -158,7 +158,7 @@ def test_scripted_status_tasks_accept_quit_equals_the_telegram_path(
     assert code == 0, out
     assert state_of(db, proposed) == ObligationState.ACTIVE.value
     assert "Accepted" in out and "It is now one of your tasks." in out
-    assert "John AI" in out and "Proposed by John" in out and "Runtime" in out
+    assert "John AI" in out and "Proposed by John AI" in out and "Runtime" in out
 
     # The same decision through the chat's router and handler on a second, identical world.
     (tmp_path / "b").mkdir()
@@ -189,7 +189,7 @@ def test_owner_identity_is_never_taken_from_the_text(db: World, tmp_path: Path) 
     assert state_of(db, theirs) == ObligationState.PROPOSED.value
     assert state_of(db, mine) == ObligationState.PROPOSED.value
     assert "No task with that ID." in out
-    assert out.count("John can answer questions once Telegram is set up.") == 2
+    assert out.count("John AI can answer questions once Telegram is set up.") == 2
 
 
 def test_titles_with_markup_and_escapes_print_literally(db: World, tmp_path: Path) -> None:
@@ -231,10 +231,10 @@ def test_command_typos_prefixes_and_free_text(db: World, tmp_path: Path) -> None
     )
     assert "! Unknown command /taks. Did you mean /tasks?" in out
     assert "! Unknown command /foo. /help lists the commands." in out
-    assert "Proposed by John" in out  # /ta ran /tasks
+    assert "Proposed by John AI" in out  # /ta ran /tasks
     assert state_of(db, proposed) == ObligationState.PROPOSED.value  # /acc is not /accept
     assert "Did you mean /accept?" in out
-    assert "John can answer questions once Telegram is set up." in out
+    assert "John AI can answer questions once Telegram is set up." in out
 
 
 def test_free_text_goes_to_ask_when_provided(db: World, tmp_path: Path) -> None:
@@ -323,10 +323,10 @@ def test_pause_and_resume_a_source_by_name(db: World, tmp_path: Path) -> None:
     _, out, _ = converse(
         db, tmp_path, "/pause gmail", "/pause gmail", "/resume gmail", "/pause nope", "/quit"
     )
-    assert "Paused Gmail. John stops reading it and drops its queued work." in out
+    assert "Paused Gmail. John AI stops reading it and drops its queued work." in out
     assert "Gmail is already paused. Nothing changed." in out
-    assert "Resumed Gmail. John reads it again." in out
-    assert "John does not know that source." in out
+    assert "Resumed Gmail. John AI reads it again." in out
+    assert "John AI does not know that source." in out
 
 
 def test_ctrl_c_and_ctrl_d_leave_cleanly(db: World, tmp_path: Path) -> None:
@@ -391,7 +391,7 @@ def test_status_banner_and_logs_carry_no_title_body_or_token(db: World, tmp_path
 
 
 def test_inside_the_session_every_pointer_is_a_slash_command(db: World, tmp_path: Path) -> None:
-    """The owner is already in John: `/status` and `/tasks` never tell them to run `john tasks`."""
+    """Already inside John AI: `/status` and `/tasks` never tell the owner to run `john tasks`."""
     for n in range(1, 13):
         seed_proposed(db, n, f"Return book {n}")
     _, out, _ = converse(db, tmp_path, "/status", "/tasks", "/quit")

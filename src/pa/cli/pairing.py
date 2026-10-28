@@ -164,8 +164,8 @@ def pairing_approve(
         return 0
     if bound is not None and not replace:
         ui.error(
-            t("John is already paired with ", (mask_id(bound, ui.glyphs), Role.ID), "."),
-            "Approving another account would change who controls John.",
+            t("John AI is already paired with ", (mask_id(bound, ui.glyphs), Role.ID), "."),
+            "Approving another account would change who controls John AI.",
             ui.fix_copy(f"To replace it: `john pairing approve {request.code} --replace`"),
         )
         return 1
@@ -186,11 +186,11 @@ def pairing_approve(
     except PaError as exc:
         category = exc.category.value
         if category == "source_unavailable":
-            what, do = "John could not reach the secret store.", "`john doctor` checks it."
+            what, do = "John AI could not reach the secret store.", "`john doctor` checks it."
         else:
             what, do = ERROR_COPY.get(category, ERROR_COPY["permission_denied"])
         ui.error(f"The pairing was not saved. {what}", None, ui.fix_copy(do), category=category)
         return 1
-    ui.note(Marker.DONE, "Paired. ", (masked, Role.ID), " can now control John from Telegram.")
+    ui.note(Marker.DONE, "Paired. ", (masked, Role.ID), " can now control John AI from Telegram.")
     ui.fix(ui.fix_copy(f"Send `/status` to {_bot(backend).plain} to try it."), indent=2)
     return 0

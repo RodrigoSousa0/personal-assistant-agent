@@ -47,7 +47,7 @@ GROUP_REPLY = "Pairing works only in a private chat with me."
 
 def request_reply(code: str) -> str:
     """What the bot answers to an account that asks. The code is useful only on the computer that
-    runs John, and expires in an hour."""
+    runs John AI, and expires in an hour."""
     return (
         f"Your pairing code is {code}. The owner approves it on the computer that runs John AI. "
         "It expires in 1 hour."

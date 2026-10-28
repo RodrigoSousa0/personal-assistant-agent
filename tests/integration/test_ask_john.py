@@ -1,4 +1,4 @@
-"""D4.11 part c: Ask John end to end, offline, through the production wiring of `pa run`.
+"""D4.11 part c: Ask John AI end to end, offline, through the production wiring of `pa run`.
 
 The owner types in a fake Telegram chat; the real `TelegramChannel`, router, inbound loop,
 conversation memory, ask service, supervisor and effects path do the rest. Only the edges are
@@ -150,7 +150,7 @@ class Models:
                 for part in getattr(m, "parts", ())
                 if getattr(part, "part_kind", "") == "user-prompt"
             )
-            if system.startswith("You are John"):
+            if system.startswith("You are John AI"):
                 kind = "ask"
             elif system.startswith("You read one message"):
                 kind = "profile"
@@ -348,7 +348,7 @@ async def test_a_follow_up_uses_the_earlier_turns_of_the_conversation(
     prompts = models.of("ask")
     assert QUESTION in prompts[1] and "<recent-turns-data>" in prompts[1]
     assert "and tomorrow?" in prompts[2] and QUESTION in prompts[2]
-    # John's earlier replies are shown as such, and are not evidence.
+    # John AI's earlier replies are shown as such, and are not evidence.
     assert "earlier reply (not evidence)" in prompts[2]
     await world.close()
 
@@ -421,7 +421,7 @@ async def test_the_reply_is_never_cited_as_evidence_and_is_erased_with_its_sourc
         await say_and_wait(world, QUESTION)
         await say_and_wait(world, "and again?")
     third_prompt = models.of("ask")[1]
-    # John's reply appears as context only, with no alias a later answer could cite.
+    # John AI's reply appears as context only, with no alias a later answer could cite.
     reply_lines = [ln for ln in third_prompt.splitlines() if "earlier reply (not evidence)" in ln]
     assert reply_lines and all(not re.match(r"^E\d+ \|", ln) for ln in reply_lines)
     await world.close()

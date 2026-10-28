@@ -608,7 +608,7 @@ def test_a_set_webhook_is_removed_and_said_so(world: World) -> None:
     assert world.run() == 0, world.console.text
 
     assert world.fake.count("deleteWebhook") == 1
-    assert "A webhook would have blocked John from reading your messages" in world.console.text
+    assert "A webhook would have blocked John AI from reading your messages" in world.console.text
 
 
 def test_another_program_polling_the_bot_stops_the_setup(world: World) -> None:

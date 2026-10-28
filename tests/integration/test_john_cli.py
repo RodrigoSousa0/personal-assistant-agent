@@ -210,7 +210,7 @@ def test_the_non_interactive_list_reads_the_real_onboarding_status(tmp_path: Pat
     assert done_world.run() == 0, console.text
     ui, buffer = make_ui()
     assert run_sections(ui, done_world.status()) == 0
-    assert buffer.getvalue().endswith("✓ Everything is set up. Start John: john run\n")
+    assert buffer.getvalue().endswith("✓ Everything is set up. Start John AI: john run\n")
 
 
 # --- the presentation hooks of the guided setup (copy and summary as data) -------------------
@@ -310,7 +310,7 @@ def test_default_output_shows_no_connection_id_and_no_numeric_account(tmp_path: 
     text = console.text
     assert "conn_telegram" not in text and "numeric Telegram ID" not in text
     assert str(USER_ID) not in text
-    assert "Paired with •••••" in text and "Only this account can control John." in text
+    assert "Paired with •••••" in text and "Only this account can control John AI." in text
     assert "Mode: PERSONAL" not in text and "[done]" not in text
     assert text.startswith("John AI setup\nTakes about 3 minutes.")
     assert "✓ You are set up." in text and "Start John AI:  john run" in text

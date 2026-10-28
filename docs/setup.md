@@ -334,7 +334,7 @@ never a message or a title. Then, in your Telegram chat with the bot:
    notice never repeats the message or the task title, and it comes once per task revision. A
    later message that changes the task is a new revision and is prepared again; a repeat is not.
    Preparing is not acting: nothing is booked, sent or changed.
-7. Ask John something in plain words, for example "What time is my meeting today?" or "What do I
+7. Ask John AI something in plain words, for example "What time is my meeting today?" or "What do I
    still owe Ana?". The bot shows "typing..." and answers in one or two sentences with the
    evidence it used (`event:<id>`, `obligation:<id>`; `/why <id>` shows the source). If your data
    does not contain the answer it says so; it never guesses. Tell it something about yourself
@@ -344,23 +344,23 @@ never a message or a title. Then, in your Telegram chat with the bot:
    it. A greeting such as "hello" gets the help text. At most `PA_ASK_RATE_PER_HOUR` (default 20)
    questions an hour are answered (requests to act, below, count against the same cap); set
    `PA_TELEGRAM_MINIMAL_REPLIES=true` to receive only the evidence IDs and times.
-8. Tell John what to do in plain words, in English or Portuguese:
+8. Tell John AI what to do in plain words, in English or Portuguese:
    - "remind me to call the dentist Friday at 10" makes a task of your own with a reminder; the
-     reply names it, shows the time John understood (Brussels time, worked out from when you
+     reply names it, shows the time John AI understood (Brussels time, worked out from when you
      sent the message) and its ID. `/dismiss <id>` takes it back.
    - After `/tasks`, "accept that task", "dismiss the second one" (the second line you were
      just shown) or "mark the report as done" do what the commands `/accept`, `/dismiss` and
-     `/done <id>` do. If John cannot tell which task you mean it asks and lists the candidates.
-   - "move my 3pm to 4pm" does not move anything. John finds the event in your own calendar and
+     `/done <id>` do. If John AI cannot tell which task you mean it asks and lists the candidates.
+   - "move my 3pm to 4pm" does not move anything. John AI finds the event in your own calendar and
      replies with an approval request; the move happens only after you send the exact
-     `/approve ...` line it shows. A plain "yes" or "ok do it" approves nothing and John says so.
+     `/approve ...` line it shows. A plain "yes" or "ok do it" approves nothing and John AI says so.
    - "pause the calendar" and "resume the calendar" pause and resume that source (never the
      Telegram chat you are talking on). A correction in plain words is recorded like `/correct`.
    - Anything else ("book a flight", "send Ana a message") gets "I can't do that from chat yet".
-     If John is unsure what you meant it asks one short question and changes nothing. A message
+     If John AI is unsure what you meant it asks one short question and changes nothing. A message
      from anyone else, a forwarded or edited message, or text inside an email or a calendar title
      never starts any of this.
-   - Accept, dismiss and done cannot be taken back; John's reply says so by pointing at `/tasks`
+   - Accept, dismiss and done cannot be taken back; John AI's reply says so by pointing at `/tasks`
      for the new state. It acts on a lone candidate only when you point at it ("that task",
      "it"), and it asks when its last reply named several tasks.
    - The titles of tasks you create this way are kept in the task and in its owner-command
@@ -413,7 +413,7 @@ uv run john new
 uv run john forget chat
 ```
 
-In the session, plain words go to the same "ask John" path as Telegram (a spinner shows while it
+In the session, plain words go to the same "ask John AI" path as Telegram (a spinner shows while it
 thinks); `/new` and `/forget chat` work as in the chat, except that `/forget chat` asks yes or no
 (`john forget chat --yes` skips the question) where the chat asks for the exact `/forget chat
 confirm` line. An action that changes something outside the assistant still needs the exact

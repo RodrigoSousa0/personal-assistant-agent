@@ -2,7 +2,7 @@
 
 The world is D4.11's own: the production wiring of `pa run` (`_runtime_parts`) over a fake Bot API,
 a scripted `FunctionModel` that records every request, a virtual clock and a seeded calendar. The
-Telegram half runs through the real supervisor; the John half runs through `CliAsk` and the
+Telegram half runs through the real supervisor; the John AI half runs through `CliAsk` and the
 session, over the same database and the same scripted model. Everything is synthetic.
 """
 
@@ -109,7 +109,7 @@ def _deps(world: World, store: Store) -> AskDeps:
 
 
 @pytest.fixture
-def cli_of(prepared: Prepared) -> Any:  # noqa: F811  (the fixture of the Ask John tests)
+def cli_of(prepared: Prepared) -> Any:  # noqa: F811  (the fixture of the Ask John AI tests)
     made: list[Cli] = []
 
     def make(models: Models, *, per_hour: int | None = None, **settings: Any) -> tuple[Cli, World]:

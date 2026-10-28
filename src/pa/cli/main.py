@@ -242,7 +242,7 @@ def run_first_run(
     tty: bool,
     read: Callable[[str], str],
 ) -> tuple[int, bool]:
-    """John is not set up. Draw the card; at a terminal a bare `john` asks whether to set up now.
+    """John AI is not set up. Draw the card; at a terminal a bare `john` asks whether to set up now.
     Returns (exit code, whether to run `john onboard` now). Bare `john` only guides (exit 0);
     any verb that needs setup exits 1."""
     screens.draw_not_set_up(ui)

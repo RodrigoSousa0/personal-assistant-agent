@@ -111,11 +111,12 @@ _NORMAL = re.compile(r"[^\w\s]", re.UNICODE)
 _GREETING = {
     "hello", "hi", "hey", "hiya", "yo", "good morning", "good afternoon", "good evening",
     "ola", "oi", "bom dia", "boa tarde", "boa noite", "ola john", "hello john", "hi john",
-    "hey john", "oi john",
+    "hey john", "oi john", "hello john ai", "hi john ai", "hey john ai", "oi john ai",
 }  # fmt: skip
 _THANKS = {
-    "thanks", "thank you", "thanks john", "thank you john", "thx", "cheers", "obrigado",
-    "obrigada", "obrigado john", "obrigada john", "valeu", "muito obrigado", "muito obrigada",
+    "thanks", "thank you", "thanks john", "thank you john", "thanks john ai", "thx", "cheers",
+    "obrigado", "obrigada", "obrigado john", "obrigada john", "valeu", "muito obrigado",
+    "muito obrigada",
 }  # fmt: skip
 _BYE = {"bye", "goodbye", "see you", "good night", "tchau", "adeus", "ate logo", "ate amanha"}
 _HOW = {
@@ -125,7 +126,7 @@ _HOW = {
 
 SMALL_TALK_EN = {
     "greeting": (
-        "Hi, I'm John. Ask me about your day, your tasks or your messages, for example "
+        "Hi, I'm John AI. Ask me about your day, your tasks or your messages, for example "
         '"What time is my meeting today?". /tasks lists what is open and /status shows how '
         "things are."
     ),
@@ -135,7 +136,7 @@ SMALL_TALK_EN = {
 }
 SMALL_TALK_PT = {
     "greeting": (
-        "Olá, sou o John. Pergunta-me pelo teu dia, pelas tuas tarefas ou mensagens, por "
+        "Olá, sou o John AI. Pergunta-me pelo teu dia, pelas tuas tarefas ou mensagens, por "
         'exemplo "A que horas é a minha reunião hoje?". /tasks mostra o que está em aberto '
         "e /status mostra o estado das coisas."
     ),
@@ -239,7 +240,7 @@ _ACTION_HINTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
 
 
 def action_hint(text: str) -> str | None:
-    """The right command when the owner asks John to do something. The ask role has no effects,
+    """The right command when the owner asks John AI to do something. The ask role has no effects,
     so an instruction is answered with a fixed text and never reaches the model."""
     folded = fold(text)
     for pattern, english, portuguese in _ACTION_HINTS:

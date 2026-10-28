@@ -259,7 +259,7 @@ async def test_johns_own_earlier_reply_can_never_be_cited(w: World) -> None:
     reply = await ask_it(w, script, "and who is in it?", sent_at=NOON, recent_turns=earlier)
 
     prompt = script.prompts[0]
-    assert "John, earlier reply (not evidence)" in prompt
+    assert "John AI, earlier reply (not evidence)" in prompt
     assert "evt_chat_2" not in prompt  # the reply's own ID is not even offered
     assert reply.outcome is AskOutcome.UNRELIABLE and reply.cited_refs == ()
 
@@ -576,7 +576,7 @@ async def test_a_three_turn_follow_up_moves_from_today_to_tomorrow_to_who_is_in_
     assert r3.outcome is AskOutcome.ANSWERED and r3.cited_refs == (
         "event:evt_cal_owner_a_planning_1",
     )
-    # John's earlier replies are in the recent block as continuity only.
+    # John AI's earlier replies are in the recent block as continuity only.
     assert prompt.count("(not evidence)") == 2
 
 

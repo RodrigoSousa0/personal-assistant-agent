@@ -94,7 +94,7 @@ def test_a_finished_setup_lists_everything_done_and_exits_zero(tmp_path: Path) -
     world.console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[world_token()])  # type: ignore[assignment]
     assert world.run() == 0
     code, out = entry(world, "onboard", "--non-interactive")
-    assert code == 0 and "Everything is set up. Start John: john run" in out
+    assert code == 0 and "Everything is set up. Start John AI: john run" in out
 
 
 def world_token() -> str:

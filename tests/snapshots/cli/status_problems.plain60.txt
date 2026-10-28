@@ -3,7 +3,7 @@ John AI · personal mode · owner_demo
 ! 3 things need attention. Start with: john run
 
 Runtime
-  ○ John               not running, last seen 09:12
+  ○ John AI            not running, last seen 09:12
       → john run
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
@@ -11,7 +11,7 @@ Model
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests
-      → Nothing to do: John retries.
+      → Nothing to do: John AI retries.
   ✓ Google Calendar    last read 6 min ago
 Telegram
   ✓ @john_example_bot

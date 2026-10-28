@@ -363,12 +363,12 @@ def _runtime_row(i: StatusInputs, compact: bool) -> VRow:
     view = i.runtime
     if view.running:
         if view.updated_at is None:
-            return VRow(Marker.DONE, "John", "running", area="runtime", code="running")
+            return VRow(Marker.DONE, "John AI", "running", area="runtime", code="running")
         quiet = i.now - view.updated_at
         if i.heartbeat and quiet >= QUIET_AFTER:
             return VRow(
                 Marker.ATTENTION,
-                "John",
+                "John AI",
                 f"running, but quiet for {int(quiet.total_seconds() // 60)} min",
                 ("`john logs`",),
                 area="runtime",
@@ -376,7 +376,7 @@ def _runtime_row(i: StatusInputs, compact: bool) -> VRow:
             )
         return VRow(
             Marker.DONE,
-            "John",
+            "John AI",
             f"running, last tick {fmt_ago(view.updated_at, i.now)}",
             area="runtime",
             code="running",
@@ -384,7 +384,7 @@ def _runtime_row(i: StatusInputs, compact: bool) -> VRow:
     if view.state is None:
         return VRow(
             Marker.TODO_REQUIRED,
-            "John",
+            "John AI",
             "not running, never started",
             ("`john run`",),
             area="runtime",
@@ -395,7 +395,7 @@ def _runtime_row(i: StatusInputs, compact: bool) -> VRow:
         seen = ", last seen " + _last_seen(view.updated_at, i.now, compact)
     return VRow(
         Marker.TODO_REQUIRED,
-        "John",
+        "John AI",
         "not running" + seen,
         ("`john run`  (keep that window open)",),
         fix_compact=("`john run`",),
@@ -444,7 +444,7 @@ def _model_rows(i: StatusInputs, compact: bool) -> list[VRow]:
             VRow(
                 Marker.ATTENTION,
                 i.agent_model,
-                f"context is {probe.loaded_context}, John needs {i.num_ctx}",
+                f"context is {probe.loaded_context}, John AI needs {i.num_ctx}",
                 (create,),
                 area="model",
                 code="wrong_context",
@@ -531,9 +531,11 @@ def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> 
         )
     if source.sync_failures and source.last_failure in {"rate_limited", "source_unavailable"}:
         limited = source.last_failure == "rate_limited"
-        detail = f"{service} is limiting requests" if limited else f"John cannot reach {service}"
+        detail = f"{service} is limiting requests" if limited else f"John AI cannot reach {service}"
         retry = (
-            "Nothing to do: John retries." if compact else "Nothing to do: John retries on its own."
+            "Nothing to do: John AI retries."
+            if compact
+            else "Nothing to do: John AI retries on its own."
         )
         return VRow(
             Marker.ATTENTION,
@@ -549,7 +551,7 @@ def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> 
         return VRow(
             Marker.ATTENTION,
             name,
-            f"John could not read it{tries}",
+            f"John AI could not read it{tries}",
             ("`john logs`",),
             verbose,
             area=area,
@@ -612,7 +614,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             Marker.FAILED,
             bot,
             "another program is polling this bot",
-            ("Stop the other program (another John window, a script or a second computer).",),
+            ("Stop the other program (another John AI window, a script or a second computer).",),
             area="telegram",
             code="poll_conflict",
         )
@@ -657,7 +659,7 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
             VRow(
                 Marker.ATTENTION,
                 "Approvals",
-                f"{i.unconfirmed} sent but never confirmed (John will not retry)",
+                f"{i.unconfirmed} sent but never confirmed (John AI will not retry)",
                 (f"Check the result yourself, then run {where}",),
                 detail_compact=f"{i.unconfirmed} sent, never confirmed",
                 fix_compact=(f"Check it yourself: {where}",),
@@ -952,12 +954,12 @@ def build_banner_view(i: StatusInputs) -> BannerView:
     run = i.runtime
     if run.running:
         tick = "" if run.updated_at is None else f"last tick {fmt_ago(run.updated_at, i.now)}"
-        rows.append(BannerRow(Marker.DONE, "John is running", tick))
+        rows.append(BannerRow(Marker.DONE, "John AI is running", tick))
     else:
         rows.append(
             BannerRow(
                 Marker.TODO_REQUIRED,
-                "John is not running",
+                "John AI is not running",
                 "start it in another window: `john run`",
             )
         )

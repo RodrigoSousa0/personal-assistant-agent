@@ -2,7 +2,7 @@
 in Telegram: the one `plain_action` function, the same intent role, the same `NlActions`.
 
 The world is D4.12's own (production wiring of `pa run` over a fake Bot API and a scripted model
-that plays the classifier). The Telegram half runs through the supervisor; the John half through
+that plays the classifier). The Telegram half runs through the supervisor; the John AI half through
 `CliAsk` over the same database. Everything is synthetic.
 """
 

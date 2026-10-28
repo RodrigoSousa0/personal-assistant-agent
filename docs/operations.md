@@ -1499,7 +1499,7 @@ scripted console) prove it; it has not been run against Telegram.
   vectors (about 2.6 s per query at 50,000 messages); source time in retrieval; calibrated token
   admission; FTS integrity in `pa doctor`; the scale evaluation.
 
-## Ask John: free-text questions in the control chat (D4.11)
+## Ask John AI: free-text questions in the control chat (D4.11)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands
   are unchanged; forwarded, quoted, edited, third-party and group messages are never processed;
@@ -1532,7 +1532,7 @@ scripted console) prove it; it has not been run against Telegram.
   not stored and is not answered; otherwise the turn is dated by the transport's send time
   (clamped to now), and "today" is read against that day, not the processing day. The ask step
   also drops a stored question older than ten minutes silently.
-- **What John may write.** A time in an answer must be one the cited item shows: for a calendar
+- **What John AI may write.** A time in an answer must be one the cited item shows: for a calendar
   event or a task only the time built from its start, end or due fields counts (never a time in
   its title), for a message or something the owner said any time that text states. Times are
   read as `HH:MM`, `2 pm`, `14h30` and `14.00`; a 4-digit `1400` is not recognised (it collides
@@ -1624,7 +1624,7 @@ opens the session; every other verb is the `pa` verb of the same name.
 
 ## Plain-language actions (D4.12)
 
-The owner can tell John what to do in the control chat. The loop still only stores the message
+The owner can tell John AI what to do in the control chat. The loop still only stores the message
 (like a question, so the same hourly cap and the same redelivery protection apply); the
 supervisor's ask step then does the work, inside the question's episode (at most 8 model calls
 and 120 s, shared with the answer if the message turns out to be a question).
@@ -1637,14 +1637,14 @@ and 120 s, shared with the answer if the message turns out to be a question).
   message. (3) Code drops any phrase that is not in the message, and a missing needed field or
   an `ambiguous` flag becomes one fixed clarifying question. (4) A `question`, or an answer that
   is unusable (malformed, over the size limit, model unavailable, budget spent), goes on to the
-  ordinary ask path unchanged; its own fixed hint says what John cannot do.
+  ordinary ask path unchanged; its own fixed hint says what John AI cannot do.
 - **Times and targets are code's.** `temporal_resolve` works from the message's own send time in
   Europe/Brussels. A bare hour from 07 to 12 for a reminder ("Friday at 10") is read as that hour
   and the reply states it; any other doubt (3 without am or pm, the repeated hour on 25 October
   2026, a time already past, no time at all) is a question. Targets are the owner's own
   obligations in an allowed state, found by a typed ID, an ordinal against the last `/tasks`
-  listing (kept in memory for 30 minutes and forgotten on restart), title words, the task John's
-  last reply was about, or the one candidate; otherwise John lists the candidates by ID.
+  listing (kept in memory for 30 minutes and forgotten on restart), title words, the task John AI's
+  last reply was about, or the one candidate; otherwise John AI lists the candidates by ID.
 - **Owner-local actions run at once**, through the commands' own services: a new task is
   `ObligationService.create_owner_authored` (kind `other`, active, its reminder derived in the
   same transaction, evidence the owner's own words stored as a cancelled-triage owner-command
@@ -1667,14 +1667,14 @@ and 120 s, shared with the answer if the message turns out to be a question).
   intent are not trusted on their own: accept or dismiss needs an accept or dismiss word that
   agrees (not negated, no opposite one), an ordinal is kept only if the message says that number,
   done, a correction, pause and resume need their own words (English and Portuguese lists in
-  `agents/intent.py`). Without them John asks one question and changes nothing. An ordinal and
-  title words that name different tasks, or several tasks named by John's last replies, are a
+  `agents/intent.py`). Without them John AI asks one question and changes nothing. An ordinal and
+  title words that name different tasks, or several tasks named by John AI's last replies, are a
   question listing the IDs; a lone candidate is acted on only if the message says "that", "it",
   "esse" or the like. After dismiss and done the reply points at `/tasks` and promises no undo.
 - **Agreeing is not approving.** "yes", "ok do it", "yes please", "sim, faz isso" and the like are
   the router's AMBIGUOUS refusal, which says to send the exact `/approve` line. "approve ..."
   and "deny ..." in other words get the fixed refusal and never reach a model.
-- **Logs** carry counts only. The plan stored with John's reply holds the outcome name
+- **Logs** carry counts only. The plan stored with John AI's reply holds the outcome name
   (`created`, `decided`, `move_proposed`, `which`, `clarify_*`, `refused_*`, ...) and the number of
   model calls. A reply that names a task is dropped if that task's source is later erased.
 - **Limits.** A crash between an action and the stored reply repeats the action on the retry; the

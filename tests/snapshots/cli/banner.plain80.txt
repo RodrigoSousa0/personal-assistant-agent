@@ -1,6 +1,6 @@
 John AI · personal mode · owner_demo
 
-✓ John is running     last tick 12 s ago
+✓ John AI is running  last tick 12 s ago
 ✓ 2 open tasks        1 proposed task to review
 ! 1 approval waiting  → /inbox
 

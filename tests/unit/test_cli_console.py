@@ -371,7 +371,7 @@ def test_one_section_alone_has_no_introduction_and_demo_mode_is_not_hidden() -> 
     c.opening(Opening(mode="fixture", owner="owner_demo", done=0, total=4, full=False))
     lines = buffer.getvalue().splitlines()
     assert lines[0] == "John AI setup · demo mode · owner_demo"
-    assert "! Demo mode. John uses synthetic data and none of your accounts." in lines
+    assert "! Demo mode. John AI uses synthetic data and none of your accounts." in lines
     assert not any("Takes about" in line for line in lines)
     c2, buffer2, _ = console()
     c2.mode_set("personal")

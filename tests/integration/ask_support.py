@@ -1,4 +1,4 @@
-"""Shared synthetic world for the Ask John tests (D4.11 part a).
+"""Shared synthetic world for the Ask John AI tests (D4.11 part a).
 
 Built on the D6 world (one owner, a chat connection, an obligation) plus a calendar connection,
 calendar events with titles, messages and obligations with resolved dues. Models are scripted

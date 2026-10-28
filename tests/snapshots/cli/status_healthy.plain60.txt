@@ -3,7 +3,7 @@ John AI · personal mode · owner_demo
 ✓ Healthy. 1 thing is waiting for you: john tasks
 
 Runtime
-  ✓ John               running, last tick 12 s ago
+  ✓ John AI            running, last tick 12 s ago
 Model
   ✓ pa-qwen3.5-4b:8k   loaded, context 8192
   ✓ Search             exact words and meaning

@@ -223,7 +223,7 @@ def test_approve_asks_with_no_as_default_names_the_account_and_binds_on_yes() ->
     assert out == (
         "Bind •••••4821 as the owner of @john_example_bot?\n"
         "Only say yes if you sent this request yourself, 4 min ago.\n"
-        "✓ Paired. •••••4821 can now control John from Telegram.\n"
+        "✓ Paired. •••••4821 can now control John AI from Telegram.\n"
         "  → Send /status to @john_example_bot to try it.\n"
     )
     assert prompts == ["Approve it? [y/N]: "]
@@ -268,8 +268,8 @@ def test_a_paired_owner_blocks_another_account_without_replace() -> None:
     code, out, _ = approve(backend, "K7Q2M9")
     assert code == 1 and backend.approved == []
     assert out == (
-        "✗ John is already paired with •••••9034.\n"
-        "  Approving another account would change who controls John.\n"
+        "✗ John AI is already paired with •••••9034.\n"
+        "  Approving another account would change who controls John AI.\n"
         "  → To replace it: john pairing approve K7Q2M9 --replace\n"
     )
     code, out, _ = approve(backend, "K7Q2M9", replace=True, answers=["n"])
@@ -287,7 +287,9 @@ def test_approving_the_account_that_is_already_paired_changes_nothing() -> None:
 def test_a_storage_failure_is_a_clean_error() -> None:
     backend = FakeBackend(two_requests(), fail=True)
     code, out, _ = approve(backend, "K7Q2M9", yes=True)
-    assert code == 1 and "The pairing was not saved. John could not reach the secret store." in out
+    assert (
+        code == 1 and "The pairing was not saved. John AI could not reach the secret store." in out
+    )
     assert "→ john doctor checks it." in out and "no secret store" not in out
 
 

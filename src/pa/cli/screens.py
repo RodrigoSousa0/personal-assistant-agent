@@ -101,7 +101,7 @@ def draw_demo_block(ui: Ui, env_path: str | None) -> None:
     ui.note(
         Marker.ATTENTION,
         ("Demo mode.", Role.BOLD),
-        " John uses synthetic data and none of your accounts.",
+        " John AI uses synthetic data and none of your accounts.",
     )
     where = env_path or ".env"
     ui.fix(ui.fix_copy(f"To use your own accounts, set `PA_MODE=personal` in {where}"), indent=2)
@@ -195,7 +195,7 @@ def draw_ambiguous_command(ui: Ui, word: str, options: Sequence[str]) -> None:
 def draw_free_text(ui: Ui) -> None:
     ui.note(
         Marker.SKIPPED,
-        "John can answer questions once Telegram is set up. Until then it runs commands: ",
+        "John AI can answer questions once Telegram is set up. Until then it runs commands: ",
         ("/help", Role.CMD),
         " lists them.",
     )
@@ -220,7 +220,7 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
     now = view.now
     ids = [task.obligation_id for task in (*view.open, *view.proposed)]
     if not view.open and not view.proposed:
-        ui.line("No open tasks yet. John adds one when it notices something you need to do.")
+        ui.line("No open tasks yet. John AI adds one when it notices something you need to do.")
         return
     shown = {full: short_id(full, ids) for full in ids}
     title = "hidden" if view.titles_hidden else None
@@ -561,7 +561,7 @@ def draw_logs(ui: Ui, view: LogsView, *, follow: bool = False) -> LogLayout:
     ui.blank()
     layout = logs_layout(ui, view)
     if not view.entries:
-        ui.note(Marker.SKIPPED, "No activity yet. Start John: ", ui.cmd("run"))
+        ui.note(Marker.SKIPPED, "No activity yet. Start John AI: ", ui.cmd("run"))
         return layout
     if not ui.profile.compact:
         gap = " " * (layout.what - len("What"))
@@ -623,7 +623,7 @@ def draw_sections(ui: Ui, view: SectionsView) -> None:
             ui.cmd(*(view.first_required or "").split()),
         )
     else:
-        ui.note(Marker.DONE, "Everything is set up. Start John: ", ui.cmd("run"))
+        ui.note(Marker.DONE, "Everything is set up. Start John AI: ", ui.cmd("run"))
 
 
 def draw_not_set_up(ui: Ui) -> None:
@@ -631,12 +631,12 @@ def draw_not_set_up(ui: Ui) -> None:
     ui.blank()
     if ui.profile.compact:
         ui.para(
-            "John needs an owner name, a Telegram bot and a quick check of this computer. "
+            "John AI needs an owner name, a Telegram bot and a quick check of this computer. "
             "Setup takes about 3 minutes, and you can stop and continue.",
             indent=2,
         )
     else:
-        ui.line("John needs an owner name, a Telegram bot and a quick check of this", indent=2)
+        ui.line("John AI needs an owner name, a Telegram bot and a quick check of this", indent=2)
         ui.line("computer. Setup takes about 3 minutes, and you can stop and continue.", indent=2)
     ui.blank()
     ui.line(t("Run  ", ui.cmd("onboard")), indent=2)

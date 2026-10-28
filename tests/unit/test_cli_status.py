@@ -43,7 +43,7 @@ John AI · personal mode · owner_demo
 ✓ Healthy. 1 thing is waiting for you: john tasks
 
 Runtime
-  ✓ John               running, last tick 12 s ago
+  ✓ John AI            running, last tick 12 s ago
 Model
   ✓ pa-qwen3.5-4b:8k   loaded, context 8192
   ✓ Search             exact words and meaning
@@ -65,7 +65,7 @@ John AI · personal mode · owner_demo
 ! 3 things need attention. Start with: john run
 
 Runtime
-  ○ John               not running, last seen 09:12 today
+  ○ John AI            not running, last seen 09:12 today
       → john run  (keep that window open)
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
@@ -73,14 +73,14 @@ Model
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests (3 tries in a row)
-      → Nothing to do: John retries on its own.
+      → Nothing to do: John AI retries on its own.
   ✓ Google Calendar    last read 6 min ago
 Telegram
   ✓ @john_example_bot  paired with •••••4821, last poll 14 min ago
 Tasks
   ✓ Open               2
   ✓ Proposed tasks     none waiting
-  ! Approvals          1 sent but never confirmed (John will not retry)
+  ! Approvals          1 sent but never confirmed (John AI will not retry)
       → Check the result yourself, then run john why obl_3f2a9c
 """
 
@@ -90,7 +90,7 @@ John AI · personal mode · owner_demo
 ! 3 things need attention. Start with: john run
 
 Runtime
-  ○ John               not running, last seen 09:12
+  ○ John AI            not running, last seen 09:12
       → john run
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
@@ -98,7 +98,7 @@ Model
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests
-      → Nothing to do: John retries.
+      → Nothing to do: John AI retries.
   ✓ Google Calendar    last read 6 min ago
 Telegram
   ✓ @john_example_bot
@@ -177,7 +177,7 @@ def test_every_problem_row_has_a_fix_line() -> None:
         (dict(ollama=OllamaProbe(True, False)), "not installed", "ollama pull qwen3.5:4b"),
         (
             dict(ollama=OllamaProbe(True, True, True, 4096)),
-            "context is 4096, John needs 8192",
+            "context is 4096, John AI needs 8192",
             "ollama create pa-qwen3.5-4b:8k -f models/Modelfile",
         ),
         (
@@ -224,7 +224,7 @@ def test_source_rows_cover_the_catalogue() -> None:
     assert "Google no longer accepts the saved sign-in" in one(
         sync_failures=2, last_failure="permission_denied"
     )
-    assert "John cannot reach Google (3 tries in a row)" in one(
+    assert "John AI cannot reach Google (3 tries in a row)" in one(
         sync_failures=3, last_failure="source_unavailable"
     )
     unreadable = one(quarantined=2, oldest_gap_at=NOW - timedelta(days=3))
@@ -234,7 +234,7 @@ def test_source_rows_cover_the_catalogue() -> None:
 def test_demo_mode_adds_the_block_and_the_warning_title() -> None:
     out = render(replace(healthy_inputs(), mode="fixture", env_path="C:\\Users\\demo\\john\\.env"))
     assert out.startswith("John AI · demo mode · owner_demo\n")
-    assert "! Demo mode. John uses synthetic data and none of your accounts." in out
+    assert "! Demo mode. John AI uses synthetic data and none of your accounts." in out
     assert "→ To use your own accounts, set PA_MODE=personal in C:\\Users\\demo\\john\\.env" in out
 
 

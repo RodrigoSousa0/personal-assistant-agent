@@ -200,24 +200,28 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         )
         parser.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
 
-    accept = commands.add_parser("accept", help="keep a task John proposed")
+    accept = commands.add_parser("accept", help="keep a task John AI proposed")
     accept.add_argument("task", help="the task ID, or the first characters of it")
-    dismiss = commands.add_parser("dismiss", help="drop a task John proposed")
+    dismiss = commands.add_parser("dismiss", help="drop a task John AI proposed")
     dismiss.add_argument("task", help="the task ID, or the first characters of it")
     done = commands.add_parser("done", help="mark one of your tasks as finished")
     done.add_argument("task", help="the task ID, or the first characters of it")
-    correct = commands.add_parser("correct", help="tell John something it got wrong")
-    correct.add_argument("text", nargs="+", help="what John should know")
+    correct = commands.add_parser("correct", help="tell John AI something it got wrong")
+    correct.add_argument("text", nargs="+", help="what John AI should know")
     for name, text in (("pause", "stop reading a source"), ("resume", "read a source again")):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("source", help="gmail, calendar, or a connection ID")
         owner(sub)
-    new = commands.add_parser("new", help="start a new conversation (John keeps what it learned)")
-    forget = commands.add_parser("forget", help="erase the conversation John stored (asks first)")
+    new = commands.add_parser(
+        "new", help="start a new conversation (John AI keeps what it learned)"
+    )
+    forget = commands.add_parser(
+        "forget", help="erase the conversation John AI stored (asks first)"
+    )
     forget.add_argument("what", choices=("chat",))
     forget.add_argument("confirm", nargs="?", choices=("confirm",), help="skip the question")
     forget.add_argument("--yes", action="store_true", help="skip the question")
-    help_ = commands.add_parser("help", help="the commands John understands")
+    help_ = commands.add_parser("help", help="the commands John AI understands")
     help_.add_argument("topic", nargs="?", help="one command, for example approve")
     for sub in (accept, dismiss, done, correct, new, forget, help_):
         owner(sub)
@@ -236,7 +240,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         sub.add_argument(
             "--replace",
             action="store_true",
-            help="allow another account while John is already paired",
+            help="allow another account while John AI is already paired",
         )
         add_global_flags(sub, suppress=True)
     status = commands.choices.get("status")
@@ -700,7 +704,8 @@ def _collect_requests(
     except (TelegramApiError, PaError, OSError):
         if not quiet:
             ui.note(
-                Marker.ATTENTION, "John could not reach Telegram, so this list may be out of date."
+                Marker.ATTENTION,
+                "John AI could not reach Telegram, so this list may be out of date.",
             )
     finally:
         client.close()
@@ -776,7 +781,7 @@ def _hidden_input(prompt: str) -> str:
 def first_run_for(
     args: argparse.Namespace, settings: Settings, *, prog: str, seams: ProgramSeams | None = None
 ) -> int | None:
-    """`first_run_gate` for `john`: the John card instead of one line. None means go on."""
+    """`first_run_gate` for `john`: the John AI card instead of one line. None means go on."""
     seams = seams or ProgramSeams()
     if prog != "john":
         return first_run_gate(args, settings, print)

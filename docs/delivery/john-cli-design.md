@@ -78,7 +78,7 @@ and whenever `--ascii` or `JOHN_ASCII=1` is given. `JOHN_UNICODE=1` forces Unico
 |---|---|---|---|---|
 | done | `✓` | `+` | `ok` | Finished or healthy. "Already done" is the same marker with a muted `already done` after the title |
 | failed | `✗` | `x` | `error` | Failed or broken; always followed by a fix line |
-| attention | `!` | `!` | `warn` | Works, but you or John should look at it; also "waiting for you" |
+| attention | `!` | `!` | `warn` | Works, but you or John AI should look at it; also "waiting for you" |
 | todo | `○` | `o` | `warn` if required, `muted` if optional | Not done yet |
 | skipped | `–` | `-` | `muted` | Not checked, not needed, or stopped by choice |
 | running | spinner | `\|/-\` | `accent` | In progress (Rich spinner `dots`; `line` in ASCII) |
@@ -136,7 +136,7 @@ Heading
 - **No rules, banners or art.** The title line is the banner.
 - **Fix lines**: under a row at indent 6; under a standalone error or verdict at indent 2. `→ ` followed by one command in `cmd` style or one sentence. Several commands to
   run in order go on consecutive fix lines (see the doctor mock-up), one per line so they can be
-  copied. A self-healing problem says `→ Nothing to do: John retries on its own.`
+  copied. A self-healing problem says `→ Nothing to do: John AI retries on its own.`
 
 ### 2.5 Width rules
 
@@ -176,8 +176,10 @@ Heading
 
 - **Calm and specific.** Say what is true, with the real value (path, owner, bot name), then what to do.
   No filler ("Please note", "Successfully"), no apologies, no jokes, no exclamation marks, no emoji.
-- **Second person for the owner, "John" for the assistant, never "I" or "we".** "Open this link",
-  "John is running", "Your tasks". The tool does not talk about itself in the first person.
+- **Second person for the owner, "John AI" for the assistant, never "I" or "we".** "Open this link",
+  "John AI is running", "Your tasks". The tool does not talk about itself in the first person.
+  The product is "John AI" and this program is the "John AI CLI"; only the command is `john`, and
+  internal names (`john.accent`, `john-cli`) keep the short form because no person reads them.
 - **Active voice, present tense, short sentences** (under about 18 words). Sentence case. A fragment in
   a row has no full stop; a sentence has one.
 - **One idea per line, no walls of text.** At most three lines of prose before a prompt or a result.
@@ -192,30 +194,30 @@ Heading
 
 | User-facing word | Meaning | Internal name (only with `--verbose`) |
 |---|---|---|
-| task | Something John noticed that you need to do or follow up | obligation in an open state (`active`, `waiting_user`, `waiting_external`, `blocked`) |
-| suggestion, suggested task | A task John noticed but you have not accepted yet | obligation in `proposed` (Telegram text still says "proposed" / "invitation"; align it in a follow-up) |
+| task | Something John AI noticed that you need to do or follow up | obligation in an open state (`active`, `waiting_user`, `waiting_external`, `blocked`) |
+| suggestion, suggested task | A task John AI noticed but you have not accepted yet | obligation in `proposed` (Telegram text still says "proposed" / "invitation"; align it in a follow-up) |
 | `open`, `needs you`, `waiting`, `blocked` | Task states | `active`, `waiting_user`, `waiting_external`, `blocked` |
-| approval | An action John wants to take that needs your yes | action in `awaiting_approval` |
+| approval | An action John AI wants to take that needs your yes | action in `awaiting_approval` |
 | approval code | The one-use code and hash line that `/approve` takes | nonce + payload hash |
-| action | Something John does for you: send a message, add a calendar entry | `ActionProposal` / action |
+| action | Something John AI does for you: send a message, add a calendar entry | `ActionProposal` / action |
 | `sent`, `not sent`, `sent, never confirmed` | What happened to an approved action | `confirmed`, `known_not_sent`, `unknown` |
-| source | Something John reads: Gmail, Google Calendar (WhatsApp later). Telegram is not a source; it is "Telegram" or "your Telegram chat" | connection / provider |
+| source | Something John AI reads: Gmail, Google Calendar (WhatsApp later). Telegram is not a source; it is "Telegram" or "your Telegram chat" | connection / provider |
 | read, last read | A pass over a source | sync, last publication |
-| unreadable items | Items John could not parse and set aside | quarantined revisions |
+| unreadable items | Items John AI could not parse and set aside | quarantined revisions |
 | paused, resumed, disconnected | Source states | `paused`, `active`, `revoked` / `forgotten` |
-| John is running | The background process is up | `pa run` supervisor holding the instance lock |
+| John AI is running | The background process is up | `pa run` supervisor holding the instance lock |
 | last tick | When the background process last reported | run-status `updated_at` |
-| queued work | Work waiting for John's attention | pending and leased jobs |
-| owner name | The name John knows you by on this computer | `PA_RUN_OWNER` / `OwnerId` |
+| queued work | Work waiting for John AI's attention | pending and leased jobs |
+| owner name | The name John AI knows you by on this computer | `PA_RUN_OWNER` / `OwnerId` |
 | personal mode, demo mode | Real accounts / synthetic data. The word `fixture` appears only in the onboarding question text, which is test-pinned | `RuntimeMode.PERSONAL` / `FIXTURE` |
 | your data, database | The local John AI database for you | instance, `pa.db` |
 | step | One part of `john onboard` | section |
-| pairing, paired | Telling John which Telegram account is you | owner binding |
+| pairing, paired | Telling John AI which Telegram account is you | owner binding |
 | health check | `john doctor` | doctor |
 | model | The local language model | agent model on Ollama; "loaded" = resident |
 | search | Finding things in your mail and notes | retrieval index; `exact words only` = lexical (degraded `index_missing_personal`) |
 | evidence | The messages that led to a task | source events |
-| next step | What John will do or wait for next | next action |
+| next step | What John AI will do or wait for next | next action |
 
 ### 3.3 Error and problem pattern
 
@@ -257,14 +259,14 @@ Typed error categories (`AGENTS.md`) map to default copy; callers add the specif
 | `invalid_input` | That is not valid: say the rule ("Use 3 to 40 characters: lower-case letters, digits and underscores.") | Retype per the rule |
 | `ambiguous` | More than one thing matches `obl_3f`. | Type more characters, or list them with `/tasks` |
 | `stale_revision` | That changed while you were deciding, so nothing was changed. | Look again: `/tasks` or `john status` |
-| `permission_denied` | John cannot do that: give the reason in words (source disconnected, not your account, blocked by policy). | The one fix, or "this is by design" |
+| `permission_denied` | John AI cannot do that: give the reason in words (source disconnected, not your account, blocked by policy). | The one fix, or "this is by design" |
 | `approval_expired` | That approval ran out of time (10 minutes). | `/reissue <approval>` for a new code |
-| `source_unavailable` | John cannot reach Gmail / Telegram / Ollama. | Check the connection or start the app; John retries on its own |
-| `rate_limited` | Google is limiting requests. | Nothing to do: John retries |
-| `budget_exhausted` | John used its work budget for this item. | `john logs` shows what it did; it tries again at the next change |
+| `source_unavailable` | John AI cannot reach Gmail / Telegram / Ollama. | Check the connection or start the app; John AI retries on its own |
+| `rate_limited` | Google is limiting requests. | Nothing to do: John AI retries |
+| `budget_exhausted` | John AI used its work budget for this item. | `john logs` shows what it did; it tries again at the next change |
 | `known_not_sent` | Not sent. Nothing left this computer. | Fix the cause, then approve again |
-| `unknown_after_dispatch` | Sent, but there is no confirmation. John will not send it again. | Check the result yourself, then `john why <task>` |
-| `verifier_failed` | John could not confirm the result. | Check it by hand |
+| `unknown_after_dispatch` | Sent, but there is no confirmation. John AI will not send it again. | Check the result yourself, then `john why <task>` |
+| `verifier_failed` | John AI could not confirm the result. | Check it by hand |
 
 An unexpected exception is never printed as a traceback:
 `✗ Something unexpected went wrong (ValueError in pa.cli.render). No details are printed, to keep your data private.`
@@ -278,40 +280,40 @@ the D3.18 `onboard.py`). Right: the new copy (plain rendering, markers in Unicod
 | # | Today | New |
 |---|---|---|
 | 1 | `no database at that path; nothing was created` | `✗ No John AI data at C:\Users\demo\AppData\Local\personal-assistant-agent\pa.db. Nothing was created.` then `→ john onboard` |
-| 2 | `pa run: set PA_RUN_OWNER or pass --owner` | `✗ John does not know who you are yet.` then `→ john onboard settings` |
-| 3 | `pa run is active; it will sync on its own` | `! John is already running, so it reads your sources on its own.` then `→ To run a pass by hand, stop it first: Ctrl-C in its window.` |
-| 4 | `pa run started; Ctrl-C or SIGTERM stops it` and `pa run stopped` | `✓ John is running. Press Ctrl-C to stop it.` and `✓ John stopped.` |
-| 5 | `Status (personal mode)` / `Runtime: not running (stale: last recorded healthy at 2026-10-28 09:12 CET)` | `○ John  not running, last seen 09:12 today` then `→ john run` |
-| 6 | `- con_gmail: active, generation 3, last publication 2026-10-28 14:25 CET, sync failing (rate_limited x3)` | `! Gmail  Google is limiting requests (3 tries in a row)` then `→ Nothing to do: John retries on its own.` |
+| 2 | `pa run: set PA_RUN_OWNER or pass --owner` | `✗ John AI does not know who you are yet.` then `→ john onboard settings` |
+| 3 | `pa run is active; it will sync on its own` | `! John AI is already running, so it reads your sources on its own.` then `→ To run a pass by hand, stop it first: Ctrl-C in its window.` |
+| 4 | `pa run started; Ctrl-C or SIGTERM stops it` and `pa run stopped` | `✓ John AI is running. Press Ctrl-C to stop it.` and `✓ John AI stopped.` |
+| 5 | `Status (personal mode)` / `Runtime: not running (stale: last recorded healthy at 2026-10-28 09:12 CET)` | `○ John AI  not running, last seen 09:12 today` then `→ john run` |
+| 6 | `- con_gmail: active, generation 3, last publication 2026-10-28 14:25 CET, sync failing (rate_limited x3)` | `! Gmail  Google is limiting requests (3 tries in a row)` then `→ Nothing to do: John AI retries on its own.` |
 | 7 | `Jobs: 3 pending, 1 leased` / `Open obligations: 2` / `Actions: 1 awaiting approval, 0 unknown, 2 expired` | `Tasks`: `✓ Open  2`, `! Approvals  1 waiting for you` (queued work only with `--verbose`: `3 queued, 1 running`). Expired approvals: `2 expired without an answer` in muted text |
 | 8 | `Open tasks (2):` / `obl_... [active] Renew library card - due by 2026-11-06 09:00 CET` | The table in 4a: `obl_81c0de  open  Fri 6 Nov 09:00  Renew library card` |
-| 9 | `Proposed (1), waiting for you: /accept <id> keeps one, /dismiss <id> drops it:` | `Suggested by John (1)` then `Keep it with /accept obl_a41b77 or drop it with /dismiss obl_a41b77.` |
+| 9 | `Proposed (1), waiting for you: /accept <id> keeps one, /dismiss <id> drops it:` | `Suggested by John AI (1)` then `Keep it with /accept obl_a41b77 or drop it with /dismiss obl_a41b77.` |
 | 10 | `Accepted obl_...; it is now an open task.` | `✓ Accepted obl_a41b77. It is now one of your tasks.` |
-| 11 | `Dismissed obl_...; it will not be tracked.` | `✓ Dismissed obl_a41b77. John will not track it.` |
+| 11 | `Dismissed obl_...; it will not be tracked.` | `✓ Dismissed obl_a41b77. John AI will not track it.` |
 | 12 | `obl_... is active, not waiting for a decision; nothing changed.` | `– obl_3f2a9c is already one of your tasks. Nothing changed.` |
 | 13 | `Obligation not found.` | `✗ No task with that ID.` then `→ /tasks lists yours.` |
 | 14 | `Command recognised; not available yet.` | `! /correct is not available in this session yet.` |
 | 15 | `stale_revision: the task changed in the meantime and nothing was changed; send /tasks to see it` | `✗ That task changed while you were deciding, so nothing was changed.` then `→ /tasks shows it as it is now.` |
 | 16 | `permission_denied: connection is revoked` | `✗ Gmail was disconnected, so it cannot be paused or resumed.` then `→ john onboard google` |
-| 17 | `the one-use nonce is not stored; use the approval request already sent to the control chat, or run pa reissue act_... for a new approve line` | `! The approval code for act_5d19e0 is not stored on this computer.` then `→ Use the request John sent to Telegram, or get a new code: /reissue act_5d19e0` |
+| 17 | `the one-use nonce is not stored; use the approval request already sent to the control chat, or run pa reissue act_... for a new approve line` | `! The approval code for act_5d19e0 is not stored on this computer.` then `→ Use the request John AI sent to Telegram, or get a new code: /reissue act_5d19e0` |
 | 18 | `[fail] storage: ...` and `1 failing check(s)` / `environment ready` | `✗ Disk encryption  Not verified for the data folder` + fix line; `✗ 2 problems. Fix the first one, then run john doctor again.` / `✓ Everything checks out.` |
 | 19 | `The stored token was rejected by Telegram: it was revoked or replaced.` then `Replace it with a new token? [Y/n]` | `✗ Telegram no longer accepts the saved bot token. It was revoked or replaced.` then the prompt `Replace it with a new token? [Y/n]` |
 | 20 | `Telegram rejected that token: it was revoked or mistyped. Copy it again from @BotFather. Try 1 of 3.` | `✗ Bot token  Telegram rejected that token. It was revoked or mistyped.` then `→ Copy it again from @BotFather (/mybots, API Token). Try 1 of 3.` |
 | 21 | `Stopped. Nothing is half-written; run uv run pa onboard again to continue.` | `– Stopped. Nothing is half-done.` / `Done so far: Settings, Checks, Your data, Bot token.` / `→ john onboard continues at Telegram pairing (with a new code).` |
 | 22 | `John AI isn't set up yet. Run: uv run pa onboard` | `John AI isn't set up yet.` + two lines of why + `Run  john onboard` (screen 4h) |
-| 23 | `Mode: FIXTURE (synthetic data; your accounts will not be used). Set PA_MODE=personal in .env to use your own accounts.` | `! Demo mode. John uses synthetic data and none of your accounts.` then `→ To use your own accounts, set PA_MODE=personal in <the real .env path>` |
+| 23 | `Mode: FIXTURE (synthetic data; your accounts will not be used). Set PA_MODE=personal in .env to use your own accounts.` | `! Demo mode. John AI uses synthetic data and none of your accounts.` then `→ To use your own accounts, set PA_MODE=personal in <the real .env path>` |
 | 24 | `the control chat accepts commands only (/status, /tasks, ...)` (router refusal) | `! Unknown command /taks. Did you mean /tasks?` (session), or `Type /help to see the commands.` |
-| 25 | `Paused con_gmail; generation 3. Queued jobs for it were cancelled and open sync batches abandoned.` | `✓ Paused Gmail. John stops reading it and drops its queued work. /resume gmail starts it again.` |
+| 25 | `Paused con_gmail; generation 3. Queued jobs for it were cancelled and open sync batches abandoned.` | `✓ Paused Gmail. John AI stops reading it and drops its queued work. /resume gmail starts it again.` |
 
 Rewording of the replies produced by `OwnerCommandHandler` is done in the CLI voice layer
-(section 7, `voice.py`), keyed on the command John sent and the `CommandResult`/exception it got back.
+(section 7, `voice.py`), keyed on the command John AI sent and the `CommandResult`/exception it got back.
 The Telegram reply texts stay as they are; aligning them is a follow-up.
 
 ---
 
 ## 4. Screens
 
-Common to all screens: the program name in hints follows how John was started (`john` or `pa`);
+Common to all screens: the program name in hints follows how John AI was started (`john` or `pa`);
 `cmd()` adds `uv run ` when the program is not on the PATH. Inside the session, hints for commands
 that exist as slash commands use the slash form (`/tasks`), everything else the shell form
 (`john run`). The mock-ups use `john` and the slash form where the screen is inside the session.
@@ -325,7 +327,7 @@ Rows (always in this order, a row is left out when it has nothing to say):
 
 | Row | Healthy | Needs a look |
 |---|---|---|
-| Run state | `✓ John is running` + muted `last tick 12 s ago` | `○ John is not running` + `start it in another window: john run` |
+| Run state | `✓ John AI is running` + muted `last tick 12 s ago` | `○ John AI is not running` + `start it in another window: john run` |
 | Tasks | `✓ 2 open tasks` + muted `1 suggestion to review` (or `no open tasks`) | none (suggestions are information here) |
 | Waiting for you | left out | `! 1 approval waiting` + `→ /inbox`; `! 1 action sent, never confirmed` + `→ /inbox` |
 
@@ -342,7 +344,7 @@ Colour (80 columns; tags name the style role):
 ```text
 [accent]John AI[/] [muted]· personal mode · owner_demo[/]
 
-  [ok]✓[/] John is running     [muted]last tick 12 s ago[/]
+  [ok]✓[/] John AI is running     [muted]last tick 12 s ago[/]
   [ok]✓[/] 2 open tasks        [muted]1 suggestion to review[/]
   [warn]![/] 1 approval waiting  [muted]→[/] [cmd]/inbox[/]
 
@@ -350,8 +352,8 @@ Type [cmd]/help[/] for commands, [cmd]/quit[/] to leave. Tab completes commands 
 
 [accent]john ›[/] [typed]/help[/]
 [accent]What is happening[/]
-  [cmd]/status[/]              How John is doing: run state, model, sources
-  [cmd]/tasks[/]               Your open tasks and John's suggestions
+  [cmd]/status[/]              How John AI is doing: run state, model, sources
+  [cmd]/tasks[/]               Your open tasks and John AI's suggestions
   [cmd]/why[/] [muted]<task>[/]          Why a task exists: evidence and next step
   [cmd]/inbox[/]               Approvals waiting for you
 [accent]Decide[/]
@@ -361,7 +363,7 @@ Type [cmd]/help[/] for commands, [cmd]/quit[/] to leave. Tab completes commands 
   [cmd]/deny[/] [muted]<approval>[/]     Refuse an action
   [cmd]/reissue[/] [muted]<approval>[/]  New approval code when the old one is lost
 [accent]Teach and control[/]
-  [cmd]/correct[/] [muted]<text>[/]      Tell John something it got wrong
+  [cmd]/correct[/] [muted]<text>[/]      Tell John AI something it got wrong
   [cmd]/pause[/] [muted]<source>[/]      Stop reading a source, for example gmail
   [cmd]/resume[/] [muted]<source>[/]     Start reading it again
 [accent]This session[/]
@@ -375,7 +377,7 @@ Type [cmd]/help[/] for commands, [cmd]/quit[/] to leave. Tab completes commands 
   [id]obl_3f2a9c[/]  [warn]needs you[/]  Thu 24 Dec       Book flights for Christmas
   [id]obl_81c0de[/]  open       Fri 6 Nov 09:00  Renew library card
 
-[accent]Suggested by John[/] (1)
+[accent]Suggested by John AI[/] (1)
   [muted]ID[/]          [muted]Due[/]              [muted]Task[/]
   [id]obl_a41b77[/]  Sat 7 Nov        Return the borrowed drill
 
@@ -385,7 +387,7 @@ Type [cmd]/help[/] for commands, [cmd]/quit[/] to leave. Tab completes commands 
 [warn]![/] Unknown command [cmd]/taks[/]. Did you mean [cmd]/tasks[/]?
 
 [accent]john ›[/] [typed]book me a flight[/]
-[muted]–[/] John only understands commands for now. Type [cmd]/help[/] to see them.
+[muted]–[/] John AI only understands commands for now. Type [cmd]/help[/] to see them.
 
 [accent]john ›[/] [typed]/quit[/]
 ```
@@ -395,7 +397,7 @@ Plain (`NO_COLOR` or no styles, 80 columns):
 ```text
 John AI · personal mode · owner_demo
 
-  ✓ John is running     last tick 12 s ago
+  ✓ John AI is running     last tick 12 s ago
   ✓ 2 open tasks        1 suggestion to review
   ! 1 approval waiting  → /inbox
 
@@ -403,8 +405,8 @@ Type /help for commands, /quit to leave. Tab completes commands and IDs.
 
 john › /help
 What is happening
-  /status              How John is doing: run state, model, sources
-  /tasks               Your open tasks and John's suggestions
+  /status              How John AI is doing: run state, model, sources
+  /tasks               Your open tasks and John AI's suggestions
   /why <task>          Why a task exists: evidence and next step
   /inbox               Approvals waiting for you
 Decide
@@ -414,7 +416,7 @@ Decide
   /deny <approval>     Refuse an action
   /reissue <approval>  New approval code when the old one is lost
 Teach and control
-  /correct <text>      Tell John something it got wrong
+  /correct <text>      Tell John AI something it got wrong
   /pause <source>      Stop reading a source, for example gmail
   /resume <source>     Start reading it again
 This session
@@ -428,7 +430,7 @@ Your tasks (2)
   obl_3f2a9c  needs you  Thu 24 Dec       Book flights for Christmas
   obl_81c0de  open       Fri 6 Nov 09:00  Renew library card
 
-Suggested by John (1)
+Suggested by John AI (1)
   ID          Due              Task
   obl_a41b77  Sat 7 Nov        Return the borrowed drill
 
@@ -438,7 +440,7 @@ john › /taks
 ! Unknown command /taks. Did you mean /tasks?
 
 john › book me a flight
-– John only understands commands for now. Type /help to see them.
+– John AI only understands commands for now. Type /help to see them.
 
 john › /quit
 ```
@@ -454,7 +456,7 @@ john › /quit
   and one muted line says `Titles are hidden by PA_TELEGRAM_MINIMAL_REPLIES.` Titles never appear in the
   banner, `status`, `logs`, `pairing` or any error. Titles go through `safe_text()` (control and bidi
   characters removed) and are rendered as plain text, never as markup.
-- Empty: `No open tasks yet. John adds one when it notices something you need to do.`
+- Empty: `No open tasks yet. John AI adds one when it notices something you need to do.`
 - Footnote only when a time is shown that could be misread: none by default (times are Europe/Brussels everywhere).
 - At 60 columns the table becomes a stacked list:
 
@@ -467,7 +469,7 @@ Colour (60 columns; tags name the style role):
   [id]obl_81c0de[/]  open       Fri 6 Nov 09:00
     Renew library card
 
-[accent]Suggested by John[/] (1)
+[accent]Suggested by John AI[/] (1)
   [id]obl_a41b77[/]  Sat 7 Nov
     Return the borrowed drill
 
@@ -483,7 +485,7 @@ Your tasks (2)
   obl_81c0de  open       Fri 6 Nov 09:00
     Renew library card
 
-Suggested by John (1)
+Suggested by John AI (1)
   obl_a41b77  Sat 7 Nov
     Return the borrowed drill
 
@@ -582,7 +584,7 @@ Colour (80 columns; tags name the style role):
 ```text
 [accent]John AI[/] [muted]· demo mode · owner_demo[/]
 
-[warn]![/] [bold]Demo mode.[/] John uses synthetic data and none of your accounts.
+[warn]![/] [bold]Demo mode.[/] John AI uses synthetic data and none of your accounts.
   [muted]→[/] To use your own accounts, set PA_MODE=personal in C:\Users\demo\john\.env
 ```
 
@@ -591,7 +593,7 @@ Plain (`NO_COLOR` or no styles, 80 columns):
 ```text
 John AI · demo mode · owner_demo
 
-! Demo mode. John uses synthetic data and none of your accounts.
+! Demo mode. John AI uses synthetic data and none of your accounts.
   → To use your own accounts, set PA_MODE=personal in C:\Users\demo\john\.env
 ```
 
@@ -625,8 +627,8 @@ either a section (`telegram`) or `<section>: <step>` (`telegram: token`). Titles
 | `doctor` | Checks | `Checking this computer` | `Python, time zones, SQLite, secrets and storage are fine` | |
 | `instance` | Your data | `Creating your database` | `Created the database for owner_demo` + muted path line | `pa.db for owner_demo` |
 | `telegram: token` | Bot token | | `Saved for @john_example_bot` | `already saved  @john_example_bot answers` |
-| `telegram: webhook` | Webhook | `Checking for a webhook` | `None set` or `Removed. A webhook would have blocked John from reading your messages.` | |
-| `telegram: pairing` | Pairing | `Waiting for you in Telegram` | `Paired with •••••4821. Only this account can control John.` | `Paired with •••••4821` |
+| `telegram: webhook` | Webhook | `Checking for a webhook` | `None set` or `Removed. A webhook would have blocked John AI from reading your messages.` | |
+| `telegram: pairing` | Pairing | `Waiting for you in Telegram` | `Paired with •••••4821. Only this account can control John AI.` | `Paired with •••••4821` |
 | `telegram: connection` | Connection | `Registering Telegram` | `Telegram connected` | `Telegram is connected` |
 | `telegram: setup message` | Test message | `Sending a test message` | `Sent to your Telegram chat` | `Already sent` |
 | `model` | Model | `Asking Ollama` | `pa-qwen3.5-4b:8k is ready` | |
@@ -664,7 +666,7 @@ Stop any time with Ctrl-C. Run [cmd]john onboard[/] again to continue where you 
   [muted]│[/] No link? Send [cmd]/pair K7Q2M9XD4T[/] to [id]@john_example_bot[/]        [muted]│[/]
   [muted]│[/] [muted]The code works once and expires in 5 minutes.[/]              [muted]│[/]
   [muted]╰────────────────────────────────────────────────────────────╯[/]
-  [ok]✓[/] Pairing        Paired with [id]•••••4821[/]. Only this account can control John.
+  [ok]✓[/] Pairing        Paired with [id]•••••4821[/]. Only this account can control John AI.
   [ok]✓[/] Connection     Telegram connected
   [ok]✓[/] Test message   Sent to your Telegram chat
 
@@ -678,7 +680,7 @@ Stop any time with Ctrl-C. Run [cmd]john onboard[/] again to continue where you 
   [muted]○[/] Google     [muted]not connected (optional): john onboard google[/]
 
 [accent]Next[/]
-  1  Start John:   [cmd]john run[/]
+  1  Start John AI:   [cmd]john run[/]
   2  Then send [cmd]/status[/] to [id]@john_example_bot[/] in Telegram.
 ```
 
@@ -710,7 +712,7 @@ Stop any time with Ctrl-C. Run john onboard again to continue where you stopped.
   │ No link? Send /pair K7Q2M9XD4T to @john_example_bot        │
   │ The code works once and expires in 5 minutes.              │
   ╰────────────────────────────────────────────────────────────╯
-  ✓ Pairing        Paired with •••••4821. Only this account can control John.
+  ✓ Pairing        Paired with •••••4821. Only this account can control John AI.
   ✓ Connection     Telegram connected
   ✓ Test message   Sent to your Telegram chat
 
@@ -724,7 +726,7 @@ Stop any time with Ctrl-C. Run john onboard again to continue where you stopped.
   ○ Google     not connected (optional): john onboard google
 
 Next
-  1  Start John:   john run
+  1  Start John AI:   john run
   2  Then send /status to @john_example_bot in Telegram.
 ```
 
@@ -870,7 +872,7 @@ Picking up where you left off: 3 of 4 steps are done.
 section is not done, it is not printed; the failure line and `Next:` are. Optional rows that are not
 done show `○` in `muted`. If the model is not ready the Model row reads
 `○ Model  Ollama is not reachable: start the Ollama app, then john onboard model` and one more line says
-`Telegram works without it, but John cannot read your sources until the model answers.`
+`Telegram works without it, but John AI cannot read your sources until the model answers.`
 
 **ASCII rendering** of the Telegram section, as a pipe, `TERM=dumb` or a legacy console shows it
 (Unicode glyphs mapped one for one; the panel uses `rich.box.ASCII`; the spinner line is absent):
@@ -891,7 +893,7 @@ Plain, ASCII profile (80 columns):
   | No link? Send /pair K7Q2M9XD4T to @john_example_bot        |
   | The code works once and expires in 5 minutes.              |
   +------------------------------------------------------------+
-  + Pairing        Paired with *****4821. Only this account can control John.
+  + Pairing        Paired with *****4821. Only this account can control John AI.
   + Connection     Telegram connected
   + Test message   Sent to your Telegram chat
 ```
@@ -902,7 +904,7 @@ Plain, ASCII profile (80 columns):
 Never prompts, never calls Telegram. One row per section from `onboarding_status()`, the one next
 action under each missing section, and a final line with the first required action. Exit code 1 when
 a required section is missing, 0 when everything is done (the last line is then
-`✓ Everything is set up. Start John: john run`).
+`✓ Everything is set up. Start John AI: john run`).
 
 Colour (80 columns; tags name the style role):
 
@@ -957,34 +959,34 @@ a row that waits for you (suggestions, approvals). `0 problems, 0 decisions`: `�
 
 | Block | Row, condition | Text | Fix line |
 |---|---|---|---|
-| Runtime | running, status file fresh | `✓ John  running, last tick 12 s ago` | |
-| | running but no tick for 3+ min | `! John  running, but quiet for 3 min` | `john logs` |
-| | not running, run recorded | `○ John  not running, last seen 09:12 today` (older than a day: `last seen Mon 26 Oct`) | `john run` |
-| | never run | `○ John  never started` | `john run` |
+| Runtime | running, status file fresh | `✓ John AI  running, last tick 12 s ago` | |
+| | running but no tick for 3+ min | `! John AI  running, but quiet for 3 min` | `john logs` |
+| | not running, run recorded | `○ John AI  not running, last seen 09:12 today` (older than a day: `last seen Mon 26 Oct`) | `john run` |
+| | never run | `○ John AI  never started` | `john run` |
 | Model | Ollama unreachable | `✗ Ollama  not reachable at http://127.0.0.1:11434` | `Start the Ollama app, then run john status` |
 | | model not installed | `✗ pa-qwen3.5-4b:8k  not installed` | `ollama pull qwen3.5:4b` and `ollama create pa-qwen3.5-4b:8k -f models/Modelfile` |
 | | installed, not loaded | `✓ pa-qwen3.5-4b:8k  installed, loads when needed` | |
 | | loaded | `✓ pa-qwen3.5-4b:8k  loaded, context 8192` | |
-| | loaded with another context | `! pa-qwen3.5-4b:8k  context is 4096, John needs 8192` | the `ollama create` line |
+| | loaded with another context | `! pa-qwen3.5-4b:8k  context is 4096, John AI needs 8192` | the `ollama create` line |
 | | hybrid search, index ready / lexical profile | `✓ Search  exact words and meaning` / `✓ Search  exact words` | |
 | | `index_missing_personal` | `! Search  exact words only (meaning search needs a model)` | `ollama pull nomic-embed-text` |
 | Sources | read recently | `✓ Gmail  last read 6 min ago` | |
 | | no read yet | `– Gmail  waiting for the first read` | |
 | | paused | `– Gmail  paused` | Open `john` and send `/resume gmail` |
 | | disconnected | `✗ Gmail  disconnected` | `john onboard google` |
-| | sync failing, `rate_limited` / `source_unavailable` | `! Gmail  Google is limiting requests (3 tries in a row)` / `John cannot reach Google (3 tries in a row)` | `Nothing to do: John retries on its own.` |
+| | sync failing, `rate_limited` / `source_unavailable` | `! Gmail  Google is limiting requests (3 tries in a row)` / `John AI cannot reach Google (3 tries in a row)` | `Nothing to do: John AI retries on its own.` |
 | | sync failing, `permission_denied` | `✗ Gmail  Google no longer accepts the saved sign-in` | `john onboard google` |
 | | unreadable items | `! Gmail  2 unreadable items, the oldest from 3 d ago` | `john logs` |
 | Telegram | not set up | `○ Telegram  not set up` | `john onboard telegram` |
 | | ok | `✓ @john_example_bot  paired with •••••4821, last poll 3 s ago` | |
-| | poll conflict (`owner_channel` failing, 409) | `✗ @john_example_bot  another program is polling this bot` | `Stop the other program (another John window, a script or a second computer).` |
+| | poll conflict (`owner_channel` failing, 409) | `✗ @john_example_bot  another program is polling this bot` | `Stop the other program (another John AI window, a script or a second computer).` |
 | | token rejected | `✗ @john_example_bot  Telegram no longer accepts the saved token` | `john onboard telegram` |
 | Tasks | counts | `✓ Open  2` | |
 | | suggestions waiting | `! Suggestions  1 waiting for your decision` | `john tasks` |
 | | approvals waiting | `! Approvals  1 waiting for you` (+ muted `2 expired without an answer`) | `john inbox` |
-| | outcome unknown | `! Approvals  1 sent but never confirmed (John will not retry)` | `Check the result yourself, then run john why <task>` |
+| | outcome unknown | `! Approvals  1 sent but never confirmed (John AI will not retry)` | `Check the result yourself, then run john why <task>` |
 
-When John is not running, rows that only make sense while running are not flagged separately
+When John AI is not running, rows that only make sense while running are not flagged separately
 (for example the Telegram poll age): one root cause, one fix.
 
 **Healthy:**
@@ -997,7 +999,7 @@ Colour (80 columns; tags name the style role):
 [ok]✓[/] [bold]Healthy.[/] 1 thing is waiting for you.
 
 [accent]Runtime[/]
-  [ok]✓[/] John               running, last tick 12 s ago
+  [ok]✓[/] John AI               running, last tick 12 s ago
 [accent]Model[/]
   [ok]✓[/] pa-qwen3.5-4b:8k   loaded, context 8192
   [ok]✓[/] Search             exact words and meaning
@@ -1021,7 +1023,7 @@ John AI · personal mode · owner_demo
 ✓ Healthy. 1 thing is waiting for you.
 
 Runtime
-  ✓ John               running, last tick 12 s ago
+  ✓ John AI               running, last tick 12 s ago
 Model
   ✓ pa-qwen3.5-4b:8k   loaded, context 8192
   ✓ Search             exact words and meaning
@@ -1038,7 +1040,7 @@ Tasks
 ```
 
 
-**With problems** (John stopped, search degraded, Gmail rate limited, one action unconfirmed):
+**With problems** (John AI stopped, search degraded, Gmail rate limited, one action unconfirmed):
 
 Colour (80 columns; tags name the style role):
 
@@ -1048,7 +1050,7 @@ Colour (80 columns; tags name the style role):
 [warn]![/] [bold]3 things need attention.[/] Start with: [cmd]john run[/]
 
 [accent]Runtime[/]
-  [warn]○[/] John               not running, last seen 09:12 today
+  [warn]○[/] John AI               not running, last seen 09:12 today
       [muted]→[/] [cmd]john run[/]  [muted](keep that window open)[/]
 [accent]Model[/]
   [ok]✓[/] pa-qwen3.5-4b:8k   installed, loads when needed
@@ -1056,14 +1058,14 @@ Colour (80 columns; tags name the style role):
       [muted]→[/] [cmd]ollama pull nomic-embed-text[/]
 [accent]Sources[/]
   [warn]![/] Gmail              Google is limiting requests (3 tries in a row)
-      [muted]→[/] [muted]Nothing to do: John retries on its own.[/]
+      [muted]→[/] [muted]Nothing to do: John AI retries on its own.[/]
   [ok]✓[/] Google Calendar    last read 6 min ago
 [accent]Telegram[/]
   [ok]✓[/] [id]@john_example_bot[/]  paired with [id]•••••4821[/], last poll 14 min ago
 [accent]Tasks[/]
   [ok]✓[/] Open               2
   [ok]✓[/] Suggestions        none waiting
-  [warn]![/] Approvals          1 sent but never confirmed (John will not retry)
+  [warn]![/] Approvals          1 sent but never confirmed (John AI will not retry)
       [muted]→[/] Check the result yourself, then run [cmd]john why obl_3f2a9c[/]
 ```
 
@@ -1075,7 +1077,7 @@ John AI · personal mode · owner_demo
 ! 3 things need attention. Start with: john run
 
 Runtime
-  ○ John               not running, last seen 09:12 today
+  ○ John AI               not running, last seen 09:12 today
       → john run  (keep that window open)
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
@@ -1083,14 +1085,14 @@ Model
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests (3 tries in a row)
-      → Nothing to do: John retries on its own.
+      → Nothing to do: John AI retries on its own.
   ✓ Google Calendar    last read 6 min ago
 Telegram
   ✓ @john_example_bot  paired with •••••4821, last poll 14 min ago
 Tasks
   ✓ Open               2
   ✓ Suggestions        none waiting
-  ! Approvals          1 sent but never confirmed (John will not retry)
+  ! Approvals          1 sent but never confirmed (John AI will not retry)
       → Check the result yourself, then run john why obl_3f2a9c
 ```
 
@@ -1105,7 +1107,7 @@ John AI | personal mode | owner_demo
 + Healthy. 1 thing is waiting for you.
 
 Runtime
-  + John               running, last tick 12 s ago
+  + John AI               running, last tick 12 s ago
 Model
   + pa-qwen3.5-4b:8k   loaded, context 8192
   + Search             exact words and meaning
@@ -1209,7 +1211,7 @@ time, area (`run`, `sync`, `job`, `task`, `action`), a marker and a fixed phrase
 come from a closed table keyed by state; no free text from any source ever enters this screen. Counts
 are allowed (`3 new items`). Newest last, last 20 entries by default (`--lines N`, at most 200).
 `--follow` keeps printing new entries; its footer is `Following new activity. Ctrl-C stops.` and
-Ctrl-C ends it silently with exit 0. Empty: `– No activity yet. Start John: john run`.
+Ctrl-C ends it silently with exit 0. Empty: `– No activity yet. Start John AI: john run`.
 Non-TTY: the same lines with ASCII markers.
 
 Colour (80 columns; tags name the style role):
@@ -1278,7 +1280,7 @@ Approve one only if it is your own account: [cmd]john pairing approve K7Q2M9[/]
 [accent]$[/] [typed]john pairing approve K7Q2M9[/]
 Bind [id]•••••4821[/] as the owner of [id]@john_example_bot[/]?
 Only say yes if that is your own Telegram account. [muted][y/N][/]: [typed]y[/]
-[ok]✓[/] Paired. [id]•••••4821[/] can now control John from Telegram.
+[ok]✓[/] Paired. [id]•••••4821[/] can now control John AI from Telegram.
   [muted]→[/] Send [cmd]/status[/] to [id]@john_example_bot[/] to try it.
 ```
 
@@ -1297,7 +1299,7 @@ Requests you do not recognise expire on their own after 1 hour.
 $ john pairing approve K7Q2M9
 Bind •••••4821 as the owner of @john_example_bot?
 Only say yes if that is your own Telegram account. [y/N]: y
-✓ Paired. •••••4821 can now control John from Telegram.
+✓ Paired. •••••4821 can now control John AI from Telegram.
   → Send /status to @john_example_bot to try it.
 ```
 
@@ -1317,8 +1319,8 @@ Colour (80 columns; tags name the style role):
   [muted]→[/] [cmd]john pairing list[/] shows the open requests.
 
 [accent]$[/] [typed]john pairing approve K7Q2M9[/]
-[error]✗[/] John is already paired with [id]•••••9034[/].
-  [muted]Approving another account would change who controls John.[/]
+[error]✗[/] John AI is already paired with [id]•••••9034[/].
+  [muted]Approving another account would change who controls John AI.[/]
   [muted]→[/] To replace it: [cmd]john pairing approve K7Q2M9 --replace[/]
 ```
 
@@ -1335,13 +1337,13 @@ $ john pairing approve ZZ9999
   → john pairing list shows the open requests.
 
 $ john pairing approve K7Q2M9
-✗ John is already paired with •••••9034.
-  Approving another account would change who controls John.
+✗ John AI is already paired with •••••9034.
+  Approving another account would change who controls John AI.
   → To replace it: john pairing approve K7Q2M9 --replace
 ```
 
 
-### 4h. First run: John is not set up
+### 4h. First run: John AI is not set up
 
 `john` with no arguments, in a fresh state, on a terminal: this card, then the question. `Enter` or `y`
 runs `john onboard` in the same process; `n` ends with exit 0. Not on a terminal, or for any other verb
@@ -1355,7 +1357,7 @@ Colour (80 columns; tags name the style role):
 ```text
 [accent]John AI[/] isn't set up yet.
 
-  John needs an owner name, a Telegram bot and a quick check of this
+  John AI needs an owner name, a Telegram bot and a quick check of this
   computer. Setup takes about 3 minutes, and you can stop and continue.
 
   Run  [cmd]john onboard[/]
@@ -1368,7 +1370,7 @@ Plain (`NO_COLOR` or no styles, 80 columns):
 ```text
 John AI isn't set up yet.
 
-  John needs an owner name, a Telegram bot and a quick check of this
+  John AI needs an owner name, a Telegram bot and a quick check of this
   computer. Setup takes about 3 minutes, and you can stop and continue.
 
   Run  john onboard
@@ -1429,7 +1431,7 @@ Colour (60 columns; tags name the style role):
   Start with: [cmd]john run[/]
 
 [accent]Runtime[/]
-  [warn]○[/] John               not running, last seen 09:12
+  [warn]○[/] John AI               not running, last seen 09:12
       [muted]→[/] [cmd]john run[/]
 [accent]Model[/]
   [ok]✓[/] pa-qwen3.5-4b:8k   installed, loads when needed
@@ -1437,7 +1439,7 @@ Colour (60 columns; tags name the style role):
       [muted]→[/] [cmd]ollama pull nomic-embed-text[/]
 [accent]Sources[/]
   [warn]![/] Gmail              Google is limiting requests
-      [muted]→[/] [muted]Nothing to do: John retries.[/]
+      [muted]→[/] [muted]Nothing to do: John AI retries.[/]
   [ok]✓[/] Google Calendar    last read 6 min ago
 [accent]Telegram[/]
   [ok]✓[/] [id]@john_example_bot[/]
@@ -1458,7 +1460,7 @@ John AI · personal mode · owner_demo
   Start with: john run
 
 Runtime
-  ○ John               not running, last seen 09:12
+  ○ John AI               not running, last seen 09:12
       → john run
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
@@ -1466,7 +1468,7 @@ Model
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests
-      → Nothing to do: John retries.
+      → Nothing to do: John AI retries.
   ✓ Google Calendar    last read 6 min ago
 Telegram
   ✓ @john_example_bot
@@ -1504,7 +1506,7 @@ reads like a real one; a secret is shown as `(hidden)`.
 
 ### 5.2 Confirmations
 
-- **Default No** for anything that changes who controls John or sends something: `pairing approve`,
+- **Default No** for anything that changes who controls John AI or sends something: `pairing approve`,
   `/approve`, replacing the owner binding, replacing a stored token (that one defaults to Yes because the old
   one no longer works). **Default Yes** for steps that are the reason the command was run.
 - A confirmation names the real thing: `Bind •••••4821 as the owner of @john_example_bot?`, not `Are you sure?`.
@@ -1601,7 +1603,7 @@ unreadable, the session works without it and says nothing.
 - **In `onboard`.** The live line is cleared, a new line is started, the stop message (4i) is printed and the
   exit code is 130. Nothing is half-written because every step is idempotent and written last.
 - **`run`.** The supervisor drains for up to 10 s. The CLI prints `– Stopping. Finishing the current work (up to 10 s).` and
-  then `✓ John stopped.`
+  then `✓ John AI stopped.`
 - **`logs --follow`.** Stops silently, exit 0.
 
 ---
@@ -1820,7 +1822,7 @@ so it can be approved or refused before coding. Each is backwards compatible.
 | 2b | **`status` has two forms**: with explicit `--db` and `--owner` it prints the legacy text, so existing tests pass unchanged; without them (both `john` and `pa`) it draws the dashboard of 4d | Acceptance 6 (existing verbs unchanged) and the new dashboard | None |
 | 3 | **Masked ID shows the last 4 digits** (`•••••4821`) instead of the current `user ...821, chat ...821` (`TelegramBinding.masked()`) | The owner's example; one place for masking | `mask_id()` used by the CLI; `masked()` may stay for the plain console |
 | 4 | **Console protocol seam** (D3.18 `Console`): (a) `say(text, *, kind="text")` with `kind` in `text`, `hint`, `link`, `command`, `warn`; (b) doctor lines emitted as `step("doctor: <name>", DONE/FAILED, detail)` instead of `say("[ok] ...")`; (c) `StepState.TODO` and `StepState.ALREADY` (replacing the `"already done: "` and `"to do: "` prefixes inside `SKIPPED`); (d) step names follow `<section>` / `<section>: <step>`. | The Rich console cannot restyle pre-formatted strings without parsing them | A small edit in D3.18's `onboard.py` and its fake console; until then the Rich console reads the prefixes and the name convention |
-| 5 | **Onboarding copy** in section 4b replaces some D3.18 detail strings (for example "bound to your numeric Telegram ID" becomes "Only this account can control John"). The question texts stay exactly as pinned. | Plain voice | Presentation-only string edits in `onboard.py`, reported by the implementer |
+| 5 | **Onboarding copy** in section 4b replaces some D3.18 detail strings (for example "bound to your numeric Telegram ID" becomes "Only this account can control John AI"). The question texts stay exactly as pinned. | Plain voice | Presentation-only string edits in `onboard.py`, reported by the implementer |
 | 6 | **Task titles are shown in the session's `/tasks` and `/why`** unless `PA_TELEGRAM_MINIMAL_REPLIES` is on; never in `status`, `logs`, the banner or pairing | A task list without titles is useless in the owner's own terminal; stays consistent with Telegram's switch | Confirm |
 | 7 | **Unique-prefix run for read-only commands**; mutating commands need the full name | Typing speed without accident | None |
 | 8 | **`pairing approve` asks `[y/N]`** naming the masked ID and bot, and says when an owner is already paired | A stranger can message the bot; approval is the only gate | None (the pending-request storage is D11.2's) |

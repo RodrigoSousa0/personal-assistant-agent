@@ -3,7 +3,7 @@
 Copy that is not a screen lives here so one term means one thing everywhere (design spec section
 3). Plain, second person, active voice, sentence case; "task", not "obligation"; internal names
 (job kinds, error categories, revisions) appear only with `--verbose`. Replies of
-`OwnerCommandHandler` are reworded here, keyed on the command John sent and the text or typed
+`OwnerCommandHandler` are reworded here, keyed on the command John AI sent and the text or typed
 refusal that came back; the Telegram texts themselves stay as they are.
 
 Decision for the orchestrator: the spec says "suggestion" for an invited task, and the orchestrator
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pa.cli.render import Marker
 
 PROPOSED = "proposed"
-PROPOSED_HEADING = "Proposed by John"
+PROPOSED_HEADING = "Proposed by John AI"
 
 # Words forbidden in default-mode output (principle P2). `--verbose` may use them.
 FORBIDDEN_WORDS = (
@@ -131,19 +131,19 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         "status",
         "",
-        "How John is doing: run state, model, sources",
+        "How John AI is doing: run state, model, sources",
         GROUPS[0],
         short="Run state, model, sources",
-        detail="Shows whether John is running, the model, each source, Telegram and your tasks.",
+        detail="Shows whether John AI is running, the model, each source, Telegram and your tasks.",
     ),
     CommandSpec(
         "tasks",
         "",
-        "Your open tasks and the ones John proposes",
+        "Your open tasks and the ones John AI proposes",
         GROUPS[0],
         short="Open and proposed tasks",
         detail=(
-            "Open tasks, soonest due first, then the tasks John proposes for you to decide. "
+            "Open tasks, soonest due first, then the tasks John AI proposes for you to decide. "
             "/tasks all lists every task."
         ),
     ),
@@ -161,7 +161,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "",
         "Approvals waiting for you",
         GROUPS[0],
-        detail="Lists the actions John wants to take that need your yes.",
+        detail="Lists the actions John AI wants to take that need your yes.",
     ),
     CommandSpec(
         "accept",
@@ -170,7 +170,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[1],
         "task",
         mutating=True,
-        detail="Turns a task John proposed into one of your tasks.",
+        detail="Turns a task John AI proposed into one of your tasks.",
     ),
     CommandSpec(
         "dismiss",
@@ -179,7 +179,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[1],
         "task",
         mutating=True,
-        detail="Drops a proposed task. John will not track it.",
+        detail="Drops a proposed task. John AI will not track it.",
     ),
     CommandSpec(
         "done",
@@ -210,7 +210,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[1],
         "approval",
         mutating=True,
-        detail="Refuses an action. John will not propose it again unchanged.",
+        detail="Refuses an action. John AI will not propose it again unchanged.",
     ),
     CommandSpec(
         "reissue",
@@ -225,7 +225,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         "correct",
         "<text>",
-        "Tell John something it got wrong",
+        "Tell John AI something it got wrong",
         GROUPS[2],
         "text",
         mutating=True,
@@ -239,7 +239,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "source",
         mutating=True,
         short="Stop reading a source",
-        detail="John stops reading the source and drops its queued work.",
+        detail="John AI stops reading the source and drops its queued work.",
     ),
     CommandSpec(
         "resume",
@@ -248,7 +248,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[2],
         "source",
         mutating=True,
-        detail="John starts reading a paused source again.",
+        detail="John AI starts reading a paused source again.",
     ),
     CommandSpec(
         "new",
@@ -256,7 +256,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "Start a new conversation",
         GROUPS[2],
         mutating=True,
-        detail="Starts a fresh conversation. John still remembers what you told it.",
+        detail="Starts a fresh conversation. John AI still remembers what you told it.",
     ),
     CommandSpec(
         "forget",
@@ -265,7 +265,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[2],
         mutating=True,
         detail=(
-            "Erases what John stored from your chat: your messages, its replies, what you told "
+            "Erases what John AI stored from your chat: your messages, its replies, what you told "
             "it about yourself and the profile built from that. It asks first."
         ),
     ),
@@ -304,15 +304,15 @@ ERROR_COPY: dict[str, tuple[str, str]] = {
         "That changed while you were deciding, so nothing was changed.",
         "Look again to see it as it is now.",
     ),
-    "permission_denied": ("John cannot do that.", "This is by design."),
+    "permission_denied": ("John AI cannot do that.", "This is by design."),
     "approval_expired": ("That approval ran out of time (10 minutes).", "Ask for a new code."),
     "source_unavailable": (
-        "John cannot reach that service right now.",
-        "Check the connection or start the app. John retries on its own.",
+        "John AI cannot reach that service right now.",
+        "Check the connection or start the app. John AI retries on its own.",
     ),
-    "rate_limited": ("The service is limiting requests.", "Nothing to do: John retries."),
+    "rate_limited": ("The service is limiting requests.", "Nothing to do: John AI retries."),
     "budget_exhausted": (
-        "John used its work budget for this item.",
+        "John AI used its work budget for this item.",
         "It tries again at the next change.",
     ),
     "known_not_sent": (
@@ -320,10 +320,10 @@ ERROR_COPY: dict[str, tuple[str, str]] = {
         "Fix the cause, then approve again.",
     ),
     "unknown_after_dispatch": (
-        "Sent, but there is no confirmation. John will not send it again.",
+        "Sent, but there is no confirmation. John AI will not send it again.",
         "Check the result yourself.",
     ),
-    "verifier_failed": ("John could not confirm the result.", "Check it by hand."),
+    "verifier_failed": ("John AI could not confirm the result.", "Check it by hand."),
 }
 
 
@@ -351,7 +351,7 @@ def reword_reply(
     """Rewrite what `OwnerCommandHandler` replied, or its typed refusal (`category`), for the
     session.
 
-    `command` is the slash command John sent (`accept`, `pause`, ...). `source_label` is the
+    `command` is the slash command John AI sent (`accept`, `pause`, ...). `source_label` is the
     friendly name of the connection a pause or resume named, resolved by the caller.
     """
     if category is not None:
@@ -366,7 +366,7 @@ def reword_reply(
         (
             rf"^Dismissed (?P<id>{_ID}); it will not be tracked\.$",
             Marker.DONE,
-            "Dismissed {id}. John will not track it.",
+            "Dismissed {id}. John AI will not track it.",
             None,
         ),
         (
@@ -384,7 +384,7 @@ def reword_reply(
         (
             rf"^Denied (?P<id>{_ID}); it will not be proposed again unchanged\.$",
             Marker.DONE,
-            "Refused {id}. John will not propose it again unchanged.",
+            "Refused {id}. John AI will not propose it again unchanged.",
             None,
         ),
     )
@@ -419,11 +419,11 @@ def reword_reply(
     if match:
         return Reply(
             Marker.DONE,
-            f"Paused {name}. John stops reading it and drops its queued work.",
+            f"Paused {name}. John AI stops reading it and drops its queued work.",
             f"`/resume {command_argument_hint(source_label)}` starts it again.",
         )
     if re.match(rf"^Resumed {_ID}; generation \d+\.", text):
-        return Reply(Marker.DONE, f"Resumed {name}. John reads it again.")
+        return Reply(Marker.DONE, f"Resumed {name}. John AI reads it again.")
     match = re.match(rf"^{_ID} is already (?P<verb>paused|active); nothing changed", text)
     if match:
         word = "paused" if match["verb"] == "paused" else "running"
@@ -495,14 +495,14 @@ def _reword_refusal(
     if category == "invalid_input" and command in {"pause", "resume"}:
         return Reply(
             Marker.FAILED,
-            "John does not know that source.",
+            "John AI does not know that source.",
             "`/status` lists your sources.",
             category,
         )
     if category in ERROR_COPY:
         what, do = ERROR_COPY[category]
         return Reply(Marker.FAILED, what, do, category)
-    return Reply(Marker.FAILED, "John could not do that.", "`/help` lists the commands.")
+    return Reply(Marker.FAILED, "John AI could not do that.", "`/help` lists the commands.")
 
 
 # --- onboarding ---------------------------------------------------------------------------------

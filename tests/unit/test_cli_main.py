@@ -219,7 +219,9 @@ def test_a_typed_error_and_an_unexpected_one_are_one_clean_error_each() -> None:
     assert guarded(raising(RuntimeError("RAW BODY")), ui) == 1
     out = buffer.getvalue()
     assert "RAW" not in out and "Traceback" not in out and "RuntimeError" not in out
-    assert "John cannot reach that service right now." in out  # the category copy, not a catch-all
+    assert (
+        "John AI cannot reach that service right now." in out
+    )  # the category copy, not a catch-all
     assert "Something unexpected went wrong." in out
 
 

@@ -198,7 +198,7 @@ def test_logs_screen_is_the_spec_mockup_with_one_consistent_column_width() -> No
 
 
 def test_logs_empty_say_how_to_start() -> None:
-    assert draw_logs([]).endswith("– No activity yet. Start John: john run\n")
+    assert draw_logs([]).endswith("– No activity yet. Start John AI: john run\n")
 
 
 def test_logs_show_the_last_n_newest_last_and_cap_at_200() -> None:
@@ -270,7 +270,7 @@ def test_non_interactive_screen_is_the_spec_mockup() -> None:
 
 def test_non_interactive_complete_and_snapshots() -> None:
     done = [Section(s.name, True, s.detail, None, s.required) for s in sections()]
-    assert draw_sections(done).endswith("✓ Everything is set up. Start John: john run\n")
+    assert draw_sections(done).endswith("✓ Everything is set up. Start John AI: john run\n")
     for profile in ("plain80", "plain60"):
         assert_snapshot("onboard_missing", draw_sections(sections(), profile), profile)
         assert all(len(line) <= 60 for line in draw_sections(sections(), "plain60").splitlines())
@@ -301,7 +301,7 @@ Your tasks (2)
   obl_3f2a9c  needs you  Thu 24 Dec       Book flights for Christmas
   obl_81c0de  open       Fri 6 Nov 09:00  Renew library card
 
-Proposed by John (1)
+Proposed by John AI (1)
   ID          Due        Task
   obl_a41b77  Sat 7 Nov  Return the borrowed drill
 
@@ -315,7 +315,7 @@ Your tasks (2)
   obl_81c0de  open       Fri 6 Nov 09:00
     Renew library card
 
-Proposed by John (1)
+Proposed by John AI (1)
   obl_a41b77  Sat 7 Nov
     Return the borrowed drill
 
@@ -349,13 +349,13 @@ def draw_tasks(view: TasksView, profile: str = "plain80") -> str:
 
 
 def test_tasks_screen_is_the_spec_mockup_at_80_and_60() -> None:
-    assert draw_tasks(tasks_view()) == TASKS_80  # "Proposed by John" for the spec's "Suggested"
+    assert draw_tasks(tasks_view()) == TASKS_80  # "Proposed by John AI" for the spec's "Suggested"
     assert draw_tasks(tasks_view(), "plain60") == TASKS_60
 
 
 def test_tasks_variants_empty_hidden_more_and_only_proposed() -> None:
     assert draw_tasks(tasks_view(open=(), proposed=())) == (
-        "No open tasks yet. John adds one when it notices something you need to do.\n"
+        "No open tasks yet. John AI adds one when it notices something you need to do.\n"
     )
     hidden = tasks_view(
         open=(task("obl_3f2a9c", "active", DUE_DEC, ""),), proposed=(), titles_hidden=True
@@ -365,7 +365,7 @@ def test_tasks_variants_empty_hidden_more_and_only_proposed() -> None:
     more = draw_tasks(tasks_view(more_open=3))
     assert "+3 more. john tasks --all lists every task." in more
     only = draw_tasks(tasks_view(open=()))
-    assert only.startswith("No open tasks yet.\n\nProposed by John (1)")
+    assert only.startswith("No open tasks yet.\n\nProposed by John AI (1)")
     for profile in ("plain80", "ascii80", "plain60"):
         assert_snapshot("tasks_full", draw_tasks(tasks_view(), profile), profile)
         assert_snapshot("tasks_hidden", draw_tasks(hidden, profile), profile)
@@ -444,18 +444,19 @@ def test_inbox_is_the_spec_mockup() -> None:
 
 HELP_80 = """\
 What is happening
-  /status              How John is doing: run state, model, sources
-  /tasks               Your open tasks and the ones John proposes
+  /status              How John AI is doing: run state, model, sources
+  /tasks               Your open tasks and the ones John AI proposes
   /why <task>          Why a task exists: evidence and next step
   /inbox               Approvals waiting for you
 Decide
   /accept <task>       Keep a proposed task
   /dismiss <task>      Drop a proposed task
+  /done <task>         Mark one of your tasks as finished
   /approve <approval>  Approve an action, after you have seen it
   /deny <approval>     Refuse an action
   /reissue <approval>  New approval code when the old one is lost
 Teach and control
-  /correct <text>      Tell John something it got wrong
+  /correct <text>      Tell John AI something it got wrong
   /pause <source>      Stop reading a source, for example gmail
   /resume <source>     Start reading it again
   /new                 Start a new conversation
@@ -491,7 +492,7 @@ def test_unknown_command_messages_and_free_text() -> None:
     assert buffer.getvalue() == (
         "! Unknown command /taks. Did you mean /tasks?\n"
         "! Unknown command /foo. /help lists the commands.\n"
-        "– John can answer questions once Telegram is set up. Until then it runs\n"
+        "– John AI can answer questions once Telegram is set up. Until then it runs\n"
         "  commands: /help lists them.\n"
         "  → john onboard telegram\n"
     )
@@ -500,7 +501,7 @@ def test_unknown_command_messages_and_free_text() -> None:
 BANNER_80 = """\
 John AI · personal mode · owner_demo
 
-✓ John is running     last tick 12 s ago
+✓ John AI is running  last tick 12 s ago
 ✓ 2 open tasks        1 proposed task to review
 ! 1 approval waiting  → /inbox
 
@@ -513,7 +514,7 @@ def test_banner_is_the_spec_mockup_and_demo_mode_is_marked() -> None:
         "personal",
         "owner_demo",
         (
-            BannerRow(Marker.DONE, "John is running", "last tick 12 s ago"),
+            BannerRow(Marker.DONE, "John AI is running", "last tick 12 s ago"),
             BannerRow(Marker.DONE, "2 open tasks", "1 proposed task to review"),
             BannerRow(Marker.ATTENTION, "1 approval waiting", fix="`/inbox`"),
         ),
@@ -538,7 +539,7 @@ def test_first_run_card_and_stop_messages_are_the_spec() -> None:
     screens.draw_not_set_up(ui)
     assert buffer.getvalue() == (
         "John AI isn't set up yet.\n\n"
-        "  John needs an owner name, a Telegram bot and a quick check of this\n"
+        "  John AI needs an owner name, a Telegram bot and a quick check of this\n"
         "  computer. Setup takes about 3 minutes, and you can stop and continue.\n\n"
         "  Run  john onboard\n"
     )

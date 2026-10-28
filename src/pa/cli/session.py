@@ -477,7 +477,8 @@ class Session:
             )
             ui.fix(
                 ui.fix_copy(
-                    f"Use the request John sent to Telegram, or get a new code: `/reissue {shown}`"
+                    "Use the request John AI sent to Telegram, "
+                    f"or get a new code: `/reissue {shown}`"
                 ),
                 indent=2,
             )
@@ -558,7 +559,7 @@ class Session:
         candidates = self._source_candidates(argument, sources)
         if not candidates:
             self.failed = True
-            self._ui.note(Marker.FAILED, "John does not know that source.")
+            self._ui.note(Marker.FAILED, "John AI does not know that source.")
             self._ui.fix(self._ui.fix_copy("`/status` lists your sources."), indent=2)
             return
         if len(candidates) > 1:

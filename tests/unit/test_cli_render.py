@@ -294,7 +294,7 @@ def test_commands_name_the_program_and_add_uv_run_when_needed() -> None:
         ui.fix_copy("Run `john doctor` again  (it is quick)").plain
         == "Run uv run pa doctor again  (it is quick)"
     )
-    assert ui.fix_copy("Nothing to do: John retries.").nothing
+    assert ui.fix_copy("Nothing to do: John AI retries.").nothing
 
 
 def test_title_is_cut_before_it_passes_the_width() -> None:

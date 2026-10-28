@@ -968,7 +968,7 @@ def _step_webhook(ctx: OnboardContext, client: TelegramClient) -> None:
     console.step(
         "telegram: webhook",
         StepState.DONE,
-        "removed. A webhook would have blocked John from reading your messages."
+        "removed. A webhook would have blocked John AI from reading your messages."
         if was_set
         else "none set",
     )
@@ -1044,7 +1044,7 @@ def _step_pairing(
     console.step(
         "telegram: pairing",
         StepState.DONE,
-        f"paired with {mask_account(binding.user_id)}. Only this account can control John.",
+        f"paired with {mask_account(binding.user_id)}. Only this account can control John AI.",
     )
     return binding
 
