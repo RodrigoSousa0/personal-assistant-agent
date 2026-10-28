@@ -1031,15 +1031,9 @@ class PipelineRunner:
         if window is None:
             return set()
         ids = {str(e) for e in window.event_ids}
-        earlier = [
-            w
-            for w in WindowRepository(store.db).list_windows(ctx, WindowState.CLOSED)
-            if w.connection_id == window.connection_id
-            and w.resource_id == window.resource_id
-            and w.opened_at < window.opened_at
-        ]
-        if earlier:
-            ids |= {str(e) for e in earlier[-1].event_ids}
+        earlier = WindowRepository(store.db).previous_closed_window(ctx, window)
+        if earlier is not None:
+            ids |= {str(e) for e in earlier.event_ids}
         return ids
 
     @staticmethod

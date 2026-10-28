@@ -1418,3 +1418,34 @@ scripted console) prove it; it has not been run against Telegram.
   earlier messages cannot use the five attempts. The `.env` change preview shows only the added
   lines (no neighbouring lines), `.env` keys match without regard to case and accept `export `, and
   in demo mode the Telegram section states that it uses a real bot.
+
+## Admission, bursts, truncation tripwire and index integrity (D4.14a)
+
+- **A burst becomes consecutive windows.** Admission asks the question triage asks
+  (`window_fits_triage`, in `ingest/triage_fit.py`) before adding an event. If the window plus the
+  new event would not fit one triage prompt (worst-case labels, repair instruction included, no
+  lead-in), the window closes with reason `max_bytes` and the event opens the next one. Each window
+  has its own job and run, so each is triaged once and a re-run asks nothing. The earlier window is
+  the next one's lead-in and is dropped first when room is short. Twenty messages of 140 bytes
+  now become two windows instead of one window that was refused and never read.
+- **One message too large alone** is isolated in its own window and fails with category
+  `budget_exhausted` (run status `budget_exhausted`, stage `context`), without a model call.
+  This was `invalid_input` before.
+- **Windows closed before this change** that are over budget are not re-split; they stay refused.
+  Look with `SELECT status, failure_stage FROM runs WHERE failure_category = 'budget_exhausted'`.
+- **Truncation tripwire.** After every call on the local model, whatever the role, the reported
+  usage is checked as defence in depth behind the byte guard (a token covers at least one byte): at
+  most 6,144 prompt tokens, at most 8,192 with the output, and not at the silent-cut count (about
+  4,098, what a misconfigured `num_ctx` 4096 would leave) while our estimate was larger. Otherwise
+  the call fails with category `verifier_failed` and its content is never used (triage ends the job
+  `failed`; the episode keeps the charged call). A missing or zero prompt count is *unverified*, not
+  refused: Ollama reports only newly evaluated tokens, so a prompt-cache hit (a repair, a repeated
+  prompt) can report a small or zero count. That reply is accepted and counted by
+  `request_guard.usage_unverified_count()` (health counter `usage_unverified`; surfacing it in the
+  health lines belongs to `ops/runtime.py`, not done here). Offline test models are not judged.
+
+- **`pa doctor` checks the lexical indexes.** For `evidence_fts`, `retrieval_chunks_fts` and (when
+  the table exists) `conversation_turns_fts` it runs FTS5 `integrity-check` against the content
+  table. A drifted index is a `fail` row naming `pa doctor --fix`. `pa doctor --fix` rebuilds that
+  index from its content table under the instance lock, so it is refused while `pa run` is running
+  and changes nothing in the canonical tables. A database that does not exist yet is skipped.

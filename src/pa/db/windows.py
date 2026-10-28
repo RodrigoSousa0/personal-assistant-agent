@@ -4,6 +4,11 @@ Admitting an event and closing a window are each one short writer transaction. A
 the window's triage job in that same transaction (through `JobRepository.insert_job`), so a
 window is never closed without its job, and a failure rolls back both. Nothing here calls a
 model: processing an event job is a deterministic admission into the chat's window.
+
+A window is also the unit triage reads in one prompt. Admission therefore closes a window before
+an event that would make it too large to triage (`window_fits_triage`), so a burst becomes
+consecutive windows that each fit, each with its own job and run, instead of one window triage
+must refuse and, by the no-re-prompt rule, never reads.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import event_from_row, from_text, opt_from_text, opt_to_text, to_text
 from pa.db.connection import Database
 from pa.db.jobs import JobRepository
+from pa.ingest.triage_fit import window_fits_triage
 from pa.ingest.windows import admit, close_deadline, close_window, due_to_close
 
 _DEFAULT_LIMITS = WindowLimits()
@@ -151,7 +157,8 @@ class WindowRepository:
         """
         with self._db.writer.transaction() as conn:
             row = conn.execute(
-                "SELECT e.*, LENGTH(CAST(COALESCE(b.body, '') AS BLOB)) AS body_bytes"
+                "SELECT e.*, LENGTH(CAST(COALESCE(b.body, '') AS BLOB)) AS body_bytes,"
+                " COALESCE(b.body, '') AS body_text"
                 " FROM source_events e LEFT JOIN source_bodies b"
                 " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
                 " WHERE e.owner_id = ? AND e.event_id = ?",
@@ -188,6 +195,16 @@ class WindowRepository:
                     closed.append(done)
                     current = None
 
+            if current is not None and not self._fits_triage_with(conn, current, row["body_text"]):
+                # Adding this event would leave a window triage cannot read in one prompt. Close
+                # it at its own last event and let this event open the next one; the earlier
+                # window becomes the new one's lead-in, which triage drops first when short.
+                done = close_window(current, WindowCloseReason.MAX_BYTES, current.last_event_at)
+                _update_window(conn, done)
+                _create_triage_job(conn, done)
+                closed.append(done)
+                current = None
+
             window, just_closed = admit(current, event, row["body_bytes"], limits)
             if current is None:
                 _insert_window(conn, window)
@@ -202,6 +219,24 @@ class WindowRepository:
                 _create_triage_job(conn, just_closed)
                 closed.append(just_closed)
         return WindowAdmission(window, tuple(closed), admitted=True)
+
+    @staticmethod
+    def _fits_triage_with(
+        conn: sqlite3.Connection, window: ConversationWindow, new_body: str
+    ) -> bool:
+        """Whether the window's messages plus `new_body` still fit one triage prompt."""
+        bodies = [
+            r[0]
+            for r in conn.execute(
+                "SELECT COALESCE(b.body, '') FROM window_events m JOIN source_events e"
+                " ON e.owner_id = m.owner_id AND e.event_id = m.event_id"
+                " LEFT JOIN source_bodies b ON b.owner_id = e.owner_id"
+                " AND b.content_hash = e.content_hash"
+                " WHERE m.owner_id = ? AND m.window_id = ? ORDER BY m.position",
+                (window.owner_id, window.window_id),
+            )
+        ]
+        return window_fits_triage([*bodies, new_body])
 
     def close_due_windows(
         self, ctx: TrustedContext, now: datetime, limits: WindowLimits = _DEFAULT_LIMITS
@@ -293,6 +328,53 @@ class WindowRepository:
                 "SELECT * FROM conversation_windows WHERE owner_id = ? AND connection_id = ?"
                 " AND resource_id = ? AND state = ?",
                 (ctx.owner_id, connection_id, resource_id, WindowState.OPEN.value),
+            ).fetchone()
+            return None if row is None else _window_from_row(conn, row)
+
+    def closed_window_ending_with(
+        self, ctx: TrustedContext, event_id: EventId
+    ) -> ConversationWindow | None:
+        """The owner's closed window whose last event is `event_id` (a triage job's source), or
+        None. Reads the one membership row by its unique (owner, event) key, not every window."""
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT w.* FROM window_events m JOIN conversation_windows w"
+                " ON w.owner_id = m.owner_id AND w.window_id = m.window_id"
+                " WHERE m.owner_id = ? AND m.event_id = ? AND w.state = ?"
+                " AND m.position = (SELECT MAX(position) FROM window_events"
+                " WHERE window_id = m.window_id)",
+                (ctx.owner_id, event_id, WindowState.CLOSED.value),
+            ).fetchone()
+            return None if row is None else _window_from_row(conn, row)
+
+    def previous_closed_window(
+        self, ctx: TrustedContext, window: ConversationWindow
+    ) -> ConversationWindow | None:
+        """The same chat's closed window that opened last before `window` (triage's lead-in), or
+        None. The same answer as the window before this one in `list_windows`' order
+        (`opened_at`, then rowid), found in SQL so only that one window's members are read. The
+        rowid breaks a tie, because windows split from one burst can share `opened_at` (a virtual
+        clock, a bulk import) and each must still see the one before it.
+
+        There is no index on (connection, resource, opened_at), so the query still scans the
+        owner's window rows; reading just one window's members is what removes the cost."""
+        with self._db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_windows WHERE owner_id = ? AND connection_id = ?"
+                " AND resource_id = ? AND state = ? AND (opened_at < ? OR (opened_at = ?"
+                " AND rowid < (SELECT rowid FROM conversation_windows"
+                " WHERE owner_id = ? AND window_id = ?)))"
+                " ORDER BY opened_at DESC, rowid DESC LIMIT 1",
+                (
+                    ctx.owner_id,
+                    window.connection_id,
+                    window.resource_id,
+                    WindowState.CLOSED.value,
+                    to_text(window.opened_at),
+                    to_text(window.opened_at),
+                    ctx.owner_id,
+                    window.window_id,
+                ),
             ).fetchone()
             return None if row is None else _window_from_row(conn, row)
 

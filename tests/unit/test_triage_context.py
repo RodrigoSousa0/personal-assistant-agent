@@ -119,3 +119,43 @@ def test_new_multibyte_window_over_budget_is_rejected_without_trial_generation()
 
     with pytest.raises(PaError, match="input budget"):
         fit_context(context((message("明" * 1600, owner=True),)))
+
+
+# --- D4.14a: the rule window admission uses must agree with the gate triage applies -------------
+
+
+@pytest.mark.parametrize(
+    "body", ["a" * 140, "明" * 40, "linha um\nlinha dois\r\nlinha três", "\x07" * 60]
+)
+def test_a_window_the_admission_rule_accepts_always_passes_fit_context(body: str) -> None:
+    from pa.ingest.triage_fit import window_fits_triage
+
+    fitted_counts = []
+    for count in range(1, 60):
+        bodies = [body] * count
+        if not window_fits_triage(bodies):
+            break
+        new = tuple(message(body, n=n) for n in range(count))
+        # The strictest case triage can meet: a repair attempt, no lead-in to drop.
+        fit_context(context(new), repair=True)
+        fitted_counts.append(count)
+    else:
+        pytest.fail("a window of any size was accepted")
+    assert fitted_counts, "not even one message fits"
+    assert not window_fits_triage([body] * (len(fitted_counts) + 1))  # and it is a real limit
+
+
+def test_the_admission_rule_ignores_empty_bodies_as_triage_does() -> None:
+    from pa.ingest.triage_fit import window_fits_triage
+
+    assert window_fits_triage([])
+    assert window_fits_triage(["", ""])
+    assert not window_fits_triage(["明" * 1600])
+
+
+def test_a_message_too_large_alone_is_a_budget_failure_not_invalid_input() -> None:
+    from pa.core.results import ErrorCategory, PaError
+
+    with pytest.raises(PaError) as caught:
+        fit_context(context((message("明" * 1600, owner=True),)))
+    assert caught.value.category is ErrorCategory.BUDGET_EXHAUSTED

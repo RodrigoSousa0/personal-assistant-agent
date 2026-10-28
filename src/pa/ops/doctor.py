@@ -9,6 +9,7 @@ checked against the running server rather than assumed.
 from __future__ import annotations
 
 import ipaddress
+import sqlite3
 import sys
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from pa.core.models import RuntimeMode
+from pa.core.results import PaError
 from pa.ops.config import Settings
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
 from pa.ops.storage import AdmissionCheckName, StorageGuard, find_repo_root
@@ -110,6 +112,94 @@ def check_ollama_host(settings: Settings) -> Check:
         Status.FAIL,
         f"{settings.ollama_url} is not loopback; personal data must not leave the machine",
     )
+
+
+# The lexical copies of the context database. Each is an external-content FTS5 table over a
+# canonical table, so it is disposable: `rebuild` re-derives it from what the content table holds
+# (erased text is already gone from there). `conversation_turns_fts` exists only once the
+# conversation store does.
+FTS_TABLES = ("evidence_fts", "retrieval_chunks_fts", "conversation_turns_fts")
+
+
+def _fts_drift(conn: sqlite3.Connection, table: str) -> str | None:
+    """None when the index agrees with its content table, else a content-free reason."""
+    try:
+        # rank=1 also compares the index with the content table; the plain form only checks
+        # the index against itself. The table name comes from FTS_TABLES, never from input.
+        conn.execute(f"INSERT INTO {table}({table}, rank) VALUES('integrity-check', 1)")
+    except sqlite3.DatabaseError as exc:
+        if "locked" in str(exc) or "busy" in str(exc):
+            raise
+        return "index and its content table disagree"
+    return None
+
+
+def check_fts(db_path: Path | None, *, fix: bool = False) -> list[Check]:
+    """FTS5 integrity of the lexical indexes, with `fix` rebuilding a drifted one.
+
+    A drifted index silently loses or invents search hits, and erased text could stay findable
+    through it, so a disagreement is a failure with its repair named. The repair never detaches a
+    trigger or skips an index: it rebuilds the copy from its content table under the instance
+    lock, so it is refused while `pa run` owns the database.
+    """
+    if db_path is None or not db_path.is_file():
+        return [Check("search indexes", Status.SKIP, "no database yet")]
+    from pa.db.connection import connect
+
+    try:
+        conn = connect(db_path)
+    except (PaError, sqlite3.Error) as exc:
+        return [Check("search indexes", Status.FAIL, f"cannot open the database: {exc}")]
+    checks: list[Check] = []
+    try:
+        present = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            if row[0] in FTS_TABLES
+        }
+        for table in (t for t in FTS_TABLES if t in present):
+            name = f"index {table}"
+            try:
+                reason = _fts_drift(conn, table)
+            except sqlite3.OperationalError:
+                checks.append(
+                    Check(name, Status.WARN, "database busy; not checked (is `pa run` active?)")
+                )
+                continue
+            if reason is None:
+                checks.append(Check(name, Status.OK, "consistent"))
+            elif not fix:
+                checks.append(
+                    Check(name, Status.FAIL, f"{reason}; run `pa doctor --fix` to rebuild it")
+                )
+            else:
+                checks.append(_rebuild(conn, db_path, table))
+    finally:
+        conn.close()
+    return checks or [Check("search indexes", Status.SKIP, "no full-text index in this database")]
+
+
+def _rebuild(conn: sqlite3.Connection, db_path: Path, table: str) -> Check:
+    from pa.ops.backup import instance_lock
+
+    name = f"index {table}"
+    try:
+        with instance_lock(db_path):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(f"INSERT INTO {table}({table}) VALUES('rebuild')")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            repaired = _fts_drift(conn, table) is None
+    except PaError as exc:
+        return Check(name, Status.FAIL, exc.failure.message)
+    except sqlite3.Error as exc:
+        return Check(name, Status.FAIL, f"rebuild failed: {exc}")
+    if repaired:
+        return Check(name, Status.OK, "rebuilt from its content table")
+    return Check(name, Status.FAIL, "still inconsistent after a rebuild")
 
 
 FIXTURE_NOT_NEEDED = "not needed in fixture mode"
@@ -288,6 +378,8 @@ def run_checks(
     repo_root: Path | None = None,
     transport: httpx.BaseTransport | None = None,
     guard: StorageGuard | None = None,
+    db_path: Path | None = None,
+    fix: bool = False,
 ) -> list[Check]:
     root = repo_root or find_repo_root()
     checks = [
@@ -296,7 +388,17 @@ def run_checks(
         check_sqlite(),
         check_data_dir(settings, root),
     ]
-    checks.extend(check_admission(settings, guard or StorageGuard.production(repo_root=root)))
+    admission = check_admission(settings, guard or StorageGuard.production(repo_root=root))
+    checks.extend(admission)
+    if any(c.status is Status.FAIL for c in admission):
+        # The data directory was not admitted: do not open (or rebuild) a database on it.
+        checks.append(Check("search indexes", Status.SKIP, "storage not admitted; not opened"))
+    else:
+        if db_path is None:
+            from pa.ops.runtime import database_path
+
+            db_path = database_path(settings)
+        checks.extend(check_fts(db_path, fix=fix))
     host = check_ollama_host(settings)
     checks.append(host)
     if host.status is Status.FAIL:
