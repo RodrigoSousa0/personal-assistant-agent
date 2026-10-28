@@ -28,6 +28,7 @@ from pa.channel.telegram import (
     MAX_KEPT_RESULTS,
     TOKEN_KEY,
     DropReason,
+    ReachableSeenMessages,
     TelegramApiError,
     TelegramBinding,
     TelegramClient,
@@ -146,7 +147,9 @@ def build_rig(tmp_path: Path, *, minimal: bool = False) -> Rig:
         config=config,
         router=OwnerRouter(
             config,
-            DurableSeenMessages(w.store, OWNER, w.clock),
+            ReachableSeenMessages(
+                DurableSeenMessages(w.store, OWNER, w.clock), adapter.owner_is_reachable
+            ),
             w.clock,
             sent=StoredSentMessages(w.store, OWNER),
         ),
@@ -154,9 +157,15 @@ def build_rig(tmp_path: Path, *, minimal: bool = False) -> Rig:
         adapter=adapter,
         clock=w.clock,
     )
-    files = TelegramFiles(tmp_path / "data", BOT_ID)
+    # The offset file carries its write time (D11.3a), so it must age on the world's clock.
+    files = TelegramFiles(tmp_path / "data", BOT_ID, clock=w.clock)
     poller = TelegramPoller(
-        client=client, binding=BINDING, connection_id=CONN, loop=loop, files=files, clock=w.clock
+        client=client,
+        binding=BINDING,
+        connection_id=CONN,
+        loop=loop,
+        files=files,
+        clock=w.clock,
     )
     return Rig(w, fake, poller, files, adapter, client, handler)
 
@@ -424,9 +433,11 @@ def test_the_run_loop_backs_off_on_failures_and_stops_on_request(rig: Rig) -> No
         lambda _r: failure(429, retry_after=9),
     ]
 
-    rig.poller.run(lambda: len(rig.fake.sent) == 1, sleep=sleeps.append, timeout_s=0)
+    rig.poller.run(
+        lambda: len(rig.fake.sent) == 1, sleep=sleeps.append, timeout_s=0, jitter=lambda: 0.0
+    )
 
-    assert sleeps == [1.0, 2.0, 9.0]  # exponential for 5xx, retry_after for 429
+    assert sleeps == [1.0, 2.0, 9.0]  # exponential for 5xx, retry_after for 429 (jitter off)
     assert rig.fake.count("getUpdates") == 4  # one call per attempt, no hidden retries
     assert len(rig.fake.sent) == 1  # the queued update is answered once it gets through
 

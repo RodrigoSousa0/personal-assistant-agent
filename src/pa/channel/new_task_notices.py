@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from pa.actions.adapters import OwnerChannelAdapter
+from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
@@ -108,6 +108,9 @@ class NewTaskReport:
     failed: int = 0
     folded: int = 0
     skipped_recovery: bool = False
+    # The owner channel asked not to be used now (a flood wait, a blocked chat): the pass sent
+    # and proposed nothing, so no action and no attempt was touched.
+    held: bool = False
 
 
 def render_new_task_overflow(waiting: int) -> str:
@@ -184,6 +187,8 @@ def deliver_new_task_notices(
     `per_hour` is the cap; None reads `PA_NEW_TASK_NOTICES_PER_HOUR` (default 10)."""
     if store.recovery.is_recovering():
         return NewTaskReport(skipped_recovery=True)  # nothing is sent during a recovery fence
+    if send_hold(adapter) is not None:
+        return NewTaskReport(held=True)  # the pass costs nothing and the notices stay due
     cap = Settings().new_task_notices_per_hour if per_hour is None else per_hour
     if cap < 1:
         raise PaError(ErrorCategory.INVALID_INPUT, "the new-task notice cap must be positive")

@@ -99,6 +99,21 @@ class OwnerChannelAdapter(EffectAdapter, Protocol):
     def chat_id(self) -> str: ...
 
 
+@runtime_checkable
+class SendHold(Protocol):
+    """An adapter that can say it must not be asked to send right now (a flood wait, a blocked
+    chat). Optional: `Outbox` and the delivery passes ask before they claim an attempt, so a hold
+    costs no attempt and no provider call. The reason is a fixed sentence, never provider text."""
+
+    def hold_reason(self) -> str | None: ...
+
+
+def send_hold(adapter: object) -> str | None:
+    """Why `adapter` should not be asked to send now, or None (also for an adapter without a
+    hold, such as every fake)."""
+    return adapter.hold_reason() if isinstance(adapter, SendHold) else None
+
+
 @dataclass(frozen=True, slots=True)
 class CalendarEvent:
     start: datetime

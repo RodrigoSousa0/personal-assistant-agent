@@ -98,6 +98,7 @@ class FakeTelegram:
         self.requests: list[httpx.Request] = []
         self.sent: list[dict[str, Any]] = []
         self.actions: list[dict[str, Any]] = []  # every sendChatAction body, as received
+        self.menus: list[dict[str, Any]] = []  # every setMyCommands body, as received
         self.violations: list[int] = []
         self.on_poll: Callable[[FakeTelegram], None] | None = None
         # method -> one-shot override of the answer (a response, or an exception to raise)
@@ -161,6 +162,13 @@ class FakeTelegram:
                     self.violations.append(chat)
                     return failure(400, "Bad Request: chat not found")
                 self.actions.append(body)
+                return ok(True)
+            case "setMyCommands":
+                scope = body.get("scope")
+                if isinstance(scope, dict) and scope.get("chat_id") != self.allowed_chat:
+                    self.violations.append(int(scope.get("chat_id") or 0))
+                    return failure(400, "Bad Request: chat not found")
+                self.menus.append(body)
                 return ok(True)
         return failure(404, "Not Found")
 

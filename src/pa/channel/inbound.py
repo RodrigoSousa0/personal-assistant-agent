@@ -63,6 +63,7 @@ from pa.agents.ask_text import (
     no_conversation,
     small_talk,
 )
+from pa.channel.bare_commands import bare_command_reply
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
@@ -245,6 +246,12 @@ class OwnerChannelLoop:
                 # already stored: it is answered once, by the ask step; no second reply.
                 self._bump("duplicates")
                 return LoopResult(LoopOutcome.DUPLICATE)
+            if exc.category is ErrorCategory.INVALID_INPUT:
+                # A menu entry is sent bare (D11.3a): say what to send next, not "I did not
+                # understand". Only reached for a fresh, unforwarded message from the owner.
+                usage = bare_command_reply(message.text, self._ctx, self._store, now)
+                if usage is not None:
+                    return self._reply(message, usage, now, refused=False)
             return self._reply(message, _refusal_text(exc.category), now, refused=True)
         if isinstance(routed, SourceContent | AssistantEcho):
             self._bump("ignored")

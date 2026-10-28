@@ -251,6 +251,14 @@ class TypingPort(Protocol):
         ...
 
 
+@runtime_checkable
+class BlockedPort(Protocol):
+    """An owner channel that knows the owner blocked the bot (`TelegramChannel`, D11.3a). Optional:
+    its fixed sentence is shown on the `owner_channel` health line until the owner writes again."""
+
+    def blocked_note(self) -> str | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ChatWiring:
     """What the owner's chat tools (D4.15) need from the real wiring: why the calendar cannot be
@@ -1687,7 +1695,11 @@ class Supervisor:
                 retry_after = exc.retry_after if isinstance(exc, TelegramApiError) else None
                 return min(float(retry_after or 5), BACKOFF_CAP_S)
             raise
-        self.health.ok("owner_channel")
+        blocked = channel.blocked_note() if isinstance(channel, BlockedPort) else None
+        if blocked is None:
+            self.health.ok("owner_channel")
+        else:
+            self.health.fail("owner_channel", blocked)  # the poll works; delivery does not
         return max(0.0, self._parts.poll_gap_s - (self._clock.monotonic() - started))
 
     async def _prune_step(self) -> float:
