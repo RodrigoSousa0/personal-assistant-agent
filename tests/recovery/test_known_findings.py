@@ -1,9 +1,15 @@
-"""T1: gaps the simulation found in the code under test, pinned as strict expected failures.
+"""T1: gaps the simulation found in the code under test, kept as regression tests.
 
-Nothing here is fixed by the T1 slice (tests only). Each test states what the plan promises and
-fails today; `xfail(strict=True)` turns it red the day the code changes, so the fix removes the
-marker in the same commit. The shrunk step list is the reproduction. The set-up is a fixture, so
-only the final assertion can be the expected failure: a broken set-up is an error, not an xfail.
+They were pinned as strict expected failures by the T1 slice and fixed by D3.16 (migration 024
+for the staged rewrite of an erased revision; every recorded delete asked, not only the head,
+when a message arrives). The shrunk step list is the reproduction. The set-up is a fixture, so a
+broken set-up is an error, not a failure of the final assertion.
+
+1. A conflicting rewrite of the same revision, staged in a batch the breaker keeps COMPLETE,
+   left readable after the owner erased that revision (migration 014 keyed on the content hash).
+2. Delivered as [author's delete, stranger's delete, message], the stranger's delete became the
+   head (delete over delete), did not bind the message, and the message went live although its
+   author had deleted it.
 """
 
 from __future__ import annotations
@@ -59,17 +65,6 @@ def crossed_deletes_sim(tmp_path: Path, sim_template: Path) -> Iterator[Sim]:
     sim.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "FINDING 1 (seed 144 of the first generator, shrunk to 9 steps): erasing an event deletes"
-        " the staged copies that have its own content hash (migration 014), so a conflicting"
-        " rewrite of the SAME revision that is staged in a batch the breaker keeps COMPLETE stays"
-        " in sync_staged_events, readable, after the owner erased that revision. It is dropped at"
-        " publication (the manifest lists the identity) or after 24 h without progress, but the"
-        " migration's own comment promises that every staged copy of the erased revision goes."
-    ),
-)
 def test_known_a_staged_conflicting_rewrite_of_an_erased_revision_is_deleted_with_it(
     breaker_stopped_sim: Sim,
 ) -> None:
@@ -82,17 +77,6 @@ def test_known_a_staged_conflicting_rewrite_of_an_erased_revision_is_deleted_wit
     assert _staged_with(sim, rewrite.token) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "FINDING 2 (found by exploring delivery orders, not by a default seed): head-based"
-        " retraction lets a second, non-author delete displace the author's. Delivered as"
-        " [author's delete, stranger's delete, message], the stranger's delete becomes the head"
-        " (delete over delete), does not bind the message, and the message replaces it as head:"
-        " live and retrievable although its author deleted it. The brief's I6 (head is the"
-        " author's delete) does not flag it; 'the author deleted it, so it is gone' does."
-    ),
-)
 def test_known_a_strangers_delete_cannot_undo_the_authors_delete_that_arrived_before_the_message(
     crossed_deletes_sim: Sim,
 ) -> None:

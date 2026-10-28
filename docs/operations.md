@@ -982,3 +982,20 @@ dispatched as before.
   fragment and fail discovery as `source_unavailable`. Selects, multi-page results and live sites
   are out of scope. The labeller budget for a prompt is 4,096 estimated tokens (one per byte plus
   framing): a results row with more than about 30 offerable elements (the fixture rows have 15) is refused rather than cut.
+
+## Erase and delete corner cases fixed by D3.16 (migration 024)
+
+- **Erase removes every staged copy of the revision.** When you erase a message, the staged
+  copies waiting in a sync batch go too, found by the revision's identity (connection, provider
+  object, revision) and no longer by the text. Before migration 024 a provider's conflicting
+  rewrite of the same revision (different text, same revision) stayed readable in a batch that
+  the circuit breaker had stopped. Another message with the same text, or another revision of
+  the same object, still stays in its batch. Migration 024 only recreates the trigger; it
+  changes no rows, and a database at version 23 is migrated on the next open.
+- **A stranger's delete cannot bring a deleted message back.** A chat delete binds only the
+  sender's own message. When a message arrives over a delete, the assistant now asks every
+  recorded delete of that object, not only the latest one, and retracts the message if the
+  author's delete is among them. Delivered as author's delete, stranger's delete, message, the
+  message is hidden (text kept, never retrieved or triaged) as it already was in the other five
+  orders. A stranger's delete on its own still removes nothing, and a stranger's delete that
+  arrived before the message still does not hide it.
