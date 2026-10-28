@@ -96,7 +96,13 @@ def test_finetune_is_its_own_project_outside_the_runtime_lock() -> None:
     extra = " ".join(project["project"]["optional-dependencies"]["train"])
     for package in ("torch", "transformers", "peft", "bitsandbytes"):
         assert package in extra
-    assert not (FINETUNE / "uv.lock").exists()  # created on the GPU machine, never here
+    # The GPU machine created finetune/uv.lock (27 Oct 2026): its own lock, torch from the CUDA
+    # index, and nothing of it in the runtime lock (checked below).
+    lock = FINETUNE / "uv.lock"
+    if lock.exists():
+        lock_text = lock.read_text(encoding="utf-8")
+        assert 'name = "pa-finetune"' in lock_text
+        assert "download.pytorch.org/whl/cu" in lock_text
     root_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "finetune" not in root_text
     root = tomllib.loads(root_text)

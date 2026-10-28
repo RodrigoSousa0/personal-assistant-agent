@@ -1,0 +1,711 @@
+[
+ {
+  "built": {
+   "selection": {
+    "candidate_ids": [
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "condition": "B0",
+    "connection_ids": [
+     "golden_connection"
+    ],
+    "cutoff": "2026-10-23T12:00:00Z",
+    "facts": [],
+    "history": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:04:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:8915d27819ab234f3b939ebe2a393968a4d4e390122b4ec9ccaac0c07985694b",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:04:00Z",
+       "provider_id": "provider_legacy",
+       "revision": "1",
+       "source_event_id": "golden_legacy",
+       "span_end": 40,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Golden appointment: bring the documents."
+     },
+     {
+      "anchor": {
+       "at": "2026-10-23T11:02:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:bb0919758623f0fbe893b457872d1ef893fa3198afe643f4debcf478ae4da9b5",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:02:00Z",
+       "provider_id": "provider_south",
+       "revision": "1",
+       "source_event_id": "golden_south",
+       "span_end": 45,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "The golden appointment moved south last week."
+     },
+     {
+      "anchor": {
+       "at": "2026-10-23T11:01:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:43844d6e3fda4c6dd825afe09b05d62f657773a41268a2b61758745323fe71bd",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:01:00Z",
+       "provider_id": "provider_north",
+       "revision": "1",
+       "source_event_id": "golden_north",
+       "span_end": 50,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Golden appointment location is north of the river."
+     }
+    ],
+    "history_index_status": "complete",
+    "operational": [],
+    "owner_epoch": 15,
+    "owner_id": "golden_owner",
+    "profile": null,
+    "question": "",
+    "trigger": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:00:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:1dcffd39784685c045ca3c3dd822df983a4cb14beda088a8c40c5c45df63a0a4",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:00:00Z",
+       "provider_id": "provider_trigger",
+       "revision": "1",
+       "source_event_id": "golden_trigger",
+       "span_end": 32,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Where is the golden appointment?"
+     }
+    ],
+    "truncated": false,
+    "valid_at": "2026-10-23T12:00:00Z"
+   },
+   "trace": {
+    "accounting": null,
+    "admitted_event_ids": [],
+    "admitted_fact_ids": [],
+    "admitted_material_ids": [],
+    "candidate_event_ids": [
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "costs": [],
+    "estimated_input_tokens": 0,
+    "selected_event_ids": [
+     "golden_trigger",
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "selected_fact_ids": [],
+    "selected_material_ids": [],
+    "truncated": false
+   }
+  },
+  "request": "term"
+ },
+ {
+  "built": {
+   "selection": {
+    "candidate_ids": [
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "condition": "B0",
+    "connection_ids": [
+     "golden_connection"
+    ],
+    "cutoff": "2026-10-23T12:00:00Z",
+    "facts": [],
+    "history": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:04:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:8915d27819ab234f3b939ebe2a393968a4d4e390122b4ec9ccaac0c07985694b",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:04:00Z",
+       "provider_id": "provider_legacy",
+       "revision": "1",
+       "source_event_id": "golden_legacy",
+       "span_end": 40,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Golden appointment: bring the documents."
+     },
+     {
+      "anchor": {
+       "at": "2026-10-23T11:02:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:bb0919758623f0fbe893b457872d1ef893fa3198afe643f4debcf478ae4da9b5",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:02:00Z",
+       "provider_id": "provider_south",
+       "revision": "1",
+       "source_event_id": "golden_south",
+       "span_end": 45,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "The golden appointment moved south last week."
+     },
+     {
+      "anchor": {
+       "at": "2026-10-23T11:01:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:43844d6e3fda4c6dd825afe09b05d62f657773a41268a2b61758745323fe71bd",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:01:00Z",
+       "provider_id": "provider_north",
+       "revision": "1",
+       "source_event_id": "golden_north",
+       "span_end": 50,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Golden appointment location is north of the river."
+     }
+    ],
+    "history_index_status": "complete",
+    "operational": [],
+    "owner_epoch": 15,
+    "owner_id": "golden_owner",
+    "profile": null,
+    "question": "",
+    "trigger": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:00:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:1dcffd39784685c045ca3c3dd822df983a4cb14beda088a8c40c5c45df63a0a4",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:00:00Z",
+       "provider_id": "provider_trigger",
+       "revision": "1",
+       "source_event_id": "golden_trigger",
+       "span_end": 32,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Where is the golden appointment?"
+     }
+    ],
+    "truncated": false,
+    "valid_at": "2026-10-23T12:00:00Z"
+   },
+   "trace": {
+    "accounting": null,
+    "admitted_event_ids": [],
+    "admitted_fact_ids": [],
+    "admitted_material_ids": [],
+    "candidate_event_ids": [
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "costs": [],
+    "estimated_input_tokens": 0,
+    "selected_event_ids": [
+     "golden_trigger",
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "selected_fact_ids": [],
+    "selected_material_ids": [],
+    "truncated": false
+   }
+  },
+  "request": "two_terms"
+ },
+ {
+  "built": {
+   "selection": {
+    "candidate_ids": [],
+    "condition": "B0",
+    "connection_ids": [
+     "golden_connection"
+    ],
+    "cutoff": "2026-10-23T12:00:00Z",
+    "facts": [],
+    "history": [],
+    "history_index_status": "complete",
+    "operational": [],
+    "owner_epoch": 15,
+    "owner_id": "golden_owner",
+    "profile": null,
+    "question": "",
+    "trigger": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:00:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:1dcffd39784685c045ca3c3dd822df983a4cb14beda088a8c40c5c45df63a0a4",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:00:00Z",
+       "provider_id": "provider_trigger",
+       "revision": "1",
+       "source_event_id": "golden_trigger",
+       "span_end": 32,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Where is the golden appointment?"
+     }
+    ],
+    "truncated": false,
+    "valid_at": "2026-10-23T12:00:00Z"
+   },
+   "trace": {
+    "accounting": null,
+    "admitted_event_ids": [],
+    "admitted_fact_ids": [],
+    "admitted_material_ids": [],
+    "candidate_event_ids": [],
+    "costs": [],
+    "estimated_input_tokens": 0,
+    "selected_event_ids": [
+     "golden_trigger"
+    ],
+    "selected_fact_ids": [],
+    "selected_material_ids": [],
+    "truncated": false
+   }
+  },
+  "request": "no_match"
+ },
+ {
+  "built": {
+   "selection": {
+    "candidate_ids": [
+     "golden_other"
+    ],
+    "condition": "B0",
+    "connection_ids": [
+     "golden_connection"
+    ],
+    "cutoff": "2026-10-23T12:00:00Z",
+    "facts": [],
+    "history": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:03:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:594b0e5e6a609d6eaa91fd393f393e4b0ee2e49268812c97070afc930cd83a8a",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:03:00Z",
+       "provider_id": "provider_other",
+       "revision": "1",
+       "source_event_id": "golden_other",
+       "span_end": 40,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Unrelated note about groceries and milk."
+     }
+    ],
+    "history_index_status": "complete",
+    "operational": [],
+    "owner_epoch": 15,
+    "owner_id": "golden_owner",
+    "profile": null,
+    "question": "",
+    "trigger": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:00:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:1dcffd39784685c045ca3c3dd822df983a4cb14beda088a8c40c5c45df63a0a4",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:00:00Z",
+       "provider_id": "provider_trigger",
+       "revision": "1",
+       "source_event_id": "golden_trigger",
+       "span_end": 32,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Where is the golden appointment?"
+     }
+    ],
+    "truncated": false,
+    "valid_at": "2026-10-23T12:00:00Z"
+   },
+   "trace": {
+    "accounting": null,
+    "admitted_event_ids": [],
+    "admitted_fact_ids": [],
+    "admitted_material_ids": [],
+    "candidate_event_ids": [
+     "golden_other"
+    ],
+    "costs": [],
+    "estimated_input_tokens": 0,
+    "selected_event_ids": [
+     "golden_trigger",
+     "golden_other"
+    ],
+    "selected_fact_ids": [],
+    "selected_material_ids": [],
+    "truncated": false
+   }
+  },
+  "request": "exact_only"
+ },
+ {
+  "built": {
+   "selection": {
+    "candidate_ids": [
+     "golden_other",
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "condition": "B0",
+    "connection_ids": [
+     "golden_connection"
+    ],
+    "cutoff": "2026-10-23T12:00:00Z",
+    "facts": [],
+    "history": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:03:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:594b0e5e6a609d6eaa91fd393f393e4b0ee2e49268812c97070afc930cd83a8a",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:03:00Z",
+       "provider_id": "provider_other",
+       "revision": "1",
+       "source_event_id": "golden_other",
+       "span_end": 40,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Unrelated note about groceries and milk."
+     },
+     {
+      "anchor": {
+       "at": "2026-10-23T11:04:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:8915d27819ab234f3b939ebe2a393968a4d4e390122b4ec9ccaac0c07985694b",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:04:00Z",
+       "provider_id": "provider_legacy",
+       "revision": "1",
+       "source_event_id": "golden_legacy",
+       "span_end": 40,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Golden appointment: bring the documents."
+     },
+     {
+      "anchor": {
+       "at": "2026-10-23T11:02:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:bb0919758623f0fbe893b457872d1ef893fa3198afe643f4debcf478ae4da9b5",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:02:00Z",
+       "provider_id": "provider_south",
+       "revision": "1",
+       "source_event_id": "golden_south",
+       "span_end": 45,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "The golden appointment moved south last week."
+     },
+     {
+      "anchor": {
+       "at": "2026-10-23T11:01:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:43844d6e3fda4c6dd825afe09b05d62f657773a41268a2b61758745323fe71bd",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:01:00Z",
+       "provider_id": "provider_north",
+       "revision": "1",
+       "source_event_id": "golden_north",
+       "span_end": 50,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Golden appointment location is north of the river."
+     }
+    ],
+    "history_index_status": "complete",
+    "operational": [],
+    "owner_epoch": 15,
+    "owner_id": "golden_owner",
+    "profile": null,
+    "question": "",
+    "trigger": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:00:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:1dcffd39784685c045ca3c3dd822df983a4cb14beda088a8c40c5c45df63a0a4",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:00:00Z",
+       "provider_id": "provider_trigger",
+       "revision": "1",
+       "source_event_id": "golden_trigger",
+       "span_end": 32,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Where is the golden appointment?"
+     }
+    ],
+    "truncated": false,
+    "valid_at": "2026-10-23T12:00:00Z"
+   },
+   "trace": {
+    "accounting": null,
+    "admitted_event_ids": [],
+    "admitted_fact_ids": [],
+    "admitted_material_ids": [],
+    "candidate_event_ids": [
+     "golden_other",
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "costs": [],
+    "estimated_input_tokens": 0,
+    "selected_event_ids": [
+     "golden_trigger",
+     "golden_other",
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "selected_fact_ids": [],
+    "selected_material_ids": [],
+    "truncated": false
+   }
+  },
+  "request": "term_and_exact"
+ },
+ {
+  "built": {
+   "selection": {
+    "candidate_ids": [
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "condition": "B0",
+    "connection_ids": [
+     "golden_connection"
+    ],
+    "cutoff": "2026-10-23T12:00:00Z",
+    "facts": [],
+    "history": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:04:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:8915d27819ab234f3b939ebe2a393968a4d4e390122b4ec9ccaac0c07985694b",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:04:00Z",
+       "provider_id": "provider_legacy",
+       "revision": "1",
+       "source_event_id": "golden_legacy",
+       "span_end": 40,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Golden appointment: bring the documents."
+     }
+    ],
+    "history_index_status": "complete",
+    "operational": [],
+    "owner_epoch": 15,
+    "owner_id": "golden_owner",
+    "profile": null,
+    "question": "",
+    "trigger": [
+     {
+      "anchor": {
+       "at": "2026-10-23T11:00:00Z",
+       "day": null,
+       "precision": "instant",
+       "provenance": "provider_timestamp",
+       "zone": "Europe/Brussels"
+      },
+      "connection_generation": 1,
+      "connection_id": "golden_connection",
+      "content_hash": "sha256:1dcffd39784685c045ca3c3dd822df983a4cb14beda088a8c40c5c45df63a0a4",
+      "event_kind": "message",
+      "evidence": {
+       "observed_at": "2026-10-23T11:00:00Z",
+       "provider_id": "provider_trigger",
+       "revision": "1",
+       "source_event_id": "golden_trigger",
+       "span_end": 32,
+       "span_start": 0,
+       "url": null
+      },
+      "text": "Where is the golden appointment?"
+     }
+    ],
+    "truncated": true,
+    "valid_at": "2026-10-23T12:00:00Z"
+   },
+   "trace": {
+    "accounting": null,
+    "admitted_event_ids": [],
+    "admitted_fact_ids": [],
+    "admitted_material_ids": [],
+    "candidate_event_ids": [
+     "golden_legacy",
+     "golden_south",
+     "golden_north"
+    ],
+    "costs": [],
+    "estimated_input_tokens": 0,
+    "selected_event_ids": [
+     "golden_trigger",
+     "golden_legacy"
+    ],
+    "selected_fact_ids": [],
+    "selected_material_ids": [],
+    "truncated": true
+   }
+  },
+  "request": "limited"
+ }
+]

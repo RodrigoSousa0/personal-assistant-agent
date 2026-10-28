@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from fastmcp import FastMCP
@@ -12,12 +13,31 @@ from pydantic_ai.mcp import MCPToolset
 from pa.core.canonical import canonical_json
 from pa.core.models import ScheduleRepairResult
 from pa.core.results import ErrorCategory, PaError
+from pa.memory.calendar_projection import BusyReport
 
 SERVER_NAME = "pa-context-v1"
 DESCRIPTIONS = {
     "current_context": "Read the pinned context snapshot. No external effects.",
     "schedule_candidates": "Read the code-validated schedule candidate. No Calendar write.",
+    "calendar_busy": (
+        "Read the owner's busy and tentative calendar time between start and end (RFC 3339 with"
+        " an offset, at most 31 days). Times only, no titles. No Calendar write."
+    ),
 }
+# Tools with arguments: the exact argument names the owner-bound call may carry. Everything else
+# takes none, and the owner is never an argument.
+_TOOL_ARGS = {"calendar_busy": ("start", "end")}
+CalendarLookup = Callable[[datetime, datetime], BusyReport]
+
+
+def _aware(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise PaError(ErrorCategory.INVALID_INPUT, "window bounds must be RFC 3339") from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "window bounds need an explicit offset")
+    return parsed
 
 
 def make_context_server(
@@ -25,6 +45,7 @@ def make_context_server(
     repair: ScheduleRepairResult | None,
     allowed: tuple[str, ...],
     fence: Callable[[], None] = lambda: None,
+    calendar: CalendarLookup | None = None,
 ) -> FastMCP:
     encoded = canonical_json(payload).decode("utf-8")
     if len(encoded.encode("utf-8")) > 3072:
@@ -46,7 +67,27 @@ def make_context_server(
                 raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "schedule inputs are missing")
             return canonical_json(repair).decode("utf-8")
 
+    if "calendar_busy" in allowed:
+
+        @server.tool(description=DESCRIPTIONS["calendar_busy"])
+        async def calendar_busy(start: str, end: str) -> str:
+            fence()
+            if calendar is None:
+                raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "calendar projection is missing")
+            # `calendar` is bound to the trusted owner by the caller; the window is the only input.
+            return canonical_json(calendar(_aware(start), _aware(end))).decode("utf-8")
+
     return server
+
+
+def _input_schema(name: str) -> dict[str, Any]:
+    arguments = _TOOL_ARGS.get(name, ())
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {a: {"type": "string"} for a in arguments},
+        **({"required": list(arguments)} if arguments else {}),
+    }
 
 
 def _descriptor(name: str) -> dict[str, Any]:
@@ -54,7 +95,7 @@ def _descriptor(name: str) -> dict[str, Any]:
         "name": name,
         "title": name.replace("_", " ").title(),
         "description": DESCRIPTIONS[name],
-        "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}},
+        "inputSchema": _input_schema(name),
         "execution": None,
         "outputSchema": {
             "properties": {"result": {"type": "string"}},
@@ -122,7 +163,7 @@ class PinnedContextToolset(MCPToolset):
 
     async def direct_call_tool(self, name: str, args: dict[str, Any], **kwargs: Any) -> Any:
         await self.list_tools()
-        if name not in self._allowed or args:
+        if name not in self._allowed or set(args) != set(_TOOL_ARGS.get(name, ())):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "specialist tool scope denied")
         if len(self.called_tools) >= 4:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist tool-call cap reached")

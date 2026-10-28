@@ -1,0 +1,18 @@
+{
+  "split": "<SPLIT: PROMOTION|PILOT|FINAL>",
+  "label": "<LABEL: WHAT THIS PACK IS; IT NEVER LEAVES THE CUSTODIAN ROOT>",
+  "frames": [
+    {
+      "template_id": "<TEMPLATE_ID: CARRIES THE SPLIT TOKEN, E.G. PRM-T01>",
+      "text": "<FRAME_TEXT: AT LEAST SIX FRAMES, SLOTS NAME PLACE THING DAY TIME IN BRACES>"
+    }
+  ],
+  "lexicon": {
+    "place": [
+      "<PLACE_WORD: AT LEAST THREE, NONE SHARED WITH ANOTHER SPLIT>"
+    ],
+    "thing": [
+      "<THING_WORD: AT LEAST THREE, NONE SHARED WITH ANOTHER SPLIT>"
+    ]
+  }
+}

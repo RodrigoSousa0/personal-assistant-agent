@@ -179,7 +179,7 @@ async def test_a_cancellation_is_a_revision_whose_body_records_it(
 async def test_a_series_with_a_moved_and_a_cancelled_instance_keeps_distinct_keys_across_syncs(
     store: Store, runner: SyncRunner
 ) -> None:
-    api = FakeCalendarApi(page_size=2)
+    api = FakeCalendarApi(page_size=2, expand_series=False)
     api.put(event("series", recurrence=("RRULE:FREQ=WEEKLY;COUNT=6",)))
     first_slot = timed("2026-12-08T10:00:00+01:00", "Europe/Brussels")
     second_slot = timed("2026-12-15T10:00:00+01:00", "Europe/Brussels")
