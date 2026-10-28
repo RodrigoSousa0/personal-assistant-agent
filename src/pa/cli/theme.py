@@ -38,6 +38,7 @@ __all__ = [
     "build_console",
     "detect_profile",
     "readline_safe",
+    "strip_paste_markers",
     "theme_for",
 ]
 
@@ -275,6 +276,7 @@ def build_console(profile: Profile, file: TextIO | None = None) -> Console:
     )
 
 
+_PASTE = re.compile(r"\x1b\[\s*20[01]~")
 _ANSI = re.compile(r"(\x1b\[[0-9;]*m)")
 
 
@@ -282,3 +284,9 @@ def readline_safe(prompt: str) -> str:
     """Wrap the escape sequences of a prompt in the markers `readline` needs (`\\001` and `\\002`)
     so line editing and history redraw keep the cursor in the right column."""
     return _ANSI.sub("\x01\\1\x02", prompt)
+
+
+def strip_paste_markers(text: str) -> str:
+    """Terminals in bracketed-paste mode wrap pasted text in markers; a token pasted from
+    @BotFather would otherwise fail its shape check for a reason the owner cannot see."""
+    return _PASTE.sub("", text)

@@ -46,6 +46,7 @@ __all__ = [
     "run_logs",
     "run_sections",
     "run_status",
+    "silence_stdout",
 ]
 
 EXIT_INTERRUPTED = 130
@@ -249,7 +250,16 @@ def run_first_run(
 # --- process-level guard -------------------------------------------------------------------------
 
 
-def guarded(command: Callable[[], int], ui: Ui) -> int:
+def silence_stdout() -> None:
+    """Point stdout at the null device so the interpreter's own flush at exit stays quiet after
+    the reader of a pipe went away."""
+    with contextlib.suppress(OSError, ValueError):
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def guarded(
+    command: Callable[[], int], ui: Ui, *, on_broken_pipe: Callable[[], None] = silence_stdout
+) -> int:
     """Run a command so nothing leaves as a traceback: Ctrl-C ends with `Stopped.` (130), a closed
     pipe (`john logs | head`) ends quietly with 0, and an unexpected error says so without its
     details (exit 1)."""
@@ -263,9 +273,7 @@ def guarded(command: Callable[[], int], ui: Ui) -> int:
         ui.line("")
         return EXIT_INTERRUPTED
     except BrokenPipeError:
-        # Point stdout at the null device so the interpreter's own flush at exit stays quiet.
-        with contextlib.suppress(OSError, ValueError):
-            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        on_broken_pipe()
         return 0
     except PaError as exc:
         ui.error(

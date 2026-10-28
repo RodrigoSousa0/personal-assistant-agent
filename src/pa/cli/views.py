@@ -31,9 +31,11 @@ from pa.cli.render import (
     fmt_ago,
     fmt_clock_time,
     fmt_when,
+    mask_id,
     plural,
     safe_text,
 )
+from pa.cli.theme import UNICODE
 from pa.core.models import (
     ActionState,
     Obligation,
@@ -685,8 +687,13 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
     return rows
 
 
+def _masked(user_id: int) -> str:
+    """The default mask: never the digits, in any caller that forgets to pass one."""
+    return mask_id(user_id, UNICODE)
+
+
 def build_status_view(
-    i: StatusInputs, *, compact: bool = False, mask: Callable[[int], str] = str
+    i: StatusInputs, *, compact: bool = False, mask: Callable[[int], str] = _masked
 ) -> StatusView:
     """The five fixed blocks (Runtime, Model, Sources, Telegram, Tasks) and the verdict. The
     blocks never reorder; a problem is found by its marker and by the verdict."""

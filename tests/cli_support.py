@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import io
 import os
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pa.cli.render import Ui
 from pa.cli.theme import ASCII, UNICODE, Profile, build_console
+from pa.cli.views import OllamaProbe, SourceInfo, StatusInputs, TelegramInfo
+from pa.ops.run_status import RuntimeView
 
 NOW = datetime(2026, 10, 28, 13, 32, tzinfo=UTC)  # 14:32 in Brussels (CET)
 SNAPSHOTS = Path(__file__).parent / "snapshots" / "cli"
@@ -79,3 +82,55 @@ def assert_snapshot(name: str, text: str, profile: str = "plain80") -> None:
         return
     expected = path.read_text(encoding="utf-8")
     assert text == expected, f"snapshot {path.name} differs"
+
+
+USER = 1234564821  # masks to the last four digits only
+
+
+def healthy_inputs() -> StatusInputs:
+    return StatusInputs(
+        mode="personal",
+        owner="owner_demo",
+        now=NOW,
+        db_path="C:\\Users\\demo\\AppData\\Local\\personal-assistant-agent\\pa.db",
+        runtime=RuntimeView(True, "running", NOW - timedelta(seconds=12), ()),
+        sources=(
+            SourceInfo("con_gmail", "gmail", "active", NOW - timedelta(minutes=6)),
+            SourceInfo("con_cal", "google_calendar", "active", NOW - timedelta(minutes=6)),
+        ),
+        open_tasks=2,
+        proposed_tasks=1,
+        approvals_waiting=0,
+        approvals_expired=0,
+        ollama=OllamaProbe(True, True, True, 8192),
+        telegram=TelegramInfo(
+            True, "john_example_bot", USER, last_poll_at=NOW - timedelta(seconds=3)
+        ),
+        hybrid_search=True,
+    )
+
+
+def problem_inputs() -> StatusInputs:
+    return replace(
+        healthy_inputs(),
+        runtime=RuntimeView(False, "stopped", NOW - timedelta(hours=5, minutes=20), ()),
+        sources=(
+            SourceInfo(
+                "con_gmail",
+                "gmail",
+                "active",
+                NOW - timedelta(minutes=2),
+                sync_failures=3,
+                last_failure="rate_limited",
+            ),
+            SourceInfo("con_cal", "google_calendar", "active", NOW - timedelta(minutes=6)),
+        ),
+        ollama=OllamaProbe(True, True, False),
+        telegram=TelegramInfo(
+            True, "john_example_bot", USER, last_poll_at=NOW - timedelta(minutes=14)
+        ),
+        proposed_tasks=0,
+        unconfirmed=1,
+        unconfirmed_obligation="obl_3f2a9c",
+        search_degraded=True,
+    )

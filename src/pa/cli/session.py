@@ -25,7 +25,7 @@ from rich.text import Text
 
 from pa.cli import screens, voice
 from pa.cli.local_channel import LocalOwnerChannel, LocalResult
-from pa.cli.render import Marker, Ui, short_id, strip_controls, t
+from pa.cli.render import Marker, Ui, mask_id, short_id, strip_controls, t
 from pa.cli.theme import Role
 from pa.cli.views import (
     InboxEntry,
@@ -66,7 +66,6 @@ class SessionServices:
     status_inputs: Callable[[bool], StatusInputs]
     minimal: bool = False  # PA_TELEGRAM_MINIMAL_REPLIES: hide titles and previews
     ask: Callable[[str], str] | None = None
-    mask: Callable[[int], str] = str
     history_path: Path | None = None
 
 
@@ -310,7 +309,7 @@ class Session:
         view = build_status_view(
             self._s.status_inputs(True),
             compact=ui.profile.compact,
-            mask=lambda uid: self._s.mask(uid),
+            mask=lambda uid: mask_id(uid, ui.glyphs),
         )
         screens.draw_status(ui, view)
 

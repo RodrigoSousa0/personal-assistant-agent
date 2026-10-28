@@ -739,8 +739,9 @@ class Ui:
         return cell if last else t(cell, gap)
 
     def stacked(self, head: Text, body: str | Text) -> None:
-        """Compact form of a table row: the facts on one line, the title under it."""
-        self._emit(t(" " * INDENT, head))
+        """Compact form of a table row: the facts on one line (wrapped if they must), the title
+        under it."""
+        self.line(head, indent=INDENT, hang=2 * INDENT)
         text = t(body) if isinstance(body, str) else body
         room = self.width - 2 * INDENT
         self._emit(t(" " * (2 * INDENT), t(shorten(text.plain, room, self.glyphs))))
@@ -755,6 +756,11 @@ class Ui:
         wrapped: list[Text] = []
         for line in body:
             wrapped.extend(wrap_text(line, inner) if _w(line) > inner else [line])
+        # Only a link may widen the box; any other word that is too long is cut with an ellipsis.
+        wrapped = [
+            line if _w(line) <= inner or "://" in line.plain else self.clip(line, inner)
+            for line in wrapped
+        ]
         inner = max([inner, *(_w(line) for line in wrapped)])
         border = Role.MUTED
         if title:

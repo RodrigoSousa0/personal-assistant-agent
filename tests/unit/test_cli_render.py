@@ -32,7 +32,7 @@ from pa.cli.render import (
 )
 from pa.cli.theme import ASCII, UNICODE, Role
 
-# --- formatters ------------------------------------------------------------------------------
+# --- formatters ---------------------------------------------------------------------------
 
 
 def brussels(day: int, hour: int, minute: int = 0, month: int = 10) -> datetime:
@@ -154,7 +154,7 @@ def test_wrapping_never_cuts_a_url_or_a_command() -> None:
     assert " ".join(line.plain for line in lines) == f"Open {url} now and press Start please"
 
 
-# --- safe text -------------------------------------------------------------------------------
+# --- safe text ----------------------------------------------------------------------------
 
 HOSTILE = [
     "[/bold]",
@@ -200,7 +200,7 @@ def test_a_title_in_a_colour_render_is_not_styled_by_its_own_brackets() -> None:
     assert "\x1b[31m" not in out
 
 
-# --- layout ----------------------------------------------------------------------------------
+# --- layout -------------------------------------------------------------------------------
 
 
 def test_rows_align_on_the_longest_label_and_wrap_a_long_detail_under_the_label() -> None:
@@ -317,7 +317,7 @@ def test_table_cuts_only_the_flexible_column() -> None:
     assert "obl_3f2a9c  Fri 6 Nov 09:00  T" in row and row.endswith("…")
 
 
-# --- the 300 ms spinner rule -----------------------------------------------------------------
+# --- the 300 ms spinner rule --------------------------------------------------------------
 
 
 class FakeScheduler:

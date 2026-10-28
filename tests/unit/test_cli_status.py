@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from tests.cli_support import NOW, assert_snapshot, make_ui
+from tests.cli_support import NOW, USER, assert_snapshot, healthy_inputs, make_ui, problem_inputs
 
 from pa.cli.render import mask_id
 from pa.cli.screens import draw_status
@@ -26,57 +26,6 @@ from pa.cli.views import (
     status_to_json,
 )
 from pa.ops.run_status import RuntimeView
-
-USER = 1234564821  # masks to the last four digits only
-
-
-def healthy_inputs() -> StatusInputs:
-    return StatusInputs(
-        mode="personal",
-        owner="owner_demo",
-        now=NOW,
-        db_path="C:\\Users\\demo\\AppData\\Local\\personal-assistant-agent\\pa.db",
-        runtime=RuntimeView(True, "running", NOW - timedelta(seconds=12), ()),
-        sources=(
-            SourceInfo("con_gmail", "gmail", "active", NOW - timedelta(minutes=6)),
-            SourceInfo("con_cal", "google_calendar", "active", NOW - timedelta(minutes=6)),
-        ),
-        open_tasks=2,
-        proposed_tasks=1,
-        approvals_waiting=0,
-        approvals_expired=0,
-        ollama=OllamaProbe(True, True, True, 8192),
-        telegram=TelegramInfo(
-            True, "john_example_bot", USER, last_poll_at=NOW - timedelta(seconds=3)
-        ),
-        hybrid_search=True,
-    )
-
-
-def problem_inputs() -> StatusInputs:
-    return replace(
-        healthy_inputs(),
-        runtime=RuntimeView(False, "stopped", NOW - timedelta(hours=5, minutes=20), ()),
-        sources=(
-            SourceInfo(
-                "con_gmail",
-                "gmail",
-                "active",
-                NOW - timedelta(minutes=2),
-                sync_failures=3,
-                last_failure="rate_limited",
-            ),
-            SourceInfo("con_cal", "google_calendar", "active", NOW - timedelta(minutes=6)),
-        ),
-        ollama=OllamaProbe(True, True, False),
-        telegram=TelegramInfo(
-            True, "john_example_bot", USER, last_poll_at=NOW - timedelta(minutes=14)
-        ),
-        proposed_tasks=0,
-        unconfirmed=1,
-        unconfirmed_obligation="obl_3f2a9c",
-        search_degraded=True,
-    )
 
 
 def render(inputs: StatusInputs, profile: str = "plain80") -> str:

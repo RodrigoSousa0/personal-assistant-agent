@@ -102,6 +102,20 @@ class SafeFormatter(logging.Formatter):
         return f"exception={ei[0].__name__}" if ei[0] is not None else ""
 
 
+class SafeQueueHandler(QueueHandler):
+    """`QueueHandler.prepare` formats the record in the producing thread and keeps the full
+    traceback in it. Replace the exception by its class name there, before anything else sees it."""
+
+    def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
+        if record.exc_info and record.exc_info[0] is not None:
+            name = record.exc_info[0].__name__
+            record = logging.makeLogRecord(record.__dict__)
+            record.msg = f"{record.getMessage()} exception={name}"
+            record.args = None
+            record.exc_info = record.exc_text = None
+        return super().prepare(record)
+
+
 class SafeRotatingFileHandler(RotatingFileHandler):
     """A rollover that fails because the file is open elsewhere (Windows) does not raise."""
 
@@ -159,7 +173,7 @@ def configure_logging(
     listener = QueueListener(records, file_handler, respect_handler_level=True)
     target = logger or logging.getLogger("pa")
     target.setLevel(level)
-    queue_handler = QueueHandler(records)
+    queue_handler = SafeQueueHandler(records)
     queue_handler.addFilter(TokenMaskFilter())
     target.addHandler(queue_handler)
     listener.start()

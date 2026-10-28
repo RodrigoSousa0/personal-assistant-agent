@@ -38,7 +38,7 @@ def settings() -> Settings:
     return Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
 
 
-# --- doctor ----------------------------------------------------------------------------------
+# --- doctor -------------------------------------------------------------------------------
 
 
 def failing_checks() -> list[Check]:
@@ -147,7 +147,7 @@ def test_every_failing_doctor_check_has_a_fix() -> None:
     )
 
 
-# --- logs ------------------------------------------------------------------------------------
+# --- logs ---------------------------------------------------------------------------------
 
 
 def at(hour: int, minute: int, second: int) -> datetime:
@@ -219,7 +219,7 @@ def test_logs_compact_layout_and_ascii() -> None:
         assert_snapshot("logs", draw_logs(LOG_ENTRIES, profile), profile)
 
 
-# --- onboard --non-interactive ---------------------------------------------------------------
+# --- onboard --non-interactive ------------------------------------------------------------
 
 
 @dataclass
@@ -284,7 +284,7 @@ def test_a_required_row_is_followed_by_a_fix_and_an_optional_one_may_be() -> Non
             assert row.fix, row.name
 
 
-# --- tasks, why, inbox -----------------------------------------------------------------------
+# --- tasks, why, inbox --------------------------------------------------------------------
 
 DUE_DEC = date(2026, 12, 24)
 
@@ -440,7 +440,7 @@ def test_inbox_is_the_spec_mockup() -> None:
     )
 
 
-# --- the session's small screens -------------------------------------------------------------
+# --- the session's small screens ----------------------------------------------------------
 
 HELP_80 = """\
 What is happening

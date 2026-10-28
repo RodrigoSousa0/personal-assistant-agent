@@ -25,9 +25,9 @@ from rich.spinner import Spinner
 from rich.text import Text
 
 from pa.cli import voice
-from pa.cli.render import LiveLine, Marker, Ui, fmt_clock, t
+from pa.cli.render import LiveLine, Marker, Ui, fmt_clock, shorten_path, t
 from pa.cli.screens import draw_stopped
-from pa.cli.theme import Role, readline_safe
+from pa.cli.theme import Role, readline_safe, strip_paste_markers
 from pa.cli.views import DOCTOR_NAMES
 from pa.ops.onboard import OnboardStop, SayKind, StepState
 
@@ -35,9 +35,14 @@ __all__ = ["RichConsole"]
 
 MAX_RETRIES = 3
 REDRAW_GAP_S = 0.25  # at most four redraws a second
-_BRACKETED_PASTE = re.compile(r"\x1b\[\s*20[01]~")
 _PAIR_LINK = re.compile(r"https://t\.me/(?P<bot>\w+)\?start=(?P<code>\w+)")
+_PATH = re.compile(r"(?:[A-Za-z]:\\|/)\S{16,}")
+SUB_LABEL_WIDTH = 14  # "Test message" plus two spaces: the rows of a section line up
 _RESULT_LABEL = {"settings": "Settings file"}
+_TOKEN_REJECTED = re.compile(
+    r"Telegram rejected that token: it was revoked or mistyped\. Copy it again from "
+    r"@BotFather\. Try (?P<n>\d+) of (?P<m>\d+)\."
+)
 
 
 @dataclass(slots=True)
@@ -94,7 +99,7 @@ class RichConsole:
             draw_stopped(ui, self._done, "`john onboard` continues where you stopped.")
             return
         indent = 2 if self._current is not None else 0
-        clean = text.strip()
+        clean = self._shorten_paths(text.strip(), indent)
         if kind == "link":
             match = _PAIR_LINK.fullmatch(clean)
             if match:
@@ -112,13 +117,48 @@ class RichConsole:
             ui.line(t((clean, Role.CMD)), indent=indent)
         elif kind == "warn":
             self._open_heading()
-            ui.note(Marker.ATTENTION, clean)
+            if not self._known_warning(clean):
+                ui.note(Marker.ATTENTION, clean)
         elif kind == "hint":
             self._open_heading()
             ui.para(clean, indent=indent, muted=True)
         else:
             self._open_heading()
             ui.para(clean, indent=indent)
+
+    def _shorten_paths(self, text: str, indent: int) -> str:
+        """A path too long for the line is cut in the middle; `--verbose` and the fix lines that
+        need it print the whole path elsewhere."""
+        room = self._ui.width - indent - 4
+        return _PATH.sub(lambda m: shorten_path(m.group(), room, self._ui.glyphs), text)
+
+    def _known_warning(self, text: str) -> bool:
+        """Two warnings of the token step are drawn as the spec's failure row and its fix. The
+        match is on D3.18's current wording; any other text is drawn as a plain warning."""
+        ui = self._ui
+        label = voice.STEP_LABELS["telegram: token"]
+        rejected = _TOKEN_REJECTED.fullmatch(text)
+        if rejected:
+            ui.row(
+                Marker.FAILED,
+                label,
+                "Telegram rejected that token. It was revoked or mistyped.",
+                fix=[
+                    ui.fix_copy(
+                        "Copy it again from `@BotFather` (`/mybots`, API Token). "
+                        f"Try {rejected['n']} of {rejected['m']}."
+                    )
+                ],
+                label_width=SUB_LABEL_WIDTH,
+            )
+            return True
+        if text.startswith("The stored token was rejected by Telegram"):
+            ui.note(
+                Marker.FAILED,
+                "Telegram no longer accepts the saved bot token. It was revoked or replaced.",
+            )
+            return True
+        return False
 
     def _pairing_card(self, bot: str, code: str, link: str) -> None:
         self._open_heading()
@@ -139,6 +179,7 @@ class RichConsole:
         self._clear_live()
         self._stop_spinner()
         section, _, sub = name.partition(": ")
+        detail = self._shorten_paths(detail, 6)
         if not sub:
             self._section_step(section, state, detail)
         else:
@@ -221,7 +262,7 @@ class RichConsole:
                 Marker.FAILED,
                 (f"Stopped at {title}.", Role.BOLD),
                 " ",
-                detail if detail.endswith(".") else detail + ".",
+                _sentence(detail),
             )
             if self._done:
                 ui.para(f"{', '.join(self._done)} are done and kept.", indent=2, muted=True)
@@ -243,8 +284,12 @@ class RichConsole:
             return
         self._open_heading()
         self._flush_held(current)
-        label = voice.STEP_LABELS.get(name, sub.capitalize())
-        width = max(len(v) for v in voice.STEP_LABELS.values()) + 1
+        label = (
+            DOCTOR_NAMES.get(sub, sub.capitalize())
+            if section == "doctor"
+            else voice.STEP_LABELS.get(name, sub.capitalize())
+        )
+        width = SUB_LABEL_WIDTH + (4 if section == "doctor" else 0)
         ui = self._ui
         match state:
             case StepState.DONE:
@@ -272,7 +317,7 @@ class RichConsole:
         held, current.held = current.held, []
         self._open_heading()
         ui = self._ui
-        width = 18
+        width = SUB_LABEL_WIDTH + 4
         for name, state, detail in held:
             label = DOCTOR_NAMES.get(name.partition(": ")[2], name.partition(": ")[2])
             marker = Marker.FAILED if state is StepState.FAILED else Marker.DONE
@@ -326,7 +371,7 @@ class RichConsole:
         self._open_heading()
         suffix = None if not default else t(" ", (f"[{default}]", Role.MUTED))
         line = t(" " * (2 if self._current is not None else 0), prompt, suffix or "", ": ")
-        answer = _BRACKETED_PASTE.sub("", self._read_line(line)).strip()
+        answer = strip_paste_markers(self._read_line(line)).strip()
         return answer or (default or "")
 
     def ask_secret(self, prompt: str) -> str:
@@ -348,7 +393,7 @@ class RichConsole:
         )
         with self._ui.console.capture() as captured:
             self._ui.console.print(line, end="", soft_wrap=True)
-        return _BRACKETED_PASTE.sub("", self._read_secret(readline_safe(captured.get())))
+        return strip_paste_markers(self._read_secret(readline_safe(captured.get())))
 
     def confirm(self, prompt: str, *, default: bool = True) -> bool:
         self._clear_live()
@@ -424,3 +469,10 @@ class RichConsole:
         """Leave the terminal clean: no live line, no spinner."""
         self._clear_live()
         self._stop_spinner()
+
+
+def _sentence(text: str) -> str:
+    """A reason as a sentence: first letter up, a full stop at the end."""
+    text = text.strip()
+    text = text[:1].upper() + text[1:]
+    return text if text.endswith(".") else text + "."
