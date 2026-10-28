@@ -95,13 +95,17 @@ Resolver = Callable[[str], Awaitable[list[str]]]
 
 
 async def system_resolver(host: str) -> list[str]:
-    """The addresses the operating system resolves `host` to (run in a thread)."""
+    """The addresses the operating system resolves `host` to.
+
+    The lookup runs in a worker thread that is *abandoned* when the caller's time limit expires:
+    `getaddrinfo` cannot be interrupted, and without `abandon_on_cancel` a slow resolver would
+    hold the request past its `fail_after` until the lookup returned on its own."""
 
     def lookup() -> list[str]:
         infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
         return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
-    return await anyio.to_thread.run_sync(lookup)
+    return await anyio.to_thread.run_sync(lookup, abandon_on_cancel=True)
 
 
 def is_public_address(address: str) -> bool:

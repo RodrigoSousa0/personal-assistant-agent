@@ -385,3 +385,27 @@ async def test_proxy_environment_variables_are_ignored(monkeypatch: pytest.Monke
     # No mount means no proxy transport was built from the environment.
     assert not client._client._mounts  # type: ignore[attr-defined]  # asserting a private setting is the point
     await client.aclose()
+
+
+async def test_a_slow_system_lookup_is_abandoned_when_the_time_limit_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    import time
+
+    def slow_getaddrinfo(*args: object, **kwargs: object) -> list[object]:
+        time.sleep(1.0)  # a blocking lookup that cannot be interrupted
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
+    client = HttpxFetcher.create(
+        transport=httpx.MockTransport(lambda request: response(200, content=b"x"))
+    )
+
+    started = time.perf_counter()
+    with pytest.raises(FetchError) as caught:
+        await client.fetch("https://docs.example.org/", max_bytes=100, timeout_s=0.1)
+    elapsed = time.perf_counter() - started
+
+    assert caught.value.reason is FetchFailure.TIMEOUT
+    assert elapsed < 0.5  # the budget, not the lookup, decided

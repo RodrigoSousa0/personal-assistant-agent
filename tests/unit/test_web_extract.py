@@ -241,7 +241,7 @@ def test_the_most_specific_group_is_used_and_groups_with_shared_agents_merge() -
 def test_comments_junk_and_pathological_patterns_are_harmless() -> None:
     body = (
         "User-agent: *  # everyone\nDisallow: /a # comment\nthis line has no colon\n"
-        "Disallow: " + "*a" * 50 + "\nCrawl-delay: soon\nDisallow: /" + "x" * 2000 + "\n"
+        "Crawl-delay: soon\nDisallow: /" + "x" * 2000 + "\n"
     )
 
     rules = parse_robots(body)
@@ -249,7 +249,7 @@ def test_comments_junk_and_pathological_patterns_are_harmless() -> None:
     assert not rules.allowed("/a/b")
     assert rules.allowed("/b")
     assert rules.crawl_delay_s is None
-    assert rules.allowed("a" * 500 + "a")  # the over-wildcarded rule was dropped, not compiled
+    assert not rules.allowed("/" + "x" * 2000)  # the over-long rule is cut, not ignored
 
 
 def test_percent_encoding_is_compared_in_normal_form() -> None:
@@ -296,3 +296,21 @@ def test_hidden_text_is_counted_but_script_and_visible_text_are_not() -> None:
 
     assert page.hidden_chars == len("12345") + len("678") + len("ab")
     assert extract_html("<p>all visible</p>", max_chars=1000).hidden_chars == 0
+
+
+def test_a_disallow_with_too_many_wildcards_fails_closed_as_a_prefix() -> None:
+    stars = "*a" * 12  # twelve wildcards, over the limit of eight
+    rules = parse_robots(
+        f"User-agent: *\nDisallow: /private/{stars}b\n"
+        f"Allow: /open/{stars}b\nDisallow: /{'z' * 600}\n"
+    )
+
+    assert not rules.allowed("/private/anything")  # was fetchable when the rule was dropped
+    assert not rules.allowed("/" + "z" * 700)  # over-long Disallow is cut, not ignored
+    # A pattern that opens with a wildcard has an empty prefix: it closes the whole site.
+    assert not parse_robots("User-agent: *\nDisallow: " + "*a" * 50).allowed("/anything")
+    assert rules.allowed("/public")
+    assert rules.allowed("/open/page")  # an over-wildcarded Allow may still be ignored
+    # Runs of stars count once: this is two wildcards, an ordinary rule.
+    ordinary = parse_robots("User-agent: *\nDisallow: /a" + "*" * 30 + "b" + "*" * 30 + "c")
+    assert not ordinary.allowed("/a1b2c") and ordinary.allowed("/a1c")

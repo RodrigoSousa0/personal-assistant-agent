@@ -3,8 +3,9 @@
 `urllib.robotparser` does not understand `*` and `$` inside a path, so a rule such as
 `Disallow: /private/*` would not stop it. This parser implements the RFC: a group is chosen by the
 most specific matching product token (`johnai`, else `*`), the longest matching pattern wins, and
-`Allow` wins a tie. Anything the file cannot express (an oversized line, a pattern with too many
-wildcards) is ignored rather than guessed at.
+`Allow` wins a tie. Anything the file cannot express is not guessed at: an over-long or
+over-wildcarded `Allow` is ignored, while a `Disallow` of that kind is kept as a plain prefix up
+to its first `*` (see `_compile`), so the crawler errs on the side of not fetching.
 
 Matching is a linear glob walk, never a regular expression: a rule such as `/a*a*a*a*b` is a
 backtracking bomb as a regex (minutes of CPU on a 200-character path, with the event loop
@@ -97,12 +98,21 @@ def _normal_form(pattern: str) -> str:
 
 
 def _compile(pattern: str, allow: bool) -> _Rule | None:
-    if len(pattern) > MAX_PATTERN_CHARS or pattern.count("*") > MAX_WILDCARDS:
-        return None
+    """A rule the matcher can run, or None.
+
+    A pattern that is too long or has too many wildcards (counted after `**` collapses to `*`) is
+    not guessed at, but the two kinds differ in what ignoring them means. An ignored `Allow` only
+    makes the crawler more careful. An ignored `Disallow` would let it fetch what the site asked
+    it not to, so it is kept as a plain prefix up to its first `*`: broader than the site wrote,
+    never narrower."""
     anchored = pattern.endswith("$")
-    body = pattern[:-1] if anchored else pattern
-    pieces = tuple(re.sub(r"\*+", "*", _normal_form(body)).split("*"))
-    return _Rule(allow, len(pattern), pieces, anchored)
+    body = re.sub(r"\*+", "*", _normal_form(pattern[:-1] if anchored else pattern))
+    if len(pattern) > MAX_PATTERN_CHARS or body.count("*") > MAX_WILDCARDS:
+        if allow:
+            return None
+        prefix = body.split("*", 1)[0][:MAX_PATTERN_CHARS]
+        return _Rule(allow, len(prefix), (prefix,), False)
+    return _Rule(allow, len(pattern), tuple(body.split("*")), anchored)
 
 
 def parse_robots(text: str) -> RobotsRules:
@@ -114,7 +124,8 @@ def parse_robots(text: str) -> RobotsRules:
     in_rules = False
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
-        if not line or len(line) > MAX_LINE_CHARS or ":" not in line:
+        line = line[:MAX_LINE_CHARS]  # an over-long Disallow is cut, never dropped
+        if not line or ":" not in line:
             continue
         field, _, value = line.partition(":")
         field, value = field.strip().lower(), value.strip()
