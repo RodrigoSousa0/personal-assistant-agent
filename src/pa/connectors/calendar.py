@@ -29,7 +29,15 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Annotated, Protocol
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from pa.core.canonical import content_hash, payload_hash
@@ -111,6 +119,34 @@ CalendarEventId = Annotated[
 ]
 
 
+def _updated_or_unknown(value: object) -> object:
+    """The `updated` stamp, or None when it lies outside `YEAR_MIN`..`YEAR_MAX`.
+
+    A stamp of year 0001 or 9999 with an offset cannot be converted to UTC (the conversion raises
+    `OverflowError`, which no validator turns into a validation error), so one such event used to
+    fail the whole page. The stamp is only the revision's time, so out of range means unknown. A
+    malformed text still goes on to the field's own validation and is rejected there."""
+    parsed: datetime
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    else:
+        return value
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return value  # a naive stamp is the field's error to report
+    if not YEAR_MIN <= parsed.year <= YEAR_MAX:
+        return None
+    try:
+        in_utc = parsed.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError("the updated stamp cannot be converted to UTC") from exc
+    return in_utc if YEAR_MIN <= in_utc.year <= YEAR_MAX else None
+
+
 class _Wire(BaseModel):
     """Mirrors the REST resource: camelCase on the wire, snake_case here. Fields the adapter
     does not read (kind, creator, attendees, htmlLink, ...) are ignored, not errors."""
@@ -156,7 +192,7 @@ class CalendarEvent(_Wire):
     transparency: str = "opaque"
     recurring_event_id: CalendarEventId | None = None
     original_start_time: CalendarTime | None = None
-    updated: UtcDatetime | None = None
+    updated: Annotated[UtcDatetime | None, BeforeValidator(_updated_or_unknown)] = None
 
 
 class CalendarEventsPage(_Wire):

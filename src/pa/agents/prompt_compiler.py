@@ -106,6 +106,8 @@ def compile_prompt(
         costs=costs,
         estimated_input_tokens=estimate,
         truncated=built.trace.truncated or selection.truncated,
+        # Not recomputed here: the builder knows which lane selected the history.
+        retrieval_profile=built.trace.retrieval_profile,
     )
     return CompiledPrompt(
         selection=selection,

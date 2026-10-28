@@ -1,8 +1,9 @@
 """Owner router: tells a strict owner command from source content (plan 24.2, H-5, H-6).
 
 Inputs are an `InboundMessage` (transport facts) and an `OwnerChannelConfig` from trusted runtime
-configuration. The result is an `OwnerCommand`, `SourceContent`, or a raised `PaError`
-(`AMBIGUOUS`, `PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
+configuration. The result is an `OwnerCommand`, an `ObligationDecision` (`/accept` and `/dismiss`
+of an invited obligation), `SourceContent`, or a raised `PaError` (`AMBIGUOUS`,
+`PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
 whole text, so a command embedded in a longer message, quoted, forwarded or edited text never
 becomes one. Rejection messages never echo the message text.
 
@@ -17,6 +18,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
 from typing import Protocol
 
 from pa.connectors.base import InboundMessage
@@ -49,6 +52,20 @@ _GRAMMAR: tuple[tuple[OwnerCommandKind, re.Pattern[str]], ...] = (
         OwnerCommandKind.APPROVE,
         re.compile(rf"/approve (?P<action_id>{_ID}) (?P<payload_hash>{_HASH}) (?P<nonce>{_NONCE})"),
     ),
+)
+
+
+class ObligationDecisionKind(StrEnum):
+    ACCEPT = "accept"
+    DISMISS = "dismiss"
+
+
+# `/accept` and `/dismiss` act on an obligation the owner was only invited to. They have their own
+# grammar and result type because `OwnerCommandKind` is a shared core enum; every router rule
+# (owner handle, control chat, no forward or quote, no replay) applies before either is matched.
+_DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = (
+    (ObligationDecisionKind.ACCEPT, re.compile(rf"/accept (?P<obligation_id>{_ID})")),
+    (ObligationDecisionKind.DISMISS, re.compile(rf"/dismiss (?P<obligation_id>{_ID})")),
 )
 
 _BARE_CONFIRMATIONS = frozenset(
@@ -94,6 +111,23 @@ class OwnerChannelConfig:
             and self.control_connection_id
         ):
             raise PaError(ErrorCategory.INVALID_INPUT, "owner channel config is incomplete")
+
+
+@dataclass(frozen=True, slots=True)
+class ObligationDecision:
+    """The owner's `/accept` or `/dismiss` of one obligation, built only by the router from
+    transport facts. The obligation ID is the only thing the text supplies."""
+
+    owner_id: OwnerId
+    kind: ObligationDecisionKind
+    channel: TrustedChannel
+    provider_message_id: str
+    received_at: datetime
+    obligation_id: str
+
+    def __post_init__(self) -> None:
+        if not (self.owner_id and self.provider_message_id and self.obligation_id):
+            raise PaError(ErrorCategory.INVALID_INPUT, "an obligation decision names its parts")
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,7 +236,9 @@ class OwnerRouter:
         self._clock = clock
         self._sent = sent
 
-    def route(self, message: InboundMessage) -> OwnerCommand | SourceContent | AssistantEcho:
+    def route(
+        self, message: InboundMessage
+    ) -> OwnerCommand | ObligationDecision | SourceContent | AssistantEcho:
         config = self._config
         # First, before any owner, command or replay check: an echo of the assistant's own
         # message is recognised by its stored provider ID. `from_me` is not consulted, because
@@ -257,6 +293,22 @@ class OwnerRouter:
                 argument=argument,
             )
 
+        for decision_kind, decision_pattern in _DECISION_GRAMMAR:
+            decided = decision_pattern.fullmatch(message.text)
+            if decided is None:
+                continue
+            obligation_id = decided["obligation_id"]
+            if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in obligation_id):
+                raise PaError(ErrorCategory.INVALID_INPUT, "command text has control characters")
+            return ObligationDecision(
+                owner_id=config.owner_id,
+                kind=decision_kind,
+                channel=config.channel,
+                provider_message_id=message.provider_message_id,
+                received_at=self._clock.now(),
+                obligation_id=obligation_id,
+            )
+
         if message.text.startswith("/"):
             raise PaError(
                 ErrorCategory.INVALID_INPUT,
@@ -271,5 +323,5 @@ class OwnerRouter:
         raise PaError(
             ErrorCategory.INVALID_INPUT,
             "the control chat accepts commands only (/status, /tasks, /why, /correct, /pause, "
-            "/resume, /deny, /approve)",
+            "/resume, /accept, /dismiss, /deny, /approve)",
         )

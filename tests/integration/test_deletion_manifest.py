@@ -308,10 +308,13 @@ def test_intake_refuses_a_redelivered_forgotten_event_and_accepts_a_different_on
 
         different, other_body = make_event("msg-2", body="a different synthetic text")
         assert fresh.events.record_source_event(ctx(), different, other_body)
-        # A new revision of the erased message is a different identity; the owner erased one
-        # revision, and the manifest does not guess that an edit is the same thing.
+        # A new revision of the erased message is refused too (D3.14b item 1): the manifest's
+        # object-level line covers any revision, as the database-side rule already did.
         edit, edit_body = make_event("msg-1", body="edited synthetic text", revision="2")
-        assert fresh.events.record_source_event(ctx(), edit, edit_body)
+        with pytest.raises(PaError) as refused_edit:
+            fresh.events.record_source_event(ctx(), edit, edit_body)
+        assert refused_edit.value.category is ErrorCategory.PERMISSION_DENIED
+        assert scalar(fresh, "SELECT COUNT(*) FROM source_events WHERE provider_id = 'msg-1'") == 0
 
 
 def test_a_duplicate_of_a_tombstone_in_the_same_database_stays_a_quiet_no_op(

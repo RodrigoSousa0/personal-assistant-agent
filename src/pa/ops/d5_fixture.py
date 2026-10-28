@@ -164,9 +164,17 @@ def stage_d5_source(
 
 
 async def seed_d5_workflow(
-    path: Path, domain: SpecialistDomain = SpecialistDomain.DEADLINE
+    path: Path,
+    domain: SpecialistDomain = SpecialistDomain.DEADLINE,
+    *,
+    calendar_busy: bool = False,
 ) -> SpecialistHandoff:
-    """Source intake/triage is scripted; a caller can inject a real model only for D5 itself."""
+    """Source intake/triage is scripted; a caller can inject a real model only for D5 itself.
+
+    `calendar_busy` adds the read-only `calendar_busy` tool (D3.15) to the handoff's tool scope.
+    The runtime binds that tool to the handoff's own owner, so planning can read the owner's busy
+    time (and run `check_travel_window` over the same projection) but never another owner's, and
+    nothing it returns carries a title. Off by default: the existing replays keep their scope."""
     from pa.app import FIXTURE_OWNER, run_fixture_triage
 
     fixture_path = STUDY_FIXTURE
@@ -289,9 +297,10 @@ async def seed_d5_workflow(
             obligation_revision=obligation.revision,
             owner_epoch=_epoch(store, ctx),
             domain=domain,
-            allowed_tool_ids=("current_context", "schedule_candidates")
-            if schedule
-            else ("current_context",),
+            allowed_tool_ids=(
+                *(("current_context", "schedule_candidates") if schedule else ("current_context",)),
+                *(("calendar_busy",) if calendar_busy else ()),
+            ),
             schedule=schedule,
             context=ContextRequest(
                 condition=ContextCondition.B1,

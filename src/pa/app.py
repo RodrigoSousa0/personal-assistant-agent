@@ -54,8 +54,10 @@ from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
+from pa.memory.chunk_index import ChunkIndex
+from pa.memory.dense import DenseIndex, Embedder, OllamaEmbedder
 from pa.obligations.service import ObligationService
-from pa.ops.config import Settings
+from pa.ops.config import RetrievalProfile, Settings
 from pa.ops.doctor import (
     REQUEST_TIMEOUT_S,
     Status,
@@ -492,6 +494,7 @@ class RuntimeSeams:
     whatsapp_bridge: Callable[[], ChatBridge | None] | None = None
     clock: Clock | None = None
     guard: StorageGuard | None = None
+    embedder: Callable[[], Embedder] | None = None
 
 
 def _no_bridge() -> ChatBridge | None:
@@ -546,10 +549,34 @@ def _runtime_parts(
         linker = ProductionLinker(store, clock, owner, settings.mode)
         return TriageDeps(model, linker, owner_handles(store, owner) | extra, linker.issue)
 
+    embedders: list[Embedder] = []
+
+    def index(store: Store) -> ChunkIndex | None:
+        """The hybrid profile's chunk index with its dense lane; the lexical profile (the
+        default) builds nothing. `embed_on_index=False`: the supervisor's index pass decides when
+        to embed, so its health lines can say whether vectors are missing."""
+        if settings.retrieval_profile is not RetrievalProfile.HYBRID:
+            return None
+        embedder = (
+            seams.embedder()
+            if seams.embedder is not None
+            else OllamaEmbedder(
+                settings.ollama_url,
+                settings.embedding_model,
+                query_timeout_s=settings.embed_query_timeout_s,
+            )
+        )
+        embedders.append(embedder)
+        dense = DenseIndex(store, embedder, clock=clock, min_cosine=settings.dense_min_cosine)
+        return ChunkIndex(store, dense, embed_on_index=False)
+
     async def close() -> None:
         for model in models:
             if isinstance(model, OllamaModel):
                 await model.client.close()
+        for embedder in embedders:
+            if isinstance(embedder, OllamaEmbedder):
+                embedder.close()
         if isinstance(google, HttpGoogleApis):
             await google.aclose()
 
@@ -561,6 +588,8 @@ def _runtime_parts(
         owner_channel=lambda store: open_telegram_channel(store, env, owner),
         clock=clock,
         on_store=holder.set,
+        announce_new_tasks=True,
+        index=index,
     )
     return parts, close
 

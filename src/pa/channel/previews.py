@@ -12,7 +12,7 @@ from datetime import date, datetime
 
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
-from pa.core.models import ActionPayload, CapabilityId, Obligation, TimeWindow
+from pa.core.models import ActionPayload, CapabilityId, Obligation, ObligationState, TimeWindow
 from pa.core.results import ErrorCategory, PaError
 
 MAX_PREVIEW_CHARS = 2000
@@ -93,6 +93,41 @@ def _describe_window(window: TimeWindow) -> str | None:
         return f"{show(begin)} to {show(finish)}"
     only = begin if begin is not None else finish
     return None if only is None else show(only)
+
+
+def _due_day(window: TimeWindow) -> str | None:
+    """The day an obligation is due as an ISO date, or None when it is not resolved. An
+    uncertain window is never turned into a date: the notice says the date is unclear."""
+    if window.uncertain:
+        return None
+    for instant in (window.end, window.start):
+        if instant is not None:
+            return to_owner_local(instant).date().isoformat()
+    for day in (window.end_day, window.start_day):
+        if day is not None:
+            return day.isoformat()
+    return None
+
+
+def render_new_task_notice(obligation: Obligation) -> str:
+    """The one message the owner gets when triage turns a message into an obligation.
+
+    Content-minimal on purpose: the kind, the due day when it is resolved, the short ID and the
+    commands that follow from it. No title, no quote and no source wording, so the notice carries
+    nothing the source said. `/why <id>` shows the evidence, on demand."""
+    day = _due_day(obligation.due)
+    due = f"due {day}" if day is not None else "due date unclear"
+    oid = obligation.obligation_id
+    if obligation.state is ObligationState.PROPOSED:
+        text = (
+            f"New task invitation ({obligation.kind.value}), {due}. ID {oid}. "
+            f"/why {oid} shows the evidence; /accept {oid} keeps it, /dismiss {oid} drops it."
+        )
+    else:
+        text = (
+            f"New task ({obligation.kind.value}), {due}. ID {oid}. /why {oid} shows the evidence."
+        )
+    return _clip(text, MAX_REMINDER_CHARS)
 
 
 def render_reminder_text(obligation: Obligation) -> str:

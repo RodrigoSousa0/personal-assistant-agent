@@ -466,13 +466,14 @@ class EventRepository:
                 ) from exc
 
     def is_listed_forgotten(self, event: SourceEvent) -> bool:
-        """True when this revision must not be stored: the external deletion manifest lists it
-        or its connection, or the owner erased another revision of the same provider object in
-        this database. The second rule keeps a Gmail message whose label is lost and regained
-        (a new revision) from bringing erased text back, and it holds on a restored database
-        only for what the database itself still records; the manifest has no object-level key
-        yet. The same revision erased here is not matched: its tombstone is a plain duplicate. A
-        delete is never suppressed by the database-side rule."""
+        """True when this revision must not be stored: the external deletion manifest lists it,
+        its connection or its provider object (any revision, under this connection or the same
+        account), or the owner erased another revision of the same provider object in this
+        database. The object rules keep a Gmail message whose label is lost and regained (a new
+        revision) from bringing erased text back; the manifest's one holds on a restored database
+        too, the database's only for what it still records. The same revision erased here is not
+        matched: its tombstone is a plain duplicate. An empty delete is never suppressed by an
+        object rule."""
         manifest = self._manifest
         if manifest is not None and manifest.is_forgotten(
             event.owner_id, event.connection_id, event.provider_id, event.revision
@@ -484,6 +485,13 @@ class EventRepository:
             # empty one: a delete that carries text is refused at intake and is treated here as
             # the content it carries.
             return False
+        if manifest is not None and manifest.is_object_forgotten(
+            event.owner_id, event.connection_id, event.provider_id
+        ):
+            # A provider can re-add an erased object as a revision no per-revision line matches
+            # (D2.9). This holds on a database that never held the erased row, which the
+            # database-side rule below cannot see.
+            return True
         with self._db.reader() as conn:
             return (
                 conn.execute(
