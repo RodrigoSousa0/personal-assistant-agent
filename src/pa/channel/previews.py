@@ -9,10 +9,11 @@ callers decide where the text goes.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
-from pa.core.models import ActionPayload, CapabilityId, Obligation, TimeWindow
+from pa.core.models import ActionPayload, CapabilityId, Obligation, ObligationState, TimeWindow
 from pa.core.results import ErrorCategory, PaError
 
 MAX_PREVIEW_CHARS = 2000
@@ -97,6 +98,45 @@ def _describe_window(window: TimeWindow) -> str | None:
         return f"{show(begin)} to {show(finish)}"
     only = begin if begin is not None else finish
     return None if only is None else show(only)
+
+
+def _due_day(window: TimeWindow) -> str | None:
+    """The day an obligation is due as an ISO date, or None when it is not resolved.
+
+    Follows the reminder's own rule (`reminder_time`, D4.10): only a certain window with a date
+    names a day; an uncertain or label-only one is never turned into a date, so the notice says
+    the date is unclear. An instant is read in the window's zone (else the owner's), and a day
+    window's first day is the due day (its end is exclusive)."""
+    if window.uncertain:
+        return None
+    point = window.start or window.end
+    if point is not None:
+        if window.zone:
+            return ensure_utc(point).astimezone(ZoneInfo(window.zone)).date().isoformat()
+        return to_owner_local(point).date().isoformat()
+    named = window.start_day or window.end_day
+    return None if named is None else named.isoformat()
+
+
+def render_new_task_notice(obligation: Obligation) -> str:
+    """The one message the owner gets when triage turns a message into an obligation.
+
+    Content-minimal on purpose: the kind, the due day when it is resolved, the short ID and the
+    commands that follow from it. No title, no quote and no source wording, so the notice carries
+    nothing the source said. `/why <id>` shows the evidence, on demand."""
+    day = _due_day(obligation.due)
+    due = f"due {day}" if day is not None else "due date unclear"
+    oid = obligation.obligation_id
+    if obligation.state is ObligationState.PROPOSED:
+        text = (
+            f"New task invitation ({obligation.kind.value}), {due}. ID {oid}. "
+            f"/why {oid} shows the evidence; /accept {oid} keeps it, /dismiss {oid} drops it."
+        )
+    else:
+        text = (
+            f"New task ({obligation.kind.value}), {due}. ID {oid}. /why {oid} shows the evidence."
+        )
+    return _clip(text, MAX_REMINDER_CHARS)
 
 
 def render_reminder_text(obligation: Obligation) -> str:

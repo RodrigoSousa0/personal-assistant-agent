@@ -11,7 +11,8 @@ while it runs.
 (before any file is touched); 3. the instance lock; 4. the store is opened with the deletion
 manifest; 5. `synchronise_on_open` applies the manifest; 6. `verify_identity`; then stranded
 specialist claims and in-flight dispatches are recovered (this process now has exclusive
-admission) and the loops start.
+admission), `reapply_retractions` repairs any delete whose effects are missing (D3.14b), and the
+loops start.
 
 **Scheduling.** A sync task per active connection sleeps until the later of the sync state's
 `next_due_at` (failure backoff, owned by `SyncRepository`) and a floor kept here: a run that
@@ -60,6 +61,7 @@ from pydantic_ai.models import Model
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.agents.runtime import recover_interrupted_specialist_claims
+from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.telegram import TelegramApiError
 from pa.connectors.sync import SyncRunner
@@ -81,7 +83,10 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.connection import Database
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
+from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
+from pa.memory.chunk_index import ChunkIndex
+from pa.memory.dense import EmbedReport
 from pa.ops.backup import create_backup, instance_lock, list_backups
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import (
@@ -142,6 +147,9 @@ BACKUP_MAX_SLEEP_S = 3600.0
 RECONCILE_BATCH = 10
 RECONCILE_FIRST_DELAY_S = 30.0
 RECONCILE_CAP_S = 3600.0
+INDEX_IDLE_S = 30.0  # the index pass when nothing was indexed or embedded the last time
+INDEX_BATCHES = 4  # chunking batches (up to MAX_INDEX_BATCH events each) in one pass
+INDEX_HEALTH = "index_missing_personal"
 TRIAGE_LEASE = timedelta(minutes=3)
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
@@ -215,6 +223,13 @@ class RuntimeParts:
     # Called with the opened store, before anything else uses it (also by `pa sync --now`), so a
     # source factory that needs the store (the WhatsApp echo lookup) can be handed it.
     on_store: Callable[[Store], None] | None = None
+    # Send the owner one content-minimal notice for each obligation triage creates (D3.14b). The
+    # real wiring turns it on; the supervisor tests that count every message a world sends leave
+    # it off, so they keep measuring reminders only.
+    announce_new_tasks: bool = False
+    # The hybrid retrieval profile's chunk index with its dense lane, built for the opened store;
+    # None (or a factory that returns None) is the lexical profile, which needs no index pass.
+    index: Callable[[Store], ChunkIndex | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +239,8 @@ class StartupReport:
     identity_entered_recovery: bool
     specialist_claims_retired: int = 0
     attempts_made_unknown: int = 0
+    # Deletes whose obligations or actions the start-up pass still had to flag or cancel.
+    retractions_reapplied: int = 0
 
 
 class InstanceBusy(PaError):
@@ -468,6 +485,7 @@ class Supervisor:
         self._tg: TaskGroup | None = None
         self._runner: SyncRunner | None = None
         self._triage: TriageDeps | None = None
+        self._index: ChunkIndex | None = None
         self._channel: OwnerChannelPort | None = None
         self._sync_tasks: set[ConnectionId] = set()
         # Health and log labels: `provider:<ordinal>`, never the connection ID (for the Telegram
@@ -514,16 +532,23 @@ class Supervisor:
         self._store = store
         claims = recover_interrupted_specialist_claims(store, self._ctx)
         attempts = Outbox(store).recover_in_flight(self._ctx, now)
+        # One short transaction, no model or network call: repairs a database whose deletes were
+        # backfilled as retractions without their effects (migration 019), and finds nothing to
+        # do on every later start.
+        retractions = reapply_retractions(store, self._ctx)
         self.startup = StartupReport(
             connections_forgotten=reapplied.connections_forgotten,
             events_erased=reapplied.events_erased,
             identity_entered_recovery=entered,
             specialist_claims_retired=claims,
             attempts_made_unknown=attempts,
+            retractions_reapplied=len(retractions),
         )
         self._runner = SyncRunner(store.sync, store.jobs, rng=self._parts.rng)
         if self._parts.triage is not None:
             self._triage = self._parts.triage(store)
+        if self._parts.index is not None:
+            self._index = self._parts.index(store)
         if self._parts.owner_channel is not None:
             try:
                 self._channel = self._parts.owner_channel(store)
@@ -545,6 +570,8 @@ class Supervisor:
                 tg.start_soon(self._forever, "triage", self._triage_step)
             else:
                 self.health.note("triage", "not configured")
+            if self._index is not None:
+                tg.start_soon(self._forever, "index", self._index_step)
             if self._channel is not None:
                 tg.start_soon(self._forever, "outbox", self._outbox_step)
                 tg.start_soon(self._forever, "owner_channel", self._poller_step)
@@ -870,6 +897,48 @@ class Supervisor:
             self.health.note("owner_alias", remark)
         return 0.0 if (created or admitted or done) else idle
 
+    # --- retrieval index --------------------------------------------------------------------
+
+    async def _index_step(self) -> float:
+        """Chunk what sync published and give each chunk a vector (hybrid profile only).
+
+        Bounded: at most `INDEX_BATCHES` chunking batches and one `embed_pending` call (itself
+        capped) per pass, then a pause unless there was work. Both run in a worker thread with no
+        transaction open across the embedder, which is a network call. Missing vectors are a
+        degraded state shown in the health lines, never a failure: search stays lexical until the
+        embedding model answers."""
+        index = _need(self._index)
+        with self._work():
+            indexed, report = await self._parts.blocking(lambda: self._index_pass(index))
+        self._record_index_health(report)
+        embedded = 0 if report is None else report.embedded
+        return 0.0 if (indexed or embedded) else INDEX_IDLE_S
+
+    def _index_pass(self, index: ChunkIndex) -> tuple[int, EmbedReport | None]:
+        indexed = 0
+        for _ in range(INDEX_BATCHES):
+            done = index.index_missing_personal(self._ctx)
+            indexed += done.indexed
+            if done.indexed == 0:
+                break
+        dense = index.dense
+        return indexed, None if dense is None else dense.embed_pending(self._ctx)
+
+    def _record_index_health(self, report: EmbedReport | None) -> None:
+        if report is None or (report.complete and report.pending == 0):
+            self.health.ok(INDEX_HEALTH)
+        elif not report.available:
+            self.health.note(
+                INDEX_HEALTH,
+                f"degraded, lexical only: no embedding model; {report.pending} chunks lack vectors",
+            )
+        else:
+            self.health.note(
+                INDEX_HEALTH,
+                f"degraded until built: {report.pending} chunks lack vectors"
+                + (f" ({report.skipped} skipped)" if report.skipped else ""),
+            )
+
     # --- delivery ---------------------------------------------------------------------------
 
     async def _outbox_step(self) -> float:
@@ -882,11 +951,19 @@ class Supervisor:
                 )
             )
             await self._parts.blocking(self._reconcile_unknown)
+            # After the reminders: the one content-minimal notice for each new obligation.
+            fresh = NewTaskReport()
+            if self._parts.announce_new_tasks:
+                fresh = await self._parts.blocking(
+                    lambda: deliver_new_task_notices(ctx, store, channel.adapter, self._clock)
+                )
         if report.skipped_recovery:
             self.health.note("notices", "paused: the instance is in recovery")
         else:
             self.health.clear("notices")
-        if report.failed or report.verifier_failed:
+        if fresh.failed:
+            self.health.fail("outbox", "new-task notice delivery failed")
+        elif report.failed or report.verifier_failed:
             self.health.fail("outbox", "reminder delivery failed")
         else:
             self.health.ok("outbox")

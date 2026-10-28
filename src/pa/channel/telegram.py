@@ -711,6 +711,10 @@ class PairingSession:
 # --- outbound adapter --------------------------------------------------------------------------
 
 _TASK_LINE = re.compile(r"(?P<id>\S+) \[(?P<state>[a-z_]+)\] .* - due (?P<due>.+)")
+_TASK_HEADER = re.compile(
+    r"Open tasks \(\d+\):|No open tasks\.|"
+    r"Proposed \(\d+\), waiting for you: /accept <id> keeps one, /dismiss <id> drops it:"
+)
 
 
 def minimal_reply(text: str) -> str:
@@ -720,13 +724,15 @@ def minimal_reply(text: str) -> str:
     rather than sent. Other replies are returned unchanged.
     """
     lines = text.split("\n")
-    if lines[0].startswith("Open tasks"):
-        kept = [lines[0]]
-        for line in lines[1:]:
+    if lines[0].startswith(("Open tasks", "No open tasks", "Proposed (")):
+        # The headers carry counts and the two decision commands only; every other line must be
+        # a task line or a "+N more" marker, or it is dropped.
+        kept: list[str] = []
+        for line in lines:
             task = _TASK_LINE.fullmatch(line)
             if task is not None:
                 kept.append(f"{task['id']} [{task['state']}] due {task['due']}")
-            elif re.fullmatch(r"\+\d+ more", line):
+            elif re.fullmatch(r"\+\d+ more", line) or _TASK_HEADER.fullmatch(line):
                 kept.append(line)
         return "\n".join(kept)
     if lines[0].startswith("Obligation ") and lines[0] != "Obligation not found.":

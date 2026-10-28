@@ -23,7 +23,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.actions.approvals import ApprovalService
-from pa.channel.owner_router import MAX_CORRECTION_CHARS, OwnerChannelConfig
+from pa.channel.owner_router import (
+    MAX_CORRECTION_CHARS,
+    ObligationDecision,
+    ObligationDecisionKind,
+    OwnerChannelConfig,
+)
 from pa.channel.status import (
     StatusSnapshot,
     fact_slot_revision,
@@ -56,6 +61,7 @@ from pa.core.models import (
     JobKind,
     JobState,
     Obligation,
+    ObligationState,
     OwnerCommand,
     OwnerCommandKind,
     RevisionAuthority,
@@ -78,6 +84,7 @@ _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
 MAX_STATUS_LINES = 12
 MAX_RUNTIME_ISSUES = 2  # health lines shown under "Runtime:"; the rest is counted, not listed
 MAX_TASKS_SHOWN = 10
+MAX_PROPOSED_SHOWN = 5
 MAX_TITLE_CHARS = 80
 MAX_NEXT_ACTION_CHARS = 120
 MAX_EVIDENCE_SHOWN = 5
@@ -173,8 +180,12 @@ class OwnerCommandHandler:
         self._approvals = approvals
         self._services = services
 
-    def handle(self, ctx: TrustedContext, command: OwnerCommand, now: datetime) -> CommandResult:
+    def handle(
+        self, ctx: TrustedContext, command: OwnerCommand | ObligationDecision, now: datetime
+    ) -> CommandResult:
         """Run one command; a refusal raises a typed `PaError`."""
+        if isinstance(command, ObligationDecision):
+            return self._decide(ctx, command, now)
         if command.kind in _DECIDING:
             receipt = self._approvals.record(ctx, ApprovalDecision.from_command(command), now)
             if receipt.decision is ApprovalDecisionKind.APPROVE:
@@ -246,21 +257,88 @@ class OwnerCommandHandler:
 
     @staticmethod
     def _tasks(ctx: TrustedContext, services: OwnerCommandServices) -> str:
-        open_ones = [
+        everything = [
             obligation
             for obligation in ObligationService(services.store).list_obligations(ctx)
             if is_open(obligation.state)
         ]
-        if not open_ones:
+        # An invited obligation is not a task of the owner's yet: it is listed apart, with the
+        # two commands that decide it, and never counted among the open tasks.
+        proposed = [o for o in everything if o.state is ObligationState.PROPOSED]
+        open_ones = [o for o in everything if o.state is not ObligationState.PROPOSED]
+        if not open_ones and not proposed:
             return "No open tasks."
         latest = datetime.max.replace(tzinfo=UTC)
-        open_ones.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
-        lines = [f"Open tasks ({len(open_ones)}):"]
-        for obligation in open_ones[:MAX_TASKS_SHOWN]:
-            lines.append(_task_line(obligation))
-        if len(open_ones) > MAX_TASKS_SHOWN:
-            lines.append(f"+{len(open_ones) - MAX_TASKS_SHOWN} more")
+        lines: list[str] = []
+        if open_ones:
+            open_ones.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
+            lines.append(f"Open tasks ({len(open_ones)}):")
+            lines.extend(_task_line(o) for o in open_ones[:MAX_TASKS_SHOWN])
+            if len(open_ones) > MAX_TASKS_SHOWN:
+                lines.append(f"+{len(open_ones) - MAX_TASKS_SHOWN} more")
+        else:
+            lines.append("No open tasks.")
+        if proposed:
+            proposed.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
+            lines.append(
+                f"Proposed ({len(proposed)}), waiting for you: /accept <id> keeps one, "
+                "/dismiss <id> drops it:"
+            )
+            lines.extend(_task_line(o) for o in proposed[:MAX_PROPOSED_SHOWN])
+            if len(proposed) > MAX_PROPOSED_SHOWN:
+                lines.append(f"+{len(proposed) - MAX_PROPOSED_SHOWN} more")
         return "\n".join(lines)
+
+    # --- the owner's decision on an invited obligation ---------------------------------------
+
+    def _decide(
+        self, ctx: TrustedContext, decision: ObligationDecision, now: datetime
+    ) -> CommandResult:
+        """`/accept` and `/dismiss`. The router bound the decision to the configured owner; this
+        confirms it is also this context's owner, on an owner channel, before anything changes.
+        The replies name the ID the owner typed and never the obligation's text."""
+        require_owner_channel(ctx)
+        if decision.owner_id != ctx.owner_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "the command is for another owner")
+        services = self._services
+        if services is None:
+            return CommandResult(executed=False, reply="Command recognised; not available yet.")
+        service = ObligationService(services.store)
+        obligation = service.get_obligation(ctx, decision.obligation_id)
+        if obligation is None:
+            # The same reply for an unknown ID and another owner's: it does not echo the ID.
+            return CommandResult(executed=False, reply="Obligation not found.")
+        if obligation.state is not ObligationState.PROPOSED:
+            return CommandResult(
+                executed=False,
+                reply=(
+                    f"{obligation.obligation_id} is {obligation.state.value}, not waiting for "
+                    "a decision; nothing changed."
+                ),
+            )
+        accept = decision.kind is ObligationDecisionKind.ACCEPT
+        try:
+            # The revision the owner's decision is based on: a change between this read and the
+            # write (a link, a retraction, a second decision) is `stale_revision`.
+            decided = service.decide_proposed(
+                ctx,
+                obligation.obligation_id,
+                accept=accept,
+                expected_revision=obligation.revision,
+                now=now,
+            )
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                "the task changed in the meantime and nothing was changed; send /tasks to see it",
+            ) from exc
+        if accept:
+            reply = f"Accepted {decided.obligation_id}; it is now an open task."
+        else:
+            reply = f"Dismissed {decided.obligation_id}; it will not be tracked."
+        return CommandResult(executed=True, reply=reply)
 
     @staticmethod
     def _why(

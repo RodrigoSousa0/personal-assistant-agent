@@ -344,7 +344,10 @@ def project_event_in(
         if body is None:
             raise _unprojectable()
         parsed = parse_calendar_body(body["body"])
-    except Exception as exc:  # any failure to read a body must not stop job materialization
+    except (PaError, ValueError, OverflowError) as exc:
+        # What a hostile or damaged body can cause must not stop job materialization. Anything
+        # else is a defect and propagates, so it rolls the transaction back instead of silently
+        # deleting the object's row.
         _delete_object(conn, owner_id, row)
         return exc.reason if isinstance(exc, _Unplaceable) else REASON_UNPROJECTABLE
     _delete_object(conn, owner_id, row)

@@ -244,13 +244,19 @@ def test_a_new_message_of_the_same_account_is_accepted_after_it_consents_again(
     assert store.events.record_source_event(ctx(), fresh, body)
 
 
-def test_a_new_revision_of_an_erased_message_is_accepted_by_design(store: Store) -> None:
+def test_a_new_revision_of_an_erased_message_is_refused_for_the_same_account(
+    store: Store,
+) -> None:
+    """D3.14b item 1 reversed the earlier "accepted by design": the object-level line is keyed
+    on the account too, so a new connection of it cannot bring an edit of erased text back."""
     event = add(store, MARKER_PROVIDER_ID, OLD_CONN)
     erase_event_body(store, ctx(), event.event_id)
     register(store, NEW_CONN)
 
-    edit, body = make_event(MARKER_PROVIDER_ID, connection=NEW_CONN, revision="2", body="edited")
-    assert store.events.record_source_event(ctx(), edit, body)
+    assert (
+        refused(store, MARKER_PROVIDER_ID, NEW_CONN, revision="2", body="edited").category
+        is ErrorCategory.PERMISSION_DENIED
+    )
 
 
 def test_the_principal_marker_is_recorded_once_per_forgotten_account(
