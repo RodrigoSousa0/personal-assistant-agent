@@ -1210,3 +1210,41 @@ B slice" are superseded by this one.
   message. Known and deferred: the replay raises its `PaError` inside the `except` block, so the
   exception's `__context__` still holds the browser's own text in memory; it is not stored or
   logged.
+
+## Hardening bundle (D3.17)
+
+- **A triage answer whose lease lapsed is kept.** The lease can run out while the model call is
+  still open (a suspended laptop, a stalled call). The validated answer is now stored with its run
+  before the lease check, and the lapsed worker links nothing and completes nothing. The next
+  worker finds the stored answer and publishes it without calling the model, so the window is not
+  lost and the "never re-prompt for unchanged input" rule still holds. Evidence is checked as
+  before: an answer whose source was erased, retracted or whose connection changed is not stored.
+  No schema change; it is the ordinary `runs` row with `status = completed`.
+- **New-task notices are capped.** At most `PA_NEW_TASK_NOTICES_PER_HOUR` (10) go out in any
+  rolling hour. When the cap is spent with tasks still waiting, one line, "+N more new tasks, see
+  /tasks", is sent (at most one per hour). The N tasks it counts get no notice of their own;
+  tasks created after the line are announced when the cap frees up. A line the channel refused is
+  retried and covers nothing until it is sent. The line is a `notify_owner` action with template
+  `new_task_overflow` and no obligation, so the receipt and reconcile paths treat it like any
+  notice. A channel that keeps refusing it gets at most three dispatch attempts of the line per
+  hour; the count and the first waiting obligation come from one read. The cap is read from the
+  environment on each pass; `pa run` passes nothing.
+- **The replay `PaError` no longer chains browser text.** It is raised after the `except` block,
+  so its `__context__` and `__cause__` are empty. This supersedes the "known and deferred" note in
+  the learned-workflows section above.
+- **Unknown-command reply** now lists `/accept` and `/dismiss`.
+- **Heads-up reminder time.** `obligations.reminders.heads_up_time` gives 08:00 Brussels time seven
+  days before a certain due that is more than 30 days away, else nothing. `ObligationService`
+  inserts that second `obligation_reminder` job in the same transaction as the due-day reminder
+  (on create, link, and accepting a proposed task). Each is delivered once, as its own
+  `notify_owner` action with the usual reminder text (which names the due date); a revision change,
+  a cancel or a retraction cancels both, because the cancel works on the obligation, not the job.
+  `/tasks` lists obligations, so it shows no second row.
+- **Chat deletes carry an author.** A contract test pins it for the fixture chat and WhatsApp
+  adapters, and that Telegram has no delete to stage.
+- **Help in the control chat.** `/help`, and any plain text that is not a command (a first
+  "hello"), gets one fixed help message that names `/status`, `/tasks`, `/why`, `/accept`,
+  `/dismiss` and `/help`. It never repeats what was typed and counts against the reply cap. A
+  malformed slash command (`/help me`, `/frobnicate`) still gets "I did not understand that", and
+  a bare "yes" still gets the approval explanation. A bare `/start` (what Telegram sends when a new user opens the bot) gets the same help;
+  `/start <argument>` is not answered here.

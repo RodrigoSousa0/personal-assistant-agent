@@ -70,6 +70,10 @@ a label inside your own database. The data folder defaults to
 `%LOCALAPPDATA%\personal-assistant-agent`; set `PA_DATA_DIR` only if you want it elsewhere, and
 never inside the repository (the assistant refuses that).
 
+`PA_NEW_TASK_NOTICES_PER_HOUR` (default 10) caps how many "New task" messages the assistant sends
+to your control chat in any hour. When more tasks arrive than that, one line, "+N more new tasks,
+see /tasks", stands for the rest (at most one per hour); send `/tasks` to list them.
+
 ## 4. The local model
 
 With `.env` in place (section 3), the model and the machine can be checked in one go:

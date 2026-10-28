@@ -20,6 +20,7 @@ import pytest
 from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
 from pa.channel.inbound import (
     DEFAULT_REFUSAL_TEXT,
+    HELP_TEXT,
     REFUSAL_TEXT,
     LoopOutcome,
     OwnerChannelLoop,
@@ -234,7 +235,6 @@ def test_a_refused_approval_is_answered_and_leaves_the_action_waiting(w: World) 
     ("overrides", "text", "category"),
     [
         ({}, "yes", ErrorCategory.AMBIGUOUS),
-        ({}, f"approved {MARKER}", ErrorCategory.INVALID_INPUT),
         ({"forwarded": True}, f"/why {MARKER}", ErrorCategory.PERMISSION_DENIED),
         ({"quoted_message_id": "pm_q"}, "/status", ErrorCategory.PERMISSION_DENIED),
         ({}, f"/frobnicate {MARKER}", ErrorCategory.INVALID_INPUT),
@@ -607,3 +607,108 @@ def test_a_worker_context_cannot_write_an_owner_command_event(w: World) -> None:
     assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 0
     with w.store.writer.transaction() as conn:  # an owner channel still can
         assert w.store.events.record_owner_command_event(conn, owner_ctx(), event, body) is True
+
+
+def test_the_unknown_command_refusal_lists_every_command_the_router_accepts() -> None:
+    """The text once stopped at the first eight; `/accept` and `/dismiss` came later (D3.17)."""
+    from pa.channel.owner_router import ObligationDecisionKind
+
+    text = REFUSAL_TEXT[ErrorCategory.INVALID_INPUT]
+    listed = set(re.findall(r"/[a-z]+", text))
+    accepted = {f"/{kind.value}" for kind in OwnerCommandKind} | {
+        f"/{kind.value}" for kind in ObligationDecisionKind
+    }
+    assert listed == accepted | {"/help"}
+    assert {"/accept", "/dismiss"} <= listed
+
+
+# --- plain words and /help get the fixed help text (the first real Telegram test) -----------------
+
+
+@pytest.mark.parametrize("text", ["hello", f"approved {MARKER}", "Ola, tudo bem?"])
+def test_plain_text_in_the_control_chat_gets_the_fixed_help_text_and_no_echo(
+    w: World, text: str
+) -> None:
+    loop = make_loop(w)
+
+    result = loop.process(msg(text))
+
+    assert result.outcome is LoopOutcome.REPLIED
+    (sent,) = w.channel.log
+    assert sent.text == HELP_TEXT
+    assert text not in sent.text and MARKER not in sent.text
+    assert not sent.text.startswith("/")
+    assert "/help" in sent.text and "/accept" in sent.text and "John AI" in sent.text
+    assert MARKER not in (notices(w)[0]["payload_json"] or "")
+
+
+def test_help_gets_the_same_text_and_changes_nothing(w: World) -> None:
+    loop = make_loop(w)
+
+    result = loop.process(msg("/help"))
+
+    assert result.outcome is LoopOutcome.REPLIED and result.refused is False
+    (sent,) = w.channel.log
+    assert sent.text == HELP_TEXT
+    assert len(notices(w)) == 1  # the reply is the only action; nothing was approved or paused
+    assert rows(w.store, "SELECT count(*) AS n FROM actions")[0]["n"] == 1
+
+
+@pytest.mark.parametrize("text", ["/help me", "/help ", "/HELP", "/helpp"])
+def test_a_malformed_help_command_keeps_the_did_not_understand_refusal(w: World, text: str) -> None:
+    loop = make_loop(w)
+
+    loop.process(msg(text))
+
+    (sent,) = w.channel.log
+    assert sent.text == REFUSAL_TEXT[ErrorCategory.INVALID_INPUT] and sent.text != HELP_TEXT
+
+
+def test_the_help_text_is_not_a_command_and_a_bare_yes_still_approves_nothing(w: World) -> None:
+    loop = make_loop(w)
+    loop.process(msg("yes"))
+    (sent,) = w.channel.log
+    assert sent.text == REFUSAL_TEXT[ErrorCategory.AMBIGUOUS]
+
+
+def test_help_and_plain_text_replies_count_against_the_reply_cap(w: World) -> None:
+    loop = make_loop(w, max_replies=2)
+
+    first = loop.process(msg("hello"))
+    second = loop.process(msg("/help"))
+    third = loop.process(msg("hello again"))
+
+    assert (first.outcome, second.outcome) == (LoopOutcome.REPLIED, LoopOutcome.REPLIED)
+    assert third.outcome is LoopOutcome.SKIPPED_RATE_LIMITED
+    assert len(w.channel.log) == 2
+
+
+def test_a_help_message_delivered_twice_is_answered_once(w: World) -> None:
+    loop = make_loop(w)
+    message = msg("/help", provider_message_id="pm_help_1")
+
+    assert loop.process(message).outcome is LoopOutcome.REPLIED
+    loop.process(message)
+
+    help_replies = [r for r in w.channel.log if r.text == HELP_TEXT]
+    assert len(help_replies) == 1
+
+
+def test_a_bare_start_gets_the_same_fixed_help_text_as_help(w: World) -> None:
+    loop = make_loop(w)
+
+    result = loop.process(msg("/start"))
+
+    assert result.outcome is LoopOutcome.REPLIED and result.refused is False
+    (sent,) = w.channel.log
+    assert sent.text == HELP_TEXT
+    assert rows(w.store, "SELECT count(*) AS n FROM actions")[0]["n"] == 1
+
+
+def test_start_with_an_argument_is_still_refused_here(w: World) -> None:
+    loop = make_loop(w)
+
+    loop.process(msg("/start abc123"))
+
+    (sent,) = w.channel.log
+    assert sent.text == REFUSAL_TEXT[ErrorCategory.INVALID_INPUT]

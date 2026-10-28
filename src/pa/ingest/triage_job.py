@@ -79,6 +79,7 @@ async def _process(
     failure: Failure | None = None
     notes: tuple[str, ...] = ()
     command = None
+    lease_held = True
     try:
         if window is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "triage job has no owned closed window")
@@ -183,7 +184,10 @@ async def _process(
             output_tokens=usage.output_tokens,
             failure_stage="quotes_dropped:" + ",".join(notes) if notes else None,
         )
-        runs.record(
+        # A model that outlives the lease still has its validated answer stored: recovery will
+        # not re-prompt for unchanged input, so a dropped answer would lose the window. The
+        # lapsed worker links nothing; the next one reuses the stored answer.
+        lease_held = runs.record(
             ctx,
             outcome,
             budget,
@@ -191,6 +195,7 @@ async def _process(
             output,
             worker_id=worker_id,
             sources=_sources(context),
+            keep_if_lease_lapsed=True,
         )
     except (ModelAPIError, TimeoutError):
         failure = Failure(
@@ -230,7 +235,7 @@ async def _process(
             None,
             worker_id=worker_id,
         )
-    elif command is not None:
+    elif command is not None and lease_held:
         # The validated run is durable before the idempotent linker sees the command.
         linker.create_or_link(ctx, command)
     return store.jobs.complete(

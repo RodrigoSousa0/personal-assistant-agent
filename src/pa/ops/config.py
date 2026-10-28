@@ -127,6 +127,13 @@ class Settings(BaseSettings):
         default=10.0, description="How long in-flight work may finish after a stop request."
     )
 
+    new_task_notices_per_hour: PositiveInt = Field(
+        default=10,
+        description="At most this many new-task notices go to the control chat in any rolling "
+        'hour. The rest are announced by one content-free "+N more new tasks, see /tasks" '
+        "line (at most one per hour).",
+    )
+
     retrieval_profile: RetrievalProfile = Field(
         default=RetrievalProfile.LEXICAL,
         description="lexical (the default and the reference) or hybrid (lexical plus the dense "

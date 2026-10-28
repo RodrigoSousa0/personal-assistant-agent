@@ -180,7 +180,15 @@ class RunRepository:
         worker_id: str,
         now: datetime,
         sources: tuple[SourceEvent, ...],
-    ) -> None:
+        *,
+        require_lease: bool = True,
+    ) -> bool:
+        """Check the job, its connection and its evidence still stand; True when this worker also
+        still holds the lease.
+
+        `require_lease=False` tolerates a lapsed or taken-over lease on a job that is still
+        leased (so not finished or cancelled): the caller keeps a validated answer for recovery
+        and publishes nothing from it. Evidence, retraction and connection checks always apply."""
         job = conn.execute(
             "SELECT j.*, c.state AS connection_state, c.generation AS generation"
             " FROM jobs j LEFT JOIN connections c ON c.owner_id = j.owner_id AND"
@@ -188,12 +196,10 @@ class RunRepository:
             " WHERE j.owner_id = ? AND j.job_id = ?",
             (ctx.owner_id, job_id),
         ).fetchone()
-        if (
-            job is None
-            or job["state"] != "leased"
-            or job["lease_owner"] != worker_id
-            or job["lease_until"] <= to_text(now)
-        ):
+        if job is None or job["state"] != "leased":
+            raise PaError(ErrorCategory.STALE_REVISION, "triage job lease is no longer held")
+        held = job["lease_owner"] == worker_id and job["lease_until"] > to_text(now)
+        if not held and require_lease:
             raise PaError(ErrorCategory.STALE_REVISION, "triage job lease is no longer held")
         if job["connection_state"] != "active" or job["generation"] != job["connection_generation"]:
             raise PaError(ErrorCategory.STALE_REVISION, "triage connection changed")
@@ -220,6 +226,7 @@ class RunRepository:
                 or row["revision"] != event.revision
             ):
                 raise PaError(ErrorCategory.STALE_REVISION, "triage evidence changed or was erased")
+        return held
 
     def record(
         self,
@@ -231,12 +238,28 @@ class RunRepository:
         *,
         worker_id: str,
         sources: tuple[SourceEvent, ...] = (),
-    ) -> None:
+        keep_if_lease_lapsed: bool = False,
+    ) -> bool:
+        """Record one run; True when it was published under a lease this worker still holds.
+
+        With `keep_if_lease_lapsed`, a completed run whose lease lapsed during the model call is
+        still stored (its evidence is checked as usual) and False is returned: the caller must
+        not link or complete the job, and the next worker reuses the stored answer instead of
+        calling the model again, which the episode budget would refuse."""
         if outcome.owner_id != ctx.owner_id or outcome.episode_id != budget.episode_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "run scope does not match episode")
+        held = True
         with self._db.writer.transaction() as conn:
             if outcome.status is RunStatus.COMPLETED and outcome.job_id is not None:
-                self.validate_in(conn, ctx, outcome.job_id, worker_id, outcome.ended_at, sources)
+                held = self.validate_in(
+                    conn,
+                    ctx,
+                    outcome.job_id,
+                    worker_id,
+                    outcome.ended_at,
+                    sources,
+                    require_lease=not keep_if_lease_lapsed,
+                )
             EpisodeRepository.save_in(conn, ctx, budget, outcome.ended_at)
             failure = outcome.failure
             conn.execute(
@@ -268,3 +291,4 @@ class RunRepository:
                     None if output is None else output.model_dump_json(),
                 ),
             )
+        return held
