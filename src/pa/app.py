@@ -1,4 +1,7 @@
-"""Command-line entry point (`pa`)."""
+"""Command-line entry point: `john` (John AI) and `pa`, one entry.
+
+The program name only changes the banner and the hints. `john` alone opens the session; every `pa`
+verb works under both names with the same behaviour (see `pa.cli.program`)."""
 
 from __future__ import annotations
 
@@ -6,6 +9,8 @@ import argparse
 import asyncio
 import json
 import os
+import platform
+import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -36,6 +41,16 @@ from pa.channel.telegram import (
     open_telegram_channel,
     run_telegram_command,
     telegram_connection_id,
+)
+from pa.cli.main import add_global_flags
+from pa.cli.program import (
+    ProgramSeams,
+    add_john_commands,
+    detect_prog,
+    first_run_for,
+    run_bare_session,
+    run_onboard_command,
+    run_program_command,
 )
 from pa.connectors.fixture_chat import load_fixture, normalise
 from pa.connectors.neonize_bridge import whatsapp_dir
@@ -68,16 +83,12 @@ from pa.ops.doctor import (
     REQUEST_TIMEOUT_S,
     Status,
     check_ollama_host,
-    format_report,
-    has_failures,
-    run_checks,
 )
 from pa.ops.fixture import fixture_replay_lock
+from pa.ops.logging import configure_logging
 from pa.ops.onboard import (
     add_onboard_subcommand,
-    default_run,
     earlier_next_action,
-    first_run_gate,
 )
 from pa.ops.onboarding import (
     ProductionLinker,
@@ -128,10 +139,17 @@ LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model
 WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge (D1.4)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pa", description="Personal Assistant Agent")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    commands = parser.add_subparsers(dest="command")  # bare `pa` guides, see main()
+def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
+    description = "John AI" if prog == "john" else "Personal Assistant Agent"
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    version = (
+        f"John AI {__version__} (Python {platform.python_version()})"
+        if prog == "john"
+        else f"%(prog)s {__version__}"
+    )
+    parser.add_argument("--version", action="version", version=version)
+    add_global_flags(parser)
+    commands = parser.add_subparsers(dest="command")  # bare `pa` guides, `john` opens the session
 
     doctor = commands.add_parser("doctor", help="check the local development environment")
     doctor.add_argument(
@@ -256,6 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_onboarding_subcommands(commands)
     add_onboard_subcommand(commands)
     add_workflow_subcommands(commands)
+    add_john_commands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -658,10 +677,10 @@ def _runtime_parts(
     return parts, close
 
 
-def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
+def _run_runtime(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
     owner = args.owner or settings.run_owner
     if not owner:
-        print("pa run: set PA_RUN_OWNER or pass --owner")
+        print(f"{prog} run: set PA_RUN_OWNER or pass --owner")
         return 1
     try:
         parts, close = _runtime_parts(settings, OwnerId(owner))
@@ -672,12 +691,14 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
     async def serve() -> None:
         supervisor = Supervisor(settings, parts, owner=OwnerId(owner), db_path=args.db)
         restore = install_stop_signals(supervisor)
+        logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
         try:
-            print("pa run started; Ctrl-C or SIGTERM stops it")
+            print(f"{prog} run started; Ctrl-C or SIGTERM stops it")
             await supervisor.run()
         finally:
             restore()
             await close()
+            logging_handle.stop()
 
     try:
         anyio.run(serve)
@@ -686,14 +707,14 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
         return 1
     except KeyboardInterrupt:
         pass  # Ctrl-C cancelled the main task after the supervisor drained and released the lock
-    print("pa run stopped")
+    print(f"{prog} run stopped")
     return 0
 
 
-def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
+def _run_sync_now(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
     owner = args.owner or settings.run_owner
     if not owner:
-        print("pa sync: set PA_RUN_OWNER or pass --owner")
+        print(f"{prog} sync: set PA_RUN_OWNER or pass --owner")
         return 1
     # Checked before the secret store and adapters are built, so a running `pa run` gets this
     # answer on every platform; `sync_now` checks again under the lock.
@@ -729,9 +750,32 @@ def _run_is_active(args: argparse.Namespace) -> bool:
     return lock_is_held(db if db is not None else database_path(Settings()))
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def cli_ask_deps(
+    settings: Settings, owner: OwnerId, store: Store, seams: RuntimeSeams | None = None
+) -> tuple[AskDeps | None, Callable[[], Awaitable[None]]]:
+    """The ask path for the `john` session: what `pa run` answers a Telegram question with, built
+    from the same wiring (the guarded local model, the configured retrieval, the paired control
+    chat's conversation memory)."""
+    parts, close = _runtime_parts(settings, owner, seams)
+    ask = parts.ask
+    return (None if ask is None else ask(store)), close
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str | None = None,
+    seams: ProgramSeams | None = None,
+) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
-    args = build_parser().parse_args(argv)
+    prog = prog or detect_prog(sys.argv[0] if argv is None else None)
+    seams = seams or ProgramSeams()
+    if seams.ask_deps is None:
+        seams.ask_deps = cli_ask_deps
+    args = build_parser(prog).parse_args(argv)
+    if args.command == "status" and args.db is None and args.owner is None:
+        # The dashboard. With an explicit database and owner the old plain text stays (below).
+        return run_program_command(args, Settings(), prog=prog, seams=seams) or 0
     if args.command == "recovery":
         return run_recovery(args)
     if args.command == "workflow":
@@ -805,20 +849,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_google_command(args, print)
     if args.command == "onboard":
         # Reads its own settings (the `.env` it may be about to create), so it comes first.
-        return default_run(args.section, args.non_interactive)
+        return run_onboard_command(args, prog=prog, seams=seams)
     settings = Settings()
-    gate = first_run_gate(args, settings, print)
+    if args.command is None and prog == "john":
+        return run_bare_session(args, settings, prog=prog, seams=seams)
+    gate = first_run_for(args, settings, prog=prog, seams=seams)
     if gate is not None:
         return gate
     if args.command is None:
-        build_parser().print_help()
+        build_parser(prog).print_help()
         return 0
+    handled = run_program_command(args, settings, prog=prog, seams=seams)
+    if handled is not None:
+        return handled
     if args.command in ("setup", "connect"):
         return run_onboarding_command(args, settings, print)
     if args.command == "run":
-        return _run_runtime(args, settings)
+        return _run_runtime(args, settings, prog)
     if args.command == "sync":
-        return _run_sync_now(args, settings)
+        return _run_sync_now(args, settings, prog)
     if args.command == "telegram":
         return run_telegram_command(
             args,
@@ -848,10 +897,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pa.ops.live_probes import run_live_probe_command
 
         return run_live_probe_command(args.name, args.out, settings.data_dir / "probes", print)
-    if args.command == "doctor":
-        checks = run_checks(settings, load=args.load, fix=args.fix)
-        print(format_report(checks))
-        return 1 if has_failures(checks) else 0
     if args.command == "probe":
         host = check_ollama_host(settings)
         if host.status is Status.FAIL:

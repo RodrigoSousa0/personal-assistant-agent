@@ -208,6 +208,8 @@ def test_the_command_table_is_consistent() -> None:
         "correct",
         "pause",
         "resume",
+        "new",
+        "forget",
     }
     assert {s.group for s in voice.COMMANDS} == set(voice.GROUPS)
 

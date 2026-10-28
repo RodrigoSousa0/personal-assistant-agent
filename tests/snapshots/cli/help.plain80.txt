@@ -13,6 +13,8 @@ Teach and control
   /correct <text>      Tell John something it got wrong
   /pause <source>      Stop reading a source, for example gmail
   /resume <source>     Start reading it again
+  /new                 Start a new conversation
+  /forget chat         Erase our conversation
 This session
   /help [command]      This list, or details for one command
   /clear               Clear the screen

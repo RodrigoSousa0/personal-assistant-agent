@@ -195,10 +195,11 @@ def draw_ambiguous_command(ui: Ui, word: str, options: Sequence[str]) -> None:
 def draw_free_text(ui: Ui) -> None:
     ui.note(
         Marker.SKIPPED,
-        "John only understands commands for now. Type ",
+        "John can answer questions once Telegram is set up. Until then it runs commands: ",
         ("/help", Role.CMD),
-        " to see them.",
+        " lists them.",
     )
+    ui.fix(ui.fix_copy("`john onboard telegram`"), indent=2)
 
 
 def draw_reply(ui: Ui, reply: voice.Reply, taken: Sequence[str] = ()) -> None:

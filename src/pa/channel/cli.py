@@ -337,13 +337,26 @@ def run_owner_cli(
 ) -> int:
     """`pa inbox|status|tasks|why|approve|deny|reissue`. Never creates a database."""
     db, owner = args.db, args.owner
+    # The mode only titles `/status` ("Status (personal mode)"), as in the chat. Imported here
+    # because the runtime imports this package's neighbours.
+    from pydantic import ValidationError
+
+    from pa.ops.config import Settings
+    from pa.ops.runtime import database_path
+
+    try:
+        settings = Settings()
+    except ValidationError:
+        settings = None
+    mode = RuntimeMode.FIXTURE if settings is None else settings.mode
     if db is None or not owner:
         # The same defaults as `pa run`: the database from PA_DATA_DIR and PA_MODE, the owner
-        # from PA_RUN_OWNER. Imported here because the runtime imports this package's neighbours.
-        from pa.ops.config import Settings
-        from pa.ops.runtime import database_path
-
-        settings = Settings()
+        # from PA_RUN_OWNER.
+        if settings is None:
+            emit(
+                f"pa {args.command}: the settings are not valid; fix .env or pass --db and --owner"
+            )
+            return 1
         db = db if db is not None else database_path(settings)
         owner = owner or settings.run_owner
     if not owner:
@@ -354,7 +367,7 @@ def run_owner_cli(
         return 1
     try:
         with open_store(db) as store:
-            cli = OwnerCli(store, OwnerId(owner), clock or SystemClock())
+            cli = OwnerCli(store, OwnerId(owner), clock or SystemClock(), mode)
             if args.command == "inbox":
                 result = cli.inbox()
             elif args.command == "reissue":

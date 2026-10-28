@@ -1,0 +1,703 @@
+"""`john` and `pa`: one entry, one set of commands (D11.2 part 2).
+
+`pa.app.main` stays the single entry. It calls `run_program_command` for the commands that have a
+screen here (the session, `status`, `doctor`, `logs`, `onboard`, `pairing`) and for the owner
+commands that `pa` did not have (`accept`, `dismiss`, `correct`, `pause`, `resume`, `new`,
+`forget`, `help`). Every other verb is the existing `pa` handler, unchanged, so `pa x` and `john x`
+cannot differ. The program name only changes the copy (the banner, the hints).
+
+**Command parity.** The session and the owner verbs run one line through `LocalOwnerChannel`, the
+same router and handlers as Telegram, with the owner from `PA_RUN_OWNER` on this computer's data
+directory (the local trusted transport), never from the text. A verb is a session line:
+`john accept <id>` runs `/accept <id>` through `Session.run_line`, so the verb and the slash
+command cannot drift. Secrets stay on the command line (`john onboard telegram`), process
+lifecycle stays local (`john run`), and effects need the exact `/approve` line in both places.
+`OWNER_COMMAND_VERBS` below maps each chat command to its verb; the parity test fails when the
+router has a command this table does not cover.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, TextIO
+
+import httpx
+
+from pa.channel.commands import ConversationCommands
+from pa.channel.telegram import (
+    TOKEN_KEY,
+    TelegramApiError,
+    TelegramClient,
+    TelegramEnvironment,
+    TelegramFiles,
+    TelegramPairingBackend,
+    build_pairing_intake,
+    collect_pairing_requests,
+    conversation_services,
+    load_binding,
+    minimal_replies_setting,
+    telegram_connection_id,
+)
+from pa.cli import screens
+from pa.cli.ask import CliAsk, LazyCliAsk
+from pa.cli.console import RichConsole
+from pa.cli.local_channel import NO_ENTITY, LocalOwnerChannel
+from pa.cli.main import (
+    add_global_flags,
+    build_ui,
+    flags_from_args,
+    follow_logs,
+    guarded,
+    run_doctor,
+    run_first_run,
+    run_logs,
+    run_sections,
+    run_status,
+)
+from pa.cli.pairing import pairing_approve, pairing_list
+from pa.cli.render import Marker, Ui
+from pa.cli.session import (
+    SessionServices,
+    default_history_path,
+    readline_or_none,
+    run_line,
+    run_session,
+)
+from pa.cli.views import (
+    LogEntry,
+    OllamaProbe,
+    StatusInputs,
+    TelegramInfo,
+    activity_entries,
+    gather_log_entries,
+    gather_status_inputs,
+    gather_telegram_info,
+    probe_ollama,
+)
+from pa.core.clock import Clock, SystemClock
+from pa.core.ids import OwnerId
+from pa.core.models import TrustedChannel, issue_trusted_context
+from pa.core.results import PaError
+from pa.db.store import Store, open_store
+from pa.ops.config import Settings
+from pa.ops.doctor import run_checks
+from pa.ops.logging import log_path, read_activity
+from pa.ops.onboard import (
+    OnboardSeams,
+    default_run,
+    first_run_gate,
+    numbered_sections,
+    onboarding_status,
+    stdin_is_terminal,
+)
+from pa.ops.onboarding import find_owner_entity
+from pa.ops.run_status import lock_is_held, read_run_status, read_run_view
+from pa.ops.runtime import AskDeps, database_path
+from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.ops.storage import StorageGuard
+
+__all__ = [
+    "OWNER_COMMAND_VERBS",
+    "AskDepsFactory",
+    "ProgramSeams",
+    "add_john_commands",
+    "detect_prog",
+    "run_program_command",
+]
+
+PROGRAMS = ("john", "pa")
+
+# Each chat command (the router's grammar) and the verb that runs it on the command line. A command
+# the router learns and this table does not know is a command in one channel only; the parity test
+# fails on it. `None` marks a command that is deliberately not a verb, with the reason beside it.
+OWNER_COMMAND_VERBS: dict[str, str | None] = {
+    "status": "status",
+    "tasks": "tasks",
+    "why": "why",
+    "accept": "accept",
+    "dismiss": "dismiss",
+    "approve": "approve",
+    "deny": "deny",
+    "correct": "correct",
+    "pause": "pause",
+    "resume": "resume",
+    "help": "help",
+    "new": "new",
+    "forget": "forget",
+}
+
+# Verbs that run one session line. The value builds the line from the parsed arguments.
+_LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
+    "accept": lambda a: f"/accept {a.task}",
+    "dismiss": lambda a: f"/dismiss {a.task}",
+    "pause": lambda a: f"/pause {a.source}",
+    "resume": lambda a: f"/resume {a.source}",
+    "correct": lambda a: "/correct " + " ".join(a.text),
+    "new": lambda _a: "/new",
+    "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
+    "help": lambda a: "/help" + (f" {a.topic}" if a.topic else ""),
+}
+PROGRAM_VERBS = (*_LINE_VERBS, "logs", "pairing")
+
+# Builds the ask path's dependencies for the paired owner: (deps or None, closer). `pa.app` supplies
+# one over `_runtime_parts`, so free text uses exactly what `pa run` answers with.
+AskDepsFactory = Callable[[Settings, OwnerId, Store], "tuple[AskDeps | None, Callable[[], Any]]"]
+
+
+def detect_prog(argv0: str | None) -> str:
+    """`john` when the entry was started under that name, else `pa`. Only copy depends on it."""
+    stem = Path(argv0 or "pa").stem.lower()
+    return "john" if stem.startswith("john") else "pa"
+
+
+@dataclass(slots=True)
+class ProgramSeams:
+    """What a test replaces in the real wiring. Every default is the real thing."""
+
+    stdout: TextIO | None = None
+    env: Mapping[str, str] | None = None
+    read: Callable[[str], str] | None = None
+    read_secret: Callable[[str], str] | None = None
+    stdin_tty: Callable[[], bool] | None = None
+    secrets: SecretStore | None = None
+    clock: Clock | None = None
+    guard: StorageGuard | None = None
+    ollama_transport: httpx.BaseTransport | None = None
+    telegram_transport: httpx.BaseTransport | None = None
+    onboard: OnboardSeams | None = None
+    ask_deps: AskDepsFactory | None = None
+    env_path: Path = field(default_factory=lambda: Path(".env"))
+    history: bool = True
+    sleep: Callable[[float], None] | None = None
+    follow_rounds: int | None = None
+
+
+# --- the parser --------------------------------------------------------------------------------
+
+_FLAG_VERBS = ("status", "doctor", "logs", "onboard", "pairing")
+
+
+def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Register the verbs `pa` did not have and the global flags of the verbs that draw a screen."""
+
+    def owner(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--db", type=Path, help="SQLite file to use (default: from PA_DATA_DIR and PA_MODE)"
+        )
+        parser.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
+
+    accept = commands.add_parser("accept", help="keep a task John proposed")
+    accept.add_argument("task", help="the task ID, or the first characters of it")
+    dismiss = commands.add_parser("dismiss", help="drop a task John proposed")
+    dismiss.add_argument("task", help="the task ID, or the first characters of it")
+    correct = commands.add_parser("correct", help="tell John something it got wrong")
+    correct.add_argument("text", nargs="+", help="what John should know")
+    for name, text in (("pause", "stop reading a source"), ("resume", "read a source again")):
+        sub = commands.add_parser(name, help=text)
+        sub.add_argument("source", help="gmail, calendar, or a connection ID")
+        owner(sub)
+    new = commands.add_parser("new", help="start a new conversation (John keeps what it learned)")
+    forget = commands.add_parser("forget", help="erase the conversation John stored (asks first)")
+    forget.add_argument("what", choices=("chat",))
+    forget.add_argument("confirm", nargs="?", choices=("confirm",), help="skip the question")
+    forget.add_argument("--yes", action="store_true", help="skip the question")
+    help_ = commands.add_parser("help", help="the commands John understands")
+    help_.add_argument("topic", nargs="?", help="one command, for example approve")
+    for sub in (accept, dismiss, correct, new, forget, help_):
+        owner(sub)
+
+    logs = commands.add_parser("logs", help="recent activity: what ran and what changed")
+    logs.add_argument("--lines", type=int, default=20, help="entries to show (1 to 200)")
+    logs.add_argument("--follow", action="store_true", help="keep watching for new entries")
+
+    pairing = commands.add_parser("pairing", help="approve the Telegram account that asked")
+    pairing_commands = pairing.add_subparsers(dest="pairing_command", required=True)
+    pairing_commands.add_parser("list", help="the accounts that asked to pair, newest first")
+    approve = pairing_commands.add_parser("approve", help="bind the account behind a code")
+    approve.add_argument("code", help="the code the bot sent to that account")
+    approve.add_argument("--yes", action="store_true", help="skip the question")
+    for sub in (pairing_commands.choices["list"], approve):
+        sub.add_argument(
+            "--replace",
+            action="store_true",
+            help="allow another account while John is already paired",
+        )
+    status = commands.choices.get("status")
+    if status is not None:
+        status.add_argument(
+            "--check", action="store_true", help="exit 1 when something needs attention"
+        )
+    for name in _FLAG_VERBS:
+        target = commands.choices.get(name)
+        if target is not None:
+            add_global_flags(target, suppress=True)
+
+
+# --- the world: an open database, the channel and the services -----------------------------------
+
+
+@dataclass(slots=True)
+class World:
+    settings: Settings
+    owner: OwnerId
+    db: Path
+    store: Store
+    clock: Clock
+    secrets: SecretStore | None
+    channel: LocalOwnerChannel
+    ask: LazyCliAsk
+    minimal: bool
+    env_path: Path
+    ollama_transport: httpx.BaseTransport | None
+
+    def status_inputs(self, probe: bool) -> StatusInputs:
+        """The dashboard inputs. `probe` asks the loopback Ollama (2 s at most); the banner does
+        not."""
+        runtime = read_run_view(self.db)
+        data = read_run_status(self.db)
+        heartbeat = data is not None and isinstance(data.get("heartbeat_s"), int)
+        ollama: OllamaProbe | None = (
+            probe_ollama(self.settings, transport=self.ollama_transport) if probe else None
+        )
+        telegram: TelegramInfo = gather_telegram_info(
+            self.settings.data_dir, self.secrets, runtime.lines
+        )
+        return gather_status_inputs(
+            self.settings,
+            self.store,
+            self.channel.ctx,
+            self.clock.now(),
+            self.db,
+            runtime,
+            ollama=ollama,
+            telegram=telegram,
+            env_path=self.env_path if self.env_path.is_file() else None,
+            heartbeat=heartbeat,
+        )
+
+    def close(self) -> None:
+        try:
+            self.ask.close()
+        finally:
+            self.store.close()
+
+
+def _secrets(seams: ProgramSeams) -> SecretStore | None:
+    if seams.secrets is not None:
+        return seams.secrets
+    try:
+        return open_windows_secret_store()
+    except PaError:
+        return None  # no Credential Manager here: there is no pairing to find either
+
+
+def open_world(
+    args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSeams
+) -> World | None:
+    """Open the owner's database and build the command channel. None, after saying why, when
+    there is no owner or no database yet (nothing is created)."""
+    owner_text = getattr(args, "owner", None) or settings.run_owner
+    db: Path = getattr(args, "db", None) or database_path(settings)
+    if not owner_text or not db.is_file():
+        screens.draw_not_set_up(ui)
+        return None
+    clock = seams.clock or SystemClock()
+    owner = OwnerId(owner_text)
+    secrets = _secrets(seams)
+    store = open_store(db)
+    try:
+        ctx = issue_trusted_context(owner, TrustedChannel.CLI, settings.mode)
+        binding = None
+        if secrets is not None:
+            with contextlib.suppress(PaError):
+                binding = load_binding(secrets)
+        control = None if binding is None else telegram_connection_id(binding.bot_id)
+        if control is not None and store.connections.get_connection(ctx, control) is None:
+            control = None  # paired in the keyring, but this database does not know the bot
+        conversation = None
+        if control is not None:
+            log, profile = conversation_services(store, ctx, clock, control)
+            conversation = ConversationCommands(log, profile)
+        ask = LazyCliAsk(
+            _ask_builder(settings, owner, store, ctx, clock, control, seams),
+            available=control is not None,
+        )
+        minimal = minimal_replies_setting(
+            TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode, secrets=secrets)
+        )
+        channel = LocalOwnerChannel(
+            store,
+            owner,
+            clock,
+            settings.mode,
+            control_connection=control,
+            owner_entity=find_owner_entity(store, ctx) or NO_ENTITY,
+            conversation=conversation,
+            ask=ask,
+        )
+        return World(
+            settings,
+            owner,
+            db,
+            store,
+            clock,
+            secrets,
+            channel,
+            ask,
+            minimal,
+            seams.env_path,
+            seams.ollama_transport,
+        )
+    except BaseException:
+        store.close()
+        raise
+
+
+def _ask_builder(
+    settings: Settings,
+    owner: OwnerId,
+    store: Store,
+    ctx: Any,
+    clock: Clock,
+    control: Any,
+    seams: ProgramSeams,
+) -> Callable[[], CliAsk | None]:
+    def build() -> CliAsk | None:
+        factory = seams.ask_deps
+        if factory is None or control is None:
+            return None
+        deps, closer = factory(settings, owner, store)
+        if deps is None:
+            return None
+        return CliAsk(deps, ctx, clock, control, per_hour=settings.ask_rate_per_hour, closer=closer)
+
+    return build
+
+
+# --- the program -------------------------------------------------------------------------------
+
+
+def _stdin_tty(seams: ProgramSeams) -> bool:
+    return (seams.stdin_tty or stdin_is_terminal)()
+
+
+def _ui(args: argparse.Namespace, seams: ProgramSeams, prog: str) -> Ui:
+    stream = seams.stdout if seams.stdout is not None else sys.stdout
+    return build_ui(stream, seams.env, flags_from_args(args), prog=prog)
+
+
+def _services(world: World, seams: ProgramSeams) -> SessionServices:
+    return SessionServices(
+        store=world.store,
+        channel=world.channel,
+        clock=world.clock,
+        status_inputs=world.status_inputs,
+        minimal=world.minimal,
+        history_path=default_history_path(world.settings.data_dir) if seams.history else None,
+    )
+
+
+def run_program_command(
+    args: argparse.Namespace, settings: Settings, *, prog: str, seams: ProgramSeams | None = None
+) -> int | None:
+    """Run `args.command` when it is one of ours; None when it is a verb the old handlers own."""
+    seams = seams or ProgramSeams()
+    command: str | None = args.command
+    if command is None and prog == "john":
+        name = "session"
+    elif command in {"status", "doctor", "logs", "pairing", *_LINE_VERBS}:
+        name = str(command)
+    else:
+        return None
+    ui = _ui(args, seams, prog)
+    read = seams.read or input
+    return guarded(lambda: _dispatch(name, args, settings, ui, seams, read), ui)
+
+
+def _dispatch(
+    name: str,
+    args: argparse.Namespace,
+    settings: Settings,
+    ui: Ui,
+    seams: ProgramSeams,
+    read: Callable[[str], str],
+) -> int:
+    if name == "doctor":
+        return _doctor(args, settings, ui, seams)
+    if name == "logs":
+        return _logs(args, settings, ui, seams)
+    if name == "pairing":
+        return _pairing(args, settings, ui, seams, read)
+    world = open_world(args, settings, ui, seams)
+    if world is None:
+        return 0 if name == "session" else 1
+    try:
+        if name == "status":
+            return _status(args, world, ui)
+        services = _services(world, seams)
+        if name == "session":
+            return run_session(
+                services,
+                ui,
+                read,
+                interactive=_stdin_tty(seams),
+                readline_module=readline_or_none() if seams.history else None,
+            )
+        line = _LINE_VERBS[name](args)
+        return run_line(
+            services,
+            ui,
+            line,
+            read,
+            interactive=_stdin_tty(seams),
+            assume_yes=bool(getattr(args, "yes", False)) or bool(getattr(args, "confirm", None)),
+        )
+    finally:
+        world.close()
+
+
+def run_bare_session(
+    args: argparse.Namespace, settings: Settings, *, prog: str, seams: ProgramSeams | None = None
+) -> int:
+    """`john` alone. Not set up: the card, and at a terminal an offer to start `onboard`."""
+    seams = seams or ProgramSeams()
+    ui = _ui(args, seams, prog)
+    read = seams.read or input
+    tty = _stdin_tty(seams)
+    owner = settings.run_owner
+    if not owner or not database_path(settings).is_file():
+        code, onboard = run_first_run(ui, bare=True, tty=tty, read=read)
+        if not onboard:
+            return code
+        return run_onboard_command(args, prog=prog, seams=seams)
+    return guarded(lambda: _dispatch("session", args, settings, ui, seams, read), ui)
+
+
+# --- status, doctor, logs ------------------------------------------------------------------------
+
+
+def _status(args: argparse.Namespace, world: World, ui: Ui) -> int:
+    with ui.spinner("Reading status"):
+        inputs = world.status_inputs(True)
+    return run_status(
+        ui,
+        inputs,
+        as_json=bool(args.json),
+        check=bool(getattr(args, "check", False)),
+    )
+
+
+def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSeams) -> int:
+    label = "Loading the model onto the GPU" if args.load else "Checking this computer"
+    with ui.spinner(label):
+        checks = run_checks(settings, load=args.load, fix=args.fix, guard=seams.guard)
+    return run_doctor(
+        ui,
+        checks,
+        load=bool(args.load),
+        mode=settings.mode.value,
+        ollama_url=settings.ollama_url,
+        as_json=bool(args.json),
+    )
+
+
+def _log_fetcher(
+    settings: Settings, seams: ProgramSeams, args: argparse.Namespace
+) -> Callable[[], Sequence[LogEntry]]:
+    """Entries from the log file and, when there is a database, from its action, task and job
+    states. Without a database only the log file is read."""
+    clock = seams.clock or SystemClock()
+    owner_text = getattr(args, "owner", None) or settings.run_owner
+    db = database_path(settings)
+    if owner_text and db.is_file():
+        ctx = issue_trusted_context(OwnerId(owner_text), TrustedChannel.CLI, settings.mode)
+
+        def with_database() -> Sequence[LogEntry]:
+            with open_store(db) as store:
+                return gather_log_entries(store, ctx, settings.data_dir, clock.now())
+
+        return with_database
+
+    def activity_only() -> Sequence[LogEntry]:
+        return activity_entries(read_activity(log_path(settings.data_dir)))
+
+    return activity_only
+
+
+def _logs(args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSeams) -> int:
+    fetch = _log_fetcher(settings, seams, args)
+    lines = int(args.lines)
+    if args.follow and not args.json:
+        return follow_logs(
+            ui,
+            fetch,
+            lines=lines,
+            sleep=seams.sleep or __import__("time").sleep,
+            rounds=seams.follow_rounds,
+        )
+    return run_logs(ui, fetch(), lines=lines, as_json=bool(args.json))
+
+
+# --- pairing -----------------------------------------------------------------------------------
+
+
+def _pairing(
+    args: argparse.Namespace,
+    settings: Settings,
+    ui: Ui,
+    seams: ProgramSeams,
+    read: Callable[[str], str],
+) -> int:
+    clock = seams.clock or SystemClock()
+    secrets = _secrets(seams)
+    if secrets is None:
+        ui.error(
+            "John could not reach the secret store.", None, ui.fix_copy("`john doctor` checks it.")
+        )
+        return 1
+    env = TelegramEnvironment(
+        data_dir=settings.data_dir,
+        mode=settings.mode,
+        secrets=secrets,
+        transport=seams.telegram_transport,
+        clock=clock,
+    )
+    owner_text = settings.run_owner
+    db = database_path(settings)
+    backend = TelegramPairingBackend(
+        env, db=db if db.is_file() else None, owner=OwnerId(owner_text) if owner_text else None
+    )
+    now = clock.now()
+    if args.pairing_command == "list":
+        if args.replace:
+            TelegramFiles(settings.data_dir).open_replace_window(now)
+        _collect_requests(env, settings, ui, db, bool(args.replace))
+        code, rows = pairing_list(ui, backend, now, as_json=bool(args.json))
+        if args.json:
+            import json
+
+            sys.stdout.write(json.dumps({"schema": 1, "requests": rows}, indent=2) + "\n")
+        return code
+    return pairing_approve(
+        ui,
+        backend,
+        args.code,
+        now,
+        replace=bool(args.replace),
+        yes=bool(args.yes),
+        read=read,
+        tty=_stdin_tty(seams),
+    )
+
+
+def _collect_requests(
+    env: TelegramEnvironment, settings: Settings, ui: Ui, db: Path, replace: bool
+) -> None:
+    """Ask Telegram for new requests when no `john run` is polling. Only while no owner is bound
+    or `--replace` opened the window: a bound owner's own messages must not be read and
+    confirmed away here."""
+    if db.is_file() and lock_is_held(db):
+        return  # `john run` polls and records them
+    secrets = env.secret_store()
+    try:
+        bound = load_binding(secrets) is not None
+        token = secrets.get(TOKEN_KEY)
+    except PaError:
+        return
+    if not token or (bound and not replace):
+        return
+    files = TelegramFiles(settings.data_dir)
+    client = TelegramClient(token, transport=env.transport)
+    try:
+        intake = build_pairing_intake(files, env.clock, client, secrets)
+        with ui.spinner("Asking Telegram for new requests"):
+            collect_pairing_requests(client, files, intake)
+    except (TelegramApiError, PaError, OSError):
+        ui.note(Marker.ATTENTION, "John could not reach Telegram, so this list may be out of date.")
+    finally:
+        client.close()
+
+
+# --- onboard -----------------------------------------------------------------------------------
+
+
+def run_onboard_command(
+    args: argparse.Namespace, *, prog: str, seams: ProgramSeams | None = None
+) -> int:
+    """`john onboard [section] [--non-interactive] [--flow ...]` with the Rich console."""
+    seams = seams or ProgramSeams()
+    ui = _ui(args, seams, prog)
+    tty = _stdin_tty(seams)
+    onboard_seams = seams.onboard or OnboardSeams(
+        secrets=seams.secrets, guard=seams.guard, clock=seams.clock, env_path=seams.env_path
+    )
+    section: str | None = getattr(args, "section", None)
+    flow: str | None = getattr(args, "flow", None)
+    non_interactive = bool(getattr(args, "non_interactive", False)) or not tty
+
+    def command() -> int:
+        if non_interactive and section is None:
+            settings = _read_onboard_settings(onboard_seams)
+            statuses = onboarding_status(
+                settings,
+                env_path=onboard_seams.env_path,
+                secrets=onboard_seams.secrets,
+                guard=onboard_seams.guard,
+                clock=onboard_seams.clock,
+                ollama_transport=onboard_seams.ollama_transport,
+                advanced=True,
+            )
+            return run_sections(ui, statuses, as_json=bool(getattr(args, "json", False)))
+        console = RichConsole(
+            ui,
+            sections=numbered_sections(),
+            read=seams.read or input,
+            read_secret=seams.read_secret or _hidden_input,
+            stdin_tty=tty,
+        )
+        return default_run(
+            section,
+            non_interactive,
+            console=console,
+            seams=onboard_seams,
+            has_terminal=lambda: tty,
+            flow=flow,
+        )
+
+    return guarded(command, ui)
+
+
+def _read_onboard_settings(seams: OnboardSeams) -> Settings:
+    factory = seams.settings_factory
+    if factory is not None:
+        return factory(seams.env_path)
+    return Settings(_env_file=seams.env_path)  # pyright: ignore[reportCallIssue] - runtime-only argument
+
+
+def _hidden_input(prompt: str) -> str:
+    import getpass
+
+    return getpass.getpass(prompt)
+
+
+# --- the first-run card for verbs that need setup ---------------------------------------------
+
+
+def first_run_for(
+    args: argparse.Namespace, settings: Settings, *, prog: str, seams: ProgramSeams | None = None
+) -> int | None:
+    """`first_run_gate` for `john`: the John card instead of one line. None means go on."""
+    seams = seams or ProgramSeams()
+    if prog != "john":
+        return first_run_gate(args, settings, print)
+    ui = _ui(args, seams, prog)
+
+    def card(_line: str) -> None:
+        screens.draw_not_set_up(ui)
+
+    return first_run_gate(args, settings, card)

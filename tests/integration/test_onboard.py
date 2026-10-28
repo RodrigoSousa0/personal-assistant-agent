@@ -1099,12 +1099,12 @@ def test_a_registered_section_runs_in_order_before_the_summary(
     ran: list[str] = []
     register_section(
         Section(
-            "google",
-            "Google",
+            "whatsapp",
+            "WhatsApp",
             lambda _ctx: SectionStatus(
-                "google", False, "not connected", "uv run pa onboard google"
+                "whatsapp", False, "not connected", "uv run pa onboard whatsapp"
             ),
-            lambda _ctx: ran.append("google") or "connected",
+            lambda _ctx: ran.append("whatsapp") or "connected",
         )
     )
 
@@ -1115,10 +1115,11 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "telegram",
         "model",
         "google",
+        "whatsapp",
         "next",
     )
-    assert world.run("google") == 0 and ran == ["google"]
-    assert [s.name for s in world.status()][-2:] == ["google", "next"]
+    assert world.run("whatsapp") == 0 and ran == ["whatsapp"]
+    assert [s.name for s in world.status()][-2:] == ["whatsapp", "next"]
     with pytest.raises(ValueError, match="already exists"):
         register_section(onboard._SECTIONS[0])
 

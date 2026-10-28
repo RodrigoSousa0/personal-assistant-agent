@@ -3,8 +3,10 @@
 Slash commands go to the same router and `OwnerCommandHandler` as Telegram, through
 `LocalOwnerChannel`, whose owner comes from the local trusted configuration and never from what is
 typed. Reads (`/status`, `/tasks`, `/why`, `/inbox`) draw views built from the same services.
-Free text goes to the injected `ask` callable when there is one (D4.11 provides it in part 2) and
-is otherwise answered with the help hint; it is never run as a command.
+Free text goes to the same ask path as Telegram's (D4.11) through `LocalOwnerChannel`: a greeting
+gets the help text, a question gets the answer, with a spinner while it is prepared. It is never run
+as a command. `/new` and `/forget chat [confirm]` are the conversation commands; `/forget chat`
+asks yes or no first (the chat asks for the exact `confirm` line instead).
 
 Completion and history use the standard library's `readline` where it exists (Linux, macOS); on
 Windows the replacements are the unique-prefix run of read-only commands, the numbered pick and
@@ -24,7 +26,7 @@ from typing import Any
 from rich.text import Text
 
 from pa.cli import screens, voice
-from pa.cli.local_channel import LocalOwnerChannel, LocalResult
+from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
 from pa.cli.render import Marker, Ui, mask_id, short_id, strip_controls, t
 from pa.cli.theme import Role
 from pa.cli.views import (
@@ -46,12 +48,20 @@ from pa.core.results import PaError
 from pa.db.store import Store
 from pa.obligations.service import ObligationService
 
-__all__ = ["LineEditing", "Session", "SessionServices", "history_allowed", "run_session"]
+__all__ = [
+    "LineEditing",
+    "Session",
+    "SessionServices",
+    "history_allowed",
+    "run_line",
+    "run_session",
+]
 
 PICK_MAX = 9
 CACHE_S = 2.0
 _READ_ONLY = frozenset(spec.name for spec in voice.COMMANDS if not spec.mutating)
 _NO_HISTORY = frozenset({"approve", "correct", "reissue"})
+ALIASES = {"start": "help"}  # Telegram's first message to a bot is `/start`: it means help
 _CODE = re.compile(r"\b[A-Z2-9]{6,10}\b")  # a pairing code (the project's code alphabet)
 
 
@@ -65,7 +75,6 @@ class SessionServices:
     # Builds the dashboard inputs; the flag says whether to ask Ollama (the banner never does).
     status_inputs: Callable[[bool], StatusInputs]
     minimal: bool = False  # PA_TELEGRAM_MINIMAL_REPLIES: hide titles and previews
-    ask: Callable[[str], str] | None = None
     history_path: Path | None = None
 
 
@@ -159,10 +168,16 @@ class Session:
         interactive: bool = True,
         readline_module: Any = None,
         monotonic: Callable[[], float] = time.monotonic,
+        in_session: bool = True,
+        assume_yes: bool = False,
     ) -> None:
         self._s = services
         self._ui = ui
-        ui.in_session = True  # hints name slash commands (`/tasks`), not shell verbs
+        # Hints name slash commands (`/tasks`) inside the session and shell verbs (`john tasks`)
+        # when one verb runs through here (`run_line`).
+        ui.in_session = in_session
+        self._assume_yes = assume_yes
+        self.failed = False  # the last line ended in a refusal or a "no such thing"
         self._input = input_fn
         self._interactive = interactive
         self._monotonic = monotonic
@@ -208,6 +223,14 @@ class Session:
         finally:
             self._edit.stop()
 
+    def run_line(self, line: str) -> int:
+        """Run one line as `john <verb>` does: no banner, no loop. The same dispatcher as the
+        session, so a verb and its slash command cannot differ. 0 when it worked, 1 when the
+        line ended in a refusal or named something that does not exist."""
+        self.failed = False
+        self._dispatch(line.strip())
+        return 1 if self.failed else 0
+
     def _banner(self) -> None:
         inputs = self._s.status_inputs(False)
         screens.draw_banner(self._ui, build_banner_view(inputs), tab_hint=self._edit_available())
@@ -226,7 +249,7 @@ class Session:
             return False
         word, _, argument = line[1:].partition(" ")
         word, argument = word.lower(), argument.strip()
-        name = self._command_name(word)
+        name = self._command_name(ALIASES.get(word, word))
         if name is None:
             return False
         try:
@@ -237,8 +260,10 @@ class Session:
         except PaError as exc:
             reply = voice.reword_reply(name, str(exc), category=exc.category.value)
             screens.draw_reply(ui, reply)
+            self.failed = True
         except Exception as exc:  # nothing may leave the prompt as a traceback
             screens.draw_unexpected(ui, exc)
+            self.failed = True
         return False
 
     def _command_name(self, word: str) -> str | None:
@@ -252,9 +277,11 @@ class Session:
             return read_only[0]
         if len(prefixed) > 1:
             screens.draw_ambiguous_command(ui, word, prefixed)
+            self.failed = True
             return None
         suggestion = prefixed[0] if prefixed else voice.did_you_mean(word)
         screens.draw_unknown_command(ui, word, suggestion)
+        self.failed = True
         return None
 
     def _run_command(self, name: str, argument: str) -> bool:
@@ -286,22 +313,60 @@ class Session:
                 self._simple(name, f"/correct {argument}" if argument else "", argument)
             case "pause" | "resume":
                 self._pause_resume(name, argument)
+            case "new":
+                self._send("new", "/new", "")
+            case "forget":
+                self._forget(argument)
         return False
 
     # --- free text ----------------------------------------------------------------------------
 
     def _free_text(self, text: str) -> None:
+        """Plain words go through the owner router like a Telegram message: a greeting gets the
+        help text, a question the answer. The answer is model text: controls are stripped."""
         ui = self._ui
-        ask = self._s.ask
-        if ask is None:
+        with ui.spinner(f"Thinking{ui.glyphs.ellipsis}"):
+            result: LocalResult = self._s.channel.run(text)
+        if result.refused:
+            screens.draw_reply(ui, voice.reword_reply("ask", result.text, category=result.category))
+            self.failed = True
+            return
+        if result.kind is ReplyKind.QUESTION and not self._s.channel.can_ask:
             screens.draw_free_text(ui)
             return
-        with ui.spinner(f"Thinking{ui.glyphs.ellipsis}"):
-            answer = ask(text)
-        for piece in answer.splitlines():  # the answer is model text: controls are stripped
+        for piece in result.text.splitlines():
             clean = strip_controls(piece).strip()
             if clean:
                 ui.line(clean)
+        self._cache.at = -1.0  # a recorded session may have changed what completes
+
+    def _forget(self, argument: str) -> None:
+        """`/forget chat` explains, then asks; `/forget chat confirm` is the exact line that
+        erases at once, as in the chat."""
+        ui = self._ui
+        words = argument.lower().split()
+        if words == ["chat", "confirm"]:
+            self._send("forget", "/forget chat confirm", "")
+            return
+        if words != ["chat"]:
+            self.failed = True
+            ui.note(Marker.FAILED, "Say what to forget: ", ("/forget chat", Role.CMD), ".")
+            return
+        result = self._s.channel.run("/forget chat")
+        reply = voice.reword_reply("forget", result.text, category=result.category)
+        screens.draw_reply(ui, reply)
+        if result.refused:
+            self.failed = True
+            return
+        if not (self._assume_yes or self._interactive or self._ui.in_session):
+            # A verb run without a terminal is not answered by guessing (spec 5.2).
+            self.failed = True
+            screens.draw_not_a_terminal(ui)
+            return
+        if not self._confirm("Erase it?", default=False):
+            ui.note(Marker.SKIPPED, "Nothing was erased.")
+            return
+        self._send("forget", "/forget chat confirm", "")
 
     # --- reads --------------------------------------------------------------------------------
 
@@ -436,6 +501,7 @@ class Session:
         sources = [(s.connection_id, s.provider) for s in self._s.status_inputs(False).sources]
         candidates = self._source_candidates(argument, sources)
         if not candidates:
+            self.failed = True
             self._ui.note(Marker.FAILED, "John does not know that source.")
             self._ui.fix(self._ui.fix_copy("`/status` lists your sources."), indent=2)
             return
@@ -456,6 +522,7 @@ class Session:
         self, name: str, text: str, subject: str, *, source_label: str | None = None
     ) -> None:
         if not text:
+            self.failed = True
             self._ui.note(Marker.FAILED, f"/{name} needs something after it.")
             self._ui.fix(self._ui.fix_copy(f"`/help {name}` shows how."), indent=2)
             return
@@ -467,6 +534,7 @@ class Session:
             name, result.text, category=result.category, source_label=source_label, subject=subject
         )
         screens.draw_reply(self._ui, reply)
+        self.failed = self.failed or result.refused
         self._cache.at = -1.0  # the lists changed
 
     # --- resolving what was typed -----------------------------------------------------------------
@@ -494,12 +562,14 @@ class Session:
             if pick is None:
                 ui.note(Marker.FAILED, f"Say which {noun}.")
                 ui.fix(ui.fix_copy(f"`{listing}` lists them."), indent=2)
+                self.failed = True
                 return None
             return pick()
         result: Resolved = resolve_prefix(typed.split()[0], ids)
         if result.full is not None:
             return result.full
         shown = strip_controls(typed.split()[0])[:24]
+        self.failed = True
         if result.reason == "ambiguous":
             ui.note(Marker.FAILED, f"More than one {noun} starts with ", (shown, Role.ID), ".")
             ui.fix(ui.fix_copy(f"`{listing}` shows them; type more characters."), indent=2)
@@ -511,6 +581,7 @@ class Session:
         return None
 
     def _not_found(self, noun: str, listing: str) -> None:
+        self.failed = True
         self._ui.note(Marker.FAILED, f"No {noun} with that ID.")
         self._ui.fix(self._ui.fix_copy(f"`{listing}` lists yours."), indent=2)
 
@@ -587,6 +658,8 @@ class Session:
         return t((short_id(entry.action_id), Role.ID), "  ", entry.preview)
 
     def _confirm(self, prompt: str, *, default: bool) -> bool:
+        if self._assume_yes:
+            return True
         hint = "[Y/n]" if default else "[y/N]"
         for _ in range(4):
             answer = (
@@ -640,6 +713,27 @@ class Session:
         except PaError:
             return []
         return [short_id(i, ids) for i in ids]
+
+
+def run_line(
+    services: SessionServices,
+    ui: Ui,
+    line: str,
+    input_fn: Callable[[str], str],
+    *,
+    interactive: bool = True,
+    assume_yes: bool = False,
+) -> int:
+    """Run one line as a `john <verb>` command (see `Session.run_line`)."""
+    session = Session(
+        services,
+        ui,
+        input_fn,
+        interactive=interactive,
+        in_session=False,
+        assume_yes=assume_yes,
+    )
+    return session.run_line(line)
 
 
 def run_session(

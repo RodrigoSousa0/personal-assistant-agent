@@ -67,11 +67,25 @@ class Script:
         return item
 
 
+class FakeAsk:
+    """The ask path of a paired owner, answered by a function (the real one needs a model)."""
+
+    available = True
+
+    def __init__(self, answer: Callable[[str], str]) -> None:
+        self._answer = answer
+
+    def answer(self, text: str) -> str:
+        return self._answer(text)
+
+
 def services(
     w: World, tmp_path: Path, *, minimal: bool = False, ask: Callable[[str], str] | None = None
 ) -> SessionServices:
     settings = Settings(_env_file=None, data_dir=tmp_path / "data", mode=RuntimeMode.FIXTURE)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
-    channel = LocalOwnerChannel(w.store, OWNER, w.clock, RuntimeMode.FIXTURE)
+    channel = LocalOwnerChannel(
+        w.store, OWNER, w.clock, RuntimeMode.FIXTURE, ask=None if ask is None else FakeAsk(ask)
+    )
 
     def inputs(_probe: bool) -> StatusInputs:
         return gather_status_inputs(
@@ -91,7 +105,6 @@ def services(
         clock=w.clock,
         status_inputs=inputs,
         minimal=minimal,
-        ask=ask,
     )
 
 
@@ -175,7 +188,7 @@ def test_owner_identity_is_never_taken_from_the_text(db: World, tmp_path: Path) 
     assert state_of(db, theirs) == ObligationState.PROPOSED.value
     assert state_of(db, mine) == ObligationState.PROPOSED.value
     assert "No task with that ID." in out
-    assert out.count("John only understands commands for now.") == 2
+    assert out.count("John can answer questions once Telegram is set up.") == 2
 
 
 def test_titles_with_markup_and_escapes_print_literally(db: World, tmp_path: Path) -> None:
@@ -220,7 +233,7 @@ def test_command_typos_prefixes_and_free_text(db: World, tmp_path: Path) -> None
     assert "Proposed by John" in out  # /ta ran /tasks
     assert state_of(db, proposed) == ObligationState.PROPOSED.value  # /acc is not /accept
     assert "Did you mean /accept?" in out
-    assert "John only understands commands for now. Type /help to see them." in out
+    assert "John can answer questions once Telegram is set up." in out
 
 
 def test_free_text_goes_to_ask_when_provided(db: World, tmp_path: Path) -> None:

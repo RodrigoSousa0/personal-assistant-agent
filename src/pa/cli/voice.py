@@ -242,6 +242,25 @@ COMMANDS: tuple[CommandSpec, ...] = (
         detail="John starts reading a paused source again.",
     ),
     CommandSpec(
+        "new",
+        "",
+        "Start a new conversation",
+        GROUPS[2],
+        mutating=True,
+        detail="Starts a fresh conversation. John still remembers what you told it.",
+    ),
+    CommandSpec(
+        "forget",
+        "chat",
+        "Erase our conversation",
+        GROUPS[2],
+        mutating=True,
+        detail=(
+            "Erases what John stored from your chat: your messages, its replies, what you told "
+            "it about yourself and the profile built from that. It asks first."
+        ),
+    ),
+    CommandSpec(
         "help",
         "[command]",
         "This list, or details for one command",
@@ -384,6 +403,10 @@ def reword_reply(
     if match:
         word = "paused" if match["verb"] == "paused" else "running"
         return Reply(Marker.SKIPPED, f"{name} is already {word}. Nothing changed.")
+    if text.startswith("This erases everything I stored"):
+        # The chat ends with the exact line to send; the session asks instead.
+        head, _, _ = text.partition(" Send /forget chat confirm")
+        return Reply(Marker.ATTENTION, head)
     if text.startswith(("Correction recorded", "Correction already recorded")):
         done = "already " if "already" in text else ""
         return Reply(Marker.DONE, f"Correction {done}recorded.")

@@ -1,12 +1,16 @@
-"""The John AI session as an owner channel: the same router and handler as Telegram.
+"""The John AI command line as an owner channel: the same router and handlers as Telegram.
 
-`pa.channel.cli.OwnerCli` already runs `status`, `tasks`, `why`, `approve` and `deny` through the
-strict router grammar and `OwnerCommandHandler` with `TrustedChannel.CLI`. It stops at
-`OwnerCommand`, so `/accept` and `/dismiss` (an `ObligationDecision`) would be refused there. This
-class builds the same pair and also hands decisions to the handler. Owner identity is the
-constructor argument, which comes from trusted runtime configuration (`PA_RUN_OWNER` on this
-computer's data directory), never from typed text: the router builds every command from the
-configured owner and the handler checks it against the trusted context again.
+This is the one command service of `john`, for the session and for `john <verb>` alike. Every
+line goes through the strict `OwnerRouter` grammar with `TrustedChannel.CLI` and then to what
+`OwnerChannelLoop` hands the same result to in Telegram: `OwnerCommandHandler` for commands and
+`/accept` and `/dismiss`, the fixed help text for `/help` and greetings, `ConversationCommands`
+for `/new` and `/forget chat [confirm]`, and the ask path for free text. A command added to the
+router's grammar reaches here without a change; `tests/integration/test_command_parity.py` lists
+the grammar and fails when `john` cannot reach one.
+
+Owner identity is the constructor argument, which comes from trusted runtime configuration
+(`PA_RUN_OWNER` on this computer's data directory), never from typed text: the router builds every
+command from the configured owner and the handler checks it against the trusted context again.
 
 `/correct` records its text as evidence on the control connection, so it works only when a real
 control connection and the owner's entity are given (part 2 passes the Telegram connection); until
@@ -18,14 +22,20 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
+from typing import Protocol
 
 from pa.actions.approvals import ApprovalService, ReissuedApproval
-from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
+from pa.agents.ask_text import fixed
+from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
+from pa.channel.inbound import HELP_TEXT
 from pa.channel.owner_router import (
+    ConversationRequest,
     HelpRequest,
     InMemorySeenMessages,
     ObligationDecision,
     OwnerChannelConfig,
+    OwnerQuestion,
     OwnerRouter,
 )
 from pa.connectors.base import InboundMessage
@@ -47,13 +57,30 @@ _HANDLE = "cli"
 NO_ENTITY = EntityId("cli_has_no_correction_subject")
 
 
+class ReplyKind(StrEnum):
+    COMMAND = "command"  # a command or a decision, answered by the handler
+    HELP = "help"  # /help, /start or a greeting: the fixed help text
+    CONVERSATION = "conversation"  # /new, /forget chat [confirm]
+    QUESTION = "question"  # free text, answered by the ask path
+
+
+class AskPort(Protocol):
+    """The ask path for free text (`pa.cli.ask.LazyCliAsk`, or a fake in a test)."""
+
+    @property
+    def available(self) -> bool: ...
+
+    def answer(self, text: str) -> str: ...
+
+
 @dataclass(frozen=True, slots=True)
 class LocalResult:
     """What the handler said. `text` is its reply, or the refusal's fixed message; `category` is
-    set for a refusal."""
+    set for a refusal. `kind` says which of Telegram's branches handled the line."""
 
     text: str
     category: str | None = None
+    kind: ReplyKind = ReplyKind.COMMAND
 
     @property
     def refused(self) -> bool:
@@ -70,9 +97,13 @@ class LocalOwnerChannel:
         *,
         control_connection: ConnectionId | None = None,
         owner_entity: EntityId = NO_ENTITY,
+        conversation: ConversationCommands | None = None,
+        ask: AskPort | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
+        self._conversation = conversation
+        self._ask = ask
         self.ctx: TrustedContext = issue_trusted_context(owner, TrustedChannel.CLI, mode)
         self._config = OwnerChannelConfig(
             owner_id=owner,
@@ -97,8 +128,13 @@ class LocalOwnerChannel:
     def owner(self) -> OwnerId:
         return self.ctx.owner_id
 
+    @property
+    def can_ask(self) -> bool:
+        """Is there an ask path for free text (a paired Telegram control connection)?"""
+        return self._ask is not None and self._ask.available
+
     def run(self, text: str) -> LocalResult:
-        """Route `text` as the owner's command and run it. A refusal is its typed category."""
+        """Route `text` as the owner's line and run it. A refusal is its typed category."""
         now = self._clock.now()
         message = InboundMessage(
             connection_id=self._config.control_connection_id,
@@ -110,13 +146,27 @@ class LocalOwnerChannel:
         )
         try:
             routed = self._router.route(message)
-            if isinstance(routed, HelpRequest) or not isinstance(
-                routed, OwnerCommand | ObligationDecision
-            ):
+            if isinstance(routed, HelpRequest):
+                return LocalResult(HELP_TEXT, kind=ReplyKind.HELP)
+            if isinstance(routed, ConversationRequest):
+                return LocalResult(self._converse(routed), kind=ReplyKind.CONVERSATION)
+            if isinstance(routed, OwnerQuestion):
+                return LocalResult(self._question(routed.message.text), kind=ReplyKind.QUESTION)
+            if not isinstance(routed, OwnerCommand | ObligationDecision):
                 raise PaError(ErrorCategory.INVALID_INPUT, "not an owner command")
             return LocalResult(self._handler.handle(self.ctx, routed, now).reply)
         except PaError as exc:
             return LocalResult(str(exc), exc.category.value)
+
+    def _converse(self, request: ConversationRequest) -> str:
+        if self._conversation is None:
+            return fixed("not_ready", "en")  # as the Telegram loop without a conversation
+        return self._conversation.handle(self.ctx, request.action)
+
+    def _question(self, text: str) -> str:
+        if self._ask is None or not self._ask.available:
+            return HELP_TEXT  # nothing to ask against: what Telegram answers without a model
+        return self._ask.answer(text)
 
     def reissue(self, action_id: str) -> ReissuedApproval:
         """A new one-use approval for one action still awaiting it (CLI only, by design)."""

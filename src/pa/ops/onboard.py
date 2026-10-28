@@ -94,6 +94,12 @@ from pa.channel.telegram import (
     telegram_db_path,
     telegram_pieces,
 )
+from pa.connectors.google_auth import (
+    CLIENT_ID_KEY,
+    REFRESH_TOKEN_KEY,
+    import_client,
+    run_google_command,
+)
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
@@ -117,7 +123,15 @@ from pa.ops.doctor import (
     check_sqlite,
     check_timezone,
 )
-from pa.ops.onboarding import OWNER_ENTITY_NAME, connect_provider, mode_banner, run_setup
+from pa.ops.onboarding import (
+    OWNER_ENTITY_NAME,
+    OnboardingSeams,
+    PrincipalSource,
+    connect_provider,
+    mode_banner,
+    run_onboarding_command,
+    run_setup,
+)
 from pa.ops.run_status import lock_is_held
 from pa.ops.runtime import (
     RUN_ACTIVE_MESSAGE,
@@ -404,6 +418,13 @@ class OnboardSeams:
     settings_factory: Callable[[Path], Settings] | None = None
     os_user: Callable[[], str] = getpass.getuser
     ollama_transport: httpx.BaseTransport | None = None
+    # The Google section (D11.2): the HTTP transport, the browser opener and the account source
+    # a test replaces; `synthetic` says a fake account stands in, which fixture mode refuses
+    # otherwise (it skips the storage checks).
+    google_transport: httpx.AsyncBaseTransport | None = None
+    google_opener: Callable[[str], object] | None = None
+    google_principals: PrincipalSource | None = None
+    synthetic: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,6 +441,7 @@ class OnboardContext:
     console: Console
     seams: OnboardSeams
     interactive: bool
+    advanced: bool = False  # the run was asked for `--flow advanced`: the summary lists Google
     settings: Settings = field(init=False)
     _secrets: SecretStore | None = field(default=None, init=False)
 
@@ -1226,15 +1248,134 @@ def _model_run(ctx: OnboardContext) -> str:
     )
 
 
+# --- google (Gmail and Google Calendar) -------------------------------------------------------
+
+GOOGLE_PROVIDER_NAMES = ("gmail", "google_calendar")
+GOOGLE_CLIENT_QUESTION = "Path to the downloaded Google client file"
+GOOGLE_NOT_CONNECTED = "Gmail and Google Calendar not connected"
+
+
+def _google_states(ctx: OnboardContext) -> dict[str, str]:
+    """The state of the owner's Gmail and Calendar connections, read from the database without
+    opening it for writing. Empty before there is a database or an owner."""
+    owner = ctx.settings.run_owner
+    db = ctx.db
+    if not owner or not db.is_file():
+        return {}
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT provider, state FROM connections WHERE owner_id = ? AND provider IN (?, ?)"
+            " AND state <> 'forgotten'",
+            (owner, *GOOGLE_PROVIDER_NAMES),
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    return {str(provider): str(state) for provider, state in rows}
+
+
+def _google_check(ctx: OnboardContext) -> SectionStatus:
+    states = _google_states(ctx)
+    if all(states.get(name) == "active" for name in GOOGLE_PROVIDER_NAMES):
+        return SectionStatus("google", True, "Gmail and Google Calendar connected", required=False)
+    return SectionStatus("google", False, GOOGLE_NOT_CONNECTED, f"{ONBOARD} google", required=False)
+
+
+def _google_run(ctx: OnboardContext) -> str:
+    """Import the owner's desktop OAuth client, consent in the browser, connect both sources.
+    Every step is the existing command (`pa google import-client`, `pa google consent`,
+    `pa connect`) and is skipped when its result is already there, so the section resumes. The
+    client file's path is typed here; its contents and the tokens go to the keyring only."""
+    console, seams = ctx.console, ctx.seams
+    if not _instance_check(ctx).done:
+        raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    if ctx.settings.mode is RuntimeMode.FIXTURE and not seams.synthetic:
+        raise OnboardStop(
+            "demo (fixture) mode never connects a real Google account: it skips the storage checks",
+            f"set PA_MODE=personal in {seams.env_path.name}, then run {ONBOARD} google",
+        )
+    secrets = ctx.secret_store()
+    if secrets.get(CLIENT_ID_KEY) is None:
+        console.say(
+            "Create a Desktop app OAuth client in your own Google Cloud project, download its "
+            "JSON file and give its path here (docs/setup.md, section 5.1).",
+            kind="hint",
+        )
+        path = console.ask(GOOGLE_CLIENT_QUESTION, default="").strip().strip('"')
+        if not path:
+            raise OnboardStop("no client file was given", f"{ONBOARD} google")
+        try:
+            tail = import_client(Path(path), secrets)
+        except PaError as exc:
+            raise OnboardStop(exc.failure.message, f"{ONBOARD} google") from None
+        console.step("google: client", StepState.DONE, f"Imported the client ending ...{tail}")
+        console.say("Delete the downloaded client file now; it is no longer needed.", kind="hint")
+    if secrets.get(REFRESH_TOKEN_KEY) is None:
+        console.step("google: consent", StepState.START, "Waiting for Google in your browser")
+        consent = argparse.Namespace(
+            google_command="consent", db=ctx.db, owner=ctx.owner, replace_recorded_account=False
+        )
+        code = run_google_command(
+            consent,
+            lambda line: console.say(line),
+            secret_store=secrets,
+            transport=seams.google_transport,
+            opener=seams.google_opener,
+        )
+        if code != 0:
+            raise OnboardStop("Google did not finish the sign-in", f"{ONBOARD} google")
+        console.step("google: consent", StepState.DONE, "Signed in with Google")
+    onboarding = OnboardingSeams(
+        secrets=secrets,
+        principals=seams.google_principals,
+        guard=seams.guard,
+        clock=ctx.clock,
+        synthetic=seams.synthetic,
+        transport=seams.google_transport,
+    )
+    for provider in GOOGLE_PROVIDER_NAMES:
+        if _google_states(ctx).get(provider) == "active":
+            continue
+        connect = argparse.Namespace(
+            command="connect",
+            provider=provider,
+            owner=None,
+            db=None,
+            list_chats=False,
+            chat=[],
+            remove=[],
+        )
+        lines: list[str] = []
+        code = run_onboarding_command(connect, ctx.settings, lines.append, onboarding)
+        if code != 0:
+            raise OnboardStop(
+                f"{provider.replace('_', ' ')} could not be connected", f"{ONBOARD} google"
+            )
+        console.step(f"google: {provider}", StepState.DONE, "Connected")
+    return "Gmail and Google Calendar connected"
+
+
 # --- next -------------------------------------------------------------------------------------
 
-_LABELS = {"settings": "Settings", "instance": "Instance", "telegram": "Telegram", "model": "Model"}
+_LABELS = {
+    "settings": "Settings",
+    "instance": "Instance",
+    "telegram": "Telegram",
+    "model": "Model",
+    "google": "Google",
+}
 _TITLES = {
     "settings": "Settings",
     "doctor": "Checks",
     "instance": "Your data",
     "telegram": "Telegram",
     "model": "Model",
+    "google": "Google",
 }
 
 
@@ -1292,7 +1433,7 @@ def _next_run(ctx: OnboardContext) -> str:
             for s in statuses
         ),
         bot=_bot_name(ctx),
-        model_pending=any(not s.done for s in statuses),
+        model_pending=any(not s.done for s in statuses if s.name == "model"),
         later=tuple(later),
     )
     draw = _hook(console, "summary")
@@ -1311,8 +1452,13 @@ _SECTIONS: list[Section] = [
     Section("instance", "Database and owner", _instance_check, _instance_run),
     Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
     Section("model", "Local model", _model_check, _model_run, required=False, live=True),
+    Section("google", "Gmail and Google Calendar", _google_check, _google_run, required=False),
     Section("next", "Summary and next steps", _next_check, _next_run, always=True),
 ]
+# Sections a full run leaves out unless `--flow advanced` asks for them: they need the owner's
+# own Google Cloud client, and Telegram does not depend on them.
+ADVANCED_ONLY = frozenset({"google"})
+FLOWS = ("quickstart", "advanced")
 
 
 def section_names() -> tuple[str, ...]:
@@ -1333,11 +1479,15 @@ def register_section(section: Section) -> None:
     _SECTIONS.insert(len(_SECTIONS) - 1, section)
 
 
-def _status_of(ctx: OnboardContext, only: Collection[str] | None = None) -> list[SectionStatus]:
+def _status_of(
+    ctx: OnboardContext, only: Collection[str] | None = None, *, advanced: bool = False
+) -> list[SectionStatus]:
     statuses: list[SectionStatus] = []
     for section in _SECTIONS:
         if section.name == "next" or (only is not None and section.name not in only):
             continue
+        if only is None and section.name in ADVANCED_ONLY and not (advanced or ctx.advanced):
+            continue  # the Google row appears only where the advanced flow asked for it
         statuses.append(replace(section.check(ctx), required=section.required))
     return statuses
 
@@ -1351,11 +1501,13 @@ def onboarding_status(
     clock: Clock | None = None,
     ollama_transport: httpx.BaseTransport | None = None,
     sections: Collection[str] | None = None,
+    advanced: bool = False,
 ) -> list[SectionStatus]:
     """Every section's name, done or missing, a detail and the one next action. Never prompts and
     never calls Telegram (the model check asks the loopback Ollama). `settings` is what to
     report on (a front end builds it the way `pa onboard` does). `sections` limits the answer to
-    those names, without the closing "next" entry and without running the other checks."""
+    those names, without the closing "next" entry and without running the other checks.
+    `advanced` adds the optional Google row, which the default answer leaves out."""
     seams = OnboardSeams(
         secrets=secrets,
         guard=guard,
@@ -1365,7 +1517,7 @@ def onboarding_status(
         ollama_transport=ollama_transport,
     )
     ctx = OnboardContext(_SilentConsole(), seams, interactive=False)
-    statuses = _status_of(ctx, sections)
+    statuses = _status_of(ctx, sections, advanced=advanced)
     if sections is not None:
         return statuses
     return [*statuses, _next_check_from(statuses)]
@@ -1482,6 +1634,12 @@ def add_onboard_subcommand(
         action="store_true",
         help="never prompt: stop with the one next action instead",
     )
+    parser.add_argument(
+        "--flow",
+        choices=FLOWS,
+        default=None,
+        help="quickstart (the default): Telegram first; advanced: also Gmail and Google Calendar",
+    )
 
 
 def _open(ctx: OnboardContext, selected: Sequence[Section], *, full: bool, announced: bool) -> None:
@@ -1511,13 +1669,22 @@ def run_onboard(
     non_interactive: bool,
     console: Console,
     seams: OnboardSeams,
+    flow: str | None = None,
 ) -> int:
     """Run the sections. Returns 0 when every selected section is done, 1 at the first one that
-    cannot go on (after saying the one next action), 130 when interrupted."""
+    cannot go on (after saying the one next action), 130 when interrupted. A full run (no
+    `section`) leaves out the `ADVANCED_ONLY` sections unless `flow` is "advanced"."""
     current = "onboard"
     try:
-        ctx = OnboardContext(console, seams, interactive=not non_interactive)
-        selected = [s for s in _SECTIONS if section is None or s.name == section]
+        ctx = OnboardContext(
+            console, seams, interactive=not non_interactive, advanced=flow == "advanced"
+        )
+        selected = [
+            s
+            for s in _SECTIONS
+            if (section is None and (flow == "advanced" or s.name not in ADVANCED_ONLY))
+            or s.name == section
+        ]
         if not selected:
             raise OnboardStop(f"there is no section {section!r}", f"{ONBOARD} --help")
         if any(s.name in {"instance", "telegram"} for s in selected) and lock_is_held(ctx.db):
@@ -1595,6 +1762,7 @@ def default_run(
     console: Console | None = None,
     seams: OnboardSeams | None = None,
     has_terminal: Callable[[], bool] = stdin_is_terminal,
+    flow: str | None = None,
 ) -> int:
     """What `pa onboard` runs with the real console and the real keyring. With no terminal on
     stdin it behaves as `--non-interactive` and says so, instead of dying at the first prompt."""
@@ -1606,5 +1774,9 @@ def default_run(
         )
         non_interactive = True
     return run_onboard(
-        section, non_interactive=non_interactive, console=console, seams=seams or OnboardSeams()
+        section,
+        non_interactive=non_interactive,
+        console=console,
+        seams=seams or OnboardSeams(),
+        flow=flow,
     )

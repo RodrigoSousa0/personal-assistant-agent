@@ -458,6 +458,8 @@ Teach and control
   /correct <text>      Tell John something it got wrong
   /pause <source>      Stop reading a source, for example gmail
   /resume <source>     Start reading it again
+  /new                 Start a new conversation
+  /forget chat         Erase our conversation
 This session
   /help [command]      This list, or details for one command
   /clear               Clear the screen
@@ -489,7 +491,9 @@ def test_unknown_command_messages_and_free_text() -> None:
     assert buffer.getvalue() == (
         "! Unknown command /taks. Did you mean /tasks?\n"
         "! Unknown command /foo. /help lists the commands.\n"
-        "– John only understands commands for now. Type /help to see them.\n"
+        "– John can answer questions once Telegram is set up. Until then it runs\n"
+        "  commands: /help lists them.\n"
+        "  → john onboard telegram\n"
     )
 
 

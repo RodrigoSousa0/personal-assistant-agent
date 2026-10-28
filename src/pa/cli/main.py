@@ -53,12 +53,21 @@ __all__ = [
 EXIT_INTERRUPTED = 130
 
 
-def add_global_flags(parser: argparse.ArgumentParser) -> None:
-    """The flags every screen understands (spec 5.7). Add them to a parent parser."""
-    parser.add_argument("-v", "--verbose", action="store_true", help="add internal names")
-    parser.add_argument("--json", action="store_true", help="print one JSON document")
-    parser.add_argument("--no-color", action="store_true", help="same as NO_COLOR=1")
-    parser.add_argument("--ascii", action="store_true", help="use ASCII symbols")
+def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool = False) -> None:
+    """The flags every screen understands (spec 5.7). The root parser gets them with their
+    defaults; a verb's parser gets them with `suppress=True`, so a flag given before the verb is
+    not overwritten by the verb's own default."""
+    default: object = argparse.SUPPRESS if suppress else False
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", default=default, help="add internal names"
+    )
+    parser.add_argument(
+        "--json", action="store_true", default=default, help="print one JSON document"
+    )
+    parser.add_argument(
+        "--no-color", action="store_true", default=default, help="same as NO_COLOR=1"
+    )
+    parser.add_argument("--ascii", action="store_true", default=default, help="use ASCII symbols")
 
 
 def flags_from_args(args: argparse.Namespace) -> Flags:
