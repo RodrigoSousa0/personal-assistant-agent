@@ -131,6 +131,8 @@ from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+from pa.workflows.memory import ObservationCache, ObservationTtls, WorkflowMemory
+from pa.workflows.store import WorkflowStore
 
 __all__ = [
     "DB_FILE_NAME",
@@ -662,6 +664,22 @@ class Supervisor:
     @property
     def ctx(self) -> TrustedContext:
         return self._ctx
+
+    def workflow_memory(self, workflows: WorkflowStore) -> WorkflowMemory:
+        """Workflow memory over this process's chunk index: found by meaning under the hybrid
+        profile (the index has its dense lane), keyword search under the lexical one (D5.6e)."""
+        return WorkflowMemory(self.store, workflows, self._clock, chunks=self._index)
+
+    def observation_cache(self) -> ObservationCache:
+        """The observation cache with the configured times to live (D5.6e)."""
+        s = self._settings
+        ttls = ObservationTtls(
+            flight_offers=timedelta(minutes=s.observation_ttl_offers_min),
+            prices_availability=timedelta(minutes=s.observation_ttl_prices_min),
+            deadlines=timedelta(hours=s.observation_ttl_deadlines_h),
+            opening_hours=timedelta(hours=s.observation_ttl_hours_h),
+        )
+        return ObservationCache(self.store, self._clock, chunks=self._index, ttls=ttls)
 
     def request_stop(self) -> None:
         """Ask for a graceful stop. Call it from the event loop's thread."""
@@ -1679,8 +1697,20 @@ class Supervisor:
     async def _prune_step(self) -> float:
         channel = _need(self._channel)
         channel.prune_receipts(self._clock.now())
+        with self._work():
+            await self._parts.blocking(self._purge_observations)
         self.health.ok("prune")
         return self._settings.run_prune_interval_h * 3600.0
+
+    def _purge_observations(self) -> None:
+        """Delete expired observations with their vectors. Reads never return an expired row, so
+        this only frees space and erases text; it is derived data, so a fault is logged by class
+        and tried again next period, never raised."""
+        try:
+            self.observation_cache().purge(self._ctx)
+        except Exception as exc:
+            kind = exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+            _LOG.warning("expired observations not purged (%s)", kind)
 
     # --- backups ----------------------------------------------------------------------------
 

@@ -906,15 +906,24 @@ class ChunkIndex:
         self._embed_pending(ctx)
         return IndexReport(indexed, unchanged, tuple(skipped))
 
-    def purge_expired(self, ctx: TrustedContext, now: datetime) -> int:
+    def purge_expired(
+        self, ctx: TrustedContext, now: datetime, *, corpus: Corpus | None = None
+    ) -> int:
         """Delete this owner's chunks whose lifetime ended at or before `now`; returns how many.
-        Text is gone from the FTS copy too, and the WAL is checkpointed so it does not linger."""
+        Text is gone from the FTS copy too, the vectors go with their chunks (foreign-key
+        cascade), and the WAL is checkpointed so it does not linger. `corpus` narrows the purge
+        to one corpus: the observation time-to-live purge (D5.6e) must not also remove another
+        corpus's expiry markers, which their own callers purge."""
+        sql = (
+            "DELETE FROM retrieval_chunks WHERE owner_id=? AND expires_at IS NOT NULL "
+            "AND expires_at<=?"
+        )
+        params: list[str] = [ctx.owner_id, to_text(now)]
+        if corpus is not None:
+            sql += " AND corpus=?"
+            params.append(corpus.value)
         with self._store.writer.transaction() as conn:
-            deleted = conn.execute(
-                "DELETE FROM retrieval_chunks WHERE owner_id=? AND expires_at IS NOT NULL "
-                "AND expires_at<=?",
-                (ctx.owner_id, to_text(now)),
-            ).rowcount
+            deleted = conn.execute(sql, params).rowcount
         if deleted:
             self._store.writer.checkpoint()
         return deleted

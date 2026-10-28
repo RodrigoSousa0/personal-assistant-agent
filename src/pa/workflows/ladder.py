@@ -2,7 +2,12 @@
 AD-26 item 3).
 
 A request is typed: a task family, a registered site, the owner's own words and a typed
-`FlightSearch`. The rungs, in order:
+`FlightSearch`. Before the rungs, an identical typed request that a replay answered within the
+observation's time to live is served from the observation cache (D5.6e): no browser, no model,
+and the answer says when it was observed. The cache is not a rung. It is a copy of what rung 1
+returned, served only while an approved workflow of that family and site still exists, and it
+writes no ladder record, because the record's rung vocabulary is fixed by migration 021. The rungs,
+in order:
 
 1. replay an approved workflow that retrieval nominates for the family and site, with no model;
 2. re-parameterise an approved workflow of another site in the same family, as a new candidate
@@ -23,9 +28,11 @@ cost, and nothing here touches an obligation.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Protocol
 
 from pydantic import Field
@@ -39,7 +46,7 @@ from pa.core.results import ErrorCategory, Failure, PaError
 from pa.workflows.discovery import DiscoveryRunner
 from pa.workflows.distill import reparameterise, save_next_version
 from pa.workflows.interpreter import WorkflowInterpreter
-from pa.workflows.memory import WorkflowMemory
+from pa.workflows.memory import ObservationCache, ObservationKind, WorkflowMemory, observed_at_note
 from pa.workflows.model import (
     Identifier,
     LadderOutcomeKind,
@@ -53,6 +60,9 @@ from pa.workflows.store import StoredWorkflow, WorkflowStore
 from pa.workflows.trace import DiscoveryTarget, Labeller
 
 MAX_PHRASE = 200
+# What each family's typed records are, for the observation cache. A family not listed is never
+# cached.
+OBSERVED_KINDS: Mapping[str, ObservationKind] = {"flight_search": ObservationKind.FLIGHT_OFFERS}
 
 
 class LadderRequest(Record):
@@ -62,6 +72,14 @@ class LadderRequest(Record):
     site_key: Identifier
     phrase: Annotated[str, Field(max_length=MAX_PHRASE)]
     search: FlightSearch
+
+
+def request_hash(request: LadderRequest) -> str:
+    """The key of the observation cache: the typed request (family, site and search). The owner's
+    own words only steer retrieval and do not change what is asked of the site."""
+    return payload_hash(
+        {"task_family": request.task_family, "site_key": request.site_key, "search": request.search}
+    )
 
 
 class RegisteredSources(Protocol):
@@ -99,7 +117,7 @@ class WaitingForDemonstrations:
 class LadderOutcome:
     request_id: str
     kind: LadderOutcomeKind
-    rung: Rung  # the rung that ended the request
+    rung: Rung | None  # the rung that ended the request; None when the cache answered
     rungs_tried: tuple[Rung, ...]
     records: tuple[FlightOption, ...]
     run: WorkflowRunResult | None  # the replay, when one ran (it may have failed)
@@ -109,6 +127,12 @@ class LadderOutcome:
     input_tokens: int
     output_tokens: int
     elapsed_ms: int
+    # Served from the observation cache: `observed_at` is when the offers were seen.
+    cached: bool = False
+    observed_at: datetime | None = None
+    # For a cached answer, the words that say when it was seen ("observed at 14:05", with the day
+    # when it is not today), in Brussels time. A fresh answer was seen just now and says nothing.
+    observed_note: str | None = None
 
 
 class WorkflowLadder:
@@ -123,6 +147,7 @@ class WorkflowLadder:
         targets: Mapping[str, DiscoveryTarget],
         sources: RegisteredSources | None = None,
         demonstrations: OwnerDemonstrations | None = None,
+        observations: ObservationCache | None = None,
     ) -> None:
         self._workflows = workflows
         self._memory = memory
@@ -132,6 +157,7 @@ class WorkflowLadder:
         self._targets = dict(targets)
         self._sources: RegisteredSources = sources or NoRegisteredSources()
         self._demonstrations: OwnerDemonstrations = demonstrations or WaitingForDemonstrations()
+        self._observations = observations
 
     async def serve(
         self,
@@ -151,9 +177,29 @@ class WorkflowLadder:
         target = self._targets.get(request.site_key)
         if target is None or target.task_family != request.task_family:
             raise PaError(ErrorCategory.INVALID_INPUT, "that site is not registered for the family")
-        started = self._clock.now()
         began = time.perf_counter()
         request_id = new_id("wfreq")
+        cached = self._cached(ctx, request)
+        if cached is not None:
+            seen, records = cached
+            return LadderOutcome(
+                request_id=request_id,
+                kind=LadderOutcomeKind.SERVED,
+                rung=None,
+                rungs_tried=(),
+                records=records,
+                run=None,
+                candidate=None,
+                failure=None,
+                model_calls=0,
+                input_tokens=0,
+                output_tokens=0,
+                elapsed_ms=int((time.perf_counter() - began) * 1000),
+                cached=True,
+                observed_at=seen,
+                observed_note=observed_at_note(seen, self._clock.now()),
+            )
+        started = self._clock.now()
         tried: list[Rung] = []
         state = _Cost()
 
@@ -216,6 +262,8 @@ class WorkflowLadder:
         tried.append(Rung.REPLAY)
         run = await self._replay(ctx, request, browser, site, state)
         if run is not None and run.stop is not WorkflowStop.FAILED:
+            if run.stop is WorkflowStop.COMPLETED:  # a run stopped before an effect is not a read
+                self._remember(ctx, request, run.records)
             return await finish(LadderOutcomeKind.SERVED, records=run.records)
 
         # 2. re-parameterise a related workflow of another site
@@ -256,6 +304,41 @@ class WorkflowLadder:
             )
             return await finish(LadderOutcomeKind.FAILED, failure=failure)
         return await finish(LadderOutcomeKind.CANDIDATE_CREATED, candidate=result.candidate)
+
+    # --- the observation cache ----------------------------------------------------------------
+
+    def _cached(
+        self, ctx: TrustedContext, request: LadderRequest
+    ) -> tuple[datetime, tuple[FlightOption, ...]] | None:
+        """The live observation for exactly this typed request, if an approved workflow of the
+        family and site still stands behind it. Any fault is a miss: the cache is only a copy."""
+        kind = OBSERVED_KINDS.get(request.task_family)
+        if self._observations is None or kind is None:
+            return None
+        try:
+            if not self._workflows.approved_for_family(ctx, request.task_family, request.site_key):
+                return None
+            hit = self._observations.lookup(ctx, kind, request_hash(request), FlightOption)
+        except (PaError, sqlite3.Error):
+            return None
+        return None if hit is None else (hit.observed_at, hit.records)
+
+    def _remember(
+        self, ctx: TrustedContext, request: LadderRequest, records: tuple[FlightOption, ...]
+    ) -> None:
+        kind = OBSERVED_KINDS.get(request.task_family)
+        if self._observations is None or kind is None or not records:
+            return
+        try:
+            self._observations.store(
+                ctx,
+                kind,
+                request_hash(request),
+                records,
+                observed_at=min(record.observed_at for record in records),
+            )
+        except (PaError, sqlite3.Error):
+            return  # the answer is already in hand; a copy that could not be kept is not an error
 
     # --- rungs --------------------------------------------------------------------------------
 

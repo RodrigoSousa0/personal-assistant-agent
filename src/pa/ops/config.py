@@ -172,6 +172,32 @@ class Settings(BaseSettings):
         "own, longer timeout. After a failure the dense lane is skipped for 60 seconds.",
     )
 
+    observation_ttl_offers_min: int = Field(
+        default=30,
+        ge=1,
+        le=10_080,
+        description="Minutes an observed set of flight offers is served again to the identical "
+        "typed request without a browser run (D5.6e). After it the request runs again.",
+    )
+    observation_ttl_prices_min: int = Field(
+        default=30,
+        ge=1,
+        le=10_080,
+        description="Minutes an observed price or availability is served again.",
+    )
+    observation_ttl_deadlines_h: int = Field(
+        default=24,
+        ge=1,
+        le=168,
+        description="Hours an observed deadline is served again.",
+    )
+    observation_ttl_hours_h: int = Field(
+        default=24,
+        ge=1,
+        le=168,
+        description="Hours observed opening hours are served again.",
+    )
+
     @field_validator("ollama_url")
     @classmethod
     def _normalise_ollama_url(cls, value: str) -> str:
