@@ -10,9 +10,13 @@ from typing import Any
 import pytest
 
 from pa.channel.owner_router import (
+    ConversationAction,
+    ConversationRequest,
     HelpRequest,
     InMemorySeenMessages,
+    ObligationDecision,
     OwnerChannelConfig,
+    OwnerQuestion,
     OwnerRouter,
     SourceContent,
 )
@@ -267,14 +271,34 @@ def test_a_forwarded_message_from_a_contact_is_still_just_source_content() -> No
     ],
 )
 def test_text_that_is_not_exactly_one_command_is_not_a_command(text: str) -> None:
-    message = msg(text)
-    with pytest.raises(PaError) as caught:
-        router().route(message)
-    assert caught.value.category in {ErrorCategory.INVALID_INPUT, ErrorCategory.AMBIGUOUS}
+    # D4.11: plain words are a question for John, so a result is allowed; a command never is.
+    try:
+        routed = router().route(msg(text))
+    except PaError as caught:
+        assert caught.category in {ErrorCategory.INVALID_INPUT, ErrorCategory.AMBIGUOUS}
+    else:
+        assert isinstance(routed, OwnerQuestion | HelpRequest)
+        assert not isinstance(routed, OwnerCommand | ObligationDecision)
 
 
-def test_leading_text_is_invalid_input_not_a_guess() -> None:
-    assert category_of(router(), msg(f"Please {APPROVE}")) is ErrorCategory.INVALID_INPUT
+def test_leading_text_is_a_question_not_a_guessed_command() -> None:
+    routed = router().route(msg(f"Please {APPROVE}"))
+    assert isinstance(routed, OwnerQuestion)  # text confers no approval, whatever it contains
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f" {APPROVE}",  # leading space
+        f"\ufeff{APPROVE}",  # byte-order mark first
+        f"\u200b{APPROVE}",  # zero-width space first
+        APPROVE.replace("/", "\uff0f", 1),  # fullwidth solidus
+        " /status",
+    ],
+)
+def test_text_that_starts_like_a_command_is_refused_not_asked(text: str) -> None:
+    # It was meant as a command: the owner gets "did not understand", never a model call.
+    assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
 
 
 @pytest.mark.parametrize(
@@ -360,15 +384,85 @@ def test_a_bare_confirmation_in_the_family_chat_is_source_content(text: str) -> 
     assert isinstance(router().route(msg(text, chat_id=FAMILY_CHAT)), SourceContent)
 
 
-def test_other_owner_text_on_the_control_chat_is_invalid_input() -> None:
-    assert category_of(router(), msg("what is on my list?")) is ErrorCategory.INVALID_INPUT
+def test_plain_words_from_the_owner_on_the_control_chat_are_a_question() -> None:
+    routed = router().route(msg("what is on my list?"))
+    assert isinstance(routed, OwnerQuestion) and routed.message.text == "what is on my list?"
+
+
+@pytest.mark.parametrize("text", ["hello", "Hi", "olá", "Bom dia!", "hey john", "", "   ", "\n"])
+def test_a_greeting_or_empty_text_is_a_help_request_not_a_question(text: str) -> None:
+    assert isinstance(router().route(msg(text)), HelpRequest)
+
+
+@pytest.mark.parametrize("text", ["thanks", "what time is my meeting today?", "remind me at 5"])
+def test_only_a_pure_greeting_is_help_everything_else_is_a_question(text: str) -> None:
+    assert isinstance(router().route(msg(text)), OwnerQuestion)
 
 
 def test_the_rejection_message_does_not_echo_the_message_text() -> None:
     marker = "synthetic-marker-should-not-leak"
     with pytest.raises(PaError) as caught:
-        router().route(msg(f"hello {marker}"))
+        router().route(msg(f"/unknown {marker}"))
     assert marker not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "action"),
+    [
+        ("/new", ConversationAction.NEW),
+        ("/forget chat", ConversationAction.FORGET_ASK),
+        ("/forget chat confirm", ConversationAction.FORGET_CONFIRM),
+    ],
+)
+def test_new_and_forget_chat_are_conversation_requests_that_carry_no_text(
+    text: str, action: ConversationAction
+) -> None:
+    routed = router().route(msg(text))
+    assert isinstance(routed, ConversationRequest) and routed.action is action
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/new now",
+        "/NEW",
+        "/forget",
+        "/forget chat now",
+        "/forget chat  confirm",
+        "/forget chat confirm ",
+    ],
+)
+def test_conversation_commands_match_the_whole_message_only(text: str) -> None:
+    assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.parametrize(
+    "text", ["/new", "/forget chat", "/forget chat confirm", "who is my dentist?"]
+)
+@pytest.mark.parametrize(
+    "flags",
+    [{"forwarded": True}, {"quoted_message_id": "pm_q"}, {"edited": True}],
+)
+def test_forwarded_quoted_or_edited_text_is_never_a_question_or_conversation_request(
+    text: str, flags: dict[str, Any]
+) -> None:
+    assert category_of(router(), msg(text, **flags)) is ErrorCategory.PERMISSION_DENIED
+
+
+@pytest.mark.parametrize("text", ["/new", "/forget chat confirm", "who is my dentist?"])
+def test_the_same_text_from_a_contact_or_in_a_group_is_source_content(text: str) -> None:
+    assert isinstance(router().route(msg(text, sender_handle=CONTACT_HANDLE)), SourceContent)
+    assert isinstance(router().route(msg(text, chat_id=FAMILY_CHAT)), SourceContent)
+
+
+def test_a_replayed_question_is_permission_denied() -> None:
+    r = router()
+    assert isinstance(
+        r.route(msg("who is my dentist?", provider_message_id="pm_q1")), OwnerQuestion
+    )
+    assert category_of(r, msg("who is my dentist?", provider_message_id="pm_q1")) is (
+        ErrorCategory.PERMISSION_DENIED
+    )
 
 
 # --- Trusted configuration ---------------------------------------------------------------------

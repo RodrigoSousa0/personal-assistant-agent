@@ -29,7 +29,7 @@ from tests.integration.test_workflow_discovery import (
     make_world,
     site_d,
 )
-from tests.integration.workflow_support import SEARCH, ctx
+from tests.integration.workflow_support import SEARCH, ctx, describe_discovery
 
 from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.browser.fixtures import sites
@@ -336,7 +336,7 @@ async def test_every_navigation_is_built_by_code_and_only_the_submit_button_is_c
         # A labeller that names a URL and an unoffered id changes no navigation.
         await discover(world, TARGET_A, served_sites[3], mode="url")
         await discover(world, TARGET_A, served_sites[4], mode="unoffered")
-    assert a.candidate is not None
+    assert a.candidate is not None, describe_discovery(a, world.discovery_browser)
     stored = world.approvals.approve(
         ctx(),
         a.candidate.workflow.workflow_id,

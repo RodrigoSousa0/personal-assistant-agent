@@ -646,9 +646,9 @@ uv run pa run --owner <owner>
 projection, unchanged) or `hybrid` (the chunk index's lexical lane plus a dense lane, fused by
 Reciprocal Rank Fusion). Anything else is refused at start-up. `ContextBuilder` takes
 `retrieval_profile` and `chunks` (a `ChunkIndex` built with a `DenseIndex`); the hybrid profile
-without them is `invalid_input`. **Nothing in the runtime passes the setting to the builder yet**
-(`agents/runtime.py`, `agents/output_gate.py`), so today the setting is read and not acted on;
-see the wiring recipe below. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
+without them is `invalid_input`. `pa run` passes the setting to the specialist's builder since
+D4.13 (section at the end of this file); `agents/output_gate.py` only re-validates a selection and
+retrieves nothing. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
 `PA_EMBED_QUERY_TIMEOUT_S` (default 5) and `PA_DENSE_MIN_COSINE` (default 0.2, see below).
 
 - **Embedding model.** `nomic-embed-text` through the local Ollama (`ollama pull
@@ -1418,3 +1418,160 @@ scripted console) prove it; it has not been run against Telegram.
   earlier messages cannot use the five attempts. The `.env` change preview shows only the added
   lines (no neighbouring lines), `.env` keys match without regard to case and accept `export `, and
   in demo mode the Telegram section states that it uses a real bot.
+
+## Admission, bursts, truncation tripwire and index integrity (D4.14a)
+
+- **A burst becomes consecutive windows.** Admission asks the question triage asks
+  (`window_fits_triage`, in `ingest/triage_fit.py`) before adding an event. If the window plus the
+  new event would not fit one triage prompt (worst-case labels, repair instruction included, no
+  lead-in), the window closes with reason `max_bytes` and the event opens the next one. Each window
+  has its own job and run, so each is triaged once and a re-run asks nothing. The earlier window is
+  the next one's lead-in and is dropped first when room is short. Twenty messages of 140 bytes
+  now become two windows instead of one window that was refused and never read.
+- **One message too large alone** is isolated in its own window and fails with category
+  `budget_exhausted` (run status `budget_exhausted`, stage `context`), without a model call.
+  This was `invalid_input` before.
+- **Windows closed before this change** that are over budget are not re-split; they stay refused.
+  Look with `SELECT status, failure_stage FROM runs WHERE failure_category = 'budget_exhausted'`.
+- **Truncation tripwire.** After every call on the local model, whatever the role, the reported
+  usage is checked as defence in depth behind the byte guard (a token covers at least one byte): at
+  most 6,144 prompt tokens, at most 8,192 with the output, and not at the silent-cut count (about
+  4,098, what a misconfigured `num_ctx` 4096 would leave) while our estimate was larger. Otherwise
+  the call fails with category `verifier_failed` and its content is never used (triage ends the job
+  `failed`; the episode keeps the charged call). A missing or zero prompt count is *unverified*, not
+  refused: Ollama reports only newly evaluated tokens, so a prompt-cache hit (a repair, a repeated
+  prompt) can report a small or zero count. That reply is accepted and counted by
+  `request_guard.usage_unverified_count()` (health counter `usage_unverified`; surfacing it in the
+  health lines belongs to `ops/runtime.py`, not done here). Offline test models are not judged.
+
+- **`pa doctor` checks the lexical indexes.** For `evidence_fts`, `retrieval_chunks_fts` and (when
+  the table exists) `conversation_turns_fts` it runs FTS5 `integrity-check` against the content
+  table. A drifted index is a `fail` row naming `pa doctor --fix`. `pa doctor --fix` rebuilds that
+  index from its content table under the instance lock, so it is refused while `pa run` is running
+  and changes nothing in the canonical tables. A database that does not exist yet is skipped.
+
+## The dense lane in preparation, and retrieval quality (D4.13)
+
+- **The switch.** With `PA_RETRIEVAL_PROFILE=hybrid` (the supervisor carries the configured
+  profile to the prepare task; an index under the lexical setting is unused), `pa run` builds one `ChunkIndex` with its
+  `DenseIndex` (as before, for the index pass) and gives the same object to the prepare task:
+  `NextStepService(retrieval_profile=hybrid, chunks=...)` selects the specialist's history
+  through the fused search. `lexical` (the default) builds nothing and changes no request byte.
+  A hybrid service without a dense lane is refused when it is built, not at the first run.
+  The query embedding runs in a worker thread, off the event loop, under the 5 s query timeout.
+- **What the specialist reads.** Under `hybrid` the pinned `current_context` payload always
+  carries `history_status` (`complete`, `incomplete`, `stale` or `none`), `truncated` and
+  `degraded` (the embedder was down or the index not caught up, so the lexical lane answered).
+  Under `lexical` they appear only when the payload fitter itself had to drop something to fit
+  the read bound; any other lexical run, including one whose excerpt was clipped at 512
+  characters, keeps exactly the payload it had.
+  A hybrid publication records `retrieval hybrid` (and `retrieval degraded: <reasons>`) in
+  `result.constraints`; a lexical one records nothing. The evaluation runner's `RunBatch` names
+  the profile (`retrieval_profile`, `lexical` today) so B0 to B3 are compared under one frozen
+  configuration.
+- **A payload that does not fit.** The 3,072-byte read bound no longer fails the preparation:
+  history hits are dropped last first, then fact slots, never the trigger, and `truncated` is
+  true. The builder's own 6,144-byte budget on the selection JSON (about 520 bytes of metadata per
+  excerpt) is stricter than this bound for realistic text, so the payload cut is a backstop.
+- **History query.** `pa.agents.handoff.history_query`: up to eight distinct keywords (four from
+  the verbatim quotes the obligation cites, re-read from the stored body and validated against
+  the event; two from the names of the entities its facts are about; the rest from the title),
+  then the whole title for the dense lane, cut to 256 characters. The obligation's cited events
+  on the same connection (other than the trigger) are passed as exact IDs. An erased or retracted
+  citation contributes neither a word nor an ID.
+- **Lexical candidates.** The chunk index's lexical lane no longer keeps "the newest 512 chunks
+  matching any word" before BM25. Candidates are the chunks holding every query word that occurs
+  in the scope, then each remaining word's newest matches, rarest first with an equal share of
+  the free slots. The scope SQL and the owner-scoped BM25 are unchanged. Portuguese and English
+  stop words (`pa.memory.stopwords`, from OpenClaw, MIT; no one-letter words) are dropped from
+  lexical queries over the owner's messages only: workflow, reference and observation searches
+  keep every word ("site a" and "site b" differ by a letter). A query of only stop words keeps
+  them. The legacy whole-message lexical profile tries all words
+  (AND) first and, if no message has them all, falls back to the rarest-first per-word candidates
+  (OR); it also searches the first eight content words of a longer question instead of refusing it
+  (`invalid_input`), which used to fail a preparation for an obligation with a long title. The
+  plain chunk `search` (workflow memory) still refuses more than eight raw words.
+- **Indexing.** The catch-up (`index_missing_personal`) walks by position past events that
+  yield no chunk (blank bodies), so 256 of them cannot hide later messages. The embedding backfill
+  continues its scan after the last chunk taken and reads the primary key in order, instead of
+  re-scanning every chunk for every batch of 50.
+- **Not done here** (audit items 5 to 15): the dense lane still scans only the newest 8,192
+  vectors (about 2.6 s per query at 50,000 messages); source time in retrieval; calibrated token
+  admission; FTS integrity in `pa doctor`; the scale evaluation.
+
+## Ask John: free-text questions in the control chat (D4.11)
+
+- **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands
+  are unchanged; forwarded, quoted, edited, third-party and group messages are never processed;
+  `/new`, `/forget chat` and `/forget chat confirm` are exact lines. A message that starts with
+  a slash after a space or an invisible character is a malformed command ("I did not understand
+  that"), not a question.
+- **Two halves.** The inbound loop (the poller's thread) only submits: it stores the question
+  (`ConversationLog.record_owner_message`, idempotent; a redelivered question is neither stored
+  nor answered twice), sends one `sendChatAction` `typing` and returns. Greetings, thanks and
+  requests to *do* something are answered there with fixed text, no model and nothing stored.
+  The supervisor's ask step finds stored questions without a reply (`unanswered`, at most ten
+  minutes old: a longer outage gives no late answer) and answers the oldest one. The poller step
+  wakes it after every batch of updates; otherwise it looks every 30 s.
+- **One GPU job at a time.** The ask step takes `Supervisor.model_lock`, like triage and
+  preparation. A question never runs beside them. Triage and preparation wait (re-checking every
+  half second, at most 20 s per pass) while a fresh question is unanswered, so a question is
+  served before the next background job starts. A job already holding the lock is not
+  interrupted: a long triage drain or a 120 s preparation still delays an answer (known; the
+  drain would need a per-job yield in `process_triage_jobs`).
+- **One episode per question**: at most 8 model calls and 120 s, thinking off. What the owner
+  says about themself is extracted first (only first-person, non-question sentences; a value
+  must appear verbatim in the message; stored as `preference.profile.<section>` owner facts with
+  the owner's message as support). A pure statement gets "Got it, I'll remember that" and no
+  second call. A message with a question mark, or one that opens with a question word, is a
+  question: it is not mined for facts (no extraction call), so a fact stated in the same message
+  as a question is not kept; state it on its own. The extraction request is counted (schema
+  included) before the call, like every request.
+- **Staleness and the day.** A question the transport says was sent more than ten minutes
+  before the bot saw it gets one fixed line ("I was offline when you asked ... ask again"), is
+  not stored and is not answered; otherwise the turn is dated by the transport's send time
+  (clamped to now), and "today" is read against that day, not the processing day. The ask step
+  also drops a stored question older than ten minutes silently.
+- **What John may write.** A time in an answer must be one the cited item shows: for a calendar
+  event or a task only the time built from its start, end or due fields counts (never a time in
+  its title), for a message or something the owner said any time that text states. Times are
+  read as `HH:MM`, `2 pm`, `14h30` and `14.00`; a 4-digit `1400` is not recognised (it collides
+  with years). The answer may not contain a link or address (after NFKC folding: any `word.word`
+  whose last label is 2 to 24 letters, a scheme, `www.`, an IPv4 address, `t.me`), nor an
+  `event:`, `obligation:` or `fact:` reference, because code writes the "Sources" lines. The
+  fence-tag scrub folds fullwidth and spaced spellings (`< /evidence-data>`, tags with
+  attributes) before matching.
+- **Reply path.** The reply is stored (`record_reply`, with what it cited) before it is sent, then
+  sent through the `notify_owner` effects path with the intent key of the question's transport
+  message, so a retry or restart never sends it twice. A provably unsent answer is retried
+  twice, after 30 s and again later; an unknown outcome is never resent. Once a send is
+  confirmed or unknown the action drops its payload and preview (outbox, like the approval
+  request); only the hash stays, so a replayed proposal finds the row and sends nothing. If a
+  source the answer cites is erased while the model works, the stored reply becomes the
+  placeholder and nothing is sent. A budget, model-unavailable or
+  unreliable outcome has a fixed reply and is stored like any other, so the question is not
+  asked again after a restart.
+- **Typing.** `sendChatAction` is the fifth Bot API method, with `{chat_id, action: "typing"}`
+  only and only to the paired chat. The supervisor repeats it every four seconds while a question
+  waits for the model. A failure is ignored and never retried; after three refused answers in a
+  row (token rejected, bot blocked) typing stops until the next start.
+- **Erasure.** `/forget chat confirm` erases every stored owner chat message through the ordinary
+  erasure path; the turns, the profile facts and the profile page go with them. When a source a
+  reply cited (a message from any connector, a calendar event, an obligation or a fact) is
+  erased or retracted, that reply's text is replaced by a placeholder (migration 025 triggers);
+  the question still counts as answered. The answer's `notify_owner` action holds no text once
+  sent; one that is still unsent (`known_not_sent`, after a failed send) is cancelled and
+  redacted by the same triggers and by `/forget chat confirm`, which also checkpoints the WAL.
+  Other notices (`owner_reply`, reminders) are unchanged and keep their text.
+- **Logs** carry counts and timings only (`ask outcome=... calls=... ms=...`); never a question,
+  an answer or a title.
+- **Limits.** The hourly question cap is in memory (a restart starts a new window). With the
+  hybrid retrieval profile the query embedding runs inside the ask call and can block the event
+  loop for up to `PA_EMBED_QUERY_TIMEOUT_S`. Conversation turns are matched lexically only.
+  `/stop` (cancel a running question) is not built. Known and recorded in the traceability
+  map: the labels in an answer are not verbatim-checked against the cited item; a retraction
+  does not redact a reply that cites only an obligation; the FTS statistics of the turn index
+  are shared; "received" is ingestion time for the events; the typing action is sent inline in
+  the poller thread, the delivery attempt counter is in memory, and a stale question is dropped
+  silently; `plan_json` does not record the model version; the owner CLI needs its own
+  connection for `OwnerProfile`.

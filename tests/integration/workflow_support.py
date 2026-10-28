@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from pa.browser.driver import FixtureBrowser
 from pa.browser.fixtures.sites import (
@@ -47,6 +48,7 @@ from pa.workflows.model import (
     Workflow,
     WorkflowRole,
     WorkflowRunResult,
+    WorkflowStop,
 )
 from pa.workflows.store import WorkflowStore
 
@@ -361,9 +363,66 @@ async def publish(
     return pin_from(env, workflow, fragments, first)
 
 
+def describe_run(result: WorkflowRunResult, browser: FixtureBrowser | None = None) -> str:
+    """A content-free account of a run for an assertion message: why it stopped, where, how long.
+
+    The first run of `publish` decides every later assertion in a test, and a hosted runner gave
+    only "StopIteration" or "stop was FAILED" for it (28 Oct). Page text and URLs are not
+    included; the failure message is already content-free by construction.
+    """
+    failure = result.failure
+    steps = ", ".join(
+        f"{o.index}:{o.op}:{'ok' if o.ok else (o.category.value if o.category else 'failed')}"
+        f"@{o.elapsed_ms}ms"
+        for o in result.steps
+    )
+    parts = [
+        f"stop={result.stop.value}",
+        f"failure={None if failure is None else f'{failure.category.value}: {failure.message}'}",
+        f"steps=[{steps}]",
+        f"navigations={result.navigations}",
+        f"elapsed_ms={result.elapsed_ms}",
+        f"hosts={result.hosts_contacted}",
+    ]
+    if browser is not None:
+        parts.append(f"boundary_events={browser.boundary_events}")
+    return "; ".join(parts)
+
+
+def describe_discovery(result: Any, browser: FixtureBrowser | None = None) -> str:
+    """The same for a `DiscoveryResult`: its failure, the closed kind of each failed `goto`, how
+    many navigations were served and how long it took. Content-free."""
+    failure = result.failure
+    parts = [
+        f"failure={None if failure is None else f'{failure.category.value}: {failure.message}'}",
+        f"navigation_failures={result.navigation_failures}",
+        f"navigation_retries={result.navigation_retries}",
+        f"navigations={result.navigations}",
+        f"elapsed_ms={result.elapsed_ms}",
+    ]
+    if browser is not None:
+        parts.append(f"boundary_events={browser.boundary_events}")
+    return "; ".join(parts)
+
+
+def describe_read(result: Any, browser: FixtureBrowser | None = None) -> str:
+    """The same for a `BrowserReadResult` of the named flights and course reads."""
+    parts = [f"stop={result.stop.value}", f"explanation={result.explanation!r}"]
+    if browser is not None:
+        parts.append(f"boundary_events={browser.boundary_events}")
+    return "; ".join(parts)
+
+
 def pin_from(
     env: Env, workflow: Workflow, fragments: tuple[Workflow, ...], first: WorkflowRunResult
 ) -> tuple[Workflow, tuple[Workflow, ...]]:
+    expected = len(workflow.steps) - sum(isinstance(s, UseStep) for s in workflow.steps)
+    expected += sum(len(f.steps) for f in fragments)
+    assert first.stop is WorkflowStop.COMPLETED and len(first.steps) == expected, (
+        f"the unfingerprinted first run of {workflow.workflow_id} v{workflow.version} did not "
+        f"observe every step: observed {len(first.steps)} of {expected} planned. "
+        + describe_run(first, env.browser)
+    )
     seen: dict[str | None, list[str | None]] = {}
     for outcome in first.steps:
         seen.setdefault(outcome.via, []).append(outcome.observed_fingerprint)

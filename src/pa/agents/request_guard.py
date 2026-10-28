@@ -27,10 +27,22 @@ FRAMING_RESERVE = 256
 _MODEL = "pa-qwen3.5-4b:8k"
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
+# The post-call tripwire (below) judges what the provider evaluated against what the guard
+# admitted. `CONTEXT_WINDOW` is the Modelfile's `num_ctx` for the fixed 8k profile.
+CONTEXT_WINDOW = 8192
+# Measured (docs/probes/results.md): above the window Ollama answers HTTP 200 having evaluated only
+# `num_ctx / 2 + 2` tokens, the start of the prompt gone. Real usage near this count while the
+# admitted estimate was far larger is the signature of that cut.
+SILENT_CUT_PROMPT_TOKENS = CONTEXT_WINDOW // 2 + 2
+_SILENT_CUT_TOLERANCE = 8
+
 RequestObserver = Callable[[RequestAccounting, dict[str, Any]], None]
 _observer: ContextVar[RequestObserver | None] = ContextVar(
     "request_admission_observer", default=None
 )
+# A sink for the estimates of requests admitted in this task. Separate from the observer
+# because observers replace one another, while the tripwire must see every request.
+_estimates: ContextVar[list[int] | None] = ContextVar("request_estimate_sink", default=None)
 
 
 def _invalid() -> PaError:
@@ -118,6 +130,60 @@ def observe_requests(callback: RequestObserver) -> Iterator[None]:
         _observer.reset(token)
 
 
+@contextmanager
+def track_estimates() -> Iterator[list[int]]:
+    """Collect the admitted input estimate of each wire request made while the block runs."""
+    sink: list[int] = []
+    token = _estimates.set(sink)
+    try:
+        yield sink
+    finally:
+        _estimates.reset(token)
+
+
+_usage_unverified = 0
+
+
+def usage_unverified_count() -> int:
+    """Replies accepted since start whose prompt usage was missing or zero: a content-free health
+    counter (`usage_unverified`)."""
+    return _usage_unverified
+
+
+def check_response_usage(
+    estimated_input_tokens: int | None, input_tokens: int | None, output_tokens: int | None
+) -> None:
+    """Refuse a model result whose provider-reported usage shows a breached context (D4.14a).
+
+    Admission counts before the call and stays the final authority: a token covers at least one
+    byte, so the byte estimate already bounds the tokens. This is defence in depth against a
+    misconfigured context (for example `num_ctx` 4096, whose cut leaves about 4,098 tokens).
+    After each call the reported prompt tokens must be within the input cap, within the window
+    together with the output, and not at the silent-cut count while the admitted estimate was
+    larger. A refused result is never used: the caller gets a typed failure and no content. A
+    genuine prompt of about 4,098 tokens is refused as well, which costs a retry, never a wrong
+    answer.
+
+    A missing or zero prompt count is *unverified*, not refused: Ollama reports only the tokens it
+    newly evaluated, so a prompt-cache hit (a repair, a repeated prompt) can legitimately report a
+    small or zero count. Such a reply is accepted and counted (`usage_unverified_count`).
+    """
+    global _usage_unverified
+    prompt = input_tokens or 0
+    if prompt <= 0:
+        _usage_unverified += 1
+    if prompt > INPUT_LIMIT:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model evaluated more than the input cap")
+    if prompt + max(output_tokens or 0, 0) > CONTEXT_WINDOW:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model prompt and output exceed the window")
+    if (
+        abs(prompt - SILENT_CUT_PROMPT_TOKENS) <= _SILENT_CUT_TOLERANCE
+        and estimated_input_tokens is not None
+        and estimated_input_tokens > prompt + _SILENT_CUT_TOLERANCE
+    ):
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply shows a silently cut prompt")
+
+
 def _loopback(host: str) -> bool:
     if host.lower() == "localhost":
         return True
@@ -142,3 +208,6 @@ async def request_hook(request: httpx2.Request) -> None:
     callback = _observer.get()
     if callback is not None:
         callback(accounting, parsed)
+    sink = _estimates.get()
+    if sink is not None:
+        sink.append(accounting.estimated_input_tokens)

@@ -368,7 +368,13 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         assert notice[0] == "confirmed"
 
     assert world.fake.violations == []  # nothing was ever sent to another chat
-    assert world.fake.methods() <= {"getMe", "getUpdates", "sendMessage", "deleteWebhook"}
+    assert world.fake.methods() <= {
+        "getMe",
+        "getUpdates",
+        "sendMessage",
+        "sendChatAction",
+        "deleteWebhook",
+    }
     assert not (tmp_path / "must-stay-empty").exists()
     await world.close()
 

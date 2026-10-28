@@ -116,6 +116,25 @@ _CI_BROWSER_STEP_MS = 5000
 _CI_BROWSER_SETTLE_MS = 5000
 # A cold Edge start on a hosted Windows runner overran the 10 s launch bound (27 Oct).
 _CI_BROWSER_LAUNCH_MS = 60000
+# Two replay-contract failures on 28 Oct (runs 40657829223 and 40665948895) were host stalls, not
+# logic races: in both junit files every test on the runner was slower (browser-free tests that
+# take 0.3 s elsewhere took 4.5 s, the file took 144 s and 172 s against 85 to 113 s on green
+# runs), and the failing tests ran 15 s and 38 s against 5 to 10 s. The first run of a fresh
+# Edge failed at its first `goto` (13.5 s elapsed = about 3 s start + the 10 s first-navigation
+# bound; the other left fewer step outcomes than steps). Stalls this long exceed production
+# bounds that are right for a laptop, so CI widens the first-navigation bound and the active
+# cap, keeping `first <= cap - 5` and `later < first`. Production values are unchanged.
+#
+# Run 40672039364 (same day) showed the stall is not one slow request: the first discovery
+# probe and the entry page of a cold browser both timed out at 10 s (navigation_failures=
+# ('timeout', 'timeout'), elapsed 29,982 ms, no page ever served), and the first flights read
+# of a cold browser failed its fixed 5 s goto ("The named synthetic page did not load."; that
+# test took 21 s against 6 s for the next browser test in its file). Later tests in the same
+# jobs were normal, so the cold browser recovers within tens of seconds. The bounds below
+# therefore cover a stall of about 40 s on the first navigation, on both navigation paths.
+_CI_FIRST_GOTO_MS = 45000
+_CI_READ_GOTO_MS = 30000
+_CI_ACTIVE_TIMEOUT_SECONDS = 90
 
 
 @pytest.fixture(autouse=True)
@@ -123,7 +142,11 @@ def _browser_limits_for_slow_ci(monkeypatch: pytest.MonkeyPatch) -> None:
     if os.environ.get("CI", "").lower() != "true":
         return
     from pa.browser import driver
+    from pa.workflows import interpreter
 
     monkeypatch.setattr(driver, "_STEP_TIMEOUT_MS", _CI_BROWSER_STEP_MS)
     monkeypatch.setattr(driver, "_SETTLE_TIMEOUT_MS", _CI_BROWSER_SETTLE_MS)
     monkeypatch.setattr(driver, "_LAUNCH_TIMEOUT_MS", _CI_BROWSER_LAUNCH_MS)
+    monkeypatch.setattr(driver, "_ACTIVE_TIMEOUT_SECONDS", _CI_ACTIVE_TIMEOUT_SECONDS)
+    monkeypatch.setattr(driver, "_READ_GOTO_TIMEOUT_MS", _CI_READ_GOTO_MS)
+    monkeypatch.setattr(interpreter, "_FIRST_GOTO_TIMEOUT_MS", _CI_FIRST_GOTO_MS)

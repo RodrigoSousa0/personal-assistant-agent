@@ -7,6 +7,11 @@ of an invited obligation), `SourceContent`, or a raised `PaError` (`AMBIGUOUS`,
 whole text, so a command embedded in a longer message, quoted, forwarded or edited text never
 becomes one. Rejection messages never echo the message text.
 
+Plain words from the owner in the control chat are a question for John (D4.11): the router
+returns an `OwnerQuestion`, or a `HelpRequest` for a greeting or an empty message. `/new` and
+`/forget chat` (with `confirm`) have their own result type, like `/accept`. The router decides
+only what the message is; storing a question and answering it are the loop's and the supervisor's.
+
 The router also recognises the assistant's own sent messages by their stored provider IDs
 (`AssistantEcho`), because the transport's `from_me` flag cannot tell them from the owner's own
 typing (plan 24.7). The replay store can be durable (`DurableSeenMessages`) so a restart does not
@@ -22,6 +27,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from pa.agents.ask_text import is_greeting
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId, OwnerId
@@ -73,6 +79,20 @@ _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = 
 # `/start` is what Telegram sends when a new user opens the bot, so it gets the same help. With an
 # argument (`/start <code>`) it stays unrecognised here: pairing handles it before the router.
 _HELP = re.compile(r"/(?:help|start)")
+
+
+class ConversationAction(StrEnum):
+    NEW = "new"  # /new: start a fresh conversation session
+    FORGET_ASK = "forget_ask"  # /forget chat: say what would be erased and how to confirm
+    FORGET_CONFIRM = "forget_confirm"  # /forget chat confirm: erase the conversation
+
+
+# The confirmation is the exact line, so a casual "/forget chat" never erases anything.
+_CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = (
+    (ConversationAction.NEW, re.compile(r"/new")),
+    (ConversationAction.FORGET_ASK, re.compile(r"/forget chat")),
+    (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
+)
 
 _BARE_CONFIRMATIONS = frozenset(
     {
@@ -139,6 +159,25 @@ class ObligationDecision:
 @dataclass(frozen=True, slots=True)
 class HelpRequest:
     """The owner sent `/help` in the control chat. Carries no text: the reply is fixed."""
+
+    message: InboundMessage
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationRequest:
+    """The owner sent `/new` or `/forget chat [confirm]`. Carries no text: replies are fixed."""
+
+    action: ConversationAction
+    message: InboundMessage
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerQuestion:
+    """Plain words from the paired owner in the control chat: a question for John, not a command.
+
+    The text is the owner's own and still only text: it confers no approval and no identity. The
+    message passed every router rule (owner handle, control chat, no forward, quote or edit, no
+    replay) before this was built."""
 
     message: InboundMessage
 
@@ -227,6 +266,17 @@ class AssistantEcho:
     action_id: ActionId
 
 
+def _is_malformed_command(text: str) -> bool:
+    """Text that was meant as a command: its first visible character is a slash (also the
+    fullwidth one) after any leading space, byte-order mark or zero-width character. It gets the
+    "did not understand" refusal, never a model."""
+    for ch in text:
+        if unicodedata.category(ch) in {"Zs", "Cc", "Cf", "Zl", "Zp"}:
+            continue
+        return ch in {"/", "\uff0f"}
+    return False
+
+
 def _is_bare_confirmation(text: str) -> bool:
     kept = "".join(
         " " if ch.isspace() else ch
@@ -251,7 +301,15 @@ class OwnerRouter:
 
     def route(
         self, message: InboundMessage
-    ) -> OwnerCommand | ObligationDecision | HelpRequest | SourceContent | AssistantEcho:
+    ) -> (
+        OwnerCommand
+        | ObligationDecision
+        | HelpRequest
+        | ConversationRequest
+        | OwnerQuestion
+        | SourceContent
+        | AssistantEcho
+    ):
         config = self._config
         # First, before any owner, command or replay check: an echo of the assistant's own
         # message is recognised by its stored provider ID. `from_me` is not consulted, because
@@ -325,7 +383,11 @@ class OwnerRouter:
         if _HELP.fullmatch(message.text):
             return HelpRequest(message)
 
-        if message.text.startswith("/"):
+        for action, conversation_pattern in _CONVERSATION_GRAMMAR:
+            if conversation_pattern.fullmatch(message.text):
+                return ConversationRequest(action, message)
+
+        if message.text.startswith("/") or _is_malformed_command(message.text):
             raise PaError(
                 ErrorCategory.INVALID_INPUT,
                 "unknown or malformed command: it must match the command grammar exactly",
@@ -336,8 +398,7 @@ class OwnerRouter:
                 "a bare confirmation approves nothing; send /approve with the exact action ID, "
                 "payload hash and nonce shown in the preview",
             )
-        raise PaError(
-            ErrorCategory.INVALID_INPUT,
-            "the control chat accepts commands only (/status, /tasks, /why, /correct, /pause, "
-            "/resume, /accept, /dismiss, /deny, /approve, /help)",
-        )
+        if not message.text.strip() or is_greeting(message.text):
+            # "hello" is the first thing a new user types: the fixed help text, no model.
+            return HelpRequest(message)
+        return OwnerQuestion(message)

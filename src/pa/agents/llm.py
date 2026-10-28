@@ -20,7 +20,7 @@ from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.ollama import OllamaProvider
 
-from pa.agents.request_guard import request_hook
+from pa.agents.request_guard import check_response_usage, request_hook, track_estimates
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.config import Settings
 
@@ -43,7 +43,8 @@ class _AdmittedOllamaModel(OllamaModel):
         if type(retries) is not int or retries != 0:
             raise PaError(ErrorCategory.INVALID_INPUT, "local model retries must remain disabled")
         try:
-            return await super().request(messages, model_settings, model_request_parameters)
+            with track_estimates() as estimates:
+                response = await super().request(messages, model_settings, model_request_parameters)
         except (APIConnectionError, ModelAPIError) as exc:
             cause = exc.__cause__
             while cause is not None:
@@ -51,6 +52,15 @@ class _AdmittedOllamaModel(OllamaModel):
                     raise cause from None
                 cause = cause.__cause__
             raise
+        # The one class that reaches Ollama, so every role (triage, orchestrator, specialist,
+        # skill author, labeller) passes this check. Offline FunctionModel and TestModel report
+        # synthetic usage and never reach it: the tripwire judges only provider-reported usage.
+        check_response_usage(
+            estimates[-1] if estimates else None,
+            response.usage.input_tokens,
+            response.usage.output_tokens,
+        )
+        return response
 
     @asynccontextmanager
     async def request_stream(

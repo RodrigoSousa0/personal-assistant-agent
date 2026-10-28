@@ -504,11 +504,20 @@ class DenseIndex:
         faults_left = MAX_FAULT_CALLS
         generation: int | None = self._generation(ctx, identity)
         # Bounded: each pass either writes a chunk, skips one, or finds the chunk gone or changed.
+        # The scan for chunks without a vector continues after the last chunk taken: restarting at
+        # the first chunk for every batch read each already-embedded chunk once per batch, so a
+        # backfill of N chunks cost N squared row visits (D4.13). A chunk a pass could not write
+        # (gone or changed meanwhile) is simply found again by the next call.
+        cursor = 0
         for _ in range(limit // EMBED_BATCH_SIZE + 3):
             if embedded >= limit or faults_left <= 0:
                 break
-            batch = self._pending(
-                ctx, generation, min(EMBED_BATCH_SIZE, limit - embedded), skip_known_bad=True
+            batch, cursor = self._pending(
+                ctx,
+                generation,
+                min(EMBED_BATCH_SIZE, limit - embedded),
+                skip_known_bad=True,
+                after=cursor,
             )
             if not batch:
                 break
@@ -526,8 +535,8 @@ class DenseIndex:
                 break
             if status == "budget":
                 break
-        pending = self._pending_count(ctx, generation)
-        skipped = pending - self._pending_count(ctx, generation, skip_known_bad=True)
+        pending, untried = self._pending_counts(ctx, generation)
+        skipped = pending - untried
         complete = available and pending == skipped
         if complete and generation is not None:
             self._complete(ctx, generation)
@@ -585,16 +594,21 @@ class DenseIndex:
             return generation_id_for(conn, ctx.owner_id, identity, self.chunker_version)
 
     def _pending_where(
-        self, ctx: TrustedContext, generation: int | None
+        self, ctx: TrustedContext, generation: int | None, *, by_position: bool = False
     ) -> tuple[str, list[object]]:
         """Chunks worth embedding: the owner's, at this chunker version, that a search could
         return (a personal one needs a retained, live, unretracted source) and that lack a current
-        vector in the generation. Only an economy: search applies its own full scope."""
+        vector in the generation. Only an economy: search applies its own full scope.
+
+        `by_position` is for a scan in `seq` order with a cursor. The unary plus keeps the planner
+        off the owner index: it then walks the primary key from the cursor and stops at the LIMIT,
+        where the owner index made it read and sort every chunk of the owner for each batch."""
+        owner = "+c.owner_id=?" if by_position else "c.owner_id=?"
         clauses = (
-            "FROM retrieval_chunks c "
+            "FROM retrieval_chunks c "  # noqa: S608 - `owner` is one of two code-owned fragments
             "LEFT JOIN source_events e ON e.owner_id=c.owner_id AND e.event_id=c.event_id "
             "LEFT JOIN connections k ON k.owner_id=c.owner_id AND k.connection_id=c.connection_id "
-            "WHERE c.owner_id=? AND c.chunker_version=? AND (c.corpus<>'personal' OR ("
+            f"WHERE {owner} AND c.chunker_version=? AND (c.corpus<>'personal' OR ("
             "e.retention='retained' AND k.state='active' "
             "AND k.generation=c.connection_generation "
             "AND NOT EXISTS (SELECT 1 FROM source_retractions r "
@@ -616,10 +630,12 @@ class DenseIndex:
         limit: int,
         *,
         skip_known_bad: bool = False,
-    ) -> list[_PendingChunk]:
-        where, params = self._pending_where(ctx, generation)
+        after: int = 0,
+    ) -> tuple[list[_PendingChunk], int]:
+        """Up to `limit` chunks without a current vector, after position `after`, and the position
+        of the last one examined (the caller's next `after`)."""
+        where, params = self._pending_where(ctx, generation, by_position=True)
         found: list[_PendingChunk] = []
-        after = 0
         # In pages by position, so a long run of known-bad chunks is walked past, not retried
         # and not given a slot; the first untried chunks behind it are reached.
         with self.store.db.reader() as conn:
@@ -627,7 +643,7 @@ class DenseIndex:
                 rows = conn.execute(
                     "SELECT c.seq, c.chunk_id, c.content_hash, c.header, c.text "
                     f"{where} AND c.seq > ? ORDER BY c.seq LIMIT ?",
-                    [*params, after, max(_PAGE, limit)],
+                    [*params, after, max(_PAGE, limit) if self._skipped else limit - len(found)],
                 ).fetchall()
                 if not rows:
                     break
@@ -646,19 +662,24 @@ class DenseIndex:
                     )
                     if len(found) == limit:
                         break
-        return found
+        return found, after
 
-    def _pending_count(
-        self, ctx: TrustedContext, generation: int | None, *, skip_known_bad: bool = False
-    ) -> int:
+    def _pending_counts(self, ctx: TrustedContext, generation: int | None) -> tuple[int, int]:
+        """(chunks still without a vector, of those the ones not known to be bad), in one pass."""
         where, params = self._pending_where(ctx, generation)
         with self.store.db.reader() as conn:
-            if not (skip_known_bad and self._skipped):
-                return conn.execute(f"SELECT count(*) {where}", params).fetchone()[0]
-            return sum(
-                self._skipped.get(row["chunk_id"]) != row["content_hash"]
-                for row in conn.execute(f"SELECT c.chunk_id, c.content_hash {where}", params)
-            )
+            if not self._skipped:
+                count = conn.execute(f"SELECT count(*) {where}", params).fetchone()[0]
+                return count, count
+            rows = conn.execute(f"SELECT c.chunk_id, c.content_hash {where}", params)
+            pending = untried = 0
+            for row in rows:
+                pending += 1
+                untried += self._skipped.get(row["chunk_id"]) != row["content_hash"]
+            return pending, untried
+
+    def _pending_count(self, ctx: TrustedContext, generation: int | None) -> int:
+        return self._pending_counts(ctx, generation)[0]
 
     def _write(
         self,

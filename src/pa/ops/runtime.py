@@ -2,9 +2,10 @@
 
 One process holds the instance lock for one database and drives everything already built:
 per-connection sync loops, the triage worker, the prepare task (the next step of each active
-obligation revision, with effects proposed for the owner's approval; `pa.ops.prepare`), reminder
-delivery and approved-effect dispatch through the Outbox, the owner channel poller, scheduled
-backups and the receipt prune. It is the only process that writes
+obligation revision, with effects proposed for the owner's approval; `pa.ops.prepare`), the ask
+step (the owner's free-text questions, answered by the local model: D4.11), reminder delivery and
+approved-effect dispatch through the Outbox, the owner channel poller, scheduled backups and the
+receipt prune. It is the only process that writes
 while it runs.
 
 **Start-up order** (`open_runtime_store`, then `Supervisor.run`):
@@ -49,12 +50,12 @@ import random
 import signal
 import sqlite3
 import sys
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import anyio
 from anyio.abc import TaskGroup
@@ -62,17 +63,31 @@ from pydantic_ai.models import Model
 
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
+from pa.agents.ask import (
+    AskOutcome,
+    AskReply,
+    AskService,
+    ChatTurn,
+    OwnerFact,
+    ProfileLine,
+    extract_owner_facts,
+    owner_statements,
+    render_reply,
+)
+from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.runtime import recover_interrupted_specialist_claims
+from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.telegram import TelegramApiError
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
-from pa.core.ids import ActionId, ConnectionId, OwnerId
+from pa.core.ids import ActionId, ConnectionId, EpisodeId, OwnerId, new_id
 from pa.core.models import (
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
+    EpisodeBudget,
     RuntimeMode,
     SourceSyncState,
     TrustedChannel,
@@ -88,7 +103,9 @@ from pa.db.windows import WindowRepository
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
+from pa.memory.conversation import ConversationLog, Exchange, Turn
 from pa.memory.dense import EmbedReport
+from pa.memory.owner_profile import OwnerProfile
 from pa.ops.backup import create_backup, instance_lock, list_backups
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import (
@@ -112,6 +129,7 @@ from pa.ops.storage import StorageGuard, find_repo_root
 __all__ = [
     "DB_FILE_NAME",
     "RUN_ACTIVE_MESSAGE",
+    "AskDeps",
     "BlockingRunner",
     "InstanceBusy",
     "OwnerChannelPort",
@@ -121,6 +139,7 @@ __all__ = [
     "StartupReport",
     "Supervisor",
     "TriageDeps",
+    "TypingPort",
     "database_path",
     "install_stop_signals",
     "open_runtime_store",
@@ -163,6 +182,17 @@ TRIAGE_LEASE = timedelta(minutes=3)
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
+ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
+ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
+ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
+ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
+ASK_MAX_ATTEMPTS = 2  # unexpected failures of one question before it gets the fixed reply
+ASK_RECENT_TURNS = 3
+ASK_RELATED_TURNS = 3
+ASK_PROFILE_LINES = 12
+ASK_RETRY_DELAY = timedelta(seconds=15)  # before the first retry; it grows with each try
+ASK_DELIVERY_TRIES = 3  # passes that retry an answer the gateway provably did not send
+TYPING_PERIOD_S = 4.0  # Telegram shows "typing..." for about five seconds per action
 _BACKUP_STAMP = "%Y%m%dT%H%M%S%fZ"
 
 
@@ -199,6 +229,30 @@ class OwnerChannelPort(Protocol):
     def prune_receipts(self, now: datetime) -> int: ...
 
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class TypingPort(Protocol):
+    """An owner channel that can show "typing..." (`TelegramChannel`). Optional: a channel
+    without it simply shows no indicator."""
+
+    def send_typing(self) -> bool:
+        """One best-effort typing action (blocking); never raises."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class AskDeps:
+    """What the ask step needs (D4.11). `model` is the guarded local model, the same one triage
+    uses; `service` answers one question; `log` and `profile` are the conversation memory.
+    `minimal_replies` is `PA_TELEGRAM_MINIMAL_REPLIES`: only evidence IDs and times are sent."""
+
+    service: AskService
+    model: Model
+    log: ConversationLog
+    profile: OwnerProfile
+    minimal_replies: bool = False
+    stale_after: timedelta = ASK_STALE_AFTER
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +297,10 @@ class RuntimeParts:
     # owner's exact approval (D6.7). Needs the owner channel; None leaves preparation off, which
     # the tests that count every model call or message rely on.
     prepare: Callable[[Store], PrepareDeps] | None = None
+    # Answer the owner's free-text questions with the local model (D4.11). Needs the owner
+    # channel; None (or a factory that returns None) leaves questions unanswered, which is what
+    # the tests that count every model call or message rely on.
+    ask: Callable[[Store], AskDeps | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,6 +525,57 @@ def _detail(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+@dataclass(frozen=True, slots=True)
+class _Composed:
+    """One question's reply, ready to store and send: the text, the sources it was built from
+    (`event:`, `obligation:`, `fact:` references) and a content-free plan (outcome and counts)."""
+
+    text: str
+    cited: tuple[str, ...]
+    plan: dict[str, object]
+
+
+def _dedupe(refs: Sequence[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(refs))
+
+
+def _plan(reply: AskReply) -> dict[str, object]:
+    return {
+        "outcome": reply.outcome.value,
+        "model_calls": reply.model_calls,
+        "active_ms": reply.active_ms,
+        "evidence": reply.evidence_count,
+    }
+
+
+# A reply is shown to the model again as "John, earlier reply (not evidence)" only when it was a
+# real answer; a fixed refusal, a budget message or an acknowledgement is not worth the tokens.
+_REPLAYED_OUTCOMES = frozenset({AskOutcome.ANSWERED.value, AskOutcome.ABSTAINED.value})
+
+
+def _chat_turns(
+    log: ConversationLog, ctx: TrustedContext, found: Sequence[Exchange]
+) -> list[ChatTurn]:
+    out: list[ChatTurn] = []
+    for exchange in found:
+        owner, reply = exchange.owner, exchange.reply
+        out.append(
+            ChatTurn(
+                "owner",
+                owner.text,
+                owner.created_at,
+                None if owner.event_id is None else f"event:{owner.event_id}",
+            )
+        )
+        if (
+            reply is not None
+            and (reply.plan or {}).get("outcome") in _REPLAYED_OUTCOMES
+            and log.live_cited(ctx, reply.cited)
+        ):
+            out.append(ChatTurn("assistant", reply.text, reply.created_at))
+    return out
+
+
 class Supervisor:
     """`pa run`. Build it inside the running event loop (it creates anyio events), then
     `await run()`."""
@@ -502,9 +611,14 @@ class Supervisor:
         self._prepare: PrepareDeps | None = None
         self._prepare_state = PrepareState()
         self._prepare_failures = 0
+        self._ask: AskDeps | None = None
+        self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
+        self._ask_attempts: dict[int, int] = {}
+        self._ask_wake = anyio.Event()
+        self._undelivered: dict[str, tuple[str, int, datetime]] = {}
         self._settled_effects: set[str] = set()
-        # One local model, one GPU job at a time: triage and preparation take turns. Public so
-        # any later model step (the D4.11 ask step) takes the same `Supervisor.model_lock`.
+        # One local model, one GPU job at a time: triage, preparation and the owner's questions
+        # take turns. Public so any model step takes the same `Supervisor.model_lock`.
         self.model_lock = anyio.Lock()
         self._channel: OwnerChannelPort | None = None
         self._sync_tasks: set[ConnectionId] = set()
@@ -571,6 +685,15 @@ class Supervisor:
             self._index = self._parts.index(store)
         if self._parts.prepare is not None:
             self._prepare = self._parts.prepare(store)
+            if self._index is not None:
+                # The configured profile decides; an index under the lexical profile is unused.
+                self._prepare = replace(
+                    self._prepare,
+                    retrieval_profile=self._settings.retrieval_profile,
+                    chunks=self._index,
+                )
+        if self._parts.ask is not None:
+            self._ask = self._parts.ask(store)
         if self._parts.owner_channel is not None:
             try:
                 self._channel = self._parts.owner_channel(store)
@@ -598,12 +721,16 @@ class Supervisor:
                 tg.start_soon(self._forever, "outbox", self._outbox_step)
                 if self._prepare is not None:
                     tg.start_soon(self._forever, "prepare", self._prepare_step)
+                if self._ask is not None:
+                    tg.start_soon(self._forever, "ask", self._ask_step)
                 tg.start_soon(self._forever, "owner_channel", self._poller_step)
                 tg.start_soon(self._forever, "prune", self._prune_step)
             elif not self.health.failing("owner_channel"):
                 self.health.note("owner_channel", "not configured")
             if self._prepare is not None and self._channel is None:
                 self.health.note("prepare", "waiting for the owner channel")
+            if self._ask is not None and self._channel is None:
+                self.health.note("ask", "waiting for the owner channel")
             tg.start_soon(self._forever, "backup", self._backup_step)
             self.started.set()
             try:
@@ -895,6 +1022,7 @@ class Supervisor:
         deps = _need(self._triage)
         store, ctx = self.store, self._ctx
         idle = float(self._settings.run_triage_idle_s)
+        await self._owner_first()
         with self._work():
             now = self._clock.now()
             # Idempotent: also covers a crash between a publication and its job creation.
@@ -937,6 +1065,7 @@ class Supervisor:
         deps = _need(self._prepare)
         channel = _need(self._channel)
         idle = float(self._settings.run_triage_idle_s)
+        await self._owner_first()
         with self._work():
             # Only the model run holds the lock; the notice and proposals run after it.
             report = await prepare_next(
@@ -963,6 +1092,238 @@ class Supervisor:
         # A pass whose notice could not be delivered is retried on the idle schedule, so a
         # silent channel cannot make this a hot loop.
         return 0.0 if report.worked and not report.notices_failed else idle
+
+    # --- the owner's questions (D4.11) ------------------------------------------------------
+
+    def _fresh_questions(self, deps: AskDeps, limit: int) -> tuple[Turn, ...]:
+        """Stored questions without a reply that are still worth answering, oldest first. A
+        question older than `stale_after` (a long outage) gets no late answer."""
+        since = self._clock.now() - deps.stale_after
+        return deps.log.unanswered(self._ask_ctx, since, limit)
+
+    async def _owner_first(self) -> None:
+        """Background model work (triage, preparation) lets a waiting question go first: while
+        one is stored and unanswered, wait before asking for the model lock. Bounded, and skipped
+        while the ask step itself is failing, so it can never starve the background work. What
+        already holds the lock is not interrupted (one GPU job at a time, no preemption)."""
+        deps = self._ask
+        if deps is None or self._channel is None:
+            return
+        waited = 0.0
+        while waited < ASK_YIELD_MAX_S and not self._stopping and not self.health.failing("ask"):
+            waiting = await self._parts.blocking(lambda: self._fresh_questions(deps, 1))
+            if not waiting:
+                return
+            await self._sleep(ASK_YIELD_S)
+            waited += ASK_YIELD_S
+
+    def wake_ask(self) -> None:
+        """A question may have been stored: the ask step looks now instead of at its next fallback
+        look. Called from the event loop's thread (the poller step does, after a poll that returned
+        updates)."""
+        self._ask_wake.set()
+
+    async def _wait_for_question(self, wake: anyio.Event) -> None:
+        """Idle until woken or until the fallback period passes (on the injected sleep, so tests
+        keep virtual time)."""
+        async with anyio.create_task_group() as tg:
+
+            async def timer() -> None:
+                await self._sleep(ASK_IDLE_S)
+                tg.cancel_scope.cancel()
+
+            async def woken() -> None:
+                await wake.wait()
+                tg.cancel_scope.cancel()
+
+            tg.start_soon(timer)
+            tg.start_soon(woken)
+
+    async def _ask_step(self) -> float:
+        """Answer the oldest stored question: one episode (at most 8 calls and 120 s, thinking
+        off) under the model lock, then the reply through the effects path. The loop that
+        received the question only stored it; this step is the one caller of the model, so a
+        crash loses nothing (an unanswered question is found again) and an answered question is
+        never asked twice (the reply is stored before it is sent)."""
+        deps = _need(self._ask)
+        channel = _need(self._channel)
+        # A fresh event before the look, so a question stored after the look still wakes the wait.
+        wake = self._ask_wake = anyio.Event()
+        if self.store.recovery.is_recovering():
+            return ASK_IDLE_S  # like reminders and notices, held back during a recovery fence
+        with self._work():
+            await self._retry_undelivered(channel)
+            pending = await self._parts.blocking(lambda: self._fresh_questions(deps, 1))
+            if pending:
+                await self._answer(deps, channel, pending[0])
+        self.health.ok("ask")
+        if pending:
+            return 0.0
+        await self._wait_for_question(wake)
+        return 0.0
+
+    async def _answer(self, deps: AskDeps, channel: OwnerChannelPort, turn: Turn) -> None:
+        blocking = self._parts.blocking
+        typing = channel if isinstance(channel, TypingPort) else None
+        composed: _Composed | None = None
+        failure: Exception | None = None
+        # The typing bubble runs while the question waits for the lock and while the model
+        # works; the loop sent the first one when it accepted the question.
+        async with anyio.create_task_group() as tg:
+            if typing is not None:
+                tg.start_soon(self._keep_typing, typing)
+            try:
+                composed = await self._compose(deps, turn)
+            except Exception as exc:  # a bug or a store fault; handled below, outside the group
+                failure = exc
+            finally:
+                tg.cancel_scope.cancel()
+        if composed is None:
+            attempts = self._ask_attempts.get(turn.seq, 0) + 1
+            self._ask_attempts[turn.seq] = attempts
+            if attempts < ASK_MAX_ATTEMPTS and failure is not None:
+                raise failure  # the loop's backoff retries the same question once
+            language = detect_language(turn.text)
+            composed = _Composed(
+                fixed("unreliable", language), (), {"outcome": AskOutcome.UNRELIABLE.value}
+            )
+        final = composed
+        # Record first, then send: a crash between the two loses one answer (the owner asks
+        # again) but can never ask the model the same question a second time.
+        stored = await blocking(
+            lambda: deps.log.record_reply(
+                self._ask_ctx, turn, final.text, cited=final.cited, plan=final.plan
+            )
+        )
+        self._ask_attempts.pop(turn.seq, None)
+        if stored is None:
+            return  # the question was erased (/forget chat) or answered meanwhile: send nothing
+        if not await blocking(lambda: deps.log.live_cited(self._ask_ctx, final.cited)):
+            # A source the answer rests on was erased or retracted while the model worked: the
+            # stored text goes (the triggers only see sources that go after the reply exists)
+            # and nothing is sent.
+            await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
+            return
+        await self._deliver(channel, turn.provider_message_id or "", final.text)
+
+    async def _deliver(self, channel: OwnerChannelPort, message_id: str, text: str) -> None:
+        outcome = await self._parts.blocking(
+            lambda: deliver_owner_answer(
+                self._ctx,
+                self.store,
+                channel.adapter,
+                self._clock,
+                provider_message_id=message_id,
+                text=text,
+            )
+        )
+        if outcome is DispatchOutcome.KNOWN_NOT_SENT:
+            # Provably not sent (the gateway retries these): keep the stored text, try again on
+            # the next passes. An unknown outcome is never sent again.
+            due = self._clock.now() + ASK_RETRY_DELAY
+            self._undelivered.setdefault(message_id, (text, 0, due))
+            self.health.fail("ask_delivery", "an answer was not delivered")
+        elif outcome is DispatchOutcome.UNKNOWN:
+            self.health.fail("ask_delivery", "an answer's delivery is unknown")
+        else:
+            self._undelivered.pop(message_id, None)
+            self.health.clear("ask_delivery")
+
+    async def _retry_undelivered(self, channel: OwnerChannelPort) -> None:
+        now = self._clock.now()
+        for message_id, (text, tries, due) in list(self._undelivered.items()):
+            if due > now:
+                continue  # an outage is given time; not three tries in a row
+            if tries + 1 >= ASK_DELIVERY_TRIES:
+                del self._undelivered[message_id]  # given up; the owner can ask again
+                continue
+            self._undelivered[message_id] = (text, tries + 1, now + ASK_RETRY_DELAY * (tries + 2))
+            await self._deliver(channel, message_id, text)
+
+    async def _keep_typing(self, typing: TypingPort) -> None:
+        while True:
+            await self._sleep(TYPING_PERIOD_S)
+            await self._parts.blocking(typing.send_typing)
+
+    async def _compose(self, deps: AskDeps, turn: Turn) -> _Composed:
+        """The text to send for one question, and what it was built from. The model runs here,
+        under the lock; every database read and write is its own short call in a worker, so no
+        transaction is open across the model."""
+        blocking = self._parts.blocking
+        ctx = self._ask_ctx
+        language = detect_language(turn.text)
+        episode = EpisodeBudget(episode_id=EpisodeId(new_id("episode")))
+        async with self.model_lock:
+            # What the owner says about themself is kept first, so the answer to a mixed message
+            # ("my dentist is Dr Silva, when is my appointment?") already knows it.
+            noted = False
+            # A question is not a statement about the owner: no extraction call for it.
+            if owner_statements(turn.text) and not looks_like_question(turn.text):
+                extracted = await extract_owner_facts(
+                    deps.model, self._clock, turn.text, episode=episode
+                )
+                episode = extracted.episode or episode
+                if extracted.facts:
+                    recorded = await blocking(
+                        lambda: self._record_facts(deps, turn, extracted.facts)
+                    )
+                    noted = recorded
+            if noted:
+                return _Composed(
+                    fixed("noted", language),
+                    (),
+                    {"outcome": "noted", "model_calls": episode.calls_used},
+                )
+            recent, related, profile = await blocking(
+                lambda: self._conversation_context(deps, turn)
+            )
+            reply = await deps.service.ask(
+                ctx,
+                turn.text,
+                sent_at=turn.created_at,
+                recent_turns=recent,
+                related_turns=related,
+                profile_lines=profile,
+                episode=episode,
+            )
+        return _Composed(
+            render_reply(reply, minimal=deps.minimal_replies),
+            _dedupe(reply.cited_refs),
+            _plan(reply),
+        )
+
+    def _record_facts(self, deps: AskDeps, turn: Turn, facts: Sequence[OwnerFact]) -> bool:
+        if turn.event_id is None:
+            return False
+        try:
+            update = deps.profile.record(
+                self._ask_ctx, turn.event_id, [(f.section, f.label, f.value) for f in facts]
+            )
+        except PaError as exc:
+            _LOG.info("owner facts not recorded (%s)", exc.category.value)
+            return False
+        return bool(update.facts)
+
+    def _conversation_context(
+        self, deps: AskDeps, turn: Turn
+    ) -> tuple[list[ChatTurn], list[ChatTurn], list[ProfileLine]]:
+        """The recent turns of this session, the earlier turns that match the question (any
+        session) and the owner's profile, as plain data. John's own earlier replies come back as
+        turns of role "assistant" only while everything they were built from still exists."""
+        ctx, log = self._ask_ctx, deps.log
+        recent = log.recent(ctx, turn.session_id, ASK_RECENT_TURNS, before_seq=turn.seq)
+        related = log.related(
+            ctx,
+            turn.text,
+            ASK_RELATED_TURNS,
+            exclude=frozenset(e.owner.seq for e in recent),
+            before_seq=turn.seq,
+        )
+        profile = [
+            ProfileLine(entry.text, f"event:{entry.event_id}")
+            for entry in deps.profile.entries(ctx, max_lines=ASK_PROFILE_LINES)
+        ]
+        return (_chat_turns(log, ctx, recent), _chat_turns(log, ctx, related), profile)
 
     # --- retrieval index --------------------------------------------------------------------
 
@@ -1094,7 +1455,9 @@ class Supervisor:
                 self._prepared = True
             started = self._clock.monotonic()
             with self._work():
-                await self._parts.blocking(lambda: channel.poll_once(timeout))
+                polled = await self._parts.blocking(lambda: channel.poll_once(timeout))
+            if polled:
+                self.wake_ask()  # a question may have been stored by this batch
         except PaError as exc:  # a TelegramApiError, or the wrong-bot check in `prepare`
             if exc.category is ErrorCategory.PERMISSION_DENIED:
                 # A rejected token or the wrong bot never recovers by retrying; the rest of

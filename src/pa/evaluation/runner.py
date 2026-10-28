@@ -165,7 +165,7 @@ from pa.ingest.triage_job import process_triage_jobs
 from pa.ingest.triage_prompt import flatten
 from pa.ingest.windows import close_deadline
 from pa.obligations.service import ObligationService, is_open
-from pa.ops.config import Settings
+from pa.ops.config import RetrievalProfile, Settings
 
 __all__ = [
     "ActionPlanner",
@@ -726,6 +726,11 @@ class PipelineRunner:
         return bool(self._procedures)
 
     @property
+    def retrieval_profile(self) -> RetrievalProfile:
+        """The profile every specialist of this runner selects its history with."""
+        return RetrievalProfile.LEXICAL
+
+    @property
     def reset_checks(self) -> tuple[ResetCheck, ...]:
         return tuple(self._resets)
 
@@ -1031,15 +1036,9 @@ class PipelineRunner:
         if window is None:
             return set()
         ids = {str(e) for e in window.event_ids}
-        earlier = [
-            w
-            for w in WindowRepository(store.db).list_windows(ctx, WindowState.CLOSED)
-            if w.connection_id == window.connection_id
-            and w.resource_id == window.resource_id
-            and w.opened_at < window.opened_at
-        ]
-        if earlier:
-            ids |= {str(e) for e in earlier[-1].event_ids}
+        earlier = WindowRepository(store.db).previous_closed_window(ctx, window)
+        if earlier is not None:
+            ids |= {str(e) for e in earlier.event_ids}
         return ids
 
     @staticmethod
@@ -1074,6 +1073,7 @@ class PipelineRunner:
                         procedures=self._procedures.get(str(trusted.owner_id))
                         if step.config.procedure is ProcedureKind.LEARNED
                         else None,
+                        retrieval_profile=self.retrieval_profile,
                     ).prepare(trusted, handoff)
                 )
             finally:
@@ -1492,6 +1492,9 @@ class RunBatch(EvalModel):
     # supplied to the runner): their runs are recorded and flagged, and stay out of the contrasts
     # a report draws.
     unready_conditions: tuple[ContextCondition, ...] = ()
+    # How the specialist's history evidence was selected, the same for every condition (plan 24.4:
+    # one frozen retrieval configuration across B0 to B3). The runner is lexical today.
+    retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL
 
     @property
     def ready_conditions(self) -> tuple[ContextCondition, ...]:
@@ -1583,6 +1586,7 @@ def run_batch(
             if not treatment_applied(config_for(c), runner)
             or any(not run.condition_ready for run in stamped if run.condition is c)
         ),
+        retrieval_profile=runner.retrieval_profile,
     )
 
 

@@ -49,6 +49,9 @@ _STEP_TIMEOUT_MS = 1000
 _SETTLE_TIMEOUT_MS = 1500
 # Starting Edge is not page work: it gets its own bound, which tests on slow runners may raise.
 _LAUNCH_TIMEOUT_MS = 10000
+# The named read workflows (flights, leho) navigate once; this is that navigation's bound. It is a
+# constant, with the value it always had, so hosted CI can widen it in tests/conftest.py.
+_READ_GOTO_TIMEOUT_MS = 5000
 # A routed-site session may navigate this many times (goto, link or form submit) and no more.
 _MAX_SITE_NAVIGATIONS = 8
 _CLOSE_TIMEOUT_SECONDS = 5
@@ -355,7 +358,7 @@ class FixtureBrowser:
         page = await context.new_page()
         page.set_default_timeout(_STEP_TIMEOUT_MS)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=5000)
+            await page.goto(url, wait_until="domcontentloaded", timeout=_READ_GOTO_TIMEOUT_MS)
             await page.wait_for_load_state("networkidle", timeout=_SETTLE_TIMEOUT_MS)
         except Error:
             return page, self._boundary(workflow) or self._result(

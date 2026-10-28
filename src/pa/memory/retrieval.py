@@ -35,8 +35,10 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import event_from_row, to_text
 from pa.db.store import Store
+from pa.memory.stopwords import content_words
 
 CANDIDATE_LIMIT = 64
+MAX_TERMS = 8
 _BODY_BOUNDED = (
     "typeof(b.body)='text' AND length(b.body) BETWEEN 1 AND 16384 "
     "AND length(CAST(b.body AS BLOB))<=65536 AND instr(b.body,char(0))=0"
@@ -75,12 +77,18 @@ def _without_marks(text: str) -> str:
 
 
 def _terms(text: str, *, exact: bool) -> tuple[str, ...]:
+    """The words a query searches: distinct, without stop words, the first MAX_TERMS. A longer
+    question is searched by its first content words instead of being refused (D4.13): a
+    preparation for an obligation with a long title used to fail on `invalid_input`."""
     words = tuple(word for word, _, _ in _words(text))
-    if len(words) > 8 or any(len(word) > 64 for word in words):
+    if any(len(word) > 64 for word in words):
         raise PaError(ErrorCategory.INVALID_INPUT, "lexical query exceeds the fixed term limits")
     # Preserve membership spelling: unicode61 owns its language-specific normalization.
     # Alphanumerics and combining marks cannot carry grammar inside code-owned quotes.
-    terms = tuple(dict.fromkeys(words))
+    first: dict[str, str] = {}
+    for word in words:
+        first.setdefault(_key(word), word)
+    terms = content_words(tuple(first.values()))[:MAX_TERMS]
     if any(
         not all(char.isalnum() or unicodedata.category(char).startswith("M") for char in term)
         for term in terms
@@ -298,25 +306,27 @@ class EvidenceRetriever:
                 exact = [by_id[event_id] for event_id in query.exact_event_ids if event_id in by_id]
             lexical: list[sqlite3.Row] = []
             remaining = CANDIDATE_LIMIT - len(exact)
-            if terms:
-                expression = " AND ".join(f'"{term}"' for term in terms)
+            cap_reached = False
+            phrase = '"' + " ".join(phrase_terms) + '"' if len(phrase_terms) > 1 else None
+
+            def fetch(expression: str, limit: int, skip: Sequence[str]) -> list[sqlite3.Row]:
+                """Owner-scoped candidates matching `expression`, newest first (a phrase match
+                before the rest), without the `skip` events. Authorization and canonical-copy
+                checks precede the cap; the phrase test is membership, not a global FTS score."""
+                lexical_params: list[object] = [*params, expression]
                 exclusions = ""
-                lexical_params = [*params, expression]
-                if exact:
-                    exclusions = f" AND e.event_id NOT IN ({','.join('?' for _ in exact)})"
-                    lexical_params.extend(row["event_id"] for row in exact)
+                if skip:
+                    exclusions = f" AND e.event_id NOT IN ({','.join('?' for _ in skip)})"
+                    lexical_params.extend(skip)
                 priority = ""
-                if len(phrase_terms) > 1:
-                    # This is membership, not a global FTS relevance score. Authorization
-                    # and canonical-copy checks still precede the fixed candidate cap.
+                if phrase is not None:
                     priority = (
                         "(e.seq IN (SELECT rowid FROM evidence_fts WHERE evidence_fts MATCH ?)) "
                         "DESC,"
                     )
-                    phrase = '"' + " ".join(phrase_terms) + '"'
                     lexical_params.append(phrase)
-                lexical_params.append(remaining)
-                lexical = conn.execute(
+                lexical_params.append(limit)
+                return conn.execute(
                     "SELECT e.*,b.body AS canonical_body,"  # noqa: S608 - SQL is code-owned; all caller values are bound
                     + _COPY_VALID
                     + " AS indexed_copy"
@@ -330,7 +340,41 @@ class EvidenceRetriever:
                     + "e.observed_at DESC,e.event_id ASC LIMIT ?",
                     lexical_params,
                 ).fetchall()
-        cap_reached = bool(terms) and len(lexical) == remaining
+
+            if terms:
+                already = [row["event_id"] for row in exact]
+                lexical = fetch(" AND ".join(f'"{term}"' for term in terms), remaining, already)
+                cap_reached = len(lexical) == remaining
+                if not lexical and len(terms) > 1:
+                    # No message holds every word: take each word's newest matches, the rarest
+                    # word first with an equal share of the slots, so a rare word is not behind a
+                    # common one's many matches.
+                    frequency = {
+                        term: conn.execute(
+                            "SELECT count(*)"  # noqa: S608 - SQL is code-owned; all caller values are bound
+                            + _SOURCE_ROWS
+                            + where
+                            + f" AND {_BODY_BOUNDED} AND {_COPY_VALID} "  # noqa: S608 - fixed validation predicates, no caller SQL
+                            "AND e.seq IN (SELECT rowid FROM evidence_fts "
+                            "WHERE evidence_fts MATCH ?)",
+                            [*params, f'"{term}"'],
+                        ).fetchone()[0]
+                        for term in terms
+                    }
+                    present = sorted(
+                        (term for term in terms if frequency[term]),
+                        key=lambda term: (frequency[term], _key(term)),
+                    )
+                    for position, term in enumerate(present):
+                        quota = (remaining - len(lexical)) // (len(present) - position)
+                        if not quota:
+                            cap_reached = True
+                            break
+                        rows = fetch(
+                            f'"{term}"', quota, [*already, *(r["event_id"] for r in lexical)]
+                        )
+                        lexical.extend(rows)
+                        cap_reached |= frequency[term] > len(rows) and len(rows) == quota
         exact, rejected_exact = _checked(exact)
         lexical, rejected_lexical = _checked(lexical)
         rejected = [*rejected_exact, *rejected_lexical]

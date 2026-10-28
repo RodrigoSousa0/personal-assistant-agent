@@ -206,15 +206,16 @@ def test_query_terms_are_literal_and_unicode_late_matches_keep_spans(world: Worl
     assert "Café 東京" in excerpt.text
     assert excerpt.evidence.quote(body) == excerpt.text
     assert result.truncated
-    world.source("literal_operator", "alpha OR beta")
+    # "or" is a stop word (D4.13) and would be dropped; "not" is an FTS operator and a plain word.
+    world.source("literal_operator", "alpha NOT beta")
     world.source("near_miss", "alpha beta")
-    literal = service.search(context(), world.query("alpha OR beta"))
+    literal = service.search(context(), world.query("alpha NOT beta"))
     assert [item.evidence.source_event_id for item in literal.excerpts] == [
         EventId("event_literal_operator")
     ]
 
 
-@pytest.mark.parametrize("text", ["*** () :", " ".join(f"word{i}" for i in range(9)), "x" * 65])
+@pytest.mark.parametrize("text", ["*** () :", "x" * 65])
 def test_invalid_lexical_input_is_typed(world: World, text: str) -> None:
     with pytest.raises(PaError) as caught:
         retriever(world).search(context(), world.query(text))
@@ -688,3 +689,55 @@ def test_owner_command_text_is_never_a_search_hit_but_stays_hydratable(world: Wo
         context(), (command.event_id,), connection_ids=(CID,), cutoff=T0
     )
     assert [item.evidence.source_event_id for item in supports.excerpts] == [command.event_id]
+
+
+# --- D4.13: function words, a long question, and AND first then OR ----------------------------
+
+
+def test_function_words_do_not_have_to_occur_in_the_evidence(world: World) -> None:
+    """The lexical profile used to require every query word: "de" in the question made a message
+    without "de" unreachable."""
+    wanted = world.source("wanted", "o voo para lisboa em dezembro")
+    found = retriever(world).search(context(), world.query("o voo de lisboa"))
+    assert [e.evidence.source_event_id for e in found.excerpts] == [wanted.event_id]
+
+
+def test_a_question_of_many_words_is_searched_by_its_first_eight_content_words(
+    world: World,
+) -> None:
+    """More than eight words used to raise `invalid_input`, which failed a whole preparation for a
+    long obligation title."""
+    wanted = world.source("wanted", "book flight lisbon december christmas family trip hotel")
+    question = "please help me to book the flight to lisbon in december for christmas with family"
+    found = retriever(world).search(context(), world.query(question))
+    assert [e.evidence.source_event_id for e in found.excerpts] == [wanted.event_id]
+
+
+def test_when_no_message_holds_every_word_the_messages_holding_some_are_returned(
+    world: World,
+) -> None:
+    partial = world.source("partial", "voo para lisboa")
+    world.source("none", "reuniao de equipa")
+    found = retriever(world).search(context(), world.query("voo lisboa dezembro"))
+    assert [e.evidence.source_event_id for e in found.excerpts] == [partial.event_id]
+
+
+def test_a_message_with_every_word_is_not_pushed_out_by_partial_matches(world: World) -> None:
+    """AND first: when some message has every word the partial matches are not added."""
+    every = world.source("every", "voo lisboa dezembro")
+    world.source("partial", "voo lisboa")
+    found = retriever(world).search(context(), world.query("voo lisboa dezembro"))
+    assert [e.evidence.source_event_id for e in found.excerpts] == [every.event_id]
+
+
+def test_the_or_fallback_keeps_a_rare_word_behind_many_newer_common_word_matches(
+    world: World,
+) -> None:
+    old = world.source("old", "zebrafishneedle was agreed", observed=T0)
+    for n in range(1, 101):  # more than the 64 candidate slots
+        world.source(f"n{n:03d}", f"meeting number {n}", observed=T0 + timedelta(minutes=n))
+    found = retriever(world).search(
+        context(), world.query("zebrafishneedle meeting", cutoff=T0 + timedelta(days=1))
+    )
+    assert found.excerpts[0].evidence.source_event_id == old.event_id
+    assert found.truncated
