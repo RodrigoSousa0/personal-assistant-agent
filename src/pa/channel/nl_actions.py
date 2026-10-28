@@ -103,6 +103,7 @@ RECENT_REPLIES = 3  # earlier replies of John's read for "that task"
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 _OBLIGATION_ID = re.compile(r"\bobl_[A-Za-z0-9_-]{1,100}\b")
 _WORD = re.compile(r"[^\W_]{3,40}")
+_WORD_ANY = re.compile(r"\w+")  # "it" is two letters
 _TOKEN = re.compile(r"\w{3,80}")  # a connection ID keeps its underscores
 _MORNING_HOURS = range(7, 13)  # a bare "10" for a reminder is read as 10:00
 
@@ -117,8 +118,10 @@ class NlReply:
     """What John says back, and what the reply is built from.
 
     `log_text` is what the conversation log keeps when it must differ from what is sent: an
-    approval request carries a one-use nonce, which is sent to the owner and kept nowhere else
-    in readable form. `cited` names the obligations the reply is about (`obligation:<id>`), so
+    approval request carries a one-use nonce. It travels in the `notify_owner` payload that the
+    outbox redacts once the notice is settled, and in the supervisor's undelivered memory until
+    it is delivered; it is never in the conversation log, the plan, the cited set, the logs or
+    the model's context. `cited` names the obligations the reply is about (`obligation:<id>`), so
     "mark that as done" can find the task John just spoke of, and so the reply goes when the
     obligation's source is erased."""
 
@@ -473,7 +476,13 @@ class NlActions:
                 else f" Mark it done with /done {oid} when it is finished."
             )
         elif result.executed:
-            hint = f" {_undo(language)}"
+            # Dismiss and done cannot be taken back, so no undo is promised; /tasks shows the
+            # state as it is now.
+            hint = (
+                " /tasks mostra o estado atual."
+                if language == "pt"
+                else " /tasks shows the new state."
+            )
         outcome = "decided" if result.executed else "unchanged"
         return NlReply(f"{result.reply}{about}{hint}", outcome, (f"obligation:{oid}",))
 
@@ -490,9 +499,11 @@ class NlActions:
         """Resolve the message's target to one obligation of this owner, or the question to ask.
 
         Order: an ID typed in the message (checked against the owner's own, whatever its state:
-        the command then says why it cannot act), an ordinal against the last listing, the
-        words of a title, the task John's last replies named, and the single candidate. Words
-        that match nothing never fall back to a guess."""
+        the command then says why it cannot act), an ordinal against the last listing (when
+        title words are given too, both must name the same task), the words of a title, the one
+        task John's last replies named, and the single candidate when the message points at it
+        ("that", "it", "esse"). Several named tasks, or a lone candidate nobody pointed at, are a
+        question: accept, dismiss and done have no undo, so nothing is guessed."""
         everything = self._obligations.list_obligations(ctx)
         by_id = {o.obligation_id: o for o in everything}
         typed = _OBLIGATION_ID.search(turn.text)
@@ -507,6 +518,10 @@ class NlActions:
         candidates = [o for o in everything if o.state in wanted]
         if not candidates:
             return _Pick(None, NlReply(_t("no_candidates", language), "no_candidates"))
+        words = {w for w in _WORD.findall(fold(intent.target_text or "")) if w not in _FILLER}
+        hits = (
+            [o for o in candidates if words <= set(_WORD.findall(fold(o.title)))] if words else []
+        )
         if intent.ordinal is not None:
             listing = self._listing.recall(ctx.owner_id, now)
             ids = (
@@ -516,24 +531,27 @@ class NlActions:
                 if wanted == {ObligationState.PROPOSED}
                 else listing.open_ids
             )
+            chosen = None
             if 1 <= intent.ordinal <= len(ids) and ObligationId(ids[intent.ordinal - 1]) in by_id:
                 chosen = by_id[ObligationId(ids[intent.ordinal - 1])]
-                if chosen in candidates:
-                    return _Pick(chosen)
-            return _Pick(None, self._which(candidates, kind, language))
-        if intent.target_text:
-            words = {w for w in _WORD.findall(fold(intent.target_text)) if w not in _FILLER}
-            if words:
-                hits = [o for o in candidates if words <= set(_WORD.findall(fold(o.title)))]
-                if len(hits) == 1:
-                    return _Pick(hits[0])
-                return _Pick(None, self._which(hits or candidates, kind, language))
-        named = _last_named(recent)
-        for ref in named:
-            hit = next((o for o in candidates if o.obligation_id == ref), None)
-            if hit is not None:
-                return _Pick(hit)
-        if len(candidates) == 1:
+            if chosen is None or chosen not in candidates:
+                return _Pick(None, self._which(candidates, kind, language))
+            if words and chosen not in hits:
+                # The ordinal and the title words point at different tasks: the owner is asked.
+                return _Pick(None, self._which([chosen, *hits], kind, language))
+            return _Pick(chosen)
+        if words:
+            if len(hits) == 1:
+                return _Pick(hits[0])
+            return _Pick(None, self._which(hits or candidates, kind, language))
+        cited = set(_last_named(recent))
+        named = [c for c in candidates if c.obligation_id in cited]
+        if len(named) == 1:
+            return _Pick(named[0])
+        if len(named) > 1:
+            # John's last replies cited several open tasks: "it" could be any of them.
+            return _Pick(None, self._which(named, kind, language))
+        if len(candidates) == 1 and _points_at_it(turn.text):
             return _Pick(candidates[0])
         return _Pick(None, self._which(candidates, kind, language))
 
@@ -782,7 +800,10 @@ _FILLER = frozenset(
     {
         "the", "that", "this", "those", "task", "tasks", "one", "ones", "thing", "item",
         "reminder", "event", "meeting", "its", "for", "and", "with", "from", "about", "please",
-        "john", "tarefa", "tarefas", "esse", "essa", "isso", "este", "esta", "isto", "aquela",
+        "john", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+        "ninth", "last", "number", "primeiro", "primeira", "segundo", "segunda", "terceiro",
+        "terceira", "quarto", "quinto", "sexto", "setimo", "oitavo", "nono", "ultimo", "ultima",
+        "numero", "tarefa", "tarefas", "esse", "essa", "isso", "este", "esta", "isto", "aquela",
         "aquele", "lembrete", "reuniao", "evento", "para", "com", "pelo", "pela", "dos", "das",
         "uma", "uns",
     }
@@ -798,6 +819,18 @@ def _is_past(resolved: ResolvedTime, sent_at: datetime) -> bool:
     if resolved.start_day is not None:
         return resolved.start_day < sent_at.astimezone(_BRUSSELS).date()
     return False
+
+
+# Words that point at one thing already in view; a bare "dismiss the task" does not.
+_POINTERS = frozenset(
+    {"that", "it", "this", "those", "esse", "essa", "isso", "este", "esta", "isto", "aquele",
+     "aquela", "aquilo"}
+)  # fmt: skip
+
+
+def _points_at_it(text: str) -> bool:
+    """Whether the message has a demonstrative, so that its one candidate can be the referent."""
+    return any(word in _POINTERS for word in _WORD_ANY.findall(fold(text)))
 
 
 def _last_named(recent: Sequence[Exchange]) -> list[str]:

@@ -33,6 +33,8 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
@@ -187,6 +189,87 @@ def needs_intent(text: str) -> bool:
 
 # --- validation ---------------------------------------------------------------------------------
 
+# The words that agree with a label. Text fields must be phrases of the message, but the labels
+# (`decision`, `ordinal`, the intent itself) are the 4B model's own words: a model that says
+# "accept" for "dismiss alpha", or a stray ordinal, would act on the wrong task, and accept and
+# dismiss cannot be undone. Each label that changes something therefore needs a word in the
+# owner's own message that agrees with it; otherwise code asks and changes nothing. Folded
+# (casefolded, accents removed), English and Portuguese. Over-asking is cheap; a wrong change is
+# not. A cue directly after a negation ("do not dismiss") does not count.
+_ACCEPT_CUES = frozenset(
+    {"accept", "accepts", "keep", "aceita", "aceitar", "aceito", "aceite", "guarda", "guardar"}
+)  # fmt: skip
+_DISMISS_CUES = frozenset(
+    {
+        "dismiss", "ignore", "drop", "reject", "decline", "discard", "skip",
+        "descarta", "descartar", "ignora", "ignorar", "rejeita", "rejeitar", "recusa", "recusar",
+    }
+)  # fmt: skip
+_DONE_CUES = frozenset(
+    {
+        "done", "finished", "finish", "complete", "completed",
+        "feito", "feita", "terminei", "acabei", "concluido", "concluida", "concluir", "conclui",
+        "completei",
+    }
+)  # fmt: skip
+_CORRECT_CUES = frozenset(
+    {
+        "actually", "correction", "wrong", "incorrect", "mistake", "mistaken", "instead",
+        "corrige", "corrigir", "correcao", "errado", "errada", "erro",
+    }
+)  # fmt: skip
+_CORRECT_PHRASES = (r"\bnot\b.*\bbut\b", r"\bnao\b.*\bmas\b", r"\bna verdade\b")
+_PAUSE_CUES = frozenset(
+    {"pause", "stop", "suspend", "pausa", "pausar", "suspende", "suspender"}
+)  # fmt: skip
+_RESUME_CUES = frozenset(
+    {"resume", "unpause", "restart", "continue", "retoma", "retomar", "continua", "continuar"}
+)  # fmt: skip
+# "t" is what "don't" and "didn't" leave once punctuation is gone.
+_NEGATORS = frozenset({"not", "t", "never", "nao", "nunca", "nem"})
+# An ordinal is kept only if the message says that number: a word, a digit or "2nd" / "2o".
+# ("last" has no number, so it never keeps an ordinal; the owner is asked.)
+_ORDINAL_WORDS: dict[int, frozenset[str]] = {
+    1: frozenset({"first", "primeiro", "primeira"}),
+    2: frozenset({"second", "segundo", "segunda"}),
+    3: frozenset({"third", "terceiro", "terceira"}),
+    4: frozenset({"fourth", "quarto"}),
+    5: frozenset({"fifth", "quinto"}),
+    6: frozenset({"sixth", "sexto"}),
+    7: frozenset({"seventh", "setimo"}),
+    8: frozenset({"eighth", "oitavo"}),
+    9: frozenset({"ninth", "nono"}),
+}
+
+
+def _message_words(message: str) -> list[str]:
+    """The folded words of the message; NFKC first so "1º" and fullwidth letters match."""
+    return _WORD.findall(fold(unicodedata.normalize("NFKC", message)))
+
+
+def _has_cue(words: Sequence[str], cues: frozenset[str]) -> bool:
+    return any(
+        word in cues and not (i > 0 and words[i - 1] in _NEGATORS) for i, word in enumerate(words)
+    )
+
+
+def _has_correction_cue(words: Sequence[str]) -> bool:
+    if _has_cue(words, _CORRECT_CUES) or list(words[:1]) in (["correct"], ["corrige"]):
+        return True
+    joined = " ".join(words)
+    return any(re.search(pattern, joined) for pattern in _CORRECT_PHRASES)
+
+
+def _checked_ordinal(ordinal: int | None, words: Sequence[str]) -> int | None:
+    """`ordinal` when the message names that number, else None (the model made it up)."""
+    if ordinal is None:
+        return None
+    spelled = _ORDINAL_WORDS.get(ordinal, frozenset())
+    suffixed = re.compile(rf"{ordinal}(st|nd|rd|th|o|a)")
+    if any(w in spelled or w == str(ordinal) or suffixed.fullmatch(w) for w in words):
+        return ordinal
+    return None
+
 
 def _verbatim(value: str | None, message: str) -> str | None:
     """`value` cleaned, when it is a phrase of `message` (compared folded); else None."""
@@ -221,8 +304,11 @@ def validate_intent(raw: OwnerIntent, message: str) -> ValidIntent | Clarify:
     """Turn the model's record into a `ValidIntent`, or say what to ask.
 
     A text field that is not a phrase of the owner's message is dropped, and a field the intent
-    needs that is then missing is a question to the owner, not a guess. `question` and
-    `unsupported` need nothing. A message the model itself calls ambiguous is never acted on."""
+    needs that is then missing is a question to the owner, not a guess. The labels are checked
+    too: a decision, an ordinal or an intent that changes something needs a word of the message
+    that agrees with it (see the cue lists), else the owner is asked and nothing changes.
+    `question` and `unsupported` need nothing. A message the model itself calls ambiguous is
+    never acted on."""
     label = raw.intent
     if label in {IntentLabel.QUESTION, IntentLabel.UNSUPPORTED}:
         return ValidIntent(label)
@@ -233,7 +319,8 @@ def validate_intent(raw: OwnerIntent, message: str) -> ValidIntent | Clarify:
     day_text = _verbatim(raw.day_text, message)
     target = _verbatim(raw.target_text, message)
     title = _verbatim(raw.title, message)
-    ordinal = raw.ordinal
+    words = _message_words(message)
+    ordinal = _checked_ordinal(raw.ordinal, words)
     match label:
         case IntentLabel.CREATE_TASK:
             if title is None:
@@ -243,14 +330,30 @@ def validate_intent(raw: OwnerIntent, message: str) -> ValidIntent | Clarify:
                 return Clarify.NEED_WHEN
             return ValidIntent(label, title=title, when_text=when_text, day_text=day_text)
         case IntentLabel.DECIDE_TASK:
-            if raw.decision is None:
+            own, other = (
+                (_ACCEPT_CUES, _DISMISS_CUES)
+                if raw.decision == "accept"
+                else (_DISMISS_CUES, _ACCEPT_CUES)
+            )
+            if raw.decision is None or not _has_cue(words, own) or _has_cue(words, other):
                 return Clarify.NEED_DECISION
             return ValidIntent(label, decision=raw.decision, target_text=target, ordinal=ordinal)
         case IntentLabel.COMPLETE_TASK:
+            if not _has_cue(words, _DONE_CUES):
+                return Clarify.UNCLEAR
             return ValidIntent(label, target_text=target, ordinal=ordinal)
         case IntentLabel.CORRECT:
+            if not _has_correction_cue(words):
+                return Clarify.UNCLEAR
             return ValidIntent(label)
         case IntentLabel.PAUSE | IntentLabel.RESUME:
+            own, other = (
+                (_PAUSE_CUES, _RESUME_CUES)
+                if label is IntentLabel.PAUSE
+                else (_RESUME_CUES, _PAUSE_CUES)
+            )
+            if not _has_cue(words, own) or _has_cue(words, other):
+                return Clarify.UNCLEAR
             if target is None:
                 return Clarify.NEED_SOURCE
             return ValidIntent(label, target_text=target)

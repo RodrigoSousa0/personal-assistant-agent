@@ -536,7 +536,8 @@ class _Composed:
     cited: tuple[str, ...]
     plan: dict[str, object]
     # What is sent when it differs from what the conversation keeps: an approval request carries
-    # a one-use nonce that is sent to the owner and never stored in the log (D4.12).
+    # a one-use nonce. It travels in the notify_owner payload (outbox.py redacts it once settled)
+    # and in `_undelivered` until delivered; never in the log, plan, cited set or model context.
     send_text: str | None = None
 
 
@@ -1231,6 +1232,11 @@ class Supervisor:
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
+        elif outcome is None:
+            # Nothing was sent from here (inactive control connection, a held or already settled
+            # action, a refused proposal). Not a success: a lost approval line must show in
+            # /status. It is not retried; the owner can ask again.
+            self.health.fail("ask_delivery", "an answer was not sent")
         else:
             self._undelivered.pop(message_id, None)
             self.health.clear("ask_delivery")

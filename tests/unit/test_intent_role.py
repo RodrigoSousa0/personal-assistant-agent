@@ -337,3 +337,136 @@ def test_nothing_in_the_module_logs() -> None:
 
     source = Path(intent.__file__).read_text(encoding="utf-8")
     assert "logging" not in source and "print(" not in source
+
+
+# --- review fixes (S1): labels must agree with the owner's own words ------------------------------
+#
+# Text fields are phrases of the message, but decision, ordinal and the label come from the 4B
+# model. Accept and dismiss cannot be undone, so a label with no agreeing word is a question.
+
+
+@pytest.mark.parametrize(
+    ("message", "decision"),
+    [
+        ("dismiss alpha", "accept"),  # the model flipped the decision
+        ("accept alpha", "dismiss"),
+        ("descarta a tarefa alfa", "accept"),
+        ("aceita a tarefa alfa", "dismiss"),
+        ("handle alpha", "accept"),  # no cue at all
+        ("lida com a tarefa alfa", "dismiss"),
+        ("accept alpha and dismiss beta", "accept"),  # both cues: which one?
+        ("do not dismiss alpha", "dismiss"),  # a negated cue is not a cue
+        ("don't accept alpha", "accept"),
+        ("nao aceites a tarefa alfa", "accept"),
+    ],
+)
+def test_a_decision_the_message_does_not_say_is_asked_not_acted_on(
+    message: str, decision: str
+) -> None:
+    checked = validate_intent(raw(intent="decide_task", decision=decision), message)
+    assert checked is Clarify.NEED_DECISION
+
+
+@pytest.mark.parametrize(
+    ("message", "decision"),
+    [
+        ("dismiss alpha", "dismiss"),
+        ("Please ignore that one", "dismiss"),
+        ("descarta a tarefa alfa", "dismiss"),
+        ("accept that task", "accept"),
+        ("aceita essa tarefa", "accept"),
+        ("keep the dinner one", "accept"),
+    ],
+)
+def test_a_decision_with_its_own_word_in_the_message_passes(message: str, decision: str) -> None:
+    checked = validate_intent(raw(intent="decide_task", decision=decision), message)
+    assert isinstance(checked, ValidIntent) and checked.decision == decision
+
+
+@pytest.mark.parametrize(
+    ("message", "ordinal", "kept"),
+    [
+        ("dismiss alpha", 2, None),  # a stray ordinal is dropped, the title words stay
+        ("dismiss the first one", 2, None),  # the message says a different number
+        ("dismiss the second one", 2, 2),
+        ("dismiss the 2nd one", 2, 2),
+        ("dismiss #2", 2, 2),
+        ("dismiss number 3", 3, 3),
+        ("descarta a primeira", 1, 1),
+        ("descarta o 1º", 1, 1),
+        ("descarta a terceira tarefa", 3, 3),
+        ("dismiss the last one", 3, None),  # "last" names no number: the owner is asked later
+    ],
+)
+def test_an_ordinal_is_kept_only_when_the_message_says_that_number(
+    message: str, ordinal: int, kept: int | None
+) -> None:
+    checked = validate_intent(
+        raw(intent="decide_task", decision="dismiss", ordinal=ordinal, target_text="alpha"),
+        message,
+    )
+    assert isinstance(checked, ValidIntent) and checked.ordinal == kept
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["hello John, the report", "send the report to Ana", "ver o relatorio", "not done yet"],
+)
+def test_complete_task_without_a_done_word_is_a_question_and_changes_nothing(
+    message: str,
+) -> None:
+    assert validate_intent(raw(intent="complete_task", ordinal=1), message) is Clarify.UNCLEAR
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["mark the report as done", "I finished the report", "terminei o relatório", "feito"],
+)
+def test_complete_task_with_a_done_word_passes(message: str) -> None:
+    assert isinstance(validate_intent(raw(intent="complete_task"), message), ValidIntent)
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["my dentist is on the 3rd", "what is on tomorrow", "isso esta certo", "that is correct"],
+)
+def test_a_correction_without_a_correction_word_is_a_question(message: str) -> None:
+    assert validate_intent(raw(intent="correct"), message) is Clarify.UNCLEAR
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "actually the dentist is on the 5th",
+        "that is wrong, it is on the 5th",
+        "the dentist is on the 5th not the 3rd but the 5th",
+        "na verdade o dentista e dia 5",
+        "corrige: o dentista e dia 5",
+        "correct: the dentist is on the 5th",
+    ],
+)
+def test_a_correction_with_a_correction_word_passes(message: str) -> None:
+    assert isinstance(validate_intent(raw(intent="correct"), message), ValidIntent)
+
+
+@pytest.mark.parametrize(
+    ("label", "message"),
+    [
+        ("pause", "look at the calendar"),
+        ("pause", "resume the calendar"),  # the opposite word
+        ("resume", "pause the calendar"),
+        ("resume", "the calendar please"),
+    ],
+)
+def test_pause_and_resume_need_their_own_word(label: str, message: str) -> None:
+    assert validate_intent(raw(intent=label, target_text="calendar"), message) is Clarify.UNCLEAR
+
+
+@pytest.mark.parametrize(
+    ("label", "message"),
+    [("pause", "stop reading my calendar"), ("resume", "retoma o calendario")],
+)
+def test_pause_and_resume_with_their_word_pass(label: str, message: str) -> None:
+    word = "calendar" if "calendar" in message and "calendario" not in message else "calendario"
+    checked = validate_intent(raw(intent=label, target_text=word), message)
+    assert isinstance(checked, ValidIntent) and checked.label.value == label

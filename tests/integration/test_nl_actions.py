@@ -1472,3 +1472,225 @@ async def test_help_lists_done_and_the_plain_language_examples(prepared: Prepare
         (help_text,) = await say(world, "/help")
     assert "/done <id>" in help_text and "remind me to call the dentist" in help_text
     await world.close()
+
+
+# ------------------------------------------------------------------------------------------------
+# Part 3: review fixes. Accept, dismiss and done have no undo, so nothing is guessed.
+# ------------------------------------------------------------------------------------------------
+
+
+def exchange_citing(rig: Rig, *ids: str) -> Any:
+    """John's earlier reply to the owner's question, citing these obligations."""
+    from pa.memory.conversation import Exchange
+
+    return Exchange(
+        rig.turn("what is due Friday?"),
+        Turn(
+            seq=900 + rig.seq,
+            session_id="session_1",
+            role="assistant",
+            text="Those are due Friday.",
+            created_at=T0,
+            cited=tuple(f"obligation:{i}" for i in ids),
+        ),
+    )
+
+
+def lone_open(rig: Rig) -> str:
+    """The one open task the world already holds (a travel task), so that "done" has a single
+    candidate; the test fails loudly if the world changes."""
+    from pa.obligations.service import COMPLETABLE_STATES
+
+    (only,) = [
+        o
+        for o in ObligationService(rig.w.store).list_obligations(owner_ctx())
+        if o.state in COMPLETABLE_STATES
+    ]
+    return only.obligation_id
+
+
+def run_after(rig: Rig, text: str, intent: ValidIntent, *recent: Any) -> Any:
+    return rig.nl.execute(owner_ctx(), rig.turn(text), intent, list(recent))
+
+
+def test_an_ordinal_and_title_words_that_name_different_tasks_ask_which(rig: Rig) -> None:
+    first = proposed(rig, 1, "Dinner invitation one")
+    second = proposed(rig, 2, "Dinner invitation two")
+    rig.listing.remember(OWNER, TaskListing(rig.w.clock.now(), (), (first, second)))
+
+    # "dismiss invitation two" with a stray ordinal 1: the ordinal used to win silently.
+    reply = rig.run(
+        "dismiss invitation two", decide("dismiss", ordinal=1, target_text="invitation two")
+    )
+
+    assert reply.outcome == "which" and first in reply.text and second in reply.text
+    assert rig.obligation(first).state is rig.obligation(second).state is ObligationState.PROPOSED
+
+
+def test_an_ordinal_and_title_words_that_agree_pick_that_task(rig: Rig) -> None:
+    first = proposed(rig, 1, "Dinner invitation one")
+    second = proposed(rig, 2, "Dinner invitation two")
+    rig.listing.remember(OWNER, TaskListing(rig.w.clock.now(), (), (first, second)))
+    rig.run(
+        "dismiss the second invitation two",
+        decide("dismiss", ordinal=2, target_text="invitation two"),
+    )
+    assert rig.obligation(second).state is ObligationState.CANCELLED
+    assert rig.obligation(first).state is ObligationState.PROPOSED
+
+
+def test_ordinal_words_in_the_target_text_do_not_count_as_title_words(rig: Rig) -> None:
+    first = proposed(rig, 1, "Dinner invitation one")
+    second = proposed(rig, 2, "Dinner invitation two")
+    rig.listing.remember(OWNER, TaskListing(rig.w.clock.now(), (), (first, second)))
+    rig.run("accept the second one", decide("accept", ordinal=2, target_text="the second one"))
+    assert rig.obligation(second).state is ObligationState.ACTIVE
+    assert rig.obligation(first).state is ObligationState.PROPOSED
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [("accept it", "accept"), ("mark it done", "done")],
+)
+def test_a_reply_that_cited_several_tasks_does_not_make_it_the_first_of_them(
+    rig: Rig, text: str, label: str
+) -> None:
+    make = proposed if label == "accept" else active
+    a = make(rig, 1, "Alpha")
+    b = make(rig, 2, "Beta")
+    intent = decide("accept") if label == "accept" else done()
+
+    reply = run_after(rig, text, intent, exchange_citing(rig, a, b))
+
+    assert reply.outcome == "which" and a in reply.text and b in reply.text
+    untouched = ObligationState.PROPOSED if label == "accept" else ObligationState.ACTIVE
+    assert rig.obligation(a).state is rig.obligation(b).state is untouched
+
+
+def test_one_open_task_among_those_johns_reply_cited_is_the_referent(rig: Rig) -> None:
+    open_one = active(rig, 1, "Alpha")
+    closed = seed_obligation(rig.w, 2, "Beta", day(T0.date()), state=ObligationState.CLOSED)
+    other = active(rig, 3, "Gamma")  # open, but John did not speak of it
+
+    reply = run_after(rig, "mark it done", done(), exchange_citing(rig, open_one, closed))
+
+    assert reply.outcome == "decided"
+    assert rig.obligation(open_one).state is ObligationState.CLOSED
+    assert rig.obligation(other).state is ObligationState.ACTIVE
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("dismiss the task", decide("dismiss")),
+        ("accept", decide("accept")),
+        ("aceita a tarefa", decide("accept")),
+        ("the task is done", done()),
+        ("terminei", done()),
+    ],
+)
+def test_a_lone_candidate_nobody_pointed_at_is_asked_about_not_acted_on(
+    rig: Rig, text: str, intent: ValidIntent
+) -> None:
+    finishing = intent.label is IntentLabel.COMPLETE_TASK
+    only = lone_open(rig) if finishing else proposed(rig, 1, "Alpha")
+    reply = rig.run(text, intent)
+    assert reply.outcome == "which" and only in reply.text
+    assert rig.obligation(only).state is (
+        ObligationState.ACTIVE if finishing else ObligationState.PROPOSED
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "intent", "after"),
+    [
+        ("dismiss it", decide("dismiss"), ObligationState.CANCELLED),
+        ("aceita essa tarefa", decide("accept"), ObligationState.ACTIVE),
+        ("aceita isso", decide("accept"), ObligationState.ACTIVE),
+    ],
+)
+def test_a_lone_candidate_the_message_points_at_is_the_referent(
+    rig: Rig, text: str, intent: ValidIntent, after: ObligationState
+) -> None:
+    only = proposed(rig, 1, "Alpha")
+    rig.run(text, intent)
+    assert rig.obligation(only).state is after
+
+
+def test_it_is_done_closes_the_lone_active_task(rig: Rig) -> None:
+    only = lone_open(rig)
+    rig.run("it is done", done())
+    assert rig.obligation(only).state is ObligationState.CLOSED
+
+
+@pytest.mark.parametrize(
+    ("text", "intent", "mid"),
+    [
+        ("dismiss that task", decide("dismiss"), "proposed"),
+        ("that task is done", done(), "active"),
+        ("descarta essa tarefa", decide("dismiss"), "proposed"),
+        ("essa tarefa esta feita", done(), "active"),
+    ],
+)
+def test_the_reply_after_dismiss_and_done_points_at_tasks_and_promises_no_undo(
+    rig: Rig, text: str, intent: ValidIntent, mid: str
+) -> None:
+    if mid == "proposed":
+        proposed(rig, 1, "Alpha")
+    else:
+        lone_open(rig)
+    reply = rig.run(text, intent)
+    assert reply.outcome == "decided"
+    assert "/tasks" in reply.text
+    assert "/correct" not in reply.text and "take it back" not in reply.text.lower()
+
+
+async def test_a_model_that_flips_the_decision_cannot_dismiss_the_wrong_way(
+    prepared: Prepared,
+) -> None:
+    # The owner says dismiss; the 4B model answers accept. Code finds no accept word, so John
+    # asks and the invitation stays proposed (an accepted extracted task cannot be dismissed).
+    mind = Mind(lambda text: rec(intent="decide_task", decision="accept", target_text="alpha"))
+    chat = chat_world(prepared, mind)
+    world = chat.world
+    seed_invitations(world, ["Alpha dinner"])
+    async with running(world.supervisor):
+        (asked,) = await say(world, "dismiss alpha")
+    assert asked.startswith("Do you want to accept it or dismiss it?")
+    assert {r[1] for r in obligation_rows(world)} == {"proposed"}
+    await world.close()
+
+
+async def test_a_hallucinated_correction_or_done_changes_nothing(prepared: Prepared) -> None:
+    mind = Mind(lambda text: rec(intent="correct" if "dinner" in text else "complete_task"))
+    chat = chat_world(prepared, mind)
+    world = chat.world
+    seed_invitations(world, ["Alpha dinner"])
+    # A correction would write this fact, and a closed task its own owner-command event.
+    changes = (
+        "SELECT (SELECT COUNT(*) FROM fact_slots WHERE predicate = 'preference.owner_correction'),"
+        " (SELECT COUNT(*) FROM source_events WHERE provider_id LIKE 'owner_command:task:%')"
+    )
+    before = world.query(changes)
+    async with running(world.supervisor):
+        (first,) = await say(world, "remind me about the dinner")
+        (second,) = await say(world, "move the report")
+    assert first.startswith("I'm not sure what you want me to do")
+    assert second.startswith("I'm not sure what you want me to do")
+    assert world.query(changes) == before == [(0, 0)]
+    assert {r[1] for r in obligation_rows(world)} == {"proposed"}
+    await world.close()
+
+
+async def test_a_delivery_that_returns_nothing_is_a_failed_delivery_in_the_health_lines(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pa.ops.runtime.deliver_owner_answer", lambda *a, **k: None)
+    chat = chat_world(prepared, Mind())
+    world = chat.world
+    async with running(world.supervisor) as sup:
+        world.say("who is my dentist?")
+        await settle(world, lambda: sup.health.failing("ask_delivery"))
+        assert sup.health.failing("ask_delivery")
+        assert any("ask_delivery: failing" in line for line in sup.health.status_lines())
+    await world.close()

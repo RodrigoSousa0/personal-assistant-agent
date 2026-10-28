@@ -319,6 +319,12 @@ Keep the window open; Ctrl-C stops it cleanly. Then, in your Telegram chat with 
      If John is unsure what you meant it asks one short question and changes nothing. A message
      from anyone else, a forwarded or edited message, or text inside an email or a calendar title
      never starts any of this.
+   - Accept, dismiss and done cannot be taken back; John's reply says so by pointing at `/tasks`
+     for the new state. It acts on a lone candidate only when you point at it ("that task",
+     "it"), and it asks when its last reply named several tasks.
+   - The titles of tasks you create this way are kept in the task and in its owner-command
+     event. `/forget chat` does not erase them; use the erase path in `docs/operations.md`
+     ("Erasure and forget") for that.
 
 When a message becomes a task the assistant sends you one short notice: the kind, the due day
 (or "due date unclear"), the task ID and `/why <id>`. It never repeats what the message said, so

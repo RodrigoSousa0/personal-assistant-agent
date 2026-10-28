@@ -1617,6 +1617,14 @@ and 120 s, shared with the answer if the message turns out to be a question).
   nonce (the nonce is shown once; a repeat of the same message says it is already prepared and
   how to `/deny` it). There is no capability to create an event, to message anyone or to pay, so
   those requests are answered "I can't do that from chat yet".
+- **Labels are checked against the owner's words.** The model's `decision`, `ordinal` and
+  intent are not trusted on their own: accept or dismiss needs an accept or dismiss word that
+  agrees (not negated, no opposite one), an ordinal is kept only if the message says that number,
+  done, a correction, pause and resume need their own words (English and Portuguese lists in
+  `agents/intent.py`). Without them John asks one question and changes nothing. An ordinal and
+  title words that name different tasks, or several tasks named by John's last replies, are a
+  question listing the IDs; a lone candidate is acted on only if the message says "that", "it",
+  "esse" or the like. After dismiss and done the reply points at `/tasks` and promises no undo.
 - **Agreeing is not approving.** "yes", "ok do it", "yes please", "sim, faz isso" and the like are
   the router's AMBIGUOUS refusal, which says to send the exact `/approve` line. "approve ..."
   and "deny ..." in other words get the fixed refusal and never reach a model.
