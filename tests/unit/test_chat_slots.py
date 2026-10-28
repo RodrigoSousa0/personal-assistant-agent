@@ -12,6 +12,7 @@ from pa.agents.chat_slots import (
     slot_fields,
     tool_for_skill,
 )
+from pa.agents.tool_slots import checked_phrase
 from pa.core.models import CapabilityId
 
 
@@ -73,3 +74,41 @@ def test_the_catalog_offers_only_what_it_was_given_and_unknown_names_add_no_cues
     assert catalog.cues == CHAT_TOOLS["task-list"].cues
     assert not ToolCatalog(())
     assert ToolCatalog(()).cues == frozenset()
+
+
+# --- a slot phrase must be words of the owner's message (N5) --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("d", "add dentist Friday at 3pm"),  # a one-letter fragment
+        ("a", "add a meeting"),  # one letter, even though it is a whole word
+        ("dent", "add dentist Friday at 3pm"),  # inside a word
+        ("day at", "add dentist Friday at 3pm"),  # starts and ends inside words
+        ("tist fri", "add dentist Friday at 3pm"),
+        ("3p", "add dentist Friday at 3pm"),
+        ("", "add dentist"),
+        (None, "add dentist"),
+    ],
+)
+def test_a_fragment_of_a_word_or_one_letter_is_not_a_phrase_of_the_message(
+    value: str | None, message: str
+) -> None:
+    assert checked_phrase(value, message) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "message", "expected"),
+    [
+        ("dentist", "add dentist Friday at 3pm", "dentist"),
+        ("Friday at 3pm", "add dentist friday at 3pm", "Friday at 3pm"),
+        ("amanhã às 15h", "marca dentista amanha as 15h", "amanhã às 15h"),
+        ("lunch, with Ana", "put lunch with Ana tomorrow", "lunch, with Ana"),
+        ("3pm", "move my 3pm to 4pm", "3pm"),
+    ],
+)
+def test_whole_words_of_the_message_are_kept_even_with_other_case_accents_and_punctuation(
+    value: str, message: str, expected: str
+) -> None:
+    assert checked_phrase(value, message) == expected

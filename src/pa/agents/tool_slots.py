@@ -120,13 +120,19 @@ def estimate_request(prompt: str, slots: type[Record]) -> int:
     return size + _FRAMING_BYTES + _ENVELOPE_ALLOWANCE
 
 
+MIN_PHRASE_CHARS = 2
+
+
 def checked_phrase(value: str | None, message: str, limit: int = 120) -> str | None:
-    """`value` cleaned, when it is a phrase of `message` (compared folded); else None."""
+    """`value` cleaned, when it is a phrase of `message` (compared folded); else None.
+
+    A phrase is whole words of the message, at least two characters: "d" or "dent" is not a phrase
+    of "add dentist Friday", so a slot cannot be a fragment the model picked to slip through."""
     if value is None:
         return None
     cleaned = clean_text(value, limit)
     folded = fold(cleaned)
-    if not folded or folded not in fold(message):
+    if len(folded) < MIN_PHRASE_CHARS or f" {folded} " not in f" {fold(message)} ":
         return None
     return cleaned
 
