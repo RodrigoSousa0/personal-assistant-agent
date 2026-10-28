@@ -65,14 +65,10 @@ from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.agents.ask import (
     AskOutcome,
-    AskReply,
     AskService,
-    ChatTurn,
     OwnerFact,
-    ProfileLine,
     extract_owner_facts,
     owner_statements,
-    render_reply,
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.runtime import recover_interrupted_specialist_claims
@@ -109,7 +105,9 @@ from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
 from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange, Turn
 from pa.memory.dense import EmbedReport
+from pa.memory.memory_index import MemoryIndex
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.ask_compose import answer_question, recent_exchanges
 from pa.ops.backup import create_backup, instance_lock, list_backups
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import (
@@ -195,9 +193,6 @@ ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
 ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
 ASK_MAX_ATTEMPTS = 2  # unexpected failures of one question before it gets the fixed reply
-ASK_RECENT_TURNS = 3
-ASK_RELATED_TURNS = 3
-ASK_PROFILE_LINES = 12
 ASK_RETRY_DELAY = timedelta(seconds=15)  # before the first retry; it grows with each try
 ASK_DELIVERY_TRIES = 3  # passes that retry an answer the gateway provably did not send
 TYPING_PERIOD_S = 4.0  # Telegram shows "typing..." for about five seconds per action
@@ -573,47 +568,6 @@ class _Composed:
     send_text: str | None = None
 
 
-def _dedupe(refs: Sequence[str]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(refs))
-
-
-def _plan(reply: AskReply) -> dict[str, object]:
-    return {
-        "outcome": reply.outcome.value,
-        "model_calls": reply.model_calls,
-        "active_ms": reply.active_ms,
-        "evidence": reply.evidence_count,
-    }
-
-
-# A reply is shown to the model again as "John, earlier reply (not evidence)" only when it was a
-# real answer; a fixed refusal, a budget message or an acknowledgement is not worth the tokens.
-_REPLAYED_OUTCOMES = frozenset({AskOutcome.ANSWERED.value, AskOutcome.ABSTAINED.value})
-
-
-def _chat_turns(
-    log: ConversationLog, ctx: TrustedContext, found: Sequence[Exchange]
-) -> list[ChatTurn]:
-    out: list[ChatTurn] = []
-    for exchange in found:
-        owner, reply = exchange.owner, exchange.reply
-        out.append(
-            ChatTurn(
-                "owner",
-                owner.text,
-                owner.created_at,
-                None if owner.event_id is None else f"event:{owner.event_id}",
-            )
-        )
-        if (
-            reply is not None
-            and (reply.plan or {}).get("outcome") in _REPLAYED_OUTCOMES
-            and log.live_cited(ctx, reply.cited)
-        ):
-            out.append(ChatTurn("assistant", reply.text, reply.created_at))
-    return out
-
-
 class Supervisor:
     """`pa run`. Build it inside the running event loop (it creates anyio events), then
     `await run()`."""
@@ -648,6 +602,7 @@ class Supervisor:
         self._index: ChunkIndex | None = None
         self._prepare: PrepareDeps | None = None
         self._prepare_state = PrepareState()
+        self._memory_epoch: int | None = None  # the context epoch the memory index matches
         self._prepare_failures = 0
         self._triage_idle = _IdleBackoff()
         self._prepare_idle = _IdleBackoff()
@@ -1398,23 +1353,18 @@ class Supervisor:
                     (),
                     {"outcome": "noted", "model_calls": episode.calls_used},
                 )
-            recent, related, profile = await blocking(
-                lambda: self._conversation_context(deps, turn)
-            )
-            reply = await deps.service.ask(
+            answered = await answer_question(
+                deps,
                 ctx,
                 turn.text,
                 sent_at=turn.created_at,
-                recent_turns=recent,
-                related_turns=related,
-                profile_lines=profile,
+                session_id=turn.session_id,
+                before_seq=turn.seq,
+                question_event=turn.event_id,
                 episode=episode,
+                blocking=blocking,
             )
-        return _Composed(
-            render_reply(reply, minimal=deps.minimal_replies),
-            _dedupe(reply.cited_refs),
-            _plan(reply),
-        )
+        return _Composed(answered.text, answered.cited, answered.plan)
 
     async def _plain_action(
         self, deps: AskDeps, turn: Turn, episode: EpisodeBudget
@@ -1440,9 +1390,7 @@ class Supervisor:
         return _Composed(outcome.log_text, outcome.cited, outcome.plan, outcome.send_text), episode
 
     def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
-        return deps.log.recent(
-            self._ask_ctx, turn.session_id, ASK_RECENT_TURNS, before_seq=turn.seq
-        )
+        return recent_exchanges(deps, self._ask_ctx, turn.session_id, turn.seq)
 
     def _nl_actions(self, deps: AskDeps) -> NlActions | None:
         """The plain-language actions for the paired control chat, built once from the channel's
@@ -1478,27 +1426,6 @@ class Supervisor:
             return False
         return bool(update.facts)
 
-    def _conversation_context(
-        self, deps: AskDeps, turn: Turn
-    ) -> tuple[list[ChatTurn], list[ChatTurn], list[ProfileLine]]:
-        """The recent turns of this session, the earlier turns that match the question (any
-        session) and the owner's profile, as plain data. John's own earlier replies come back as
-        turns of role "assistant" only while everything they were built from still exists."""
-        ctx, log = self._ask_ctx, deps.log
-        recent = log.recent(ctx, turn.session_id, ASK_RECENT_TURNS, before_seq=turn.seq)
-        related = log.related(
-            ctx,
-            turn.text,
-            ASK_RELATED_TURNS,
-            exclude=frozenset(e.owner.seq for e in recent),
-            before_seq=turn.seq,
-        )
-        profile = [
-            ProfileLine(entry.text, f"event:{entry.event_id}")
-            for entry in deps.profile.entries(ctx, max_lines=ASK_PROFILE_LINES)
-        ]
-        return (_chat_turns(log, ctx, recent), _chat_turns(log, ctx, related), profile)
-
     # --- retrieval index --------------------------------------------------------------------
 
     async def _index_step(self) -> float:
@@ -1523,8 +1450,35 @@ class Supervisor:
             indexed += done.indexed
             if done.indexed == 0:
                 break
+        # The memory index is derived and best effort; the embedding of the messages just chunked
+        # never waits on it (`_sync_memory` keeps its own failures to itself).
+        self._sync_memory(index)
         dense = index.dense
         return indexed, None if dense is None else dense.embed_pending(self._ctx)
+
+    def _sync_memory(self, index: ChunkIndex) -> None:
+        """Keep the `memory` corpus in step with the owner's facts, obligations and profile lines
+        (D4.14b). Skipped while nothing changed since the last sync (the owner's context epoch
+        moves on every write to the sources and the records); the index is derived data, so a
+        failure here is logged without content and tried again on the next pass, never raised."""
+        from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
+
+        try:
+            with self.store.db.reader() as conn:
+                row = conn.execute(
+                    "SELECT epoch FROM context_versions WHERE owner_id = ?", (self._ctx.owner_id,)
+                ).fetchone()
+            epoch = 0 if row is None else int(row[0])
+            if epoch == self._memory_epoch:
+                return
+            entity = find_owner_entity(self.store, self._ctx) or EntityId("no_owner_entity_yet")
+            MemoryIndex(self.store, index, self._clock, owner_entity=entity).sync(self._ctx)
+        except Exception as exc:  # derived data: whatever went wrong, the messages go on
+            # The category or the type only: the message of a fault may hold a record's text.
+            kind = exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+            _LOG.warning("memory index not synced (%s)", kind)
+            return
+        self._memory_epoch = epoch
 
     def _record_index_health(self, report: EmbedReport | None) -> None:
         if report is None or (report.complete and report.pending == 0):

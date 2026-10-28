@@ -598,9 +598,16 @@ class ConversationLog:
                         (ctx.owner_id, ident),
                     ).fetchone()
                 elif kind == "fact":
+                    # An asserted fact that still has its payload and has not been replaced: a
+                    # superseded version is history, not what a reply may rest on (an owner
+                    # profile line is cited by its head fact, so a newer statement of the same
+                    # section must not keep an older version's reply alive).
                     ok = conn.execute(
-                        "SELECT 1 FROM fact_changes WHERE owner_id = ? AND fact_id = ?"
-                        " AND erased = 0 AND payload_json IS NOT NULL",
+                        "SELECT 1 FROM fact_changes f WHERE f.owner_id = ? AND f.fact_id = ?"
+                        " AND f.operation = 'assert' AND f.erased = 0"
+                        " AND f.payload_json IS NOT NULL AND NOT EXISTS ("
+                        "SELECT 1 FROM fact_supersessions s WHERE s.owner_id = f.owner_id"
+                        " AND s.target_fact_id = f.fact_id)",
                         (ctx.owner_id, ident),
                     ).fetchone()
                 else:
