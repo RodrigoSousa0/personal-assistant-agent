@@ -1575,3 +1575,49 @@ scripted console) prove it; it has not been run against Telegram.
   the poller thread, the delivery attempt counter is in memory, and a stale question is dropped
   silently; `plan_json` does not record the model version; the owner CLI needs its own
   connection for `OwnerProfile`.
+
+## The John AI command line (D11.2)
+
+`john` and `pa` are one entry (`pa.app:main`); the program name changes only the copy. `john` alone
+opens the session; every other verb is the `pa` verb of the same name.
+
+- **One command service.** The session and `john <verb>` run a line through `LocalOwnerChannel`
+  (`pa.cli.local_channel`): the strict `OwnerRouter` grammar with `TrustedChannel.CLI`, then what
+  the Telegram loop hands the same result to: `OwnerCommandHandler` (commands, `/accept`,
+  `/dismiss`), the fixed help text (`/help`, `/start`, greetings), `ConversationCommands` (`/new`,
+  `/forget chat [confirm]`) and the ask path (free text). The owner is `PA_RUN_OWNER` on this
+  data directory, never the text. `tests/integration/test_command_parity.py` lists the commands from
+  the router's own grammar tables and fails when `john` cannot reach one (no verb in
+  `pa.cli.program.OWNER_COMMAND_VERBS`, no session command, no sample), so a slice that adds a
+  command to the router adds it to the CLI in the same change.
+- **Free text** takes the same path as `pa run`: `pa.cli.ask.CliAsk` uses the quick fixed replies,
+  the hourly cap (`PA_ASK_RATE_PER_HOUR`, in memory per session), owner-fact extraction, the
+  `ASK_*` context sizes, `AskService`, `render_reply` and `PA_TELEGRAM_MINIMAL_REPLIES`, built by
+  `pa.app.cli_ask_deps` from the same `_runtime_parts` wiring. It needs a Telegram pairing (the
+  conversation memory lives on the bot's control connection, which is the only connection
+  `OwnerProfile` accepts); without one a question gets the help text. The answer is composed first
+  and the question and its reply are stored together, so a running `pa run` never finds the
+  question unanswered and never sends its answer to Telegram. The model runs in the `john` process:
+  with `pa run` going at the same time, two processes may use the GPU at once (Ollama queues
+  them); the one-job rule holds per process.
+- **Confirmations.** The same steps in both places: `/forget chat` is explained in the chat and
+  erased by the exact `/forget chat confirm` line; in the terminal it asks yes or no, and
+  `john forget chat --yes` skips the question. Without a terminal and without `--yes` it refuses
+  (exit 1). An effect needs the exact `/approve` line in both. Secrets are typed only at hidden
+  local prompts (`john onboard telegram`, `john onboard google`).
+- **Activity log.** `john run` writes `logs/john.log` under the data directory through a queue
+  (rotating, content-free by construction, token-shaped strings masked as a backstop); the
+  supervisor adds start, stop, sync results by source, job results by ID and a stopped Telegram
+  channel, and rewrites the status file every minute so `john status` can say "last tick". `john
+  logs` reads that file and the action, task and job states of the last week; `--json` and
+  `--follow` exist; none shows a message, a title or a token.
+- **Pairing.** While no owner is bound (or for ten minutes after `john pairing list --replace`) the
+  bot answers a private chat once per ten minutes with a fixed text and a six-character code, a
+  group with a fixed notice, and records at most three pending requests for an hour in
+  `telegram/pending_pairings.json` (owner-only file). It reads three facts of an update, never the
+  text, a name or a username, and logs none. `john pairing approve <code>` binds that numeric ID
+  in the keyring after a No-by-default question. Without `john run`, `john pairing list` asks
+  Telegram itself, and only while unbound or in the replace window, so an owner's own commands are
+  never read and confirmed away.
+- **Status without `--db`.** `john status` (and `pa status`) draws the dashboard; with `--db` and
+  `--owner` it prints the old plain text, which now also names the real mode.

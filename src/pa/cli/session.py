@@ -244,15 +244,18 @@ class Session:
     def _dispatch(self, line: str) -> bool:
         """Run one line; True means leave."""
         ui = self._ui
-        if not line.startswith("/"):
-            self._free_text(line)
-            return False
-        word, _, argument = line[1:].partition(" ")
-        word, argument = word.lower(), argument.strip()
-        name = self._command_name(ALIASES.get(word, word))
-        if name is None:
-            return False
+        name, argument = "ask", ""
+        if line.startswith("/"):
+            word, _, argument = line[1:].partition(" ")
+            word, argument = word.lower(), argument.strip()
+            found = self._command_name(ALIASES.get(word, word))
+            if found is None:
+                return False
+            name = found
         try:
+            if name == "ask":
+                self._free_text(line)
+                return False
             return self._run_command(name, argument)
         except KeyboardInterrupt:
             ui.line("")

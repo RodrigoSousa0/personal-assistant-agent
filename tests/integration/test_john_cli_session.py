@@ -377,3 +377,15 @@ def test_tasks_all_lists_every_task_and_the_pointer_names_it(db: World, tmp_path
     assert sum(f"Return book {n}" in short for n in range(1, 13)) < 12
     _, everything, _ = converse(db, tmp_path, "/tasks all", "/quit")
     assert all(f"Return book {n}" in everything for n in range(1, 13))
+
+
+def test_ctrl_c_while_john_is_thinking_returns_to_the_prompt(db: World, tmp_path: Path) -> None:
+    """Spec 5.8: Ctrl-C while a command runs cancels that command, not the session."""
+
+    def interrupted(_text: str) -> str:
+        raise KeyboardInterrupt
+
+    code, out, _ = converse(db, tmp_path, "what is due?", "/status", "/quit", ask=interrupted)
+    assert code == 0 and "Stopped." in out and "Traceback" not in out
+    prompts = [line for line in out.splitlines() if line.startswith("john ")]
+    assert len(prompts) == 3  # the prompt came back, and /status ran after it

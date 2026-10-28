@@ -50,15 +50,24 @@ uv sync --locked --extra whatsapp
 Run every command in this guide from the repository folder: settings are read from a `.env` file
 there.
 
-## 3. Guided setup: `pa onboard`
+## 3. Guided setup: `john onboard`
+
+The assistant is called **John AI** and its command is `john`. `pa` is the same program under its
+older name: every `pa` verb works as `john <verb>` with the same arguments and the same behaviour,
+so the rest of this guide uses either. Run `uv run john` with nothing after it to open the John AI
+session (section 7.1) or, in a fresh clone, to be offered the setup.
 
 One command takes you from a fresh clone to a paired Telegram bot. It is resumable and safe to
 run again: every section looks at the real state (the `.env` file, the database, the keyring) and
 skips what is already done.
 
 ```powershell
-uv run pa onboard
+uv run john onboard
 ```
+
+In a terminal it draws a numbered step list with done, skipped and failed markers, a spinner for
+slow steps and a countdown while it waits for you in Telegram. Piped, or with `NO_COLOR` set, it
+prints the same text without colour or animation. `uv run pa onboard` runs the same code.
 
 It runs these sections in order:
 
@@ -69,15 +78,20 @@ It runs these sections in order:
 | `instance` | `pa setup` for that owner: data folder, database, manifest key, owner entity. |
 | `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
 | `model` | Checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
+| `google` | Optional, in the advanced flow: asks for the path of the desktop OAuth client file you downloaded (section 5.1), stores it in the keyring, opens the Google consent in your browser and connects Gmail and Google Calendar. Each step is skipped when its result already exists, so a stopped run resumes. Not available in demo (fixture) mode. |
 | `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`uv run pa run`), which bot to message, and one command per section to change it later. |
 
-Run one section with `uv run pa onboard telegram`. With `--non-interactive` it never prompts:
-it stops and prints the one next action instead. Without a terminal on standard input (piped or
-closed) it behaves the same way and says so. A token pasted into a terminal that wraps pastes in
-control markers still works: the markers are removed.
+Run one section with `uv run john onboard telegram`. `--flow quickstart` (the default) runs
+everything above except Google; `--flow advanced` also runs `google`. With `--non-interactive` it
+never prompts: it lists what is left, with the one next action for each section, and exits 1
+while a required section is missing (`--json` prints the same as one document). Without a
+terminal on standard input (piped or closed) it behaves the same way and says so. A token pasted
+into a terminal that wraps pastes in control markers still works: the markers are removed.
 
 ```powershell
-uv run pa onboard --non-interactive
+uv run john onboard --non-interactive
+uv run john onboard --flow advanced
+uv run john onboard google
 ```
 
 **The Telegram section.** First create the bot: in Telegram message `@BotFather`, send
@@ -101,16 +115,36 @@ If the token stops working later, run `uv run pa onboard telegram` again: it off
 To see what is set up and what to do next, without changing anything:
 
 ```powershell
+uv run john status
 uv run pa telegram status
 ```
+
+**Pairing from the keyboard.** If typing the code in Telegram does not work, the other way round
+does. Message your bot `/start` from your own private chat; it answers with a short code and
+records a pending request (at most three, each for one hour, one answer per account every ten
+minutes; a group gets a fixed notice and nothing is recorded). Then, on this computer:
+
+```powershell
+uv run john pairing list
+uv run john pairing approve <code>
+```
+
+`list` shows each request with the account masked; `approve` asks "Bind ... as the owner?" with
+No as the default (`--yes` skips only the question) and binds the numeric ID of that request.
+Only this local approval makes an account the owner: someone else opening the bot gets a code and
+a pending row, nothing more. While you are already paired the bot ignores other accounts; to
+replace the pairing run `uv run john pairing list --replace`, which lets the bot record requests
+for ten minutes, and `uv run john pairing approve <code> --replace`.
 
 It reports whether the token is stored and the bot answers, whether a webhook is set, whether you
 are paired (masked), whether the connection is registered, when the last poll happened (in
 Brussels time), and one `next:` line. If the settings file or the database is missing, that comes
 first, so the single action is always the earliest one that is not done.
 
-`pa onboard` refuses to run while `pa run` is running (stop it first). The Google and WhatsApp
-steps (sections 5.1 and 5.3) and the model check (section 4) remain separate commands for now.
+`john onboard` refuses to run while `john run` is running (stop it first). The WhatsApp step
+(section 5.3) remains a separate command; the Google step is `john onboard google` (or the
+commands in section 5.1), and the model check is `john onboard model` or `john doctor --load`
+(section 4).
 
 The rest of this section and sections 5.2 and 6 describe the same steps by hand, in case you
 want to run them one at a time or something fails.
@@ -151,7 +185,7 @@ ollama create pa-qwen3.5-4b:8k -f models/Modelfile
 uv run pa doctor --load
 ```
 
-`pa doctor --load` must end with "environment ready". It checks the Python, the time-zone data, the
+`john doctor --load` (or `pa doctor --load`) must end with "Everything checks out." It checks the Python, the time-zone data, the
 SQLite build, the data folder, that Ollama listens on this machine only, that the model exists with
 an 8192-token context and that it actually runs fully on the GPU.
 
@@ -159,7 +193,11 @@ an 8192-token context and that it actually runs fully on the GPU.
 
 ### 5.1 Google (Gmail and Calendar), your own OAuth client
 
-Everything here happens in **your** Google Cloud project, in Testing mode.
+Everything here happens in **your** Google Cloud project, in Testing mode. Steps 1 to 4 are in the
+Google Cloud console. For steps 5 and 6 and the `pa connect` commands of section 6, `uv run john
+onboard google` does all three in one guided run: it asks for the path from step 4, imports the
+client, opens the consent and connects Gmail and Google Calendar; the commands below are the same
+steps one at a time.
 
 1. Open the Google Cloud console and create or pick `<your-google-cloud-project>`.
 2. Enable the **Gmail API** and the **Google Calendar API**.
@@ -273,10 +311,13 @@ Stop it first.
 ## 7. Run it, and what to try first
 
 ```powershell
-uv run pa run --owner <your-owner-id>
+uv run john run --owner <your-owner-id>
 ```
 
-Keep the window open; Ctrl-C stops it cleanly. Then, in your Telegram chat with the bot:
+Keep the window open; Ctrl-C stops it cleanly. `john status` shows from another window whether it
+is running, the model, each source, Telegram and your tasks, and `john logs` (add `--follow` to
+keep watching) shows what ran: sync results, task and action states, with IDs and counts only,
+never a message or a title. Then, in your Telegram chat with the bot:
 
 1. Send `/status`. You should see `Runtime: running`, your connections and counts. If a source is
    failing you will see why (a category, never message text) under the runtime line.
@@ -333,6 +374,30 @@ If the bot is down, the same views are available on the command line:
 uv run pa status --db <path-to-pa.db> --owner <your-owner-id>
 uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
 ```
+
+### 7.1 The same commands from the terminal
+
+Every command you can send in the Telegram chat works the same way from the John AI command line,
+because both run the same router and handlers. The owner is the paired owner of this computer's
+data directory (`PA_RUN_OWNER`); typing a name or "approve" never changes who you are.
+
+```powershell
+uv run john                       # the session: type /help, /status, /tasks, /accept <id> ...
+uv run john tasks
+uv run john accept <task-id>
+uv run john dismiss <task-id>
+uv run john pause gmail
+uv run john correct <what-john-got-wrong>
+uv run john new
+uv run john forget chat
+```
+
+In the session, plain words go to the same "ask John" path as Telegram (a spinner shows while it
+thinks); `/new` and `/forget chat` work as in the chat, except that `/forget chat` asks yes or no
+(`john forget chat --yes` skips the question) where the chat asks for the exact `/forget chat
+confirm` line. An action that changes something outside the assistant still needs the exact
+`/approve` line; secrets (the bot token, the Google client) are only ever typed at a hidden local
+prompt, and starting or stopping `john run` stays on this computer.
 
 ## 8. What works today, and what does not yet
 

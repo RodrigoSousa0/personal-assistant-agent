@@ -40,7 +40,7 @@ uv run pre-commit install    # pre-commit and commit-msg hooks
 ollama pull qwen3.5:4b
 ollama create pa-qwen3.5-4b:8k -f models/Modelfile
 
-uv run pa doctor --load      # must end with "environment ready"
+uv run john doctor --load    # must end with "Everything checks out."
 ```
 
 `pa doctor` checks Python, the Europe/Brussels time-zone data (Windows needs the
@@ -61,10 +61,30 @@ Optional settings go in `.env` (copy `.env.example`). Tokens and passwords never
 go in `.env`: they go in the Windows Credential Manager through `keyring`.
 
 **Running your own assistant** (your own Google, Telegram and optional WhatsApp
-accounts, `pa onboard`, `pa connect`, `pa run`, testing from Telegram) is a separate
-step-by-step guide: [docs/setup.md](docs/setup.md). `uv run pa onboard` is the guided,
+accounts, `john onboard`, `pa connect`, `john run`, testing from Telegram) is a separate
+step-by-step guide: [docs/setup.md](docs/setup.md). `uv run john onboard` is the guided,
 resumable path to a paired Telegram bot. Everything personal stays in your
 data directory and keyring; the repository holds no account values.
+
+## The `john` command
+
+The assistant is **John AI** and its command is `john`; `pa` is the same program under its
+older name, so every `pa` verb also works as `john <verb>`.
+
+```powershell
+uv run john                  # the John AI session: /status, /tasks, /accept <id>, or ask in words
+uv run john onboard          # guided, resumable setup (--flow advanced adds Google)
+uv run john status           # a dashboard: run state, model, sources, Telegram, tasks
+uv run john doctor           # the environment checks, each failure with its fix
+uv run john logs --follow    # what ran and what changed, with IDs and counts only
+uv run john pairing list     # accounts that asked to pair; approve one with a code
+uv run john run              # start the assistant
+```
+
+Every owner command works the same from the Telegram chat and from the `john` command line
+(`john tasks`, `john accept <id>`, `john pause gmail`, `john new`, `john forget chat`, ...),
+because both run one command router; secrets are only typed at a hidden local prompt.
+Output is plain text when piped or when `NO_COLOR` is set.
 
 ## Daily commands
 
