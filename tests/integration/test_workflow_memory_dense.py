@@ -23,7 +23,12 @@ from pa.memory.dense import DenseIndex, FakeEmbedder
 from pa.workflows.approval import WorkflowApprovals
 from pa.workflows.discovery import DiscoveryRunner
 from pa.workflows.interpreter import WorkflowInterpreter
-from pa.workflows.ladder import LadderRequest, WaitingForDemonstrations, WorkflowLadder
+from pa.workflows.ladder import (
+    LadderOutcome,
+    LadderRequest,
+    WaitingForDemonstrations,
+    WorkflowLadder,
+)
 from pa.workflows.memory import WorkflowHit, WorkflowMemory, build_query
 from pa.workflows.model import LadderOutcomeKind, Rung, Workflow, WorkflowRunResult
 from pa.workflows.store import WorkflowStore
@@ -157,37 +162,66 @@ def test_an_unapproved_retired_or_other_owner_workflow_is_never_nominated(rig: R
     assert rig.count("SELECT count(*) FROM chunk_vectors WHERE owner_id = 'owner_wf_b'") == 1
 
 
-@pytest.mark.anyio
-async def test_a_nominee_of_another_family_is_never_replayed_or_reparameterised(rig: Rig) -> None:
-    """Retrieval nominates; code still checks family, host and approval before use."""
-    rig.approve(workflow_a())
-    assert ids(rig.find(rig.hybrid)) == ["flights_a"]  # nominated across families
+class NeverRuns:
+    async def run(self, *args: object, **kwargs: object) -> WorkflowRunResult:
+        raise AssertionError("no nominee here may run")
 
-    class NeverRuns:
-        async def run(self, *args: object, **kwargs: object) -> WorkflowRunResult:
-            raise AssertionError("a workflow of another family must not run")
 
-    target = DiscoveryTarget(
-        site_key="site_a", host=SITE_A_HOST, task_family=FAMILY, route_templates=()
-    )
+async def serve_with(rig: Rig, target: DiscoveryTarget, request: LadderRequest) -> LadderOutcome:
     ladder = WorkflowLadder(
         rig.env.workflows,
         rig.hybrid,
         cast(WorkflowInterpreter, NeverRuns()),
         DiscoveryRunner(rig.env.workflows, rig.env.clock),
         rig.env.clock,
-        targets={"site_a": target},
+        targets={target.site_key: target},
         demonstrations=WaitingForDemonstrations(),
     )
-    request = LadderRequest(task_family=FAMILY, site_key="site_a", phrase=PARAPHRASE, search=SEARCH)
-    outcome = await ladder.serve(
+    return await ladder.serve(
         ctx(),
         request,
         browser=cast(FixtureBrowser, object()),
         site=cast(SiteResponder, object()),
     )
-    assert outcome.kind is LadderOutcomeKind.WAITING_FOR_OWNER
-    assert outcome.rungs_tried[0] is Rung.REPLAY and outcome.records == ()
+
+
+def approve_nominee_of_another_site(rig: Rig) -> tuple[str, ...]:
+    """An approved route workflow of site_z, and the route templates a target may copy from it."""
+    nominee = workflow_a().model_copy(update={"site_key": "site_z"})
+    rig.approve(nominee)
+    return nominee.approved_path_templates
+
+
+@pytest.mark.anyio
+async def test_a_nominee_of_another_family_is_never_replayed_or_reparameterised(rig: Rig) -> None:
+    """Retrieval nominates; code still checks family and approval before use. The nominee is of
+    another site than the request's too, and the target has the route to copy, so the site and
+    the route are no reason to refuse: only the family check stands between the nominee and a
+    re-parameterised candidate (the control below shows the same setup does produce one)."""
+    routes = approve_nominee_of_another_site(rig)
+    assert ids(rig.find(rig.hybrid)) == ["flights_a"]  # nominated across families
+    target = DiscoveryTarget(
+        site_key="site_a", host=SITE_A_HOST, task_family=FAMILY, route_templates=routes
+    )
+    request = LadderRequest(task_family=FAMILY, site_key="site_a", phrase=PARAPHRASE, search=SEARCH)
+    outcome = await serve_with(rig, target, request)
+    assert outcome.kind is LadderOutcomeKind.WAITING_FOR_OWNER and outcome.records == ()
+    assert Rung.REPLAY in outcome.rungs_tried and Rung.REPARAMETERISE in outcome.rungs_tried
+    assert outcome.candidate is None
+    assert rig.count("SELECT count(*) FROM workflows WHERE state = 'candidate'") == 0
+
+
+@pytest.mark.anyio
+async def test_the_same_nominee_is_reparameterised_when_the_family_does_match(rig: Rig) -> None:
+    routes = approve_nominee_of_another_site(rig)
+    target = DiscoveryTarget(site_key="site_a", host=SITE_A_HOST, route_templates=routes)
+    request = LadderRequest(
+        task_family="flight_search", site_key="site_a", phrase="flights", search=SEARCH
+    )
+    outcome = await serve_with(rig, target, request)
+    assert outcome.kind is LadderOutcomeKind.CANDIDATE_CREATED and outcome.candidate is not None
+    assert outcome.candidate.workflow.site_key == "site_a"
+    assert rig.count("SELECT count(*) FROM workflows WHERE state = 'candidate'") == 1
 
 
 # --- Acceptance 2: the lexical profile is unchanged -----------------------------------------

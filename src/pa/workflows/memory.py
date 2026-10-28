@@ -358,9 +358,27 @@ class CachedObservation[R: BaseModel]:
     expires_at: datetime
 
 
-def observed_at_note(observed_at: datetime) -> str:
-    """The words that go with a cached answer, in the owner's own time zone."""
-    return f"observed at {to_owner_local(observed_at):%H:%M}"
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def observed_at_note(observed_at: datetime, now: datetime) -> str:
+    """The words that go with a cached answer, in the owner's own time zone and day: "observed at
+    14:05" today, "observed yesterday at 23:50" the day before, else "observed Mon 26 Oct 23:50".
+
+    The day is the owner's calendar day (a Brussels date), not 24 elapsed hours, so it is right
+    on the 23- and 25-hour days. Names are fixed English tables, not the host's locale. The
+    repeated hour of 25 October 2026 shows the same clock time twice, which is what the owner's
+    clock showed."""
+    seen = to_owner_local(observed_at)
+    days = (to_owner_local(now).date() - seen.date()).days
+    if days == 0:
+        return f"observed at {seen:%H:%M}"
+    if days == 1:
+        return f"observed yesterday at {seen:%H:%M}"
+    # Older, or ahead of now (a clock set back): the date is the one thing that is never wrong.
+    weekday, month = _WEEKDAYS[seen.weekday()], _MONTHS[seen.month - 1]
+    return f"observed {weekday} {seen.day} {month} {seen:%H:%M}"
 
 
 def _digest(request_hash: str) -> str:
@@ -429,6 +447,9 @@ class ObservationCache:
         counted from when it was seen, and a time ahead of the clock is taken as now, so a wrong
         record cannot lengthen its own life."""
         prefix = self._prefix(kind, request_hash)
+        # Expired rows are already unservable; do not let them sit on disk until the daily pass.
+        # Before anything else, so a store that keeps nothing clears them too.
+        self.purge(ctx)
         if len(records) > MAX_OBSERVATION_RECORDS:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "too many records to keep")
         now = self._clock.now()
@@ -483,6 +504,12 @@ class ObservationCache:
             )
         )
         if not whole:
+            return None
+        # The lifetime is also the current setting counted from when the row was seen, so that
+        # shortening a setting takes effect for rows already stored. A longer setting cannot
+        # revive a row: the stored expiry above still ends it.
+        seen = from_text(rows[0]["created_at"])
+        if seen + self._ttls.for_kind(kind) <= self._clock.now():
             return None
         records: list[R] = []
         for row in rows:

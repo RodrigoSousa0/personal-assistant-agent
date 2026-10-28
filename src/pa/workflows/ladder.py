@@ -130,12 +130,9 @@ class LadderOutcome:
     # Served from the observation cache: `observed_at` is when the offers were seen.
     cached: bool = False
     observed_at: datetime | None = None
-
-    @property
-    def observed_note(self) -> str | None:
-        """The words "observed at HH:MM" (Brussels time) for a cached answer, else None. A fresh
-        answer was seen just now and says nothing."""
-        return observed_at_note(self.observed_at) if self.observed_at is not None else None
+    # For a cached answer, the words that say when it was seen ("observed at 14:05", with the day
+    # when it is not today), in Brussels time. A fresh answer was seen just now and says nothing.
+    observed_note: str | None = None
 
 
 class WorkflowLadder:
@@ -200,6 +197,7 @@ class WorkflowLadder:
                 elapsed_ms=int((time.perf_counter() - began) * 1000),
                 cached=True,
                 observed_at=seen,
+                observed_note=observed_at_note(seen, self._clock.now()),
             )
         started = self._clock.now()
         tried: list[Rung] = []
@@ -264,7 +262,8 @@ class WorkflowLadder:
         tried.append(Rung.REPLAY)
         run = await self._replay(ctx, request, browser, site, state)
         if run is not None and run.stop is not WorkflowStop.FAILED:
-            self._remember(ctx, request, run.records)
+            if run.stop is WorkflowStop.COMPLETED:  # a run stopped before an effect is not a read
+                self._remember(ctx, request, run.records)
             return await finish(LadderOutcomeKind.SERVED, records=run.records)
 
         # 2. re-parameterise a related workflow of another site

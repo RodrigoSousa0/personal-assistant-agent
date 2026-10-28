@@ -61,6 +61,7 @@ from pa.workflows.memory import (
     observed_at_note,
 )
 from pa.workflows.model import (
+    EffectKind,
     LadderOutcomeKind,
     Rung,
     WorkflowRunResult,
@@ -116,6 +117,7 @@ class CountingInterpreter:
         self.runs = 0
         self.stop = WorkflowStop.COMPLETED
         self.count = 3
+        self.providers: dict[str, str] = {}  # per owner; the others see "Synthetic Air"
 
     async def run(
         self,
@@ -134,10 +136,21 @@ class CountingInterpreter:
             workflow_id=workflow_id,
             version=1,
             stop=self.stop,
+            effect_kind=EffectKind.BOOKING
+            if self.stop is WorkflowStop.STOPPED_BEFORE_EFFECT
+            else None,
             failure=Failure(category=ErrorCategory.SOURCE_UNAVAILABLE, message="synthetic")
             if failed
             else None,
-            records=() if failed else tuple(offers(now, count=self.count)),
+            records=()
+            if failed
+            else tuple(
+                offers(
+                    now,
+                    provider=self.providers.get(ctx.owner_id, "Synthetic Air"),
+                    count=self.count,
+                )
+            ),
             started_at=now,
             finished_at=now,
         )
@@ -229,7 +242,6 @@ async def test_an_identical_typed_request_in_the_time_to_live_is_served_with_no_
     # The answer says when the offers were seen (Brussels time), not when they were asked for.
     assert second.observed_at == T0
     assert second.observed_note == "observed at 10:00"
-    assert observed_at_note(T0 + timedelta(hours=14, minutes=5)) == "observed at 00:05"  # CET
 
 
 @pytest.mark.anyio
@@ -542,6 +554,136 @@ async def test_forgetting_ends_a_cache_hit_at_once(rig: Rig) -> None:
     assert not (await rig.serve()).cached and rig.interpreter.runs == 2
 
 
+@pytest.mark.anyio
+async def test_another_owner_with_an_approved_workflow_is_never_served_the_first_owners_offers(
+    rig: Rig,
+) -> None:
+    """Both owners have an approved workflow for the family and site, so the approval guard lets
+    both through and only the owner filter of the cache read keeps the offers apart."""
+    stored = rig.env.workflows.save_candidate(ctx(OTHER), workflow_a())
+    rig.approvals.approve(ctx(OTHER), "flights_a", 1, stored.payload_hash)
+    rig.interpreter.providers[ctx(OTHER).owner_id] = "Other Owner Air"
+    mine = await rig.serve()
+    assert (await rig.serve()).cached and rig.interpreter.runs == 1  # the first owner's is warm
+    theirs = await rig.serve(who=ctx(OTHER))
+    assert not theirs.cached and rig.interpreter.runs == 2  # it ran for them
+    assert {o.provider for o in mine.records} == {"Synthetic Air"}
+    assert {o.provider for o in theirs.records} == {"Other Owner Air"}
+    # Each owner is then served their own copy, and nobody else's.
+    again_theirs = await rig.serve(who=ctx(OTHER))
+    again_mine = await rig.serve()
+    assert again_theirs.cached and {o.provider for o in again_theirs.records} == {"Other Owner Air"}
+    assert again_mine.cached and {o.provider for o in again_mine.records} == {"Synthetic Air"}
+    assert rig.interpreter.runs == 2
+
+
+@pytest.mark.anyio
+async def test_a_run_that_stopped_before_an_effect_is_served_but_never_cached(rig: Rig) -> None:
+    """Only a fully successful read-only run is a result worth serving again."""
+    rig.interpreter.stop = WorkflowStop.STOPPED_BEFORE_EFFECT
+    first = await rig.serve()
+    assert first.kind is LadderOutcomeKind.SERVED and not first.cached
+    assert rig.count("SELECT count(*) FROM retrieval_chunks WHERE corpus='observation'") == 0
+    second = await rig.serve()
+    assert not second.cached and rig.interpreter.runs == 2
+    rig.interpreter.stop = WorkflowStop.COMPLETED
+    await rig.serve()
+    assert (await rig.serve()).cached  # a completed read is cached as before
+
+
+def test_shortening_a_setting_takes_effect_for_rows_already_stored(rig: Rig) -> None:
+    key = "sha256:" + "77" * 32
+    kind = ObservationKind.FLIGHT_OFFERS
+    rig.cache.store(ctx(), kind, key, offers(T0), observed_at=T0)  # stored under 30 minutes
+    shorter = ObservationCache(
+        rig.env.store, rig.clock, chunks=rig.chunks, ttls=ObservationTtls(flight_offers=stamp(5))
+    )
+    longer = ObservationCache(
+        rig.env.store, rig.clock, chunks=rig.chunks, ttls=ObservationTtls(flight_offers=stamp(90))
+    )
+    rig.clock.set_wall(T0 + stamp(4))
+    assert shorter.lookup(ctx(), kind, key, FlightOption) is not None
+    rig.clock.set_wall(T0 + stamp(10))
+    assert shorter.lookup(ctx(), kind, key, FlightOption) is None  # the 5-minute setting now rules
+    assert rig.cache.lookup(ctx(), kind, key, FlightOption) is not None  # the 30 still holds
+    # Lengthening a setting never revives or extends a row: its stored expiry still ends it.
+    rig.clock.set_wall(T0 + stamp(40))
+    assert longer.lookup(ctx(), kind, key, FlightOption) is None
+
+
+def test_storing_first_purges_the_owners_expired_observations_with_text_and_vectors(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, dense=True)
+    kind = ObservationKind.FLIGHT_OFFERS
+    rig.cache.store(
+        ctx(), kind, "sha256:" + "a1" * 32, offers(T0, provider="Ancient Air"), observed_at=T0
+    )
+    rig.cache.store(
+        ctx(OTHER), kind, "sha256:" + "a2" * 32, offers(T0, provider="Bygone Air"), observed_at=T0
+    )
+    rig.clock.advance(stamp(31))
+    now = rig.clock.now()
+
+    def fts(word: str) -> int:
+        return int(
+            rig.sql(
+                "SELECT count(*) FROM retrieval_chunks_fts WHERE retrieval_chunks_fts MATCH ?",
+                word,
+            )[0][0]
+        )
+
+    def owned(table: str) -> int:
+        assert table in ("retrieval_chunks", "chunk_vectors")
+        return int(rig.sql(f"SELECT count(*) FROM {table} WHERE owner_id=?", "owner_wf_a")[0][0])  # noqa: S608 - the table is one of two names, asserted above
+
+    assert fts("Ancient") == 3  # expired, and nothing has purged it yet
+    fresh = offers(now, provider="Fresh Air")
+    assert rig.cache.store(ctx(), kind, "sha256:" + "a3" * 32, fresh, observed_at=now) == 3
+    assert fts("Ancient") == 0  # text, FTS row and ...
+    assert owned("retrieval_chunks") == 4 and owned("chunk_vectors") == 4  # 3 fresh + 1 workflow
+    assert fts("Bygone") == 3  # another owner's rows wait for their own next write or pass
+    # Even a store that keeps nothing (an empty result) clears what has expired.
+    rig.clock.advance(stamp(31))
+    assert rig.cache.store(ctx(OTHER), kind, "sha256:" + "a4" * 32, [], observed_at=now) == 0
+    assert fts("Bygone") == 0
+
+
+def test_the_note_names_the_day_when_it_is_not_today() -> None:
+    late = datetime(2026, 10, 26, 22, 50, tzinfo=UTC)  # 23:50 in Brussels
+    assert observed_at_note(late, late + stamp(5)) == "observed at 23:50"
+    assert (
+        observed_at_note(late, late + stamp(20)) == "observed yesterday at 23:50"
+    )  # 00:10 next day
+    two_days = datetime(2026, 10, 28, 9, tzinfo=UTC)
+    assert observed_at_note(late, two_days) == "observed Mon 26 Oct 23:50"
+    # The owner's day, not 24 elapsed hours: 25 Oct 2026 has 25 of them (03:00 CEST -> 02:00 CET).
+    early = datetime(2026, 10, 24, 22, 30, tzinfo=UTC)  # 00:30 CEST on the 25th
+    assert observed_at_note(early, datetime(2026, 10, 25, 22, 45, tzinfo=UTC)) == (
+        "observed at 00:30"  # 24 h 15 min later, but 23:45 CET is still the 25th
+    )
+    assert observed_at_note(early, datetime(2026, 10, 25, 23, 30, tzinfo=UTC)) == (
+        "observed yesterday at 00:30"  # 25 h later is 00:30 on the 26th
+    )
+    # The repeated hour: 02:30 happens twice that night; both readings are the same day.
+    first_pass = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)  # 02:30 CEST
+    second_pass = datetime(2026, 10, 25, 1, 30, tzinfo=UTC)  # 02:30 CET, an hour later
+    assert observed_at_note(first_pass, second_pass + stamp(15)) == "observed at 02:30"
+    assert observed_at_note(second_pass, second_pass + stamp(15)) == "observed at 02:30"
+    # A time ahead of now (a clock set back) names its date rather than a wrong "yesterday".
+    assert observed_at_note(late, late - timedelta(days=3)) == "observed Mon 26 Oct 23:50"
+
+
+@pytest.mark.anyio
+async def test_a_cached_answer_after_midnight_says_yesterday(rig: Rig) -> None:
+    rig.clock.set_wall(datetime(2026, 10, 26, 22, 50, tzinfo=UTC))  # 23:50 in Brussels
+    first = await rig.serve()
+    assert not first.cached and first.observed_note is None
+    rig.clock.advance(stamp(20))  # 00:10 on the 27th
+    second = await rig.serve()
+    assert second.cached and second.observed_note == "observed yesterday at 23:50"
+
+
 # --- The real browser (skipped where the fixture browser is not installed) -------------------
 
 
@@ -631,7 +773,22 @@ def test_the_lifetime_settings_have_the_documented_defaults_and_bounds() -> None
         settings.observation_ttl_deadlines_h,
         settings.observation_ttl_hours_h,
     ) == (30, 30, 24, 24)
-    for name in ("observation_ttl_offers_min", "observation_ttl_hours_h"):
-        for bad in (0, -1, 100_000):
-            with pytest.raises(ValueError):
-                Settings(_env_file=None, **{name: bad})  # pyright: ignore[reportCallIssue] - same
+
+
+@pytest.mark.parametrize(
+    ("name", "upper"),
+    [
+        ("observation_ttl_offers_min", 10_080),
+        ("observation_ttl_prices_min", 10_080),
+        ("observation_ttl_deadlines_h", 168),
+        ("observation_ttl_hours_h", 168),
+    ],
+)
+def test_each_lifetime_setting_accepts_its_bounds_and_refuses_outside_them(
+    name: str, upper: int
+) -> None:
+    for good in (1, upper):
+        assert getattr(Settings(_env_file=None, **{name: good}), name) == good  # pyright: ignore[reportCallIssue] - runtime-only argument
+    for bad in (0, -1, upper + 1):
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, **{name: bad})  # pyright: ignore[reportCallIssue] - same
