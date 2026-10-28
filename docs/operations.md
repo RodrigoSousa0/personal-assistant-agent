@@ -982,3 +982,14 @@ dispatched as before.
   fragment and fail discovery as `source_unavailable`. Selects, multi-page results and live sites
   are out of scope. The labeller budget for a prompt is 4,096 estimated tokens (one per byte plus
   framing): a results row with more than about 30 offerable elements (the fixture rows have 15) is refused rather than cut.
+- **Navigation on a slow runner.** A failed `goto` in discovery or replay is recorded as a kind
+  only (`timeout`, `interrupted`, `aborted`, `blocked`, `other`): never the URL, which may carry
+  typed values, and never the browser's text. Discovery returns the kinds in order as
+  `navigation_failures`, and `navigation_retries`; a failure message reads, for example, `the entry
+  page did not load (timeout)`. After a blocked or aborted navigation the tab is given time to
+  reach the browser's error page before the next navigation, because a navigation started while it
+  is still on its way fails as `interrupted`. An interrupted navigation is retried once, to the same
+  URL, and only inside the navigation budget; a timeout or a blocked route is never retried. The
+  first navigation of a session has a 12 s bound instead of 5 s (a browser that has just started),
+  still inside the 15 s active timeout, which stays the outer limit. If a failure message ends in
+  `(timeout)` on a runner, the page was slow; `(interrupted)` twice means the tab kept moving.
