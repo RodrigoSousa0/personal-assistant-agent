@@ -453,9 +453,11 @@ async def test_context_read_time_is_charged_before_the_next_model_dispatch(
     original = runtime.ContextBuilder
 
     class SlowContext(original):
-        def build(self, *args: Any, **kwargs: Any) -> Any:
-            time.sleep(0.025)
-            return super().build(*args, **kwargs)
+        # The specialist path reads context through `build_with_provenance` (D4.13), so the slow
+        # read must sit there; on `build` it never ran and the test passed only on slow hosts.
+        def build_with_provenance(self, *args: Any, **kwargs: Any) -> Any:
+            time.sleep(0.2)
+            return super().build_with_provenance(*args, **kwargs)
 
     monkeypatch.setattr(runtime, "ContextBuilder", SlowContext)
     calls: list[str] = []
@@ -469,7 +471,7 @@ async def test_context_read_time_is_charged_before_the_next_model_dispatch(
             )
         assert exhausted.value.category is ErrorCategory.BUDGET_EXHAUSTED and not calls
         budget = EpisodeRepository(store.db).get(ctx, episode_id_for_job(request.job_id))
-        assert budget is not None and budget.calls_used == 1 and budget.active_ms_used >= 25
+        assert budget is not None and budget.calls_used == 1 and budget.active_ms_used >= 200
 
 
 @pytest.mark.parametrize("drop_queries", [False, True])
