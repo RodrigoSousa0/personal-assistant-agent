@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,6 +23,7 @@ from pa.channel.new_task_notices import (
     NewTaskReport,
     deliver_new_task_notices,
 )
+from pa.channel.notifications import MAX_ATTEMPTS
 from pa.channel.previews import render_new_task_notice
 from pa.core.ids import EventId
 from pa.core.models import (
@@ -503,3 +506,113 @@ def test_the_overflow_template_is_not_a_new_task_notice(w: World) -> None:
     templates = [r["payload_json"] for r in rows(w.store, "SELECT payload_json FROM actions")]
     assert sum(f'"template":"{OVERFLOW_TEMPLATE}"' in t for t in templates) == 1
     assert sum(f'"template":"{NEW_TASK_TEMPLATE}"' in t for t in templates) == 1
+
+
+# --- review fixes: one snapshot for the line, and a bound on its attempts --------------------
+
+
+class _Replay:
+    """Rows already fetched, handed back as if the cursor were still open."""
+
+    def __init__(self, found: list[Any]) -> None:
+        self._found = found
+
+    def fetchall(self) -> list[Any]:
+        return self._found
+
+    def fetchone(self) -> Any:
+        return self._found[0] if self._found else None
+
+
+def dismiss_after_the_first_scan(w: World, obligation_id: str) -> None:
+    """Make the owner dismiss `obligation_id` right after the first scan of waiting obligations,
+    as a second process would between two separate reads."""
+    real = w.store.db.reader
+    fired = False
+
+    class Spy:
+        def __init__(self, conn: Any) -> None:
+            self._conn = conn
+
+        def execute(self, sql: str, *args: Any) -> Any:
+            nonlocal fired
+            result = self._conn.execute(sql, *args)
+            if fired or "obligation_events e" not in sql:
+                return result
+            fired = True
+            found = result.fetchall()
+            w.obligations.decide_proposed(
+                w.ctx, obligation_id, accept=False, expected_revision=1, now=w.clock.now()
+            )
+            return _Replay(found)
+
+    @contextmanager
+    def reader() -> Iterator[Any]:
+        with real() as conn:
+            yield Spy(conn)
+
+    w.store.db.reader = reader  # type: ignore[method-assign]  # test-only interleaving
+
+
+def test_the_only_waiting_obligation_dismissed_mid_pass_does_not_crash_the_overflow_line(
+    w: World,
+) -> None:
+    assert send(w).delivered == 1  # the world's own obligation uses the single slot
+    (late,) = flood(w, 1)
+    dismiss_after_the_first_scan(w, late)
+
+    report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+
+    # Counted and covered from the same read, so the line is consistent and nothing escapes.
+    assert report.folded == 1 and overflow_lines(w) == ["+1 more new tasks, see /tasks"]
+
+
+def test_an_empty_waiting_set_sends_no_overflow_line(w: World) -> None:
+    send(w)
+    report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+    assert report.folded == 0 and overflow_lines(w) == []
+
+
+def test_a_channel_that_keeps_refusing_the_overflow_line_gets_a_bounded_number_of_attempts(
+    w: World,
+) -> None:
+    flood(w, 1)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert len(sent(w)) == 2
+    extra = 100
+    for _ in range(25):  # 50 minutes, every tick refused, and a new waiter each time
+        flood(w, 1, first=extra)
+        extra += 1
+        w.channel.refuse_next()
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+        w.clock.advance(timedelta(minutes=2))
+
+    assert overflow_lines(w) == []
+    attempts = rows(
+        w.store,
+        "SELECT count(*) AS n FROM dispatch_attempts t JOIN actions a ON a.action_id = t.action_id"
+        " WHERE json_extract(a.payload_json, '$.arguments.template') = ?",
+        OVERFLOW_TEMPLATE,
+    )[0]["n"]
+    assert attempts <= MAX_ATTEMPTS
+    overflow_actions = count(
+        w.store,
+        "actions",
+        "json_extract(payload_json, '$.arguments.template') = ?",
+        OVERFLOW_TEMPLATE,
+    )
+    assert overflow_actions <= MAX_ATTEMPTS
+
+
+def test_after_the_hour_the_cap_is_free_again_and_waiters_are_announced(w: World) -> None:
+    flood(w, 1)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    flood(w, 3, first=50)
+    for _ in range(6):
+        w.channel.refuse_next()
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert overflow_lines(w) == []
+
+    w.clock.advance(timedelta(minutes=61))
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert any(text.startswith("New task") for text in sent(w)[2:])

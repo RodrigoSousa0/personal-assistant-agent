@@ -69,8 +69,10 @@ _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = 
 )
 
 # `/help` takes no argument and changes nothing, so it is answered with fixed text by the loop and
-# needs no command record; like `/accept` it has its own result type (core enum, see above).
-_HELP = re.compile(r"/help")
+# needs no command record; like `/accept` it has its own result type (core enum, see above). A bare
+# `/start` is what Telegram sends when a new user opens the bot, so it gets the same help. With an
+# argument (`/start <code>`) it stays unrecognised here: pairing handles it before the router.
+_HELP = re.compile(r"/(?:help|start)")
 
 _BARE_CONFIRMATIONS = frozenset(
     {

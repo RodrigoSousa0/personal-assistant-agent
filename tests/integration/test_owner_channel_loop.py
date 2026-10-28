@@ -692,3 +692,23 @@ def test_a_help_message_delivered_twice_is_answered_once(w: World) -> None:
 
     help_replies = [r for r in w.channel.log if r.text == HELP_TEXT]
     assert len(help_replies) == 1
+
+
+def test_a_bare_start_gets_the_same_fixed_help_text_as_help(w: World) -> None:
+    loop = make_loop(w)
+
+    result = loop.process(msg("/start"))
+
+    assert result.outcome is LoopOutcome.REPLIED and result.refused is False
+    (sent,) = w.channel.log
+    assert sent.text == HELP_TEXT
+    assert rows(w.store, "SELECT count(*) AS n FROM actions")[0]["n"] == 1
+
+
+def test_start_with_an_argument_is_still_refused_here(w: World) -> None:
+    loop = make_loop(w)
+
+    loop.process(msg("/start abc123"))
+
+    (sent,) = w.channel.log
+    assert sent.text == REFUSAL_TEXT[ErrorCategory.INVALID_INPUT]

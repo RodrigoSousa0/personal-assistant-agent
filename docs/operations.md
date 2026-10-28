@@ -1226,7 +1226,9 @@ B slice" are superseded by this one.
   tasks created after the line are announced when the cap frees up. A line the channel refused is
   retried and covers nothing until it is sent. The line is a `notify_owner` action with template
   `new_task_overflow` and no obligation, so the receipt and reconcile paths treat it like any
-  notice. The cap is read from the environment on each pass; `pa run` passes nothing.
+  notice. A channel that keeps refusing it gets at most three dispatch attempts of the line per
+  hour; the count and the first waiting obligation come from one read. The cap is read from the
+  environment on each pass; `pa run` passes nothing.
 - **The replay `PaError` no longer chains browser text.** It is raised after the `except` block,
   so its `__context__` and `__cause__` are empty. This supersedes the "known and deferred" note in
   the learned-workflows section above.
@@ -1244,4 +1246,5 @@ B slice" are superseded by this one.
   "hello"), gets one fixed help message that names `/status`, `/tasks`, `/why`, `/accept`,
   `/dismiss` and `/help`. It never repeats what was typed and counts against the reply cap. A
   malformed slash command (`/help me`, `/frobnicate`) still gets "I did not understand that", and
-  a bare "yes" still gets the approval explanation.
+  a bare "yes" still gets the approval explanation. A bare `/start` (what Telegram sends when a new user opens the bot) gets the same help;
+  `/start <argument>` is not answered here.

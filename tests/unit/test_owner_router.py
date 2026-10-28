@@ -450,3 +450,18 @@ def test_help_from_a_contact_is_source_content_and_a_replayed_help_is_denied() -
     first = msg("/help", provider_message_id="pm_help")
     shared.route(first)
     assert category_of(shared, first) is ErrorCategory.PERMISSION_DENIED
+
+
+def test_a_bare_start_from_the_owner_is_a_help_request() -> None:
+    routed = router().route(msg("/start"))
+    assert isinstance(routed, HelpRequest) and routed.message.text == "/start"
+
+
+@pytest.mark.parametrize("text", ["/start code123", "/start ", " /start", "/START", "/startx"])
+def test_start_with_an_argument_or_odd_spelling_stays_unrecognised(text: str) -> None:
+    assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.parametrize("flags", [{"forwarded": True}, {"quoted_message_id": "pm_q"}])
+def test_a_forwarded_or_quoted_start_is_permission_denied(flags: dict[str, Any]) -> None:
+    assert category_of(router(), msg("/start", **flags)) is ErrorCategory.PERMISSION_DENIED

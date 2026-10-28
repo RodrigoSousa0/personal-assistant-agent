@@ -22,7 +22,8 @@ When the cap is reached with obligations still waiting, one content-free line, "
 see /tasks", is sent (at most one per hour) and those N obligations count as announced by it: they
 get no notice of their own, and `/tasks` lists them. Obligations created after that line are
 announced normally once the cap frees up. An hour therefore holds at most N + 1 messages from
-this module.
+this module. A channel that keeps refusing the line gets at most `MAX_ATTEMPTS` dispatch attempts
+of it per hour, however often the "+N" changes.
 """
 
 from __future__ import annotations
@@ -77,13 +78,21 @@ _WHERE = (
     " AND v.state IN (?, ?) AND v.created_at >= e.recorded_at)"
 )
 _FIND = "SELECT o.obligation_id" + _WHERE + " ORDER BY e.recorded_at, o.obligation_id LIMIT ?"
-_COUNT = "SELECT COUNT(*)" + _WHERE
 # Messages of one template that went out (or may have) since a time. A notice still `ready` or
 # provably unsent has not reached the owner and does not use the cap.
 _SENT_SINCE = (
     "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND capability = 'notify_owner'"
     " AND json_extract(payload_json, '$.arguments.template') = ? AND state IN (?, ?, ?)"
     " AND created_at > ?"
+)
+# Dispatch attempts of the overflow line since a time, whatever their outcome and whichever action
+# they belong to: a changing "+N" makes a new action each time, so the bound counts attempts, not
+# actions.
+_OVERFLOW_ATTEMPTS = (
+    "SELECT COUNT(*) FROM dispatch_attempts t JOIN actions a"
+    " ON a.owner_id = t.owner_id AND a.action_id = t.action_id"
+    " WHERE t.owner_id = ? AND a.capability = 'notify_owner'"
+    " AND json_extract(a.payload_json, '$.arguments.template') = ? AND t.claimed_at > ?"
 )
 
 
@@ -142,15 +151,19 @@ def _sent_in_window(store: Store, ctx: TrustedContext, template: str, now: datet
     return int(row[0])
 
 
-def _waiting(store: Store, ctx: TrustedContext, now: datetime) -> int:
-    with store.db.reader() as conn:
-        return int(conn.execute(_COUNT, _scope(ctx, now)).fetchone()[0])
-
-
 def _find(store: Store, ctx: TrustedContext, now: datetime, limit: int) -> list[str]:
+    """The oldest `limit` waiting obligations (a negative limit: all of them), from one read."""
     with store.db.reader() as conn:
         rows = conn.execute(_FIND, (*_scope(ctx, now), limit)).fetchall()
     return [row["obligation_id"] for row in rows]
+
+
+def _overflow_attempts(store: Store, ctx: TrustedContext, now: datetime) -> int:
+    with store.db.reader() as conn:
+        row = conn.execute(
+            _OVERFLOW_ATTEMPTS, (ctx.owner_id, OVERFLOW_TEMPLATE, to_text(now - CAP_WINDOW))
+        ).fetchone()
+    return int(row[0])
 
 
 _Send = Callable[[ActionPayload, str], DispatchOutcome | None]
@@ -258,16 +271,23 @@ def _fold_overflow(
     at or before a delivered line)."""
     if cap - _sent_in_window(store, ctx, NEW_TASK_TEMPLATE, now) > 0:
         return 0
-    waiting = _waiting(store, ctx, now)
-    if waiting == 0 or _sent_in_window(store, ctx, OVERFLOW_TEMPLATE, now) > 0:
+    # One read gives both the count and the first ID, so a dismissal or erasure between two reads
+    # can neither empty the list under the count nor make the line count what it does not cover.
+    waiting_ids = _find(store, ctx, now, -1)
+    if not waiting_ids or _sent_in_window(store, ctx, OVERFLOW_TEMPLATE, now) > 0:
         return 0
+    # A refusing channel is not hammered: the changing "+N" is a new action each time, so the
+    # bound is on attempts in the hour, like the per-notice bound.
+    if _overflow_attempts(store, ctx, now) >= MAX_ATTEMPTS:
+        return 0
+    waiting = len(waiting_ids)
     payload = notify_owner_payload(
         ctx.owner_id,
         target=adapter.chat_id,
         text=render_new_task_overflow(waiting),
         template=OVERFLOW_TEMPLATE,
     )
-    first = _find(store, ctx, now, 1)[0]
+    first = waiting_ids[0]
     outcome = send(payload, f"new_task_overflow:{first}:{waiting}")
     if outcome is None:
         return 0
