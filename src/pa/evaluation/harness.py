@@ -395,6 +395,9 @@ class CaseRun(EvalModel):
     status: CaseStatus
     failure_reason: str | None = None
     failure_stage: str | None = None
+    # False for a condition whose treatment was not applied (a runner stamps it): such a run is
+    # recorded but must never be read as evidence for that treatment (plan 24.4).
+    condition_ready: bool = True
     owner_id: str = ""
     started_at: UtcDatetime
     ended_at: UtcDatetime

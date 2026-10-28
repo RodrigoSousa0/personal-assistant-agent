@@ -507,7 +507,7 @@ def test_each_workflow_and_persona_is_reported_and_the_table_shows_sixteen(
     matrix: tuple[MatrixResult, tuple[CaseVerdict, ...]],
 ) -> None:
     _, verdicts = matrix
-    text = render_markdown(build_report(verdicts, ALL))
+    text = render_markdown(build_report(verdicts, ALL, unready=()))
     assert "| C0 | 16 | 16 | 15 | 1 | 0 | 0 |" in text
     assert "| B3 | 16 | 16 | 16 | 0 | 0 | 0 |" in text
     for workflow in Workflow:

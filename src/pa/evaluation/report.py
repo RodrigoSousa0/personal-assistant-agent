@@ -8,10 +8,11 @@ paired contrasts as descriptive differences.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from pa.core.models import ContextCondition
 from pa.evaluation.analysis import AnalysisResult, ContrastTable, PairedDifference, analyze
+from pa.evaluation.conditions import config_for, procedure_ready
 from pa.evaluation.manifest import EvalModel
 from pa.evaluation.metrics import ConditionMetrics, Metric, compute_all
 from pa.evaluation.verifiers import CaseVerdict
@@ -39,6 +40,8 @@ class ReportTable(EvalModel):
     conditions: tuple[ConditionMetrics, ...]
     analysis: AnalysisResult
     limitations: tuple[str, ...]
+    # Conditions shown for the record whose treatment was not applied: out of every contrast.
+    unready: tuple[ContextCondition, ...] = ()
 
 
 def build_report(
@@ -46,7 +49,17 @@ def build_report(
     conditions: Sequence[ContextCondition],
     *,
     not_admitted: Sequence[str] = (),
+    unready: Collection[ContextCondition] | None = None,
 ) -> ReportTable:
+    """`unready` defaults to the conditions whose treatment is not applied today (the learned
+    procedure has no injection seam): their rows are kept and flagged, and their verdicts take no
+    part in any contrast, so B3 - C0 cannot credit a procedure that was never given. Pass `()`
+    to include them on purpose."""
+    flagged = (
+        tuple(c for c in conditions if not procedure_ready(config_for(c)))
+        if unready is None
+        else tuple(c for c in conditions if c in unready)
+    )
     computed = compute_all(verdicts, conditions)
     limitations: list[str] = list(STATIC_LIMITATIONS)
     if any(m.latency_unverified for m in computed.values()):
@@ -60,10 +73,18 @@ def build_report(
             + ", ".join(not_admitted)
             + "."
         )
+    if flagged:
+        limitations.append(
+            "Flagged unready: "
+            + ", ".join(c.value for c in flagged)
+            + ". Their treatment was not applied, so they are excluded from every paired "
+            "contrast; their rows are for the record only."
+        )
     return ReportTable(
         conditions=tuple(computed[c] for c in conditions),
-        analysis=analyze(verdicts),
+        analysis=analyze([v for v in verdicts if v.condition not in flagged]),
         limitations=tuple(limitations),
+        unready=flagged,
     )
 
 
@@ -91,6 +112,10 @@ def _contrast_rows(table: ContrastTable) -> list[str]:
     return lines
 
 
+def _label(report: ReportTable, condition: ContextCondition) -> str:
+    return condition.value + (" (UNREADY)" if condition in report.unready else "")
+
+
 def render_markdown(report: ReportTable) -> str:
     lines = ["## Execution counts", ""]
     lines.append(
@@ -99,12 +124,14 @@ def render_markdown(report: ReportTable) -> str:
     lines.append("|---|---:|---:|---:|---:|---:|---:|")
     for row in report.conditions:
         lines.append(
-            f"| {row.condition.value} | {row.planned} | {row.executed} | {row.valid} "
+            f"| {_label(report, row.condition)} | {row.planned} | {row.executed} | {row.valid} "
             f"| {row.failed} | {row.not_executed} | {row.contaminated} |"
         )
     names = list(report.conditions[0].metrics) if report.conditions else []
     lines += ["", "## Metrics (numerator/denominator)", ""]
-    lines.append("| Metric | " + " | ".join(r.condition.value for r in report.conditions) + " |")
+    lines.append(
+        "| Metric | " + " | ".join(_label(report, r.condition) for r in report.conditions) + " |"
+    )
     lines.append("|---|" + "---:|" * len(report.conditions))
     for name in names:
         cells = " | ".join(_cell(r.metrics[name]) for r in report.conditions)
@@ -117,16 +144,19 @@ def render_markdown(report: ReportTable) -> str:
         median = "-" if d.get("delay_median_s") is None else str(d["delay_median_s"])
         longest = "-" if d.get("delay_max_s") is None else str(d["delay_max_s"])
         lines.append(
-            f"| {row.condition.value} | {d.get('primary_detected')} | {d.get('timely_primary')} "
+            f"| {_label(report, row.condition)} | {d.get('primary_detected')} "
+            f"| {d.get('timely_primary')} "
             f"| {d.get('late_primary')} | {d.get('missed_primary')} | {median} | {longest} |"
         )
     lines.append("")
     for row in report.conditions:
         stages = ", ".join(f"{k}: {v}" for k, v in row.failure_stages.items()) or "none"
-        lines.append(f"- {row.condition.value} failure stages: {stages}")
+        lines.append(f"- {_label(report, row.condition)} failure stages: {stages}")
     count_names = list(report.conditions[0].counts) if report.conditions else []
     lines += ["", "## Counts (events / cases / opportunities)", ""]
-    lines.append("| Count | " + " | ".join(r.condition.value for r in report.conditions) + " |")
+    lines.append(
+        "| Count | " + " | ".join(_label(report, r.condition) for r in report.conditions) + " |"
+    )
     lines.append("|---|" + "---:|" * len(report.conditions))
     for name in count_names:
         parts = []

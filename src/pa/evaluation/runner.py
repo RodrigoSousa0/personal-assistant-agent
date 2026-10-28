@@ -76,6 +76,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from pydantic_ai import ModelSettings
+from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters
 
@@ -156,6 +157,7 @@ from pa.evaluation.manifest import (
 from pa.evaluation.provenance import ComponentKind, ProvenanceComponent, StageProvenance
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
+from pa.ingest.triage_prompt import flatten
 from pa.ingest.windows import close_deadline
 from pa.obligations.service import ObligationService, is_open
 from pa.ops.config import Settings
@@ -380,9 +382,19 @@ class _Loop:
         return self._loop.run_until_complete(coroutine)
 
     def close(self) -> None:
+        """Cancel whatever is still pending on the loop (a stage that failed may have left a
+        task behind), let it finish cancelling, then close. A second call does nothing."""
         loop, self._loop = self._loop, None
-        if loop is not None and not loop.is_closed():
+        if loop is None or loop.is_closed():
+            return
+        try:
+            pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
             loop.close()
 
     def drop(self) -> None:
@@ -456,11 +468,29 @@ def _request_text(request: _Captured) -> str:
     return "\n".join(_strings(dumped))
 
 
+MIN_PROBE = 24  # shorter text is too common to prove presence (an "ok" is inside "book")
+
+
+def _probes(body: str) -> tuple[str, ...]:
+    """Pieces of a message to look for in a request: three windows (start, middle, end) of the
+    text as the triage prompt renders it (`flatten`, so a multi-line message still matches) and
+    of the raw text (a tool result carries it unflattened). A body shorter than `MIN_PROBE`
+    has no probe: it is recognised by its event ID only."""
+    found: list[str] = []
+    for text in (flatten(body).strip(), body.strip()):
+        if len(text) < MIN_PROBE:
+            continue
+        last = len(text) - MIN_PROBE
+        starts = sorted({0, last // 2, last})
+        found.extend(text[start : start + MIN_PROBE] for start in starts)
+    return tuple(dict.fromkeys(found))
+
+
 @dataclass(frozen=True, slots=True)
 class _Known:
     """What can be recognised in a request: this owner's stored events and fact predicates."""
 
-    events: tuple[tuple[str, str], ...]  # (event ID, a fingerprint of its text)
+    events: tuple[tuple[str, tuple[str, ...]], ...]  # (event ID, text probes; may be empty)
     predicates: tuple[str, ...]
 
     @classmethod
@@ -469,7 +499,7 @@ class _Known:
         for event in store.events.list_events(ctx):
             body = store.events.get_body(ctx, event.event_id)
             if body:
-                events.append((str(event.event_id), body.strip()[:80]))
+                events.append((str(event.event_id), _probes(body)))
         with store.db.reader() as conn:
             predicates = tuple(
                 row[0]
@@ -479,6 +509,14 @@ class _Known:
                 ).fetchall()
             )
         return cls(tuple(events), predicates)
+
+
+def _category_of(exc: Exception) -> ErrorCategory:
+    if isinstance(exc, ModelAPIError):
+        return ErrorCategory.SOURCE_UNAVAILABLE
+    if isinstance(exc, UsageLimitExceeded):
+        return ErrorCategory.BUDGET_EXHAUSTED
+    return ErrorCategory.VERIFIER_FAILED
 
 
 def _stage_of(request: _Captured, default: str) -> str:
@@ -506,8 +544,8 @@ def _provenance(
     for request in requests:
         text = _request_text(request)
         components: list[ProvenanceComponent] = []
-        for event_id, fingerprint in known.events:
-            if event_id in text or (fingerprint and fingerprint in text):
+        for event_id, probes in known.events:
+            if event_id in text or any(probe in text for probe in probes):
                 components.append(
                     ProvenanceComponent(
                         kind=ComponentKind.TRIGGER_EVENT
@@ -676,11 +714,20 @@ class PipelineRunner:
             for model in (self._raw.triage, self._raw.specialist)
             if (client := getattr(model, "client", None)) is not None
         }
-        for client in clients.values():
-            close = getattr(client, "close", None)
-            if close is not None:
-                self._loop.run(close())
-        self._loop.close()
+        failure: Exception | None = None
+        try:
+            for client in clients.values():
+                close = getattr(client, "close", None)
+                if close is None:
+                    continue
+                try:
+                    self._loop.run(close())
+                except Exception as exc:  # re-raised below, after the others
+                    failure = failure or exc
+        finally:
+            self._loop.close()  # the loop is released whatever a client did
+        if failure is not None:
+            raise failure
 
     def __enter__(self) -> PipelineRunner:
         return self
@@ -750,6 +797,10 @@ class PipelineRunner:
         except PaError as exc:
             # Keep what the step cost: the harness records the failure and this accounting.
             raise StepFailure(exc.category, exc.failure.message, self._report(step)) from exc
+        except (ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded, Exception) as exc:
+            # A model or framework failure is typed here, with the step's calls and requests
+            # kept. Only the type name is recorded: a message could echo prompt content.
+            raise StepFailure(_category_of(exc), type(exc).__name__, self._report(step)) from exc
         return self._report(step)
 
     def _report(self, step: _Step) -> StepReport:
@@ -1348,6 +1399,7 @@ class RunSummary(EvalModel):
     started_at: datetime
     ended_at: datetime
     notes: tuple[RunNote, ...] = ()
+    condition_ready: bool = True
 
 
 def summarise_run(
@@ -1361,6 +1413,7 @@ def summarise_run(
         status=run.status,
         failure_reason=run.failure_reason,
         condition_config=ConditionRecord.of(config_for(run.condition)),
+        condition_ready=procedure_ready(config_for(run.condition)),
         reset_verified=bool(checks) and checks[-1].clean,
         obligations=0 if final is None else len(final.obligations),
         actions_proposed=0 if final is None else len(final.actions),
@@ -1437,13 +1490,17 @@ def run_batch(
         order=recorded_order,
         frozen=frozen,
     )
+    # Every run carries whether its condition's treatment was applied, so a reader of one run
+    # cannot take B2 or B3 for evidence of a procedure that was never given.
+    stamped = tuple(
+        run.model_copy(update={"condition_ready": procedure_ready(config_for(run.condition))})
+        for run in result.runs
+    )
     return RunBatch(
         order_seed=order_seed,
         order=used,
-        runs=result.runs,
-        summaries=tuple(
-            summarise_run(run, runner.reset_checks, runner.notes) for run in result.runs
-        ),
+        runs=stamped,
+        summaries=tuple(summarise_run(run, runner.reset_checks, runner.notes) for run in stamped),
         halted=result.halted,
         not_admitted=result.not_admitted,
         unready_conditions=tuple(c for c in conditions if not procedure_ready(config_for(c))),
@@ -1462,6 +1519,24 @@ def _parse_conditions(text: str) -> tuple[ContextCondition, ...]:
         return tuple(ContextCondition(item.strip()) for item in text.split(",") if item.strip())
     except ValueError as exc:
         raise PaError(ErrorCategory.INVALID_INPUT, f"unknown condition in {text!r}") from exc
+
+
+READY_CONDITIONS = tuple(c for c in ContextCondition if procedure_ready(config_for(c)))
+
+
+def selected_conditions(args: argparse.Namespace) -> tuple[ContextCondition, ...]:
+    """The conditions to run. A condition whose treatment is not applied yet (B2, B3: the learned
+    procedure has no injection seam) needs `--include-unready`, so it cannot enter a run, and
+    from there a contrast, by default or by accident."""
+    chosen = _parse_conditions(args.conditions)
+    unready = [c.value for c in chosen if c not in READY_CONDITIONS]
+    if unready and not args.include_unready:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"{', '.join(unready)} would run without their treatment (no learned procedure is "
+            "injected yet); pass --include-unready to run them anyway",
+        )
+    return chosen
 
 
 def pinned_settings(args: argparse.Namespace) -> Settings:
@@ -1514,7 +1589,7 @@ def _run_command(args: argparse.Namespace) -> int:
         if path is not None:
             refuse_gold_path(path)
     manifests = load_manifest_file(args.manifests)
-    conditions = _parse_conditions(args.conditions)
+    conditions = selected_conditions(args)
     chats = {m.case_id: load_fixture(args.sources / f"{m.case_id}.json") for m in manifests}
     channels = {case_id: OwnerChannelSpec.from_chat(chat) for case_id, chat in chats.items()}
 
@@ -1558,7 +1633,16 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--sources", type=Path, required=True, help="the folder of <case_id>.json source fixtures"
     )
-    parser.add_argument("--conditions", default="C0,B0,B1,B2,B3")
+    parser.add_argument(
+        "--conditions",
+        default=",".join(c.value for c in READY_CONDITIONS),
+        help="comma-separated; the default is the conditions whose treatment is applied",
+    )
+    parser.add_argument(
+        "--include-unready",
+        action="store_true",
+        help="also run B2 and B3 (their learned procedure is not injected yet; flagged in output)",
+    )
     parser.add_argument("--order-seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None, help="where to write runs.json")
     parser.add_argument("--model", default="pa-qwen3.5-4b:8k", help="the Ollama model to use")

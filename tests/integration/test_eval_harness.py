@@ -1182,7 +1182,7 @@ def test_end_to_end_on_the_four_development_cases(
         assert run.llm_calls == len(run.provenance)
     assert "sentinel-c0-failure" not in json.dumps([r.model_dump(mode="json") for r in result.runs])
 
-    text = render_markdown(build_report(verdicts, ALL))
+    text = render_markdown(build_report(verdicts, ALL, unready=()))
     assert "| C0 | 4 | 4 | 3 | 1 | 0 | 0 |" in text
     assert "| B3 | 4 | 4 | 4 | 0 | 0 | 0 |" in text
     assert "Exogenous closure" in text
