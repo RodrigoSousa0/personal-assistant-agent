@@ -1499,6 +1499,116 @@ scripted console) prove it; it has not been run against Telegram.
   vectors (about 2.6 s per query at 50,000 messages); source time in retrieval; calibrated token
   admission; FTS integrity in `pa doctor`; the scale evaluation.
 
+## Retrieval at scale, neighbours and scan flags (D4.14b, phase 1)
+
+- **Dense lane.** Every query runs the scope SQL (owner, corpus, connection, retention,
+  retraction, generation, cutoff and `since`) and reads IDs and content hashes only. The vectors of
+  those chunks come from an in-process cache on the dense index (`DenseIndex.vectors`, one entry
+  per owner, one generation, at most 100,000 vectors and at most `cache_bytes` of them, default
+  256 MB, about 87,000 vectors at 768 dimensions; the matrix never grows past either limit; compacting after an erase briefly holds the old and the
+  new matrix, so the peak is about twice the byte cap). A
+  vector is loaded from the database the first time its chunk is scored and reused while the
+  chunk's text hash is unchanged; every query compares a token of the generation's stored vectors
+  (count, and the sum and maximum of their chunks' positions), and when it changed the vectors
+  whose rows are gone leave the cache (an erase followed by an add moves the positions, so the
+  erased vector does not stay resident). The cache decides no scope: a chunk the SQL did not admit is not
+  scored, so erasure, retraction and the time range apply at once. If the scope holds more than
+  100,000 chunks the newest are scored and the result says `dense_scan_capped`. Cosines are
+  rounded to six decimals before ordering, so a last-bit difference never reorders equal chunks.
+  The cutoff, and `since` for a search of messages only, are plain comparisons on
+  `retrieval_chunks.created_at` (a personal chunk's `created_at` is its event's `observed_at`), so
+  the `(owner, corpus, created_at)` index answers them as a range.
+- **Neighbours of chat hits.** `retrieval.chat_neighbours` returns up to two eligible messages
+  before and after each of the top three chat hits (by arrival position in the same chat, within
+  400 positions), as excerpts of at most 240 characters inside the excerpt budget the hits left,
+  nearest first, each labelled with its offset and the hit it sits next to. They pass the same
+  scope as hits; an erased, retracted or out-of-scope message is skipped without taking a place.
+  `HybridEvidenceRetriever.search_with_provenance(..., neighbours=True)` adds them; no consumer
+  uses them yet (Ask John, D4.14b phase 2).
+- **Scan flags.** The ingestion scan is at pattern version 2 (Hermes threat shapes, flags only).
+  `pa.memory.flags` reads a source's flags from its canonical body now, so a widened list applies
+  to old messages. The flags are advice (ordinary business mail matches them) and a preparation is
+  never refused for them. The specialist payload carries `flags` on a flagged source; each body is
+  scanned once per preparation, off the event loop. When every source a preparation rests on is
+  strongly flagged (`instruction_pattern`, `role_hijack`, `leak_system_prompt`,
+  `html_comment_injection`, `hidden_div`, `send_to_url`, `context_exfil`) the owner's `prepared`
+  notice adds one fixed line ("The source looks like it contains instructions; check it before
+  acting."). A candidate fact is skipped only when a strong match overlaps its label span (a
+  flagged sentence elsewhere in the message does not stop it); each skip is counted
+  (`FactPublishingLinker.skipped_flagged`) and logged without text, and the obligation is still
+  created. The owner's own commands and chat messages with John are never flagged. Weak flags
+  (invisible characters such as an emoji's variation selector, mixed script,
+  bidi marks, long lines) are shown and decide nothing.
+
+## Typed memory as a retrieval source, and the message's own time (D4.14b, phase 2)
+
+- **Migration 026.** `retrieval_chunks` is rebuilt (SQLite cannot widen a CHECK): the `memory` corpus
+  joins the four others, `source_at` is added with a partial index `(owner, corpus, source_at)`, and
+  `source_events` gets `(owner, connection, resource, seq)` for the chat-neighbour lookup. Chunks,
+  positions and vectors survive (the migration sets the vectors aside, because the rebuild would
+  cascade-delete them, and puts them back; the position counter does not go back). Take a backup
+  first, as for every schema change; on a large index the copy takes a moment.
+- **What is indexed.** `MemoryIndex.sync(ctx)` writes one entry per current fact (source or owner
+  authority, support still retained and unretracted; an unconfirmed candidate is not indexed), per
+  obligation (not a redacted one) and per owner-profile line: the words that help find the record
+  (entity name, predicate words, value text, an obligation's kind and title), named by identity
+  (`fact:<id>`, `obligation:<id>`). Newest 3,000 facts and 1,500 obligations. John's replies and
+  conversation turns are never indexed. It is idempotent: an unchanged record keeps its rows and
+  vectors; a record that is no longer current is deleted (`complete` sync).
+- **What is served.** `MemoryIndex.search` returns identities from the index and then re-reads each
+  record: a fact must be `supported` for `valid_at` through `FactService.query` scoped to the given
+  connections (so an erased, superseded, retracted, out-of-scope or not-yet-valid value is never
+  served, whatever the index still holds), an owner-profile line must still be quotable from a
+  supporting source, an obligation must have its title and at least one retained source. A hit that
+  fails takes no place. The index is derived data: triggers (migration 026) delete the entry the
+  moment its fact is erased, superseded or loses a source to a retraction, or its obligation title is
+  redacted, and a forgotten connection reaches the same triggers through the existing erasure.
+- **Typed evidence for Ask.** `agents/ask_memory.py` (`AskRetrieval`) turns hits into the items
+  `AskService` renders: `fact:<id>`, `obligation:<id>` (the same task line as today) and
+  `profile:<section>` (a statement, "you told me"). `message_items` searches the owner's messages by
+  the hybrid search, restricted to the day range the question named, with up to two labelled
+  neighbours per top hit (also inside the range), the ingestion-scan flags on message and neighbour
+  lines (fact, obligation and profile lines carry none: they are records, not source text), and the
+  trigger left out. `resolve_past_days` reads "last Tuesday", "terça passada", "last week",
+  "anteontem" in Europe/Brussels; "last Tuesday" asked in the same calendar week covers both
+  readings and carries the reason `last_weekday_ambiguous` (`temporal_resolve` refuses past days: it
+  serves deadlines).
+- **Races and scope (security review).** `index_memory` re-reads, inside the writer's own
+  transaction, whether each record is still alive: a fact erased, superseded or whose support was
+  retracted, an obligation whose title was redacted is not written, and any such chunk an earlier
+  racing write left behind is swept out (the full-text copy and vectors go with it, and the WAL is
+  checkpointed when anything was removed). An obligation hit must have a source on one of the
+  asked-for connections. An owner-profile line is served only for owner authority, about the owner
+  (when the index knows the owner's entity) and resting on the owner's own chat messages. The
+  backfill selects only anchors inside 1970 to 2200, so absurd ones cannot starve it;
+  `resolve_past_days` answers only for sent times in 1971 to 2199. A candidate fact's label is
+  checked for instruction-like text in a 4,096-character window either side of it, and a source's
+  flags are read from its first 64 KB, so a hostile body cannot hold the writer or a worker for
+  seconds.
+- **Trigger text steers which owner facts the specialist sees (known, accepted).** The question
+  the builder searches with (`history_query`) comes from the preparation's trigger, which is text
+  written by other people, so a message can nudge which of the owner's facts are added as slots. No
+  code fix exists, because choosing by the text is what retrieval is. It is acceptable because
+  every slot passes the same owner, scope, validity and support checks as any other, the specialist
+  is read-only, and any effect it proposes still needs the owner's exact approval; a nudged slot can
+  at worst put a true fact of the owner's in front of a read-only step. The backfill's work list
+  (personal chunks with no message time) has its own partial index, so a pass costs what is left.
+- **Message time.** A personal chunk's `source_at` is its message's anchor instant (a date-only
+  anchor: the local midnight of that day; no usable anchor: none, so the message is outside every
+  range). `ChunkQuery.source_from` and `source_until` are a half-open range on it, and
+  `HybridEvidenceRetriever.search_with_provenance(..., source_range=...)` passes one. After a backfill
+  every old message shares one `observed_at`; only `source_at` tells them apart. Chunks written
+  before the migration are filled by `ChunkIndex.backfill_source_at`, which `index_missing_personal`
+  runs on every pass (time column only: no re-chunking, no lost vector).
+- **Specialist.** `ContextBuilder(..., memory=MemoryIndex(...))` adds, after the request's own fact
+  slots, the slots the question points at (at most eight slots in all), read through the same
+  `FactService` query and support checks. `NextStepService` passes it for the hybrid profile; until
+  the index step calls `sync`, nothing is added.
+- **Left to wire** (other slices own the files): `AskService` should take an `AskRetrieval` and call
+  `memory_items` and `message_items` (see the traceability entry for D4.14), `/why` and
+  `ConversationLog.live_cited` should know the `profile:` reference, and the supervisor's index step
+  should call `MemoryIndex.sync` after `index_missing_personal`.
+
 ## Ask John: free-text questions in the control chat (D4.11)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands

@@ -56,6 +56,8 @@ from pa.mcp_servers.context import PinnedContextToolset, make_context_server, sp
 from pa.memory.calendar_projection import CalendarProjection
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import FactService
+from pa.memory.flags import FLAGGED_SOURCES_CONSTRAINT, event_flags, flag_labels, flagged_only
+from pa.memory.memory_index import MemoryIndex
 from pa.obligations.planning import repair_schedule
 from pa.obligations.preparations import PreparationService
 from pa.obligations.service import ObligationService
@@ -306,7 +308,16 @@ class NextStepService:
         self._builder = (
             ContextBuilder(store, clock)
             if retrieval_profile is RetrievalProfile.LEXICAL
-            else ContextBuilder(store, clock, retrieval_profile=retrieval_profile, chunks=chunks)
+            else ContextBuilder(
+                store,
+                clock,
+                retrieval_profile=retrieval_profile,
+                chunks=chunks,
+                # The hybrid profile also lets the question point at fact slots (D4.14b). The
+                # memory index is filled by the supervisor's index step; until it is, no slot is
+                # added.
+                memory=None if chunks is None else MemoryIndex(store, chunks, clock),
+            )
         )
 
     def _procedure(
@@ -924,11 +935,19 @@ class NextStepService:
         if h.domain is SpecialistDomain.RESEARCH:
             self._research_scope(ctx, h, selection)
         source_ids = tuple(dict.fromkeys(ref.source_event_id for ref in refs))
+        # The ingestion-scan flags of every source, read once per preparation and off the event
+        # loop (each body is scanned). They are advisory (D4.14b): ordinary business mail matches
+        # them, so a preparation is never refused for them. They travel to the specialist beside
+        # each flagged source, and when every source is strongly flagged the owner's notice says
+        # so (the constraint below).
+        flags = await to_thread.run_sync(event_flags, self.store, ctx, source_ids)
+        all_flagged = flagged_only(flags, source_ids)
         payload = specialist_payload(
             h.domain.value,
             selection,
             report_retrieval=self.retrieval_profile is RetrievalProfile.HYBRID,
             degraded=provenance.degraded,
+            source_flags={event: flag_labels(found) for event, found in flags.items()},
         )
         instructions = specialist_instructions(h.allowed_tool_ids)
         fixed = (
@@ -1094,6 +1113,7 @@ class NextStepService:
             unknown=unknown[:8],
             constraints=(
                 "read-only preparation",
+                *((FLAGGED_SOURCES_CONSTRAINT,) if all_flagged else ()),
                 *_procedure_trace(procedure, preference_not_met),
                 *_retrieval_trace(provenance),
             ),

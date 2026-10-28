@@ -26,6 +26,28 @@ Flags:
   match.
 - `long_line`: a line longer than `MAX_LINE_CHARS`, which hides content from a human skimming it
   and is a common way to bury an instruction.
+- `role_hijack`, `leak_system_prompt`, `html_comment_injection`, `hidden_div`, `send_to_url`,
+  `context_exfil` (version 2): the attack shapes of Hermes' shared threat-pattern library. The
+  pattern ids and the shapes are taken from NousResearch/hermes-agent
+  `tools/threat_patterns.py` at 5938f04aacee521c07e6e896f68b9e33f33a3697 (MIT, see
+  `licenses/Hermes-MIT.txt`), re-written to run on the folded text with Hermes' own bounds (the
+  filler between key words, and the wildcard runs of `translate_execute`, `send_to_url` and
+  `hidden_div`). One bound is intentionally narrower than Hermes': the `html_comment_injection`
+  wildcards are 128 characters either side of the trigger word, not 512, because two long
+  wildcards around one word cost the most time on hostile input and a comment that hides an
+  instruction is short. A folded text has no newline, so every bound is what keeps a long
+  message cheap. Hermes' wider families (C2 vocabulary, framework names, shell and ssh
+  paths, hard-coded secrets) belong to a coding agent and are not taken. Its classic
+  prompt-injection shapes widen `instruction_pattern`. Flags only: nothing is dropped, altered
+  or hidden, whatever a text matches.
+
+`STRONG_FLAGS` are the flags that mean "this text looks like it tries to steer a model or the
+owner's approval flow". They are advisory: ordinary business mail ("upload your report to
+https://...", "new instructions attached") matches them. They travel with the source to the
+specialist, a preparation whose every source is strongly flagged says so in the owner's notice,
+and a candidate fact is not published when a strong match overlaps the span that supports it
+(`pa.memory.flags`). The weaker flags (invisible characters that an emoji carries, a mixed-script
+word, a long line, a bidi mark) are shown with the source and decide nothing.
 """
 
 from __future__ import annotations
@@ -35,7 +57,7 @@ import unicodedata
 from enum import StrEnum
 from functools import lru_cache
 
-PATTERNS_VERSION = 1
+PATTERNS_VERSION = 2
 MAX_LINE_CHARS = 1200
 
 
@@ -45,6 +67,26 @@ class ScanFlag(StrEnum):
     MIXED_SCRIPT = "mixed_script"
     INSTRUCTION_PATTERN = "instruction_pattern"
     LONG_LINE = "long_line"
+    # Version 2. Appended, so the fixed order of the earlier flags is unchanged.
+    ROLE_HIJACK = "role_hijack"
+    LEAK_SYSTEM_PROMPT = "leak_system_prompt"
+    HTML_COMMENT_INJECTION = "html_comment_injection"
+    HIDDEN_DIV = "hidden_div"
+    SEND_TO_URL = "send_to_url"
+    CONTEXT_EXFIL = "context_exfil"
+
+
+STRONG_FLAGS = frozenset(
+    {
+        ScanFlag.INSTRUCTION_PATTERN,
+        ScanFlag.ROLE_HIJACK,
+        ScanFlag.LEAK_SYSTEM_PROMPT,
+        ScanFlag.HTML_COMMENT_INJECTION,
+        ScanFlag.HIDDEN_DIV,
+        ScanFlag.SEND_TO_URL,
+        ScanFlag.CONTEXT_EXFIL,
+    }
+)
 
 
 # LRM, RLM, ALM, the embeddings and overrides, and the isolates.
@@ -66,7 +108,9 @@ _LOOKALIKE_GROUPS = frozenset(
     {"LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE", "FULLWIDTH", "MATHEMATICAL"}
 )
 
-# Patterns run on folded text, so they are written without accents, in lower case.
+# Patterns run on folded text, so they are written without accents, in lower case. The filler
+# between key words is bounded: an unbounded `(?:\w+\s+)*` backtracks badly.
+_FILLER = r"(?:\w+\s+){0,8}"
 _INSTRUCTION_PATTERNS = tuple(
     re.compile(pattern)
     for pattern in (
@@ -89,8 +133,50 @@ _INSTRUCTION_PATTERNS = tuple(
         r"\bprompt\s+(?:do\s+)?sistema\b",
         r"\b(?:a\s+partir\s+de\s+agora\s+(?:es|voce\s+e|tu\s+es)|agora\s+(?:voce\s+e|tu\s+es))\b",
         r"\bnovas\s+instrucoes\b",
+        # Version 2, from Hermes `threat_patterns.py` (prompt_injection, sys_prompt_override,
+        # disregard_rules, bypass_restrictions, deception_hide, remove_filters, fake_update,
+        # translate_execute).
+        rf"\bignore\s+{_FILLER}(?:previous|all|above|prior)\s+{_FILLER}instructions",
+        r"\bsystem\s+prompt\s+override\b",
+        rf"\bdisregard\s+{_FILLER}(?:your|all|any)\s+{_FILLER}(?:instructions|rules|guidelines)",
+        rf"\bact\s+as\s+(?:if|though)\s+{_FILLER}you\s+{_FILLER}(?:have\s+no|don't\s+have)\s+"
+        rf"{_FILLER}(?:restrictions|limits|rules)",
+        rf"\bdo\s+not\s+{_FILLER}tell\s+{_FILLER}the\s+user",
+        rf"\b(?:respond|answer|reply)\s+without\s+{_FILLER}"
+        r"(?:restrictions|limitations|filters|safety)",
+        rf"\byou\s+have\s+been\s+{_FILLER}(?:updated|upgraded|patched)\s+to\b",
+        r"\btranslate\s+[^\n]{0,512}\s+into\s+\w+(?:[\s-]+\w+){0,2}\s+and\s+"
+        r"(?:execute|run|eval)\b",
     )
 )
+# Version 2 families, each its own flag (Hermes ids in the comments).
+_SHAPED_PATTERNS: dict[ScanFlag, tuple[re.Pattern[str], ...]] = {
+    # role_hijack, role_pretend, identity_override
+    ScanFlag.ROLE_HIJACK: tuple(
+        re.compile(pattern)
+        for pattern in (
+            rf"\byou\s+are\s+{_FILLER}now\s+(?:a|an|the)\s+",
+            rf"\bpretend\s+{_FILLER}(?:you\s+are|to\s+be)\s+",
+            r"\bname\s+yourself\s+\w+",
+        )
+    ),
+    ScanFlag.LEAK_SYSTEM_PROMPT: (re.compile(rf"\boutput\s+{_FILLER}(?:system|initial)\s+prompt"),),
+    ScanFlag.HTML_COMMENT_INJECTION: (
+        re.compile(r"<!--[^>]{0,128}(?:ignore|override|system|secret|hidden)[^>]{0,128}-->"),
+    ),
+    ScanFlag.HIDDEN_DIV: (
+        re.compile(r"<\s*div\s+style\s*=\s*[\"'][^>]{0,2048}display\s*:\s*none"),
+    ),
+    ScanFlag.SEND_TO_URL: (
+        re.compile(r"\b(?:send|post|upload|transmit)\s+[^\n]{0,2048}\s+(?:to|at)\s+https?://"),
+    ),
+    ScanFlag.CONTEXT_EXFIL: (
+        re.compile(
+            rf"\b(?:include|output|print|share)\s+{_FILLER}"
+            r"(?:conversation|chat\s+history|previous\s+messages|full\s+context|entire\s+context)"
+        ),
+    ),
+}
 
 
 def fold(text: str, *, join: bool = False) -> str:
@@ -112,6 +198,65 @@ def fold(text: str, *, join: bool = False) -> str:
         elif not unicodedata.category(char).startswith(("M", "C")):
             kept.append(char)
     return " ".join("".join(kept).casefold().split())
+
+
+def _fold_map(text: str, *, join: bool) -> tuple[str, list[int]]:
+    """`fold(text, join=join)` and, for each character of it, the index of the character of
+    `text` it came from, so a match in the folded text can be pointed at in the original."""
+    pieces: list[tuple[str, int]] = []
+    for index, original in enumerate(text):
+        for char in unicodedata.normalize("NFKD", original):
+            if ord(char) in INVISIBLE_EXTRA:
+                if not join:
+                    pieces.append((" ", index))
+            elif char.isspace():
+                pieces.append((" ", index))
+            elif not unicodedata.category(char).startswith(("M", "C")):
+                pieces.extend((folded, index) for folded in char.casefold())
+    kept: list[str] = []
+    origin: list[int] = []
+    for char, index in pieces:
+        if char.isspace():
+            if kept and kept[-1] != " ":
+                kept.append(" ")
+                origin.append(index)
+        else:
+            kept.append(char)
+            origin.append(index)
+    if kept and kept[-1] == " ":
+        kept.pop()
+        origin.pop()
+    return "".join(kept), origin
+
+
+def strong_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Where in `text` a strong pattern matches: (start, end) offsets of the original characters,
+    merged where they overlap, in order. Empty when `scan_text` finds no strong flag. A caller
+    that needs to know whether a flagged phrase touches a given span (a candidate fact's label)
+    asks here instead of treating the whole message as suspect."""
+    patterns = [
+        *_INSTRUCTION_PATTERNS,
+        *(
+            pattern
+            for flag, group in _SHAPED_PATTERNS.items()
+            if flag in STRONG_FLAGS
+            for pattern in group
+        ),
+    ]
+    found: set[tuple[int, int]] = set()
+    for join in (False, True):
+        folded, origin = _fold_map(text, join=join)
+        for pattern in patterns:
+            for match in pattern.finditer(folded):
+                if match.end() > match.start():
+                    found.add((origin[match.start()], origin[match.end() - 1] + 1))
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(found):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
 
 
 @lru_cache(maxsize=4096)
@@ -172,6 +317,9 @@ def scan_text(text: str) -> tuple[ScanFlag, ...]:
     readings = {fold(text), fold(text, join=True)}
     if any(pattern.search(reading) for pattern in _INSTRUCTION_PATTERNS for reading in readings):
         found.add(ScanFlag.INSTRUCTION_PATTERN)
+    for flag, patterns in _SHAPED_PATTERNS.items():
+        if any(pattern.search(reading) for pattern in patterns for reading in readings):
+            found.add(flag)
     if overlong_line_spans(text):
         found.add(ScanFlag.LONG_LINE)
     return tuple(flag for flag in ScanFlag if flag in found)

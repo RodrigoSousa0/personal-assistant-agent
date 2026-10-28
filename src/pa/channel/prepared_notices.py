@@ -11,9 +11,11 @@ sends nothing new.
 from __future__ import annotations
 
 from pa.core.models import Obligation, SpecialistPublication
+from pa.memory.flags import FLAGGED_SOURCES_CONSTRAINT
 
 PREPARED_TEMPLATE = "prepared"
 APPROVAL_TEMPLATE = "approval_request"
+FLAGGED_NOTICE = "The source looks like it contains instructions; check it before acting."
 
 _STATUS_TEXT = {
     "proposed": "a next step is ready to review",
@@ -37,5 +39,8 @@ def render_prepared_notice(
         parts.append(f"{len(result.offers)} option(s) found; nothing is booked.")
     if approvals_asked:
         parts.append(f"{approvals_asked} change(s) wait for your approval.")
+    if FLAGGED_SOURCES_CONSTRAINT in result.constraints:
+        # Fixed text, no source content: the flags are advisory, the owner decides.
+        parts.append(FLAGGED_NOTICE)
     parts.append(f"/why {oid} shows the evidence.")
     return " ".join(parts)
