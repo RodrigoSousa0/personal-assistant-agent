@@ -279,8 +279,9 @@ def guarded(
         ui.line("")
         ui.note(Marker.SKIPPED, "Stopped.")
         return EXIT_INTERRUPTED
-    except EOFError:
+    except EOFError:  # Ctrl-D at a prompt ends the same way as Ctrl-C
         ui.line("")
+        ui.note(Marker.SKIPPED, "Stopped.")
         return EXIT_INTERRUPTED
     except BrokenPipeError:
         on_broken_pipe()

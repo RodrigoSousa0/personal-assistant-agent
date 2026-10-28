@@ -342,8 +342,8 @@ def tasks_view(**kw: object) -> TasksView:
     return TasksView(**{**defaults, **kw})  # type: ignore[arg-type]
 
 
-def draw_tasks(view: TasksView, profile: str = "plain80") -> str:
-    ui, buffer = make_ui(profile)
+def draw_tasks(view: TasksView, profile: str = "plain80", *, in_session: bool = True) -> str:
+    ui, buffer = make_ui(profile, in_session=in_session)
     screens.draw_tasks(ui, view)
     return buffer.getvalue()
 
@@ -351,6 +351,12 @@ def draw_tasks(view: TasksView, profile: str = "plain80") -> str:
 def test_tasks_screen_is_the_spec_mockup_at_80_and_60() -> None:
     assert draw_tasks(tasks_view()) == TASKS_80  # "Proposed by John AI" for the spec's "Suggested"
     assert draw_tasks(tasks_view(), "plain60") == TASKS_60
+
+
+def test_the_tasks_screen_names_shell_commands_when_it_is_not_in_the_session() -> None:
+    out = draw_tasks(tasks_view(), in_session=False)
+    assert "Keep it with john accept obl_a41b77 or drop it with john dismiss obl_a41b77." in out
+    assert "/accept" not in out and "/dismiss" not in out
 
 
 def test_tasks_variants_empty_hidden_more_and_only_proposed() -> None:
@@ -363,7 +369,10 @@ def test_tasks_variants_empty_hidden_more_and_only_proposed() -> None:
     out = draw_tasks(hidden)
     assert "hidden" in out and "Titles are hidden by PA_TELEGRAM_MINIMAL_REPLIES." in out
     more = draw_tasks(tasks_view(more_open=3))
-    assert "+3 more. john tasks --all lists every task." in more
+    assert "+3 more. /tasks all lists every task." in more
+    assert "+3 more. john tasks --all lists every task." in draw_tasks(
+        tasks_view(more_open=3), in_session=False
+    )
     only = draw_tasks(tasks_view(open=()))
     assert only.startswith("No open tasks yet.\n\nProposed by John AI (1)")
     for profile in ("plain80", "ascii80", "plain60"):
@@ -430,9 +439,13 @@ def test_inbox_is_the_spec_mockup() -> None:
         NOW + timedelta(minutes=9, seconds=30),
         True,
     )
-    ui, buffer = make_ui()
+    ui, buffer = make_ui(in_session=True)
     screens.draw_inbox(ui, InboxView((entry,), 0, 0, False, NOW))
     assert buffer.getvalue() == INBOX_80
+    ui, buffer = make_ui()  # the same screen after `john inbox`: shell commands, not slash ones
+    screens.draw_inbox(ui, InboxView((entry,), 0, 0, False, NOW))
+    words = " ".join(buffer.getvalue().split())
+    assert "john approve act_5d19e0, or refuse it with john deny act_5d19e0." in words
     ui, buffer = make_ui()
     screens.draw_inbox(ui, InboxView((), 0, 2, False, NOW))
     assert buffer.getvalue() == (
@@ -520,10 +533,10 @@ def test_banner_is_the_spec_mockup_and_demo_mode_is_marked() -> None:
         ),
         None,
     )
-    ui, buffer = make_ui()
+    ui, buffer = make_ui(in_session=True)
     screens.draw_banner(ui, view, tab_hint=True)
     assert buffer.getvalue() == BANNER_80
-    ui, buffer = make_ui("ascii80")
+    ui, buffer = make_ui("ascii80", in_session=True)
     screens.draw_banner(ui, view, tab_hint=False)
     assert buffer.getvalue().splitlines()[0] == "John AI | personal mode | owner_demo"
     assert buffer.getvalue().splitlines()[-1] == "Type /help for commands, /quit to leave."
@@ -570,7 +583,7 @@ def test_unexpected_errors_never_print_details_by_default() -> None:
 
 def test_reply_screen_shortens_ids_and_adds_the_fix() -> None:
     full = "obl_3f2a9c0123456789abcdef0123456789"  # pragma: allowlist secret  (a synthetic ID)
-    ui, buffer = make_ui()
+    ui, buffer = make_ui(in_session=True)
     screens.draw_reply(
         ui, voice.reword_reply("accept", f"Accepted {full}; it is now an open task.")
     )
@@ -580,6 +593,9 @@ def test_reply_screen_shortens_ids_and_adds_the_fix() -> None:
         "✗ No task with that ID.\n"
         "  → /tasks lists yours.\n"
     )
+    ui, buffer = make_ui()  # run as `john why`: no slash commands exist there
+    screens.draw_reply(ui, voice.reword_reply("why", "Obligation not found."))
+    assert buffer.getvalue().endswith("  → john tasks lists yours.\n")
 
 
 def test_logs_never_glue_the_area_to_the_marker_and_follow_lines_use_the_table_columns() -> None:

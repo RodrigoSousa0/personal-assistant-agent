@@ -336,6 +336,16 @@ def fmt_utc(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# The commands that exist both as a session line and as a shell verb. Copy may be written either
+# way; `Ui.program` names the one that fits where it is read.
+_OWNER_VERBS = (
+    "status|tasks|why|inbox|accept|dismiss|done|approve|deny|reissue|pause|resume|correct|new"
+    "|forget|help"
+)
+_SLASH_COMMAND = re.compile(rf"`/({_OWNER_VERBS})((?: [^`]*)?)`")
+_SHELL_COMMAND = re.compile(rf"`john ({_OWNER_VERBS})((?: [^`]*)?)`")
+
+
 def command_prefix(program: str, env: dict[str, str] | None = None) -> str:
     """`uv run ` in front of a command hint only when the program is not on the PATH, so the hint
     can be pasted as it is. `JOHN_CMD_PREFIX` (even empty) overrides, for tests and wrappers."""
@@ -553,7 +563,12 @@ class Ui:
         if self.in_session:
             # In the session the read-only screens are slash commands: `/tasks`, not `john tasks`.
             text = text.replace("`john tasks --all`", "`/tasks all`")
-            text = re.sub(r"`john (tasks|why|inbox)((?: [^`]*)?)`", r"`/\1\2`", text)
+            text = _SHELL_COMMAND.sub(lambda m: f"`/{m.group(1)}{m.group(2)}`", text)
+        else:
+            # A verb run on its own has no slash commands: copy is written with them once and
+            # names the shell form here, so `/tasks lists yours` never reaches a shell prompt.
+            text = text.replace("`/tasks all`", "`john tasks --all`")
+            text = _SLASH_COMMAND.sub(lambda m: f"`john {m.group(1)}{m.group(2)}`", text)
         return re.sub(
             r"`john( [^`]*)?`", lambda m: f"`{self.prefix}{self.prog}{m.group(1) or ''}`", text
         )

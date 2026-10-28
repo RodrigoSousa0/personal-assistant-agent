@@ -452,9 +452,7 @@ class Session:
             # a script pastes the exact line (three values), which is its own confirmation.
             self.failed = True
             ui.note(Marker.FAILED, "Approving by ID needs a terminal.")
-            ui.fix(
-                ui.fix_copy("Paste the exact `/approve` line John AI sent to Telegram."), indent=2
-            )
+            ui.fix(ui.fix_copy("Paste the whole approve line John AI sent to Telegram."), indent=2)
             return
         full = self._resolve(
             "approval", argument, self._approval_ids(), "/inbox", self._approval_picker
@@ -541,18 +539,26 @@ class Session:
                 ui, voice.reword_reply("reissue", str(exc), category=exc.category.value)
             )
             return
-        # The new code is kept in memory for `/approve`, never printed.
-        self._lines[full] = f"/approve {issued.action_id} {issued.payload_hash} {issued.nonce}"
+        line = f"/approve {issued.action_id} {issued.payload_hash} {issued.nonce}"
+        self._lines[full] = line  # kept in memory for `/approve`, not printed in the session
         shown = short_id(full)
         ui.note(
             Marker.DONE, "New code made for ", (shown, Role.ID), ". The old one no longer works."
         )
-        ui.fix(
-            ui.fix_copy(
-                f"`/approve {shown}` to look at it. The new code ends in {issued.nonce[-4:]}."
-            ),
-            indent=2,
-        )
+        if ui.in_session:
+            ui.fix(
+                ui.fix_copy(
+                    f"`/approve {shown}` to look at it. The new code ends in {issued.nonce[-4:]}."
+                ),
+                indent=2,
+            )
+        elif self._interactive:
+            # One command has no memory for the next one, so decide now, with the card in view.
+            ui.line(f"The new code ends in {issued.nonce[-4:]}.", indent=2)
+            self._approve_line(full, line, confirm="yes")
+        else:
+            # A script has nowhere to keep the code: it gets the exact line, once, to paste.
+            ui.line(t(("Approve: ", Role.MUTED), (line, Role.CMD)), indent=2)
 
     def _pause_resume(self, name: str, argument: str) -> None:
         sources = [(s.connection_id, s.provider) for s in self._s.status_inputs(False).sources]

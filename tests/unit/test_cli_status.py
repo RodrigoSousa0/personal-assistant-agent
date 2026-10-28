@@ -215,7 +215,7 @@ def test_source_rows_cover_the_catalogue() -> None:
     assert "paused" in render(
         replace(healthy_inputs(), sources=(SourceInfo("c", "gmail", "paused", None),))
     )
-    assert "/resume gmail" in render(
+    assert "john resume gmail" in render(
         replace(healthy_inputs(), sources=(SourceInfo("c", "gmail", "paused", None),))
     )
     assert "disconnected" in render(

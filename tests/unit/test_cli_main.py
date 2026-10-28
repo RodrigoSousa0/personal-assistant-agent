@@ -201,7 +201,9 @@ def test_ctrl_c_ends_with_a_stop_line_and_exit_130_and_no_traceback() -> None:
     ui, buffer = make_ui()
     assert guarded(raising(KeyboardInterrupt()), ui) == EXIT_INTERRUPTED == 130
     assert "Stopped." in buffer.getvalue() and "Traceback" not in buffer.getvalue()
-    assert guarded(raising(EOFError()), ui) == 130
+    ui, buffer = make_ui()
+    assert guarded(raising(EOFError()), ui) == 130  # Ctrl-D at a prompt is a stop as well
+    assert "Stopped." in buffer.getvalue()
 
 
 def test_a_closed_pipe_exits_zero_without_a_word() -> None:

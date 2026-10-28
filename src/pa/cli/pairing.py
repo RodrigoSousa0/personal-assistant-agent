@@ -192,5 +192,9 @@ def pairing_approve(
         ui.error(f"The pairing was not saved. {what}", None, ui.fix_copy(do), category=category)
         return 1
     ui.note(Marker.DONE, "Paired. ", (masked, Role.ID), " can now control John AI from Telegram.")
-    ui.fix(ui.fix_copy(f"Send `/status` to {_bot(backend).plain} to try it."), indent=2)
+    # A message to the bot, so it stays a slash command whatever program printed this.
+    ui.fix(
+        ui.fix_text("Send ", ("/status", Role.CMD), f" to {_bot(backend).plain} to try it."),
+        indent=2,
+    )
     return 0

@@ -25,7 +25,7 @@ from pa.cli.program import ProgramSeams, detect_prog
 from pa.core.clock import VirtualClock
 from pa.core.models import ObligationState
 from pa.ops.logging import configure_logging, log_activity
-from tests.integration.d6_support import OWNER, T0, rows
+from tests.integration.d6_support import OWNER, T0, propose_move, rows
 from tests.integration.telegram_support import (
     BOT_ID,
     TOKEN,
@@ -90,7 +90,10 @@ def call(
 def prog_neutral(text: str) -> str:
     """The output with the program name made equal: `john run` and `pa run` differ only there."""
     return re.sub(
-        r"\b(?:john|pa)\b(?= (?:run|onboard|status|tasks|why|logs|doctor|pairing)\b)", "PROG", text
+        r"\b(?:john|pa)\b(?= (?:run|onboard|status|tasks|why|logs|doctor|pairing|accept|dismiss"
+        r"|done|approve|deny|reissue|inbox|resume|pause)\b)",
+        "PROG",
+        text,
     )
 
 
@@ -219,6 +222,33 @@ def test_bare_john_at_a_terminal_offers_to_set_up(
     assert app.main([], prog="john", seams=seams) == 0 and started == ["john"]
 
 
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, EOFError])
+def test_stopping_at_the_set_up_offer_ends_cleanly_with_no_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: type[BaseException]
+) -> None:
+    """Ctrl-C or Ctrl-D at "Set it up now?" is a stop, not a crash."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PA_MODE", "personal")
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "empty"))
+    monkeypatch.delenv("PA_RUN_OWNER", raising=False)
+    started: list[str | None] = []
+    monkeypatch.setattr(
+        program,
+        "run_onboard_command",
+        lambda args, *, prog, seams=None: started.append(prog) or 0,
+    )
+    out = io.StringIO()
+    seams = ProgramSeams(
+        stdout=out,
+        env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
+        stdin_tty=lambda: True,
+        read=Script(stop),
+    )
+    assert app.main([], prog="john", seams=seams) == 130
+    assert "Stopped." in out.getvalue() and "Traceback" not in out.getvalue()
+    assert started == []
+
+
 # --- identical verbs ----------------------------------------------------------------------------
 
 
@@ -232,7 +262,7 @@ def test_an_existing_verb_says_the_same_under_both_names(
     argv = [part.replace("{db}", str(rig.db)) for part in verb]
     a_code, a_out = call(rig, monkeypatch, *argv, prog="john")
     b_code, b_out = call(rig, monkeypatch, *argv, prog="pa")
-    assert (a_code, a_out) == (b_code, b_out)
+    assert (a_code, prog_neutral(a_out)) == (b_code, prog_neutral(b_out))
     assert a_out.strip()
 
 
@@ -261,6 +291,94 @@ def test_owner_verbs_resolve_a_short_id_and_refuse_a_missing_one(
     assert code == 1 and "Type at least 4 characters" in out
     code, out = call(rig, monkeypatch, "pause", "nowhere")
     assert code == 1 and "does not know that source" in out
+
+
+def action_state(rig: Rig, action_id: str) -> str:
+    (found,) = rows(rig.w.store, "SELECT state FROM actions WHERE action_id = ?", action_id)
+    return str(found["state"])
+
+
+def test_why_resolves_a_short_id_and_names_what_went_wrong(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: `john why` is the session's `/why`: an ID or the start of one, and a sentence, not a
+    category, when it cannot find the task."""
+    code, out = call(rig, monkeypatch, "why", "obl_seed_9")
+    assert code == 0 and TITLE in out and "Obligation" not in out
+    code, out = call(rig, monkeypatch, "why", "obl_seed")
+    assert code == 1 and "More than one task starts with obl_seed." in out
+    code, out = call(rig, monkeypatch, "why", "obl_nothing")
+    assert code == 1 and "No task with that ID." in out and "john tasks lists yours." in out
+    assert "not_found" not in out and "ambiguous" not in out
+    code, out = call(rig, monkeypatch, "why", "obl")
+    assert code == 1 and "Type at least 4 characters of the task ID." in out
+
+
+def test_deny_reissue_and_approve_speak_like_the_session(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B3: the approval verbs use the session's words, resolve a short ID and fail with exit 1."""
+    action = str(propose_move(rig.w).proposal.action_id)
+    for verb in ("deny", "reissue", "approve"):
+        code, out = call(rig, monkeypatch, verb, "act_nothing")
+        assert code == 1, verb
+        assert "No approval with that ID." in out or "needs a terminal" in out, (verb, out)
+        assert "permission_denied" not in out and "not_found" not in out
+    code, out = call(rig, monkeypatch, "approve", action[:12])
+    assert code == 1 and "Approving by ID needs a terminal." in out
+    assert "`john inbox`" not in out  # it points at the Telegram request, not at a dead end
+    code, out = call(rig, monkeypatch, "reissue", action[:12])  # a script gets the line once
+    assert code == 0 and "Approve: /approve " + action in out and "no longer works" in out
+    code, out = call(rig, monkeypatch, "deny", action[:12])
+    assert code == 0 and f"Refused {action[:10]}" in out
+    assert action_state(rig, action) == "denied"
+
+
+def test_reissue_at_a_terminal_asks_then_approves_nothing_without_a_yes(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    action = str(propose_move(rig.w).proposal.action_id)
+    code, out = call(rig, monkeypatch, "reissue", action, tty=True, lines=("n",))
+    assert code == 0 and "The new code ends in " in out and "Approve this action?" in out
+    assert "Nothing was approved." in out and "/approve act_" not in out
+    assert action_state(rig, action) == "awaiting_approval"
+
+
+def test_the_approve_help_says_where_the_line_is() -> None:
+    parser = app.build_parser("john")
+    (sub,) = (a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    text = sub.choices["approve"].format_help()
+    assert "`john inbox` shows the exact line." in text and "approval" in text
+    assert "nonce" not in text.lower() and "payload" not in text.lower()
+
+
+def test_tasks_all_and_the_json_forms_have_no_extra_text(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, out = call(rig, monkeypatch, "tasks", "--json")
+    document = json.loads(out)
+    assert code == 0 and document["schema"] == 1
+    mine = next(t for t in document["open"] if t["id"] == "obl_seed_9")
+    assert mine["title"] == TITLE and mine["due"] == "2026-12-24" and mine["state"] == "active"
+    assert {t["state"] for t in document["proposed"]} == {"proposed"}
+    code, out = call(rig, monkeypatch, "tasks", "--all")
+    assert code == 0 and "obl_seed_9" in out
+    code, out = call(rig, monkeypatch, "why", "obl_seed_9", "--json")
+    why = json.loads(out)
+    assert code == 0 and why["id"] == "obl_seed_9" and why["state"] == "active"
+    code, out = call(rig, monkeypatch, "why", "obl_nothing", "--json")
+    assert code == 1 and json.loads(out)["error"] == "not_found"
+    code, out = call(rig, monkeypatch, "inbox", "--json")
+    assert code == 0 and json.loads(out) == {"schema": 1, "items": [], "more": 0, "expired": 0}
+
+
+def test_the_json_of_an_inbox_never_carries_the_approve_line(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    action = str(propose_move(rig.w).proposal.action_id)
+    code, out = call(rig, monkeypatch, "inbox", "--json")
+    (item,) = json.loads(out)["items"]
+    assert code == 0 and item["id"] == action and "/approve" not in out and "nonce" not in out
 
 
 def test_forget_needs_a_yes_or_no_without_a_terminal_and_takes_yes(

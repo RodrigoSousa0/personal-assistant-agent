@@ -227,6 +227,56 @@ def build_why_view(
     )
 
 
+def _utc_text(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _due_json(value: date | datetime | None) -> str | None:
+    """A due value for scripts: aware UTC for a moment, the plain date for a day, None unknown."""
+    if value is None:
+        return None
+    return _utc_text(value) if isinstance(value, datetime) else value.isoformat()
+
+
+def tasks_to_json(view: TasksView) -> dict[str, object]:
+    """`john tasks --json` (schema 1). Titles are null when the minimal-replies setting hides
+    them, as on every other screen."""
+
+    def entry(task: TaskItem) -> dict[str, object]:
+        return {
+            "id": task.obligation_id,
+            "state": task.state,
+            "due": _due_json(task.due),
+            "due_is": "by" if task.due_prefix else "at",
+            "due_uncertain": task.uncertain,
+            "title": None if view.titles_hidden else task.title,
+        }
+
+    return {
+        "schema": 1,
+        "open": [entry(t) for t in view.open],
+        "proposed": [entry(t) for t in view.proposed],
+        "more_open": view.more_open,
+        "more_proposed": view.more_proposed,
+    }
+
+
+def why_to_json(view: WhyView) -> dict[str, object]:
+    """`john why <task> --json` (schema 1)."""
+    return {
+        "schema": 1,
+        "id": view.obligation_id,
+        "state": view.state,
+        "title": None if view.titles_hidden else view.title,
+        "due": view.due_text,
+        "evidence_count": view.evidence_count,
+        "first_seen": None if view.first_seen is None else _utc_text(view.first_seen),
+        "next_step": None if view.titles_hidden else view.next_step,
+        "waiting_on": [{"action": action, "state": state} for action, state in view.waiting_on],
+        "revision": view.revision,
+    }
+
+
 # --- the inbox --------------------------------------------------------------------------------
 
 
@@ -269,6 +319,25 @@ def build_inbox_view(
         now=now,
     )
     return view, inbox
+
+
+def inbox_to_json(view: InboxView) -> dict[str, object]:
+    """`john inbox --json` (schema 1): which approvals wait and until when. Never the approve
+    line or its code."""
+    return {
+        "schema": 1,
+        "items": [
+            {
+                "id": entry.action_id,
+                "preview": None if view.titles_hidden else entry.preview,
+                "expires_at": _utc_text(entry.expires_at),
+                "line_available": entry.has_line,
+            }
+            for entry in view.items
+        ],
+        "more": view.hidden,
+        "expired": view.expired,
+    }
 
 
 # --- status -----------------------------------------------------------------------------------
@@ -512,7 +581,7 @@ def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> 
             Marker.SKIPPED,
             name,
             "paused",
-            (f"Open `john` and send `/resume {alias}`",),
+            (f"`john resume {alias}`",),
             verbose,
             kind="info",
             area=area,

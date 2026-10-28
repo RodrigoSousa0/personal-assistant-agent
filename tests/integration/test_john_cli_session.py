@@ -349,8 +349,8 @@ def test_a_numbered_pick_chooses_among_proposed_tasks(db: World, tmp_path: Path)
 def test_owner_verbs_default_the_database_and_owner_from_the_environment(
     db: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Design decision 2: `pa tasks` and friends work without --db and --owner, using the same
-    defaults as `pa run`; the explicit form is unchanged."""
+    """`john tasks` and friends work without --db and --owner, using the same defaults as
+    `john run`, and draw the designed screen. With --db or --owner the plain text stays."""
     from pa import app
 
     seed_proposed(db, 1, "Return the borrowed drill")
@@ -358,14 +358,17 @@ def test_owner_verbs_default_the_database_and_owner_from_the_environment(
     monkeypatch.setenv("PA_MODE", "personal")
     monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PA_RUN_OWNER", OWNER)
-    assert app.main(["tasks"]) == 0
-    default = capsys.readouterr().out
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert app.main(["tasks"], prog="john") == 0
+    screen = capsys.readouterr().out
+    assert "Proposed by John AI (1)" in screen and "obl_seed_1" in screen
     assert app.main(["tasks", "--db", str(tmp_path / "pa.db"), "--owner", OWNER]) == 0
-    explicit = capsys.readouterr().out
-    assert default == explicit and "obl_seed_1" in default
+    plain = capsys.readouterr().out
+    assert "obl_seed_1" in plain and "Proposed by John AI" not in plain
     monkeypatch.delenv("PA_RUN_OWNER")
-    assert app.main(["tasks"]) == 1
-    assert "set PA_RUN_OWNER or pass --owner" in capsys.readouterr().out
+    assert app.main(["tasks"], prog="john") == 1  # not set up: the card, with the right command
+    card = capsys.readouterr().out
+    assert card.startswith("John AI isn't set up yet.") and "john onboard" in card
 
 
 def test_status_banner_and_logs_carry_no_title_body_or_token(db: World, tmp_path: Path) -> None:

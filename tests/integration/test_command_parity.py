@@ -348,9 +348,11 @@ def john(
     return code, out.getvalue()
 
 
-def reworded(word: str, text: str, category: str | None) -> str:
-    """How the John AI CLI words a handler reply (`voice.reword_reply`), drawn as plain text."""
+def reworded(word: str, text: str, category: str | None, *, in_session: bool = False) -> str:
+    """How the John AI CLI words a handler reply (`voice.reword_reply`), drawn as plain text:
+    hints are shell commands for a verb and slash commands inside the session."""
     ui, buffer = make_ui("ascii80")
+    ui.in_session = in_session
     label = voice.source_name("chat_fixture")  # what the session calls the synthetic source
     screens.draw_reply(
         ui, voice.reword_reply(word, text, category=category, source_label=label, subject=None)
@@ -358,7 +360,9 @@ def reworded(word: str, text: str, category: str | None) -> str:
     return buffer.getvalue()
 
 
-# Commands whose `john <verb>` is the old plain-text verb: its output is the handler's reply.
+# Commands whose `john <verb> --db .. --owner ..` is the old plain-text verb: its output is the
+# handler's reply, line for line. Without those flags the same verbs draw the designed screens
+# (`test_the_screen_verbs_show_the_facts_the_session_shows` below).
 LEGACY = {"status", "tasks", "why", "approve", "deny"}
 
 
@@ -370,7 +374,7 @@ def test_the_verb_says_the_same_as_telegram(
     text, refused = telegram_says(telegram, SAMPLES[word])
     verb = OWNER_COMMAND_VERBS[word]
     assert verb is not None
-    extra = ["--db", str(cli.db), "--owner", OWNER] if word == "status" else []
+    extra = ["--db", str(cli.db), "--owner", OWNER] if word in LEGACY else []
     code, out = john(cli, tmp_path, monkeypatch, verb, *VERB_ARGS.get(word, []), *extra)
     if word in LEGACY:
         # The handler's own text, line for line; a refusal prints its category and message.
@@ -390,6 +394,22 @@ def test_the_verb_says_the_same_as_telegram(
         assert code == 0, out
         assert same_words(reworded(word, text, None).strip()) in same_words(out)
     assert state_of(telegram) == state_of(cli) or word in {"forget", "help"}
+
+
+@pytest.mark.parametrize("word", ["tasks", "why", "approve", "deny"])
+def test_the_screen_verbs_show_the_facts_the_session_shows(
+    worlds: tuple[Rig, Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    """Without --db and --owner an owner verb is the session line: the same screen and the same
+    reworded refusal, not the chat's plain text."""
+    _, _, cli = worlds
+    code, out = john(cli, tmp_path, monkeypatch, word, *VERB_ARGS.get(word, []))
+    assert "Traceback" not in out and "Pending actions:" not in out
+    if word in {"approve", "deny"}:  # the sample names an approval that does not exist
+        assert code == 1 and "\nx " in "\n" + out
+    else:
+        assert code == 0 and "obl_seed_3"[:10] in out
+        assert "revision" not in out  # the chat's plain "active, revision 1" text
 
 
 @pytest.mark.parametrize("word", sorted(SAMPLES))
@@ -417,7 +437,7 @@ def test_the_session_says_the_same_as_telegram(
         if word == "help":
             assert "/status" in out and "/forget chat" in out
     else:
-        assert same_words(reworded(word, text, None).strip()) in same_words(out)
+        assert same_words(reworded(word, text, None, in_session=True).strip()) in same_words(out)
     if word != "forget":
         assert state_of(telegram) == state_of(cli)
 

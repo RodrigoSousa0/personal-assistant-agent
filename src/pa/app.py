@@ -43,7 +43,9 @@ from pa.channel.telegram import (
     telegram_connection_id,
 )
 from pa.cli.main import add_global_flags
+from pa.cli.parser import ProgramParser
 from pa.cli.program import (
+    SCREEN_OWNER_VERBS,
     ProgramSeams,
     add_john_commands,
     detect_prog,
@@ -141,7 +143,7 @@ WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge
 
 def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     description = "John AI" if prog == "john" else "Personal Assistant Agent"
-    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser = ProgramParser(prog=prog, description=description)
     version = (
         f"John AI {__version__} (Python {platform.python_version()})"
         if prog == "john"
@@ -149,7 +151,10 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=version)
     add_global_flags(parser)
-    commands = parser.add_subparsers(dest="command")  # bare `pa` guides, `john` opens the session
+    # Bare `pa` guides, `john` opens the session. `<command>` replaces argparse's brace list.
+    commands: argparse._SubParsersAction[argparse.ArgumentParser] = parser.add_subparsers(
+        dest="command", metavar="<command>"
+    )  # type: ignore[assignment]  # the verbs' parsers are ProgramParsers, which are ArgumentParsers
 
     doctor = commands.add_parser("doctor", help="check the local development environment")
     doctor.add_argument(
@@ -779,15 +784,15 @@ def main(
     if seams.ask_deps is None:
         seams.ask_deps = cli_ask_deps
     args = build_parser(prog).parse_args(argv)
-    if args.command == "status" and args.db is None and args.owner is None:
-        # The dashboard. With an explicit database and owner the old plain text stays (below).
+    if args.command in SCREEN_OWNER_VERBS and args.db is None and args.owner is None:
+        # The designed screens. With an explicit database or owner the old plain text stays.
         return run_program_command(args, Settings(), prog=prog, seams=seams) or 0
     if args.command == "recovery":
         return run_recovery(args)
     if args.command == "workflow":
         return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
-        return run_owner_cli(args, print)
+        return run_owner_cli(args, print, prog=prog)
     if args.command == "fixture":
         if args.fixture_command == "d5":
             from pa.ops.d5_fixture import run_d5_demo

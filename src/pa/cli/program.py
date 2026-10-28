@@ -77,10 +77,17 @@ from pa.cli.views import (
     StatusInputs,
     TelegramInfo,
     activity_entries,
+    build_inbox_view,
+    build_tasks_view,
+    build_why_view,
     gather_log_entries,
     gather_status_inputs,
     gather_telegram_info,
+    inbox_to_json,
     probe_ollama,
+    resolve_prefix,
+    tasks_to_json,
+    why_to_json,
 )
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import EntityId, OwnerId
@@ -88,6 +95,7 @@ from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import PaError
 from pa.db.store import Store, open_store
 from pa.memory.conversation import CLI_CHAT_ID
+from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
 from pa.ops.doctor import run_checks
 from pa.ops.logging import log_path, read_activity
@@ -107,6 +115,7 @@ from pa.ops.storage import StorageGuard
 
 __all__ = [
     "OWNER_COMMAND_VERBS",
+    "SCREEN_OWNER_VERBS",
     "AskDepsFactory",
     "ProgramSeams",
     "add_john_commands",
@@ -136,8 +145,21 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "forget": "forget",
 }
 
+
 # Verbs that run one session line. The value builds the line from the parsed arguments.
+def _approve_line(a: argparse.Namespace) -> str:
+    """The session line for `approve`: the ID alone, or the exact three values of the request."""
+    words = [a.action_id, getattr(a, "payload_hash", None), getattr(a, "nonce", None)]
+    return "/approve " + " ".join(word for word in words if word)
+
+
 _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
+    "tasks": lambda a: "/tasks" + (" all" if getattr(a, "all", False) else ""),
+    "why": lambda a: f"/why {a.obligation_id}",
+    "inbox": lambda _a: "/inbox",
+    "deny": lambda a: f"/deny {a.action_id}",
+    "reissue": lambda a: f"/reissue {a.action_id}",
+    "approve": _approve_line,
     "accept": lambda a: f"/accept {a.task}",
     "dismiss": lambda a: f"/dismiss {a.task}",
     "done": lambda a: f"/done {a.task}",
@@ -188,7 +210,22 @@ class ProgramSeams:
 
 # --- the parser --------------------------------------------------------------------------------
 
-_FLAG_VERBS = ("status", "doctor", "logs", "onboard", "pairing")
+_FLAG_VERBS = (
+    "status",
+    "doctor",
+    "logs",
+    "onboard",
+    "pairing",
+    "tasks",
+    "why",
+    "inbox",
+    "approve",
+    "deny",
+    "reissue",
+)
+# The old plain-text owner verbs. Without `--db` and `--owner` they run as screens (this module);
+# with either one they keep the exact text scripts were written against.
+SCREEN_OWNER_VERBS = frozenset({"status", "tasks", "why", "inbox", "approve", "deny", "reissue"})
 
 
 def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -486,6 +523,8 @@ def _dispatch(
     try:
         if name == "status":
             return _status(args, world, ui, _writer(seams))
+        if name in _JSON_VERBS and getattr(args, "json", False):
+            return _view_json(name, args, world, _writer(seams))
         services = _services(world, seams)
         if name == "session":
             return run_session(
@@ -508,6 +547,51 @@ def _dispatch(
         world.close()
 
 
+_JSON_VERBS = ("tasks", "why", "inbox")
+
+
+def _view_json(
+    name: str, args: argparse.Namespace, world: World, out: Callable[[str], None]
+) -> int:
+    """`john tasks|why|inbox --json`: one document for a script, from the same views the screens
+    draw. A task that cannot be resolved is a JSON error and exit 1, never a half answer."""
+    ctx, now = world.channel.ctx, world.clock.now()
+
+    def emit(document: dict[str, object]) -> None:
+        out(json.dumps(document, indent=2, sort_keys=True) + "\n")
+
+    if name == "tasks":
+        emit(
+            tasks_to_json(
+                build_tasks_view(
+                    world.store,
+                    ctx,
+                    now,
+                    minimal=world.minimal,
+                    show_all=bool(getattr(args, "all", False)),
+                )
+            )
+        )
+        return 0
+    if name == "inbox":
+        view, _ = build_inbox_view(world.store, ctx, now, minimal=world.minimal)
+        emit(inbox_to_json(view))
+        return 0
+    ids = [o.obligation_id for o in ObligationService(world.store).list_obligations(ctx)]
+    resolved = resolve_prefix(str(args.obligation_id), ids)
+    why = (
+        None
+        if resolved.full is None
+        else build_why_view(world.store, ctx, resolved.full, now, minimal=world.minimal)
+    )
+    if why is None:
+        reason = "not_found" if resolved.reason in {"ok", "none"} else resolved.reason
+        emit({"schema": 1, "error": reason, "candidates": list(resolved.candidates)})
+        return 1
+    emit(why_to_json(why))
+    return 0
+
+
 def run_bare_session(
     args: argparse.Namespace, settings: Settings, *, prog: str, seams: ProgramSeams | None = None
 ) -> int:
@@ -518,8 +602,15 @@ def run_bare_session(
     tty = _stdin_tty(seams)
     owner = settings.run_owner
     if not owner or not database_path(settings).is_file():
-        code, onboard = run_first_run(ui, bare=True, tty=tty, read=read)
-        if not onboard:
+        # The offer to set up now is a prompt like any other: Ctrl-C or Ctrl-D ends it cleanly.
+        outcome: list[tuple[int, bool]] = []
+
+        def offer() -> int:
+            outcome.append(run_first_run(ui, bare=True, tty=tty, read=read))
+            return outcome[0][0]
+
+        code = guarded(offer, ui)
+        if not outcome or not outcome[0][1]:
             return code
         return run_onboard_command(args, prog=prog, seams=seams)
     return guarded(lambda: _dispatch("session", args, settings, ui, seams, read), ui)
