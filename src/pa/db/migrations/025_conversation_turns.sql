@@ -12,7 +12,17 @@
 -- come back as if the owner had said them. The index is a disposable copy; erasing a source
 -- event removes the owner turn, its reply (ON DELETE CASCADE) and the index entries together.
 -- Sessions (`session_id`) only group turns for the "recent turns" block; /new starts a new one and
--- every earlier turn stays retrievable.
+-- every earlier turn stays retrievable. The newest row of `conversation_sessions` is the current
+-- session, so a /new survives a restart before the next message arrives. A session row carries no
+-- text (a random id and a time), so erasing the conversation leaves it.
+
+CREATE TABLE conversation_sessions (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id   TEXT NOT NULL REFERENCES owners (owner_id),
+    session_id TEXT NOT NULL CHECK (session_id <> ''),
+    started_at TEXT NOT NULL CHECK (started_at GLOB '????-??-??T??:??:??.??????Z'),
+    UNIQUE (owner_id, session_id)
+);
 
 CREATE TABLE conversation_turns (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,7 +42,8 @@ CREATE TABLE conversation_turns (
     CHECK (role = 'assistant' OR (cited_json IS NULL AND plan_json IS NULL)),
     UNIQUE (owner_id, event_id),
     UNIQUE (reply_to_seq),
-    FOREIGN KEY (owner_id, event_id) REFERENCES source_events (owner_id, event_id)
+    FOREIGN KEY (owner_id, event_id) REFERENCES source_events (owner_id, event_id),
+    FOREIGN KEY (owner_id, session_id) REFERENCES conversation_sessions (owner_id, session_id)
 );
 CREATE INDEX conversation_turns_owner_session ON conversation_turns (owner_id, session_id, seq);
 CREATE INDEX conversation_turns_owner_seq ON conversation_turns (owner_id, seq);
@@ -57,3 +68,6 @@ CREATE TRIGGER erase_conversation_turns AFTER UPDATE OF retention ON source_even
 WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased' BEGIN
     DELETE FROM conversation_turns WHERE owner_id = NEW.owner_id AND event_id = NEW.event_id;
 END;
+
+-- A deleted turn must not stay readable in the index pages either.
+INSERT INTO conversation_turns_fts (conversation_turns_fts, rank) VALUES ('secure-delete', 1);
