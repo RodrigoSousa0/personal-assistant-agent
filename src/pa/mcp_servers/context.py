@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -38,6 +38,7 @@ def specialist_payload(
     *,
     report_retrieval: bool,
     degraded: bool = False,
+    source_flags: Mapping[str, Sequence[str]] | None = None,
     limit: int | None = None,
 ) -> dict[str, Any]:
     """The pinned snapshot the specialist reads, fitted to `limit` bytes.
@@ -53,11 +54,21 @@ def specialist_payload(
     present when `report_retrieval` is set (the hybrid profile). Under the lexical profile they
     appear only when this function itself had to trim something, so every lexical run that fits
     keeps its request exactly as it was before they existed, even when an excerpt was clipped or
-    the builder cut its list (`selection.truncated` is still reported under hybrid)."""
+    the builder cut its list (`selection.truncated` is still reported under hybrid).
+
+    `source_flags` are the ingestion-scan labels of the sources (D4.14b): a flagged source carries
+    a `flags` list of them next to its text, so the specialist sees that this text looks like an
+    instruction. A clean source has no such key, so a context without flags is exactly as before."""
     limit = PAYLOAD_LIMIT if limit is None else limit
     status = selection.history_index_status
+    flagged = source_flags or {}
     sources = [
         {"id": e.evidence.source_event_id, "text": e.text}
+        | (
+            {"flags": list(flagged[e.evidence.source_event_id])}
+            if e.evidence.source_event_id in flagged
+            else {}
+        )
         for e in (*selection.trigger, *selection.history)
     ]
     facts = [

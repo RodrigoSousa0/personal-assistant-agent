@@ -13,7 +13,8 @@ import sqlite3
 import unicodedata
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import TypeAdapter
@@ -22,6 +23,7 @@ from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EventId
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
+    EventKind,
     EvidenceExcerpt,
     EvidenceRef,
     EvidenceSearchResult,
@@ -35,6 +37,8 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import event_from_row, to_text
 from pa.db.store import Store
+from pa.memory.flags import event_flags
+from pa.memory.ingest_scan import ScanFlag
 from pa.memory.stopwords import content_words
 
 CANDIDATE_LIMIT = 64
@@ -263,6 +267,145 @@ def _excerpts(
             )
         )
     return tuple(result), truncated
+
+
+# Neighbours of a chat hit (D4.14b). A hit such as "sim" is only meaningful next to the message it
+# answers, so the top chat hits carry the messages that sit next to them in the same chat.
+NEIGHBOUR_HITS = 3
+NEIGHBOUR_RADIUS = 2
+# How many intake positions either side of a hit are searched for them: a chat that has been
+# quiet for longer than this has no neighbour worth showing, and the search stays a range read.
+NEIGHBOUR_WINDOW = 400
+NEIGHBOUR_CHARS = 240
+_CHAT_KINDS = (EventKind.MESSAGE, EventKind.EDIT)
+
+
+@dataclass(frozen=True, slots=True)
+class Neighbour:
+    """A message next to a hit, by arrival position in the same chat. `offset` is -2, -1, 1 or 2
+    messages from the hit `next_to` (an event ID). It is an ordinary excerpt of a checked event, so
+    it carries its own evidence reference and can be cited; the label is the relation, which a
+    consumer must show with it."""
+
+    excerpt: EvidenceExcerpt
+    next_to: EventId
+    offset: int
+    # The ingestion-scan flags of this message (advisory; empty for a clean or owner-authored one).
+    flags: tuple[ScanFlag, ...] = ()
+
+
+def chat_neighbours(
+    store: Store,
+    ctx: TrustedContext,
+    query: RetrievalQuery,
+    hits: Sequence[EvidenceExcerpt],
+    *,
+    exclude: Collection[EventId] = (),
+    max_bytes: int | None = None,
+) -> tuple[Neighbour, ...]:
+    """Up to NEIGHBOUR_RADIUS eligible messages before and after each of the first NEIGHBOUR_HITS
+    chat hits, nearest first, as excerpts of at most NEIGHBOUR_CHARS characters, within
+    `max_bytes` (default: what is left of the query's excerpt budget after the hits).
+
+    A neighbour passes exactly the scope a hit passes (owner, selected active connections, current
+    generation and principal, not retracted, not erased, not an owner command, observed by the
+    cutoff and not before `since`, a readable body whose hash matches), so a message the search
+    could not return is not returned here either; ineligible messages are skipped without taking
+    a place. The hits themselves, the `exclude`d events (the trigger) and a message already shown
+    for an earlier hit are not repeated. Emails and calendar changes have no neighbours."""
+    chat = [hit for hit in hits if hit.event_kind in _CHAT_KINDS][:NEIGHBOUR_HITS]
+    if not chat:
+        return ()
+    budget = (
+        max_bytes
+        if max_bytes is not None
+        else query.max_excerpt_bytes - sum(len(hit.text.encode("utf-8")) for hit in hits)
+    )
+    if budget < 1:
+        return ()
+    seen = {hit.evidence.source_event_id for hit in hits} | set(exclude)
+    where, params = _scope(ctx, query.connection_ids, query.cutoff, query.since)
+    plan: list[tuple[int, int, int, str]] = []  # (distance, hit rank, offset, event_id)
+    rows: list[sqlite3.Row] = []
+    with store.db.reader() as conn:
+        conn.execute("BEGIN")
+        try:
+            for rank, hit in enumerate(chat):
+                anchor = conn.execute(
+                    "SELECT seq, connection_id, resource_id FROM source_events "
+                    "WHERE owner_id=? AND event_id=?",
+                    (ctx.owner_id, hit.evidence.source_event_id),
+                ).fetchone()
+                if anchor is None:
+                    continue
+                around = conn.execute(
+                    "SELECT e.event_id AS event_id"
+                    + _SOURCE_ROWS
+                    + where
+                    + f" AND {_BODY_BOUNDED} AND e.connection_id=? AND e.resource_id=? "
+                    f"AND e.event_kind IN ({','.join('?' for _ in _CHAT_KINDS)}) "
+                    "AND e.seq BETWEEN ? AND ? ORDER BY e.seq",
+                    [
+                        *params,
+                        anchor["connection_id"],
+                        anchor["resource_id"],
+                        *(kind.value for kind in _CHAT_KINDS),
+                        anchor["seq"] - NEIGHBOUR_WINDOW,
+                        anchor["seq"] + NEIGHBOUR_WINDOW,
+                    ],
+                ).fetchall()
+                ordered = [row["event_id"] for row in around]
+                if hit.evidence.source_event_id not in ordered:
+                    continue
+                at = ordered.index(hit.evidence.source_event_id)
+                for offset in range(-NEIGHBOUR_RADIUS, NEIGHBOUR_RADIUS + 1):
+                    if offset == 0 or not 0 <= at + offset < len(ordered):
+                        continue
+                    event_id = ordered[at + offset]
+                    if event_id in seen:
+                        continue
+                    seen.add(event_id)
+                    plan.append((abs(offset), rank, offset, event_id))
+            plan.sort()
+            wanted = tuple(EventId(entry[3]) for entry in plan)
+            if wanted:
+                where_ids, id_params = _scope(
+                    ctx, query.connection_ids, query.cutoff, query.since, wanted
+                )
+                rows = conn.execute(
+                    "SELECT e.*,b.body AS canonical_body"
+                    + _SOURCE_ROWS
+                    + where_ids
+                    + f" AND {_BODY_BOUNDED}",
+                    id_params,
+                ).fetchall()
+        finally:
+            conn.execute("ROLLBACK")
+    valid, _ = _checked(rows)
+    by_id = {row["event_id"]: row for row in valid}
+    kept: list[tuple[int, int, Neighbour]] = []
+    for _, rank, offset, event_id in plan:
+        row = by_id.get(event_id)
+        if row is None or budget < 1:
+            continue
+        excerpts, _ = _excerpts([row], terms=(), chars=NEIGHBOUR_CHARS, max_bytes=budget)
+        if not excerpts:
+            continue
+        budget -= len(excerpts[0].text.encode("utf-8"))
+        kept.append(
+            (rank, row["seq"], Neighbour(excerpts[0], chat[rank].evidence.source_event_id, offset))
+        )
+    kept.sort(key=lambda item: (item[0], item[1]))
+    flags = event_flags(store, ctx, [item[2].excerpt.evidence.source_event_id for item in kept])
+    return tuple(
+        Neighbour(
+            n.excerpt,
+            n.next_to,
+            n.offset,
+            flags.get(n.excerpt.evidence.source_event_id, ()),
+        )
+        for _, _, n in kept
+    )
 
 
 class EvidenceRetriever:

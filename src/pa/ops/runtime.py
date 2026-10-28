@@ -75,14 +75,16 @@ from pa.agents.ask import (
     render_reply,
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
+from pa.agents.intent import IntentLabel, classify_intent, needs_intent
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
+from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.telegram import TelegramApiError
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
-from pa.core.ids import ActionId, ConnectionId, EpisodeId, OwnerId, new_id
+from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
 from pa.core.models import (
     CapabilityId,
     ConnectionState,
@@ -555,6 +557,10 @@ class _Composed:
     text: str
     cited: tuple[str, ...]
     plan: dict[str, object]
+    # What is sent when it differs from what the conversation keeps: an approval request carries
+    # a one-use nonce. It travels in the notify_owner payload (outbox.py redacts it once settled)
+    # and in `_undelivered` until delivered; never in the log, plan, cited set or model context.
+    send_text: str | None = None
 
 
 def _dedupe(refs: Sequence[str]) -> tuple[str, ...]:
@@ -642,6 +648,7 @@ class Supervisor:
         # must not be late. Set in `_start` and after each admission.
         self._window_hold_until: datetime | None = None
         self._ask: AskDeps | None = None
+        self._nl: NlActions | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
@@ -1263,7 +1270,7 @@ class Supervisor:
             # and nothing is sent.
             await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
             return
-        await self._deliver(channel, turn.provider_message_id or "", final.text)
+        await self._deliver(channel, turn.provider_message_id or "", final.send_text or final.text)
 
     async def _deliver(self, channel: OwnerChannelPort, message_id: str, text: str) -> None:
         outcome = await self._parts.blocking(
@@ -1284,6 +1291,11 @@ class Supervisor:
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
+        elif outcome is None:
+            # Nothing was sent from here (inactive control connection, a held or already settled
+            # action, a refused proposal). Not a success: a lost approval line must show in
+            # /status. It is not retried; the owner can ask again.
+            self.health.fail("ask_delivery", "an answer was not sent")
         else:
             self._undelivered.pop(message_id, None)
             self.health.clear("ask_delivery")
@@ -1313,6 +1325,11 @@ class Supervisor:
         language = detect_language(turn.text)
         episode = EpisodeBudget(episode_id=EpisodeId(new_id("episode")))
         async with self.model_lock:
+            # A request to do something ("remind me to ...", "accept that task", "move my 3pm") is
+            # classified first (D4.12); a question, or no usable classification, goes on to ask.
+            acted, episode = await self._plain_action(deps, turn, episode)
+            if acted is not None:
+                return acted
             # What the owner says about themself is kept first, so the answer to a mixed message
             # ("my dentist is Dr Silva, when is my appointment?") already knows it.
             noted = False
@@ -1350,6 +1367,65 @@ class Supervisor:
             _dedupe(reply.cited_refs),
             _plan(reply),
         )
+
+    async def _plain_action(
+        self, deps: AskDeps, turn: Turn, episode: EpisodeBudget
+    ) -> tuple[_Composed | None, EpisodeBudget]:
+        """Do what the owner's own message asked, or say what is missing (D4.12).
+
+        Only a stored question of the paired owner gets here (the loop stores nothing else), and
+        a message without an action word is never classified. The classifier sees the one
+        message, nothing else; code resolves the targets and the times. Returns None for a
+        question, or when the model gave no usable answer: the message then goes to `ask`."""
+        if not needs_intent(turn.text):
+            return None, episode
+        actions = self._nl_actions(deps)
+        if actions is None:
+            return None, episode
+        result = await classify_intent(deps.model, self._clock, turn.text, episode=episode)
+        episode = result.episode or episode
+        plan: dict[str, object] = {"model_calls": episode.calls_used}
+        if result.intent is None:
+            if result.clarify is None:
+                return None, episode
+            reply = actions.clarify(result.clarify, turn.text)
+        elif result.intent.label is IntentLabel.QUESTION:
+            return None, episode
+        else:
+            intent = result.intent
+            recent = await self._parts.blocking(lambda: self._ask_ctx_recent(deps, turn))
+            reply = await self._parts.blocking(
+                lambda: actions.execute(self._ask_ctx, turn, intent, recent)
+            )
+        plan["outcome"] = reply.outcome
+        return _Composed(reply.log_text or reply.text, reply.cited, plan, reply.text), episode
+
+    def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
+        return deps.log.recent(
+            self._ask_ctx, turn.session_id, ASK_RECENT_TURNS, before_seq=turn.seq
+        )
+
+    def _nl_actions(self, deps: AskDeps) -> NlActions | None:
+        """The plain-language actions for the paired control chat, built once from the channel's
+        trusted configuration (never from a message). None while there is no owner channel."""
+        channel = self._channel
+        if channel is None:
+            return None
+        if self._nl is None:
+            from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
+
+            adapter = channel.adapter
+            entity = find_owner_entity(self.store, self._ask_ctx)
+            self._nl = NlActions(
+                self.store,
+                self._clock,
+                owner_id=self._ask_ctx.owner_id,
+                control_connection_id=ConnectionId(adapter.connection_id),
+                control_chat_id=adapter.chat_id,
+                owner_entity=entity if entity is not None else EntityId("no_owner_entity_yet"),
+                minimal=deps.minimal_replies,
+            )
+        return self._nl
 
     def _record_facts(self, deps: AskDeps, turn: Turn, facts: Sequence[OwnerFact]) -> bool:
         if turn.event_id is None:

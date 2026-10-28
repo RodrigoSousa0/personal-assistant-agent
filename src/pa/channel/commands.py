@@ -7,7 +7,13 @@ on the control chat. This module executes it:
 - `/status`, `/tasks` and `/why` read counts, identifiers and times through `pa.channel.status`;
 - `/pause` and `/resume` change a connection's state through the connection repository, which
   bumps the generation, cancels queued work and (migration 013) abandons open sync batches;
-- `/correct` records the owner's free-text correction through `FeedbackService`.
+- `/correct` records the owner's free-text correction through `FeedbackService`;
+- `/accept`, `/dismiss` and `/done` decide or finish an obligation through the obligation
+  service's compare-and-set (D3.14b, D4.12).
+
+The plain-language actions of D4.12 ("accept that task", "pause the calendar") call the same
+public methods (`decide`, `set_connection_state`, `correct_text`) with ids that code resolved, so
+a sentence and a command share one tested path and one set of refusal rules.
 
 The handler returns reply text; delivering it is the notify path's job. Replies are short and
 bounded, and never carry source text, tokens, nonces or the correction text itself. A refusal
@@ -17,6 +23,7 @@ raises a typed `PaError`, as approve and deny do.
 from __future__ import annotations
 
 import hashlib
+import threading
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -42,7 +49,7 @@ from pa.channel.status import (
 )
 from pa.core.canonical import content_hash, stable_key
 from pa.core.clock import OWNER_TIMEZONE, to_owner_local
-from pa.core.ids import ConnectionId, EntityId, EventId, JobId, new_id
+from pa.core.ids import ConnectionId, EntityId, EventId, JobId, OwnerId, new_id
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
     AnchorProvenance,
@@ -80,7 +87,12 @@ from pa.memory.conversation import ConversationLog
 from pa.memory.evidence import require_owner_channel
 from pa.memory.feedback import FeedbackService
 from pa.memory.owner_profile import OwnerProfile
-from pa.obligations.service import ObligationService, is_open
+from pa.obligations.service import (
+    COMPLETABLE_STATES,
+    ObligationService,
+    is_open,
+    is_owner_authored,
+)
 from pa.ops.run_status import RuntimeView, read_run_view
 
 _DECIDING = frozenset({OwnerCommandKind.APPROVE, OwnerCommandKind.DENY})
@@ -108,6 +120,51 @@ class CommandResult:
     reply: str
     receipt: ApprovalReceipt | None = None
     feedback: FeedbackReceipt | None = None
+
+
+LISTING_TTL = timedelta(minutes=30)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskListing:
+    """The two lists `/tasks` last showed the owner, as obligation IDs in the order shown."""
+
+    at: datetime
+    open_ids: tuple[str, ...]
+    proposed_ids: tuple[str, ...]
+
+
+class ListingMemory:
+    """Remembers, in this process, the last `/tasks` listing per owner so that "the second one"
+    in a plain-language message means the second line the owner was looking at (D4.12).
+
+    It is deliberately not stored: a restart forgets it, and an ordinal without a listing is then
+    answered with a question, never a guess. IDs only, never titles. The poller thread writes it
+    (`/tasks`) and the supervisor's thread reads it, so it is guarded by a lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last: dict[OwnerId, TaskListing] = {}
+
+    def remember(self, owner_id: OwnerId, listing: TaskListing) -> None:
+        with self._lock:
+            self._last[owner_id] = listing
+
+    def recall(self, owner_id: OwnerId, now: datetime) -> TaskListing | None:
+        """The owner's last listing while it is recent enough to still mean what they saw."""
+        with self._lock:
+            listing = self._last.get(owner_id)
+        if listing is None or now - listing.at > LISTING_TTL or listing.at > now + LISTING_TTL:
+            return None
+        return listing
+
+    def clear(self) -> None:
+        with self._lock:
+            self._last.clear()
+
+
+# The one the handler and the plain-language actions share unless a test passes its own.
+TASK_LISTINGS = ListingMemory()
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +219,7 @@ def _due_instant(window: TimeWindow) -> datetime | None:
     return None
 
 
-def _due_text(window: TimeWindow) -> str:
+def due_text(window: TimeWindow) -> str:
     """The due date as known, never invented: a date-only due stays date-only."""
     if window.start is not None:
         text = local_time(window.start)
@@ -205,10 +262,14 @@ class ConversationCommands:
 
 class OwnerCommandHandler:
     def __init__(
-        self, approvals: ApprovalService, services: OwnerCommandServices | None = None
+        self,
+        approvals: ApprovalService,
+        services: OwnerCommandServices | None = None,
+        listing: ListingMemory | None = None,
     ) -> None:
         self._approvals = approvals
         self._services = services
+        self._listing = TASK_LISTINGS if listing is None else listing
 
     def handle(
         self, ctx: TrustedContext, command: OwnerCommand | ObligationDecision, now: datetime
@@ -235,20 +296,59 @@ class OwnerCommandHandler:
             case OwnerCommandKind.STATUS:
                 return CommandResult(True, self._status(ctx, services, now))
             case OwnerCommandKind.TASKS:
-                return CommandResult(True, self._tasks(ctx, services))
+                return CommandResult(True, self._tasks(ctx, services, now))
             case OwnerCommandKind.WHY:
                 return CommandResult(True, self._why(ctx, services, command, now))
             case OwnerCommandKind.PAUSE:
                 return CommandResult(
-                    True, self._set_state(ctx, services, command, ConnectionState.PAUSED, now)
+                    True,
+                    self._set_state(ctx, services, command.argument, ConnectionState.PAUSED, now),
                 )
             case OwnerCommandKind.RESUME:
                 return CommandResult(
-                    True, self._set_state(ctx, services, command, ConnectionState.ACTIVE, now)
+                    True,
+                    self._set_state(ctx, services, command.argument, ConnectionState.ACTIVE, now),
                 )
             case OwnerCommandKind.CORRECT:
-                return self._correct(ctx, services, command)
+                return self._correct(
+                    ctx, services, command.argument, command.provider_message_id,
+                    command.received_at,
+                )  # fmt: skip
         raise PaError(ErrorCategory.INVALID_INPUT, "unsupported command")
+
+    # --- what plain-language actions call (D4.12) --------------------------------------------
+    # Each takes ids and text that code resolved from the owner's own message and runs the same
+    # path as the command, so the refusal rules cannot differ between a sentence and a command.
+
+    def decide(
+        self, ctx: TrustedContext, decision: ObligationDecision, now: datetime
+    ) -> CommandResult:
+        """`/accept`, `/dismiss` or `/done` of one obligation."""
+        return self._decide(ctx, decision, now)
+
+    def set_connection_state(
+        self,
+        ctx: TrustedContext,
+        connection_id: str,
+        target: ConnectionState,
+        now: datetime,
+    ) -> CommandResult:
+        """`/pause` or `/resume` of one connection (`target` is `paused` or `active`)."""
+        require_owner_channel(ctx)
+        services = self._services
+        if services is None:
+            return CommandResult(executed=False, reply="Command recognised; not available yet.")
+        return CommandResult(True, self._set_state(ctx, services, connection_id, target, now))
+
+    def correct_text(
+        self, ctx: TrustedContext, text: str, provider_message_id: str, received_at: datetime
+    ) -> CommandResult:
+        """`/correct <text>` for a correction the owner made in plain words."""
+        require_owner_channel(ctx)
+        services = self._services
+        if services is None:
+            return CommandResult(executed=False, reply="Command recognised; not available yet.")
+        return self._correct(ctx, services, text, provider_message_id, received_at)
 
     # --- reads -------------------------------------------------------------------------------
 
@@ -285,8 +385,7 @@ class OwnerCommandHandler:
         )
         return "\n".join(lines)
 
-    @staticmethod
-    def _tasks(ctx: TrustedContext, services: OwnerCommandServices) -> str:
+    def _tasks(self, ctx: TrustedContext, services: OwnerCommandServices, now: datetime) -> str:
         everything = [
             obligation
             for obligation in ObligationService(services.store).list_obligations(ctx)
@@ -297,11 +396,22 @@ class OwnerCommandHandler:
         proposed = [o for o in everything if o.state is ObligationState.PROPOSED]
         open_ones = [o for o in everything if o.state is not ObligationState.PROPOSED]
         if not open_ones and not proposed:
+            self._listing.remember(ctx.owner_id, TaskListing(now, (), ()))
             return "No open tasks."
         latest = datetime.max.replace(tzinfo=UTC)
         lines: list[str] = []
+        open_ones.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
+        proposed.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
+        # What is shown is what "the second one" will mean: the listing is remembered as shown.
+        self._listing.remember(
+            ctx.owner_id,
+            TaskListing(
+                now,
+                tuple(o.obligation_id for o in open_ones[:MAX_TASKS_SHOWN]),
+                tuple(o.obligation_id for o in proposed[:MAX_PROPOSED_SHOWN]),
+            ),
+        )
         if open_ones:
-            open_ones.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
             lines.append(f"Open tasks ({len(open_ones)}):")
             lines.extend(_task_line(o) for o in open_ones[:MAX_TASKS_SHOWN])
             if len(open_ones) > MAX_TASKS_SHOWN:
@@ -309,7 +419,6 @@ class OwnerCommandHandler:
         else:
             lines.append("No open tasks.")
         if proposed:
-            proposed.sort(key=lambda o: (_due_instant(o.due) or latest, o.obligation_id))
             lines.append(
                 f"Proposed ({len(proposed)}), waiting for you: /accept <id> keeps one, "
                 "/dismiss <id> drops it:"
@@ -324,9 +433,9 @@ class OwnerCommandHandler:
     def _decide(
         self, ctx: TrustedContext, decision: ObligationDecision, now: datetime
     ) -> CommandResult:
-        """`/accept` and `/dismiss`. The router bound the decision to the configured owner; this
-        confirms it is also this context's owner, on an owner channel, before anything changes.
-        The replies name the ID the owner typed and never the obligation's text."""
+        """`/accept`, `/dismiss` and `/done`. The router bound the decision to the configured
+        owner; this confirms it is also this context's owner, on an owner channel, before anything
+        changes. The replies name the ID the owner typed and never the obligation's text."""
         require_owner_channel(ctx)
         if decision.owner_id != ctx.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the command is for another owner")
@@ -338,6 +447,16 @@ class OwnerCommandHandler:
         if obligation is None:
             # The same reply for an unknown ID and another owner's: it does not echo the ID.
             return CommandResult(executed=False, reply="Obligation not found.")
+        if decision.kind is ObligationDecisionKind.COMPLETE:
+            return self._complete(ctx, service, obligation, decision, now)
+        if (
+            decision.kind is ObligationDecisionKind.DISMISS
+            and obligation.state is not ObligationState.PROPOSED
+            and is_owner_authored(obligation)
+            and is_open(obligation.state)
+        ):
+            # The undo of "remind me to ...": a task the owner asked for is taken back.
+            return self._take_back(ctx, service, obligation, now)
         if obligation.state is not ObligationState.PROPOSED:
             return CommandResult(
                 executed=False,
@@ -369,6 +488,69 @@ class OwnerCommandHandler:
         else:
             reply = f"Dismissed {decided.obligation_id}; it will not be tracked."
         return CommandResult(executed=True, reply=reply)
+
+    @staticmethod
+    def _complete(
+        ctx: TrustedContext,
+        service: ObligationService,
+        obligation: Obligation,
+        decision: ObligationDecision,
+        now: datetime,
+    ) -> CommandResult:
+        """`/done <id>`: the owner finishes a task of their own. Same refusals as `/accept`: an
+        unknown or foreign ID is "not found", a task in the wrong state changes nothing and says
+        what it is, and a revision that moved since the read is `stale_revision`. Erased
+        support does not refuse it (unlike accepting): finishing only removes work."""
+        oid = obligation.obligation_id
+        if obligation.state is ObligationState.PROPOSED:
+            return CommandResult(
+                executed=False,
+                reply=(
+                    f"{oid} is only proposed, not a task of yours yet; send /accept {oid} first. "
+                    "Nothing changed."
+                ),
+            )
+        if obligation.state not in COMPLETABLE_STATES:
+            return CommandResult(
+                executed=False,
+                reply=f"{oid} is {obligation.state.value}, not an active task; nothing changed.",
+            )
+        digest = hashlib.sha256(decision.provider_message_id.encode("utf-8")).hexdigest()[:32]
+        try:
+            done = service.complete_by_owner(
+                ctx,
+                oid,
+                expected_revision=obligation.revision,
+                receipt_key=digest,
+                now=now,
+            )
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                "the task changed in the meantime and nothing was changed; send /tasks to see it",
+            ) from exc
+        return CommandResult(executed=True, reply=f"Marked {done.obligation_id} as done.")
+
+    @staticmethod
+    def _take_back(
+        ctx: TrustedContext, service: ObligationService, obligation: Obligation, now: datetime
+    ) -> CommandResult:
+        try:
+            gone = service.cancel_owner_authored(
+                ctx, obligation.obligation_id, expected_revision=obligation.revision, now=now
+            )
+        except PaError as exc:
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+            raise PaError(
+                ErrorCategory.STALE_REVISION,
+                "the task changed in the meantime and nothing was changed; send /tasks to see it",
+            ) from exc
+        return CommandResult(
+            executed=True, reply=f"Dismissed {gone.obligation_id}; it will not be tracked."
+        )
 
     @staticmethod
     def _why(
@@ -415,13 +597,13 @@ class OwnerCommandHandler:
     def _set_state(
         ctx: TrustedContext,
         services: OwnerCommandServices,
-        command: OwnerCommand,
+        connection_id: str | None,
         target: ConnectionState,
         now: datetime,
     ) -> str:
-        if not command.argument:
+        if not connection_id:
             raise PaError(ErrorCategory.INVALID_INPUT, "the command needs a connection ID")
-        connection = services.store.connections.get_connection(ctx, ConnectionId(command.argument))
+        connection = services.store.connections.get_connection(ctx, ConnectionId(connection_id))
         if connection is None:
             # Another owner's connection looks the same as one that does not exist.
             raise PaError(ErrorCategory.INVALID_INPUT, "unknown connection")
@@ -465,9 +647,12 @@ class OwnerCommandHandler:
 
     @staticmethod
     def _correct(
-        ctx: TrustedContext, services: OwnerCommandServices, command: OwnerCommand
+        ctx: TrustedContext,
+        services: OwnerCommandServices,
+        text: str | None,
+        provider_message_id: str,
+        received_at: datetime,
     ) -> CommandResult:
-        text = command.argument
         if not text or len(text) > MAX_CORRECTION_CHARS:
             raise PaError(ErrorCategory.INVALID_INPUT, "the correction text is not valid")
         if any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in text):
@@ -484,10 +669,10 @@ class OwnerCommandHandler:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the command is for another owner")
         # Keys come from the transport message ID, so the same message is the same correction
         # however many times it reaches the handler.
-        digest = hashlib.sha256(command.provider_message_id.encode("utf-8")).hexdigest()[:32]
+        digest = hashlib.sha256(provider_message_id.encode("utf-8")).hexdigest()[:32]
         key = f"owner_correction:{digest}"
         event_id = f"evt_ownercmd_{digest}"
-        at = command.received_at
+        at = received_at
         stored = stored_event_identity(services.store, ctx, event_id)
         if stored is not None:
             if stored[0] != content_hash(text):
@@ -505,7 +690,9 @@ class OwnerCommandHandler:
             return CommandResult(True, _correction_reply(earlier, repeat=True), feedback=receipt)
 
         try:
-            event = _record_correction_event(ctx, services, command, text, event_id)
+            event = _record_correction_event(
+                ctx, services, provider_message_id, received_at, text, event_id
+            )
             feedback = _apply_correction(ctx, services, key, text, event, at)
         except PaError as exc:
             if exc.category is not ErrorCategory.STALE_REVISION:
@@ -593,7 +780,7 @@ def _connection_summary(snapshot: StatusSnapshot) -> str:
 def _task_line(obligation: Obligation) -> str:
     return (
         f"{obligation.obligation_id} [{obligation.state.value}] "
-        f"{clean_line(obligation.title, MAX_TITLE_CHARS)} - due {_due_text(obligation.due)}"
+        f"{clean_line(obligation.title, MAX_TITLE_CHARS)} - due {due_text(obligation.due)}"
     )
 
 
@@ -605,7 +792,8 @@ def _correction_reply(fact: FactReceipt, *, repeat: bool) -> str:
 def _record_correction_event(
     ctx: TrustedContext,
     services: OwnerCommandServices,
-    command: OwnerCommand,
+    provider_message_id: str,
+    received_at: datetime,
     text: str,
     event_id: str,
 ) -> SourceEvent:
@@ -622,13 +810,13 @@ def _record_correction_event(
     connection = services.store.connections.get_connection(ctx, channel.control_connection_id)
     if connection is None:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the control connection is unavailable")
-    at = command.received_at
+    at = received_at
     event = SourceEvent(
         event_id=EventId(event_id),
         owner_id=ctx.owner_id,
         connection_id=connection.connection_id,
         connection_generation=connection.generation,
-        provider_id=f"{OWNER_COMMAND_PROVIDER_PREFIX}{command.provider_message_id}",
+        provider_id=f"{OWNER_COMMAND_PROVIDER_PREFIX}{provider_message_id}",
         revision="1",
         revision_authority=RevisionAuthority.PROVIDER_ORDERED,
         event_kind=EventKind.MESSAGE,

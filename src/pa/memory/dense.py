@@ -30,6 +30,7 @@ import ipaddress
 import math
 import re
 import sqlite3
+import threading
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -64,6 +65,19 @@ _PAGE = 200
 # always fused in. UNCALIBRATED for nomic-embed-text: see the calibration note in
 # tests/local/test_dense_local.py before relying on it. `PA_DENSE_MIN_COSINE` overrides it.
 DEFAULT_DENSE_MIN_COSINE = 0.2
+# The vector cache holds one generation per owner, at most this many vectors and at most this many
+# bytes of them (whichever is smaller): 256 MB is about 87,000 vectors of 768 floats. A scope with
+# more eligible chunks is scored over its newest ones and reported as capped
+# (`dense_scan_capped`).
+MAX_CACHED_VECTORS = 100_000
+DEFAULT_CACHE_BYTES = 256 * 1024 * 1024
+_CACHE_OWNERS = 4
+_FIRST_ROWS = 1024
+_LOAD_BATCH = 500
+# Cosines are compared after rounding to this many decimals, so a last-bit difference between
+# two matrix layouts (float32 products over a subset or over the whole cache) cannot reorder
+# chunks whose scores are equal for every practical purpose; ties go to the lower chunk ID.
+_SCORE_DECIMALS = 6
 # An embedding server's own rejection of one input (bad request, too large, unprocessable).
 _INPUT_REJECTED = frozenset({400, 413, 422})
 
@@ -378,40 +392,230 @@ def unit_rows(matrix: Matrix, dimension: int, count: int) -> Matrix:
     return (array / norms[:, np.newaxis]).astype(np.float32)
 
 
-def cosine_order(
-    query: Matrix, vectors: Matrix, chunk_ids: Sequence[str], min_cosine: float = -1.0
+def order_by_score(
+    chunk_ids: Sequence[str], scores: NDArray[np.float64], min_cosine: float
 ) -> list[str]:
-    """Chunk IDs by exact cosine similarity to the (unit) query, best first, leaving out any below
-    `min_cosine`. Ties go to the lower chunk ID so the order is reproducible. `vectors` are unit
-    rows."""
-    if not len(chunk_ids):
-        return []
-    scores = vectors.astype(np.float64) @ query.astype(np.float64)
-    return [
-        chunk_id
-        for score, chunk_id in sorted(zip((-float(s) for s in scores), chunk_ids, strict=True))
-        if -score >= min_cosine
-    ]
+    """Chunk IDs by cosine score, best first, leaving out any below `min_cosine`. Ties go to the
+    lower chunk ID so the order is reproducible. `scores` are already rounded."""
+    keep = np.flatnonzero(scores >= min_cosine).tolist()
+    ranked = sorted((-float(scores[i]), chunk_ids[i]) for i in keep)
+    return [chunk_id for _, chunk_id in ranked]
 
 
-def decode_vectors(rows: Sequence[sqlite3.Row], dimension: int) -> tuple[Matrix, list[str]]:
-    """Stack the rows' blobs into a matrix, skipping any that are the wrong length, not finite
-    or not unit length. Returns (matrix, chunk IDs kept)."""
-    kept: list[str] = []
-    parts: list[bytes] = []
-    for row in rows:
-        blob: bytes = row["vector"]
-        if len(blob) != 4 * dimension:
-            continue
-        vector = np.frombuffer(blob, dtype="<f4")
-        norm = float(np.linalg.norm(vector.astype(np.float64)))
-        if not np.isfinite(vector).all() or not math.isclose(norm, 1.0, abs_tol=1e-3):
-            continue
-        kept.append(row["chunk_id"])
-        parts.append(blob)
-    if not kept:
-        return np.zeros((0, dimension), dtype=np.float32), []
-    return np.frombuffer(b"".join(parts), dtype="<f4").reshape(len(kept), dimension), kept
+@dataclass(slots=True)
+class _CacheEntry:
+    """The cached unit vectors of one (owner, generation). `hashes` names the chunk text each
+    cached vector was computed from; `rejected` remembers a stored vector that failed validation
+    (wrong length, not finite, not unit length) so it is not fetched again on every query.
+    `token` describes the stored vectors of the generation when the entry was last synchronised."""
+
+    generation: int
+    matrix: Matrix
+    ids: list[str]
+    row: dict[str, int]
+    hashes: dict[str, str]
+    rejected: dict[str, str]
+    token: tuple[int, int, int] | None = None
+
+
+class VectorCache:
+    """A derived, in-process copy of the stored vectors, for exact scoring at scale (D4.14b).
+
+    It decides nothing about scope. A query passes the chunks its SQL scope admitted (the chunk
+    ID and the hash of the text the vector must have been computed from); the cache scores only
+    those, so a chunk that is erased, retracted, out of the time range or on another connection is
+    simply not in the list and cannot be served whatever the cache still holds. A cached vector is
+    used only while its hash equals the chunk's; a new or changed chunk is loaded from the
+    database on first use.
+
+    Memory. One generation per owner (a new generation replaces the old one), at most
+    `capacity(dimension)` vectors, never more than `max_bytes` of them, and the matrix never grows
+    past that. An erased chunk's vector does not stay resident: every query compares a token of the
+    generation's stored vectors (their count and the sum and maximum of their chunks' positions),
+    and when it changed the cache drops the vectors whose rows are gone. Erase one chunk and add
+    another and the count alone would not move; the positions do.
+
+    Nothing here is trusted state: dropping the cache (`clear`) only costs a reload."""
+
+    def __init__(
+        self, max_vectors: int = MAX_CACHED_VECTORS, max_bytes: int = DEFAULT_CACHE_BYTES
+    ) -> None:
+        if max_vectors < 1 or max_bytes < 1:
+            raise ValueError("the vector cache needs a positive size")
+        self._max_vectors = max_vectors
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+        self._entries: dict[str, _CacheEntry] = {}
+
+    def capacity(self, dimension: int) -> int:
+        """How many vectors of this dimension the cache will hold."""
+        return max(1, min(self._max_vectors, self._max_bytes // (4 * dimension)))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def cached(self, owner_id: str, generation: int) -> int:
+        """How many vectors are held for this generation (for tests and health lines)."""
+        with self._lock:
+            entry = self._entries.get(owner_id)
+            return 0 if entry is None or entry.generation != generation else len(entry.ids)
+
+    def allocated_bytes(self, owner_id: str) -> int:
+        """Bytes of the owner's matrix as allocated (for tests and health lines)."""
+        with self._lock:
+            entry = self._entries.get(owner_id)
+            return 0 if entry is None else int(entry.matrix.nbytes)
+
+    def score(
+        self,
+        conn: sqlite3.Connection,
+        owner_id: str,
+        generation: int,
+        dimension: int,
+        wanted: Sequence[tuple[str, str]],
+        query: Matrix,
+    ) -> tuple[list[str], NDArray[np.float64]]:
+        """(chunk IDs that have a valid vector for the wanted text hash, their rounded cosines),
+        in the order of `wanted`, which must not be longer than `capacity(dimension)` (the
+        newest are wanted first, so a longer list is cut to its head). Reads vectors through
+        `conn` (the caller's snapshot)."""
+        cap = self.capacity(dimension)
+        wanted = wanted[:cap]
+        with self._lock:
+            entry = self._entry(owner_id, generation, dimension)
+            self._sync(conn, owner_id, generation, entry)
+            missing = [
+                cid
+                for cid, digest in wanted
+                if entry.hashes.get(cid) != digest and entry.rejected.get(cid) != digest
+            ]
+            if missing:
+                if len(entry.ids) + len(missing) > cap:
+                    entry = self._reset(owner_id, generation, dimension)
+                    entry.token = self._token(conn, owner_id, generation)
+                    missing = [cid for cid, _ in wanted]
+                self._load(conn, owner_id, generation, dimension, cap, entry, missing, dict(wanted))
+            usable = [cid for cid, digest in wanted if entry.hashes.get(cid) == digest]
+            if not usable:
+                return [], np.zeros(0, dtype=np.float64)
+            positions = [entry.row[cid] for cid in usable]
+            rows = np.asarray(positions, dtype=np.int64)
+            vector = np.asarray(query, dtype=np.float32)
+            if rows.size * 4 >= len(entry.ids):
+                scores = (entry.matrix[: len(entry.ids)] @ vector)[rows]
+            else:
+                scores = entry.matrix[rows] @ vector
+            return usable, np.round(scores.astype(np.float64), _SCORE_DECIMALS)
+
+    def _entry(self, owner_id: str, generation: int, dimension: int) -> _CacheEntry:
+        entry = self._entries.get(owner_id)
+        if entry is None or entry.generation != generation or entry.matrix.shape[1] != dimension:
+            entry = self._reset(owner_id, generation, dimension)
+        return entry
+
+    def _reset(self, owner_id: str, generation: int, dimension: int) -> _CacheEntry:
+        # One generation per owner: the old one (an older model, a rebuilt index) goes with it.
+        rows = min(_FIRST_ROWS, self.capacity(dimension))
+        entry = _CacheEntry(
+            generation, np.zeros((rows, dimension), dtype=np.float32), [], {}, {}, {}
+        )
+        self._entries.pop(owner_id, None)
+        self._entries[owner_id] = entry
+        while len(self._entries) > _CACHE_OWNERS:
+            self._entries.pop(next(iter(self._entries)))
+        return entry
+
+    @staticmethod
+    def _token(conn: sqlite3.Connection, owner_id: str, generation: int) -> tuple[int, int, int]:
+        row = conn.execute(
+            "SELECT count(*), coalesce(max(c.seq), 0), coalesce(sum(c.seq), 0) "
+            "FROM chunk_vectors v JOIN retrieval_chunks c ON c.chunk_id=v.chunk_id "
+            "WHERE v.owner_id=? AND v.generation_id=?",
+            (owner_id, generation),
+        ).fetchone()
+        return int(row[0]), int(row[1]), int(row[2])
+
+    def _sync(
+        self, conn: sqlite3.Connection, owner_id: str, generation: int, entry: _CacheEntry
+    ) -> None:
+        """Drop cached vectors whose rows are gone when the stored vectors changed."""
+        token = self._token(conn, owner_id, generation)
+        previous, entry.token = entry.token, token
+        if previous is None or previous == token or not (entry.ids or entry.rejected):
+            return
+        alive = {
+            row[0]
+            for row in conn.execute(
+                "SELECT chunk_id FROM chunk_vectors WHERE owner_id=? AND generation_id=?",
+                (owner_id, generation),
+            )
+        }
+        for cid in [cid for cid in entry.rejected if cid not in alive]:
+            del entry.rejected[cid]
+        keep = [i for i, cid in enumerate(entry.ids) if cid in alive]
+        if len(keep) == len(entry.ids):
+            return
+        ids = [entry.ids[i] for i in keep]
+        compact = np.zeros(entry.matrix.shape, dtype=np.float32)
+        compact[: len(keep)] = entry.matrix[keep]
+        entry.matrix = compact
+        entry.ids = ids
+        entry.row = {cid: i for i, cid in enumerate(ids)}
+        entry.hashes = {cid: entry.hashes[cid] for cid in ids}
+
+    @staticmethod
+    def _load(
+        conn: sqlite3.Connection,
+        owner_id: str,
+        generation: int,
+        dimension: int,
+        cap: int,
+        entry: _CacheEntry,
+        chunk_ids: Sequence[str],
+        wanted: Mapping[str, str],
+    ) -> None:
+        for offset in range(0, len(chunk_ids), _LOAD_BATCH):
+            batch = chunk_ids[offset : offset + _LOAD_BATCH]
+            rows = conn.execute(
+                "SELECT chunk_id, content_hash, vector FROM chunk_vectors "  # noqa: S608 - placeholders only
+                "WHERE owner_id=? AND generation_id=? "
+                f"AND chunk_id IN ({','.join('?' for _ in batch)})",
+                (owner_id, generation, *batch),
+            ).fetchall()
+            sized = []
+            for r in rows:
+                if len(r["vector"]) == 4 * dimension:
+                    sized.append(r)
+                else:
+                    entry.rejected[r["chunk_id"]] = r["content_hash"]
+            if not sized:
+                continue
+            block = np.frombuffer(b"".join(r["vector"] for r in sized), dtype="<f4").reshape(
+                len(sized), dimension
+            )
+            norms = np.linalg.norm(block.astype(np.float64), axis=1)
+            valid = np.isfinite(block).all(axis=1) & (np.abs(norms - 1.0) <= 1e-3)
+            for position, r in enumerate(sized):
+                cid, digest = r["chunk_id"], r["content_hash"]
+                if not valid[position]:
+                    entry.rejected[cid] = digest
+                    continue
+                if digest != wanted.get(cid):
+                    continue  # a vector of other text than the chunk now holds: not usable
+                slot = entry.row.get(cid)
+                if slot is None:
+                    slot = len(entry.ids)
+                    if slot >= cap:
+                        return  # the caller keeps `wanted` within the capacity; never grow past it
+                    if slot == entry.matrix.shape[0]:
+                        grown = np.zeros((min(slot * 2, cap), dimension), dtype=np.float32)
+                        grown[:slot] = entry.matrix
+                        entry.matrix = grown
+                    entry.ids.append(cid)
+                    entry.row[cid] = slot
+                entry.matrix[slot] = block[position]
+                entry.hashes[cid] = digest
 
 
 class DenseIndex:
@@ -426,6 +630,7 @@ class DenseIndex:
         chunker_version: int = CHUNKER_VERSION,
         breaker_seconds: float = BREAKER_SECONDS,
         min_cosine: float | None = None,
+        cache_bytes: int = DEFAULT_CACHE_BYTES,
     ) -> None:
         floor = DEFAULT_DENSE_MIN_COSINE if min_cosine is None else min_cosine
         if not math.isfinite(floor) or not -1.0 <= floor <= 1.0:
@@ -441,6 +646,7 @@ class DenseIndex:
         # Chunks the embedder rejected as data, by (chunk, text hash), for this process.
         self._skipped: dict[str, str] = {}
         self._skip_identity: EmbedderIdentity | None = None
+        self.vectors = VectorCache(max_bytes=cache_bytes)
 
     @property
     def embedder(self) -> Embedder:
@@ -765,8 +971,10 @@ def _unavailable(exc: BaseException) -> PaError:
 
 
 __all__ = [
+    "DEFAULT_CACHE_BYTES",
     "DEFAULT_EMBEDDING_MODEL",
     "EMBED_BATCH_SIZE",
+    "MAX_CACHED_VECTORS",
     "DenseIndex",
     "EmbedReport",
     "Embedder",
@@ -774,8 +982,8 @@ __all__ = [
     "FakeEmbedder",
     "OllamaEmbedder",
     "QueryVector",
-    "cosine_order",
-    "decode_vectors",
+    "VectorCache",
     "generation_id_for",
+    "order_by_score",
     "unit_rows",
 ]

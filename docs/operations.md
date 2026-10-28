@@ -1499,6 +1499,116 @@ scripted console) prove it; it has not been run against Telegram.
   vectors (about 2.6 s per query at 50,000 messages); source time in retrieval; calibrated token
   admission; FTS integrity in `pa doctor`; the scale evaluation.
 
+## Retrieval at scale, neighbours and scan flags (D4.14b, phase 1)
+
+- **Dense lane.** Every query runs the scope SQL (owner, corpus, connection, retention,
+  retraction, generation, cutoff and `since`) and reads IDs and content hashes only. The vectors of
+  those chunks come from an in-process cache on the dense index (`DenseIndex.vectors`, one entry
+  per owner, one generation, at most 100,000 vectors and at most `cache_bytes` of them, default
+  256 MB, about 87,000 vectors at 768 dimensions; the matrix never grows past either limit; compacting after an erase briefly holds the old and the
+  new matrix, so the peak is about twice the byte cap). A
+  vector is loaded from the database the first time its chunk is scored and reused while the
+  chunk's text hash is unchanged; every query compares a token of the generation's stored vectors
+  (count, and the sum and maximum of their chunks' positions), and when it changed the vectors
+  whose rows are gone leave the cache (an erase followed by an add moves the positions, so the
+  erased vector does not stay resident). The cache decides no scope: a chunk the SQL did not admit is not
+  scored, so erasure, retraction and the time range apply at once. If the scope holds more than
+  100,000 chunks the newest are scored and the result says `dense_scan_capped`. Cosines are
+  rounded to six decimals before ordering, so a last-bit difference never reorders equal chunks.
+  The cutoff, and `since` for a search of messages only, are plain comparisons on
+  `retrieval_chunks.created_at` (a personal chunk's `created_at` is its event's `observed_at`), so
+  the `(owner, corpus, created_at)` index answers them as a range.
+- **Neighbours of chat hits.** `retrieval.chat_neighbours` returns up to two eligible messages
+  before and after each of the top three chat hits (by arrival position in the same chat, within
+  400 positions), as excerpts of at most 240 characters inside the excerpt budget the hits left,
+  nearest first, each labelled with its offset and the hit it sits next to. They pass the same
+  scope as hits; an erased, retracted or out-of-scope message is skipped without taking a place.
+  `HybridEvidenceRetriever.search_with_provenance(..., neighbours=True)` adds them; no consumer
+  uses them yet (Ask John, D4.14b phase 2).
+- **Scan flags.** The ingestion scan is at pattern version 2 (Hermes threat shapes, flags only).
+  `pa.memory.flags` reads a source's flags from its canonical body now, so a widened list applies
+  to old messages. The flags are advice (ordinary business mail matches them) and a preparation is
+  never refused for them. The specialist payload carries `flags` on a flagged source; each body is
+  scanned once per preparation, off the event loop. When every source a preparation rests on is
+  strongly flagged (`instruction_pattern`, `role_hijack`, `leak_system_prompt`,
+  `html_comment_injection`, `hidden_div`, `send_to_url`, `context_exfil`) the owner's `prepared`
+  notice adds one fixed line ("The source looks like it contains instructions; check it before
+  acting."). A candidate fact is skipped only when a strong match overlaps its label span (a
+  flagged sentence elsewhere in the message does not stop it); each skip is counted
+  (`FactPublishingLinker.skipped_flagged`) and logged without text, and the obligation is still
+  created. The owner's own commands and chat messages with John are never flagged. Weak flags
+  (invisible characters such as an emoji's variation selector, mixed script,
+  bidi marks, long lines) are shown and decide nothing.
+
+## Typed memory as a retrieval source, and the message's own time (D4.14b, phase 2)
+
+- **Migration 026.** `retrieval_chunks` is rebuilt (SQLite cannot widen a CHECK): the `memory` corpus
+  joins the four others, `source_at` is added with a partial index `(owner, corpus, source_at)`, and
+  `source_events` gets `(owner, connection, resource, seq)` for the chat-neighbour lookup. Chunks,
+  positions and vectors survive (the migration sets the vectors aside, because the rebuild would
+  cascade-delete them, and puts them back; the position counter does not go back). Take a backup
+  first, as for every schema change; on a large index the copy takes a moment.
+- **What is indexed.** `MemoryIndex.sync(ctx)` writes one entry per current fact (source or owner
+  authority, support still retained and unretracted; an unconfirmed candidate is not indexed), per
+  obligation (not a redacted one) and per owner-profile line: the words that help find the record
+  (entity name, predicate words, value text, an obligation's kind and title), named by identity
+  (`fact:<id>`, `obligation:<id>`). Newest 3,000 facts and 1,500 obligations. John's replies and
+  conversation turns are never indexed. It is idempotent: an unchanged record keeps its rows and
+  vectors; a record that is no longer current is deleted (`complete` sync).
+- **What is served.** `MemoryIndex.search` returns identities from the index and then re-reads each
+  record: a fact must be `supported` for `valid_at` through `FactService.query` scoped to the given
+  connections (so an erased, superseded, retracted, out-of-scope or not-yet-valid value is never
+  served, whatever the index still holds), an owner-profile line must still be quotable from a
+  supporting source, an obligation must have its title and at least one retained source. A hit that
+  fails takes no place. The index is derived data: triggers (migration 026) delete the entry the
+  moment its fact is erased, superseded or loses a source to a retraction, or its obligation title is
+  redacted, and a forgotten connection reaches the same triggers through the existing erasure.
+- **Typed evidence for Ask.** `agents/ask_memory.py` (`AskRetrieval`) turns hits into the items
+  `AskService` renders: `fact:<id>`, `obligation:<id>` (the same task line as today) and
+  `profile:<section>` (a statement, "you told me"). `message_items` searches the owner's messages by
+  the hybrid search, restricted to the day range the question named, with up to two labelled
+  neighbours per top hit (also inside the range), the ingestion-scan flags on message and neighbour
+  lines (fact, obligation and profile lines carry none: they are records, not source text), and the
+  trigger left out. `resolve_past_days` reads "last Tuesday", "terça passada", "last week",
+  "anteontem" in Europe/Brussels; "last Tuesday" asked in the same calendar week covers both
+  readings and carries the reason `last_weekday_ambiguous` (`temporal_resolve` refuses past days: it
+  serves deadlines).
+- **Races and scope (security review).** `index_memory` re-reads, inside the writer's own
+  transaction, whether each record is still alive: a fact erased, superseded or whose support was
+  retracted, an obligation whose title was redacted is not written, and any such chunk an earlier
+  racing write left behind is swept out (the full-text copy and vectors go with it, and the WAL is
+  checkpointed when anything was removed). An obligation hit must have a source on one of the
+  asked-for connections. An owner-profile line is served only for owner authority, about the owner
+  (when the index knows the owner's entity) and resting on the owner's own chat messages. The
+  backfill selects only anchors inside 1970 to 2200, so absurd ones cannot starve it;
+  `resolve_past_days` answers only for sent times in 1971 to 2199. A candidate fact's label is
+  checked for instruction-like text in a 4,096-character window either side of it, and a source's
+  flags are read from its first 64 KB, so a hostile body cannot hold the writer or a worker for
+  seconds.
+- **Trigger text steers which owner facts the specialist sees (known, accepted).** The question
+  the builder searches with (`history_query`) comes from the preparation's trigger, which is text
+  written by other people, so a message can nudge which of the owner's facts are added as slots. No
+  code fix exists, because choosing by the text is what retrieval is. It is acceptable because
+  every slot passes the same owner, scope, validity and support checks as any other, the specialist
+  is read-only, and any effect it proposes still needs the owner's exact approval; a nudged slot can
+  at worst put a true fact of the owner's in front of a read-only step. The backfill's work list
+  (personal chunks with no message time) has its own partial index, so a pass costs what is left.
+- **Message time.** A personal chunk's `source_at` is its message's anchor instant (a date-only
+  anchor: the local midnight of that day; no usable anchor: none, so the message is outside every
+  range). `ChunkQuery.source_from` and `source_until` are a half-open range on it, and
+  `HybridEvidenceRetriever.search_with_provenance(..., source_range=...)` passes one. After a backfill
+  every old message shares one `observed_at`; only `source_at` tells them apart. Chunks written
+  before the migration are filled by `ChunkIndex.backfill_source_at`, which `index_missing_personal`
+  runs on every pass (time column only: no re-chunking, no lost vector).
+- **Specialist.** `ContextBuilder(..., memory=MemoryIndex(...))` adds, after the request's own fact
+  slots, the slots the question points at (at most eight slots in all), read through the same
+  `FactService` query and support checks. `NextStepService` passes it for the hybrid profile; until
+  the index step calls `sync`, nothing is added.
+- **Left to wire** (other slices own the files): `AskService` should take an `AskRetrieval` and call
+  `memory_items` and `message_items` (see the traceability entry for D4.14), `/why` and
+  `ConversationLog.live_cited` should know the `profile:` reference, and the supervisor's index step
+  should call `MemoryIndex.sync` after `index_missing_personal`.
+
 ## Ask John: free-text questions in the control chat (D4.11)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands
@@ -1575,3 +1685,66 @@ scripted console) prove it; it has not been run against Telegram.
   the poller thread, the delivery attempt counter is in memory, and a stale question is dropped
   silently; `plan_json` does not record the model version; the owner CLI needs its own
   connection for `OwnerProfile`.
+
+## Plain-language actions (D4.12)
+
+The owner can tell John what to do in the control chat. The loop still only stores the message
+(like a question, so the same hourly cap and the same redelivery protection apply); the
+supervisor's ask step then does the work, inside the question's episode (at most 8 model calls
+and 120 s, shared with the answer if the message turns out to be a question).
+
+- **Order of work.** (1) A message with no action word costs no extra call. (2) With an action
+  word, the `intent` role (one call, thinking off, no tools, no repair; the card is in
+  `agents/roles.py`, the prompt version `intent-v1`) sees only the owner's one message and
+  returns a record: the label (`question`, `create_task`, `decide_task`, `complete_task`,
+  `correct`, `pause`, `resume`, `calendar_change`, `unsupported`) and phrases copied from the
+  message. (3) Code drops any phrase that is not in the message, and a missing needed field or
+  an `ambiguous` flag becomes one fixed clarifying question. (4) A `question`, or an answer that
+  is unusable (malformed, over the size limit, model unavailable, budget spent), goes on to the
+  ordinary ask path unchanged; its own fixed hint says what John cannot do.
+- **Times and targets are code's.** `temporal_resolve` works from the message's own send time in
+  Europe/Brussels. A bare hour from 07 to 12 for a reminder ("Friday at 10") is read as that hour
+  and the reply states it; any other doubt (3 without am or pm, the repeated hour on 25 October
+  2026, a time already past, no time at all) is a question. Targets are the owner's own
+  obligations in an allowed state, found by a typed ID, an ordinal against the last `/tasks`
+  listing (kept in memory for 30 minutes and forgotten on restart), title words, the task John's
+  last reply was about, or the one candidate; otherwise John lists the candidates by ID.
+- **Owner-local actions run at once**, through the commands' own services: a new task is
+  `ObligationService.create_owner_authored` (kind `other`, active, its reminder derived in the
+  same transaction, evidence the owner's own words stored as a cancelled-triage owner-command
+  event, creation key from the transport message ID so a redelivery adds nothing); accept and
+  dismiss are `decide_proposed` with its erased-source refusal; dismiss of a task the owner
+  created is `cancel_owner_authored` (the undo of "remind me"); done is `complete_by_owner` (the
+  owner's command is the closing proof, receipt `owner_done:<hash of the message ID>`); a
+  correction is the `/correct` path; pause and resume are the `/pause` and `/resume` path, with
+  the control connection refused. `/done <id>` is the strict command for the same step and is in
+  `/help`.
+- **External effects are proposals.** A calendar move reads the event from the owner's own
+  calendar projection (a stored, retained event of the owner, an active connection), takes its
+  provider ID, calendar ID and ETag from the stored row, keeps the event's length, and calls
+  `ActionService.propose` with an intent key naming the message and the ETag. The reply is the
+  approval request with its `/approve` line. The conversation log keeps the reply without the
+  nonce (the nonce is shown once; a repeat of the same message says it is already prepared and
+  how to `/deny` it). There is no capability to create an event, to message anyone or to pay, so
+  those requests are answered "I can't do that from chat yet".
+- **Labels are checked against the owner's words.** The model's `decision`, `ordinal` and
+  intent are not trusted on their own: accept or dismiss needs an accept or dismiss word that
+  agrees (not negated, no opposite one), an ordinal is kept only if the message says that number,
+  done, a correction, pause and resume need their own words (English and Portuguese lists in
+  `agents/intent.py`). Without them John asks one question and changes nothing. An ordinal and
+  title words that name different tasks, or several tasks named by John's last replies, are a
+  question listing the IDs; a lone candidate is acted on only if the message says "that", "it",
+  "esse" or the like. After dismiss and done the reply points at `/tasks` and promises no undo.
+- **Agreeing is not approving.** "yes", "ok do it", "yes please", "sim, faz isso" and the like are
+  the router's AMBIGUOUS refusal, which says to send the exact `/approve` line. "approve ..."
+  and "deny ..." in other words get the fixed refusal and never reach a model.
+- **Logs** carry counts only. The plan stored with John's reply holds the outcome name
+  (`created`, `decided`, `move_proposed`, `which`, `clarify_*`, `refused_*`, ...) and the number of
+  model calls. A reply that names a task is dropped if that task's source is later erased.
+- **Limits.** A crash between an action and the stored reply repeats the action on the retry; the
+  creation key, the compare-and-set and the proposal's intent key make that harmless, but the
+  second reply says "already" (and a move's nonce is not shown again; `/deny` and ask again). The
+  classifier's word gate is a fixed list in `agents/intent.py`; a request without one of its words
+  is treated as a question. `/snooze` and creating calendar events are not built. The 10-phrase
+  accuracy test (`tests/local/test_intent_local.py`) must be run on the laptop; its confusion
+  table prints with `-s`.

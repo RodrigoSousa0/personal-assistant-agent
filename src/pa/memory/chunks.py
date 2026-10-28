@@ -53,6 +53,9 @@ class Corpus(StrEnum):
     OBSERVATION = "observation"
     REFERENCE = "reference"
     WORKFLOW = "workflow"
+    # Index entries of typed records (facts, obligations, owner-profile lines), named by identity.
+    # Never shown as text: the record is re-read and re-checked at query time (D4.14b).
+    MEMORY = "memory"
 
 
 class Structure(StrEnum):

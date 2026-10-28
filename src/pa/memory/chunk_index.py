@@ -49,9 +49,9 @@ import re
 import sqlite3
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, time
 from enum import StrEnum
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
@@ -73,6 +73,8 @@ from pa.core.models import (
     RetrievalQuery,
     SelectedConnections,
     SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
@@ -90,11 +92,11 @@ from pa.memory.chunks import (
     clean_field,
 )
 from pa.memory.dense import (
+    MAX_CACHED_VECTORS,
     DenseIndex,
     QueryVector,
-    cosine_order,
-    decode_vectors,
     generation_id_for,
+    order_by_score,
 )
 from pa.memory.fusion import Fused, rrf
 from pa.memory.ingest_scan import ScanFlag, overlong_line_spans, scan_text
@@ -103,17 +105,20 @@ from pa.memory.retrieval import (
     _SOURCE_ROWS,
     CANDIDATE_LIMIT,
     EvidenceRetriever,
+    Neighbour,
     _checked,
     _scope,
     _unavailable,
     _window_start,
+    chat_neighbours,
 )
 from pa.memory.stopwords import content_words
 
 SCAN_LIMIT = 512
-# Exact cosine over this many scoped vectors is cheap (flat search is the right default below
-# about ten thousand); more than this is reported as a capped, degraded dense lane.
-DENSE_SCAN_LIMIT = 8192
+# Exact cosine over this many scoped vectors (the newest ones when the scope holds more) is a
+# matrix product over the dense index's vector cache; more than this is reported as a capped,
+# degraded dense lane. Raised from 8,192 with the cache (D4.14b).
+DENSE_SCAN_LIMIT = MAX_CACHED_VECTORS
 LANE_TOP = CANDIDATE_LIMIT
 # At most this many chunks, in total, may precede the ranked results as pins.
 MAX_PINNED = 2
@@ -166,7 +171,7 @@ class ChunkQuery(Record):
     cannot bring back an expired offer or page."""
 
     corpora: Annotated[
-        tuple[Corpus, ...], Field(min_length=1, max_length=4), AfterValidator(_unique_corpora)
+        tuple[Corpus, ...], Field(min_length=1, max_length=5), AfterValidator(_unique_corpora)
     ]
     query: Annotated[str, Field(max_length=256)]
     cutoff: UtcDatetime
@@ -176,6 +181,11 @@ class ChunkQuery(Record):
     # Personal events observed before this are out of scope (the context request's
     # `history_since`). None changes nothing.
     since: UtcDatetime | None = None
+    # The day range of a question ("last Tuesday") as a half-open interval of the message's own
+    # time (`source_at`, from its anchor), not of when it was ingested. It narrows personal
+    # messages only; a message whose anchor has no usable instant is outside any range.
+    source_from: UtcDatetime | None = None
+    source_until: UtcDatetime | None = None
 
     @model_validator(mode="after")
     def _has_query(self) -> ChunkQuery:
@@ -183,6 +193,12 @@ class ChunkQuery(Record):
             raise ValueError("chunk search needs query text")
         if self.since is not None and self.since > self.cutoff:
             raise ValueError("chunk search interval is reversed")
+        if (
+            self.source_from is not None
+            and self.source_until is not None
+            and self.source_from >= self.source_until
+        ):
+            raise ValueError("chunk search source range is empty or reversed")
         return self
 
 
@@ -200,6 +216,7 @@ class ChunkHit(Record):
     scan_flags: tuple[ScanFlag, ...]
     score: float
     rank: int
+    ordinal: int = 0
 
 
 class ChunkSearchResult(Record):
@@ -274,10 +291,73 @@ class IndexReport:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryEntry:
+    """The index entry of one typed record. `source_ref` names the record by identity
+    (`fact:<id>` or `obligation:<id>`); `texts` are the words that help find it, one chunk each
+    (the lines of an owner-profile section are separate chunks); `at` is when the record became
+    known, the time the as-of cutoff compares with. The words are never shown to a model."""
+
+    source_ref: str
+    source_kind: str
+    texts: tuple[str, ...]
+    at: datetime
+    source_at: datetime | None = None
+    zone: str = OWNER_TIMEZONE
+
+
+@dataclass(frozen=True, slots=True)
+class MemorySyncReport:
+    indexed: int
+    unchanged: int
+    removed: int
+
+
+_MEMORY_REF = re.compile(r"(?:fact|obligation):[A-Za-z0-9_-]{1,128}")
+MEMORY_TEXT_CHARS = 480
+MAX_MEMORY_ENTRIES = 5000
+MAX_MEMORY_LINES = 16
+
+
+@dataclass(frozen=True, slots=True)
 class _Draft:
     span: ChunkSpan
     header: str
     flags: tuple[ScanFlag, ...]
+
+
+SOURCE_AT_EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
+SOURCE_AT_LATEST = datetime(2200, 12, 31, 23, 59, 59, tzinfo=UTC)
+
+
+# The same band as `anchor_source_at`, as text for the backfill's SQL. A date-only anchor sits at
+# its zone's local midnight, up to a day away from the date, so the date bounds keep a day clear
+# of the band's ends: nothing selected can end up outside the band, and nothing is selected twice.
+_BACKFILL_AT_FROM = "1970-01-01T00:00:00"
+_BACKFILL_AT_TO = "2200-12-31T23:59:59"
+_BACKFILL_DAY_FROM = "1970-01-02"
+_BACKFILL_DAY_TO = "2200-12-31"
+
+
+def anchor_source_at(anchor: TemporalAnchor) -> datetime | None:
+    """The instant a message says it was sent: the anchor's own instant, or the local midnight
+    that starts the anchor's day when only a date (and its zone) is known. None when the anchor
+    does not say, so the message is outside every source-time range instead of guessed into one."""
+    instant: datetime | None = None
+    if anchor.precision is TemporalPrecision.INSTANT and anchor.at is not None:
+        instant = anchor.at
+    elif anchor.precision is TemporalPrecision.DATE and anchor.day is not None and anchor.zone:
+        try:
+            instant = datetime.combine(
+                anchor.day, time.min, tzinfo=ZoneInfo(anchor.zone)
+            ).astimezone(UTC)
+        except (ValueError, OverflowError, LookupError):
+            return None
+    # The anchor is a provider's claim. A year far from now is a corrupt or hostile timestamp: it
+    # would not even format into the fixed column pattern, and one such message must not stop the
+    # indexing of every message after it. It is simply outside every range.
+    if instant is None or not SOURCE_AT_EARLIEST <= instant <= SOURCE_AT_LATEST:
+        return None
+    return instant
 
 
 # --- tokens ------------------------------------------------------------------------------------
@@ -392,6 +472,11 @@ def _drafts(
     return drafts
 
 
+def _source_at_text(row: sqlite3.Row) -> str | None:
+    instant = anchor_source_at(event_from_row(row).anchor)
+    return None if instant is None else to_text(instant)
+
+
 def _personal_drafts(row: sqlite3.Row) -> list[_Draft]:
     event = event_from_row(row)
     body: str = row["body"]
@@ -430,6 +515,53 @@ def _personal_drafts(row: sqlite3.Row) -> list[_Draft]:
         zone=anchor.zone,
     )
     return _drafts(text, structure, fields, extra, offset)
+
+
+_REDACTED_OBLIGATION_TITLE = "Source erased"  # what the erasure redaction of migration 010 leaves
+
+
+def _memory_ref_dead(conn: sqlite3.Connection, owner_id: str, source_ref: str) -> bool:
+    """True when the record a memory entry names is known to be gone: a fact that is erased,
+    superseded or whose support was retracted, an obligation whose title was redacted. A record
+    that does not exist is not "dead" here (a caller may index an entry ahead of its record)."""
+    kind, _, record_id = source_ref.partition(":")
+    if kind == "fact":
+        row = conn.execute(
+            "SELECT f.erased=1 OR EXISTS (SELECT 1 FROM fact_supersessions s "
+            "WHERE s.owner_id=f.owner_id AND s.target_fact_id=f.fact_id) OR EXISTS ("
+            "SELECT 1 FROM fact_supports p JOIN source_retractions r "
+            "ON r.owner_id=p.owner_id AND r.event_id=p.source_event_id "
+            "WHERE p.owner_id=f.owner_id AND p.fact_id=f.fact_id) "
+            "FROM fact_changes f WHERE f.owner_id=? AND f.fact_id=?",
+            (owner_id, record_id),
+        ).fetchone()
+        return bool(row and row[0])
+    if kind == "obligation":
+        row = conn.execute(
+            "SELECT title FROM obligations WHERE owner_id=? AND obligation_id=?",
+            (owner_id, record_id),
+        ).fetchone()
+        return bool(row and row[0] == _REDACTED_OBLIGATION_TITLE)
+    return False
+
+
+def _sweep_dead_memory(conn: sqlite3.Connection, owner_id: str) -> int:
+    """Delete the owner's memory chunks whose record is dead (see `_memory_ref_dead`); the
+    full-text copy and the vectors go with them. Returns how many records were swept."""
+    refs = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT source_ref FROM retrieval_chunks WHERE owner_id=? AND corpus='memory'",
+            (owner_id,),
+        )
+    ]
+    dead = [ref for ref in refs if _memory_ref_dead(conn, owner_id, ref)]
+    for ref in dead:
+        conn.execute(
+            "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='memory' AND source_ref=?",
+            (owner_id, ref),
+        )
+    return len(dead)
 
 
 class ChunkIndex:
@@ -507,6 +639,7 @@ class ChunkIndex:
                     created_at=row["observed_at"],
                     expires_at=None,
                     binding=(row["connection_id"], row["connection_generation"], row["event_id"]),
+                    source_at=_source_at_text(row),
                 )
                 done.add(row["event_id"])
                 if result:
@@ -565,7 +698,158 @@ class ChunkIndex:
             indexed += report.indexed
             unchanged += report.unchanged
             skipped.extend(report.skipped[: MAX_INDEX_BATCH - len(skipped)])
+        # The same catch-up gives chunks written before migration 026 their message time.
+        self.backfill_source_at(ctx, limit)
         return IndexReport(indexed, unchanged, tuple(skipped))
+
+    def index_memory(
+        self, ctx: TrustedContext, entries: Sequence[MemoryEntry], *, complete: bool = False
+    ) -> MemorySyncReport:
+        """Write the `memory` corpus entries of typed records. Idempotent per record: unchanged
+        words leave the rows (and their vectors) alone, changed words replace them. With
+        `complete` the given entries are the owner's whole current set and every other memory
+        chunk is deleted, which is how a record that went stale between two syncs (a retraction, a
+        redaction, a state change the triggers do not name) leaves the index. The words are
+        cleaned and capped like a header field; the scan flags are stored as for any chunk."""
+        if len(entries) > MAX_MEMORY_ENTRIES:
+            raise PaError(ErrorCategory.INVALID_INPUT, "too many memory records to index")
+        prepared: list[tuple[MemoryEntry, list[_Draft]]] = []
+        for entry in entries:
+            if not _MEMORY_REF.fullmatch(entry.source_ref):
+                raise PaError(ErrorCategory.INVALID_INPUT, "memory record reference is malformed")
+            drafts: list[_Draft] = []
+            kind = clean_field(entry.source_kind) or "record"
+            fields = HeaderFields(
+                corpus=Corpus.MEMORY,
+                source_kind=kind,
+                day=entry.at.astimezone(ZoneInfo(entry.zone)).date(),
+                zone=entry.zone,
+            )
+            header = build_header(fields)
+            for text in entry.texts[:MAX_MEMORY_LINES]:
+                cleaned = clean_field(text, cap=MEMORY_TEXT_CHARS)
+                if not cleaned:
+                    continue
+                drafts.append(
+                    _Draft(
+                        ChunkSpan(len(drafts), 0, len(cleaned), cleaned),
+                        header,
+                        scan_text(cleaned),
+                    )
+                )
+            prepared.append((entry, drafts))
+        indexed = unchanged = removed = 0
+        with self._store.writer.transaction() as conn:
+            live: set[str] = set()
+            # A record can be erased, superseded or retracted between the caller's read and this
+            # write; the triggers then found no chunk to delete. The state is read again here, in
+            # the writer's own transaction (nothing can change under it), so a dead record is not
+            # written and a dead chunk that an earlier racing write left behind is swept out.
+            removed += _sweep_dead_memory(conn, ctx.owner_id)
+            for entry, drafts in prepared:
+                if not drafts or _memory_ref_dead(conn, ctx.owner_id, entry.source_ref):
+                    continue
+                live.add(entry.source_ref)
+                written = _store_source(
+                    conn,
+                    ctx.owner_id,
+                    Corpus.MEMORY,
+                    entry.source_ref,
+                    drafts,
+                    source_kind=clean_field(entry.source_kind) or "record",
+                    created_at=to_text(entry.at),
+                    expires_at=None,
+                    binding=None,
+                    source_at=None if entry.source_at is None else to_text(entry.source_at),
+                )
+                if written:
+                    indexed += 1
+                else:
+                    unchanged += 1
+            if complete:
+                stale = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT DISTINCT source_ref FROM retrieval_chunks "
+                        "WHERE owner_id=? AND corpus='memory'",
+                        (ctx.owner_id,),
+                    )
+                    if row[0] not in live
+                ]
+                for ref in stale:
+                    conn.execute(
+                        "DELETE FROM retrieval_chunks "
+                        "WHERE owner_id=? AND corpus='memory' AND source_ref=?",
+                        (ctx.owner_id, ref),
+                    )
+                removed += len(stale)
+        if removed:
+            self._store.writer.checkpoint()
+        self._embed_pending(ctx)
+        return MemorySyncReport(indexed, unchanged, removed)
+
+    def backfill_source_at(self, ctx: TrustedContext, limit: int = MAX_INDEX_BATCH) -> int:
+        """Give the owner's personal chunks that predate migration 026 the message time of their
+        event (its anchor), at most `limit` events per call, oldest first; returns how many events
+        were updated. Only the time column changes, so no text is re-chunked and no vector is
+        lost. Events whose anchor says nothing usable are never selected (the SQL filters on the
+        anchor's precision and zone), so they cannot hold up the later ones."""
+        if not 1 <= limit <= MAX_INDEX_BATCH:
+            raise PaError(ErrorCategory.INVALID_INPUT, "backfill batch size is outside the limits")
+        done = 0
+        after = 0
+        while done < limit:
+            with self._store.db.reader() as conn:
+                rows = conn.execute(
+                    "SELECT min(c.seq) AS seq, c.event_id AS event_id, "
+                    "e.anchor_json AS anchor_json "
+                    "FROM retrieval_chunks c JOIN source_events e "
+                    "ON e.owner_id=c.owner_id AND e.event_id=c.event_id "
+                    "WHERE c.owner_id=? AND c.corpus='personal' AND c.source_at IS NULL "
+                    "AND c.seq>? "
+                    # The year band is part of the selection: a row that can never be filled
+                    # (an absurd year is outside every range) must not be selected again and
+                    # again, or enough of them would take every batch and starve the valid ones.
+                    # ISO text compares like time for four-digit years.
+                    "AND ((json_extract(e.anchor_json, '$.precision')='instant' "
+                    "AND json_extract(e.anchor_json, '$.at')>=? "
+                    "AND json_extract(e.anchor_json, '$.at')<?) "
+                    "OR (json_extract(e.anchor_json, '$.precision')='date' "
+                    "AND json_extract(e.anchor_json, '$.zone') IS NOT NULL "
+                    "AND json_extract(e.anchor_json, '$.day')>=? "
+                    "AND json_extract(e.anchor_json, '$.day')<?)) "
+                    "GROUP BY c.event_id ORDER BY min(c.seq) LIMIT ?",
+                    (
+                        ctx.owner_id,
+                        after,
+                        _BACKFILL_AT_FROM,
+                        _BACKFILL_AT_TO,
+                        _BACKFILL_DAY_FROM,
+                        _BACKFILL_DAY_TO,
+                        limit - done,
+                    ),
+                ).fetchall()
+            if not rows:
+                break
+            after = rows[-1]["seq"]
+            updates: list[tuple[str, str]] = []
+            for row in rows:
+                try:
+                    anchor = TemporalAnchor.model_validate_json(row["anchor_json"])
+                except ValueError:
+                    continue
+                instant = anchor_source_at(anchor)
+                if instant is not None:
+                    updates.append((to_text(instant), row["event_id"]))
+            with self._store.writer.transaction() as conn:
+                for text, event_id in updates:
+                    conn.execute(
+                        "UPDATE retrieval_chunks SET source_at=? WHERE owner_id=? AND event_id=? "
+                        "AND corpus='personal' AND source_at IS NULL",
+                        (text, ctx.owner_id, event_id),
+                    )
+            done += len(rows)
+        return done
 
     def index_texts(
         self, ctx: TrustedContext, corpus: Corpus, items: Sequence[TextItem]
@@ -698,12 +982,12 @@ class ChunkIndex:
                     else:
                         dense_ids, capped, usable = _dense_lane(
                             conn,
+                            dense,
+                            ctx.owner_id,
                             scope,
                             params,
                             generation,
-                            dense.chunker_version,
                             query_vector,
-                            dense.min_cosine,
                         )
                         if capped:
                             reasons.add(DegradedReason.DENSE_SCAN_CAPPED)
@@ -791,20 +1075,30 @@ def _kind_of(row: sqlite3.Row) -> str:
 
 def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
     """The WHERE clause every statement of one search shares, so the counts, the document
-    frequencies and the candidates all describe the same owner-scoped set."""
-    clauses = [
-        "c.owner_id=?",
-        f"c.corpus IN ({_in(query.corpora)})",
-        "(c.expires_at IS NULL OR c.expires_at>?)",
-        "(c.corpus='personal' OR c.created_at<=?)",
-    ]
+    frequencies and the candidates all describe the same owner-scoped set.
+
+    The cutoff, and the lower bound `since` for a search of the owner's messages only, are plain
+    top-level comparisons on the chunk's `created_at`, so the (owner, corpus, created_at) index
+    can answer them as a range (D4.14b). They say what the event-level checks inside the personal
+    group already say: a personal chunk's `created_at` is its event's `observed_at`
+    (`_store_source`), and every other corpus used `created_at` for the cutoff before. The group
+    keeps its own `observed_at` checks."""
     cutoff = to_text(query.cutoff)
-    params: list[Any] = [
-        ctx.owner_id,
-        *(corpus.value for corpus in query.corpora),
-        to_text(query.now),
-        cutoff,
-    ]
+    clauses = ["c.owner_id=?", f"c.corpus IN ({_in(query.corpora)})"]
+    params: list[Any] = [ctx.owner_id, *(corpus.value for corpus in query.corpora)]
+    clauses += ["(c.expires_at IS NULL OR c.expires_at>?)", "c.created_at<=?"]
+    params += [to_text(query.now), cutoff]
+    if query.since is not None and _is_personal_only(query):
+        clauses.append("c.created_at>=?")
+        params.append(to_text(query.since))
+    # The message's own time, as a top-level range too when only messages are searched, so the
+    # (owner, corpus, source_at) index answers it; the personal group below says the same.
+    if query.source_from is not None and _is_personal_only(query):
+        clauses.append("c.source_at>=?")
+        params.append(to_text(query.source_from))
+    if query.source_until is not None and _is_personal_only(query):
+        clauses.append("c.source_at<?")
+        params.append(to_text(query.source_until))
     personal = [
         "e.retention='retained'",
         RETRACTED_EVENT,
@@ -819,6 +1113,12 @@ def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
     if query.since is not None:
         personal.append("e.observed_at>=?")
         params.append(to_text(query.since))
+    if query.source_from is not None:
+        personal.append("c.source_at>=?")
+        params.append(to_text(query.source_from))
+    if query.source_until is not None:
+        personal.append("c.source_at<?")
+        params.append(to_text(query.source_until))
     if query.connection_ids is not None:
         personal.append(f"c.connection_id IN ({_in(query.connection_ids)})")
         params.extend(query.connection_ids)
@@ -871,7 +1171,7 @@ def _lexical_lane(
     )
     select = (
         "SELECT c.seq, c.chunk_id, c.corpus, c.source_kind, c.source_ref, c.event_id, "  # noqa: S608 - code-owned SQL, bound values
-        "c.connection_id, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
+        "c.connection_id, c.ordinal, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
         f"c.content_hash, c.lexical_length FROM retrieval_chunks_fts {_FTS_JOIN} {_JOINS} "
         f"{scope} AND retrieval_chunks_fts MATCH ? ORDER BY c.seq DESC LIMIT ?"
     )
@@ -924,31 +1224,50 @@ def _thin(ordered: Sequence[str], crowding: dict[str, tuple[str, str, str]]) -> 
 
 def _dense_lane(
     conn: sqlite3.Connection,
+    dense: DenseIndex,
+    owner_id: str,
     scope: str,
     params: list[Any],
     generation: int,
-    chunker_version: int,
     query: QueryVector,
-    min_cosine: float,
 ) -> tuple[list[str], bool, int]:
     """Chunk IDs by exact cosine to the query, over the vectors of one generation that belong to
-    chunks inside the scope. Returns (order, capped, vectors usable). A vector whose hash no
-    longer matches its chunk, or that is malformed, is not in the candidate set at all."""
+    chunks inside the scope. Returns (order, capped, vectors usable).
+
+    The scope SQL runs on every query and returns IDs and hashes only (no vector blob, no sort of
+    blobs); it alone decides which chunks are candidates, so erasure, retraction and the time
+    range apply at once. The vectors of those chunks come from the dense index's cache and are
+    loaded only when new. A vector whose hash no longer matches its chunk, or that is malformed,
+    is not in the candidate set at all."""
     rows = conn.execute(
-        "SELECT c.chunk_id, c.corpus, c.source_ref, c.content_hash, v.vector "  # noqa: S608 - code-owned SQL, bound values
+        "SELECT c.chunk_id, c.corpus, c.source_ref, c.content_hash "  # noqa: S608 - code-owned SQL, bound values
         "FROM retrieval_chunks c "
-        "JOIN chunk_vectors v ON v.chunk_id=c.chunk_id AND v.generation_id=? "
+        "JOIN chunk_vectors v ON v.generation_id=? AND v.chunk_id=c.chunk_id "
         f"AND v.content_hash=c.content_hash {_JOINS} {scope} AND c.chunker_version=? "
         "ORDER BY c.seq DESC LIMIT ?",
-        [generation, *params, chunker_version, DENSE_SCAN_LIMIT + 1],
+        [
+            generation,
+            *params,
+            dense.chunker_version,
+            min(DENSE_SCAN_LIMIT, dense.vectors.capacity(query.identity.dimension)) + 1,
+        ],
     ).fetchall()
-    capped = len(rows) > DENSE_SCAN_LIMIT
-    matrix, kept = decode_vectors(rows[:DENSE_SCAN_LIMIT], query.identity.dimension)
-    ordered = cosine_order(query.vector, matrix, kept, min_cosine)
+    limit = min(DENSE_SCAN_LIMIT, dense.vectors.capacity(query.identity.dimension))
+    capped = len(rows) > limit
+    rows = rows[:limit]
+    usable, scores = dense.vectors.score(
+        conn,
+        owner_id,
+        generation,
+        query.identity.dimension,
+        [(row["chunk_id"], row["content_hash"]) for row in rows],
+        query.vector,
+    )
+    ordered = order_by_score(usable, scores, dense.min_cosine)
     crowding = {
         row["chunk_id"]: (row["corpus"], row["source_ref"], row["content_hash"]) for row in rows
     }
-    return _thin(ordered, crowding), capped, len(kept)
+    return _thin(ordered, crowding), capped, len(usable)
 
 
 def _exact_tokens(text: str, explicit: Sequence[str]) -> tuple[str, ...]:
@@ -1034,7 +1353,7 @@ def _rows_by_id(
 ) -> dict[str, sqlite3.Row]:
     rows = conn.execute(
         "SELECT c.seq, c.chunk_id, c.corpus, c.source_kind, c.source_ref, c.event_id, "  # noqa: S608 - code-owned SQL, bound values
-        "c.connection_id, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
+        "c.connection_id, c.ordinal, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
         f"c.content_hash, c.lexical_length FROM retrieval_chunks c {_JOINS} {scope} "
         f"AND c.chunk_id IN ({_in(chunk_ids)})",
         [*params, *chunk_ids],
@@ -1072,6 +1391,7 @@ def _hit(row: sqlite3.Row, score: float, rank: int) -> ChunkHit:
         scan_flags=tuple(ScanFlag(flag) for flag in json.loads(row["scan_flags"])),
         score=score,
         rank=rank,
+        ordinal=row["ordinal"],
     )
 
 
@@ -1086,9 +1406,11 @@ def _store_source(
     created_at: str,
     expires_at: str | None,
     binding: tuple[str, int, str] | None,
+    source_at: str | None = None,
 ) -> bool:
     """Write one source's chunks. True when rows were written, False when the stored chunks
-    already matched (only a newer expiry is applied). Runs inside the caller's transaction."""
+    already matched (only a newer expiry or a message time is applied, neither of which touches
+    the text or its vectors). Runs inside the caller's transaction."""
     connection_id, generation, event_id = binding if binding else (None, None, None)
     new = [
         (
@@ -1117,6 +1439,11 @@ def _store_source(
             "AND source_ref=? AND expires_at IS NOT ?",
             (expires_at, owner_id, corpus.value, source_ref, expires_at),
         )
+        conn.execute(
+            "UPDATE retrieval_chunks SET source_at=? WHERE owner_id=? AND corpus=? "
+            "AND source_ref=? AND source_at IS NOT ?",
+            (source_at, owner_id, corpus.value, source_ref, source_at),
+        )
         return False
     conn.execute(
         "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus=? AND source_ref=?",
@@ -1127,7 +1454,7 @@ def _store_source(
             "INSERT INTO retrieval_chunks (chunk_id, owner_id, corpus, source_kind, source_ref, "
             "event_id, connection_id, connection_generation, ordinal, span_start, span_end, "
             "header, text, content_hash, lexical_length, scan_flags, chunker_version, created_at, "
-            "expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "expires_at, source_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 _chunk_id(owner_id, corpus, source_ref, draft.span.ordinal),
                 owner_id,
@@ -1151,6 +1478,7 @@ def _store_source(
                 CHUNKER_VERSION,
                 created_at,
                 expires_at,
+                source_at,
             ),
         )
     return True
@@ -1166,6 +1494,8 @@ class HybridEvidence:
 
     result: EvidenceSearchResult
     search: HybridSearchResult | None
+    # The messages next to the top chat hits, labelled by relation; empty unless asked for.
+    neighbours: tuple[Neighbour, ...] = ()
 
 
 class HybridEvidenceRetriever:
@@ -1188,7 +1518,20 @@ class HybridEvidenceRetriever:
     def search(self, ctx: TrustedContext, query: RetrievalQuery) -> EvidenceSearchResult:
         return self.search_with_provenance(ctx, query).result
 
-    def search_with_provenance(self, ctx: TrustedContext, query: RetrievalQuery) -> HybridEvidence:
+    def search_with_provenance(
+        self,
+        ctx: TrustedContext,
+        query: RetrievalQuery,
+        *,
+        neighbours: bool = False,
+        exclude: Collection[EventId] = (),
+        source_range: tuple[datetime | None, datetime | None] | None = None,
+    ) -> HybridEvidence:
+        """`neighbours` adds `chat_neighbours` of the returned excerpts, inside the excerpt budget
+        the hits left; a consumer that does not render them leaves it off and pays nothing.
+        `exclude` are events the consumer shows anyway (the trigger), never repeated as
+        neighbours. `source_range` is the day range a question named, `(from, until)` half-open on
+        the message's own time (`source_at`); either end may be None."""
         if not query.query.strip():
             # Exact identifiers only: nothing to rank, the exact read is already the answer.
             return HybridEvidence(self._lexical.search(ctx, query), None)
@@ -1202,6 +1545,8 @@ class HybridEvidenceRetriever:
                 now=query.cutoff,
                 connection_ids=query.connection_ids,
                 since=query.since,
+                source_from=None if source_range is None else source_range[0],
+                source_until=None if source_range is None else source_range[1],
                 limit=CANDIDATE_LIMIT,
             ),
             exact_ids=query.exact_event_ids,
@@ -1238,6 +1583,11 @@ class HybridEvidenceRetriever:
             status = IndexStatus.INCOMPLETE
         else:
             status = IndexStatus.COMPLETE
+        around = (
+            chat_neighbours(self._store, ctx, query, excerpts, exclude=exclude)
+            if neighbours
+            else ()
+        )
         if self.epoch(ctx) != epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "owned context changed during retrieval")
         result = EvidenceSearchResult(
@@ -1251,7 +1601,7 @@ class HybridEvidenceRetriever:
             unavailable_connection_ids=unavailable,
             truncated=(clipped or len(ordered) > query.limit or bool(rejected) or found.truncated),
         )
-        return HybridEvidence(result, found)
+        return HybridEvidence(result, found, around)
 
 
 def _event_coverage(
