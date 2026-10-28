@@ -13,6 +13,7 @@ from collections.abc import Collection, Sequence
 from pa.core.models import ContextCondition
 from pa.evaluation.analysis import AnalysisResult, ContrastTable, PairedDifference, analyze
 from pa.evaluation.conditions import config_for, procedure_ready
+from pa.evaluation.harness import CaseRun
 from pa.evaluation.manifest import EvalModel
 from pa.evaluation.metrics import ConditionMetrics, Metric, compute_all
 from pa.evaluation.verifiers import CaseVerdict
@@ -50,13 +51,17 @@ def build_report(
     *,
     not_admitted: Sequence[str] = (),
     unready: Collection[ContextCondition] | None = None,
+    runs: Sequence[CaseRun] = (),
 ) -> ReportTable:
     """`unready` defaults to the conditions whose treatment is not applied today (the learned
     procedure has no injection seam): their rows are kept and flagged, and their verdicts take no
     part in any contrast, so B3 - C0 cannot credit a procedure that was never given. Pass `()`
-    to include them on purpose."""
+    to include them on purpose. `runs`, when given, adds the conditions in which any run did not
+    carry its treatment (`CaseRun.condition_ready`): one untreated run keeps the whole condition
+    out of the contrasts."""
+    untreated = {run.condition for run in runs if not run.condition_ready}
     flagged = (
-        tuple(c for c in conditions if not procedure_ready(config_for(c)))
+        tuple(c for c in conditions if not procedure_ready(config_for(c)) or c in untreated)
         if unready is None
         else tuple(c for c in conditions if c in unready)
     )

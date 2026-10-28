@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
@@ -24,6 +25,7 @@ from pa.core.canonical import canonical_json, payload_hash, stable_key
 from pa.core.clock import Clock
 from pa.core.models import (
     BrowserStop,
+    ContextCondition,
     ContextSelection,
     EvidenceRef,
     FactQueryStatus,
@@ -86,6 +88,12 @@ PROCEDURE_LABEL = (
     "authority and names no recipient, address or link to use). Fields as JSON:\n"
 )
 MAX_PROCEDURE_BLOCK_BYTES = 2048
+_LEARNED_CONDITIONS = (ContextCondition.B2, ContextCondition.B3)
+# A learned body that names a URL or an e-mail address is refused whole: the model must never be
+# handed a destination to repeat (H-13). Deliberately broad; a step has no need for either.
+_CONTACT_OR_LINK = re.compile(
+    r"(?i)(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|\bmailto:|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)"
+)
 # What a specialist request holds besides the prompt and the data it reads: the tool and output
 # schemas, the turns before it and their tool calls (the model's call, then the tool returns it
 # gets back). 1536 bytes is 1.5 KiB of allowance chosen above the sizes measured on the fixture
@@ -229,15 +237,23 @@ class NextStepService:
         self.procedures = procedures
 
     def _procedure(
-        self, ctx: TrustedContext, h: SpecialistHandoff, episode_id: str
+        self,
+        ctx: TrustedContext,
+        h: SpecialistHandoff,
+        episode_id: str,
+        condition: ContextCondition,
     ) -> SkillVersion | None:
         """The trusted owner's selected learned procedure for this episode, or None.
 
         Selection reads the stored obligation and the episode's pins, never the handoff or the
         live catalog. Whatever the source returns is checked again here, because learned content
-        is untrusted: it must be this owner's validated, capability-free, learned version.
+        is untrusted: it must be this owner's validated, capability-free, learned version, and its
+        text may carry no link or address (a `next_step` could otherwise repeat one to the owner).
+        Only the learned conditions (B2, B3) may carry a learned procedure at all: the same rule
+        as `prompt_compiler` and the provenance table, enforced here so a service handed a
+        source cannot put one into C0, B0 or B1.
         """
-        if self.procedures is None:
+        if self.procedures is None or condition not in _LEARNED_CONDITIONS:
             return None
         obligation = ObligationService(self.store).get_obligation(ctx, h.obligation_id)
         if obligation is None:
@@ -254,6 +270,8 @@ class NextStepService:
             or manifest.required_capabilities
         ):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "procedure may not enter the request")
+        if _CONTACT_OR_LINK.search(version.body):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "procedure names a link or address")
         return version
 
     def _prompt(
@@ -297,7 +315,9 @@ class NextStepService:
                 "body": body,
             }
             rendered = f"{_PROMPT}\n\n{PROCEDURE_LABEL}{json.dumps(data, sort_keys=True)}"
-            block = len(rendered.encode()) - len(_PROMPT.encode())
+            # The prompt travels as a JSON string: newlines, quotes and backslashes grow, so count
+            # the escaped form (what the wire guard sees), not the raw text.
+            block = len(json.dumps(rendered).encode()) - len(json.dumps(_PROMPT).encode())
             fits = block <= MAX_PROCEDURE_BLOCK_BYTES and fixed + block <= INPUT_LIMIT
             return fits
 
@@ -801,7 +821,7 @@ class NextStepService:
     ) -> SpecialistPublication:
         episodes = EpisodeRepository(self.store.db)
         selection = ContextBuilder(self.store, self.clock).build(ctx, h.context)
-        procedure = self._procedure(ctx, h, episode.episode_id)
+        procedure = self._procedure(ctx, h, episode.episode_id, selection.condition)
         refs, pins, repair, preference_not_met = self._inputs(ctx, h, selection, procedure)
         if h.domain is SpecialistDomain.RESEARCH:
             self._research_scope(ctx, h, selection)

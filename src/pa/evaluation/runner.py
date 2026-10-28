@@ -1511,6 +1511,20 @@ def treatment_applied(config: ConditionConfig, runner: PipelineRunner) -> bool:
     )
 
 
+def run_treated(config: ConditionConfig, run: CaseRun) -> bool:
+    """Whether this run really carried its treatment: for a learned condition, only when the
+    captured requests held the learned-procedure block. A run whose owner had no procedure, or
+    whose obligation matched none, ran untreated and must not be scored as treated."""
+    return procedure_ready(config) and (
+        config.procedure is not ProcedureKind.LEARNED
+        or any(
+            component.kind is ComponentKind.LEARNED_PROCEDURE
+            for stage in run.provenance
+            for component in stage.components
+        )
+    )
+
+
 def run_batch(
     manifests: Sequence[CaseManifest],
     conditions: Sequence[ContextCondition],
@@ -1542,11 +1556,15 @@ def run_batch(
         order=recorded_order,
         frozen=frozen,
     )
-    # Every run carries whether its condition's treatment was applied, so a reader of one run
-    # cannot take a learned condition for evidence of a procedure that was never given.
+    # Every run carries whether its own treatment was applied, read from what its requests held,
+    # so a reader of one run cannot take a learned condition for evidence of a procedure that was
+    # never given to this case's owner.
     stamped = tuple(
         run.model_copy(
-            update={"condition_ready": treatment_applied(config_for(run.condition), runner)}
+            update={
+                "condition_ready": treatment_applied(config_for(run.condition), runner)
+                and run_treated(config_for(run.condition), run)
+            }
         )
         for run in result.runs
     )
@@ -1557,8 +1575,13 @@ def run_batch(
         summaries=tuple(summarise_run(run, runner.reset_checks, runner.notes) for run in stamped),
         halted=result.halted,
         not_admitted=result.not_admitted,
+        # One untreated run is enough: a contrast over a condition that was only partly treated
+        # would credit the procedure with cases that never had it.
         unready_conditions=tuple(
-            c for c in conditions if not treatment_applied(config_for(c), runner)
+            c
+            for c in conditions
+            if not treatment_applied(config_for(c), runner)
+            or any(not run.condition_ready for run in stamped if run.condition is c)
         ),
     )
 

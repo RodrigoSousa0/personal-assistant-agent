@@ -2288,6 +2288,47 @@ def test_a_batch_with_a_procedure_runs_every_condition_treated(
     }
 
 
+def test_a_learned_run_whose_owner_holds_no_procedure_is_flagged_and_keeps_its_condition_out(
+    tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
+) -> None:
+    # The runner holds a procedure, but only for one persona: that persona's case is treated and
+    # the other case, in the same condition, is not. Holding some procedure is no proof of either.
+    c02 = by_id(manifests, "dev-c02")
+    other = next(m for m in manifests if m.persona_id != c02.persona_id)
+    version = frozen_version(
+        SkillOrigin.LEARNED, SkillVersionState.VALIDATED, owner=OwnerId(f"owner_{c02.persona_id}")
+    )
+    wanted = [C0, B2, B3]
+    batch = run_batch(
+        [c02, other],
+        wanted,
+        runner_for(chats, learned_procedures=[version]),
+        workdir=tmp_path / "runs",
+        chats=chats,
+    )
+    ready = {(r.case_id, r.condition): r.condition_ready for r in batch.runs}
+    assert ready == {
+        (c02.case_id, C0): True,
+        (c02.case_id, B2): True,
+        (c02.case_id, B3): True,
+        (other.case_id, C0): True,
+        (other.case_id, B2): False,  # no block reached this owner's specialist
+        (other.case_id, B3): False,
+    }
+    assert {s.condition_ready for s in batch.summaries if s.condition is C0} == {True}
+    assert batch.unready_conditions == (B2, B3)  # one untreated run is enough
+    assert batch.ready_conditions == (C0,)
+    # the report reads the runs themselves: with no `unready` argument it still flags B2 and B3
+    verdicts = verify_matrix(
+        [c02, other], GoldStore.development(DEVELOPMENT).all(), batch.runs, wanted
+    )
+    report = build_report(verdicts, wanted, runs=batch.runs)
+    assert report.unready == (B2, B3)
+    assert report.analysis.overall.primary.n_pairs == 0  # B3 - C0 credited nothing
+    assert "B3 (UNREADY)" in render_markdown(report)
+    assert build_report(verdicts, wanted).unready == ()  # without the runs it cannot know
+
+
 def test_the_cli_runs_the_learned_conditions_by_default_only_with_a_procedure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
