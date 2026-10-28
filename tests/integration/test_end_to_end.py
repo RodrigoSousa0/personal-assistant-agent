@@ -379,6 +379,7 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         "sendMessage",
         "sendChatAction",
         "deleteWebhook",
+        "setMyCommands",  # D11.3a: the fixed owner menu, once per start
     }
     assert not (tmp_path / "must-stay-empty").exists()
     await world.close()

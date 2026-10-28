@@ -32,6 +32,7 @@ import pytest
 from pa.actions.adapters import FakeOwnerChannel
 from pa.app import build_parser, main
 from pa.channel import owner_router
+from pa.channel.bare_commands import BARE_COMMANDS
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
 from pa.channel.inbound import HELP_TEXT, OwnerChannelLoop, _refusal_text
 from pa.channel.owner_router import (
@@ -485,12 +486,27 @@ def test_help_text_and_greetings_are_the_same_in_both(worlds: tuple[Rig, Rig, Ri
 
 def test_unknown_and_malformed_commands_are_refused_alike(worlds: tuple[Rig, Rig, Rig]) -> None:
     telegram, service, _ = worlds
-    for line in ("/frobnicate", "/why", "/accept", "/status now", "yes", "approve"):
+    for line in ("/frobnicate", "/status now", "yes", "approve"):
         text, refused = telegram_says(telegram, line)
         result = service.local.run(line)
         assert refused and result.category is not None
         assert text == _refusal_text(ErrorCategory(result.category))
         assert state_of(telegram) == state_of(service)
+
+
+@pytest.mark.parametrize("word", sorted(BARE_COMMANDS))
+def test_a_command_sent_without_its_argument_gets_the_same_guidance_in_both(
+    worlds: tuple[Rig, Rig, Rig], word: str
+) -> None:
+    """A menu entry arrives bare in Telegram; the terminal gets the same words for the same line
+    (D11.3a). Neither is a refusal, neither changes anything, and the line is named."""
+    telegram, service, _ = worlds
+    text, refused = telegram_says(telegram, f"/{word}")
+    result = service.local.run(f"/{word}")
+    assert not refused and result.category is None
+    assert same_words(text) == same_words(result.text)
+    assert f"/{word}" in text and "did not understand" not in text
+    assert state_of(telegram) == state_of(service)
 
 
 def test_owner_identity_comes_from_the_transport_never_from_the_text(

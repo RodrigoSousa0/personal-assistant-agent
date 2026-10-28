@@ -48,3 +48,35 @@ sha256 = "5ef219cdcf7b0518fdc05de150b58cee3e9037b93f8b818139a36c21e36f3c3a" # pr
 [[sources.adapted_files]]
 path = "src/pa/agents/context_budget.py"
 sha256 = "4ca165dd93b0fe8808f42f0f1721fd708aa3cbbd7e5076fff039ac6d68341fb3" # pragma: allowlist secret - local source content digest
+
+[[sources]]
+name = "openclaw"
+repository = "https://github.com/openclaw/openclaw"
+commit = "2e5c67e203e66b27d598370fba591a2cc91b201c" # pragma: allowlist secret - public Git commit ID
+license = "MIT"
+license_file = "licenses/OpenClaw-MIT.txt"
+license_sha256 = "9efd316ecf1c4c60f6fd5d26433142fff2b6794d7d328e9bc6179b29bf9c82a4" # pragma: allowlist secret - public license digest
+
+[[sources.source_files]]
+path = "extensions/telegram/src/network-errors.ts"
+sha256 = "7269f88d949fe4e631a0f2f0ab8ab0a068e87112436fe644e3dae32b7108073d" # pragma: allowlist secret - public upstream content digest
+
+[[sources.source_files]]
+path = "extensions/telegram/src/sendchataction-401-backoff.ts"
+sha256 = "10ec0a68db7b98e86d13025ca8f1aa9363458c63e498e101f5961312eb57c5d2" # pragma: allowlist secret - public upstream content digest
+
+[[sources.source_files]]
+path = "extensions/telegram/src/update-offset-store.ts"
+sha256 = "bbdf6b17eac9b253930e485e1f4497cf591637912176670084047b4b140b6c01" # pragma: allowlist secret - public upstream content digest
+
+[[sources.adapted_files]]
+path = "src/pa/channel/telegram.py"
+sha256 = "a0a4732c9a3ff600f8257e09466c3a0015d2b0b4d2b2de6df32e92a894908955" # pragma: allowlist secret - local source content digest
+
+[[sources.adapted_files]]
+path = "src/pa/actions/adapters.py"
+sha256 = "787251a1cc429b656913145a3791fdff268f8f45c068b856315dedbf86dcdb64" # pragma: allowlist secret - local source content digest
+
+[[sources.adapted_files]]
+path = "src/pa/actions/outbox.py"
+sha256 = "dda1a158eb2f65292f2cfdf752cbd9c444b2da38479f361faee62d3a68fcea91" # pragma: allowlist secret - local source content digest

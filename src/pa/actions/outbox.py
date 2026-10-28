@@ -3,6 +3,8 @@ and 24.8; AD-10, AD-11, H-2, H-15).
 
 A dispatch is three steps with the provider call alone in the middle:
 
+0. **Hold** (D11.3a): an adapter that says it must not send now (`SendHold`: a flood wait, a
+   blocked chat) stops the dispatch with a `known_not_sent` `PaError` before anything is written.
 1. **Claim** (one writer transaction): re-check that the action is `ready`, not redacted, not
    expired, still matches the registry and policy, its pinned obligation is unchanged and its
    target connection (if any) is still active, at the generation it was proposed against and not
@@ -27,7 +29,13 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-from pa.actions.adapters import AdapterAck, EffectAdapter, KnownNotSent, effect_content_hash
+from pa.actions.adapters import (
+    AdapterAck,
+    EffectAdapter,
+    KnownNotSent,
+    effect_content_hash,
+    send_hold,
+)
 from pa.actions.policy import CapabilitySpec, spec_for
 from pa.actions.proposals import (
     StoredAction,
@@ -107,6 +115,13 @@ class Outbox:
         *,
         retry: bool,
     ) -> DispatchResult:
+        # Before the claim, so a held channel (Telegram's flood wait, a blocked chat) costs no
+        # attempt row, no HTTP call and no state change: the action keeps its state and is tried
+        # when the hold ends. `known_not_sent` is the category every caller already treats as
+        # "nothing was sent, try later".
+        held = send_hold(adapter)
+        if held is not None:
+            raise PaError(ErrorCategory.KNOWN_NOT_SENT, held)
         claim = self._claim(ctx, action_id, adapter, now, retry=retry)
         try:
             ack = adapter.execute(claim.payload, str(claim.action.action_id))

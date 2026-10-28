@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
-from pa.actions.adapters import OwnerChannelAdapter
+from pa.actions.adapters import OwnerChannelAdapter, send_hold
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService
@@ -60,6 +60,9 @@ class ReminderReport:
     # An equivalent action for another target connection exists (a row from before migration
     # 020): neither linked nor duplicated, the reminder is looked at again later.
     ambiguous: int = 0
+    # The owner channel asked not to be used now (Telegram's flood wait, a blocked chat): the
+    # pass stopped before leasing, so no job and no attempt was touched.
+    held: bool = False
 
 
 def notify_owner_payload(
@@ -105,6 +108,8 @@ def deliver_due_reminders(
     skipped = store.recovery.skip_due_reminders(ctx, clock.now())
     if skipped is not None:
         return ReminderReport(skipped_recovery=skipped)
+    if send_hold(adapter) is not None:
+        return ReminderReport(held=True)
 
     actions = ActionService(store)
     outbox = Outbox(store)
@@ -193,7 +198,13 @@ def deliver_due_reminders(
         # Provably unsent: leave the lease to expire, then the gateway retries.
         return "known_not_sent", None
 
+    held = False
     while True:
+        if send_hold(adapter) is not None:
+            # A send in this pass met the flood wait or a blocked chat: lease nothing more, so
+            # the remaining jobs keep their state and attempt count until the hold ends.
+            held = True
+            break
         job = store.jobs.lease_next(
             ctx, worker_id, clock.now(), LEASE_FOR, kinds={JobKind.OBLIGATION_REMINDER}
         )
@@ -211,4 +222,4 @@ def deliver_due_reminders(
                 # The lease was lost: another worker owns the job now. Anything else is real.
                 if exc.category is not ErrorCategory.STALE_REVISION:
                     raise
-    return ReminderReport(**counts)
+    return ReminderReport(**counts, held=held)

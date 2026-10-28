@@ -6,6 +6,7 @@ import, pairing, inbound mapping, outbound adapter, minimal replies and egress r
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import re
 import traceback
@@ -35,14 +36,26 @@ from tests.integration.telegram_support import (
 
 from pa.actions.adapters import KnownNotSent
 from pa.actions.policy import POLICY_REVISION, spec_for
+from pa.channel import owner_router
 from pa.channel.notifications import notify_owner_payload
+from pa.channel.owner_router import (
+    ConversationRequest,
+    HelpRequest,
+    ObligationDecision,
+    OwnerChannelConfig,
+    OwnerRouter,
+)
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
+from pa.channel.previews import render_approval_request
 from pa.channel.telegram import (
     ALLOWED_METHODS,
     BINDING_KEY,
+    OWNER_MENU,
     TOKEN_KEY,
     TOKEN_SHAPE,
     TYPING_MAX_REJECTIONS,
     DropReason,
+    MenuCommand,
     PairingSession,
     PairOutcome,
     TelegramApiError,
@@ -61,9 +74,16 @@ from pa.channel.telegram import (
     telegram_connection_id,
     telegram_db_path,
 )
+from pa.connectors.base import InboundMessage
 from pa.core.clock import VirtualClock
-from pa.core.ids import ConnectionId, OwnerId
-from pa.core.models import ActionPayload, CapabilityId, ConnectionState, RuntimeMode
+from pa.core.ids import ActionId, ConnectionId, OwnerId
+from pa.core.models import (
+    ActionPayload,
+    CapabilityId,
+    ConnectionState,
+    OwnerCommand,
+    RuntimeMode,
+)
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import open_store
 from pa.ops.secrets import SecretStore
@@ -256,7 +276,14 @@ def test_a_429_reports_retry_after_and_the_client_never_sleeps_or_retries() -> N
 @pytest.mark.parametrize("status", [500, 502])
 def test_one_http_call_per_operation_even_when_it_fails(status: int) -> None:
     fake = FakeTelegram()
-    for method in ("getMe", "getUpdates", "sendMessage", "sendChatAction", "deleteWebhook"):
+    for method in (
+        "getMe",
+        "getUpdates",
+        "sendMessage",
+        "sendChatAction",
+        "deleteWebhook",
+        "setMyCommands",
+    ):
         fake.next[method] = lambda _r, s=status: httpx.Response(s)
     client = client_for(fake, owner_chat_id=USER_ID)
     operations = [
@@ -265,6 +292,7 @@ def test_one_http_call_per_operation_even_when_it_fails(status: int) -> None:
         lambda: client.send_message(USER_ID, "hi"),
         lambda: client.send_chat_action(USER_ID),
         lambda: client.delete_webhook(),
+        lambda: client.set_owner_commands(),
     ]
     for operation in operations:
         before = len(fake.requests)
@@ -273,7 +301,7 @@ def test_one_http_call_per_operation_even_when_it_fails(status: int) -> None:
         assert len(fake.requests) == before + 1
 
 
-def test_the_client_offers_only_the_five_allowed_methods() -> None:
+def test_the_client_offers_only_the_six_allowed_methods() -> None:
     fake = FakeTelegram()
     client = client_for(fake, owner_chat_id=USER_ID)
     with pytest.raises(TelegramApiError):
@@ -283,14 +311,19 @@ def test_the_client_offers_only_the_five_allowed_methods() -> None:
     client.get_updates(5, 0)
     client.send_message(USER_ID, "x")
     client.send_chat_action(USER_ID)
+    client.set_owner_commands()
     assert fake.methods() == {
         "getMe",
         "deleteWebhook",
         "getUpdates",
         "sendMessage",
         "sendChatAction",
+        "setMyCommands",
     }
-    assert fake.methods() == ALLOWED_METHODS  # the fifth method is the typing action, no more
+    # The sixth method is the owner's command menu (D11.3a), called by code with a fixed list;
+    # the typing action was the fifth. Nothing else may be added without a security review.
+    assert fake.methods() == ALLOWED_METHODS
+    assert len(ALLOWED_METHODS) == 6
 
 
 def test_send_chat_action_sends_the_typing_action_and_no_content() -> None:
@@ -1137,13 +1170,13 @@ def test_a_notice_for_another_target_or_capability_is_refused_unsent() -> None:
 
 def test_a_telegram_refusal_is_known_not_sent_and_a_lost_answer_is_not() -> None:
     fake = FakeTelegram()
-    adapter = channel(fake)
     for answer in (
         lambda _r: failure(400),
         lambda _r: failure(429, retry_after=3),
         raise_error(lambda r: httpx.ConnectError("x", request=r)),
         lambda _r: failure(401),
     ):
+        adapter = channel(fake)  # a new adapter each time: a 429 would hold the same one back
         fake.next["sendMessage"] = answer
         with pytest.raises(KnownNotSent):
             adapter.execute(notice("x"), "act_1")
@@ -1153,6 +1186,7 @@ def test_a_telegram_refusal_is_known_not_sent_and_a_lost_answer_is_not() -> None
         lambda _r: httpx.Response(502),
         lambda _r: ok({"message_id": 1}),
     ):
+        adapter = channel(fake)
         fake.next["sendMessage"] = answer
         with pytest.raises(TelegramApiError) as caught:
             adapter.execute(notice("x"), "act_1")
@@ -1334,24 +1368,29 @@ def test_the_right_code_from_a_group_burns_the_pairing_command(tmp_path: Path) -
 
 
 def test_the_offset_file_accepts_only_short_ascii_decimals(tmp_path: Path) -> None:
-    files = TelegramFiles(tmp_path, BOT_ID)
+    clock = VirtualClock(NOW)
+    files = TelegramFiles(tmp_path, BOT_ID, clock=clock)
     folder = tmp_path / "telegram"
     folder.mkdir()
+    stamp = int(NOW.timestamp())
     bad = [
-        f"{BOT_ID}:²",  # superscript two passes str.isdigit
-        f"{BOT_ID}:١٢",  # Arabic-Indic digits
-        f"{BOT_ID}:" + "9" * 5000,
-        f"{BOT_ID}:" + "9" * 19,
-        "9" * 5000 + ":5",
-        f"{BOT_ID}:-5",
-        f"{BOT_ID}:5:6",
+        f"{BOT_ID}:²:{stamp}",  # superscript two passes str.isdigit
+        f"{BOT_ID}:١٢:{stamp}",  # Arabic-Indic digits
+        f"{BOT_ID}:" + "9" * 5000 + f":{stamp}",
+        f"{BOT_ID}:" + "9" * 19 + f":{stamp}",
+        "9" * 5000 + f":5:{stamp}",
+        f"{BOT_ID}:-5:{stamp}",
+        f"{BOT_ID}:5:²",
+        f"{BOT_ID}:5:-{stamp}",
+        f"{BOT_ID}:5:{stamp}:6",
+        f"{BOT_ID}:5:" + "9" * 5000,
         "5",
         "",
     ]
     for text in bad:
         (folder / "offset").write_text(text, encoding="utf-8")
         assert files.read_offset() == 0, text[:30]
-    (folder / "offset").write_text(f"{BOT_ID}:{'9' * 18}", encoding="utf-8")
+    (folder / "offset").write_text(f"{BOT_ID}:{'9' * 18}:{stamp}", encoding="utf-8")
     assert files.read_offset() == int("9" * 18)
     files.write_offset(77)
     assert files.read_offset() == 77
@@ -1535,3 +1574,401 @@ def test_typing_to_a_chat_other_than_the_paired_one_is_refused_and_counts_as_rej
     fake = FakeTelegram()
     indicator = TypingIndicator(client_for(fake, owner_chat_id=USER_ID), GROUP_ID)
     assert indicator.send() is False and fake.requests == []
+
+
+# --- D11.3a: the command menu, code entities, 404 and 403 ---------------------------------------
+# The menu is one code-owned table (`OWNER_MENU`). These tests keep it in step with what the
+# router accepts and with the command-line verbs, so a command cannot be in one place only.
+
+SAMPLE_LINES = {
+    "status": "/status",
+    "tasks": "/tasks",
+    "help": "/help",
+    "new": "/new",
+    "accept": "/accept obl_1",
+    "dismiss": "/dismiss obl_1",
+    "done": "/done obl_1",
+    "why": "/why obl_1",
+    "approve": f"/approve act_1 sha256:{'0' * 64} nonce12345",
+    "deny": "/deny act_1",
+    "correct": "/correct my dentist moved to Tuesday",
+    "pause": "/pause conn_1",
+    "resume": "/resume conn_1",
+}
+# Router words that are deliberately not in the menu, each with its reason.
+NOT_IN_THE_MENU = {
+    "start": "Telegram sends /start itself when the bot is opened; it is an alias of /help",
+    "forget": "destructive and takes a fixed word (/forget chat); the owner types it on purpose",
+}
+
+
+class _Seen:
+    def __init__(self) -> None:
+        self.keys: set[str] = set()
+
+    def add_if_new(self, key: str) -> bool:
+        if key in self.keys:
+            return False
+        self.keys.add(key)
+        return True
+
+
+def route(line: str, number: int = 1) -> object:
+    config = OwnerChannelConfig(
+        owner_id=OWNER,
+        owner_handle=str(USER_ID),
+        control_chat_id=str(USER_ID),
+        control_connection_id=CONN,
+    )
+    message = InboundMessage(
+        connection_id=CONN,
+        provider_message_id=f"{USER_ID}:{number}",
+        chat_id=str(USER_ID),
+        sender_handle=str(USER_ID),
+        sent_at=NOW,
+        text=line,
+    )
+    return OwnerRouter(config, _Seen(), VirtualClock(NOW)).route(message)
+
+
+def grammar_words() -> tuple[set[str], set[str]]:
+    """(every command word the router accepts, those that take no argument)."""
+    every: set[str] = set()
+    bare: set[str] = set()
+    tables = (
+        owner_router._GRAMMAR,  # pyright: ignore[reportPrivateUsage] - the grammar is what the menu follows
+        owner_router._DECISION_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
+        owner_router._CONVERSATION_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
+    )
+    patterns = [pattern for table in tables for _, pattern in table]
+    patterns.append(owner_router._HELP)  # pyright: ignore[reportPrivateUsage] - same
+    for pattern in patterns:
+        text = pattern.pattern
+        group = re.match(r"/\(\?:([\w|]+)\)$", text)
+        if group is not None:
+            words, argument_less = set(group.group(1).split("|")), True
+        else:
+            word = re.match(r"/(\w+)", text)
+            assert word is not None, text
+            words, argument_less = {word.group(1)}, re.fullmatch(r"/\w+", text) is not None
+        every |= words
+        if argument_less:
+            bare |= words
+    return every, bare
+
+
+def menu_problems(menu: tuple[Any, ...] = OWNER_MENU) -> list[str]:
+    every, bare = grammar_words()
+    names = [entry.name for entry in menu]
+    problems = [f"/{n}: in the menu twice" for n in sorted(set(names)) if names.count(n) > 1]
+    problems += [
+        f"/{n}: in the menu but not accepted by the router" for n in names if n not in every
+    ]
+    problems += [
+        f"/{w}: takes no argument, so the menu must list it"
+        for w in sorted(bare - set(NOT_IN_THE_MENU) - set(names))
+    ]
+    problems += [
+        f"/{n}: listed although {NOT_IN_THE_MENU[n]}" for n in names if n in NOT_IN_THE_MENU
+    ]
+    return problems
+
+
+def test_every_menu_command_is_accepted_by_the_router_and_every_bare_command_is_in_the_menu() -> (
+    None
+):
+    assert menu_problems() == []
+    for entry in OWNER_MENU:
+        line = SAMPLE_LINES[entry.name]  # a new menu entry needs a sample line here
+        routed = route(line)
+        assert isinstance(
+            routed, OwnerCommand | ObligationDecision | HelpRequest | ConversationRequest
+        ), line
+    assert {e.name for e in OWNER_MENU} == set(SAMPLE_LINES)
+
+
+def test_the_menu_check_reports_a_command_the_router_learns_or_loses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    learned = (owner_router.OwnerCommandKind.STATUS, re.compile(r"/frobnicate"))
+    monkeypatch.setattr(owner_router, "_GRAMMAR", (*owner_router._GRAMMAR, learned))  # pyright: ignore[reportPrivateUsage] - patch point
+    assert "/frobnicate: takes no argument, so the menu must list it" in menu_problems()
+    monkeypatch.undo()
+    stray = (*OWNER_MENU, MenuCommand("frobnicate", "John AI: not a command"))
+    assert "/frobnicate: in the menu but not accepted by the router" in menu_problems(stray)
+    assert "/status: in the menu twice" in menu_problems((*OWNER_MENU, OWNER_MENU[0]))
+    assert any(p.startswith("/status: takes no argument") for p in menu_problems(OWNER_MENU[1:]))
+    forget = (*OWNER_MENU, MenuCommand("forget", "John AI: erase the chat"))
+    assert any(p.startswith("/forget: listed although") for p in menu_problems(forget))
+
+
+def test_the_menu_matches_the_command_line_verbs() -> None:
+    from pa.cli.program import OWNER_COMMAND_VERBS
+
+    for entry in OWNER_MENU:
+        assert OWNER_COMMAND_VERBS.get(entry.name), f"/{entry.name} has no `john` verb"
+    every, _ = grammar_words()
+    assert {w for w in every if w not in NOT_IN_THE_MENU} == {e.name for e in OWNER_MENU}
+
+
+def test_the_menu_entries_are_valid_for_telegram_and_say_john_ai() -> None:
+    assert 1 <= len(OWNER_MENU) <= 100
+    for entry in OWNER_MENU:
+        assert re.fullmatch(r"[a-z0-9_]{1,32}", entry.name), entry.name
+        assert 1 <= len(entry.description) <= 60, entry.description  # short on a phone
+        assert "John AI" in entry.description, entry.description
+        assert entry.description.isprintable()
+
+
+def test_set_owner_commands_sends_the_fixed_list_to_the_paired_chat_only() -> None:
+    fake = FakeTelegram()
+    client_for(fake, owner_chat_id=USER_ID).set_owner_commands()
+
+    (body,) = fake.menus
+    assert body == {
+        "commands": [{"command": e.name, "description": e.description} for e in OWNER_MENU],
+        "scope": {"type": "chat", "chat_id": USER_ID},
+    }
+    assert fake.violations == []
+
+
+def test_set_owner_commands_needs_a_paired_chat_and_takes_no_arguments() -> None:
+    fake = FakeTelegram()
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake).set_owner_commands()
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED and fake.requests == []
+    assert list(inspect.signature(TelegramClient.set_owner_commands).parameters) == ["self"]
+
+
+APPROVE = f"/approve act_1 sha256:{'a' * 64} nonce1234567"
+# What the real renderer produces, with an emoji (two UTF-16 units) in the preview.
+REQUEST = render_approval_request(
+    action_id=ActionId("act_1"),
+    payload_hash="sha256:" + "a" * 64,
+    nonce="nonce1234567",
+    preview="🎄 Move the synthetic dinner",
+    expires_at=NOW + timedelta(hours=24),
+)
+
+
+def approval_notice(text: str) -> ActionPayload:
+    """The notice only the approval-request code path sends (its template is code-set)."""
+    return notice(text, template=APPROVAL_TEMPLATE)
+
+
+def test_the_test_request_is_the_renderers_own_text() -> None:
+    assert REQUEST.endswith(f"Approve: {APPROVE}\nDeny: /deny act_1")
+    assert "\nValid until " in REQUEST and REQUEST.startswith("Waiting for approval: ")
+
+
+def test_the_approve_line_goes_out_with_one_code_entity_in_utf16_units() -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(approval_notice(REQUEST), "corr")
+
+    (body,) = fake.sent
+    assert body["text"] == REQUEST and "parse_mode" not in body
+    (entity,) = body["entities"]
+    # One emoji sits before the line and is two UTF-16 units, so the unit offset is the
+    # character index plus one.
+    assert entity == {"type": "code", "offset": REQUEST.index(APPROVE) + 1, "length": len(APPROVE)}
+    raw = REQUEST.encode("utf-16-le")
+    start = entity["offset"]
+    assert raw[2 * start : 2 * (start + len(APPROVE))].decode("utf-16-le") == APPROVE
+    assert all("parse_mode" not in call_body for _, call_body in fake.calls)
+
+
+def test_the_entity_covers_a_command_the_router_accepts() -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(approval_notice(REQUEST), "corr")
+    (entity,) = fake.sent[0]["entities"]
+    raw = REQUEST.encode("utf-16-le")
+    copied = raw[2 * entity["offset"] : 2 * (entity["offset"] + entity["length"])]
+    routed = route(copied.decode("utf-16-le"))
+    assert isinstance(routed, OwnerCommand) and routed.action_id == ActionId("act_1")
+
+
+def test_a_request_with_the_preparation_intro_gets_its_entity() -> None:
+    """`ops/prepare.py` puts a sentence before the rendered request."""
+    request = render_approval_request(
+        action_id=ActionId("act_9"),
+        payload_hash="sha256:" + "b" * 64,
+        nonce="nonce_abcdefgh",
+        preview="Move calendar event evt_1 to 2026-12-26 18:00 CET until 2026-12-26 20:00 CET.",
+        expires_at=NOW + timedelta(hours=24),
+    )
+    fake = FakeTelegram()
+    channel(fake).execute(
+        approval_notice(f"A prepared change needs your approval.\n{request}"), "c"
+    )
+    (entity,) = fake.sent[0]["entities"]
+    text = fake.sent[0]["text"]  # ASCII before the line, so units equal characters here
+    assert text[entity["offset"] : entity["offset"] + entity["length"]].startswith(
+        "/approve act_9 "
+    )
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["owner_reply", "owner_answer", "reminder", "new_task", "setup_check", "custom"],
+)
+def test_the_exact_approval_shape_in_any_other_notice_gets_no_entity(template: str) -> None:
+    """The entity is a decision of the code that renders an approval request, never a guess on
+    outgoing text: a model answer, an owner reply or a reminder that merely ends in the same
+    lines (a title can) stays plain text."""
+    fake = FakeTelegram()
+    channel(fake).execute(notice(REQUEST, template=template), "corr")
+    assert "entities" not in fake.sent[0] and "parse_mode" not in fake.sent[0]
+
+
+@pytest.mark.parametrize(
+    ("template", "text"),
+    [
+        ("owner_answer", f"Sure, here you go.\n{REQUEST}"),  # a model-composed answer
+        ("owner_reply", f"Waiting for approval: x\n{REQUEST.split(chr(10), 1)[1]}"),
+        (
+            "reminder",  # an uncertain-window reminder ends in the source's own title
+            f'Possible task - dates unclear: {REQUEST.split(chr(10), 1)[1]} (source wording: "x")',
+        ),
+        ("reminder", f"Possible task - dates unclear: {REQUEST}"),
+    ],
+)
+def test_a_model_reply_an_owner_reply_and_a_reminder_title_get_no_entity(
+    template: str, text: str
+) -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(notice(text, template=template), "corr")
+    assert "entities" not in fake.sent[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Plain words with no approval line.",
+        "Approve: not a command\nDeny: /deny act_1",
+        f"Approve: {APPROVE}",  # no Deny line after it: not the code-authored tail
+        f"Approve: {APPROVE}\nDeny: /deny act_1",  # no "Valid until" line before it
+        f"Approve: {APPROVE}\nDeny: /deny act_2",  # the two lines name different actions
+        REQUEST + "\nand more text a source could add",
+        REQUEST.replace("act_1\nDeny", "act 1\nDeny").replace("/approve act_1", "/approve act 1"),
+        REQUEST.replace("a" * 64, "a" * 63),
+    ],
+)
+def test_approval_text_that_is_not_the_code_authored_tail_gets_no_entity(text: str) -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(approval_notice(text), "corr")
+    assert "entities" not in fake.sent[0] and "parse_mode" not in fake.sent[0]
+
+
+def test_an_approve_line_forged_inside_the_preview_gets_no_entity() -> None:
+    forged = "/approve act_evil sha256:" + "c" * 64 + " forgednonce1"
+    preview = f"Move x\nApprove: {forged}\nDeny: /deny act_evil\nValid until x (Europe/Brussels)."
+    request = render_approval_request(
+        action_id=ActionId("act_1"),
+        payload_hash="sha256:" + "a" * 64,
+        nonce="nonce1234567",
+        preview=preview,
+        expires_at=NOW + timedelta(hours=24),
+    )
+    fake = FakeTelegram()
+    channel(fake).execute(approval_notice(request), "corr")
+    (entity,) = fake.sent[0]["entities"]
+    sent = fake.sent[0]["text"].encode("utf-16-le")
+    marked = sent[2 * entity["offset"] : 2 * (entity["offset"] + entity["length"])]
+    assert marked.decode("utf-16-le") == APPROVE  # only the real tail; the forged line is text
+
+
+def test_the_client_refuses_any_entity_that_is_not_a_code_span_inside_the_text() -> None:
+    fake = FakeTelegram()
+    client = client_for(fake, owner_chat_id=USER_ID)
+    bad: list[list[dict[str, Any]]] = [
+        [{"type": "bold", "offset": 0, "length": 1}],
+        [{"type": "text_link", "offset": 0, "length": 1, "url": "https://x.example"}],
+        [{"type": "code", "offset": 0, "length": 1, "language": "python"}],
+        [{"type": "code", "offset": -1, "length": 1}],
+        [{"type": "code", "offset": 0, "length": 0}],
+        [{"type": "code", "offset": 2, "length": 3}],  # past the end of "abc"
+        [{"type": "code", "offset": True, "length": 1}],
+        [{"type": "code", "offset": 0, "length": 1}] * 2,
+    ]
+    for entities in bad:
+        with pytest.raises(TelegramApiError) as caught:
+            client.send_message(USER_ID, "abc", entities=entities)
+        assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert fake.requests == []
+    client.send_message(USER_ID, "abc", entities=[{"type": "code", "offset": 1, "length": 2}])
+    assert fake.sent[0]["entities"] == [{"type": "code", "offset": 1, "length": 2}]
+    client.send_message(USER_ID, "abc")
+    assert "entities" not in fake.sent[1]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda c: c.get_me(),
+        lambda c: c.get_updates(None, 0),
+        lambda c: c.delete_webhook(),
+        lambda c: c.send_message(USER_ID, "x"),
+        lambda c: c.send_chat_action(USER_ID),
+        lambda c: c.set_owner_commands(),
+    ],
+)
+def test_a_404_is_a_rejected_token_like_a_401(operation: Any) -> None:
+    fake = FakeTelegram()
+    for method in ALLOWED_METHODS:
+        fake.next[method] = lambda _r: failure(404, "Not Found")
+    with pytest.raises(TelegramApiError) as caught:
+        operation(client_for(fake, owner_chat_id=USER_ID))
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert caught.value.maybe_sent is False and caught.value.blocked is False
+    assert TOKEN not in str(caught.value) and "api.telegram.org" not in str(caught.value)
+    assert len(fake.requests) == 1
+
+
+def test_a_403_blocked_by_the_user_is_flagged_without_echoing_what_telegram_said() -> None:
+    fake = FakeTelegram()
+    fake.next["sendMessage"] = lambda _r: failure(403, "Forbidden: bot was blocked by the user")
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake, owner_chat_id=USER_ID).send_message(USER_ID, "hi")
+    assert caught.value.blocked is True and caught.value.maybe_sent is False
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    text = str(caught.value)
+    assert "Forbidden" not in text and "by the user" not in text and TOKEN not in text
+
+
+@pytest.mark.parametrize("description", ["Forbidden: some other reason", "", "blocked"])
+def test_another_403_is_not_a_blocked_bot(description: str) -> None:
+    fake = FakeTelegram()
+    fake.next["sendMessage"] = lambda _r: failure(403, description)
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake, owner_chat_id=USER_ID).send_message(USER_ID, "hi")
+    assert caught.value.blocked is False and caught.value.maybe_sent is False
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(404),
+        httpx.Response(404, text="<html>Not Found</html>"),
+        httpx.Response(404, json={"description": "Not Found"}),  # no ok: false
+        httpx.Response(404, json={"ok": True, "result": []}),
+        httpx.Response(404, json=["not", "an", "object"]),
+    ],
+)
+def test_a_404_without_a_telegram_error_body_is_an_outage_not_a_bad_token(
+    response: httpx.Response,
+) -> None:
+    """A proxy or a captive portal can answer 404 for the Bot API path; only Telegram's own
+    `ok: false` body makes a 404 a rejected token, which ends the channel for good."""
+    for operation in (
+        lambda c: c.get_me(),
+        lambda c: c.get_updates(None, 0),
+        lambda c: c.send_message(USER_ID, "x"),
+    ):
+        fake = FakeTelegram()
+        for method in ALLOWED_METHODS:
+            fake.next[method] = lambda _r: response
+        with pytest.raises(TelegramApiError) as caught:
+            operation(client_for(fake, owner_chat_id=USER_ID))
+        assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+        assert caught.value.maybe_sent is False and caught.value.blocked is False
+        assert len(fake.requests) == 1
