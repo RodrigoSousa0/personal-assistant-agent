@@ -1357,7 +1357,8 @@ procedures on the real model and expects two different, code-computed slots.
 
 ## The dense lane in preparation, and retrieval quality (D4.13)
 
-- **The switch.** With `PA_RETRIEVAL_PROFILE=hybrid`, `pa run` builds one `ChunkIndex` with its
+- **The switch.** With `PA_RETRIEVAL_PROFILE=hybrid` (the supervisor carries the configured
+  profile to the prepare task; an index under the lexical setting is unused), `pa run` builds one `ChunkIndex` with its
   `DenseIndex` (as before, for the index pass) and gives the same object to the prepare task:
   `NextStepService(retrieval_profile=hybrid, chunks=...)` selects the specialist's history
   through the fused search. `lexical` (the default) builds nothing and changes no request byte.
@@ -1366,8 +1367,9 @@ procedures on the real model and expects two different, code-computed slots.
 - **What the specialist reads.** Under `hybrid` the pinned `current_context` payload always
   carries `history_status` (`complete`, `incomplete`, `stale` or `none`), `truncated` and
   `degraded` (the embedder was down or the index not caught up, so the lexical lane answered).
-  Under `lexical` they appear only when there is something to report (an incomplete index, a cut
-  by the builder or the payload); a complete, uncut lexical run keeps exactly the payload it had.
+  Under `lexical` they appear only when the payload fitter itself had to drop something to fit
+  the read bound; any other lexical run, including one whose excerpt was clipped at 512
+  characters, keeps exactly the payload it had.
   A hybrid publication records `retrieval hybrid` (and `retrieval degraded: <reasons>`) in
   `result.constraints`; a lexical one records nothing. The evaluation runner's `RunBatch` names
   the profile (`retrieval_profile`, `lexical` today) so B0 to B3 are compared under one frozen
@@ -1386,8 +1388,10 @@ procedures on the real model and expects two different, code-computed slots.
   matching any word" before BM25. Candidates are the chunks holding every query word that occurs
   in the scope, then each remaining word's newest matches, rarest first with an equal share of
   the free slots. The scope SQL and the owner-scoped BM25 are unchanged. Portuguese and English
-  stop words (`pa.memory.stopwords`, from OpenClaw, MIT) are dropped from lexical queries; a
-  query of only stop words keeps them. The legacy whole-message lexical profile tries all words
+  stop words (`pa.memory.stopwords`, from OpenClaw, MIT; no one-letter words) are dropped from
+  lexical queries over the owner's messages only: workflow, reference and observation searches
+  keep every word ("site a" and "site b" differ by a letter). A query of only stop words keeps
+  them. The legacy whole-message lexical profile tries all words
   (AND) first and, if no message has them all, falls back to the rarest-first per-word candidates
   (OR); it also searches the first eight content words of a longer question instead of refusing it
   (`invalid_input`), which used to fail a preparation for an obligation with a long title. The

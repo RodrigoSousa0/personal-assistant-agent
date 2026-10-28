@@ -13,8 +13,15 @@ UPSTREAM = (
 
 
 def test_function_words_of_both_languages_are_dropped_with_accents_and_case_folded() -> None:
-    for word in ("The", "FOR", "de", "para", "É", "são", "AMANHÃ", "você", "Nós"):
+    for word in ("The", "FOR", "de", "para", "são", "AMANHÃ", "você", "Nós"):
         assert fold(word) in STOP_WORDS, word
+
+
+def test_one_letter_words_are_never_stop_words() -> None:
+    """ "site a" and "site b" differ by one letter (workflow memory); a, e, i, o, y stay words."""
+    for word in ("a", "A", "e", "é", "i", "o", "y", "b"):
+        assert fold(word) not in STOP_WORDS, word
+    assert content_words(("site", "a")) == ("site", "a")
 
 
 def test_content_words_and_months_are_kept() -> None:
@@ -30,7 +37,7 @@ def test_a_query_of_only_stop_words_is_not_emptied() -> None:
 
 
 def test_order_and_spelling_of_the_kept_words_are_unchanged() -> None:
-    assert content_words(("Reservar", "o", "VOO")) == ("Reservar", "VOO")
+    assert content_words(("Reservar", "de", "VOO")) == ("Reservar", "VOO")
 
 
 def test_the_upstream_licence_and_notice_travel_with_the_data() -> None:

@@ -22,7 +22,8 @@ they are is decided per query word, not by recency: first the chunks holding eve
 that occurs in the scope, then each remaining word's newest matches with the rarest word first
 (an equal share of the free slots, a word with fewer matches leaving its share to the next). One
 frequent word therefore cannot push an older chunk with the rare word out of the candidates.
-Portuguese and English stop words are dropped from the query first (`memory/stopwords.py`).
+For a search of the owner's messages only, Portuguese and English stop words are dropped from the
+query first (`memory/stopwords.py`); other corpora are matched on every word.
 
 Erasure is done by triggers (migration 016) and, for expiry, by `purge_expired`. Personal text is
 stored byte for byte; the ingestion scan only adds flags.
@@ -315,13 +316,20 @@ def _all_query_terms(query: str) -> tuple[str, ...]:
     return tuple(seen.values())
 
 
-def _query_terms(query: str) -> tuple[str, ...]:
+def _is_personal_only(query: ChunkQuery) -> bool:
+    """Stop words are dropped only from a search of the owner's own messages, whose queries are
+    questions in prose. Workflow, reference and observation text is matched on exact terms: a
+    workflow request such as "flight search site a" must keep the letter that names its site."""
+    return query.corpora == (Corpus.PERSONAL,)
+
+
+def _query_terms(query: str, *, stop_words: bool = True) -> tuple[str, ...]:
     """The lexical profile's terms: more than MAX_QUERY_TERMS distinct words is refused (the
     raw count, as before), then the stop words are dropped from what is searched."""
     terms = _all_query_terms(query)
     if len(terms) > MAX_QUERY_TERMS:
         raise PaError(ErrorCategory.INVALID_INPUT, "chunk query has too many terms")
-    return content_words(terms)
+    return content_words(terms) if stop_words else terms
 
 
 def _term_counts(text: str) -> Counter[str]:
@@ -630,7 +638,7 @@ class ChunkIndex:
     # --- search ---------------------------------------------------------------------------
 
     def search(self, ctx: TrustedContext, query: ChunkQuery) -> ChunkSearchResult:
-        terms = _query_terms(query.query)
+        terms = _query_terms(query.query, stop_words=_is_personal_only(query))
         scope, params = _scope_sql(ctx, query)
         with self._store.db.reader() as conn:
             conn.execute("BEGIN")  # one snapshot for the counts and the candidates
@@ -658,7 +666,9 @@ class ChunkIndex:
         dense = self._dense
         if dense is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "hybrid search needs a dense index")
-        every_term = content_words(_all_query_terms(query.query))
+        every_term = _all_query_terms(query.query)
+        if _is_personal_only(query):
+            every_term = content_words(every_term)
         terms = every_term[:MAX_QUERY_TERMS]
         scope, params = _scope_sql(ctx, query)
         reasons: set[DegradedReason] = set()

@@ -842,9 +842,9 @@ def test_stop_words_do_not_take_query_terms_or_candidate_slots(world: World) -> 
     ]
     index_all(world, [target, *noise])
 
-    # "o", "de" and "para" are Portuguese function words, "a" is one in both languages: they match
-    # every noise chunk and are dropped, so the content words decide.
-    hits = world.hits("o synthetic de para reunion")
+    # "de" and "para" are Portuguese function words: they match every noise chunk and are
+    # dropped, so the content words decide.
+    hits = world.hits("synthetic de para reunion")
 
     assert [h.event_id for h in hits] == [target]
 
@@ -886,3 +886,26 @@ def test_blank_bodies_cannot_starve_the_catch_up_of_a_later_real_message(
     assert [row["event_id"] for row in world.chunks()] == [real]
     # and a second call has nothing left to do, however many blanks precede it
     assert world.index.index_missing_personal(ctx()).indexed == 0
+
+
+def test_non_personal_corpora_keep_every_word_of_the_query(world: World) -> None:
+    """Workflow memory tells two sites apart by one letter ("site a", "site b"), and the request
+    of a workflow is matched on its exact words. Stop words are dropped only from a search of the
+    owner's own messages (D4.13 review)."""
+    world.index.index_texts(
+        ctx(),
+        Corpus.WORKFLOW,
+        [
+            world.item("wf_for", "search for flights", source_kind="workflow"),
+            world.item("wf_plain", "search flights", source_kind="workflow"),
+            world.item("wf_a", "flights site a", source_kind="workflow"),
+            world.item("wf_b", "flights site b", source_kind="workflow"),
+        ],
+    )
+
+    # "for" is a stop word in prose; here it is a term, so the text that has it scores higher.
+    first, second = world.hits("search for", Corpus.WORKFLOW)[:2]
+    assert first.source_ref == "wf_for" and first.score > second.score
+    # and the letter that names the site is a term too
+    assert world.hits("site a", Corpus.WORKFLOW)[0].source_ref == "wf_a"
+    assert world.hits("site b", Corpus.WORKFLOW)[0].source_ref == "wf_b"

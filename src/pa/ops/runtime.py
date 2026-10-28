@@ -90,7 +90,7 @@ from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
 from pa.memory.dense import EmbedReport
 from pa.ops.backup import create_backup, instance_lock, list_backups
-from pa.ops.config import RetrievalProfile, Settings
+from pa.ops.config import Settings
 from pa.ops.deletion_manifest import (
     MANIFEST_FILE_NAME,
     ReapplyResult,
@@ -572,9 +572,11 @@ class Supervisor:
         if self._parts.prepare is not None:
             self._prepare = self._parts.prepare(store)
             if self._index is not None:
-                # The application builds an index only for the hybrid profile (D4.13).
+                # The configured profile decides; an index under the lexical profile is unused.
                 self._prepare = replace(
-                    self._prepare, retrieval_profile=RetrievalProfile.HYBRID, chunks=self._index
+                    self._prepare,
+                    retrieval_profile=self._settings.retrieval_profile,
+                    chunks=self._index,
                 )
         if self._parts.owner_channel is not None:
             try:

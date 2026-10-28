@@ -22,6 +22,7 @@ from pa.core.models import RuntimeMode
 from pa.db.store import Store, open_store
 from pa.memory.chunk_index import ChunkIndex
 from pa.memory.dense import DenseIndex, Embedder, FakeEmbedder, OllamaEmbedder
+from pa.ops.config import RetrievalProfile
 from tests.integration.d6_support import OWNER, build_world, count
 from tests.integration.telegram_support import memory_secrets
 from tests.integration.test_run_prepares import Model, prepared_notices, query, settle, world
@@ -172,6 +173,7 @@ async def test_pa_run_prepares_through_the_hybrid_profile_when_the_index_is_on(
 ) -> None:
     scripted = Model()
     rig, channel = await world(tmp_path, scripted.build())
+    rig.settings = rig.settings.model_copy(update={"retrieval_profile": RetrievalProfile.HYBRID})
     rig.parts.index = lambda store: hybrid(FakeEmbedder())(store, rig)
 
     async with running(rig.supervisor(FIXTURE_OWNER)):
@@ -196,3 +198,17 @@ async def test_pa_run_without_the_index_keeps_the_lexical_specialist_payload(
     assert "history_status" not in prompt
     (row,) = query(rig.db, "SELECT output_json FROM specialist_runs")
     assert "retrieval" not in str(row[0])
+
+
+async def test_an_index_under_the_lexical_setting_does_not_make_the_specialist_hybrid(
+    tmp_path: Path,
+) -> None:
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    rig.parts.index = lambda store: hybrid(FakeEmbedder())(store, rig)  # settings stay lexical
+
+    async with running(rig.supervisor(FIXTURE_OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+
+    (prompt,) = scripted.prompts
+    assert "history_status" not in prompt

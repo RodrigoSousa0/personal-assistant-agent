@@ -11,7 +11,7 @@ from fastmcp.client.transports.memory import FastMCPTransport
 from pydantic_ai.mcp import MCPToolset
 
 from pa.core.canonical import canonical_json
-from pa.core.models import ContextSelection, IndexStatus, ScheduleRepairResult
+from pa.core.models import ContextSelection, ScheduleRepairResult
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.calendar_projection import BusyReport
 
@@ -49,10 +49,11 @@ def specialist_payload(
     preparation. Whatever is dropped is said so: `truncated` is true.
 
     `history_status`, `truncated` and `degraded` tell the specialist how far to trust the history
-    it was given (a stopped embedder, an index that has not caught up, a trimmed list). They are
-    always present when `report_retrieval` is set (the hybrid profile) and otherwise only when
-    there is something to report (an incomplete index, a builder or payload cut), so a lexical run
-    with a complete, uncut history keeps its request exactly as it was before they existed."""
+    it was given (a stopped embedder, an index that has not caught up, a cut list). They are always
+    present when `report_retrieval` is set (the hybrid profile). Under the lexical profile they
+    appear only when this function itself had to trim something, so every lexical run that fits
+    keeps its request exactly as it was before they existed, even when an excerpt was clipped or
+    the builder cut its list (`selection.truncated` is still reported under hybrid)."""
     limit = PAYLOAD_LIMIT if limit is None else limit
     status = selection.history_index_status
     sources = [
@@ -75,14 +76,7 @@ def specialist_payload(
             "sources": sources[:keep_sources],
             "facts": facts[:keep_facts],
         }
-        report = (
-            report_retrieval
-            or degraded
-            or trimmed
-            or selection.truncated
-            or (status is not None and status is not IndexStatus.COMPLETE)
-        )
-        if report:
+        if report_retrieval or trimmed:
             payload["history_status"] = "none" if status is None else status.value
             payload["truncated"] = selection.truncated or trimmed
             payload["degraded"] = degraded

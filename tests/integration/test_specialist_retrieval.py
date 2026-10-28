@@ -314,10 +314,38 @@ def test_a_payload_that_fits_and_is_complete_has_no_retrieval_fields_under_lexic
         False,
         False,
     )
-    flagged = specialist_payload(
-        "deadline", selection(trigger=1, history=2, truncated=True), report_retrieval=False
-    )
-    assert flagged["truncated"] is True  # a cut made upstream is reported, not hidden
+    # A cut or an incomplete index upstream is not the fitter's doing: still no extra fields.
+    cut_upstream = selection(trigger=1, history=2, truncated=True)
+    assert set(specialist_payload("deadline", cut_upstream, report_retrieval=False)) == {
+        "domain",
+        "sources",
+        "facts",
+    }
+    # Under hybrid the same selection is reported as truncated.
+    assert specialist_payload("deadline", cut_upstream, report_retrieval=True)["truncated"] is True
+
+
+async def test_a_clipped_history_excerpt_does_not_change_the_lexical_request(
+    tmp_path: Path,
+) -> None:
+    """A history message of more than 512 characters is clipped to an excerpt, which marks the
+    builder's selection truncated. That must not add fields to a lexical request."""
+    async with rig(tmp_path) as r:
+        stage_d5_source(
+            r.store,
+            r.ctx,
+            connection_of(r),
+            "long",
+            "Older outline note on the synthetic outline: " + "background detail words " * 40,
+        )
+        recorder = Recorder()
+
+        await r.service(recorder).prepare(r.ctx, asking(r, "synthetic outline", "clipped"))
+
+        payload = payload_of(recorder)
+        [text] = history_texts(payload)
+        assert len(text) == 512  # clipped
+        assert set(payload) == {"domain", "sources", "facts"}
 
 
 async def test_the_runtime_fits_the_payload_instead_of_failing_the_preparation(

@@ -30,7 +30,7 @@ def fold(word: str) -> str:
 
 
 _ENGLISH = """
-a an the this that these those i me my we our you your he she it they them is are was were be been
+an the this that these those me my we our you your he she it they them is are was were be been
 being have has had do does did will would could should can might in on at to for of with by from
 about into through during before after above below between under over and or but if then because as
 while when where what which who how why yesterday today tomorrow earlier later recently ago just now
@@ -38,12 +38,16 @@ thing things stuff something anything everything nothing please help find show g
 """
 
 _PORTUGUESE = """
-o a os as um uma uns umas este esta esse essa eu me meu minha nos nós você vocês ele ela eles elas
-de do da em com por para sobre entre e ou mas se porque como é são foi foram ser estar ter fazer
+os as um uma uns umas este esta esse essa eu me meu minha nos nós você vocês ele ela eles elas
+de do da em com por para sobre entre ou mas se porque como são foi foram ser estar ter fazer
 ontem hoje amanhã antes depois agora recentemente que quê quando onde porquê favor ajuda
 """
 
-STOP_WORDS: frozenset[str] = frozenset(fold(w) for w in (_ENGLISH + _PORTUGUESE).split())
+# One-letter words (a, e, i, o) are not in the set on purpose: "site a" and "site b" differ by
+# exactly that letter, and a letter is no noise worth the risk.
+STOP_WORDS: frozenset[str] = frozenset(
+    fold(w) for w in (_ENGLISH + _PORTUGUESE).split() if len(fold(w)) > 1
+)
 
 
 def content_words(words: Sequence[str]) -> tuple[str, ...]:
