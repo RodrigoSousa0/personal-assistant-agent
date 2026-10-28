@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Hosted Windows minutes bill at twice the Linux rate; the shard count trades minutes for speed.
-  INTEGRATION_SHARDS: "2"
+  INTEGRATION_SHARDS: "3"
 
 jobs:
   plan:
