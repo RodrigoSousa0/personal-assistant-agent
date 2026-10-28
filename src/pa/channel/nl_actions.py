@@ -751,8 +751,8 @@ class NlActions:
                 # The message names the proposal: this message again finds this proposal, and a
                 # later request for the same move is a new one with its own nonce.
                 intent_key=(
-                    f"nl_move:{turn.provider_message_id or turn.seq}:{row['provider_id']}:"
-                    f"{row['revision']}"
+                    f"nl_move:{self._control_connection}:{turn.provider_message_id or turn.seq}:"
+                    f"{row['provider_id']}:{row['revision']}"
                 ),
                 now=self._clock.now(),
                 target_connection_id=ConnectionId(row["connection_id"]),

@@ -875,3 +875,79 @@ async def test_a_read_tool_needs_no_cue_word_in_the_message_beyond_the_gate(rig:
     model = Model(tool_request("task-list"), '{"ambiguous": false}')
     result, _ = await rig.say(model, "what are my tasks")
     assert result is not None and result.plan["outcome"] != "clarify_unclear"
+
+
+# --- a repeated message id after a re-pair is a new message (N3) ----------------------------------
+
+
+def after_a_repair(rig: Rig) -> Rig:
+    """The same owner and database, the control chat now another connection (a re-pair)."""
+    from dataclasses import replace
+
+    from pa.core.ids import ConnectionId
+
+    entity = IdentityService(rig.w.store, rig.w.clock).create_entity(owner_chat(), "Second Name")
+    nl = NlActions(
+        rig.w.store,
+        rig.w.clock,
+        owner_id=OWNER,
+        control_connection_id=ConnectionId("conn_repaired_bot"),
+        control_chat_id=CONTROL_CHAT,
+        owner_entity=entity.entity_id,
+    )
+    tools = ChatTools(
+        rig.w.store,
+        rig.w.clock,
+        nl,
+        calendar_problem=lambda: None,
+        calendar_provider=CALENDAR_PROVIDER,
+    )
+    return replace(rig, nl=nl, tools=tools)
+
+
+async def test_a_message_id_that_repeats_after_a_repair_is_not_blocked_by_the_old_proposal(
+    rig: Rig,
+) -> None:
+    rig.on("calendar-create-event")
+    script = (
+        tool_request("calendar-create-event"),
+        create_slots(title="dentist", when_text="Friday at 3pm"),
+    )
+    first, _ = await rig.say(Model(*script), "add dentist Friday at 3pm", mid="tg_7")
+    assert first is not None and first.plan["outcome"] == "event_proposed"
+    again, _ = await rig.say(Model(*script), "add dentist Friday at 3pm", mid="tg_7")
+    assert again is not None and "already prepared" in again.send_text  # same chat: still one
+    assert len(rig.actions()) == 1
+
+    other = after_a_repair(rig)
+    fresh, _ = await other.say(Model(*script), "add dentist Friday at 3pm", mid="tg_7")
+    assert fresh is not None and fresh.plan["outcome"] == "event_proposed"
+    keys = {json.loads(a["payload_json"])["arguments"]["event_key"] for a in rig.actions()}
+    assert len(rig.actions()) == 2 and len(keys) == 2  # a new proposal with its own event id
+
+
+async def test_a_move_request_with_a_repeated_message_id_after_a_repair_is_a_new_proposal(
+    rig: Rig,
+) -> None:
+    rig.on("calendar-move-event")
+    put_event(
+        rig.w, "evt_review", "Review", "2026-10-30T15:00:00+01:00", "2026-10-30T16:00:00+01:00"
+    )
+    script = (
+        intent_record(intent="calendar_change", when_text="4pm", old_when_text="3pm"),
+        json.dumps(
+            dict(
+                when_text="4pm",
+                old_when_text="3pm",
+                day_text="Friday",
+                target_text=None,
+                ambiguous=False,
+            )
+        ),
+    )
+    first, _ = await rig.say(Model(*script), "move my 3pm Friday to 4pm", mid="tg_7")
+    assert first is not None and first.plan["outcome"] == "move_proposed"
+    other = after_a_repair(rig)
+    second, _ = await other.say(Model(*script), "move my 3pm Friday to 4pm", mid="tg_7")
+    assert second is not None and second.plan["outcome"] == "move_proposed"
+    assert len(rig.actions()) == 2

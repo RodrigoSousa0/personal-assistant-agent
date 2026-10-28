@@ -328,7 +328,7 @@ class ChatTools:
         nothing is pinned and the classifier sees no catalog)."""
         if not any(self._is_shipped(ctx, v) for v in self._registry.active(ctx)):
             return None
-        key = f"chat:{turn.provider_message_id or turn.seq}"
+        key = f"chat:{self._nl.control_connection}:{turn.provider_message_id or turn.seq}"
         episode = self._episodes.get_or_create_keyed(ctx, key, self._clock.now())
         pinned = self._registry.episode_skills(ctx, episode.episode_id)
         usable: dict[str, str] = {}
@@ -478,7 +478,9 @@ class ChatTools:
         if connection is None:
             return NlReply(_t("no_calendar", language), "no_calendar")
         message_id = turn.provider_message_id or f"turn_{turn.seq}"
-        intent_key = f"chat_create:{message_id}"
+        # The connection is part of the key: a message ID that repeats on another connection (a
+        # re-paired bot) is a new message, not the old proposal again.
+        intent_key = f"chat_create:{self._nl.control_connection}:{message_id}"
         payload = calendar_create_payload(
             ctx.owner_id,
             calendar_id=self._calendar_id,
