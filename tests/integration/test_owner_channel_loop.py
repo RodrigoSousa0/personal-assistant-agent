@@ -776,7 +776,7 @@ def test_a_redelivered_question_is_not_stored_asked_or_answered_twice(w: World) 
         ("hello", HELP_TEXT),
         ("Olá", HELP_TEXT),
         ("thanks", "You're welcome."),
-        ("remind me to call Ana", "I can't do that from chat yet"),
+        ("approve act_123 please", "I cannot approve for you"),
     ],
 )
 def test_greetings_thanks_and_requests_to_act_are_answered_here_with_no_turn_and_no_typing(
@@ -789,6 +789,17 @@ def test_greetings_thanks_and_requests_to_act_are_answered_here_with_no_turn_and
     assert result.outcome is LoopOutcome.REPLIED
     assert w.channel.log[0].text.startswith(expected)
     assert typing.calls == 0 and log.count(owner_ctx()) == 0
+
+
+def test_a_request_to_act_is_stored_for_the_intent_step_with_a_typing_action(w: World) -> None:
+    """D4.12: "remind me to ..." is no longer answered here with a fixed hint. It is stored like a
+    question; the ask step classifies it, runs it or falls back to the hint."""
+    loop, typing, log = conversation_loop(w)
+
+    result = loop.process(qmsg(w, "remind me to call Ana"))
+
+    assert result.outcome is LoopOutcome.QUEUED and w.channel.log == []
+    assert typing.calls == 1 and log.count(owner_ctx()) == 1
 
 
 def test_a_question_over_the_length_cap_gets_the_fixed_line_and_is_not_stored(w: World) -> None:

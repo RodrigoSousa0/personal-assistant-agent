@@ -2,8 +2,8 @@
 
 Inputs are an `InboundMessage` (transport facts) and an `OwnerChannelConfig` from trusted runtime
 configuration. The result is an `OwnerCommand`, an `ObligationDecision` (`/accept` and `/dismiss`
-of an invited obligation), `SourceContent`, or a raised `PaError` (`AMBIGUOUS`,
-`PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
+of an invited obligation, `/done` of an active one), `SourceContent`, or a raised `PaError`
+(`AMBIGUOUS`, `PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
 whole text, so a command embedded in a longer message, quoted, forwarded or edited text never
 becomes one. Rejection messages never echo the message text.
 
@@ -64,14 +64,17 @@ _GRAMMAR: tuple[tuple[OwnerCommandKind, re.Pattern[str]], ...] = (
 class ObligationDecisionKind(StrEnum):
     ACCEPT = "accept"
     DISMISS = "dismiss"
+    COMPLETE = "done"
 
 
-# `/accept` and `/dismiss` act on an obligation the owner was only invited to. They have their own
-# grammar and result type because `OwnerCommandKind` is a shared core enum; every router rule
-# (owner handle, control chat, no forward or quote, no replay) applies before either is matched.
+# `/accept` and `/dismiss` act on an obligation the owner was only invited to, and `/done` finishes
+# one that is already theirs (D4.12). They have their own grammar and result type because
+# `OwnerCommandKind` is a shared core enum; every router rule (owner handle, control chat, no
+# forward or quote, no replay) applies before any of them is matched.
 _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = (
     (ObligationDecisionKind.ACCEPT, re.compile(rf"/accept (?P<obligation_id>{_ID})")),
     (ObligationDecisionKind.DISMISS, re.compile(rf"/dismiss (?P<obligation_id>{_ID})")),
+    (ObligationDecisionKind.COMPLETE, re.compile(rf"/done (?P<obligation_id>{_ID})")),
 )
 
 # `/help` takes no argument and changes nothing, so it is answered with fixed text by the loop and
@@ -93,6 +96,12 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
     (ConversationAction.FORGET_ASK, re.compile(r"/forget chat")),
     (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
 )
+
+# The words that make an agreeing phrase read as consent ("do it" alone is not one).
+_APPROVING_WORDS = frozenset(
+    {"yes", "y", "yep", "yeah", "sure", "sim", "ok", "okay", "approve", "approved", "confirm",
+     "confirmed", "aprovo", "aprovado", "claro", "go", "ahead", "faz", "pode"}
+)  # fmt: skip
 
 _BARE_CONFIRMATIONS = frozenset(
     {
@@ -141,8 +150,9 @@ class OwnerChannelConfig:
 
 @dataclass(frozen=True, slots=True)
 class ObligationDecision:
-    """The owner's `/accept` or `/dismiss` of one obligation, built only by the router from
-    transport facts. The obligation ID is the only thing the text supplies."""
+    """The owner's `/accept`, `/dismiss` or `/done` of one obligation, built from transport
+    facts: by the router for a command, or by the plain-language actions (D4.12) for an ID that
+    code resolved from the owner's own message. The ID is the only thing the text supplies."""
 
     owner_id: OwnerId
     kind: ObligationDecisionKind
@@ -277,13 +287,33 @@ def _is_malformed_command(text: str) -> bool:
     return False
 
 
+# Words that only agree with something. "yes do it" and "ok go ahead please" say nothing about
+# which action, so they are as empty as "yes" (D4.12): an owner who types them after a prepared
+# change is told the exact line to send, and nothing is approved.
+_AGREEING_WORDS = frozenset(
+    {
+        "yes", "y", "yep", "yeah", "sure", "sim", "ok", "okay", "approve", "approved", "confirm",
+        "confirmed", "go", "ahead", "do", "it", "please", "pf", "por", "favor", "aprovo",
+        "aprovado", "faz", "isso", "pode", "ser", "claro", "that", "this", "now",
+    }
+)  # fmt: skip
+_MAX_AGREEING_WORDS = 6
+
+
 def _is_bare_confirmation(text: str) -> bool:
     kept = "".join(
         " " if ch.isspace() else ch
         for ch in text.casefold()
         if not unicodedata.category(ch).startswith(("P", "S"))
     )
-    return " ".join(kept.split()) in _BARE_CONFIRMATIONS
+    words = kept.split()
+    if " ".join(words) in _BARE_CONFIRMATIONS:
+        return True
+    return (
+        0 < len(words) <= _MAX_AGREEING_WORDS
+        and all(word in _AGREEING_WORDS for word in words)
+        and any(word in _APPROVING_WORDS for word in words)
+    )
 
 
 class OwnerRouter:

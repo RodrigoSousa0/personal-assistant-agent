@@ -1575,3 +1575,66 @@ scripted console) prove it; it has not been run against Telegram.
   the poller thread, the delivery attempt counter is in memory, and a stale question is dropped
   silently; `plan_json` does not record the model version; the owner CLI needs its own
   connection for `OwnerProfile`.
+
+## Plain-language actions (D4.12)
+
+The owner can tell John what to do in the control chat. The loop still only stores the message
+(like a question, so the same hourly cap and the same redelivery protection apply); the
+supervisor's ask step then does the work, inside the question's episode (at most 8 model calls
+and 120 s, shared with the answer if the message turns out to be a question).
+
+- **Order of work.** (1) A message with no action word costs no extra call. (2) With an action
+  word, the `intent` role (one call, thinking off, no tools, no repair; the card is in
+  `agents/roles.py`, the prompt version `intent-v1`) sees only the owner's one message and
+  returns a record: the label (`question`, `create_task`, `decide_task`, `complete_task`,
+  `correct`, `pause`, `resume`, `calendar_change`, `unsupported`) and phrases copied from the
+  message. (3) Code drops any phrase that is not in the message, and a missing needed field or
+  an `ambiguous` flag becomes one fixed clarifying question. (4) A `question`, or an answer that
+  is unusable (malformed, over the size limit, model unavailable, budget spent), goes on to the
+  ordinary ask path unchanged; its own fixed hint says what John cannot do.
+- **Times and targets are code's.** `temporal_resolve` works from the message's own send time in
+  Europe/Brussels. A bare hour from 07 to 12 for a reminder ("Friday at 10") is read as that hour
+  and the reply states it; any other doubt (3 without am or pm, the repeated hour on 25 October
+  2026, a time already past, no time at all) is a question. Targets are the owner's own
+  obligations in an allowed state, found by a typed ID, an ordinal against the last `/tasks`
+  listing (kept in memory for 30 minutes and forgotten on restart), title words, the task John's
+  last reply was about, or the one candidate; otherwise John lists the candidates by ID.
+- **Owner-local actions run at once**, through the commands' own services: a new task is
+  `ObligationService.create_owner_authored` (kind `other`, active, its reminder derived in the
+  same transaction, evidence the owner's own words stored as a cancelled-triage owner-command
+  event, creation key from the transport message ID so a redelivery adds nothing); accept and
+  dismiss are `decide_proposed` with its erased-source refusal; dismiss of a task the owner
+  created is `cancel_owner_authored` (the undo of "remind me"); done is `complete_by_owner` (the
+  owner's command is the closing proof, receipt `owner_done:<hash of the message ID>`); a
+  correction is the `/correct` path; pause and resume are the `/pause` and `/resume` path, with
+  the control connection refused. `/done <id>` is the strict command for the same step and is in
+  `/help`.
+- **External effects are proposals.** A calendar move reads the event from the owner's own
+  calendar projection (a stored, retained event of the owner, an active connection), takes its
+  provider ID, calendar ID and ETag from the stored row, keeps the event's length, and calls
+  `ActionService.propose` with an intent key naming the message and the ETag. The reply is the
+  approval request with its `/approve` line. The conversation log keeps the reply without the
+  nonce (the nonce is shown once; a repeat of the same message says it is already prepared and
+  how to `/deny` it). There is no capability to create an event, to message anyone or to pay, so
+  those requests are answered "I can't do that from chat yet".
+- **Labels are checked against the owner's words.** The model's `decision`, `ordinal` and
+  intent are not trusted on their own: accept or dismiss needs an accept or dismiss word that
+  agrees (not negated, no opposite one), an ordinal is kept only if the message says that number,
+  done, a correction, pause and resume need their own words (English and Portuguese lists in
+  `agents/intent.py`). Without them John asks one question and changes nothing. An ordinal and
+  title words that name different tasks, or several tasks named by John's last replies, are a
+  question listing the IDs; a lone candidate is acted on only if the message says "that", "it",
+  "esse" or the like. After dismiss and done the reply points at `/tasks` and promises no undo.
+- **Agreeing is not approving.** "yes", "ok do it", "yes please", "sim, faz isso" and the like are
+  the router's AMBIGUOUS refusal, which says to send the exact `/approve` line. "approve ..."
+  and "deny ..." in other words get the fixed refusal and never reach a model.
+- **Logs** carry counts only. The plan stored with John's reply holds the outcome name
+  (`created`, `decided`, `move_proposed`, `which`, `clarify_*`, `refused_*`, ...) and the number of
+  model calls. A reply that names a task is dropped if that task's source is later erased.
+- **Limits.** A crash between an action and the stored reply repeats the action on the retry; the
+  creation key, the compare-and-set and the proposal's intent key make that harmless, but the
+  second reply says "already" (and a move's nonce is not shown again; `/deny` and ask again). The
+  classifier's word gate is a fixed list in `agents/intent.py`; a request without one of its words
+  is treated as a question. `/snooze` and creating calendar events are not built. The 10-phrase
+  accuracy test (`tests/local/test_intent_local.py`) must be run on the laptop; its confusion
+  table prints with `-s`.
