@@ -115,6 +115,10 @@ the ledger. You have **a budget of about €100 of tokens**: follow the cost rul
 - **No GPU or Ollama here.** Never run `-m local_model`. Write those tests so they collect, and
   list them in the handoff for Rodrigo's laptop.
 
+### 4a. Command parity (owner rule, 28 October; binding for every slice)
+
+Every owner command works the same from the John AI CLI (the `john` session and `john <verb>`) and from the Telegram chat, through one shared command service. The only exceptions are secrets, entered only through hidden local input on the command line, and starting or stopping the process. The full rule, table and parity test are in `docs/slices/D11.2-john-ai-cli.md` under "Command parity". Every slice that adds a command (D4.11 `/new` and `/forget chat`, D5.7 `/sites`, D5.8 `/search`, D4.12 intents) adds it to both channels and to the parity test. If D11.2 has not merged yet, the slice adds the command to the shared service and Telegram, and D11.2 wires the `john` side.
+
 ### 4. The work (seven slices)
 
 | # | Slice | Brief | Branch | Starting point |
