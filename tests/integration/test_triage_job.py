@@ -481,10 +481,14 @@ async def test_contact_injection_and_cancellation_are_guarded_at_job_boundary(
 @pytest.mark.parametrize("characters, count, first", [(130, 10, 2), (200, 6, 6)])
 def test_leadin_bounds_are_applied_to_utf8_bytes_and_last_ten_messages(
     store: Store,
+    monkeypatch: pytest.MonkeyPatch,
     characters: int,
     count: int,
     first: int,
 ) -> None:
+    # Admission now closes a window before it outgrows one triage prompt (D4.14a). The lead-in
+    # bounds still guard a window closed before that rule, so build such a window on purpose.
+    monkeypatch.setattr("pa.db.windows.window_fits_triage", lambda bodies: True)
     windows = WindowRepository(store.db)
     for index in range(12):
         body = f"{index}:" + "明" * characters
@@ -772,3 +776,220 @@ async def test_erasing_an_uncited_lead_in_still_redacts_text_derived_from_it(
     (obligation,) = service.list_obligations(ctx())
     assert MARKER not in obligation.title
     assert _cells_with_marker(store) == []
+
+
+# --- D4.14a: a burst is split into consecutive windows that each fit, never lost ----------------
+
+
+def _burst(store: Store, texts: Sequence[str], *, handle: str = "contact") -> list[Any]:
+    """Admit messages one after another into the chat's open window without closing it between."""
+    windows = WindowRepository(store.db)
+    admissions = []
+    for text in texts:
+        count = len(store.events.list_events(ctx()))
+        at = T0 + timedelta(seconds=count)
+        event = SourceEvent(
+            event_id=EventId(f"event_burst_{count}"),
+            owner_id=OWNER,
+            connection_id=ConnectionId(f"conn_{OWNER}"),
+            connection_generation=1,
+            provider_id=f"burst_{count}",
+            revision="1",
+            revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+            event_kind=EventKind.MESSAGE,
+            provider_principal="synthetic",
+            resource_id="chat_a",
+            author_handle=handle,
+            observed_at=at,
+            content_hash=content_hash(text),
+            anchor=TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                at=at,
+                zone="Europe/Brussels",
+            ),
+        )
+        store.events.record_source_event(ctx(), event, text)
+        admissions.append(windows.admit_event(ctx(), event.event_id))
+    windows.close_due_windows(ctx(), T0 + timedelta(minutes=10))
+    return admissions
+
+
+def _twenty_messages() -> list[str]:
+    # 140 bytes each: the audit's reproduction of a burst that one prompt cannot hold.
+    return [f"m{n:02d} ".ljust(140, "a") for n in range(20)]
+
+
+@pytest.mark.anyio
+async def test_a_twenty_message_burst_is_fully_triaged_and_a_rerun_asks_nothing(
+    store: Store,
+) -> None:
+    texts = _twenty_messages()
+    _burst(store, texts)
+    closed = WindowRepository(store.db).list_windows(ctx())
+    assert len(closed) > 1  # one prompt cannot hold all twenty
+    in_order = [event_id for window in closed for event_id in window.event_ids]
+    assert in_order == [f"event_burst_{n}" for n in range(20)]  # consecutive, nothing lost
+    from pa.ingest.triage_fit import window_fits_triage
+
+    for window in closed:
+        bodies = [store.events.get_body(ctx(), e) or "" for e in window.event_ids]
+        assert window_fits_triage(bodies)
+
+    jobs, _, calls = await run(store, [answer("none")])
+    assert len(jobs) == len(closed) and all(j.state is JobState.SUCCEEDED for j in jobs)
+    assert len(calls) == len(closed)  # each window triaged once
+    seen = [
+        str(p.content)
+        for messages, _ in calls
+        for m in messages
+        for p in m.parts
+        if isinstance(p, UserPromptPart)
+    ]
+    for n in range(20):
+        assert sum(f"m{n:02d} a" in prompt.split("NEW messages:")[1] for prompt in seen) == 1
+    assert all(r.outcome.status == "completed" for r in records(store))
+
+    # Nothing is asked again: not on a re-run, not when the same events are admitted again.
+    runs_before = len(records(store))
+    windows = WindowRepository(store.db)
+    for window in closed:
+        for event_id in window.event_ids:
+            assert windows.admit_event(ctx(), event_id).admitted is False
+    assert windows.close_due_windows(ctx(), T0 + timedelta(hours=2)) == ()
+    jobs_again, _, calls_again = await run(store, [answer("none")])
+    assert jobs_again == () and calls_again == [] and len(records(store)) == runs_before
+
+
+def test_the_split_is_deterministic(tmp_path: Path) -> None:
+    partitions = []
+    for name in ("a.db", "b.db"):
+        with open_store(tmp_path / name) as other:
+            other.connections.register_connection(
+                ctx(),
+                Connection(
+                    owner_id=OWNER,
+                    connection_id=ConnectionId(f"conn_{OWNER}"),
+                    provider="fixture",
+                    provider_principal="synthetic",
+                    state=ConnectionState.ACTIVE,
+                    generation=1,
+                ),
+                T0,
+            )
+            _burst(other, _twenty_messages())
+            partitions.append([w.event_ids for w in WindowRepository(other.db).list_windows(ctx())])
+    assert partitions[0] == partitions[1] and len(partitions[0]) > 1
+
+
+@pytest.mark.anyio
+async def test_a_message_too_large_alone_is_isolated_and_refused_with_a_typed_budget_failure(
+    store: Store,
+) -> None:
+    _burst(store, ["Vamos ao cinema?", "明" * 1600, "Sim, às oito."], handle="owner_handle")
+    closed = WindowRepository(store.db).list_windows(ctx())
+    assert [len(w.event_ids) for w in closed] == [1, 1, 1]  # the huge one never poisons a neighbour
+
+    jobs, _, calls = await run(store, [answer("none")])
+    assert len(calls) == 2  # the two ordinary windows; the oversize one never reaches the model
+    assert [j.state for j in jobs] == [JobState.SUCCEEDED, JobState.FAILED, JobState.SUCCEEDED]
+    refused = [r for r in records(store) if r.outcome.failure is not None]
+    assert len(refused) == 1
+    assert refused[0].outcome.status == "budget_exhausted"
+    assert refused[0].outcome.failure.category == "budget_exhausted"
+    assert refused[0].outcome.failure_stage == "context"
+
+
+@pytest.mark.anyio
+async def test_a_triage_job_never_lists_every_window(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit measured 564 ms per full listing at 10,000 windows, two or three per job."""
+    add(store, "Vens cá a casa no Natal?")
+    await run(store, [answer("none")])
+    add(store, "Sim, vejo voos amanhã.", 3, handle="owner_handle")
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("triage listed every window")
+
+    monkeypatch.setattr(WindowRepository, "list_windows", forbidden)
+    crashing = Linker(crash=True)
+    with pytest.raises(RuntimeError, match="synthetic crash"):
+        await run(store, [answer()], linker=crashing)  # first path: window, lead-in, model call
+    _, recovered, calls = await run(
+        store, [answer("none")], clock=VirtualClock(T0 + timedelta(hours=2))
+    )
+    assert not calls and recovered.commands == crashing.commands  # cached path: same lookups
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "usage, linked",
+    [
+        ({"prompt_tokens": 900, "completion_tokens": 70}, True),
+        (None, True),  # no usage block: unverified (a cache hit), accepted and counted
+        ({"prompt_tokens": 0, "completion_tokens": 0}, True),
+        ({"prompt_tokens": 7000, "completion_tokens": 70}, False),  # above the 6,144 input cap
+    ],
+)
+async def test_triage_on_the_real_model_class_never_uses_a_reply_the_tripwire_refuses(
+    store: Store, monkeypatch: pytest.MonkeyPatch, usage: dict[str, int] | None, linked: bool
+) -> None:
+    import httpx2
+    from openai import DefaultAsyncHttpxClient
+    from pydantic_ai.models import override_allow_model_requests
+
+    from pa.agents import llm
+    from pa.ops.config import Settings
+
+    def transport(request: httpx2.Request) -> httpx2.Response:
+        reply: dict[str, Any] = {
+            "id": "fixture",
+            "created": 0,
+            "model": "pa-qwen3.5-4b:8k",
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": answer()},
+                }
+            ],
+        }
+        if usage is not None:
+            reply["usage"] = {**usage, "total_tokens": sum(usage.values())}
+        return httpx2.Response(200, json=reply)
+
+    monkeypatch.setattr(
+        llm,
+        "DefaultAsyncHttpxClient",
+        lambda **kwargs: DefaultAsyncHttpxClient(
+            transport=httpx2.MockTransport(transport), **kwargs
+        ),
+    )
+    model = llm.build_agent_model(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+    add(store, "Sim, vejo voos no Natal.", handle="owner_handle")
+    linker = Linker()
+    try:
+        with override_allow_model_requests(True):
+            (job,) = await process_triage_jobs(
+                ctx(),
+                store,
+                model,
+                linker,
+                frozenset({"owner_handle"}),
+                VirtualClock(T0 + timedelta(hours=1)),
+                "triage_worker",
+                timedelta(minutes=5),
+            )
+    finally:
+        await model.client.close()
+    assert bool(linker.commands) is linked
+    assert job.state is (JobState.SUCCEEDED if linked else JobState.FAILED)
+    (record,) = records(store)
+    if linked:
+        assert record.outcome.failure is None
+    else:
+        assert record.outcome.failure is not None
+        assert record.outcome.failure.category == "verifier_failed"
+        assert record.output is None  # nothing stored that recovery could reuse

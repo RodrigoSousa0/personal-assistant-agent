@@ -1355,6 +1355,101 @@ procedures on the real model and expects two different, code-computed slots.
   - An obligation the builder cannot serve (no window, paused source) is looked at again every
     five minutes, not on every tick.
 
+## Guided setup: `pa onboard` (D3.18)
+
+`pa onboard [section] [--non-interactive]` (module `pa.ops.onboard`) is the guided, resumable path
+from a fresh clone to a paired Telegram bot. Offline tests (fake Bot API, in-memory keyring,
+scripted console) prove it; it has not been run against Telegram.
+
+- **Sections**, each with a done-check that reads real state and an idempotent `run`: `settings`
+  (`.env`), `doctor` (the environment and storage checks), `instance` (`pa setup`), `telegram`
+  (token, webhook, pairing, connection, setup message) and `next` (the summary, which always
+  runs). `pa onboard` skips the sections already done; `pa onboard telegram` runs one, and its
+  inner steps each report "already done" or do their part. Later sections (Google, WhatsApp, the
+  model) register through `register_section`; the command line and `onboarding_status` pick them up.
+- **Console seam.** All prompting and printing goes through the `Console` protocol (`say`, `ask`,
+  `ask_secret`, `confirm`, `step`, `countdown`); `PlainConsole` is `print`, `input` and `getpass`.
+  A front end supplies its own. `--non-interactive` never prompts: it stops with `Next: <command>`.
+- **`onboarding_status(settings)`** returns each section's name, done or missing, a detail and the
+  one next action, from the keyring, the files and the database only: no prompt, no network. It does
+  not know whether the stored token is still valid; `pa telegram status` asks Telegram.
+- **`.env`.** Written with exclusive creation (`open(..., "xb")`), UTF-8, no BOM, LF, only `PA_MODE`
+  and `PA_RUN_OWNER`. An existing file is shown by key name (values only for those two) and never
+  touched; a key whose name looks like a secret is flagged. Both settings loaders read with
+  `utf-8-sig`, so a file written by PowerShell's `utf8` (which adds a BOM) works.
+- **Token.** Only `Console.ask_secret`, then `getMe`. A 401 is "revoked or mistyped", asked again up
+  to three times; a network failure is not blamed on the token. Stored in the keyring, never in
+  output, logs, exceptions or files (a test scans everything under `tmp_path`).
+- **Webhook.** `getUpdates` with no offset and `timeout=0` (nothing is confirmed) detects a
+  conflict, then `deleteWebhook` always runs. `getWebhookInfo` is not an allowed method, so a set
+  webhook is inferred from the 409. A 409 that survives the delete means another program polls the
+  bot.
+- **Pairing.** `PairingSession` unchanged except that `/start <code>` (the deep link
+  `https://t.me/<bot>?start=<code>`) is judged exactly like `/pair <code>`: one use, five minutes,
+  five attempts, private chat only, `is_bot` false, no forward, no edit. A bare `/start` (the bot
+  opened by hand) pairs nothing and costs no attempt. The 8-character code (A-Z and 2-9) fits the
+  start-parameter alphabet. The binding is the numeric Telegram user ID of the sender, never a
+  username. Whoever sends the correct code from their own private chat is the owner: the code is
+  shown only on the terminal. Each refusal prints a plain-language hint; the countdown comes from
+  `pair_owner`'s `on_wait` and `on_outcome` hooks.
+- **Setup message.** One `notify_owner` action, "Setup complete; try /status", proposed with the
+  intent key `onboard:setup:<connection>:<chat>`, dispatched through the `Outbox` and receipted
+  like any notice. A rerun finds it `confirmed` and sends nothing. An `unknown` outcome is reported
+  and never retried.
+- **`pa telegram status [--db]`** now asks the bot (`getMe`), checks for a webhook conflict, reads
+  the pairing, the connection row and the setup message, and prints exactly one `next:` line for
+  the first missing piece (`uv run pa onboard telegram`, `uv run pa onboard instance`, or `uv run
+  pa run` when nothing is missing). While `pa run` holds the lock it does not poll.
+- **Console contract for a richer front end (D11.2).** `Console.say(text, *, kind=...)` carries a
+  kind (`text`, `hint`, `link`, `command`, `warn`; `SayKind`); `PlainConsole` ignores it. Steps use
+  `StepState.ALREADY` (done before) and `StepState.TODO` (left for later) instead of text prefixes
+  inside `SKIPPED`; `PlainConsole` adds the words "already done: " and "to do: " itself. Each doctor
+  check is a step `doctor: <name>` (`DONE`, `FAILED`; a warning is `DONE` with "warning: " in the
+  detail). Step names are `<section>` or `<section>: <step>`. The pinned question list is
+  unchanged.
+- **`earlier_next_action(settings)`** (also `onboarding_status(..., sections=...)`) gives the next
+  action of the first of `settings` and `instance` that is not done; `pa telegram status` prints it
+  as `next:` before its own pieces. `pa onboard` with no terminal on standard input runs as
+  `--non-interactive`.
+- **Hermes reuse.** Ideas adapted from `NousResearch/hermes-agent@5938f04` (MIT) are listed in
+  `docs/upstream-reuse.md` and `THIRD_PARTY_NOTICES.md`; nothing is vendored.
+- **Pairing ignores older updates.** `pair_owner` confirms but never offers an update dated more
+  than 30 seconds before the pairing session started, so Telegram's retained updates and strangers'
+  earlier messages cannot use the five attempts. The `.env` change preview shows only the added
+  lines (no neighbouring lines), `.env` keys match without regard to case and accept `export `, and
+  in demo mode the Telegram section states that it uses a real bot.
+
+## Admission, bursts, truncation tripwire and index integrity (D4.14a)
+
+- **A burst becomes consecutive windows.** Admission asks the question triage asks
+  (`window_fits_triage`, in `ingest/triage_fit.py`) before adding an event. If the window plus the
+  new event would not fit one triage prompt (worst-case labels, repair instruction included, no
+  lead-in), the window closes with reason `max_bytes` and the event opens the next one. Each window
+  has its own job and run, so each is triaged once and a re-run asks nothing. The earlier window is
+  the next one's lead-in and is dropped first when room is short. Twenty messages of 140 bytes
+  now become two windows instead of one window that was refused and never read.
+- **One message too large alone** is isolated in its own window and fails with category
+  `budget_exhausted` (run status `budget_exhausted`, stage `context`), without a model call.
+  This was `invalid_input` before.
+- **Windows closed before this change** that are over budget are not re-split; they stay refused.
+  Look with `SELECT status, failure_stage FROM runs WHERE failure_category = 'budget_exhausted'`.
+- **Truncation tripwire.** After every call on the local model, whatever the role, the reported
+  usage is checked as defence in depth behind the byte guard (a token covers at least one byte): at
+  most 6,144 prompt tokens, at most 8,192 with the output, and not at the silent-cut count (about
+  4,098, what a misconfigured `num_ctx` 4096 would leave) while our estimate was larger. Otherwise
+  the call fails with category `verifier_failed` and its content is never used (triage ends the job
+  `failed`; the episode keeps the charged call). A missing or zero prompt count is *unverified*, not
+  refused: Ollama reports only newly evaluated tokens, so a prompt-cache hit (a repair, a repeated
+  prompt) can report a small or zero count. That reply is accepted and counted by
+  `request_guard.usage_unverified_count()` (health counter `usage_unverified`; surfacing it in the
+  health lines belongs to `ops/runtime.py`, not done here). Offline test models are not judged.
+
+- **`pa doctor` checks the lexical indexes.** For `evidence_fts`, `retrieval_chunks_fts` and (when
+  the table exists) `conversation_turns_fts` it runs FTS5 `integrity-check` against the content
+  table. A drifted index is a `fail` row naming `pa doctor --fix`. `pa doctor --fix` rebuilds that
+  index from its content table under the instance lock, so it is refused while `pa run` is running
+  and changes nothing in the canonical tables. A database that does not exist yet is skipped.
+
 ## Ask John: free-text questions in the control chat (D4.11)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands

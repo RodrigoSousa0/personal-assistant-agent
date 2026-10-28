@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass, replace
@@ -29,17 +28,13 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
+from pa.ingest.triage_fit import REPAIR_INSTRUCTION, SCHEMA, estimate_tokens
 from pa.ingest.triage_prompt import SYSTEM_PROMPT, message_line, render_user_prompt
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, due_window, resolve_time
 
 logger = logging.getLogger(__name__)
 # A bill or a deadline falls due at the end of its day; a meeting or a trip on a date does not.
 _DEADLINE_KINDS = frozenset({ObligationKind.DEADLINE, ObligationKind.BILL})
-REPAIR_INSTRUCTION = (
-    "\nThe previous answer did not match the schema. "
-    "Return a valid JSON answer matching the schema."
-)
-_SCHEMA = json.dumps(TriageExtraction.model_json_schema(), ensure_ascii=False, sort_keys=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,22 +92,11 @@ def build_triage_context(
                 found.append(TriageMessage(event, body, event.author_handle in owner_handles))
         return tuple(found)
 
-    previous = [
-        w
-        for w in WindowRepository(store.db).list_windows(ctx, WindowState.CLOSED)
-        if w.connection_id == window.connection_id
-        and w.resource_id == window.resource_id
-        and w.opened_at < window.opened_at
-    ]
-    earlier = messages(previous[-1])[-10:] if previous else ()
+    previous = WindowRepository(store.db).previous_closed_window(ctx, window)
+    earlier = messages(previous)[-10:] if previous is not None else ()
     while sum(len(m.body.encode("utf-8")) for m in earlier) > 4096:
         earlier = earlier[1:]
     return TriageContext(window, messages(window), earlier)
-
-
-def estimate_tokens(text: str) -> int:
-    """Conservative byte estimate plus framing; deliberately not tokenizer accuracy."""
-    return len(text.encode("utf-8")) + 256
 
 
 def render_and_estimate(context: TriageContext, *, repair: bool = False) -> tuple[str, int]:
@@ -120,7 +104,7 @@ def render_and_estimate(context: TriageContext, *, repair: bool = False) -> tupl
     prompt = render_user_prompt([m.line for m in context.earlier], [m.line for m in context.new])
     if repair:
         prompt += REPAIR_INSTRUCTION
-    return prompt, estimate_tokens(SYSTEM_PROMPT + prompt + _SCHEMA)
+    return prompt, estimate_tokens(SYSTEM_PROMPT + prompt + SCHEMA)
 
 
 def fit_context(context: TriageContext, *, repair: bool = False) -> tuple[TriageContext, str, int]:
@@ -131,7 +115,9 @@ def fit_context(context: TriageContext, *, repair: bool = False) -> tuple[Triage
         if estimate <= TRIAGE_BUDGET.input_limit:
             return context, prompt, estimate
         if not context.earlier:
-            raise PaError(ErrorCategory.INVALID_INPUT, "triage context exceeds input budget")
+            # One message too large to read alone: nothing left to drop, and splitting a
+            # message would change what it says. A budget failure, not a malformed input.
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "triage context exceeds input budget")
         context = replace(context, earlier=context.earlier[1:])
 
 

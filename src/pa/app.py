@@ -73,6 +73,12 @@ from pa.ops.doctor import (
     run_checks,
 )
 from pa.ops.fixture import fixture_replay_lock
+from pa.ops.onboard import (
+    add_onboard_subcommand,
+    default_run,
+    earlier_next_action,
+    first_run_gate,
+)
 from pa.ops.onboarding import (
     ProductionLinker,
     add_onboarding_subcommands,
@@ -125,13 +131,18 @@ WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pa", description="Personal Assistant Agent")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")  # bare `pa` guides, see main()
 
     doctor = commands.add_parser("doctor", help="check the local development environment")
     doctor.add_argument(
         "--load",
         action="store_true",
         help="load the agent model and check its running context and GPU placement",
+    )
+    doctor.add_argument(
+        "--fix",
+        action="store_true",
+        help="rebuild a drifted full-text index (refused while pa run is active)",
     )
 
     probe = commands.add_parser("probe", help="measure the runtime or local model (gate G0)")
@@ -243,6 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_owner_subcommands(commands)
     add_telegram_subcommands(commands)
     add_onboarding_subcommands(commands)
+    add_onboard_subcommand(commands)
     add_workflow_subcommands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
@@ -791,7 +803,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{RUN_ACTIVE_MESSAGE}; stop it first, then consent")
             return 1
         return run_google_command(args, print)
+    if args.command == "onboard":
+        # Reads its own settings (the `.env` it may be about to create), so it comes first.
+        return default_run(args.section, args.non_interactive)
     settings = Settings()
+    gate = first_run_gate(args, settings, print)
+    if gate is not None:
+        return gate
+    if args.command is None:
+        build_parser().print_help()
+        return 0
     if args.command in ("setup", "connect"):
         return run_onboarding_command(args, settings, print)
     if args.command == "run":
@@ -800,7 +821,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_sync_now(args, settings)
     if args.command == "telegram":
         return run_telegram_command(
-            args, print, TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode)
+            args,
+            print,
+            TelegramEnvironment(
+                data_dir=settings.data_dir,
+                mode=settings.mode,
+                default_owner=settings.run_owner,
+                earlier_next=lambda: earlier_next_action(settings),
+            ),
         )
     if args.command == "backup":
         from pa.ops.backup import run_backup_command
@@ -821,7 +849,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return run_live_probe_command(args.name, args.out, settings.data_dir / "probes", print)
     if args.command == "doctor":
-        checks = run_checks(settings, load=args.load)
+        checks = run_checks(settings, load=args.load, fix=args.fix)
         print(format_report(checks))
         return 1 if has_failures(checks) else 0
     if args.command == "probe":
