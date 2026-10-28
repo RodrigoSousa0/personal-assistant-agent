@@ -82,7 +82,9 @@ intend to keep; never restore a backup that predates an erasure (plan 24.7).
   validation and activation; `frozen` (promotion, pilot, final runs) denies every catalog write;
   `paused` stores lessons but neither reviews nor activates. `disable` is allowed from an owner
   channel in `paused` or missing policy.
-- Action-bearing procedures cannot be activated in this slice (they fail closed).
+- Action-bearing procedures are activated only by the owner's own consent from an owner
+  channel (`/skills enable`, D4.15: see "Chat tools and skills"); a learned or imported
+  procedure still fails closed.
 - Episodes pin exact versions; an activation affects later episodes only. Known limitation: an
   episode that pinned nothing is remembered only in process memory (a schema follow-up).
 - `LearningService.reconcile_feedback(ctx)` records lessons a crashed feedback hook missed.
@@ -1793,8 +1795,9 @@ and 120 s, shared with the answer if the message turns out to be a question).
   `ActionService.propose` with an intent key naming the message and the ETag. The reply is the
   approval request with its `/approve` line. The conversation log keeps the reply without the
   nonce (the nonce is shown once; a repeat of the same message says it is already prepared and
-  how to `/deny` it). There is no capability to create an event, to message anyone or to pay, so
-  those requests are answered "I can't do that from chat yet".
+  how to `/deny` it). Creating an event is a chat tool since D4.15 (see "Chat tools and
+  skills"); there is no capability to message anyone or to pay, so those requests are
+  answered "I can't do that from chat yet".
 - **Labels are checked against the owner's words.** The model's `decision`, `ordinal` and
   intent are not trusted on their own: accept or dismiss needs an accept or dismiss word that
   agrees (not negated, no opposite one), an ordinal is kept only if the message says that number,
@@ -1813,6 +1816,134 @@ and 120 s, shared with the answer if the message turns out to be a question).
   creation key, the compare-and-set and the proposal's intent key make that harmless, but the
   second reply says "already" (and a move's nonce is not shown again; `/deny` and ask again). The
   classifier's word gate is a fixed list in `agents/intent.py`; a request without one of its words
-  is treated as a question. `/snooze` and creating calendar events are not built. The 10-phrase
+  is treated as a question. `/snooze` is not built. The 10-phrase
   accuracy test (`tests/local/test_intent_local.py`) must be run on the laptop; its confusion
   table prints with `-s`.
+
+
+## Chat tools and skills: calendar changes from the chat (D4.15; AD-28)
+
+The owner can ask John AI in plain words to add or move a calendar event, look at a day, list
+tasks or note a flight search. Each of these is a **tool** (a typed handler in code) with one
+built-in **skill** (a `SKILL.md` file) that teaches the local model how to fill the tool's text
+slots. The model never holds a tool, a secret or a permission; see AD-28 for the reasoning.
+
+### The tools
+
+| Skill (= tool name) | Kind | The model fills | Code resolves |
+|---|---|---|---|
+| `calendar-create-event` | effect | `title`, `when_text`, `duration_text` | the time (D4.10, from the message's own timestamp and zone), the calendar (`primary`), the connection, the event ID, the preview |
+| `calendar-move-event` | effect | `when_text`, `old_when_text`, `day_text`, `target_text` | the event (from the stored calendar projection), its ETag, the new window |
+| `agenda-lookup` | read | `day_text` | the day, the owner's own events |
+| `task-list` | read | nothing | the same list `/tasks` shows |
+| `flight-search` | read (records a task) | `destination_text`, `when_text` | an owner-authored task (kind `other`) |
+
+An *effect* tool ends as an `ActionProposal` (preview, exact one-use `/approve` line, atomic
+dispatch, read-back receipt); a *read* tool answers and creates no action. `flight-search` only
+records the task: the D6.7 preparation picks up tasks that have a linked source window and a
+triage job, which an owner-authored task has not, so nothing is searched, booked or paid. The reply
+says so.
+
+### What happens to one message
+
+1. **Word gate (no model).** The message is classified only if it holds an action word of D4.12
+   or a cue word of a skill that is *on*. A skill that is off costs nothing.
+2. **Call 1: the intent classifier, now also the skill selector.** The same single call that
+   labels a task command (`create_task`, `decide_task`, ...) also sees the active skills as one
+   line each (`name: summary`) inside a `<skills-data>` fence and may answer `tool_request` with
+   one `skill` name. A task command is therefore still exactly **one** call. A name that is not
+   among the skills offered for this message changes nothing (one clarifying question).
+   `calendar_change` ("move my 3pm to 4pm") is routed to `calendar-move-event` when chat tools
+   are wired; if that skill is off, John AI says it is off and points to `/skills`.
+3. **Call 2: the slot call (only for a tool request).** The role `tool_slots` (prompt version
+   `tool-slots-v1`, thinking off, no tools, 256 output tokens, one request, no repair) sees the
+   skill's procedure in a `<procedure-data>` fence and the owner's message in an
+   `<owner-message-data>` fence, and returns the tool's slots as typed JSON. A tool request is
+   therefore exactly **two** calls of the episode's eight.
+4. **Code.** Every phrase must appear verbatim in the owner's message (otherwise it is dropped);
+   times are resolved by `resolve_time` anchored at the message's own sent time, and a repeated
+   or skipped wall hour (25 October 2026) is a question; the calendar, connection and event ID
+   come from trusted state; the proposal is built and stored. The reply is the preview, the exact
+   `/approve` line and a sentence saying that a changed request is a new message.
+5. Both prompts are counted before the call (at most 6,144 input tokens) and the role cards are in
+   `agents/roles.py`.
+
+### Skills are data; the owner switches them on
+
+- The five files live in `src/pa/skills/builtin/<name>/SKILL.md`, written in the strict subset the
+  skill reader accepts (six front-matter keys, plain prose, English and Portuguese examples). Every
+  file has `family: chat-tools` and `preconditions: tentative=true,false` (the format has no
+  "no preconditions" form; this one is satisfied by every message).
+- A skill is tied to its tool **by name, in code** (`agents/chat_slots.py`). A file whose name is
+  not a tool, or whose family differs, is refused; a skill can never add a tool, a slot or a
+  capability. Validation (`skills/chat.py`) calls no model: plain prose, the name is a tool, every
+  slot is named in the body, the manifest names the tool's capability and no other, the body fits.
+- `/skills` (Telegram), `john skills` and `john`'s `/skills` list the skills; `/skills enable
+  <name>` stores, validates and activates the shipped version; `/skills disable <name>` switches
+  it off. Names are lowercase words joined by hyphens or the command is refused. Activating an
+  *effect* skill is the owner's consent: the registry accepts it only from an owner channel
+  (Telegram owner chat, the CLI, fixture mode) with `owner_consent=True`; the worker, the learning
+  path and an imported blueprint can never activate one.
+- The first `/skills enable` on a database with no learning policy also sets the policy to
+  `development` with automatic activation of non-effect skills **off** (the registry needs a policy
+  row to activate anything). A `paused` or `frozen` policy refuses `/skills enable`.
+- A newer shipped version (after an upgrade) shows as "a newer version is shipped" in `/skills`;
+  `/skills enable` again moves to it. An episode keeps the version it started with.
+
+### The calendar writer in `pa run`
+
+- In personal mode `pa run` registers one `LiveCalendarAdapter` for `calendar_create_event` and
+  `calendar_move_event`. It decides again on every call from the owner's own state: the stored
+  grant holds a calendar write scope, exactly one **active** Google Calendar connection exists,
+  the keyring's account is the one that connection was made for, and the action row belongs to the
+  owner. Anything missing means nothing is sent (`known_not_sent`), a lookup finds nothing and a
+  read-back is a source failure, never "the event is gone". Fixture mode has no live writer and no
+  chat tools.
+- "Not offered when calendar writes are not configured" is implemented as *offered but blocked*:
+  the skill can be on, but a calendar request without the write consent gets one reply naming
+  `john google consent` before any slot call, and nothing is queued.
+- **Health.** While changes are off for an owner with a connected calendar, `/status` and `john
+  status` show `calendar: changes are off; run john google consent`. `john doctor` has a "calendar
+  changes" check: enabled, needs consent (a warning) or skipped when Google was never consented.
+- The effect migration is `027_calendar_create_capability.sql`: it rebuilds `actions` and
+  `action_receipts` so the capability CHECK admits `calendar_create_event`. Rows, `rowid`
+  positions, triggers and indexes are kept; policy revision 2 expires any action still pending
+  from revision 1.
+
+### Adding a tool and its skill
+
+A new tool is a code change (and a review), never a skill upload:
+
+1. **Slots.** In `agents/chat_slots.py` add a `Record` with short text fields (at most 120
+   characters) and an `ambiguous` flag, and one `_tool(...)` entry in `CHAT_TOOLS`: the id, the
+   skill name, the cue words (folded, English and Portuguese), a one-line summary and, for an
+   effect, its `CapabilityId`.
+2. **Capability (effect tools only).** The integration owner adds the enum member, the policy
+   spec, the preview, the adapter and the receipt verifier, and a migration if a CHECK lists
+   capabilities (see AD-28 for the create). A read tool needs none.
+3. **Handler.** In `channel/chat_tools.py` add the handler: validate each slot against the owner's
+   message, resolve times and targets in code, and either answer or call `ActionService.propose`.
+   Nothing from the model may be an ID, a calendar, a recipient or a URL.
+4. **Skill.** Write `src/pa/skills/builtin/<name>/SKILL.md` with the same name: when it applies
+   and when not, how to fill each slot (copy the owner's words, never compute), what to leave
+   empty and what never to do. Name every slot field in the body (validation checks it) and keep
+   it under 4 KiB.
+5. **Tests.** Add the tool to `tests/integration/test_chat_tools.py` (success, ambiguity, injection
+   and, for an effect, the proposal and the refusal without consent), `test_chat_skills.py`
+   (the file validates and is tied by name) and `tests/unit/test_chat_slots.py`.
+6. **Parity.** The tool goes through the shared `plain_action`, so Telegram and the John AI session
+   get it together; `tests/integration/test_chat_parity.py` compares the two.
+7. **Docs.** A row in the tools table above, the skills table in `docs/setup.md`, and AD-28.
+
+### Limits
+
+- With no skill on, a request such as "add dentist Friday at 3pm" is not taken as a tool request:
+  the classifier (if the word gate lets the message through) sees no skills, and the message is a
+  question or one clarifying question whose text mentions `/skills`.
+- The classifier and slot filler were exercised with a scripted model only; the accuracy of the
+  real local model on tool requests has not been measured (a laptop run of
+  `tests/local/test_intent_local.py` extended with tool phrases is still to do).
+- No live Google Calendar call was made in this slice. The request shapes are proven against
+  `httpx.MockTransport`; the first real create is an owner step.
+- `flight-search` records a task only (see above). There is no capability to delete an event, to
+  invite anyone, to message anyone or to pay.

@@ -122,6 +122,50 @@ documentation lists for the read methods. A grant that already holds `calendar.e
 consent) is accepted as a fallback, so nobody is made to consent again; both count as "calendar
 changes are on". Not verified against a live account: no live Google call is made in this slice.
 
+### 6. Chat tools are skill-driven (owner decision, 28 October 2026)
+
+Rodrigo's instruction: "For the calendar, and other mcps, connections etc. Just create skills for
+the agent to use them, for example an event creation skill." So the unit the owner sees and
+switches is a **skill**, and a tool is what a skill is tied to:
+
+- **Tools in code, skills as data.** `CHAT_TOOLS` (`agents/chat_slots.py`) is the closed list of
+  five tools, each `read` or `effect`. Each has one built-in `SKILL.md`
+  (`src/pa/skills/builtin/<name>/`) that teaches the model when the tool applies and how to fill
+  its text slots, in English and Portuguese. The skill is tied to its tool **by name, in code**:
+  a file with another name or family is refused when it is read, and a skill never adds a tool, a
+  slot, a capability, a calendar or a permission (AD-9, AD-12, AD-18, AD-21, H-3). The model never
+  sees a tool as something it can call.
+- **Selection and slots, two calls.** The D4.12 intent classifier's single first call also sees
+  the owner's *active* skills (one `name: summary` line each, inside a fenced data block) and may
+  answer `tool_request` with one skill name; a name not offered for this message changes nothing.
+  The second call (role `tool_slots`) gets that skill's procedure and the owner's message and
+  returns only the slots as typed JSON. A task command stays one call; a tool request is two. The
+  classifier and the selector therefore share the first call rather than adding a third.
+- **Code owns every value.** The slot phrases must occur verbatim in the owner's message; time is
+  `resolve_time` anchored at the message's own timestamp; the calendar (`primary`), connection,
+  event, ETag and event ID come from trusted state. An effect tool becomes an awaiting-approval
+  `ActionProposal` and nothing else.
+- **Activation is the owner's consent.** `/skills enable <name>` (Telegram, `john skills`, the
+  session) stores the shipped version, validates it with no model, and activates it through the
+  skill registry. The registry accepts an effect-bearing activation (`required_capabilities`
+  names the tool's capability) only with `owner_consent=True` from an owner channel (the owner
+  chat, the CLI, fixture mode); the worker, the learning path and an imported blueprint never get
+  it. Imported skills stay unactivatable. The first `/skills enable` on a database with no learning
+  policy sets `development` with automatic activation of non-effect skills off, because the
+  registry activates nothing without a policy row; a `paused` or `frozen` policy refuses it.
+- **Offered but blocked.** A calendar skill can be on while calendar writes are not allowed
+  (no write scope, account changed, no connection). The request then gets one reply (naming `john
+  google consent`, or saying no calendar is connected) before any slot call, and nothing is queued.
+- **Shipped format.** The strict reader has no "no preconditions" form, so every shipped skill
+  carries `preconditions: tentative=true,false`, which every message satisfies. Validation (suite
+  `builtin-chat`) is text checks only: plain prose, the name is a tool, every slot is named, the
+  manifest's capability equals the tool's, the body fits the prompt.
+- **Adding a tool** is a reviewed code change plus a skill file; the recipe is in
+  `docs/operations.md` ("Adding a tool and its skill").
+- **Honest limit: `flight-search`.** D6.7 preparation builds its handoff from a linked source
+  window and a triage job, which an owner-authored task does not have, so the tool only records the
+  task and the reply says nothing was searched, booked or paid.
+
 ## What stays forbidden
 
 - No payment, generic send, generic HTTP, browser-eval or shell capability. No model-chosen URL,
@@ -142,24 +186,48 @@ changes are on". Not verified against a live account: no live Google call is mad
   capability and nothing else changed: rows keep their values and `rowid` positions, the seven
   child tables get their rows back (they are emptied and refilled, not dropped), and every
   trigger and index is recreated as it was (`tests/integration/test_migration_027.py`).
-- **Wiring** (phase 2, after D4.12 and D11.2): build the adapters for both calendar capabilities
-  in `app.py` from the consented connection when the write scope is granted; the chat tools in
-  the classifier and router; the same behaviour from Telegram, the `john` session and
-  `john <verb>`.
+- **Wiring** (phase 2): `pa.app._runtime_parts` registers one `LiveCalendarAdapter`
+  (`calendar_write.py`) for both calendar capabilities in personal mode. It builds the writer
+  lazily on each call from the owner's state: a stored grant with a write scope, exactly one active
+  calendar connection, the keyring account equal to that connection's verified principal
+  (`principal=`), `calendar_id` `primary` (the id the calendar sync uses). Missing any of them it
+  sends nothing. Fixture mode has no live writer and no chat tools. The chat tools reach the owner
+  through `plain_action`, so Telegram and the John AI session behave alike
+  (`tests/integration/test_chat_parity.py`); `/skills` is in the router, the local channel and
+  `john skills`.
+- **Health.** `GoogleCalendarWriter.health()` shows as one standing status line while changes are
+  off for a connected calendar, and `john doctor` has a "calendar changes" check.
 - **Reconciliation after a restart** needs the stored payload of an action by ID. The writer
-  takes a `payload_of(action_id)` seam; the wiring passes one that reads the action store with the
-  owner ID and the action ID, both taken from the trusted context and never from the correlation
-  string alone.
+  takes a `payload_of(action_id)` seam; the adapter passes one that reads the action store with the
+  owner ID of the runtime (never the correlation string), so another owner's action ID finds
+  nothing (`tests/integration/test_calendar_live_adapter.py`).
 - **A corrected request is a new message.** The create's intent key is the owner message identity,
   so redelivery of the same message prepares nothing new, and an edited or repeated request
-  needs a new message. The reply that carries the preview says so.
+  needs a new message. The reply that carries the preview says so ("To change anything, send a new
+  message").
+- **Model accuracy is unmeasured.** The classifier and slot filler ran against a scripted model
+  only. The prompt versions are `intent-v2` and `tool-slots-v1`; the laptop accuracy run is still
+  to do.
 - **Evaluation** has no scenario that creates an event, so the runner has no adapter for the new
   capability; a create row would never be dispatched there and the allowed-effect check would
   flag it.
 
 ## Code and tests
 
-- Code: `src/pa/core/models.py` (one enum member),
+- Phase 2 code: `src/pa/agents/chat_slots.py`, `src/pa/agents/tool_slots.py`,
+  `src/pa/agents/intent.py`, `src/pa/agents/roles.py`, `src/pa/skills/chat.py`,
+  `src/pa/skills/builtin/*/SKILL.md`, `src/pa/skills/registry.py` (`owner_consent`),
+  `src/pa/channel/chat_tools.py`, `src/pa/channel/plain_action.py`,
+  `src/pa/channel/nl_actions.py`, `src/pa/channel/owner_router.py`,
+  `src/pa/channel/inbound.py`, `src/pa/cli/*` (the `skills` verb), `src/pa/ops/runtime.py`
+  (`ChatWiring`, `calendar_health`), `src/pa/ops/doctor.py`, `src/pa/ops/onboard.py` (section
+  `skills`), `src/pa/app.py`.
+- Phase 2 tests: `tests/integration/test_chat_tools.py`, `test_chat_skills.py`,
+  `test_chat_runtime.py`, `test_chat_parity.py`, `test_calendar_live_adapter.py`,
+  `test_calendar_health.py`, `test_onboard_skills.py`, `test_command_parity.py`,
+  `tests/unit/test_chat_slots.py`, `tests/unit/test_owner_router.py`,
+  `tests/unit/test_role_cards.py`.
+- Phase 1 code: `src/pa/core/models.py` (one enum member),
   `src/pa/db/migrations/027_calendar_create_capability.sql`, `src/pa/actions/policy.py`,
   `src/pa/actions/calendar_events.py`, `src/pa/actions/adapters.py` (create on `FakeCalendar`,
   `provider_content_hash`), `src/pa/actions/receipts.py`, `src/pa/channel/previews.py`,

@@ -728,8 +728,8 @@ def _runtime_parts(
             await google.aclose()
 
     def prepare(store: Store) -> PrepareDeps:
-        # No planner: personal mode has no calendar write adapter yet, so a preparation is
-        # stored and announced but proposes no effect. A planner is added with its adapter.
+        # No planner yet: a preparation is stored and announced but proposes no effect on its
+        # own. The calendar adapter exists (D4.15) and serves what the owner asks for in chat.
         return PrepareDeps(agent_model())
 
     parts = RuntimeParts(
