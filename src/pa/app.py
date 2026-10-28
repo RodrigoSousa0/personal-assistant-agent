@@ -78,6 +78,7 @@ from pa.db.windows import WindowRepository
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
 from pa.memory.dense import DenseIndex, Embedder, OllamaEmbedder
+from pa.memory.memory_index import MemoryIndex
 from pa.memory.retrieval import EvidenceRetriever
 from pa.obligations.service import ObligationService
 from pa.ops.config import RetrievalProfile, Settings
@@ -127,6 +128,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pydantic_ai.models.ollama import OllamaModel
 
     from pa.agents.ask import AskService, Retriever
+    from pa.agents.ask_memory import AskRetrieval
     from pa.agents.llm import build_agent_model
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.triage_job import process_triage_jobs
@@ -150,6 +152,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "OllamaModel": ("pydantic_ai.models.ollama", "OllamaModel"),
     "AskService": ("pa.agents.ask", "AskService"),
     "Retriever": ("pa.agents.ask", "Retriever"),
+    "AskRetrieval": ("pa.agents.ask_memory", "AskRetrieval"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
@@ -700,14 +703,26 @@ def _runtime_parts(
         lexical = EvidenceRetriever(store)
         retriever: Retriever = lexical
         shared = index(store)
+        hybrid: HybridEvidenceRetriever | None = None
         if shared is not None and shared.dense is not None:
-            retriever = HybridEvidenceRetriever(store, shared, lexical)
+            hybrid = HybridEvidenceRetriever(store, shared, lexical)
+            retriever = hybrid
         ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         log, profile = conversation_services(
             store, ctx, clock, telegram_connection_id(binding.bot_id)
         )
+        retrieval: AskRetrieval | None = None
+        if shared is not None and hybrid is not None:
+            # Typed memory and messages with their neighbours, from the same hybrid index (the
+            # lexical profile keeps the exact reads it always had).
+            retrieval = AskRetrieval(
+                store,
+                clock,
+                memory=MemoryIndex(store, shared, clock, owner_entity=profile.owner_entity),
+                messages=hybrid,
+            )
         return AskDeps(
-            service=AskService(store, clock, model, retriever=retriever),
+            service=AskService(store, clock, model, retriever=retriever, retrieval=retrieval),
             model=model,
             log=log,
             profile=profile,

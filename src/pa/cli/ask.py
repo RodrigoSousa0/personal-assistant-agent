@@ -39,10 +39,8 @@ from pathlib import Path
 
 from pa.agents.ask import (
     OwnerFact,
-    ProfileLine,
     extract_owner_facts,
     owner_statements,
-    render_reply,
 )
 from pa.agents.ask_text import (
     MAX_QUESTION_CHARS,
@@ -62,17 +60,10 @@ from pa.core.ids import ConnectionId, EpisodeId, new_id
 from pa.core.models import EpisodeBudget, TrustedContext
 from pa.core.results import PaError
 from pa.memory.conversation import CLI_CHAT_ID, Exchange, Turn
+from pa.ops.ask_compose import ASK_RECENT_TURNS, answer_question
 from pa.ops.backup import instance_lock
 from pa.ops.run_status import lock_is_held
-from pa.ops.runtime import (
-    ASK_PROFILE_LINES,
-    ASK_RECENT_TURNS,
-    ASK_RELATED_TURNS,
-    AskDeps,
-    _chat_turns,
-    _dedupe,
-    _plan,
-)
+from pa.ops.runtime import AskDeps
 
 __all__ = ["CLI_CHAT_ID", "RUNNING_LINE", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
 
@@ -249,32 +240,24 @@ class CliAsk:
         episode: EpisodeBudget,
         stored: list[Turn],
     ) -> _Composed:
-        deps, ctx = self._deps, self._ctx
-        recent = () if session is None else deps.log.recent(ctx, session, ASK_RECENT_TURNS)
-        related = deps.log.related(
-            ctx, text, ASK_RELATED_TURNS, exclude=frozenset(e.owner.seq for e in recent)
-        )
-        profile = [
-            ProfileLine(entry.text, f"event:{entry.event_id}")
-            for entry in deps.profile.entries(ctx, max_lines=ASK_PROFILE_LINES)
-        ]
-        reply = await deps.service.ask(
-            ctx,
+        answered = await answer_question(
+            self._deps,
+            self._ctx,
             text,
             sent_at=now,
-            recent_turns=_chat_turns(deps.log, ctx, recent),
-            related_turns=_chat_turns(deps.log, ctx, related),
-            profile_lines=profile,
+            session_id=session,
+            before_seq=None,
+            question_event=stored[0].event_id if stored else None,
             episode=episode,
+            blocking=_inline,
         )
-        rendered = render_reply(reply, minimal=deps.minimal_replies)
-        composed = _Composed(rendered, rendered, _dedupe(reply.cited_refs), _plan(reply))
+        composed = _Composed(answered.text, answered.text, answered.cited, answered.plan)
         if stored:  # the facts path stored the question; it only needs its reply
             self._reply_to(stored[0], composed.text, composed.cited, composed.plan)
-            kept = self._live(composed, stored[0], reply.language)
+            kept = self._live(composed, stored[0], answered.reply.language)
             stored.clear()
             return kept
-        return self._store(message_id, text, now, composed, reply.language)
+        return self._store(message_id, text, now, composed, answered.reply.language)
 
     # --- storing ----------------------------------------------------------------------------
 

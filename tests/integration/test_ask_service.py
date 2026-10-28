@@ -704,7 +704,7 @@ async def test_messages_come_from_the_retrieval_that_is_passed_in(w: World) -> N
 
     assert with_retriever.outcome is AskOutcome.ANSWERED
     assert with_retriever.cited_refs == ("event:evt_msg_xmas",)
-    assert "received Tue 20 Oct 2026" in line(script.prompts[0], "E1")
+    assert "sent Tue 20 Oct 2026" in line(script.prompts[0], "E1")
     assert without.outcome is AskOutcome.ABSTAINED  # no retrieval wired: nothing to cite
 
 

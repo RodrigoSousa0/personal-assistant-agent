@@ -84,8 +84,9 @@ def test_a_fact_an_obligation_and_a_profile_line_arrive_as_typed_evidence(w: Mem
     by_ref = {i.ref: i for i in memory_for(w, "dentist")}
     assert by_ref[f"fact:{fact}"].kind is EvidenceKind.FACT
     assert by_ref[f"fact:{fact}"].line == ('fact | "Dentist Silva" | location: "Rua Synthetic 12"')
-    assert by_ref["profile:people"].kind is EvidenceKind.STATEMENT
-    assert by_ref["profile:people"].line == 'you told me | people: "dentist=Dr Costa"'
+    (statement,) = [i for i in by_ref.values() if i.kind is EvidenceKind.STATEMENT]
+    assert statement.ref.startswith("fact:") and statement.also  # the head fact, and its source
+    assert statement.line == 'you told me | people: "dentist=Dr Costa"'
 
     tasks = {i.ref: i for i in memory_for(w, "book flights")}
     assert tasks[f"obligation:{obligation}"].kind is EvidenceKind.TASK

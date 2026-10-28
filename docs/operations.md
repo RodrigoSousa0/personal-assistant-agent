@@ -1606,10 +1606,46 @@ scripted console) prove it; it has not been run against Telegram.
   slots, the slots the question points at (at most eight slots in all), read through the same
   `FactService` query and support checks. `NextStepService` passes it for the hybrid profile; until
   the index step calls `sync`, nothing is added.
-- **Left to wire** (other slices own the files): `AskService` should take an `AskRetrieval` and call
-  `memory_items` and `message_items` (see the traceability entry for D4.14), `/why` and
-  `ConversationLog.live_cited` should know the `profile:` reference, and the supervisor's index step
-  should call `MemoryIndex.sync` after `index_missing_personal`.
+- **Wired (D4.14c).**
+  - **Ask John AI.** `AskService` takes an `AskRetrieval` when the hybrid profile is on (`app.py`
+    builds it from the shared index; the lexical profile keeps the exact reads it always had).
+    For a question that names no calendar or task route, `_evidence` adds typed memory
+    (`memory_items`, falling back to the slot-name match while the memory index is still empty)
+    and messages (`message_items`, with neighbours, flags and the day range).
+  - **Day range.** The range is the question's day when that day has begun (a message cannot have
+    been sent in the future, so "next Friday" is a day a message talks about, not one it was sent
+    on), or the past day `resolve_past_days` reads ("last Tuesday"); a reader that fails means no
+    day. If nothing was sent in the range the search is repeated without it and the prompt says
+    "No message was sent <days>; the closest matches follow."
+  - **Prompt budget.** The whole prompt is still counted before the call, so an over-budget
+    request is refused without one.
+  - **One compose path.** `pa.ops.ask_compose.answer_question` reads the conversation context
+    and calls the service; the supervisor's ask step and the `john` session both call it, so the
+    terminal and Telegram answers use the same memory retrieval. The question's own event is
+    passed as `exclude_events`.
+  - **Message lines.** A message line now reads `sent <time it gives for itself>` (its anchor);
+    `received <ingestion time>` only when the anchor has no usable instant. This includes the
+    lexical profile's route (an intended change: the same words on every route).
+  - **Citations (review B1).** A profile line is cited by the head fact that states it
+    (`fact:<id>`), never by its section: the profile is one fact per section, replaced by each new
+    statement, and a section citation stayed alive while an older version existed. Every memory
+    item also carries the source events it rests on, and the stored reply cites those too
+    (`AskReply.stored_refs`), so the scrub triggers of migration 025 (erasure of the event or the
+    fact, retraction of the event, redaction of the obligation) clear the stored reply and the
+    queued copy. `ConversationLog.live_cited` accepts a `fact:` only while it is an asserted,
+    un-erased head (not the target of a supersession). A model-written `profile:` reference is
+    still refused like the other typed references. `/why` accepts obligation IDs only.
+  - **Absence and thin days (review S2).** "No message was sent <days>" appears only when the search
+    ran to a complete index status; an incomplete index, a stale revision or an error says "None
+    found among messages sent <days>". For a window that contains the moment of the question
+    ("today", "this week") with fewer than half the message slots filled, the rest are the best
+    hits from before the window, each labelled "sent before <window>".
+  - **Flags** now also appear on fact, obligation and profile lines, taken from the events they
+    rest on (owner-authored events are never flagged).
+  - **Index step.** `Supervisor._index_pass` keeps the memory index in step
+    (`MemoryIndex.sync`) after the chunking, only when the owner's context epoch moved since the
+    last sync, with the owner's own entity so the profile subject check holds; a failure is logged
+    (category only) and tried again, never raised. `NextStepService` gets the owner entity too.
 
 ## Ask John: free-text questions in the control chat (D4.11)
 

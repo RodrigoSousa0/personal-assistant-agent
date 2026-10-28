@@ -493,7 +493,8 @@ class MemoryIndex:
         self, ctx: TrustedContext, assertion: FactAssertion, hit: ChunkHit, score: float
     ) -> MemoryRecord | None:
         """The one stated line the hit points at, if its value is still quotable from a source
-        that supports the section (the rule `OwnerProfile` applies), as `profile:<section>`."""
+        that supports the section (the rule `OwnerProfile` applies). The record's reference
+        is the head fact's (`fact:<id>`); the section is its label."""
         lines = _profile_lines(str(assertion.value))
         if not 0 <= hit.ordinal < len(lines) or not self._owner_stated(
             ctx, assertion.authority, assertion.subject_id, assertion.evidence
@@ -515,7 +516,9 @@ class MemoryIndex:
         section = assertion.predicate.removeprefix(PROFILE_PREDICATE_PREFIX)
         return MemoryRecord(
             kind=MemoryKind.PROFILE,
-            ref=f"profile:{section}",
+            # Cited by the head fact that states it, which the erasure triggers know by identity;
+            # the section is only the label.
+            ref=f"fact:{assertion.fact_id}",
             label=section,
             text=text,
             score=score,

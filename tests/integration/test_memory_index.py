@@ -140,8 +140,9 @@ def test_the_owner_profile_is_found_as_a_typed_profile_record(w: MemWorld) -> No
 
     found = find(w, "who looks after my teeth?", valid_at=w.chat.clock.now())
 
-    assert [r.ref for r in found] == ["profile:people"]
-    assert found[0].kind is MemoryKind.PROFILE
+    assert len(found) == 1 and found[0].kind is MemoryKind.PROFILE
+    assert found[0].ref.startswith("fact:")  # cited by the head fact that states the section
+    assert found[0].label == "people"
     assert found[0].lines[0] == "dentist=Dr Costa"
     assert found[0].supports == (turn.event_id,)
 
