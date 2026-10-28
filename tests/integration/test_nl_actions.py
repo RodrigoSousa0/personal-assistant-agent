@@ -757,7 +757,7 @@ def test_only_the_owners_own_events_are_ever_matched(rig: Rig) -> None:
     assert count(rig.w.store, "actions") == 0
 
 
-def test_a_cancelled_or_all_day_event_is_not_a_target(rig: Rig) -> None:
+def test_a_cancelled_event_is_not_a_target(rig: Rig) -> None:
     meeting(
         rig,
         "gone",
