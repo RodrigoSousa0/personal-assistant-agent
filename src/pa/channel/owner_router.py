@@ -2,8 +2,8 @@
 
 Inputs are an `InboundMessage` (transport facts) and an `OwnerChannelConfig` from trusted runtime
 configuration. The result is an `OwnerCommand`, an `ObligationDecision` (`/accept` and `/dismiss`
-of an invited obligation), `SourceContent`, or a raised `PaError` (`AMBIGUOUS`,
-`PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
+of an invited obligation, `/done` of an active one), `SourceContent`, or a raised `PaError`
+(`AMBIGUOUS`, `PERMISSION_DENIED`, `INVALID_INPUT`). The command grammar is matched against the
 whole text, so a command embedded in a longer message, quoted, forwarded or edited text never
 becomes one. Rejection messages never echo the message text.
 
@@ -64,14 +64,17 @@ _GRAMMAR: tuple[tuple[OwnerCommandKind, re.Pattern[str]], ...] = (
 class ObligationDecisionKind(StrEnum):
     ACCEPT = "accept"
     DISMISS = "dismiss"
+    COMPLETE = "done"
 
 
-# `/accept` and `/dismiss` act on an obligation the owner was only invited to. They have their own
-# grammar and result type because `OwnerCommandKind` is a shared core enum; every router rule
-# (owner handle, control chat, no forward or quote, no replay) applies before either is matched.
+# `/accept` and `/dismiss` act on an obligation the owner was only invited to, and `/done` finishes
+# one that is already theirs (D4.12). They have their own grammar and result type because
+# `OwnerCommandKind` is a shared core enum; every router rule (owner handle, control chat, no
+# forward or quote, no replay) applies before any of them is matched.
 _DECISION_GRAMMAR: tuple[tuple[ObligationDecisionKind, re.Pattern[str]], ...] = (
     (ObligationDecisionKind.ACCEPT, re.compile(rf"/accept (?P<obligation_id>{_ID})")),
     (ObligationDecisionKind.DISMISS, re.compile(rf"/dismiss (?P<obligation_id>{_ID})")),
+    (ObligationDecisionKind.COMPLETE, re.compile(rf"/done (?P<obligation_id>{_ID})")),
 )
 
 # `/help` takes no argument and changes nothing, so it is answered with fixed text by the loop and
@@ -141,8 +144,9 @@ class OwnerChannelConfig:
 
 @dataclass(frozen=True, slots=True)
 class ObligationDecision:
-    """The owner's `/accept` or `/dismiss` of one obligation, built only by the router from
-    transport facts. The obligation ID is the only thing the text supplies."""
+    """The owner's `/accept`, `/dismiss` or `/done` of one obligation, built from transport
+    facts: by the router for a command, or by the plain-language actions (D4.12) for an ID that
+    code resolved from the owner's own message. The ID is the only thing the text supplies."""
 
     owner_id: OwnerId
     kind: ObligationDecisionKind
