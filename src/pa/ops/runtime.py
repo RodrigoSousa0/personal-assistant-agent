@@ -132,6 +132,7 @@ from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 from pa.workflows.memory import ObservationCache, ObservationTtls, WorkflowMemory
+from pa.workflows.research import FlightResearch, ResearchServices
 from pa.workflows.store import WorkflowStore
 
 __all__ = [
@@ -621,6 +622,7 @@ class Supervisor:
         self._triage: TriageDeps | None = None
         self._index: ChunkIndex | None = None
         self._prepare: PrepareDeps | None = None
+        self._research: FlightResearch | None = None  # the ladder, bound to this store (D5.6f)
         self._prepare_state = PrepareState()
         self._memory_epoch: int | None = None  # the context epoch the memory index matches
         self._prepare_failures = 0
@@ -733,6 +735,7 @@ class Supervisor:
                     retrieval_profile=self._settings.retrieval_profile,
                     chunks=self._index,
                 )
+            self._bind_research(store)
         if self._parts.ask is not None:
             self._ask = self._parts.ask(store)
         if self._parts.owner_channel is not None:
@@ -746,6 +749,31 @@ class Supervisor:
                 stack.callback(self._channel.close)
         self.health.set_state("running")
         log_activity("run", "started")
+
+    def _bind_research(self, store: Store) -> None:
+        """Build the flight research over this process's store, index and cache, and index the
+        owner's approved workflows again (a forget erases the workflow index; the workflows stay
+        in the store, so this is how the replay rung finds them after one). One short pass at
+        start-up, before any loop runs; a fault is logged by class and never stops the start."""
+        setup = None if self._prepare is None else self._prepare.research
+        if setup is None:
+            return
+        workflows = WorkflowStore(store, self._clock)
+        self._research = setup.build(
+            ResearchServices(
+                store=store,
+                clock=self._clock,
+                workflows=workflows,
+                memory=self.workflow_memory(workflows),
+                observations=self.observation_cache(),
+                blocking=self._parts.blocking,
+            )
+        )
+        try:
+            self._research.sync_workflow_index(self._ctx)
+        except Exception as exc:
+            kind = exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+            _LOG.warning("the workflow index was not rebuilt (%s)", kind)
 
     # --- serve and stop ---------------------------------------------------------------------
 
@@ -1167,6 +1195,7 @@ class Supervisor:
                 self._prepare_state,
                 blocking=self._parts.blocking,
                 model_lock=self.model_lock,
+                research=self._research,
             )
         if report.failed:
             # Terminal for that revision and recorded as a typed run; shown, not retried.

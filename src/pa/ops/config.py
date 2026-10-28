@@ -198,6 +198,14 @@ class Settings(BaseSettings):
         description="Hours observed opening hours are served again.",
     )
 
+    home_airport: str | None = Field(
+        default=None,
+        pattern=r"^[A-Z]{3}$",
+        description="The owner's own departure airport (three letters, for example BRU): the "
+        "one thing a flight search needs that the owner's words do not give (D5.6f). Unset, a "
+        "flight request is noted but no search is built.",
+    )
+
     @field_validator("ollama_url")
     @classmethod
     def _normalise_ollama_url(cls, value: str) -> str:

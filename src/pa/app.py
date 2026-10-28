@@ -142,6 +142,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
         install_stop_signals,
         sync_now,
     )
+    from pa.workflows.research import ResearchSetup
 
 # The model libraries take seconds to import, and `--version`, `--help`, `status`, `tasks` and `why`
 # never use them. Each name below is imported on first use: by the function that needs it (through
@@ -589,6 +590,26 @@ class RuntimeSeams:
     clock: Clock | None = None
     guard: StorageGuard | None = None
     embedder: Callable[[], Embedder] | None = None
+    # Flight research for the owner's flight tasks (D5.6f). None: the application's own choice,
+    # which is the synthetic fixture sites in fixture mode and nothing in personal mode (no site
+    # is admitted there, so a flight task is noted and not prepared).
+    research: ResearchSetup | None = None
+
+
+def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
+    if seams.research is not None:
+        return seams.research
+    if settings.mode is not RuntimeMode.FIXTURE:
+        return None
+    from pa.browser.driver import FixtureBrowser
+    from pa.workflows.research import ResearchSetup, fixture_sites
+
+    profile = settings.fixture_dir / "browser-profile"
+    return ResearchSetup(
+        sites=fixture_sites(),
+        browser=lambda: FixtureBrowser(profile, clock),
+        home_airport=settings.home_airport,
+    )
 
 
 def _no_bridge() -> ChatBridge | None:
@@ -745,7 +766,9 @@ def _runtime_parts(
     def prepare(store: Store) -> PrepareDeps:
         # No planner yet: a preparation is stored and announced but proposes no effect on its
         # own. The calendar adapter exists (D4.15) and serves what the owner asks for in chat.
-        return PrepareDeps(agent_model())
+        # Flight research is the ladder over the registered sites; the supervisor binds it to
+        # its store, index and cache (D5.6f).
+        return PrepareDeps(agent_model(), research=_research_setup(settings, clock, seams))
 
     parts = RuntimeParts(
         registry=registry,

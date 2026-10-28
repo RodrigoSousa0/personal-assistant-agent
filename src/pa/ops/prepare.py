@@ -79,6 +79,7 @@ from pa.core.models import (
     CapabilityId,
     ContextCondition,
     DispatchOutcome,
+    FlightSearch,
     Obligation,
     ObligationState,
     ReceiptPhase,
@@ -94,6 +95,15 @@ from pa.db.store import Store
 from pa.memory.chunk_index import ChunkIndex
 from pa.obligations.service import ObligationService, is_open
 from pa.ops.config import RetrievalProfile
+from pa.workflows.research import (
+    FlightResearch,
+    ResearchSetup,
+    flight_lines,
+    is_flight_task,
+    load_research,
+    stage_research,
+    with_research,
+)
 
 __all__ = [
     "MAX_PREPARE_ATTEMPTS",
@@ -148,6 +158,10 @@ class PrepareDeps:
     # its chunk index together when the application built one; the default changes nothing.
     retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL
     chunks: ChunkIndex | None = None
+    # Flight research for the owner's own flight tasks (D5.6f). None leaves them as they were:
+    # nothing reads a site, so such a task is not prepared. The supervisor builds the reader from
+    # this once the store is open (`FlightResearch`) and passes it to `prepare_next`.
+    research: ResearchSetup | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,16 +453,23 @@ async def prepare_next(
     *,
     blocking: Blocking,
     model_lock: anyio.Lock,
+    research: FlightResearch | None = None,
 ) -> PrepareReport:
     """Prepare the next candidate obligation revision, at most one model-bound run per call.
 
     Only the model run holds `model_lock` (one GPU job at a time). The proposals and the notice
     run afterwards in a worker thread, because delivering them is a network call. A recovery
-    fence holds everything back, like the notices and reminders."""
+    fence holds everything back, like the notices and reminders.
+
+    With `research`, the first flight task that has none yet is read first (the ladder: cache,
+    replay), outside the lock and with no model call, and its result is stored for the model
+    phase to pin. A flight task is never prepared before its read is stored."""
     if store.recovery.is_recovering():
         return PrepareReport()
+    if research is not None:
+        await _research_phase(ctx, store, research, clock, state, blocking)
     async with model_lock:
-        outcome = await _model_phase(ctx, store, deps, clock, state)
+        outcome = await _model_phase(ctx, store, deps, clock, state, research)
     if isinstance(outcome, PrepareReport):
         return outcome
     prepared, skipped = outcome
@@ -471,8 +492,68 @@ def _stored_failure(exc: BaseException) -> tuple[RunStatus, Failure]:
     )
 
 
+def _pick_research(
+    ctx: TrustedContext,
+    store: Store,
+    research: FlightResearch,
+    clock: Clock,
+    state: PrepareState,
+) -> tuple[Obligation, FlightSearch] | None:
+    """The first flight task, oldest first, whose current revision has a complete search to
+    read, no stored read, and no preparation or claim yet. Blocking."""
+    obligations = ObligationRepository(store.db)
+    for obligation_id, revision in _candidates(ctx, store):
+        retry_at = state.unservable.get((obligation_id, revision))
+        if retry_at is not None and clock.now() < retry_at:
+            continue
+        obligation = obligations.get_obligation(ctx, obligation_id)
+        if obligation is None or obligation.revision != revision or not is_flight_task(obligation):
+            continue
+        if _stored_publication(store, ctx, obligation) is not None:
+            continue
+        key = request_key(obligation, _attempts_used(store, ctx, obligation) + 1)
+        if _claim_status(store, ctx, key) is not None:
+            continue
+        search = research.plan(obligation, clock.now())
+        if search is None or load_research(store, ctx, obligation) is not None:
+            continue
+        return obligation, search
+    return None
+
+
+async def _research_phase(
+    ctx: TrustedContext,
+    store: Store,
+    research: FlightResearch,
+    clock: Clock,
+    state: PrepareState,
+    blocking: Blocking,
+) -> None:
+    """Read flights for at most one task per pass and store the result. The read runs on the
+    event loop only for the browser; every store and embedder call goes through `blocking`. A read
+    that no workflow can serve is stored as a stopped read, so the task is prepared (as blocked)
+    instead of waiting for ever."""
+    picked = await blocking(lambda: _pick_research(ctx, store, research, clock, state))
+    if picked is None:
+        return
+    obligation, search = picked
+    result = await research.read(ctx, obligation, search)
+    try:
+        await blocking(lambda: stage_research(store, ctx, obligation, search, result, clock.now()))
+    except PaError:
+        # The task's connection cannot take the events now (paused, revoked): look again later.
+        state.unservable[(obligation.obligation_id, obligation.revision)] = (
+            clock.now() + UNSERVABLE_RETRY
+        )
+
+
 async def _model_phase(
-    ctx: TrustedContext, store: Store, deps: PrepareDeps, clock: Clock, state: PrepareState
+    ctx: TrustedContext,
+    store: Store,
+    deps: PrepareDeps,
+    clock: Clock,
+    state: PrepareState,
+    research: FlightResearch | None = None,
 ) -> PrepareReport | tuple[_Prepared, int]:
     obligations = ObligationRepository(store.db)
     builder = HandoffBuilder(store, clock, condition=deps.condition)
@@ -541,7 +622,23 @@ async def _model_phase(
                 ),
             )  # fmt: skip
             return PrepareReport(failed=1, skipped=skipped)
+        staged = None
+        flight = research is not None and is_flight_task(obligation)
+        if research is not None and flight:
+            # The owner's own message is the trigger: give the task the chain a preparation
+            # reads (idempotent; no model, no network), then wait for its read to be stored.
+            try:
+                ObligationService(store).ensure_owner_trigger(ctx, obligation_id, clock.now())
+            except PaError:
+                state.unservable[(obligation_id, revision)] = clock.now() + UNSERVABLE_RETRY
+                skipped += 1
+                continue
+            staged = load_research(store, ctx, obligation)
+            if staged is None and research.plan(obligation, clock.now()) is not None:
+                continue  # its read comes first, in the research phase of this or the next pass
         handoff = builder.build(ctx, obligation, attempt)
+        if handoff is not None and flight:
+            handoff = with_research(handoff, staged)
         if handoff is None:
             state.unservable[(obligation_id, revision)] = clock.now() + UNSERVABLE_RETRY
             skipped += 1
@@ -560,6 +657,7 @@ async def _model_phase(
                 retrieval_profile=deps.retrieval_profile,
                 chunks=deps.chunks,
                 owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
+                read_hosts=() if research is None else research.hosts,
             ).prepare(ctx, handoff, episode_key=key)
         except (PaError, AgentRunError, TimeoutError) as exc:
             stale = isinstance(exc, PaError) and exc.category is ErrorCategory.STALE_REVISION
@@ -605,7 +703,7 @@ def _finish(
         adapter,
         clock,
         obligation,
-        text=render_prepared_notice(obligation, publication, approvals_asked=asked),
+        text=_notice_text(obligation, publication, asked),
         intent_key=f"prepared:{obligation.obligation_id}:{obligation.revision}",
         template=PREPARED_TEMPLATE,
     )
@@ -616,6 +714,19 @@ def _finish(
         notices_failed=0 if delivered else 1,
         effects_refused=refused,
     )
+
+
+def _notice_text(obligation: Obligation, publication: SpecialistPublication, asked: int) -> str:
+    """The channel's content-minimal notice, with the typed flight options (and when they were
+    observed) before its closing pointer to `/why`. Built from typed fields only."""
+    base = render_prepared_notice(obligation, publication, approvals_asked=asked)
+    lines = flight_lines(publication)
+    if not lines:
+        return base
+    pointer = f" /why {obligation.obligation_id} shows the evidence."
+    if not base.endswith(pointer):
+        return f"{base} {lines}"[:2000]
+    return f"{base.removesuffix(pointer)} {lines}{pointer}"[:2000]
 
 
 # --- dispatch after approval ------------------------------------------------------------------
