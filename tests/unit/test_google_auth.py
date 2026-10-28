@@ -24,6 +24,7 @@ import pytest
 from pa import app
 from pa.connectors import google_auth
 from pa.connectors.google_auth import (
+    CALENDAR_EVENTS_OWNED_SCOPE,
     CALENDAR_EVENTS_SCOPE,
     CALENDAR_SCOPE,
     CLIENT_ID_KEY,
@@ -285,7 +286,13 @@ async def test_consent_builds_a_pkce_url_with_the_read_scopes_and_the_calendar_w
         "/o/oauth2/v2/auth",
     )
     assert params["code_challenge_method"] == "S256"
-    assert set(params["scope"].split()) == {GMAIL_SCOPE, CALENDAR_SCOPE, CALENDAR_EVENTS_SCOPE}
+    # The narrow write scope is asked for. The broad `calendar.events` never is.
+    assert set(params["scope"].split()) == {
+        GMAIL_SCOPE,
+        CALENDAR_SCOPE,
+        CALENDAR_EVENTS_OWNED_SCOPE,
+    }
+    assert CALENDAR_EVENTS_SCOPE not in params["scope"].split()
     assert params["access_type"] == "offline"
     assert params["prompt"] == "consent"
     assert params["response_type"] == "code"
@@ -376,6 +383,30 @@ async def test_a_grant_of_the_read_scopes_alone_is_valid_and_leaves_calendar_cha
     assert set((store.get(GRANTED_SCOPES_KEY) or "").split()) == {GMAIL_SCOPE, CALENDAR_SCOPE}
     assert calendar_writes_granted(result.granted_scopes) is False
     assert store.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN
+
+
+@pytest.mark.parametrize(
+    "write_scopes",
+    [
+        (CALENDAR_EVENTS_OWNED_SCOPE,),
+        (CALENDAR_EVENTS_SCOPE,),  # the broader scope, held from an earlier consent
+        (CALENDAR_EVENTS_OWNED_SCOPE, CALENDAR_EVENTS_SCOPE),
+    ],
+)
+async def test_either_calendar_write_scope_turns_calendar_changes_on(
+    write_scopes: tuple[str, ...],
+) -> None:
+    store = seeded_store()
+    scope = " ".join((GMAIL_SCOPE, CALENDAR_SCOPE, *write_scopes))
+    result = await consent(store, Browser(grant()), TokenEndpoint(scope=scope))
+    assert calendar_writes_granted(result.granted_scopes) is True
+    assert set((store.get(GRANTED_SCOPES_KEY) or "").split()) == set(scope.split())
+
+
+def test_no_calendar_write_scope_means_calendar_changes_stay_off() -> None:
+    assert calendar_writes_granted((GMAIL_SCOPE, CALENDAR_SCOPE)) is False
+    assert calendar_writes_granted(()) is False
+    assert calendar_writes_granted(("https://www.googleapis.com/auth/calendar",)) is False
 
 
 async def test_a_full_grant_turns_calendar_changes_on() -> None:

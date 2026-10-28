@@ -15,6 +15,7 @@ from pa.actions.calendar_events import (
     check_window,
     clean_title,
     event_key_for,
+    is_event_id,
     is_event_key,
     parse_create,
 )
@@ -51,6 +52,42 @@ def test_the_event_key_is_a_valid_google_id_and_stable_per_intent() -> None:
     assert key != event_key_for("owner_a", "other", "chat:42")
 
 
+def test_a_length_prefix_keeps_one_part_from_shifting_into_the_next() -> None:
+    """A separator byte inside a value must not move a boundary: these pairs were equal when the
+    parts were joined with a NUL (owner `o\\0x` + calendar `c` against owner `o` + calendar
+    `x\\0c`)."""
+    pairs = [
+        (("o\0x", "c", "i"), ("o", "x\0c", "i")),
+        (("o", "c\0i", "j"), ("o", "c", "i\0j")),
+        (("ab", "c", "d"), ("a", "bc", "d")),
+        (("a", "b", "cd"), ("a", "bc", "d")),
+        (("", "ab", "c"), ("a", "b", "c")),
+    ]
+    for first, second in pairs:
+        assert event_key_for(*first) != event_key_for(*second), (first, second)
+    assert event_key_for("o", "c", "i") == event_key_for("o", "c", "i")
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        ("evt_dinner", True),
+        ("A-b_9", True),
+        ("x" * 1024, True),
+        ("", False),
+        (".", False),
+        ("..", False),
+        ("a.b", False),
+        ("a/b", False),
+        ("a b", False),
+        ("x" * 1025, False),
+        (None, False),
+    ],
+)
+def test_only_googles_event_id_alphabet_may_reach_a_url(text: object, ok: bool) -> None:
+    assert is_event_id(text) is ok
+
+
 @pytest.mark.parametrize("bad", ["", "abc", "ABCDE", "has space", "wxyz1", "a" * 1025, None, 5])
 def test_a_string_that_is_not_base32hex_is_not_an_event_key(bad: object) -> None:
     assert not is_event_key(bad)
@@ -78,7 +115,33 @@ def test_a_title_is_one_clean_clipped_line() -> None:
     assert clean_title(long) == long  # clipping is idempotent
 
 
-@pytest.mark.parametrize("empty", ["", "   ", "\n\t", "​‮"])
+def test_joiners_survive_so_emoji_and_scripts_keep_their_shape() -> None:
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"  # man, woman, girl joined
+    assert clean_title(f"Dinner {family}") == f"Dinner {family}"
+    persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"  # a word with a ZWNJ
+    assert clean_title(persian) == persian
+    assert clean_title("Lunch \u200d") == "Lunch \u200d"  # kept as written, not hidden
+
+
+def test_every_other_format_character_still_goes() -> None:
+    # bidi overrides, isolates and marks, a BOM, a soft hyphen, the invisible operators
+    for bad in (
+        "\u202e",
+        "\u202a",
+        "\u2066",
+        "\u2067",
+        "\u200f",
+        "\u200e",
+        "\ufeff",
+        "\u00ad",
+        "\u2062",
+    ):
+        assert clean_title(f"pay{bad}ment") == "pay ment", hex(ord(bad))
+    # joiners and overrides together: the override goes, the joiner stays
+    assert clean_title("a\u200d\u202eb") == "a\u200d b"
+
+
+@pytest.mark.parametrize("empty", ["", "   ", "\n\t", "\u200b\u202e", "\u200d", "\u200c \u200d"])
 def test_a_title_with_nothing_printable_is_invalid_input(empty: str) -> None:
     with pytest.raises(PaError) as caught:
         clean_title(empty)

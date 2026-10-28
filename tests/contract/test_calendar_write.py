@@ -37,6 +37,7 @@ from pa.connectors.google_auth import (
     GMAIL_SCOPE,
     GOOGLE_SCOPES,
     GRANTED_SCOPES_KEY,
+    PRINCIPAL_KEY,
     REFRESH_TOKEN_KEY,
 )
 from pa.core.clock import VirtualClock
@@ -100,6 +101,9 @@ class Tokens:
 
     def invalidate(self) -> None:
         self.invalidated += 1
+
+    def problem(self) -> str | None:
+        return None if self.failure is None else self.failure.failure.message
 
 
 Server = FakeCalendarServer
@@ -446,7 +450,31 @@ def test_a_move_the_writer_would_not_have_built_sends_nothing() -> None:
     assert server.requests == []
 
 
-def test_an_event_id_is_percent_encoded_into_the_path_never_spliced() -> None:
+BAD_EVENT_IDS = [".", "..", "a.b", "", "a/b", "a/../../other", "a b", "a%2Fb", "x" * 1025, "é"]
+
+
+@pytest.mark.parametrize("event_id", BAD_EVENT_IDS)
+def test_an_event_id_outside_googles_alphabet_never_reaches_a_url(event_id: str) -> None:
+    """`.` and `..` are path segments: httpx resolves `/events/..` to the calendar itself, so a
+    move would patch (or read) the calendar's events collection instead of one event."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(404, json={})
+
+    writer, _ = make_writer(handler, payloads={"act_1": move(event_id=event_id)})
+    with pytest.raises(KnownNotSent):
+        writer.execute(move(event_id=event_id), "act_1")
+    with pytest.raises(PaError) as caught:
+        writer.readback(event_id)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert writer.lookup("act_1") == ()
+    assert seen == []
+
+
+@pytest.mark.parametrize("event_id", ["evt_dinner", "A-b_9", "x" * 1024, "0"])
+def test_an_event_id_in_googles_alphabet_is_sent_as_one_path_segment(event_id: str) -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -455,9 +483,8 @@ def test_an_event_id_is_percent_encoded_into_the_path_never_spliced() -> None:
 
     writer, _ = make_writer(handler)
     with pytest.raises(KnownNotSent):
-        writer.execute(move(event_id="a/../../other"), "act_1")
-    (request,) = seen
-    assert request.url.raw_path.split(b"?")[0] == (BASE + "/a%2F..%2F..%2Fother").encode()
+        writer.execute(move(event_id=event_id), "act_1")
+    assert seen[0].url.raw_path.split(b"?")[0] == f"{BASE}/{event_id}".encode()
 
 
 # --- readback and lookup ----------------------------------------------------------
@@ -539,22 +566,40 @@ def test_lookup_of_a_different_event_does_not_match_the_approved_content() -> No
     assert record.content_hash != effect_content_hash(payload)  # reconcile will not confirm it
 
 
-def test_lookup_of_a_move_matches_only_once_the_event_shows_the_new_times() -> None:
+def seeded_dinner(
+    server: Server, etag: str = '"seed-1"', start: str = "2026-12-24T18:00:00Z"
+) -> None:
+    server.seed("evt_dinner", "Dinner", start, "2026-12-24T20:00:00Z", etag)
+
+
+def test_lookup_of_a_move_confirms_only_an_event_at_the_new_times_with_a_changed_etag() -> None:
     server = Server()
-    payload = move()
+    payload = move(etag='"seed-1"')  # planned against the seeded ETag, to 26 December 18:00
     writer, _ = make_writer(server, payloads={"act_1": payload})
-    server.events["evt_dinner"] = {
-        "id": "evt_dinner",
-        "summary": "Dinner",
-        "start": {"dateTime": "2026-12-24T18:00:00Z"},
-        "end": {"dateTime": "2026-12-24T20:00:00Z"},
-        "etag": '"etag-1"',
-    }
-    (before,) = writer.lookup("act_1")
-    assert before.content_hash != effect_content_hash(payload)
-    writer.execute(payload, "act_1")
-    (after,) = writer.lookup("act_1")
-    assert after.content_hash == effect_content_hash(payload)
+    seeded_dinner(server)
+    assert writer.lookup("act_1") == ()  # untouched: still the old times
+    writer.execute(payload, "act_1")  # the provider moves it and issues a new ETag
+    (record,) = writer.lookup("act_1")
+    assert record.content_hash == effect_content_hash(payload)
+
+
+def test_a_move_is_not_confirmed_by_an_event_that_already_sat_at_the_target_times() -> None:
+    """The owner moved it by hand, or the request changed nothing: the ETag is the one the move
+    was planned against, so nothing shows that this action did it, and it stays unknown."""
+    server = Server()
+    payload = move(etag='"etag-1"')
+    writer, _ = make_writer(server, payloads={"act_1": payload})
+    seeded_dinner(server, etag='"etag-1"', start="2026-12-26T18:00:00Z")
+    server.events["evt_dinner"]["end"] = {"dateTime": "2026-12-26T20:00:00Z"}
+    assert writer.lookup("act_1") == ()
+
+
+def test_a_move_is_not_confirmed_when_the_etag_changed_but_the_times_did_not_match() -> None:
+    server = Server()
+    payload = move(etag='"seed-1"')
+    writer, _ = make_writer(server, payloads={"act_1": payload})
+    seeded_dinner(server, etag='"etag-9"', start="2026-12-25T10:00:00Z")  # edited by somebody
+    assert writer.lookup("act_1") == ()
 
 
 def test_a_failing_lookup_raises_so_the_action_stays_unknown() -> None:
@@ -609,6 +654,71 @@ def test_the_client_refuses_other_hosts_plain_http_and_does_not_follow_redirects
     redirected = client.get("https://www.googleapis.com/calendar/v3/anything")
     assert redirected.status_code == 302 and len(seen) == 1  # the redirect was not followed
     assert client.trust_env is False
+
+
+# --- the client must be the guarded one -----------------------------------------------------
+
+
+def guarded_variants() -> list[tuple[str, httpx.Client]]:
+    transport = httpx.MockTransport(Server())
+    return [
+        ("a plain client", httpx.Client(transport=transport)),
+        (
+            "redirects followed",
+            httpx.Client(
+                transport=transport,
+                follow_redirects=True,
+                trust_env=False,
+                event_hooks=build_google_sync_client(transport).event_hooks,
+            ),
+        ),
+        ("no host guard", httpx.Client(transport=transport, trust_env=False)),
+        (
+            "proxy variables read",
+            httpx.Client(
+                transport=transport,
+                trust_env=True,
+                event_hooks=build_google_sync_client(transport).event_hooks,
+            ),
+        ),
+    ]
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_the_writer_and_its_tokens_refuse_a_client_that_is_not_the_guarded_one(index: int) -> None:
+    label, client = guarded_variants()[index]
+    with pytest.raises(PaError) as caught:
+        GoogleCalendarWriter(
+            Tokens(),
+            client,
+            calendar_id=CALENDAR,
+            connection_id="conn_calendar",
+            payload_of=lambda _: None,
+        )
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED, label
+    with pytest.raises(PaError):
+        SyncGoogleTokens(store_with(GOOGLE_SCOPES), client)
+    with pytest.raises(PaError):
+        configure_calendar_writer(
+            store_with(GOOGLE_SCOPES),
+            client,
+            calendar_id=CALENDAR,
+            connection_id="conn_calendar",
+            payload_of=lambda _: None,
+        )
+
+
+def test_a_client_changed_after_it_was_built_is_refused_too() -> None:
+    client = build_google_sync_client(httpx.MockTransport(Server()))
+    client.follow_redirects = True
+    with pytest.raises(PaError):
+        GoogleCalendarWriter(
+            Tokens(),
+            client,
+            calendar_id=CALENDAR,
+            connection_id="conn_calendar",
+            payload_of=lambda _: None,
+        )
 
 
 # --- tokens and the write scope ----------------------------------------------------------
@@ -778,3 +888,89 @@ def test_the_writer_never_builds_a_url_from_the_payload() -> None:
     writer.execute(hostile, "act_1")
     assert {r.url.host for r in server.requests} == {"www.googleapis.com"}
     assert cast("str", json.loads(server.requests[0].content)["summary"]).startswith("https://")
+
+
+# --- the account can change underneath the writer (lessons: D3.14a) ------------------------------
+
+ACCOUNT_A = "owner.a@example.test"
+ACCOUNT_B = "owner.b@example.test"
+
+
+def store_for(account: str | None) -> SecretStore:
+    store = store_with(GOOGLE_SCOPES)
+    if account is not None:
+        store.set(PRINCIPAL_KEY, account)
+    return store
+
+
+def configured_writer(store: SecretStore, server: Server, **extra: str) -> GoogleCalendarWriter:
+    handler, _ = token_endpoint(" ".join(GOOGLE_SCOPES))
+
+    def route(request: httpx.Request) -> httpx.Response:
+        return handler(request) if request.url.host == "oauth2.googleapis.com" else server(request)
+
+    writer = configure_calendar_writer(
+        store,
+        build_google_sync_client(httpx.MockTransport(route)),
+        calendar_id=CALENDAR,
+        connection_id="conn_calendar",
+        payload_of=lambda _: None,
+        clock=VirtualClock(NOW),
+        **extra,
+    )
+    assert writer is not None
+    return writer
+
+
+def test_a_write_after_the_account_switched_from_a_to_b_is_refused_before_any_request() -> None:
+    store, server = store_for(ACCOUNT_A), Server()
+    writer = configured_writer(store, server)
+    writer.execute(create(), "act_1")  # account A: fine, and a token is now cached
+    assert writer.health() is None
+    sent = len(server.requests)
+
+    store.set(PRINCIPAL_KEY, ACCOUNT_B)  # a consent as another account replaced the credential
+    with pytest.raises(KnownNotSent) as caught:
+        writer.execute(create("Another", intent="chat:2"), "act_2")
+    assert "account" in str(caught.value)
+    with pytest.raises(PaError):
+        writer.readback("evt_dinner")
+    assert len(server.requests) == sent  # not a single request with B's credential
+    problem = writer.health()
+    assert problem is not None and "pa google consent" in problem
+    assert ACCOUNT_B not in problem and ACCOUNT_A not in problem
+
+
+def test_the_account_check_compares_the_configured_principal_not_a_snapshot_of_the_store() -> None:
+    store, server = store_for(ACCOUNT_B), Server()
+    writer = configured_writer(store, server, principal=ACCOUNT_A)  # set up for A, keyring says B
+    with pytest.raises(KnownNotSent):
+        writer.execute(create(), "act_1")
+    assert server.requests == []
+    store.set(PRINCIPAL_KEY, ACCOUNT_A.upper())  # the same account, spelled differently
+    assert writer.health() is None
+    writer.execute(create(), "act_1")
+    assert len(server.requests) == 1
+
+
+def test_an_account_that_appears_or_vanishes_after_set_up_is_a_change() -> None:
+    server = Server()
+    store = store_for(None)  # no verified account was recorded when the writer was built
+    writer = configured_writer(store, server)
+    writer.execute(create(), "act_1")
+    store.set(PRINCIPAL_KEY, ACCOUNT_A)
+    with pytest.raises(KnownNotSent):
+        writer.execute(create("Another", intent="chat:2"), "act_2")
+    other = store_for(ACCOUNT_A)
+    writer = configured_writer(other, server)
+    other.delete(PRINCIPAL_KEY)
+    with pytest.raises(KnownNotSent):
+        writer.execute(create("Third", intent="chat:3"), "act_3")
+
+
+def test_health_reports_a_withdrawn_write_scope() -> None:
+    store = store_for(ACCOUNT_A)
+    writer = configured_writer(store, Server())
+    assert writer.health() is None
+    store.set(GRANTED_SCOPES_KEY, " ".join(READ_ONLY))
+    assert writer.health() == NO_WRITE_SCOPE_REPLY

@@ -476,3 +476,32 @@ def test_migrating_twice_is_a_no_op(tmp_path: Path) -> None:
         versions = [r[0] for r in conn.execute("SELECT version FROM schema_version ORDER BY 1")]
     assert versions == list(range(1, SUPPORTED_SCHEMA_VERSION + 1))
     store.close()
+
+
+def test_a_failed_migration_leaves_legacy_alter_table_off(
+    at_026: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A migration switches `legacy_alter_table` on around a rename. It is connection state, which
+    a ROLLBACK does not undo, so one that fails in between must not leave it on."""
+    from pa.db import connection as connection_module
+
+    broken = Migration(
+        version=27,
+        name="027_broken.sql",
+        sql="PRAGMA legacy_alter_table = ON;\nSELECT * FROM no_such_table;\n",
+    )
+    real = connection_module.load_migrations()
+    monkeypatch.setattr(connection_module, "load_migrations", lambda: (*real[:26], broken))
+    assert at_026.execute("PRAGMA legacy_alter_table").fetchone()[0] == 0
+    with pytest.raises(sqlite3.OperationalError):
+        migrate(at_026)
+    assert at_026.execute("PRAGMA legacy_alter_table").fetchone()[0] == 0
+    assert not at_026.in_transaction
+    assert at_026.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 26
+
+
+def test_a_successful_migration_also_leaves_legacy_alter_table_off(
+    at_026: sqlite3.Connection,
+) -> None:
+    migrate(at_026)
+    assert at_026.execute("PRAGMA legacy_alter_table").fetchone()[0] == 0

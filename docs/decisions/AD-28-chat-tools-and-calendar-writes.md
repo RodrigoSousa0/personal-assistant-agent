@@ -54,13 +54,16 @@ an `ActionProposal` with a code-rendered preview, and only the exact one-use
   `retry_known_not_sent = False`, verifier `calendar.readback_created`, target connection
   required, arguments exactly `calendar_id`, `event_key`, `title`, `start`, `end`.
 - `event_key` is the provider event ID: base32hex lowercase (`[a-v0-9]`, 52 characters), derived
-  by `event_key_for(owner, calendar, intent_key)`. Google accepts a client-supplied `id`, so a
+  by `event_key_for(owner, calendar, intent_key)` from a hash in which every part is
+  length-prefixed, so no value can shift a boundary and collide with another. Google accepts a client-supplied `id`, so a
   second insert of the same ID is HTTP 409, never a second event. A create is therefore
   idempotent across a lost answer, a replay and a crash.
 - The payload is built, checked and re-read in one module (`src/pa/actions/calendar_events.py`)
   that the preview, both adapters and the receipt check all use: the owner consents to exactly
   what is sent. Times are canonical UTC to the minute; a duration is 5 minutes to 12 hours; dates
-  outside 1970 to 2200 are refused before any arithmetic.
+  outside 1970 to 2200 are refused before any arithmetic. A title is one printable line of at
+  most 120 characters: bidi controls and every other format character are removed, but the
+  zero-width joiner and non-joiner stay, so emoji sequences and some scripts keep their shape.
 - Receipt: `calendar.readback_created` reads the event by ID and passes only when title, start
   and end equal what was approved. A conflicting event, a missing one or an adapter that cannot
   report the title is `verifier_failed`. A create receipt never closes an obligation.
@@ -83,17 +86,41 @@ never repeated, and is resolved only by `lookup`, which reads the event by ID an
 the provider holds. There are no retries anywhere (no transport retries, no loops). Host is
 `www.googleapis.com` through the shared allow-list; redirects are not followed; no response body
 reaches an exception, a message or a log. The adapter is synchronous because the outbox calls it
-from a worker thread; its token source repeats the refresh of `GoogleTokenSource` and checks the
-stored grant before every token.
+from a worker thread; its token source repeats the refresh of `GoogleTokenSource` and, before
+every token, checks the stored grant and compares the stored account (the verified principal)
+with the one the writer was configured for. A switch of account refuses the write
+(`known_not_sent`, nothing sent) and shows in `GoogleCalendarWriter.health()`. The writer also
+refuses any HTTP client that follows redirects, reads proxy variables or lacks the host guard
+(only `build_google_sync_client` clients pass).
+
+Two path rules protect the URL. An event ID reaches a URL only if it matches
+`[A-Za-z0-9_-]{1,1024}`: `.` and `..` are path segments that an HTTP client resolves, which would
+turn a request for one event into one for the calendar. And `lookup` confirms a move only when
+the event is at the approved times with an ETag that differs from the one the move was planned
+against; an event that already sat at the target times (moved by hand, or never changed) is no
+evidence, and the action stays unknown.
 
 ### 5. The consent
 
-`https://www.googleapis.com/auth/calendar.events` is requested **in addition to**
+`https://www.googleapis.com/auth/calendar.events.owned` is requested **in addition to**
 `gmail.readonly` and `calendar.readonly`. The read path is unchanged. The grant check (H-7)
-now requires both read scopes and allows exactly one more, the write scope; anything else (a
-mail write scope above all) is still refused. A grant without the write scope is valid, because
-Google lets the owner untick a scope, and it means calendar changes are off: no writer is built,
+requires both read scopes and allows one calendar write scope on top; anything else (a mail
+write scope above all) is still refused. A grant without a write scope is valid, because Google
+lets the owner untick a scope, and it means calendar changes are off: no writer is built,
 nothing is proposed, and the reply tells the owner to run `pa google consent`.
+
+**Why the narrow scope.** Checked on 28 October 2026 against the Calendar API documentation
+(Context7 copy of developers.google.com/workspace/calendar/api): the scope is described as "See,
+create, change, and delete events on Google calendars you own", and the reference pages for
+`events.insert` and `events.patch` (also `events.delete` and `events.list`) list
+`calendar.events.owned` among the scopes that authorise them. The primary calendar is a calendar
+the owner owns. The broader `calendar.events` ("view and edit events on all your calendars", which
+includes calendars shared with the owner) is therefore not needed and is not requested. The
+reference page for `events.get`, which the receipt check uses, was not among the excerpts
+retrieved. It is covered anyway by `calendar.readonly`, which the same grant holds and which the
+documentation lists for the read methods. A grant that already holds `calendar.events` (an earlier
+consent) is accepted as a fallback, so nobody is made to consent again; both count as "calendar
+changes are on". Not verified against a live account: no live Google call is made in this slice.
 
 ## What stays forbidden
 
@@ -120,7 +147,12 @@ nothing is proposed, and the reply tells the owner to run `pa google consent`.
   the classifier and router; the same behaviour from Telegram, the `john` session and
   `john <verb>`.
 - **Reconciliation after a restart** needs the stored payload of an action by ID. The writer
-  takes a `payload_of(action_id)` seam; the wiring passes one that reads the action store.
+  takes a `payload_of(action_id)` seam; the wiring passes one that reads the action store with the
+  owner ID and the action ID, both taken from the trusted context and never from the correlation
+  string alone.
+- **A corrected request is a new message.** The create's intent key is the owner message identity,
+  so redelivery of the same message prepares nothing new, and an edited or repeated request
+  needs a new message. The reply that carries the preview says so.
 - **Evaluation** has no scenario that creates an event, so the runner has no adapter for the new
   capability; a create row would never be dispatched there and the allowed-effect check would
   flag it.

@@ -245,6 +245,9 @@ def live_writer(
         def invalidate(self) -> None:
             return None
 
+        def problem(self) -> str | None:
+            return None
+
     def payload_of(correlation: str) -> ActionPayload | None:
         stored = w.actions.get(w.ctx, correlation)
         return None if stored is None else stored.payload

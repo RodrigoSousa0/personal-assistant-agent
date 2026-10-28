@@ -38,12 +38,13 @@ from pa.actions.adapters import (
     effect_content_hash,
     provider_content_hash,
 )
-from pa.actions.calendar_events import CreateRequest, in_band, parse_create
+from pa.actions.calendar_events import CreateRequest, in_band, is_event_id, parse_create
 from pa.connectors.calendar_http import CALENDAR_BASE
 from pa.connectors.google_auth import (
+    ACCEPTED_SCOPES,
     ALLOWED_HOSTS,
-    GOOGLE_SCOPES,
     GRANTED_SCOPES_KEY,
+    PRINCIPAL_KEY,
     READ_SCOPES,
     REFRESH_TOKEN_KEY,
     TOKEN_URL,
@@ -68,6 +69,10 @@ NO_WRITE_SCOPE_REPLY = (
     "John AI cannot change your calendar yet: the Google consent does not include calendar "
     "changes. Run `pa google consent` on the computer where John AI runs to grant it."
 )
+ACCOUNT_CHANGED_REPLY = (
+    "John AI turned calendar changes off: the Google account is not the one it was set up "
+    "with. Run `pa google consent` to set it up again."
+)
 # Failures before a connection existed: nothing reached Google.
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
@@ -87,6 +92,20 @@ def _guard_request(request: httpx.Request) -> None:
     if request.url.scheme != "https" or request.url.host not in ALLOWED_HOSTS:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED, "request host is not on the Google allow-list"
+        )
+
+
+def require_guarded_client(client: httpx.Client) -> None:
+    """Refuse any client that `build_google_sync_client` did not make (or that was changed
+    after): one that follows redirects, reads proxy variables or lacks the host guard could carry
+    a bearer token to a host that is not Google's."""
+    if (
+        client.follow_redirects
+        or client.trust_env
+        or _guard_request not in client.event_hooks["request"]
+    ):
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "the calendar writer needs the guarded Google client"
         )
 
 
@@ -111,19 +130,41 @@ class SyncAccessTokens(Protocol):
 
     def invalidate(self) -> None: ...
 
+    def problem(self) -> str | None:
+        """Why no token can be had right now, as owner-facing text, or None. For health."""
+        ...
+
+
+def _same_account(a: str | None, b: str | None) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return bool(a.strip()) and a.strip().casefold() == b.strip().casefold()
+
 
 class SyncGoogleTokens:
     """Refreshes an access token for the writer, in memory only.
 
     The effect adapter protocol is synchronous (the outbox calls it from a worker thread), so
     this repeats the refresh of `GoogleTokenSource` over a synchronous client. It checks the
-    stored grant before every token it hands out and refuses unless `calendar.events` is in it:
-    a consent that was replaced or narrowed after start-up takes effect on the next write."""
+    stored grant before every token it hands out and refuses unless a calendar write scope is
+    in it: a consent that was replaced or narrowed after start-up takes effect on the next write.
+
+    It also compares the stored account with the one it was configured for (the verified
+    principal of the consent, read when it was built unless one is given), before every token. The
+    keyring holds one credential under fixed names, so another account's consent would otherwise
+    be used for writes the owner approved against the first account's calendar (lessons: D3.14a)."""
 
     def __init__(
-        self, store: SecretStore, client: httpx.Client, *, clock: Clock | None = None
+        self,
+        store: SecretStore,
+        client: httpx.Client,
+        *,
+        clock: Clock | None = None,
+        principal: str | None = None,
     ) -> None:
+        require_guarded_client(client)
         self._store = store
+        self._principal = principal if principal is not None else store.get(PRINCIPAL_KEY)
         self._client = client
         self._clock = clock or SystemClock()
         self._lock = threading.Lock()
@@ -140,6 +181,21 @@ class SyncGoogleTokens:
             self._token = None
             self._expires_at = None
 
+    def problem(self) -> str | None:
+        with self._lock:
+            try:
+                self._account_check()
+                self._write_scope_check()
+            except PaError as exc:
+                return exc.failure.message
+            return None
+
+    def _account_check(self) -> None:
+        if not _same_account(self._store.get(PRINCIPAL_KEY), self._principal):
+            self._token = None
+            self._expires_at = None
+            raise PaError(ErrorCategory.PERMISSION_DENIED, ACCOUNT_CHANGED_REPLY)
+
     def _write_scope_check(self) -> None:
         stored = scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or set()
         # What the last refresh stated wins over the stored copy, but only for the same refresh
@@ -150,6 +206,7 @@ class SyncGoogleTokens:
 
     def access_token(self) -> str:
         with self._lock:
+            self._account_check()
             self._write_scope_check()
             refresh = self._store.get(REFRESH_TOKEN_KEY)
             if not refresh:
@@ -186,7 +243,7 @@ class SyncGoogleTokens:
             reply = parse_token_reply(response)
             granted = scopes_of(reply.scope)
             if granted is not None:
-                if granted - set(GOOGLE_SCOPES) or set(READ_SCOPES) - granted:
+                if granted - ACCEPTED_SCOPES or set(READ_SCOPES) - granted:
                     raise PaError(
                         ErrorCategory.PERMISSION_DENIED,
                         "the Google grant is not the one that was asked for; run pa google consent",
@@ -236,7 +293,12 @@ def _parse_move(payload: ActionPayload) -> _MoveRequest:
         raise KnownNotSent("the move request has no usable times") from None
     if end <= start or start.microsecond or end.microsecond:
         raise KnownNotSent("the move request times are not a whole-second window")
-    return _MoveRequest(calendar_id, text("event_id"), text("etag"), start, end)
+    event_id = text("event_id")
+    if not is_event_id(event_id):
+        # `.` and `..` are path segments an HTTP client resolves, which would turn a request for
+        # an event into one for the calendar. Only Google's own alphabet may reach a URL.
+        raise KnownNotSent("the move request names no usable event id")
+    return _MoveRequest(calendar_id, event_id, text("etag"), start, end)
 
 
 def _event_from(body: object) -> CalendarEvent | None:
@@ -285,6 +347,7 @@ class GoogleCalendarWriter:
         payload_of: PayloadOf,
         clock: Clock | None = None,
     ) -> None:
+        require_guarded_client(client)
         self._tokens = tokens
         self._client = client
         self._calendar_id = calendar_id
@@ -298,6 +361,11 @@ class GoogleCalendarWriter:
     @property
     def connection_id(self) -> str:
         return self._connection_id
+
+    def health(self) -> str | None:
+        """Why this writer cannot write right now (the account changed, the write scope was
+        withdrawn), as owner-facing text, or None when it can."""
+        return self._tokens.problem()
 
     # --- execute ----------------------------------------------------------------------------
 
@@ -410,6 +478,8 @@ class GoogleCalendarWriter:
 
     def _get_event(self, event_id: str) -> CalendarEvent | None:
         """The event by ID, or None when it does not exist (404, 410, cancelled, all-day)."""
+        if not is_event_id(event_id):
+            raise PaError(ErrorCategory.INVALID_INPUT, "the event id is not a usable id")
         token = self._tokens.access_token()
         path = f"/calendars/{quote(self._calendar_id, safe='')}/events/{quote(event_id, safe='')}"
         try:
@@ -449,14 +519,15 @@ class GoogleCalendarWriter:
         payload = self._payload_of(correlation)
         if payload is None:
             return ()
+        approved: _MoveRequest | None = None
         try:
             if payload.capability is CapabilityId.CALENDAR_CREATE_EVENT:
                 request = parse_create(payload)
                 event_id, calendar_id = request.event_key, request.calendar_id
                 values: dict[str, object] = {"event_key": event_id}
             elif payload.capability is CapabilityId.CALENDAR_MOVE_EVENT:
-                move = _parse_move(payload)
-                event_id, calendar_id = move.event_id, move.calendar_id
+                approved = _parse_move(payload)
+                event_id, calendar_id = approved.event_id, approved.calendar_id
                 values = {"event_id": event_id}
             else:
                 return ()
@@ -466,6 +537,13 @@ class GoogleCalendarWriter:
             return ()
         held = self._get_event(event_id)
         if held is None:
+            return ()
+        if approved is not None and (
+            held.etag == approved.etag or held.start != approved.start or held.end != approved.end
+        ):
+            # An event already at the target times with the ETag it had when the move was
+            # planned was not moved by this action (the owner put it there, or nothing
+            # changed). Without a changed ETag there is no evidence, so the action stays unknown.
             return ()
         values |= {
             "calendar_id": calendar_id,
@@ -505,15 +583,19 @@ def configure_calendar_writer(
     connection_id: str,
     payload_of: PayloadOf,
     clock: Clock | None = None,
+    principal: str | None = None,
 ) -> GoogleCalendarWriter | None:
-    """The writer, or None when the stored grant does not include `calendar.events`.
+    """The writer, or None when the stored grant holds no calendar write scope.
+
+    `principal` is the account the connection was set up for (its verified principal). Without
+    it, the account recorded beside the stored credential when this is called is the reference.
 
     None is the whole answer for "writes are off": nothing is proposed against a calendar that
     cannot be written, and the owner is told `NO_WRITE_SCOPE_REPLY`."""
     granted = scopes_of(store.get(GRANTED_SCOPES_KEY)) or set()
     if not calendar_writes_granted(granted):
         return None
-    tokens = SyncGoogleTokens(store, client, clock=clock)
+    tokens = SyncGoogleTokens(store, client, clock=clock, principal=principal)
     return GoogleCalendarWriter(
         tokens,
         client,

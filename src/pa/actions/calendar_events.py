@@ -33,6 +33,11 @@ EARLIEST_YEAR = 1970
 LATEST_YEAR = 2200
 MAX_TITLE_CHARS = 120
 _EVENT_KEY = re.compile(r"[a-v0-9]{5,1024}")
+# What may stand in a URL path as an event ID. Google's own IDs use this alphabet; a dot is
+# left out on purpose, because `.` and `..` are path segments that an HTTP client resolves.
+_EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,1024}")
+# Joiners that emoji sequences and some scripts need. Every other format character goes.
+_KEPT_FORMAT = frozenset({"\u200c", "\u200d"})
 _KEY_DOMAIN = b"pa-calendar-event-id-v1"
 
 
@@ -42,13 +47,16 @@ def clean_title(text: str) -> str:
 
     Raises `invalid_input` when nothing is left, since an untitled event is not a request."""
     spaced = "".join(
-        " " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"} else c
+        " "
+        if (unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"})
+        and c not in _KEPT_FORMAT
+        else c
         for c in text
     )
     one_line = " ".join(spaced.split())
     if len(one_line) > MAX_TITLE_CHARS:
         one_line = one_line[: MAX_TITLE_CHARS - 1].rstrip() + "…"
-    if not one_line:
+    if not one_line.strip("".join(_KEPT_FORMAT) + " "):
         raise PaError(ErrorCategory.INVALID_INPUT, "the event needs a title")
     return one_line
 
@@ -58,9 +66,20 @@ def event_key_for(owner_id: str, calendar_id: str, intent_key: str) -> str:
 
     Derived from the effect's identity (owner, calendar, intent), so the same intent always
     names the same event and a different intent never does."""
-    parts = (_KEY_DOMAIN, owner_id.encode("utf-8"), calendar_id.encode("utf-8"))
-    digest = hashlib.sha256(b"\0".join((*parts, intent_key.encode("utf-8")))).digest()
-    return base64.b32hexencode(digest).decode("ascii").rstrip("=").lower()
+    # Each part is length-prefixed, so no choice of owner, calendar and intent can shift a
+    # boundary and collide with another (a separator byte could be part of a value).
+    digest = hashlib.sha256()
+    for part in (_KEY_DOMAIN, owner_id.encode("utf-8"), calendar_id.encode("utf-8")):
+        digest.update(len(part).to_bytes(8, "big") + part)
+    tail = intent_key.encode("utf-8")
+    digest.update(len(tail).to_bytes(8, "big") + tail)
+    digest_bytes = digest.digest()
+    return base64.b32hexencode(digest_bytes).decode("ascii").rstrip("=").lower()
+
+
+def is_event_id(text: object) -> bool:
+    """Whether `text` is safe to put in a Calendar API URL path as an event ID."""
+    return isinstance(text, str) and _EVENT_ID.fullmatch(text) is not None
 
 
 def is_event_key(text: object) -> bool:

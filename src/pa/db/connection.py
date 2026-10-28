@@ -7,6 +7,7 @@ concurrency, not encryption.
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -129,6 +130,12 @@ def migrate(conn: sqlite3.Connection) -> None:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
+    finally:
+        # A migration turns `legacy_alter_table` on around a table rename. It is connection state,
+        # not data, so a ROLLBACK does not undo it, and a migration that failed in between would
+        # leave the writer connection renaming tables in the legacy way.
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute("PRAGMA legacy_alter_table = OFF")
 
 
 class Database:

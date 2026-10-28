@@ -55,9 +55,20 @@ GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 # Calendar writes (D4.15, AD-28) are asked for in addition to the read scopes, never instead of
 # them: the read path is unchanged, and a grant without this scope simply has no writer.
+#
+# The scope asked for is the narrow one: "See, create, change, and delete events on Google
+# calendars you own" (developers.google.com/workspace/calendar/api/auth). The Calendar API
+# reference lists it among the scopes that authorise events.insert and events.patch, and the
+# primary calendar is one the owner owns. `calendar.events` ("view and edit events on all your
+# calendars") is never requested, but a grant that holds it already (an earlier consent, or the
+# owner's own choice in a hand-built request) is accepted, so that no one is forced to re-consent.
+CALENDAR_EVENTS_OWNED_SCOPE = "https://www.googleapis.com/auth/calendar.events.owned"
 CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 READ_SCOPES = (GMAIL_SCOPE, CALENDAR_SCOPE)
-GOOGLE_SCOPES = (GMAIL_SCOPE, CALENDAR_SCOPE, CALENDAR_EVENTS_SCOPE)
+GOOGLE_SCOPES = (GMAIL_SCOPE, CALENDAR_SCOPE, CALENDAR_EVENTS_OWNED_SCOPE)
+CALENDAR_WRITE_SCOPES = frozenset({CALENDAR_EVENTS_OWNED_SCOPE, CALENDAR_EVENTS_SCOPE})
+# Every scope a grant may hold without being refused.
+ACCEPTED_SCOPES = frozenset(GOOGLE_SCOPES) | CALENDAR_WRITE_SCOPES
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
@@ -176,7 +187,7 @@ def check_granted_scopes(granted: set[str]) -> tuple[str, ...]:
     above all) is more power than was asked for. Google lets the owner untick a scope, so a
     grant without `calendar.events` is valid and means calendar changes stay off."""
     missing = sorted(set(READ_SCOPES) - granted)
-    extra = sorted(granted - set(GOOGLE_SCOPES))
+    extra = sorted(granted - ACCEPTED_SCOPES)
     if missing or extra:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
@@ -188,7 +199,7 @@ def check_granted_scopes(granted: set[str]) -> tuple[str, ...]:
 
 def calendar_writes_granted(scopes: Iterable[str]) -> bool:
     """Whether a grant lets the assistant write calendar events (and so build the writer)."""
-    return CALENDAR_EVENTS_SCOPE in set(scopes)
+    return not CALENDAR_WRITE_SCOPES.isdisjoint(scopes)
 
 
 def scopes_of(value: object) -> set[str] | None:
@@ -410,7 +421,7 @@ class GoogleTokenSource:
         # A refresh reply may omit `scope`. Then the grant verified at consent is the best
         # evidence there is, so `scopes` keeps returning the stored value.
         if granted is not None:
-            if granted - set(GOOGLE_SCOPES):
+            if granted - ACCEPTED_SCOPES:
                 # An over-scoped grant (a write scope above all) must not be usable again, by
                 # this process or the next one.
                 self._forget_grant()
