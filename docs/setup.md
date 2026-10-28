@@ -216,6 +216,12 @@ Keep the window open; Ctrl-C stops it cleanly. Then, in your Telegram chat with 
 4. Send `/why <the-task-id-from-/tasks>`. It shows the evidence (the event it came from and when
    it was observed), the next action and any pending action.
 5. At the next morning digest time the assistant sends a reminder to the same Telegram chat.
+6. For an active task the assistant also prepares the next step with the local model (it reads
+   the pinned source evidence and your calendar's busy time, nothing else) and sends one short
+   notice: "Prepared <kind> task <id>", how many questions are still open and `/why <id>`. The
+   notice never repeats the message or the task title, and it comes once per task revision. A
+   later message that changes the task is a new revision and is prepared again; a repeat is not.
+   Preparing is not acting: nothing is booked, sent or changed.
 
 When a message becomes a task the assistant sends you one short notice: the kind, the due day
 (or "due date unclear"), the task ID and `/why <id>`. It never repeats what the message said, so
@@ -254,9 +260,12 @@ uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
   lane (it needs `ollama pull nomic-embed-text`; without it everything stays lexical and is shown
   as degraded in the status lines). `pa run` builds the index in the background either way only
   when the profile is `hybrid`.
-- `pa run` does not yet propose calendar moves or send an approved action on its own: the
-  approval round trip (propose, approve with the exact line, dispatch, receipt) is proven in the
-  test-suite, and the part that proposes it for you is not wired into `pa run`.
+- `pa run` prepares the next step of each active task once per revision and, when a preparation
+  yields a calendar move, asks you to approve that exact move; after your `/approve` it sends it
+  once and closes a meeting only on the verified receipt. This is proven in the test-suite against
+  a fake calendar. In personal mode no calendar write adapter is connected yet, so a real run
+  prepares and announces but proposes no move. The prepared next-step text is stored; no command
+  shows it yet.
 - **WhatsApp as a source is not live yet.** `pa whatsapp pair`, `pa connect whatsapp --list` and
   `--chat` work, but the bridge that exists today records only hashed IDs and flags, never message
   text, so `pa run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a

@@ -87,6 +87,7 @@ from pa.ops.recovery import HoldScope
 from pa.ops.run_status import lock_is_held
 from pa.ops.runtime import (
     RUN_ACTIVE_MESSAGE,
+    PrepareDeps,
     RuntimeParts,
     Supervisor,
     TriageDeps,
@@ -543,9 +544,14 @@ def _runtime_parts(
         clock=clock,
     )
 
+    def agent_model() -> Model:
+        """The one local model, shared by triage and preparation (one GPU job at a time)."""
+        if not models:
+            models.append(seams.model() if seams.model is not None else build_agent_model(settings))
+        return models[0]
+
     def triage(store: Store) -> TriageDeps:
-        model = seams.model() if seams.model is not None else build_agent_model(settings)
-        models.append(model)
+        model = agent_model()
         linker = ProductionLinker(store, clock, owner, settings.mode)
         return TriageDeps(model, linker, owner_handles(store, owner) | extra, linker.issue)
 
@@ -580,11 +586,17 @@ def _runtime_parts(
         if isinstance(google, HttpGoogleApis):
             await google.aclose()
 
+    def prepare(store: Store) -> PrepareDeps:
+        # No planner: personal mode has no calendar write adapter yet, so a preparation is
+        # stored and announced but proposes no effect. A planner is added with its adapter.
+        return PrepareDeps(agent_model())
+
     parts = RuntimeParts(
         registry=registry,
         secrets=secrets,
         guard=seams.guard,
         triage=triage,
+        prepare=prepare,
         owner_channel=lambda store: open_telegram_channel(store, env, owner),
         clock=clock,
         on_store=holder.set,
