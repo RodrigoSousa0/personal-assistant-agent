@@ -97,3 +97,7 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   `tests/integration` directory once.
 - **Reviewers never check out anything in the main checkout.** The orchestrator runs the gate
   there; use `git show <ref>:<path>` or a scratch worktree (D4.13 review).
+- **A test that patches a method must patch the one the code path calls.** D4.13 switched the
+  specialist to `build_with_provenance`, and a test that slowed `build` kept passing only because
+  the host was slow, then failed on a fast CI runner. Prove the patched behaviour matters: the
+  test must fail with the patch removed (active-time test, D4.15 merge).
