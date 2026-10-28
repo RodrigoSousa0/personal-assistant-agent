@@ -607,3 +607,16 @@ def test_a_worker_context_cannot_write_an_owner_command_event(w: World) -> None:
     assert count(w.store, "source_events", "resource_id = ?", CONTROL_CHAT) == 0
     with w.store.writer.transaction() as conn:  # an owner channel still can
         assert w.store.events.record_owner_command_event(conn, owner_ctx(), event, body) is True
+
+
+def test_the_unknown_command_refusal_lists_every_command_the_router_accepts() -> None:
+    """The text once stopped at the first eight; `/accept` and `/dismiss` came later (D3.17)."""
+    from pa.channel.owner_router import ObligationDecisionKind
+
+    text = REFUSAL_TEXT[ErrorCategory.INVALID_INPUT]
+    listed = set(re.findall(r"/[a-z]+", text))
+    accepted = {f"/{kind.value}" for kind in OwnerCommandKind} | {
+        f"/{kind.value}" for kind in ObligationDecisionKind
+    }
+    assert listed == accepted
+    assert {"/accept", "/dismiss"} <= listed
