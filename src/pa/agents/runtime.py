@@ -56,7 +56,7 @@ from pa.mcp_servers.context import PinnedContextToolset, make_context_server, sp
 from pa.memory.calendar_projection import CalendarProjection
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import FactService
-from pa.memory.flags import event_flags, flagged_only
+from pa.memory.flags import FLAGGED_SOURCES_CONSTRAINT, event_flags, flag_labels, flagged_only
 from pa.obligations.planning import repair_schedule
 from pa.obligations.preparations import PreparationService
 from pa.obligations.service import ObligationService
@@ -925,19 +925,19 @@ class NextStepService:
         if h.domain is SpecialistDomain.RESEARCH:
             self._research_scope(ctx, h, selection)
         source_ids = tuple(dict.fromkeys(ref.source_event_id for ref in refs))
-        if flagged_only(event_flags(self.store, ctx, source_ids), source_ids):
-            # Text that tries to steer a model cannot be the only thing a preparation rests on
-            # (D4.14b). Refused before any model call; the owner sees the source and decides.
-            raise PaError(
-                ErrorCategory.PERMISSION_DENIED,
-                "every source of this preparation is flagged as instruction-like text",
-            )
+        # The ingestion-scan flags of every source, read once per preparation and off the event
+        # loop (each body is scanned). They are advisory (D4.14b): ordinary business mail matches
+        # them, so a preparation is never refused for them. They travel to the specialist beside
+        # each flagged source, and when every source is strongly flagged the owner's notice says
+        # so (the constraint below).
+        flags = await to_thread.run_sync(event_flags, self.store, ctx, source_ids)
+        all_flagged = flagged_only(flags, source_ids)
         payload = specialist_payload(
             h.domain.value,
             selection,
             report_retrieval=self.retrieval_profile is RetrievalProfile.HYBRID,
             degraded=provenance.degraded,
-            source_flags=provenance.source_flags,
+            source_flags={event: flag_labels(found) for event, found in flags.items()},
         )
         instructions = specialist_instructions(h.allowed_tool_ids)
         fixed = (
@@ -1103,6 +1103,7 @@ class NextStepService:
             unknown=unknown[:8],
             constraints=(
                 "read-only preparation",
+                *((FLAGGED_SOURCES_CONSTRAINT,) if all_flagged else ()),
                 *_procedure_trace(procedure, preference_not_met),
                 *_retrieval_trace(provenance),
             ),

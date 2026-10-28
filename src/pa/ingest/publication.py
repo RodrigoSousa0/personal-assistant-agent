@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 
 from pydantic import ValidationError
@@ -28,9 +29,11 @@ from pa.db.codec import from_text
 from pa.db.store import Store
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import MAX_CONTEXT_FACT_BYTES, FactService
-from pa.memory.flags import is_strongly_flagged
+from pa.memory.flags import is_owner_authored, label_overlaps_strong
 from pa.memory.identity import IdentityService
 from pa.obligations.service import ObligationService
+
+logger = logging.getLogger(__name__)
 
 
 def seed_fixture_owner(
@@ -86,6 +89,8 @@ class FactPublishingLinker:
         self._owner_handle = owner_handle
         self._facts = FactService(store, clock)
         self._obligations = ObligationService(store)
+        # Candidate facts not published because their label overlaps flagged text (D4.14b).
+        self.skipped_flagged = 0
 
     def create_or_link(self, ctx: TrustedContext, command: ObligationLinkCommand) -> LinkResult:
         try:
@@ -138,20 +143,29 @@ class FactPublishingLinker:
         flagged = False
         for ref in command.evidence:
             row = conn.execute(
-                "SELECT b.body FROM source_events e JOIN source_bodies b"
+                "SELECT b.body, e.provider_id FROM source_events e JOIN source_bodies b"
                 " ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
                 " WHERE e.owner_id=? AND e.event_id=?",
                 (ctx.owner_id, ref.source_event_id),
             ).fetchone()
             if row is not None and ref.quote(row[0]) == label:
                 refs.append(ref)
-                flagged = is_strongly_flagged(row[0])
+                # Only a strong match that touches the label's own span stops the fact; the
+                # owner's own words are never flagged.
+                flagged = not is_owner_authored(row[1]) and label_overlaps_strong(
+                    row[0], ref.span_start, ref.span_end
+                )
                 break
         if not refs:
             raise PaError(ErrorCategory.INVALID_INPUT, "candidate label lacks an exact source span")
         if flagged:
-            # The label's only support is text that tries to steer a model (D4.14b): no fact is
+            # The text that supports the label looks like an instruction (D4.14b): no fact is
             # published from it. The obligation itself is still created for the owner to see.
+            # Content-free marker: a count and a log line, never the text.
+            self.skipped_flagged += 1
+            logger.info(
+                "candidate fact skipped: its label overlaps text that looks like instructions"
+            )
             return
         predicate = f"obligation.{command.kind.value}.when"
         key = "triage-" + stable_key(command.window_id, subject, predicate).removeprefix("sha256:")

@@ -11,6 +11,7 @@ import time
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -228,9 +229,9 @@ def test_the_second_query_reads_no_vector_from_the_database(
     loads: list[int] = []
     original = VectorCache._load
 
-    def counting(conn, owner_id, generation, dimension, entry, chunk_ids, wanted):  # type: ignore[no-untyped-def]  # wraps a staticmethod of the code under test
-        loads.append(len(chunk_ids))
-        return original(conn, owner_id, generation, dimension, entry, chunk_ids, wanted)
+    def counting(*args: Any) -> Any:
+        loads.append(len(args[6]))
+        return original(*args)
 
     monkeypatch.setattr(VectorCache, "_load", staticmethod(counting))
 
@@ -251,9 +252,9 @@ def test_only_the_new_chunks_are_loaded_when_more_arrive(
     loads: list[int] = []
     original = VectorCache._load
 
-    def counting(conn, owner_id, generation, dimension, entry, chunk_ids, wanted):  # type: ignore[no-untyped-def]  # wraps a staticmethod of the code under test
-        loads.append(len(chunk_ids))
-        return original(conn, owner_id, generation, dimension, entry, chunk_ids, wanted)
+    def counting(*args: Any) -> Any:
+        loads.append(len(args[6]))
+        return original(*args)
 
     monkeypatch.setattr(VectorCache, "_load", staticmethod(counting))
 

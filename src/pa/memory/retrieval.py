@@ -37,6 +37,8 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import event_from_row, to_text
 from pa.db.store import Store
+from pa.memory.flags import event_flags
+from pa.memory.ingest_scan import ScanFlag
 from pa.memory.stopwords import content_words
 
 CANDIDATE_LIMIT = 64
@@ -288,6 +290,8 @@ class Neighbour:
     excerpt: EvidenceExcerpt
     next_to: EventId
     offset: int
+    # The ingestion-scan flags of this message (advisory; empty for a clean or owner-authored one).
+    flags: tuple[ScanFlag, ...] = ()
 
 
 def chat_neighbours(
@@ -392,7 +396,16 @@ def chat_neighbours(
             (rank, row["seq"], Neighbour(excerpts[0], chat[rank].evidence.source_event_id, offset))
         )
     kept.sort(key=lambda item: (item[0], item[1]))
-    return tuple(item[2] for item in kept)
+    flags = event_flags(store, ctx, [item[2].excerpt.evidence.source_event_id for item in kept])
+    return tuple(
+        Neighbour(
+            n.excerpt,
+            n.next_to,
+            n.offset,
+            flags.get(n.excerpt.evidence.source_event_id, ()),
+        )
+        for _, _, n in kept
+    )
 
 
 class EvidenceRetriever:

@@ -49,7 +49,7 @@ import re
 import sqlite3
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -950,10 +950,16 @@ def _dense_lane(
         "JOIN chunk_vectors v ON v.generation_id=? AND v.chunk_id=c.chunk_id "
         f"AND v.content_hash=c.content_hash {_JOINS} {scope} AND c.chunker_version=? "
         "ORDER BY c.seq DESC LIMIT ?",
-        [generation, *params, dense.chunker_version, DENSE_SCAN_LIMIT + 1],
+        [
+            generation,
+            *params,
+            dense.chunker_version,
+            min(DENSE_SCAN_LIMIT, dense.vectors.capacity(query.identity.dimension)) + 1,
+        ],
     ).fetchall()
-    capped = len(rows) > DENSE_SCAN_LIMIT
-    rows = rows[:DENSE_SCAN_LIMIT]
+    limit = min(DENSE_SCAN_LIMIT, dense.vectors.capacity(query.identity.dimension))
+    capped = len(rows) > limit
+    rows = rows[:limit]
     usable, scores = dense.vectors.score(
         conn,
         owner_id,
@@ -1209,10 +1215,17 @@ class HybridEvidenceRetriever:
         return self.search_with_provenance(ctx, query).result
 
     def search_with_provenance(
-        self, ctx: TrustedContext, query: RetrievalQuery, *, neighbours: bool = False
+        self,
+        ctx: TrustedContext,
+        query: RetrievalQuery,
+        *,
+        neighbours: bool = False,
+        exclude: Collection[EventId] = (),
     ) -> HybridEvidence:
         """`neighbours` adds `chat_neighbours` of the returned excerpts, inside the excerpt budget
-        the hits left; a consumer that does not render them leaves it off and pays nothing."""
+        the hits left; a consumer that does not render them leaves it off and pays nothing.
+        `exclude` are events the consumer shows anyway (the trigger), never repeated as
+        neighbours."""
         if not query.query.strip():
             # Exact identifiers only: nothing to rank, the exact read is already the answer.
             return HybridEvidence(self._lexical.search(ctx, query), None)
@@ -1262,7 +1275,11 @@ class HybridEvidenceRetriever:
             status = IndexStatus.INCOMPLETE
         else:
             status = IndexStatus.COMPLETE
-        around = chat_neighbours(self._store, ctx, query, excerpts) if neighbours else ()
+        around = (
+            chat_neighbours(self._store, ctx, query, excerpts, exclude=exclude)
+            if neighbours
+            else ()
+        )
         if self.epoch(ctx) != epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "owned context changed during retrieval")
         result = EvidenceSearchResult(
