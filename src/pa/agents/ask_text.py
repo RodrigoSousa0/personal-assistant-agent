@@ -8,8 +8,9 @@ Adapted from Hermes (MIT, Copyright (c) 2025 Nous Research), NousResearch/hermes
   wrapped in a labelled fence with a system note that it is data, and the fence tags are stripped
   from anything that is put inside or comes back out;
 - `agent/message_sanitization.py` (`_sanitize_surrogates`): lone surrogates become U+FFFD.
-Changes: several labelled fences instead of one, tags are removed case-insensitively wherever they
-occur, control and invisible characters are removed, and every quoted value is JSON-escaped.
+Changes: several labelled fences instead of one, tags are removed case-insensitively and
+repeatedly after the invisible characters are gone, control and invisible characters are removed,
+and every quoted value is JSON-escaped.
 See docs/upstream-reuse.md and licenses/Hermes-MIT.txt.
 """
 
@@ -24,14 +25,16 @@ MAX_ANSWER_CHARS = 600
 
 _FENCE_TAG = re.compile(r"</?\s*[a-z][a-z-]*-data\s*>|</?\s*memory-context\s*>", re.IGNORECASE)
 _SURROGATE = re.compile("[\ud800-\udfff]")
-FENCE_NAMES = ("evidence", "owner-profile", "related-turns", "recent-turns")
+FENCE_NAMES = ("question", "recent-turns", "related-turns", "owner-profile", "evidence")
 
 
 def clean_text(text: str, limit: int) -> str:
     """One line of printable text: surrogates, control, bidi and zero-width characters removed,
-    fence tags removed, white space collapsed, clipped to `limit` characters."""
+    fence tags removed, white space collapsed, clipped to `limit` characters.
+
+    Tags are removed after the invisible characters, and repeatedly, so a tag split by a
+    zero-width character, or one that appears only once another is cut out, cannot survive."""
     text = _SURROGATE.sub("�", unicodedata.normalize("NFC", text))
-    text = _FENCE_TAG.sub("", text)
     kept: list[str] = []
     for char in text:
         category = unicodedata.category(char)
@@ -39,7 +42,13 @@ def clean_text(text: str, limit: int) -> str:
             kept.append(" ")
         elif category[0] != "C":
             kept.append(char)
-    cleaned = " ".join("".join(kept).split())
+    cleaned = "".join(kept)
+    while True:
+        stripped = _FENCE_TAG.sub("", cleaned)
+        if stripped == cleaned:
+            break
+        cleaned = stripped
+    cleaned = " ".join(cleaned.split())
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
 
 
@@ -111,7 +120,8 @@ SMALL_TALK_PT = {
 }
 
 
-def _fold(text: str) -> str:
+def fold(text: str) -> str:
+    """Lower case, without accents or punctuation, white space collapsed: what the rules match."""
     decomposed = unicodedata.normalize("NFD", text.casefold())
     plain = "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
     return " ".join(_NORMAL.sub(" ", plain).split())
@@ -119,7 +129,7 @@ def _fold(text: str) -> str:
 
 def small_talk(text: str) -> str | None:
     """A fixed friendly reply for a pure greeting, thanks, goodbye or "how are you", else None."""
-    folded = _fold(text)
+    folded = fold(text)
     if not folded:
         return None
     table = SMALL_TALK_PT if detect_language(text) == "pt" else SMALL_TALK_EN
@@ -182,7 +192,7 @@ _ACTION_HINTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
 def action_hint(text: str) -> str | None:
     """The right command when the owner asks John to do something. The ask role has no effects,
     so an instruction is answered with a fixed text and never reaches the model."""
-    folded = _fold(text)
+    folded = fold(text)
     for pattern, english, portuguese in _ACTION_HINTS:
         if pattern.match(folded):
             return portuguese if detect_language(text) == "pt" else english
