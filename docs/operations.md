@@ -1249,6 +1249,63 @@ B slice" are superseded by this one.
   a bare "yes" still gets the approval explanation. A bare `/start` (what Telegram sends when a new user opens the bot) gets the same help;
   `/start <argument>` is not answered here.
 
+## The learned procedure in next-step preparation (D7b)
+
+The specialist (`NextStepService`) can be given a `ProcedureSource`. With none (the default) its
+requests are exactly what they were before D7b. Two sources exist, both trusted code that the
+model never sees or chooses:
+
+- `PinnedProcedures(registry)`: the owner's D7 catalog, read through the episode's pins. The pins
+  are taken when the episode starts and never re-read, so a version activated later is not used by
+  that episode (an activation also moves the owner's epoch, so a run in flight stops with
+  `stale_revision` instead of changing). Selection is D7's deterministic one over the stored
+  obligation; only a **learned** version is injected (an authored one is the role instructions).
+  An erased version is not in the pins, another owner's version is never a candidate.
+- `FrozenProcedure(version)`: one validated learned version fixed by the evaluation (B2, B3).
+
+**What the model gets.** The prompt `Prepare the pinned next step.` followed by one block: a fixed
+label that says it is untrusted data and grants no tool, permission or address, then a JSON object
+with the version's name, version, content hash and body. JSON keeps the body from closing or
+imitating the label. The procedure adds no tool, changes no policy, creates no job. Before any
+model call the block is counted against the 6,144-byte input budget together with the rest of the
+request (instructions, the data the specialist reads, a reserve for schemas and earlier turns).
+The block has its own 2,048-byte cap. A block that does not fit is refused whole with
+`budget_exhausted` and the episode's claim is invalidated, as for other budget failures; it is
+never cut. The wire guard remains the final authority. The count is of the escaped form (the
+prompt travels as a JSON string, so each newline, quote or backslash grows). Only the learned
+conditions (B2, B3) may carry a procedure: under C0, B0 or B1 the service injects none whatever
+its source returns. A body that names a URL or an e-mail address is refused whole with
+`permission_denied` before any model call, so the model is never handed a destination to repeat.
+
+**Schedule repair.** With a procedure the repair goes through `repair_with_procedure`: the owner's
+preferred window narrows the legal slots, and a preference that cannot be met keeps the plain
+slot (it never becomes a block).
+
+**Trace.** `SpecialistResult.constraints` gains `procedure <name>@<version>`,
+`procedure_hash <content hash>` and, when the preference could not be met,
+`procedure preference not met`. A dedicated `SpecialistTrace` field would be a contract change;
+this is stored and replayed with the publication.
+
+**Evaluation.** `procedure_ready` is true for every condition, because the seam exists. B2 and B3
+need a learned procedure to be supplied:
+
+```powershell
+uv run python -m pa.evaluation run <workdir> --manifests ... --sources ... `
+    --learned-procedure <owner-a.json> --learned-procedure <owner-b.json>
+```
+
+Each file is a `SkillVersion` as JSON (learned, validated, no capability); its owner must be the
+case owner (`owner_<persona_id>`). One file per owner; a case whose owner has none runs untreated
+and its summary says `procedure_injected: false` and `condition_ready: false` (read from that
+run's own captured requests, so a procedure held for some other owner proves nothing). Without any file the default conditions are C0,
+B0 and B1; naming B2 or B3 then needs `--include-unready`, and a batch run that way lists them in
+`unready_conditions` so a report can keep them out of contrasts; one untreated run in a condition
+is enough to list it. Pass `batch.unready_conditions` to `build_report(unready=...)`, or the runs
+to `build_report(runs=...)`: its own default otherwise only knows whether the seam exists.
+
+`tests/local/test_procedure_local.py` (`-m local_model`, orchestrator only) runs two owners'
+procedures on the real model and expects two different, code-computed slots.
+
 ## `pa run` prepares and proposes (D6.7)
 
 - **What runs.** A `prepare` task beside triage. It takes one active obligation revision of the
@@ -1291,6 +1348,10 @@ B slice" are superseded by this one.
   - There is no hourly cap on prepared and approval notices.
   - The embedding and index pass does not take the model lock.
   - A crash between the specialist's completed write and the `runs` row leaves no run record.
+  - A stored answer whose claim was later invalidated (the context moved before its notice) counts
+    as a stale attempt and is prepared again, under the three-attempt cap. A crash-time claim is told
+    apart only by having no preparation buffer, so a crash in the instant between the buffer and the
+    published answer would also be retried once.
   - An obligation the builder cannot serve (no window, paused source) is looked at again every
     five minutes, not on every tick.
 

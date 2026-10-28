@@ -43,6 +43,7 @@ from pa.db.connection import connect
 from pa.db.runs import EpisodeRepository
 from pa.db.store import open_store
 from pa.obligations.service import ObligationService
+from pa.ops import prepare as prepare_module
 from pa.ops.prepare import PREPARE_PROMPT_VERSION, PrepareDeps
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN, OWNER_HANDLE
 from tests.integration.test_assistant_workflows import NOW
@@ -806,3 +807,106 @@ async def test_an_obligation_the_builder_could_not_serve_is_looked_at_again_late
         await settle(rig, lambda: bool(prepared_notices(channel)))
     assert len(asked) == 2
     assert len(prepared_notices(channel)) == 1
+
+
+async def test_a_keyed_episode_cannot_be_attached_to_another_attempts_request(
+    tmp_path: Path,
+) -> None:
+    scripted = Model()
+    rig, _ = await world(tmp_path, scripted.build())
+    ctx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+    clock = VirtualClock(NOW)
+    with open_store(rig.db) as store:
+        (obligation,) = ObligationService(store).list_obligations(ctx)
+        built = HandoffBuilder(store, clock).build(ctx, obligation, 1)
+        assert built is not None
+        with pytest.raises(PaError) as refused:
+            await NextStepService(store, clock, scripted.build()).prepare(
+                ctx, built, episode_key=request_key(obligation, 2)
+            )
+        assert refused.value.category is ErrorCategory.INVALID_INPUT
+    assert scripted.calls == []
+
+
+async def test_a_completed_preparation_whose_context_moved_before_its_notice_is_retried(
+    tmp_path: Path,
+) -> None:
+    """A preparation was stored but its notice never went out (the channel was down, or the
+    process died), and the owner's context moved since. The claim is `invalidated`, not a
+    crash-time open one: that attempt is stale, and the next attempt prepares and notifies once."""
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    ctx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+    clock = VirtualClock(NOW)
+    with open_store(rig.db) as store:
+        (obligation,) = ObligationService(store).list_obligations(ctx)
+        built = HandoffBuilder(store, clock).build(ctx, obligation, 1)
+        assert built is not None
+        key = request_key(obligation, 1)
+        await NextStepService(store, clock, scripted.build()).prepare(ctx, built, episode_key=key)
+        oid = str(obligation.obligation_id)
+    assert len(scripted.calls) == CALLS_PER_EPISODE
+    bump_epoch(rig.db)
+    # What a replay through the specialist's own claim does when the context has moved.
+    with open_store(rig.db) as store, store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE specialist_runs SET state = 'invalidated', output_json = NULL"
+            " WHERE request_key = ?",
+            (key,),
+        )
+        conn.execute("UPDATE preparations SET state = 'invalidated', payload_json = NULL")
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+        await rig.vt.run_for(timedelta(minutes=10))
+    assert len(prepared_notices(channel)) == 1
+    assert len(scripted.calls) == 2 * CALLS_PER_EPISODE  # one new attempt, no more
+    assert prepare_runs(rig.db) == [
+        ("failed", "stale_revision", f"prepare-retry:{oid}:1:1"),
+        ("completed", None, None),
+    ]
+    assert query(rig.db, "SELECT request_key, state FROM specialist_runs ORDER BY rowid") == [
+        (f"prep-{oid}-r1-a1", "invalidated"),
+        (f"prep-{oid}-r1-a2", "completed"),
+    ]
+
+
+async def test_three_invalidated_preparations_end_the_revision_and_the_model_is_not_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each attempt completes, then its context moves before the notice: stale, up to the cap."""
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    (row,) = query(rig.db, "SELECT obligation_id FROM obligations")
+    oid = str(row[0])
+    real_notify = prepare_module._notify
+
+    def notify_after_the_context_moved(*args: Any, **kwargs: Any) -> bool:
+        if kwargs.get("template") != "prepared":
+            return real_notify(*args, **kwargs)
+        # The answer is stored; the context moves; the channel is down, so no notice goes out.
+        with closing(connect(rig.db)) as conn:
+            conn.execute(
+                "UPDATE specialist_runs SET state = 'invalidated', output_json = NULL"
+                " WHERE state = 'completed'"
+            )
+            conn.execute("UPDATE preparations SET state = 'invalidated', payload_json = NULL")
+            conn.commit()
+        return False
+
+    monkeypatch.setattr(prepare_module, "_notify", notify_after_the_context_moved)
+    terminal = f"prepare:{oid}:1"
+    async with running(rig.supervisor(OWNER)):
+        # Each attempt records a completed run and then its stale retry, so wait for the terminal
+        # row itself rather than a run count.
+        await settle(rig, lambda: any(r[2] == terminal for r in prepare_runs(rig.db)))
+        calls_at_end = len(scripted.calls)
+        await rig.vt.run_for(timedelta(minutes=10))
+        assert len(scripted.calls) == calls_at_end  # no fourth model run
+    assert calls_at_end == 3 * CALLS_PER_EPISODE
+    assert [r[2] for r in prepare_runs(rig.db) if r[2]] == [
+        f"prepare-retry:{oid}:1:1",
+        f"prepare-retry:{oid}:1:2",
+        f"prepare:{oid}:1",
+    ]
+    assert prepared_notices(channel) == []

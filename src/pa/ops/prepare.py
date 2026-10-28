@@ -233,15 +233,21 @@ def _attempts_used(store: Store, ctx: TrustedContext, obligation: Obligation) ->
     return int(row[0])
 
 
-def _claim_exists(store: Store, ctx: TrustedContext, key: str) -> bool:
-    """A claim for this exact attempt that is not a completed answer: the process died or the
-    run was refused. It is never run again (the triage recovery rule)."""
+def _claim_status(store: Store, ctx: TrustedContext, key: str) -> tuple[str, bool] | None:
+    """`(state, had_a_preparation)` of this attempt's specialist claim, or None without one.
+
+    A claim that is not a completed answer is never run again. An `invalidated` claim that had
+    reached its preparation buffer is a finished answer that went stale (the context moved before
+    its notice went out); one without a buffer is a crash-time claim that start-up recovery
+    retired, which stays terminal (the triage recovery rule)."""
     with store.db.reader() as conn:
         row = conn.execute(
-            "SELECT 1 FROM specialist_runs WHERE owner_id = ? AND request_key = ?",
+            "SELECT r.state, EXISTS (SELECT 1 FROM preparations p WHERE p.owner_id = r.owner_id"
+            " AND p.request_key = 'specialist:' || r.request_key) AS buffered"
+            " FROM specialist_runs r WHERE r.owner_id = ? AND r.request_key = ?",
             (ctx.owner_id, key),
         ).fetchone()
-    return row is not None
+    return None if row is None else (str(row["state"]), bool(row["buffered"]))
 
 
 def _failure_of(exc: BaseException) -> tuple[RunStatus, Failure]:
@@ -497,7 +503,26 @@ async def _model_phase(
         attempt = _attempts_used(store, ctx, obligation) + 1
         key = request_key(obligation, attempt)
         started_at = clock.now()
-        if _claim_exists(store, ctx, key):
+        claim = _claim_status(store, ctx, key)
+        if claim is not None:
+            if claim == ("invalidated", True):
+                # A stored answer whose context moved before the notice: this attempt is stale
+                # like any other, so the next attempt prepares afresh, under the same cap.
+                retry = attempt if attempt < MAX_PREPARE_ATTEMPTS else None
+                _record_run(
+                    store, ctx, deps.model, obligation, key, 0, started_at, clock,
+                    (
+                        RunStatus.FAILED,
+                        Failure(
+                            category=ErrorCategory.STALE_REVISION,
+                            message="the stored preparation went stale before its notice",
+                        ),
+                    ),
+                    retry_attempt=retry,
+                )  # fmt: skip
+                return PrepareReport(
+                    failed=0 if retry else 1, retried=1 if retry else 0, skipped=skipped
+                )
             # The process died in this attempt's model call, or it was refused: never again.
             _record_run(
                 store, ctx, deps.model, obligation, key, 0, started_at, clock,

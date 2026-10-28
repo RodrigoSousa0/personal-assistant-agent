@@ -21,8 +21,9 @@ from pa.core.canonical import content_hash
 from pa.core.models import RequestAccounting
 from pa.core.results import ErrorCategory, PaError
 
-_INPUT_LIMIT = 6144
-_FRAMING_RESERVE = 256
+# Public: callers that pre-check a request against this guard (D7b) use the same numbers.
+INPUT_LIMIT = 6144
+FRAMING_RESERVE = 256
 _MODEL = "pa-qwen3.5-4b:8k"
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
@@ -59,9 +60,9 @@ def _finite_float(value: str) -> float:
 def _account(body: bytes) -> tuple[RequestAccounting, dict[str, Any]]:
     if not isinstance(body, bytes):
         raise _invalid()
-    estimate = len(body) + _FRAMING_RESERVE
+    estimate = len(body) + FRAMING_RESERVE
     # A smaller requested output never borrows from the full output/safety reserves.
-    if estimate > _INPUT_LIMIT:
+    if estimate > INPUT_LIMIT:
         raise PaError(
             ErrorCategory.BUDGET_EXHAUSTED, "complete local model request exceeds input cap"
         )
