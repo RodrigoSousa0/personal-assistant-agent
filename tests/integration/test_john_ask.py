@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +21,24 @@ import pytest
 from pa import app
 from pa.agents.ask_text import fixed
 from pa.channel.inbound import HELP_TEXT
+from pa.channel.nl_actions import NlActions
 from pa.channel.telegram import telegram_connection_id
-from pa.cli.ask import CLI_CHAT_ID, CliAsk, LazyCliAsk
+from pa.cli.ask import (
+    CLI_CHAT_ID,
+    RUNNING_LINE,
+    SESSION_BUSY_LINE,
+    CliAsk,
+    LazyCliAsk,
+    model_lock_base,
+)
 from pa.cli.local_channel import LocalOwnerChannel
 from pa.cli.program import ProgramSeams
+from pa.core.ids import EntityId
 from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store, open_store
+from pa.ops.backup import instance_lock
+from pa.ops.onboarding import find_owner_entity
 from pa.ops.runtime import AskDeps, database_path
 from tests.integration.telegram_support import BOT_ID
 from tests.integration.test_ask_john import (  # noqa: F401  (`prepared` is a fixture)
@@ -56,12 +68,25 @@ class Cli:
         self.store: Store = open_store(database_path(world.settings))
         self.deps: AskDeps = _deps(world, self.store)
         self.ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+        self.db = database_path(world.settings)
+        self.actions = NlActions(
+            self.store,
+            world.vt.clock,
+            owner_id=OWNER,
+            control_connection_id=CONTROL,
+            control_chat_id=CLI_CHAT_ID,
+            owner_entity=find_owner_entity(self.store, self.ctx) or EntityId("no_owner_entity_yet"),
+            minimal=self.deps.minimal_replies,
+            channel=TrustedChannel.CLI,
+        )
         self.ask = CliAsk(
             self.deps,
             self.ctx,
             world.vt.clock,
             CONTROL,
+            db_path=self.db,
             per_hour=per_hour or world.settings.ask_rate_per_hour,
+            actions=self.actions,
         )
 
     def say(self, text: str) -> str:
@@ -337,3 +362,157 @@ def test_without_a_pairing_free_text_gets_the_help_text_and_no_model(
     unpaired = LocalOwnerChannel(cli.store, OWNER, cli.world.vt.clock, RuntimeMode.FIXTURE)
     assert unpaired.run("what is due?").text == HELP_TEXT
     assert not unpaired.can_ask and models.calls == []
+
+
+# --- one process runs the model at a time (security review S1) ------------------------------------
+
+
+def test_while_pa_run_holds_the_instance_lock_no_model_is_called(
+    cli_of: Callable[..., tuple[Cli, World]],
+) -> None:
+    models = Models()
+    cli, _ = cli_of(models)
+    with instance_lock(cli.db):  # what `pa run` holds for as long as it runs
+        assert cli.say(QUESTION) == RUNNING_LINE
+        assert cli.say("thanks") == "You're welcome."  # fixed replies need no model
+        lazy = LazyCliAsk(
+            lambda: pytest.fail("built a model client"), available=True, db_path=cli.db
+        )
+        assert lazy.answer(QUESTION) == RUNNING_LINE
+    assert models.calls == [] and cli.turns() == []
+    assert "Sources:" in cli.say(QUESTION)  # the lock is gone: the same question is answered
+
+
+def test_two_sessions_do_not_run_the_model_at_once(
+    cli_of: Callable[..., tuple[Cli, World]],
+) -> None:
+    models = Models()
+    cli, _ = cli_of(models)
+    with instance_lock(model_lock_base(cli.db)):  # another john session is inside its model call
+        assert cli.say(QUESTION) == SESSION_BUSY_LINE
+    assert models.calls == [] and cli.turns() == []
+    assert "Sources:" in cli.say(QUESTION)
+    # The lock is held only around the model call, never between questions.
+    with instance_lock(model_lock_base(cli.db)):
+        pass
+
+
+# --- nothing is left for Telegram to answer (security review S3) ----------------------------------
+
+
+def test_a_failing_ask_after_a_refused_fact_leaves_no_unanswered_turn(
+    cli_of: Callable[..., tuple[Cli, World]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's reproduction: the profile refuses the fact, then the ask raises a PaError.
+    The stored question gets the fixed reply, and the error still reaches the caller."""
+    models = Models(profile=lambda prompt: DENTIST)
+    cli, world = cli_of(models)
+
+    def refuse(*_a: object, **_k: object) -> object:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "refused")
+
+    async def broken(*_a: object, **_k: object) -> object:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the model is gone")
+
+    monkeypatch.setattr(cli.deps.profile, "record", refuse)
+    monkeypatch.setattr(cli.deps.service, "ask", broken)
+    with pytest.raises(PaError):
+        cli.say("my dentist is Dr Silva")
+    since = world.vt.clock.now().replace(year=2000)
+    assert cli.deps.log.unanswered(cli.ctx, since) == ()
+    assert [role for role, _ in cli.turns()] == ["owner", "assistant"]
+    assert "couldn't answer" in cli.turns()[1][1]
+
+
+def test_a_crash_before_the_reply_stores_nothing_at_all(
+    cli_of: Callable[..., tuple[Cli, World]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = Models()
+    cli, _ = cli_of(models)
+
+    async def broken(*_a: object, **_k: object) -> object:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(cli.deps.service, "ask", broken)
+    assert "couldn't answer" in cli.say(QUESTION)  # the fixed reply, no details
+    assert cli.turns() == []  # the question was never stored without its reply
+
+
+def test_the_question_and_its_reply_are_one_transaction(
+    cli_of: Callable[..., tuple[Cli, World]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = Models()
+    cli, _ = cli_of(models)
+
+    def explode(*_a: object, **_k: object) -> object:
+        raise RuntimeError("the reply could not be written")
+
+    monkeypatch.setattr(cli.deps.log, "record_exchange", explode)
+    assert "couldn't answer" in cli.say(QUESTION)
+    assert cli.turns() == []  # neither row exists
+
+
+def test_a_running_assistant_ignores_questions_from_the_terminal_chat(
+    cli_of: Callable[..., tuple[Cli, World]],
+) -> None:
+    """Even a terminal question that was stored without a reply (a crash) is not one `pa run`
+    would answer on Telegram: its fresh-question look skips this chat."""
+    models = Models()
+    cli, world = cli_of(models)
+    cli.deps.log.record_owner_message(
+        cli.ctx,
+        connection_id=str(CONTROL),
+        chat_id=CLI_CHAT_ID,
+        provider_message_id="cli_orphan",
+        text=QUESTION,
+    )
+    cli.deps.log.record_owner_message(
+        cli.ctx,
+        connection_id=str(CONTROL),
+        chat_id="555000111",
+        provider_message_id="900",
+        text="and tomorrow?",
+    )
+    since = world.vt.clock.now().replace(year=2000)
+    both = cli.deps.log.unanswered(cli.ctx, since)
+    only_telegram = cli.deps.log.unanswered(cli.ctx, since, exclude_chats=(CLI_CHAT_ID,))
+    assert [t.text for t in both] == [QUESTION, "and tomorrow?"]
+    assert [t.text for t in only_telegram] == ["and tomorrow?"]
+
+
+@pytest.mark.anyio
+async def test_the_supervisor_never_answers_a_terminal_question_on_telegram(
+    prepared: Prepared,  # noqa: F811
+) -> None:
+    models = Models()
+    world = ask_world(prepared, models)
+    cli = Cli(world)
+    cli.deps.log.record_owner_message(
+        cli.ctx,
+        connection_id=str(CONTROL),
+        chat_id=CLI_CHAT_ID,
+        provider_message_id="cli_orphan",
+        text=QUESTION,
+    )
+    async with running(world.supervisor):
+        await world.vt.run_for(timedelta(seconds=90))
+    assert world.replies() == [] and models.calls == []
+    await anyio.to_thread.run_sync(cli.close)
+    await world.close()
+
+
+def test_the_hourly_cap_counts_the_questions_asked_in_telegram_too(
+    cli_of: Callable[..., tuple[Cli, World]],
+) -> None:
+    models = Models()
+    cli, _ = cli_of(models, per_hour=2)
+    for n in (1, 2):
+        cli.deps.log.record_owner_message(
+            cli.ctx,
+            connection_id=str(CONTROL),
+            chat_id="555000111",
+            provider_message_id=str(n),
+            text=f"question {n}",
+        )
+    assert cli.say(QUESTION) == fixed("rate", "en")
+    assert models.calls == []

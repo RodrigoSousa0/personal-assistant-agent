@@ -46,7 +46,7 @@ from pa.core.clock import Clock
 from pa.core.models import ObligationState
 from pa.core.results import PaError
 from pa.db.store import Store
-from pa.obligations.service import ObligationService
+from pa.obligations.service import ObligationService, is_open
 
 __all__ = [
     "LineEditing",
@@ -304,7 +304,7 @@ class Session:
                 self._why(argument)
             case "inbox":
                 self._inbox()
-            case "accept" | "dismiss":
+            case "accept" | "dismiss" | "done":
                 self._decide(name, argument)
             case "approve":
                 self._approve(argument)
@@ -415,8 +415,10 @@ class Session:
     # --- decisions ----------------------------------------------------------------------------
 
     def _decide(self, name: str, argument: str) -> None:
-        proposed = self._task_ids(ObligationState.PROPOSED)
-        full = self._resolve("task", argument, proposed, "/tasks", pick=self._task_picker)
+        """`/accept` decides a proposed task, `/done` finishes an open one, `/dismiss` takes
+        either off the list (the service refuses what is not allowed)."""
+        ids = self._decidable_ids(name)
+        full = self._resolve("task", argument, ids, "/tasks", pick=lambda: self._task_picker(name))
         if full is not None:
             self._simple(name, f"/{name} {full}", full)
 
@@ -542,6 +544,20 @@ class Session:
 
     # --- resolving what was typed -----------------------------------------------------------------
 
+    def _decidable_ids(self, command: str) -> list[str]:
+        found = ObligationService(self._s.store).list_obligations(self._s.channel.ctx)
+        proposed = ObligationState.PROPOSED
+        return [
+            o.obligation_id
+            for o in found
+            if is_open(o.state)
+            and (
+                o.state is proposed
+                if command == "accept"
+                else o.state is not proposed or command == "dismiss"
+            )
+        ]
+
     def _task_ids(self, state: ObligationState | None) -> list[str]:
         found = ObligationService(self._s.store).list_obligations(self._s.channel.ctx, state)
         return [o.obligation_id for o in found]
@@ -617,7 +633,7 @@ class Session:
         ui.note(Marker.SKIPPED, "Nothing was changed.")
         return None
 
-    def _task_picker(self) -> str | None:
+    def _task_picker(self, command: str = "accept") -> str | None:
         view = build_tasks_view(
             self._s.store,
             self._s.channel.ctx,
@@ -625,9 +641,17 @@ class Session:
             minimal=self._s.minimal,
             show_all=True,
         )
-        items = list(view.proposed)
+        if command == "accept":
+            items = list(view.proposed)
+        elif command == "done":
+            items = list(view.open)
+        else:
+            items = [*view.proposed, *view.open]
         if not items:
-            self._ui.note(Marker.SKIPPED, "No tasks are waiting for a decision.")
+            self._ui.note(
+                Marker.SKIPPED,
+                "No tasks are waiting for a decision." if command == "accept" else "No open tasks.",
+            )
             return None
         rows = [self._task_row(item, view.now, items) for item in items]
         choice = self._pick(rows)
@@ -705,8 +729,11 @@ class Session:
     def _load(self, command: str, kind: str) -> list[str]:
         try:
             if kind == "task":
-                state = ObligationState.PROPOSED if command in {"accept", "dismiss"} else None
-                ids = self._task_ids(state)
+                ids = (
+                    self._decidable_ids(command)
+                    if command in {"accept", "dismiss", "done"}
+                    else self._task_ids(None)
+                )
             elif kind == "approval":
                 ids = self._approval_ids()
             elif kind == "source":

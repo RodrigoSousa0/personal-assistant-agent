@@ -182,6 +182,15 @@ COMMANDS: tuple[CommandSpec, ...] = (
         detail="Drops a proposed task. John will not track it.",
     ),
     CommandSpec(
+        "done",
+        "<task>",
+        "Mark one of your tasks as finished",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        detail="Finishes one of your open tasks. It leaves the list.",
+    ),
+    CommandSpec(
         "approve",
         "<approval>",
         "Approve an action, after you have seen it",
@@ -361,6 +370,12 @@ def reword_reply(
             None,
         ),
         (
+            rf"^Marked (?P<id>{_ID}) as done\.$",
+            Marker.DONE,
+            "Marked {id} as done.",
+            None,
+        ),
+        (
             rf"^Approved (?P<id>{_ID}); it is ready to send\.$",
             Marker.DONE,
             "Approved {id}. It is ready to send.",
@@ -377,6 +392,16 @@ def reword_reply(
         match = re.match(pattern, text)
         if match:
             return Reply(marker, template.format(id=match["id"]), fix)
+    match = re.match(rf"^(?P<id>{_ID}) is only proposed, not a task of yours yet", text)
+    if match:
+        return Reply(
+            Marker.SKIPPED,
+            f"{match['id']} is only proposed. Nothing changed.",
+            f"`/accept {match['id']}` first.",
+        )
+    match = re.match(rf"^(?P<id>{_ID}) is (?P<state>[a-z_]+), not an active task", text)
+    if match:
+        return Reply(Marker.SKIPPED, f"{match['id']} is not an open task. Nothing changed.")
     match = re.match(rf"^(?P<id>{_ID}) is (?P<state>[a-z_]+), not waiting for a decision", text)
     if match:
         state = match["state"]

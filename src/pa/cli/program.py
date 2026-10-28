@@ -30,6 +30,7 @@ from typing import Any, TextIO
 import httpx
 
 from pa.channel.commands import ConversationCommands
+from pa.channel.nl_actions import NlActions
 from pa.channel.telegram import (
     TOKEN_KEY,
     TOKEN_SHAPE,
@@ -82,10 +83,11 @@ from pa.cli.views import (
     probe_ollama,
 )
 from pa.core.clock import Clock, SystemClock
-from pa.core.ids import OwnerId
+from pa.core.ids import EntityId, OwnerId
 from pa.core.models import TrustedChannel, issue_trusted_context
 from pa.core.results import PaError
 from pa.db.store import Store, open_store
+from pa.memory.conversation import CLI_CHAT_ID
 from pa.ops.config import Settings
 from pa.ops.doctor import run_checks
 from pa.ops.logging import log_path, read_activity
@@ -123,6 +125,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "why": "why",
     "accept": "accept",
     "dismiss": "dismiss",
+    "done": "done",
     "approve": "approve",
     "deny": "deny",
     "correct": "correct",
@@ -137,6 +140,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
 _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "accept": lambda a: f"/accept {a.task}",
     "dismiss": lambda a: f"/dismiss {a.task}",
+    "done": lambda a: f"/done {a.task}",
     "pause": lambda a: f"/pause {a.source}",
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
@@ -200,6 +204,8 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     accept.add_argument("task", help="the task ID, or the first characters of it")
     dismiss = commands.add_parser("dismiss", help="drop a task John proposed")
     dismiss.add_argument("task", help="the task ID, or the first characters of it")
+    done = commands.add_parser("done", help="mark one of your tasks as finished")
+    done.add_argument("task", help="the task ID, or the first characters of it")
     correct = commands.add_parser("correct", help="tell John something it got wrong")
     correct.add_argument("text", nargs="+", help="what John should know")
     for name, text in (("pause", "stop reading a source"), ("resume", "read a source again")):
@@ -213,7 +219,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     forget.add_argument("--yes", action="store_true", help="skip the question")
     help_ = commands.add_parser("help", help="the commands John understands")
     help_.add_argument("topic", nargs="?", help="one command, for example approve")
-    for sub in (accept, dismiss, correct, new, forget, help_):
+    for sub in (accept, dismiss, done, correct, new, forget, help_):
         owner(sub)
 
     logs = commands.add_parser("logs", help="recent activity: what ran and what changed")
@@ -330,8 +336,9 @@ def open_world(
             log, profile = conversation_services(store, ctx, clock, control)
             conversation = ConversationCommands(log, profile)
         ask = LazyCliAsk(
-            _ask_builder(settings, owner, store, secrets, ctx, clock, control, seams),
+            _ask_builder(settings, owner, store, secrets, ctx, clock, control, seams, db),
             available=control is not None,
+            db_path=db,
         )
         minimal = minimal_replies_setting(
             TelegramEnvironment(data_dir=settings.data_dir, mode=settings.mode, secrets=secrets)
@@ -373,6 +380,7 @@ def _ask_builder(
     clock: Clock,
     control: Any,
     seams: ProgramSeams,
+    db: Path,
 ) -> Callable[[], CliAsk | None]:
     def build() -> CliAsk | None:
         factory = seams.ask_deps
@@ -381,7 +389,26 @@ def _ask_builder(
         deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
             return None
-        return CliAsk(deps, ctx, clock, control, per_hour=settings.ask_rate_per_hour, closer=closer)
+        actions = NlActions(
+            store,
+            clock,
+            owner_id=owner,
+            control_connection_id=control,
+            control_chat_id=CLI_CHAT_ID,
+            owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
+            minimal=deps.minimal_replies,
+            channel=TrustedChannel.CLI,
+        )
+        return CliAsk(
+            deps,
+            ctx,
+            clock,
+            control,
+            db_path=db,
+            per_hour=settings.ask_rate_per_hour,
+            actions=actions,
+            closer=closer,
+        )
 
     return build
 

@@ -72,6 +72,7 @@ _STOPWORDS = frozenset(
 
 OWNER = "owner"
 ASSISTANT = "assistant"
+CLI_CHAT_ID = "john-cli"  # the resource of the owner's terminal messages; not a Telegram chat
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +178,93 @@ class ConversationLog:
         `sent_at` is when the transport says the owner sent it. The turn is dated by it (clamped
         to now, never later), so "today" in a question is the day it was asked and not the day it
         was processed. Without it the turn is dated by the time it was stored."""
+        event, at = self._owner_event(
+            ctx,
+            connection_id=connection_id,
+            chat_id=chat_id,
+            provider_message_id=provider_message_id,
+            text=text,
+            session_id=session_id,
+            sent_at=sent_at,
+        )
+        with self._store.writer.transaction() as conn:
+            return self._insert_owner_turn(
+                conn, ctx, event, text, provider_message_id, session_id, at
+            )
+
+    def record_exchange(
+        self,
+        ctx: TrustedContext,
+        *,
+        connection_id: str,
+        chat_id: str,
+        provider_message_id: str,
+        text: str,
+        reply: str,
+        sent_at: datetime | None = None,
+        cited: tuple[str, ...] = (),
+        plan: dict[str, object] | None = None,
+    ) -> tuple[Turn, Turn]:
+        """Store the owner's message and John's reply to it in ONE writer transaction.
+
+        For a question that was answered before it was stored (the John AI CLI composes first):
+        no reader, and in particular no running `pa run`, can see the question without its
+        reply, so nothing is ever left unanswered. Both rows exist or neither does. Refuses what
+        `record_owner_message` and `record_reply` refuse; an already stored message ID returns
+        its turn and raises, because a reply to a stored message is not this method's to add."""
+        if not reply.strip() or "\x00" in reply:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
+        if len(cited) > MAX_CITED or any(not c or len(c) > MAX_CITED_CHARS for c in cited):
+            raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites too many or invalid sources")
+        event, at = self._owner_event(
+            ctx,
+            connection_id=connection_id,
+            chat_id=chat_id,
+            provider_message_id=provider_message_id,
+            text=text,
+            session_id=None,
+            sent_at=sent_at,
+        )
+        with self._store.writer.transaction() as conn:
+            existing = conn.execute(
+                "SELECT 1 FROM conversation_turns WHERE owner_id = ? AND event_id = ?",
+                (ctx.owner_id, event.event_id),
+            ).fetchone()
+            if existing is not None:
+                raise PaError(ErrorCategory.AMBIGUOUS, "this message was already stored")
+            owner_turn = self._insert_owner_turn(
+                conn, ctx, event, text, provider_message_id, None, at
+            )
+            cursor = conn.execute(
+                "INSERT INTO conversation_turns (owner_id, session_id, role, text, reply_to_seq,"
+                " cited_json, plan_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    owner_turn.session_id,
+                    reply[:MAX_TURN_CHARS],
+                    owner_turn.seq,
+                    json.dumps(list(cited)),
+                    None if plan is None else json.dumps(plan, sort_keys=True),
+                    to_text(self._clock.now()),
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM conversation_turns WHERE seq = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return owner_turn, _turn(row)
+
+    def _owner_event(
+        self,
+        ctx: TrustedContext,
+        *,
+        connection_id: str,
+        chat_id: str,
+        provider_message_id: str,
+        text: str,
+        session_id: str | None,
+        sent_at: datetime | None,
+    ) -> tuple[SourceEvent, datetime]:
+        """The validated owner-command event for a message, and when it is dated."""
         if (
             not text.strip()
             or len(text) > MAX_TURN_CHARS
@@ -216,65 +304,77 @@ class ConversationLog:
             observed_at=observed,
             content_hash=content_hash(text),
         )
-        with self._store.writer.transaction() as conn:
-            existing = conn.execute(
-                "SELECT * FROM conversation_turns WHERE owner_id = ? AND event_id = ?",
-                (ctx.owner_id, event_id),
-            ).fetchone()
-            if existing is not None:
-                if existing["text"] != text:
-                    raise PaError(
-                        ErrorCategory.INVALID_INPUT,
-                        "this message ID was already used for different text",
-                    )
-                return _turn(existing)
-            self._store.events.record_owner_command_event(conn, ctx, event, text)
-            stored = conn.execute(
-                "SELECT retention FROM source_events WHERE owner_id = ? AND event_id = ?",
-                (ctx.owner_id, event_id),
-            ).fetchone()
-            if stored is None or stored["retention"] != RetentionState.RETAINED.value:
-                # A redelivery of a message the owner had erased must not bring its text back.
-                raise PaError(ErrorCategory.INVALID_INPUT, "this message was erased")
-            # Like a correction, the message must never be triaged as source content: a cancelled
-            # job with the dedupe key it would use keeps materialisation from making a runnable one.
-            JobRepository.insert_job(
-                conn,
-                Job(
-                    job_id=JobId(new_id("job")),
-                    owner_id=ctx.owner_id,
-                    kind=JobKind.TRIAGE_SOURCE_EVENT,
-                    dedupe_key=stable_key(
-                        JobKind.TRIAGE_SOURCE_EVENT,
-                        ctx.owner_id,
-                        event.connection_id,
-                        event.provider_id,
-                        event.revision,
-                    ),
-                    source_event_id=event.event_id,
-                    connection_id=event.connection_id,
-                    connection_generation=event.connection_generation,
-                    run_at=at,
-                    state=JobState.CANCELLED,
-                    created_at=at,
-                ),
-            )
-            if session_id is None:
-                session_id = self._latest_session(conn, ctx) or self._new_session(conn, ctx)
-            else:
-                conn.execute(
-                    "INSERT OR IGNORE INTO conversation_sessions (owner_id, session_id, started_at)"
-                    " VALUES (?, ?, ?)",
-                    (ctx.owner_id, session_id, to_text(at)),
+        return event, at
+
+    def _insert_owner_turn(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        event: SourceEvent,
+        text: str,
+        provider_message_id: str,
+        session_id: str | None,
+        at: datetime,
+    ) -> Turn:
+        event_id = event.event_id
+        existing = conn.execute(
+            "SELECT * FROM conversation_turns WHERE owner_id = ? AND event_id = ?",
+            (ctx.owner_id, event_id),
+        ).fetchone()
+        if existing is not None:
+            if existing["text"] != text:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "this message ID was already used for different text",
                 )
-            cursor = conn.execute(
-                "INSERT INTO conversation_turns (owner_id, session_id, role, text, event_id,"
-                " provider_message_id, created_at) VALUES (?, ?, 'owner', ?, ?, ?, ?)",
-                (ctx.owner_id, session_id, text, event_id, provider_message_id, to_text(at)),
+            return _turn(existing)
+        self._store.events.record_owner_command_event(conn, ctx, event, text)
+        stored = conn.execute(
+            "SELECT retention FROM source_events WHERE owner_id = ? AND event_id = ?",
+            (ctx.owner_id, event_id),
+        ).fetchone()
+        if stored is None or stored["retention"] != RetentionState.RETAINED.value:
+            # A redelivery of a message the owner had erased must not bring its text back.
+            raise PaError(ErrorCategory.INVALID_INPUT, "this message was erased")
+        # Like a correction, the message must never be triaged as source content: a cancelled
+        # job with the dedupe key it would use keeps materialisation from making a runnable one.
+        JobRepository.insert_job(
+            conn,
+            Job(
+                job_id=JobId(new_id("job")),
+                owner_id=ctx.owner_id,
+                kind=JobKind.TRIAGE_SOURCE_EVENT,
+                dedupe_key=stable_key(
+                    JobKind.TRIAGE_SOURCE_EVENT,
+                    ctx.owner_id,
+                    event.connection_id,
+                    event.provider_id,
+                    event.revision,
+                ),
+                source_event_id=event.event_id,
+                connection_id=event.connection_id,
+                connection_generation=event.connection_generation,
+                run_at=at,
+                state=JobState.CANCELLED,
+                created_at=at,
+            ),
+        )
+        if session_id is None:
+            session_id = self._latest_session(conn, ctx) or self._new_session(conn, ctx)
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO conversation_sessions (owner_id, session_id, started_at)"
+                " VALUES (?, ?, ?)",
+                (ctx.owner_id, session_id, to_text(at)),
             )
-            row = conn.execute(
-                "SELECT * FROM conversation_turns WHERE seq = ?", (cursor.lastrowid,)
-            ).fetchone()
+        cursor = conn.execute(
+            "INSERT INTO conversation_turns (owner_id, session_id, role, text, event_id,"
+            " provider_message_id, created_at) VALUES (?, ?, 'owner', ?, ?, ?, ?)",
+            (ctx.owner_id, session_id, text, event_id, provider_message_id, to_text(at)),
+        )
+        row = conn.execute(
+            "SELECT * FROM conversation_turns WHERE seq = ?", (cursor.lastrowid,)
+        ).fetchone()
         return _turn(row)
 
     def record_reply(
@@ -384,18 +484,50 @@ class ConversationLog:
             return self._pairs(conn, ctx, seqs)
 
     def unanswered(
-        self, ctx: TrustedContext, since: datetime, limit: int = MAX_UNANSWERED
+        self,
+        ctx: TrustedContext,
+        since: datetime,
+        limit: int = MAX_UNANSWERED,
+        *,
+        exclude_chats: tuple[str, ...] = (),
     ) -> tuple[Turn, ...]:
         """Owner turns newer than `since` that have no reply yet, oldest first: the questions a
-        crash left behind. A question older than `since` is not answered late."""
+        crash left behind. A question older than `since` is not answered late.
+
+        `exclude_chats` leaves out the turns that came from those chats: the John AI CLI answers
+        its own questions in the terminal, and a running assistant must never answer one on
+        Telegram (`CLI_CHAT_ID`)."""
+        marks = ", ".join("?" for _ in exclude_chats)
+        skip = (
+            " AND NOT EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"  # noqa: S608  # only "?" marks are interpolated
+            f" AND e.event_id = o.event_id AND e.resource_id IN ({marks}))"
+            if exclude_chats
+            else ""
+        )
         with self._store.db.reader() as conn:
             rows = conn.execute(
-                "SELECT * FROM conversation_turns o WHERE o.owner_id = ? AND o.role = 'owner'"
+                "SELECT * FROM conversation_turns o WHERE o.owner_id = ? AND o.role = 'owner'"  # noqa: S608  # `skip` holds only "?" marks
                 " AND o.created_at >= ? AND NOT EXISTS (SELECT 1 FROM conversation_turns r"
-                " WHERE r.reply_to_seq = o.seq) ORDER BY o.seq LIMIT ?",
-                (ctx.owner_id, to_text(since), max(0, min(limit, MAX_UNANSWERED))),
+                f" WHERE r.reply_to_seq = o.seq){skip} ORDER BY o.seq LIMIT ?",
+                (
+                    ctx.owner_id,
+                    to_text(since),
+                    *exclude_chats,
+                    max(0, min(limit, MAX_UNANSWERED)),
+                ),
             ).fetchall()
         return tuple(_turn(r) for r in rows)
+
+    def owner_questions_since(self, ctx: TrustedContext, since: datetime) -> int:
+        """How many questions the owner asked since `since`, in any channel: the hourly cap that
+        `pa run` and the John AI CLI share through the database."""
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT count(*) FROM conversation_turns WHERE owner_id = ? AND role = 'owner'"
+                " AND created_at >= ?",
+                (ctx.owner_id, to_text(since)),
+            ).fetchone()
+        return int(row[0])
 
     def find_message(
         self, ctx: TrustedContext, *, connection_id: str, provider_message_id: str

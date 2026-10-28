@@ -75,12 +75,12 @@ from pa.agents.ask import (
     render_reply,
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
-from pa.agents.intent import IntentLabel, classify_intent, needs_intent
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
+from pa.channel.plain_action import plain_action
 from pa.channel.telegram import TelegramApiError
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
@@ -107,7 +107,7 @@ from pa.db.windows import WindowRepository
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
-from pa.memory.conversation import ConversationLog, Exchange, Turn
+from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange, Turn
 from pa.memory.dense import EmbedReport
 from pa.memory.owner_profile import OwnerProfile
 from pa.ops.backup import create_backup, instance_lock, list_backups
@@ -1204,7 +1204,8 @@ class Supervisor:
         """Stored questions without a reply that are still worth answering, oldest first. A
         question older than `stale_after` (a long outage) gets no late answer."""
         since = self._clock.now() - deps.stale_after
-        return deps.log.unanswered(self._ask_ctx, since, limit)
+        # The John AI CLI answers its own questions in the terminal: never one on Telegram.
+        return deps.log.unanswered(self._ask_ctx, since, limit, exclude_chats=(CLI_CHAT_ID,))
 
     async def _owner_first(self) -> None:
         """Background model work (triage, preparation) lets a waiting question go first: while
@@ -1419,34 +1420,25 @@ class Supervisor:
     async def _plain_action(
         self, deps: AskDeps, turn: Turn, episode: EpisodeBudget
     ) -> tuple[_Composed | None, EpisodeBudget]:
-        """Do what the owner's own message asked, or say what is missing (D4.12).
-
-        Only a stored question of the paired owner gets here (the loop stores nothing else), and
-        a message without an action word is never classified. The classifier sees the one
-        message, nothing else; code resolves the targets and the times. Returns None for a
-        question, or when the model gave no usable answer: the message then goes to `ask`."""
-        if not needs_intent(turn.text):
-            return None, episode
+        """Do what the owner's own message asked, or say what is missing (D4.12): the shared
+        `plain_action`, which the John AI CLI calls too. Only a stored question of the paired
+        owner gets here (the loop stores nothing else)."""
         actions = self._nl_actions(deps)
         if actions is None:
             return None, episode
-        result = await classify_intent(deps.model, self._clock, turn.text, episode=episode)
-        episode = result.episode or episode
-        plan: dict[str, object] = {"model_calls": episode.calls_used}
-        if result.intent is None:
-            if result.clarify is None:
-                return None, episode
-            reply = actions.clarify(result.clarify, turn.text)
-        elif result.intent.label is IntentLabel.QUESTION:
+        outcome, episode = await plain_action(
+            deps.model,
+            self._clock,
+            actions,
+            self._ask_ctx,
+            turn,
+            episode,
+            blocking=self._parts.blocking,
+            recent=lambda: self._ask_ctx_recent(deps, turn),
+        )
+        if outcome is None:
             return None, episode
-        else:
-            intent = result.intent
-            recent = await self._parts.blocking(lambda: self._ask_ctx_recent(deps, turn))
-            reply = await self._parts.blocking(
-                lambda: actions.execute(self._ask_ctx, turn, intent, recent)
-            )
-        plan["outcome"] = reply.outcome
-        return _Composed(reply.log_text or reply.text, reply.cited, plan, reply.text), episode
+        return _Composed(outcome.log_text, outcome.cited, outcome.plan, outcome.send_text), episode
 
     def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
         return deps.log.recent(
