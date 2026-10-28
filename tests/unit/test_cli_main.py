@@ -250,7 +250,7 @@ def test_a_normal_command_returns_its_own_code() -> None:
 def test_a_legacy_code_page_never_raises_on_output() -> None:
     """Even with Unicode forced, a cp437 stream gets `replace`, so a glyph can never crash."""
     raw = io.BytesIO()
-    stream = io.TextIOWrapper(raw, encoding="cp437", errors="strict")
+    stream = io.TextIOWrapper(raw, encoding="cp437", errors="strict", newline="\n")
     ui = build_ui(stream, {"JOHN_UNICODE": "1", "COLUMNS": "80"}, Flags())
     ui.note(Marker.DONE, "Done ✓ and → arrows ◆")
     stream.flush()
@@ -285,7 +285,8 @@ def status_through(env: dict[str, str], flags: Flags | None = None) -> str:
 
 
 def test_no_color_on_a_terminal_keeps_bold_but_no_colour_and_no_dim() -> None:
-    out = status_through({"NO_COLOR": "1", "TERM": "xterm"})
+    # WT_SESSION marks a capable terminal on Windows too, so the test is the same on every OS.
+    out = status_through({"NO_COLOR": "1", "TERM": "xterm", "WT_SESSION": "1"})
     assert "\x1b[1m" in out and "\x1b[2m" not in out  # bold stays, nothing is dimmed
     assert not re.search(r"\x1b\[(3[0-7]|9[0-7]|1;3[0-7])m", out)
     assert "✓" in out  # Unicode glyphs stay on a capable terminal

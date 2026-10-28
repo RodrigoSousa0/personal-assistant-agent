@@ -8,6 +8,7 @@ a new process shows what an import pulls in.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAVY = ("pydantic_ai", "fastmcp", "mcp", "openai")
+# Windows cannot load its socket provider (asyncio imports `_overlapped`) without these.
+_SYSTEM = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
 
 PROBE = """
 import json, sys
@@ -34,7 +37,12 @@ def imported_after(argv: list[str], env: dict[str, str] | None = None) -> dict[s
         capture_output=True,
         text=True,
         cwd=ROOT,
-        env={"PYTHONPATH": str(ROOT / "src"), "PA_DATA_DIR": str(ROOT / "nowhere"), **(env or {})},
+        env={
+            **_SYSTEM,
+            "PYTHONPATH": str(ROOT / "src"),
+            "PA_DATA_DIR": str(ROOT / "nowhere"),
+            **(env or {}),
+        },
         timeout=120,
         check=False,
     )
