@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from pa.core.canonical import content_hash, stable_key
-from pa.core.clock import OWNER_TIMEZONE, Clock
+from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EventId, JobId, new_id
 from pa.core.models import (
     OWNER_COMMAND_PROVIDER_PREFIX,
@@ -167,11 +167,16 @@ class ConversationLog:
         provider_message_id: str,
         text: str,
         session_id: str | None = None,
+        sent_at: datetime | None = None,
     ) -> Turn:
         """Store the message as an owner-command event and an owner turn, atomically, in the
         current session (or `session_id` when given). The same transport message stored again
         returns the turn it already has; the same message ID with other text, or a message that
-        was erased since, is refused rather than stored again."""
+        was erased since, is refused rather than stored again.
+
+        `sent_at` is when the transport says the owner sent it. The turn is dated by it (clamped
+        to now, never later), so "today" in a question is the day it was asked and not the day it
+        was processed. Without it the turn is dated by the time it was stored."""
         if (
             not text.strip()
             or len(text) > MAX_TURN_CHARS
@@ -185,7 +190,8 @@ class ConversationLog:
         connection = self._store.connections.get_connection(ctx, ConnectionId(connection_id))
         if connection is None:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the control connection is unavailable")
-        at = self._clock.now()
+        observed = self._clock.now()
+        at = observed if sent_at is None else min(ensure_utc(sent_at), observed)
         event = SourceEvent(
             event_id=event_id,
             owner_id=ctx.owner_id,
@@ -199,11 +205,15 @@ class ConversationLog:
             resource_id=chat_id,
             anchor=TemporalAnchor(
                 precision=TemporalPrecision.INSTANT,
-                provenance=AnchorProvenance.TRANSPORT_RECEIVED,
+                provenance=(
+                    AnchorProvenance.TRANSPORT_RECEIVED
+                    if sent_at is None
+                    else AnchorProvenance.PROVIDER_TIMESTAMP
+                ),
                 at=at,
                 zone=OWNER_TIMEZONE,
             ),
-            observed_at=at,
+            observed_at=observed,
             content_hash=content_hash(text),
         )
         with self._store.writer.transaction() as conn:
@@ -304,6 +314,19 @@ class ConversationLog:
                 "SELECT * FROM conversation_turns WHERE seq = ?", (cursor.lastrowid,)
             ).fetchone()
         return _turn(row)
+
+    def erase_reply(self, ctx: TrustedContext, owner_turn: Turn) -> bool:
+        """Replace John's reply to `owner_turn` with the placeholder an erased source leaves
+        (the question stays answered). For a reply whose source went away while it was being
+        written; the triggers in migration 025 cover the sources that go later."""
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',"
+                " plan_json = '{\"outcome\":\"erased\"}' WHERE owner_id = ? AND role = 'assistant'"
+                " AND reply_to_seq = ?",
+                (ctx.owner_id, owner_turn.seq),
+            )
+        return cursor.rowcount == 1
 
     # --- reading ---------------------------------------------------------------------------
 

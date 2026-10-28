@@ -76,7 +76,7 @@ from pa.agents.ask import (
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.runtime import recover_interrupted_specialist_claims
-from pa.channel.inbound import deliver_owner_answer
+from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.telegram import TelegramApiError
@@ -183,13 +183,14 @@ REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
-ASK_STALE_AFTER = timedelta(minutes=10)  # an older question gets no late answer
+ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
 ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
 ASK_MAX_ATTEMPTS = 2  # unexpected failures of one question before it gets the fixed reply
 ASK_RECENT_TURNS = 3
 ASK_RELATED_TURNS = 3
 ASK_PROFILE_LINES = 12
+ASK_RETRY_DELAY = timedelta(seconds=15)  # before the first retry; it grows with each try
 ASK_DELIVERY_TRIES = 3  # passes that retry an answer the gateway provably did not send
 TYPING_PERIOD_S = 4.0  # Telegram shows "typing..." for about five seconds per action
 _BACKUP_STAMP = "%Y%m%dT%H%M%S%fZ"
@@ -614,7 +615,7 @@ class Supervisor:
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
-        self._undelivered: dict[str, tuple[str, int]] = {}
+        self._undelivered: dict[str, tuple[str, int, datetime]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
         # take turns. Public so any model step takes the same `Supervisor.model_lock`.
@@ -1190,6 +1191,12 @@ class Supervisor:
         self._ask_attempts.pop(turn.seq, None)
         if stored is None:
             return  # the question was erased (/forget chat) or answered meanwhile: send nothing
+        if not await blocking(lambda: deps.log.live_cited(self._ask_ctx, final.cited)):
+            # A source the answer rests on was erased or retracted while the model worked: the
+            # stored text goes (the triggers only see sources that go after the reply exists)
+            # and nothing is sent.
+            await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
+            return
         await self._deliver(channel, turn.provider_message_id or "", final.text)
 
     async def _deliver(self, channel: OwnerChannelPort, message_id: str, text: str) -> None:
@@ -1206,7 +1213,8 @@ class Supervisor:
         if outcome is DispatchOutcome.KNOWN_NOT_SENT:
             # Provably not sent (the gateway retries these): keep the stored text, try again on
             # the next passes. An unknown outcome is never sent again.
-            self._undelivered.setdefault(message_id, (text, 0))
+            due = self._clock.now() + ASK_RETRY_DELAY
+            self._undelivered.setdefault(message_id, (text, 0, due))
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
@@ -1215,11 +1223,14 @@ class Supervisor:
             self.health.clear("ask_delivery")
 
     async def _retry_undelivered(self, channel: OwnerChannelPort) -> None:
-        for message_id, (text, tries) in list(self._undelivered.items()):
+        now = self._clock.now()
+        for message_id, (text, tries, due) in list(self._undelivered.items()):
+            if due > now:
+                continue  # an outage is given time; not three tries in a row
             if tries + 1 >= ASK_DELIVERY_TRIES:
                 del self._undelivered[message_id]  # given up; the owner can ask again
                 continue
-            self._undelivered[message_id] = (text, tries + 1)
+            self._undelivered[message_id] = (text, tries + 1, now + ASK_RETRY_DELAY * (tries + 2))
             await self._deliver(channel, message_id, text)
 
     async def _keep_typing(self, typing: TypingPort) -> None:
@@ -1239,7 +1250,8 @@ class Supervisor:
             # What the owner says about themself is kept first, so the answer to a mixed message
             # ("my dentist is Dr Silva, when is my appointment?") already knows it.
             noted = False
-            if owner_statements(turn.text):
+            # A question is not a statement about the owner: no extraction call for it.
+            if owner_statements(turn.text) and not looks_like_question(turn.text):
                 extracted = await extract_owner_facts(
                     deps.model, self._clock, turn.text, episode=episode
                 )
@@ -1248,7 +1260,7 @@ class Supervisor:
                     recorded = await blocking(
                         lambda: self._record_facts(deps, turn, extracted.facts)
                     )
-                    noted = recorded and not looks_like_question(turn.text)
+                    noted = recorded
             if noted:
                 return _Composed(
                     fixed("noted", language),

@@ -38,7 +38,7 @@ from pa.channel.inbound import HELP_TEXT
 from pa.channel.telegram import TelegramEnvironment, telegram_connection_id
 from pa.connectors.fake_gmail import FakeGmailApi
 from pa.connectors.fake_provider import FakeItem, FakePage
-from pa.core.ids import EntityId, OwnerId
+from pa.core.ids import EntityId, EventId, OwnerId
 from pa.core.models import EventKind, RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.db.store import open_store
 from pa.memory.conversation import ConversationLog
@@ -1002,3 +1002,148 @@ async def test_without_a_telegram_pairing_the_ask_step_is_not_built(tmp_path: Pa
     with open_store(tmp_path / "unpaired.db") as store:
         assert parts.ask is not None and parts.ask(store) is None
     await close()
+
+
+# --- review round: nothing of an answer outlives its send or its sources ------------------------
+
+DENTIST = {"items": [{"section": "health", "label": "dentist", "value": "Dr Silva"}]}
+
+
+def action_text_rows(world: World) -> list[tuple[Any, ...]]:
+    return world.query(
+        "SELECT action_id, state FROM actions WHERE payload_json LIKE '%Silva%'"
+        " OR preview LIKE '%Silva%'"
+    )
+
+
+async def test_a_sent_answer_keeps_no_copy_of_its_text_in_the_action_log_and_a_replay_sends_nothing(
+    prepared: Prepared,
+) -> None:
+    from pa.actions.adapters import FakeOwnerChannel
+    from pa.channel.inbound import deliver_owner_answer
+
+    models = Models(profile=lambda prompt: DENTIST)
+    world = ask_world(prepared, models)
+    async with running(world.supervisor) as sup:
+        await say_and_wait(world, "my dentist is Dr Silva")
+        (answer,) = await say_and_wait(world, "who is my dentist?")
+        assert "Dr Silva" in answer  # it was sent...
+
+        assert action_text_rows(world) == []  # ...and the log holds no copy of it
+        redacted = world.query(
+            "SELECT state, redacted, payload_hash FROM actions WHERE redacted = 1"
+            " AND capability = 'notify_owner' ORDER BY created_at DESC LIMIT 1"
+        )
+        assert redacted[0][0] == "confirmed" and redacted[0][1] == 1 and redacted[0][2]
+
+        # The same proposal again (a replay after a restart) finds the row and sends nothing.
+        replay_channel = FakeOwnerChannel(
+            str(telegram_connection_id(BOT_ID)), str(USER_ID), world.vt.clock
+        )
+        question_id = world.query(
+            "SELECT provider_message_id FROM conversation_turns WHERE role = 'owner'"
+            " AND text = 'who is my dentist?'"
+        )[0][0]
+        before = world.fake.count("sendMessage")
+        sent = deliver_owner_answer(
+            sup.ctx,
+            sup.store,
+            replay_channel,
+            world.vt.clock,
+            provider_message_id=str(question_id),
+            text=answer,
+        )
+        assert sent is None and replay_channel.log == []
+        assert world.fake.count("sendMessage") == before
+    await world.close()
+
+
+async def test_forget_chat_cancels_and_redacts_an_answer_that_was_not_sent_yet(
+    prepared: Prepared,
+) -> None:
+    models = Models(profile=lambda prompt: DENTIST)
+    world = ask_world(prepared, models)
+    async with running(world.supervisor):
+        await say_and_wait(world, "my dentist is Dr Silva")
+        # The answer and both retries are refused: provably not sent, so the gateway keeps the
+        # text for a retry, and after the last try the action is left holding it.
+        world.fake.script["sendMessage"] = [lambda _r: failure(400, "Bad Request: refused")] * 3
+        world.say("who is my dentist?")
+        await settle(world, lambda: world.fake.count("sendMessage") >= 4, seconds=240)
+        await world.vt.run_for(timedelta(seconds=40))
+        assert [row[1] for row in action_text_rows(world)] == ["known_not_sent"]
+
+        (done,) = await say_and_wait(world, "/forget chat confirm")
+        assert done.startswith("Done.")
+        await world.vt.run_for(timedelta(minutes=2))  # the retry passes find nothing to send
+
+    assert action_text_rows(world) == []
+    assert world.query("SELECT count(*) FROM actions WHERE state = 'known_not_sent'") == [(0,)]
+    assert all("Silva" not in text for text in world.replies())
+    assert world.query(
+        "SELECT count(*) FROM actions WHERE redacted = 1 AND state = 'cancelled'"
+    ) == [(1,)]
+    await world.close()
+
+
+async def test_an_answer_whose_source_was_erased_while_the_model_worked_is_not_sent(
+    prepared: Prepared,
+) -> None:
+    from pa.db.retention import erase_event_body
+
+    release = anyio.Event()
+    models = Models()
+
+    async def hold() -> None:
+        await release.wait()
+
+    models.gate = hold
+    world = ask_world(prepared, models)
+    async with running(world.supervisor) as sup:
+        world.say(QUESTION)
+        await world.vt.run_for(timedelta(seconds=5))
+        assert models.kinds().count("ask") == 1
+        erase_event_body(sup.store, sup.ctx, EventId("evt_cal_owner_e2e_review_1"))
+        release.set()
+        await world.vt.run_for(timedelta(seconds=30))
+
+    assert [r for r in world.replies() if "14:00" in r] == []
+    assert world.query(
+        "SELECT text, cited_json FROM conversation_turns WHERE role = 'assistant'"
+    ) == [("[erased]", "[]")]
+    await world.close()
+
+
+async def test_a_question_is_not_a_statement_so_it_gets_no_extraction_call(
+    prepared: Prepared,
+) -> None:
+    models = Models(profile=lambda prompt: DENTIST)
+    world = ask_world(prepared, models)
+    async with running(world.supervisor):
+        await say_and_wait(world, "My dentist is Dr Silva. What time is my meeting today?")
+    assert models.kinds() == ["ask"]
+    await world.close()
+
+
+async def test_the_extraction_prompt_is_counted_before_the_call(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.agents import ask as ask_module
+    from pa.agents.ask import extract_owner_facts
+    from pa.agents.context_budget import PromptBudget
+    from pa.core.results import ErrorCategory
+
+    models = Models(profile=lambda prompt: DENTIST)
+    model = models.build()
+    ok = await extract_owner_facts(model, prepared.vt.clock, "my dentist is Dr Silva")
+    assert ok.model_calls == 1 and ok.facts and ok.error is None
+
+    monkeypatch.setattr(
+        ask_module,
+        "ASK_BUDGET",
+        PromptBudget(context_window=8192, input_cap=200, output_tokens=1024, safety_tokens=1024),
+    )
+    refused = await extract_owner_facts(model, prepared.vt.clock, "my dentist is Dr Silva")
+    assert refused.model_calls == 0 and refused.facts == ()
+    assert refused.error is ErrorCategory.BUDGET_EXHAUSTED
+    assert models.kinds().count("profile") == 1  # the second request never reached the model

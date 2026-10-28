@@ -469,4 +469,19 @@ class OwnerProfile:
                 " WHERE owner_id = ? AND (page_id = ? OR page_id GLOB ?)",
                 (ctx.owner_id, PAGE_ID, f"{PAGE_ID}-[0-9]*"),
             )
+            # John's answers were sent as notify_owner actions. A settled send dropped its text
+            # already; one still unsent (known_not_sent, which the gateway may retry) is
+            # cancelled here and loses its text, and any other copy is cleared too. An answer in
+            # flight keeps its state, as every erasure does.
+            conn.execute(
+                "UPDATE actions SET state = CASE WHEN state IN ('proposed', 'awaiting_approval',"
+                " 'ready', 'known_not_sent') THEN 'cancelled' ELSE state END,"
+                " payload_json = NULL, preview = NULL, redacted = 1"
+                " WHERE owner_id = ? AND redacted = 0 AND capability = 'notify_owner'"
+                " AND state <> 'dispatching'"
+                " AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'",
+                (ctx.owner_id,),
+            )
+        # The freed pages of the scrubbed rows must not keep the text either.
+        self._store.writer.checkpoint()
         return erased

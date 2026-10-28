@@ -85,6 +85,9 @@ MAX_REPLY_CHARS = 1500
 REPLY_TEMPLATE = "owner_reply"
 ANSWER_TEMPLATE = "owner_answer"  # John's answer to a question: rendered by code, never minimised
 DEFAULT_ASK_PER_HOUR = 20
+# A question the transport says was sent longer ago than this is not answered (the bot was off):
+# "today" would be read against the wrong day, and the owner has moved on.
+STALE_QUESTION_AFTER = timedelta(minutes=10)
 ASK_WINDOW = timedelta(hours=1)
 
 # Fixed refusal text per category. None of it depends on the message.
@@ -262,6 +265,8 @@ class OwnerChannelLoop:
         if quick is not None:
             # Thanks, goodbye, "remind me to ...": fixed text, no model and nothing stored.
             return self._reply(message, quick, now, refused=False)
+        if now - message.sent_at > STALE_QUESTION_AFTER:
+            return self._reply(message, fixed("offline", language), now, refused=False)
         if not self._admit_question(now):
             self._bump("ask_rate_limited")
             return self._reply(message, fixed("rate", language), now, refused=False)
@@ -272,6 +277,7 @@ class OwnerChannelLoop:
                 chat_id=message.chat_id,
                 provider_message_id=message.provider_message_id,
                 text=text,
+                sent_at=message.sent_at,
             )
         except PaError as exc:
             return self._reply(message, _refusal_text(exc.category), now, refused=True)

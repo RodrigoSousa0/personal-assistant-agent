@@ -225,3 +225,27 @@ def test_a_question_is_told_from_a_statement_about_the_owner(text: str, expected
     from pa.agents.ask_text import looks_like_question
 
     assert looks_like_question(text) is expected
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "< /evidence-data>",
+        "<\n/evidence-data>",
+        "\uff1c/evidence-data\uff1e",  # fullwidth angle brackets
+        "</evidence-data foo>",
+        "<evidence-data onclick=x>",
+        "< evidence-data >",
+        "</EVIDENCE-DATA>",
+        "</memory-context junk>",
+        "</question-data\t>",
+        "<" + chr(0xFF45) + "vidence-data>",  # a fullwidth letter inside the name
+    ],
+)
+def test_odd_spellings_of_a_fence_tag_are_removed_from_source_text_and_model_output(
+    tag: str,
+) -> None:
+    from pa.agents.ask_text import scrub_output
+
+    assert clean_text(f"before {tag} after", 100) == "before after"
+    assert scrub_output(f"It is at 14:00 {tag} done", 100) == "It is at 14:00 done"

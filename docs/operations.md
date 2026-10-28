@@ -1474,11 +1474,32 @@ scripted console) prove it; it has not been run against Telegram.
   says about themself is extracted first (only first-person, non-question sentences; a value
   must appear verbatim in the message; stored as `preference.profile.<section>` owner facts with
   the owner's message as support). A pure statement gets "Got it, I'll remember that" and no
-  second call; a mixed message is answered with the new fact in context.
+  second call. A message with a question mark, or one that opens with a question word, is a
+  question: it is not mined for facts (no extraction call), so a fact stated in the same message
+  as a question is not kept; state it on its own. The extraction request is counted (schema
+  included) before the call, like every request.
+- **Staleness and the day.** A question the transport says was sent more than ten minutes
+  before the bot saw it gets one fixed line ("I was offline when you asked ... ask again"), is
+  not stored and is not answered; otherwise the turn is dated by the transport's send time
+  (clamped to now), and "today" is read against that day, not the processing day. The ask step
+  also drops a stored question older than ten minutes silently.
+- **What John may write.** A time in an answer must be one the cited item shows: for a calendar
+  event or a task only the time built from its start, end or due fields counts (never a time in
+  its title), for a message or something the owner said any time that text states. Times are
+  read as `HH:MM`, `2 pm`, `14h30` and `14.00`; a 4-digit `1400` is not recognised (it collides
+  with years). The answer may not contain a link or address (after NFKC folding: any `word.word`
+  whose last label is 2 to 24 letters, a scheme, `www.`, an IPv4 address, `t.me`), nor an
+  `event:`, `obligation:` or `fact:` reference, because code writes the "Sources" lines. The
+  fence-tag scrub folds fullwidth and spaced spellings (`< /evidence-data>`, tags with
+  attributes) before matching.
 - **Reply path.** The reply is stored (`record_reply`, with what it cited) before it is sent, then
   sent through the `notify_owner` effects path with the intent key of the question's transport
-  message, so a retry or restart never sends it twice. A provably unsent answer is retried on
-  the next two passes; an unknown outcome is never resent. A budget, model-unavailable or
+  message, so a retry or restart never sends it twice. A provably unsent answer is retried
+  twice, after 30 s and again later; an unknown outcome is never resent. Once a send is
+  confirmed or unknown the action drops its payload and preview (outbox, like the approval
+  request); only the hash stays, so a replayed proposal finds the row and sends nothing. If a
+  source the answer cites is erased while the model works, the stored reply becomes the
+  placeholder and nothing is sent. A budget, model-unavailable or
   unreliable outcome has a fixed reply and is stored like any other, so the question is not
   asked again after a restart.
 - **Typing.** `sendChatAction` is the fifth Bot API method, with `{chat_id, action: "typing"}`
@@ -1489,12 +1510,19 @@ scripted console) prove it; it has not been run against Telegram.
   erasure path; the turns, the profile facts and the profile page go with them. When a source a
   reply cited (a message from any connector, a calendar event, an obligation or a fact) is
   erased or retracted, that reply's text is replaced by a placeholder (migration 025 triggers);
-  the question still counts as answered. Known: each answer was also sent as a `notify_owner`
-  action and its text stays in the action log, like every other notice.
+  the question still counts as answered. The answer's `notify_owner` action holds no text once
+  sent; one that is still unsent (`known_not_sent`, after a failed send) is cancelled and
+  redacted by the same triggers and by `/forget chat confirm`, which also checkpoints the WAL.
+  Other notices (`owner_reply`, reminders) are unchanged and keep their text.
 - **Logs** carry counts and timings only (`ask outcome=... calls=... ms=...`); never a question,
   an answer or a title.
 - **Limits.** The hourly question cap is in memory (a restart starts a new window). With the
   hybrid retrieval profile the query embedding runs inside the ask call and can block the event
   loop for up to `PA_EMBED_QUERY_TIMEOUT_S`. Conversation turns are matched lexically only.
-  `/stop` (cancel a running question) is not built. The answer's time basis is the time the
-  question reached the bot, not Telegram's own message date.
+  `/stop` (cancel a running question) is not built. Known and recorded in the traceability
+  map: the labels in an answer are not verbatim-checked against the cited item; a retraction
+  does not redact a reply that cites only an obligation; the FTS statistics of the turn index
+  are shared; "received" is ingestion time for the events; the typing action is sent inline in
+  the poller thread, the delivery attempt counter is in memory, and a stale question is dropped
+  silently; `plan_json` does not record the model version; the owner CLI needs its own
+  connection for `OwnerProfile`.

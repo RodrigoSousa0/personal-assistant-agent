@@ -717,6 +717,11 @@ def test_start_with_an_argument_is_still_refused_here(w: World) -> None:
 # --- D4.11: free text is submitted here, never answered here ---------------------------------
 
 
+def qmsg(w: World, text: str, **overrides: Any) -> InboundMessage:
+    """A message the owner sends right now (the world's clock), so it is not stale."""
+    return msg(text, sent_at=w.clock.now(), **overrides)
+
+
 class Typing:
     def __init__(self) -> None:
         self.calls = 0
@@ -742,7 +747,7 @@ def conversation_loop(w: World, **overrides: Any) -> tuple[OwnerChannelLoop, Typ
 
 def test_a_question_is_stored_once_typing_is_sent_and_the_model_is_not_involved(w: World) -> None:
     loop, typing, log = conversation_loop(w)
-    question = msg("What time is my meeting today?", provider_message_id="pm_q1")
+    question = qmsg(w, "What time is my meeting today?", provider_message_id="pm_q1")
 
     result = loop.process(question)
 
@@ -756,7 +761,7 @@ def test_a_question_is_stored_once_typing_is_sent_and_the_model_is_not_involved(
 
 def test_a_redelivered_question_is_not_stored_asked_or_answered_twice(w: World) -> None:
     loop, typing, log = conversation_loop(w)
-    question = msg("What time is my meeting today?", provider_message_id="pm_q1")
+    question = qmsg(w, "What time is my meeting today?", provider_message_id="pm_q1")
 
     assert loop.process(question).outcome is LoopOutcome.QUEUED
     again = loop.process(question)  # the poller re-reads a batch after a crash
@@ -779,7 +784,7 @@ def test_greetings_thanks_and_requests_to_act_are_answered_here_with_no_turn_and
 ) -> None:
     loop, typing, log = conversation_loop(w)
 
-    result = loop.process(msg(text))
+    result = loop.process(qmsg(w, text))
 
     assert result.outcome is LoopOutcome.REPLIED
     assert w.channel.log[0].text.startswith(expected)
@@ -789,7 +794,7 @@ def test_greetings_thanks_and_requests_to_act_are_answered_here_with_no_turn_and
 def test_a_question_over_the_length_cap_gets_the_fixed_line_and_is_not_stored(w: World) -> None:
     loop, typing, log = conversation_loop(w)
 
-    loop.process(msg("a " * 400 + "?"))
+    loop.process(qmsg(w, "a " * 400 + "?"))
 
     assert w.channel.log[0].text == "Please keep your question under 600 characters."
     assert typing.calls == 0 and log.count(owner_ctx()) == 0
@@ -800,34 +805,34 @@ def test_the_hourly_question_cap_refuses_with_a_fixed_line_and_resets_after_an_h
 ) -> None:
     loop, typing, log = conversation_loop(w, ask_per_hour=2)
 
-    assert loop.process(msg("question one about the report")).outcome is LoopOutcome.QUEUED
-    assert loop.process(msg("question two about the report")).outcome is LoopOutcome.QUEUED
-    third = loop.process(msg("question three about the report"))
+    assert loop.process(qmsg(w, "question one about the report")).outcome is LoopOutcome.QUEUED
+    assert loop.process(qmsg(w, "question two about the report")).outcome is LoopOutcome.QUEUED
+    third = loop.process(qmsg(w, "question three about the report"))
 
     assert third.outcome is LoopOutcome.REPLIED
     assert w.channel.log[-1].text.startswith("That is a lot of questions for one hour.")
     assert log.count(owner_ctx()) == 2 and typing.calls == 2 and loop.stats.ask_rate_limited == 1
 
     w.clock.advance(timedelta(minutes=61))
-    assert loop.process(msg("question four about the report")).outcome is LoopOutcome.QUEUED
+    assert loop.process(qmsg(w, "question four about the report")).outcome is LoopOutcome.QUEUED
 
 
 def test_new_and_forget_chat_change_only_the_conversation_and_the_confirmation_is_exact(
     w: World,
 ) -> None:
     loop, _, log = conversation_loop(w)
-    loop.process(msg("question about the report"))
+    loop.process(qmsg(w, "question about the report"))
     first_session = log.current_session(owner_ctx())
 
-    loop.process(msg("/new"))
+    loop.process(qmsg(w, "/new"))
     assert log.current_session(owner_ctx()) not in {None, first_session}
     assert w.channel.log[-1].text.startswith("Started a new conversation")
     assert log.count(owner_ctx()) == 1  # a new session erases nothing
 
-    loop.process(msg("/forget chat"))
+    loop.process(qmsg(w, "/forget chat"))
     assert "/forget chat confirm" in w.channel.log[-1].text and log.count(owner_ctx()) == 1
 
-    loop.process(msg("/forget chat confirm"))
+    loop.process(qmsg(w, "/forget chat confirm"))
     assert w.channel.log[-1].text.startswith("Done.") and log.count(owner_ctx()) == 0
 
 
@@ -836,10 +841,10 @@ def test_a_loop_without_conversation_still_answers_plain_words_with_the_help_tex
 ) -> None:
     loop = make_loop(w)
 
-    result = loop.process(msg("what is on my list?"))
+    result = loop.process(qmsg(w, "what is on my list?"))
 
     assert result.refused is True and w.channel.log[0].text == HELP_TEXT
-    loop.process(msg("/new"))
+    loop.process(qmsg(w, "/new"))
     assert "can't answer questions yet" in w.channel.log[-1].text
 
 
@@ -858,7 +863,7 @@ def test_the_counters_and_the_reply_window_are_guarded_by_one_lock(w: World) -> 
     finished = threading.Event()
 
     def work() -> None:
-        loop.process(msg("hello there", chat_id=FAMILY))  # source content: counted as ignored
+        loop.process(qmsg(w, "hello there", chat_id=FAMILY))  # source content: counted as ignored
         loop.prune_receipts(w.clock.now())
         finished.set()
 
@@ -872,3 +877,41 @@ def test_the_counters_and_the_reply_window_are_guarded_by_one_lock(w: World) -> 
     assert finished.wait(5)
     thread.join()
     assert loop.stats.ignored == 1
+
+
+# --- review round: staleness and the day of a question are the transport's ---------------------
+
+
+def test_a_question_sent_while_the_bot_was_off_gets_one_fixed_line_and_is_not_stored(
+    w: World,
+) -> None:
+    loop, typing, log = conversation_loop(w)
+    old = msg("What time is my meeting today?", sent_at=w.clock.now() - timedelta(minutes=11))
+
+    result = loop.process(old)
+
+    assert result.outcome is LoopOutcome.REPLIED
+    assert w.channel.log[0].text.startswith("I was offline when you asked")
+    assert log.count(owner_ctx()) == 0 and typing.calls == 0
+    assert "meeting" not in w.channel.log[0].text  # nothing of the question is echoed
+
+
+def test_a_recent_question_is_dated_by_when_it_was_sent_not_when_it_was_processed(
+    w: World,
+) -> None:
+    loop, _, log = conversation_loop(w)
+    sent = w.clock.now() - timedelta(minutes=9)
+
+    assert loop.process(msg("What time is my meeting today?", sent_at=sent)).outcome is (
+        LoopOutcome.QUEUED
+    )
+
+    (turn,) = log.unanswered(owner_ctx(), sent - timedelta(minutes=1))
+    assert turn.created_at == sent  # "today" will be read against this, not against processing
+
+
+def test_a_sent_time_in_the_future_is_clamped_to_now(w: World) -> None:
+    loop, _, log = conversation_loop(w)
+    loop.process(msg("question about the report", sent_at=w.clock.now() + timedelta(hours=5)))
+    (turn,) = log.unanswered(owner_ctx(), w.clock.now() - timedelta(minutes=1))
+    assert turn.created_at == w.clock.now()

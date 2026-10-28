@@ -76,8 +76,23 @@ END;
 -- would make the question look unanswered and be asked again), and the plan loses its outcome so
 -- the reply is never shown to the model again. Keyed by identity on the reference list, never by
 -- text. Replies are not in the search index, so there is no index entry to remove.
+--
+-- The answer was also sent as a notify_owner action. A confirmed or unknown send already dropped
+-- its text when it settled (the outbox); an answer that is still unsent (proposed, ready or
+-- known_not_sent, which the gateway may retry) is cancelled and redacted here, so nothing is
+-- sent later from erased data and no copy stays in the action log.
 CREATE TRIGGER erase_cited_replies_on_event_erasure AFTER UPDATE OF retention ON source_events
 WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased' BEGIN
+    UPDATE actions
+    SET state = CASE WHEN state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+            THEN 'cancelled' ELSE state END,
+        payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = NEW.owner_id AND redacted = 0 AND capability = 'notify_owner'
+      AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+      AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'
+      AND EXISTS (SELECT 1 FROM conversation_turns t, json_each(t.cited_json) j
+                  WHERE t.owner_id = NEW.owner_id AND t.role = 'assistant'
+                    AND j.value = 'event:' || NEW.event_id);
     UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
         plan_json = '{"outcome":"erased"}'
     WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
@@ -85,6 +100,16 @@ WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased' BEGIN
                   WHERE j.value = 'event:' || NEW.event_id);
 END;
 CREATE TRIGGER erase_cited_replies_on_retraction AFTER INSERT ON source_retractions BEGIN
+    UPDATE actions
+    SET state = CASE WHEN state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+            THEN 'cancelled' ELSE state END,
+        payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = NEW.owner_id AND redacted = 0 AND capability = 'notify_owner'
+      AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+      AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'
+      AND EXISTS (SELECT 1 FROM conversation_turns t, json_each(t.cited_json) j
+                  WHERE t.owner_id = NEW.owner_id AND t.role = 'assistant'
+                    AND j.value = 'event:' || NEW.event_id);
     UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
         plan_json = '{"outcome":"erased"}'
     WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
@@ -93,6 +118,16 @@ CREATE TRIGGER erase_cited_replies_on_retraction AFTER INSERT ON source_retracti
 END;
 CREATE TRIGGER erase_cited_replies_on_obligation_redaction AFTER INSERT ON obligation_redactions
 BEGIN
+    UPDATE actions
+    SET state = CASE WHEN state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+            THEN 'cancelled' ELSE state END,
+        payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = NEW.owner_id AND redacted = 0 AND capability = 'notify_owner'
+      AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+      AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'
+      AND EXISTS (SELECT 1 FROM conversation_turns t, json_each(t.cited_json) j
+                  WHERE t.owner_id = NEW.owner_id AND t.role = 'assistant'
+                    AND j.value = 'obligation:' || NEW.obligation_id);
     UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
         plan_json = '{"outcome":"erased"}'
     WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
@@ -101,6 +136,16 @@ BEGIN
 END;
 CREATE TRIGGER erase_cited_replies_on_fact_erasure AFTER UPDATE OF erased ON fact_changes
 WHEN NEW.erased = 1 AND OLD.erased = 0 BEGIN
+    UPDATE actions
+    SET state = CASE WHEN state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+            THEN 'cancelled' ELSE state END,
+        payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = NEW.owner_id AND redacted = 0 AND capability = 'notify_owner'
+      AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+      AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'
+      AND EXISTS (SELECT 1 FROM conversation_turns t, json_each(t.cited_json) j
+                  WHERE t.owner_id = NEW.owner_id AND t.role = 'assistant'
+                    AND j.value = 'fact:' || NEW.fact_id);
     UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
         plan_json = '{"outcome":"erased"}'
     WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL

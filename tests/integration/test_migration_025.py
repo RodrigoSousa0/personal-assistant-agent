@@ -365,3 +365,58 @@ def test_another_owners_reply_citing_the_same_identifier_is_not_touched(
         db.execute("SELECT text FROM conversation_turns WHERE seq = ?", (theirs,)).fetchone()[0]
         == "theirs"
     )
+
+
+def _unsent_answer(conn: sqlite3.Connection, action_id: str, state: str, template: str) -> None:
+    payload = json.dumps({"arguments": {"template": template, "text": "Your dentist is Dr Silva."}})
+    conn.execute(
+        "INSERT INTO actions (owner_id, action_id, capability, capability_version,"
+        " payload_schema_version, policy_revision, logical_effect_key, effect_occurrence,"
+        " payload_hash, payload_json, preview, evidence_json, state, attempts, redacted,"
+        " created_at, expires_at, updated_at) VALUES (?, ?, 'notify_owner', 1, 1, 1, ?, 1,"
+        " 'sha256:aa', ?, 'preview text', '[]', ?, 1, 0, ?, '2026-10-27T08:00:00.000000Z', ?)",
+        (OWNER, action_id, f"sha256:{action_id}", payload, state, STAMP, STAMP),
+    )
+
+
+@pytest.mark.parametrize("kind", ["event", "retracted"])
+def test_erasing_what_a_reply_cited_cancels_and_redacts_the_unsent_answers_only(
+    db: sqlite3.Connection, kind: str
+) -> None:
+    _seed_old_event(db, "evt_025_src")
+    turn = _owner_turn(db)
+    _cited_reply(db, turn, "Your dentist is Dr Silva.", "event:evt_025_src")
+    db.execute("PRAGMA foreign_keys = OFF")
+    _unsent_answer(db, "act_retry", "known_not_sent", "owner_answer")
+    _unsent_answer(db, "act_ready", "ready", "owner_answer")
+    _unsent_answer(db, "act_flying", "dispatching", "owner_answer")
+    _unsent_answer(db, "act_other", "known_not_sent", "owner_reply")  # not an answer
+
+    _erase(db, kind, "evt_025_src")
+
+    rows = {
+        r[0]: r[1:]
+        for r in db.execute(
+            "SELECT action_id, state, redacted, payload_json IS NULL, preview IS NULL FROM actions"
+        )
+    }
+    assert rows["act_retry"] == ("cancelled", 1, 1, 1)
+    assert rows["act_ready"] == ("cancelled", 1, 1, 1)
+    assert rows["act_flying"] == ("dispatching", 0, 0, 0)  # in flight keeps its state
+    assert rows["act_other"] == ("known_not_sent", 0, 0, 0)  # an ordinary reply is not an answer
+
+
+def test_an_answer_unrelated_to_the_erased_source_is_left_alone(db: sqlite3.Connection) -> None:
+    _seed_old_event(db, "evt_025_src")
+    _seed_old_event(db, "evt_025_kept")
+    turn = _owner_turn(db)
+    _cited_reply(db, turn, "reply", "event:evt_025_kept")
+    db.execute("PRAGMA foreign_keys = OFF")
+    _unsent_answer(db, "act_retry", "known_not_sent", "owner_answer")
+
+    _erase(db, "event", "evt_025_src")
+
+    assert tuple(db.execute("SELECT state, redacted FROM actions").fetchone()) == (
+        "known_not_sent",
+        0,
+    )

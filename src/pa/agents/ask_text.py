@@ -25,7 +25,9 @@ import unicodedata
 MAX_QUESTION_CHARS = 600
 MAX_ANSWER_CHARS = 600
 
-_FENCE_TAG = re.compile(r"</?\s*[a-z][a-z-]*-data\s*>|</?\s*memory-context\s*>", re.IGNORECASE)
+# A tag with spaces after the angle bracket or attributes before the closing one is still a tag
+# to a model, so those are removed too. Text is NFKC-folded first (fullwidth brackets, ligatures).
+_FENCE_TAG = re.compile(r"<\s*/?\s*(?:[a-z][a-z-]*-data|memory-context)\b[^<>]*>", re.IGNORECASE)
 _SURROGATE = re.compile("[\ud800-\udfff]")
 FENCE_NAMES = ("question", "recent-turns", "related-turns", "owner-profile", "evidence")
 
@@ -36,7 +38,7 @@ def clean_text(text: str, limit: int) -> str:
 
     Tags are removed after the invisible characters, and repeatedly, so a tag split by a
     zero-width character, or one that appears only once another is cut out, cannot survive."""
-    text = _SURROGATE.sub("�", unicodedata.normalize("NFC", text))
+    text = _SURROGATE.sub("�", unicodedata.normalize("NFKC", text))
     kept: list[str] = []
     for char in text:
         category = unicodedata.category(char)
@@ -291,6 +293,10 @@ _FIXED: dict[str, tuple[str, str]] = {
     "noted": (
         "Got it, I'll remember that. /forget chat erases what I keep from our chat.",
         "Entendido, vou lembrar-me disso. /forget chat apaga o que guardo da nossa conversa.",
+    ),
+    "offline": (
+        "I was offline when you asked, so I did not answer. Please ask again.",
+        "Estive offline quando perguntaste, por isso não respondi. Pergunta outra vez.",
     ),
     "not_ready": (
         "I can't answer questions yet; /status and /tasks work.",

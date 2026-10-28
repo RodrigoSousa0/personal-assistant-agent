@@ -501,10 +501,19 @@ def _approved(conn: sqlite3.Connection, action: StoredAction) -> bool:
 # (unknown), nothing needs the text again, so it is redacted in the settling transaction. A
 # known_not_sent request keeps its text so it can be retried before the approval expires.
 _APPROVAL_REQUEST_TEMPLATE = "approval_request"
+# John's answer to a free-text question (D4.11). The text is model output built from the owner's
+# private data, so once the send has settled for good the action keeps no copy of it.
+_OWNER_ANSWER_TEMPLATE = "owner_answer"
+_REDACT_WHEN_SETTLED = frozenset({_APPROVAL_REQUEST_TEMPLATE, _OWNER_ANSWER_TEMPLATE})
 
 
 def _forget_approval_nonce(conn: sqlite3.Connection, claim: _Claim) -> None:
-    if claim.payload.arguments.get("template") != _APPROVAL_REQUEST_TEMPLATE:
+    """Drop the payload and preview of a message whose content must not outlive its send: the
+    approval request (it holds a one-use nonce) and John's answer (it holds the owner's private
+    data). Called only when the attempt is confirmed or unknown. A `known_not_sent` attempt keeps
+    its text, because the gateway may retry it. `payload_hash` stays, so a replayed proposal still
+    finds the row and sends nothing."""
+    if claim.payload.arguments.get("template") not in _REDACT_WHEN_SETTLED:
         return
     conn.execute(
         "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1"

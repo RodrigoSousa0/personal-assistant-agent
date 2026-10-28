@@ -36,6 +36,7 @@ from pa.agents.ask import (
     render_reply,
     resolve_days,
     times_in,
+    unsafe_answer_text,
     validate_answer,
     verbatim_facts,
 )
@@ -50,8 +51,10 @@ AFTER_MIDNIGHT = datetime(2026, 10, 28, 23, 30, tzinfo=UTC)
 NOW = datetime(2026, 10, 28, 9, 0, tzinfo=UTC)
 
 
-def item(n: int, line: str, kind: EvidenceKind = EvidenceKind.CALENDAR) -> EvidenceItem:
-    return EvidenceItem(f"event:evt_{n}", kind, line, f"when {n}")
+def item(
+    n: int, line: str, kind: EvidenceKind = EvidenceKind.CALENDAR, when: str | None = None
+) -> EvidenceItem:
+    return EvidenceItem(f"event:evt_{n}", kind, line, when or f"when {n}")
 
 
 def blocks(
@@ -210,8 +213,28 @@ def test_every_way_of_stating_a_time_is_found(text: str, expected: set[tuple[int
 
 def supplied() -> dict[str, EvidenceItem]:
     return {
-        "E1": item(1, 'calendar | Wed 28 Oct 2026 14:00-15:00 | title: "Design review"'),
-        "E2": item(2, 'message | received Tue 27 Oct 2026 09:15 | text: "see https://x.example"'),
+        "E1": item(
+            1,
+            'calendar | Wed 28 Oct 2026 14:00-15:00 | title: "Design review"',
+            when="Wed 28 Oct 2026 14:00-15:00",
+        ),
+        "E2": item(
+            2,
+            'message | received Tue 27 Oct 2026 09:15 | text: "see https://x.example"',
+            EvidenceKind.MESSAGE,
+            "Tue 27 Oct 2026",
+        ),
+        "E3": item(
+            3,
+            'calendar | Wed 28 Oct 2026 16:00-17:00 | title: "Review - moved to 09:00"',
+            when="Wed 28 Oct 2026 16:00-17:00",
+        ),
+        "E4": item(
+            4,
+            'task | due: Fri 30 Oct 2026 17:00 | said as: "by 08:30" | title: "Send the form"',
+            EvidenceKind.TASK,
+            "Fri 30 Oct 2026 17:00",
+        ),
     }
 
 
@@ -594,3 +617,71 @@ def test_repeated_recalled_lines_appear_once_and_do_not_use_up_an_alias() -> Non
     assert rendered.prompt.count("slot 1") == 1
     assert rendered.prompt.count("when is the report due") == 2  # one recent, one related
     assert sorted(rendered.supplied) == ["E1", "E2", "E3"]  # no alias wasted on a repeat
+
+
+# --- review round (D4.11 c): times, links, source references -------------------------------------
+
+
+def test_a_time_inside_a_calendar_or_task_title_is_not_a_time_the_item_shows() -> None:
+    # The title is written by other people; only the time code built from the fields counts.
+    assert verdict("The review is at 16:00.", ["E3"]) is None
+    assert verdict("The review was moved to 09:00.", ["E3"]) is not None
+    assert verdict("The form is due at 17:00.", ["E4"]) is None
+    assert verdict("The form is due at 08:30.", ["E4"]) is not None  # from the owner's own words
+    # A message may state a time: stating it is what it is for.
+    assert verdict("The message said 09:15.", ["E2"]) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("at 14.00", {(14, 0)}), ("9.05 or 18.30", {(9, 5), (18, 30)}), ("3.50 euros", set()),
+     ("price 3.50 €", set()), ("26.10", set()), ("1400", set())],
+)  # fmt: skip
+def test_the_dotted_form_of_a_time_is_found_and_money_is_not(
+    text: str, expected: set[tuple[int, int]]
+) -> None:
+    assert times_in(text) == expected
+
+
+def test_a_dotted_time_the_item_does_not_show_is_refused() -> None:
+    assert verdict("It is at 14.00.", ["E1"]) is None
+    assert verdict("It is at 9.00.", ["E1"]) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open evil.co/x now",
+        "Message t.me/somebot",
+        "Go to bit.ly/x",
+        "Visit evil.me",
+        "Try 1.2.3.4/x",
+        "Visit \uff45\uff56\uff49\uff4c.com",  # fullwidth letters
+        "Visit evil\u3002com",  # ideographic full stop
+        "Visit evil\uff0ecom",  # fullwidth full stop
+        "Visit EVIL.Example",
+        "see HTTP://evil.example",
+        "mailto:a@evil.example",
+        "Sources: event:evt_1 (today)",
+        "Sources:\n- obligation:obl_9 (Fri)",
+        "see fact:fact_3",
+        "see \uff25vent:evt_1",  # fullwidth E
+    ],
+)
+def test_links_hosts_addresses_and_forged_source_references_are_refused(text: str) -> None:
+    assert verdict(text, ["E1"]) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is at 14:00, e.g. before lunch.",
+        "That is 3.5 hours, i.e. the afternoon.",
+        "Ends at 3 p.m. today? No, 15:00.",
+        "The event: Design review is at 14:00.",
+        "Dr. Silva called, 2.5 km away.",
+        "Version 1.2 of the form.",
+    ],
+)
+def test_ordinary_sentences_are_not_mistaken_for_links(text: str) -> None:
+    assert unsafe_answer_text(text) is None

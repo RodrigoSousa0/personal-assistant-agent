@@ -536,3 +536,21 @@ def test_nothing_of_a_message_or_reply_is_logged(
         w.log.unanswered(w.ctx, T0)
         w.log.forget_all(w.ctx)
     assert marker not in caplog.text
+
+
+def test_a_turn_is_dated_by_the_transports_sent_time_clamped_to_now(w: ChatWorld) -> None:
+    earlier = w.clock.now() - timedelta(minutes=7)
+    turn = w.log.record_owner_message(
+        w.ctx, connection_id=CONTROL_CONN, chat_id=CONTROL_CHAT, provider_message_id="tg_sent_1",
+        text="when is the report due?", sent_at=earlier,
+    )  # fmt: skip
+    later = w.log.record_owner_message(
+        w.ctx, connection_id=CONTROL_CONN, chat_id=CONTROL_CHAT, provider_message_id="tg_sent_2",
+        text="and the other report?", sent_at=w.clock.now() + timedelta(hours=3),
+    )  # fmt: skip
+    plain = w.log.record_owner_message(
+        w.ctx, connection_id=CONTROL_CONN, chat_id=CONTROL_CHAT, provider_message_id="tg_sent_3",
+        text="and a third one?",
+    )  # fmt: skip
+    assert turn.created_at == earlier
+    assert later.created_at == w.clock.now() == plain.created_at
