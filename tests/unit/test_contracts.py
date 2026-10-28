@@ -163,6 +163,18 @@ def test_unknown_zone_key_is_rejected() -> None:
         anchor(zone="Europe/Atlantis")
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["Europe", "America", "Etc", "x" * 5000, "../../x", "Europe/\x00"],
+    ids=["europe_dir", "america_dir", "etc_dir", "overlong", "traversal", "nul"],
+)
+def test_a_hostile_zone_key_is_a_validation_error_not_an_os_error(key: str) -> None:
+    # A directory name raises PermissionError on Windows and IsADirectoryError on Linux, and an
+    # overlong key raises OSError; a source batch only catches validation errors.
+    with pytest.raises(ValidationError, match="unknown IANA time zone"):
+        anchor(zone=key)
+
+
 def test_dst_end_2026_maps_the_repeated_hour_to_two_utc_instants() -> None:
     # 25 Oct 2026: 03:00 CEST becomes 02:00 CET, so 02:30 local happens twice.
     first = to_owner_local(datetime(2026, 10, 25, 0, 30, tzinfo=UTC))
