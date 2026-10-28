@@ -423,7 +423,7 @@ message (Brussels time), never the moment John AI handles it:
 
 | You write | The reminder comes |
 |---|---|
-| `tomorrow 9am`, `friday 14:00`, `2026-11-03 14:00`, `20 November 14:00` | at that time |
+| `tomorrow 9am`, `friday 14:00`, `3 November 14:00`, `20 November 14:00` | at that time |
 | `tomorrow`, `friday`, `20 November` | at 08:00 that day |
 | `18:00`, `9pm` | the next time the clock reads that |
 | `30m`, `90 minutes`, `in 2 hours`, `in 2h`, `48h` | that long after your message |
