@@ -132,6 +132,7 @@ from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 from pa.workflows.memory import ObservationCache, ObservationTtls, WorkflowMemory
+from pa.workflows.research import FlightResearch, ResearchServices
 from pa.workflows.store import WorkflowStore
 
 __all__ = [
@@ -621,6 +622,8 @@ class Supervisor:
         self._triage: TriageDeps | None = None
         self._index: ChunkIndex | None = None
         self._prepare: PrepareDeps | None = None
+        self._research: FlightResearch | None = None  # the ladder, bound to this store (D5.6f)
+        self._research_indexed = False  # the workflow index was rebuilt in this process
         self._prepare_state = PrepareState()
         self._memory_epoch: int | None = None  # the context epoch the memory index matches
         self._prepare_failures = 0
@@ -665,13 +668,18 @@ class Supervisor:
     def ctx(self) -> TrustedContext:
         return self._ctx
 
-    def workflow_memory(self, workflows: WorkflowStore) -> WorkflowMemory:
+    def workflow_memory(self, workflows: WorkflowStore, *, dense: bool = True) -> WorkflowMemory:
         """Workflow memory over this process's chunk index: found by meaning under the hybrid
-        profile (the index has its dense lane), keyword search under the lexical one (D5.6e)."""
-        return WorkflowMemory(self.store, workflows, self._clock, chunks=self._index)
+        profile (the index has its dense lane), keyword search under the lexical one (D5.6e).
+        `dense=False` is keyword-only whatever the profile (the flight research uses it: a query
+        embedding is a GPU job and the research runs outside the model lock)."""
+        return WorkflowMemory(
+            self.store, workflows, self._clock, chunks=self._index if dense else None
+        )
 
-    def observation_cache(self) -> ObservationCache:
-        """The observation cache with the configured times to live (D5.6e)."""
+    def observation_cache(self, *, dense: bool = True) -> ObservationCache:
+        """The observation cache with the configured times to live (D5.6e). `dense=False` keeps
+        its writes from touching the embedder."""
         s = self._settings
         ttls = ObservationTtls(
             flight_offers=timedelta(minutes=s.observation_ttl_offers_min),
@@ -679,7 +687,9 @@ class Supervisor:
             deadlines=timedelta(hours=s.observation_ttl_deadlines_h),
             opening_hours=timedelta(hours=s.observation_ttl_hours_h),
         )
-        return ObservationCache(self.store, self._clock, chunks=self._index, ttls=ttls)
+        return ObservationCache(
+            self.store, self._clock, chunks=self._index if dense else None, ttls=ttls
+        )
 
     def request_stop(self) -> None:
         """Ask for a graceful stop. Call it from the event loop's thread."""
@@ -733,6 +743,7 @@ class Supervisor:
                     retrieval_profile=self._settings.retrieval_profile,
                     chunks=self._index,
                 )
+            self._bind_research(store)
         if self._parts.ask is not None:
             self._ask = self._parts.ask(store)
         if self._parts.owner_channel is not None:
@@ -746,6 +757,39 @@ class Supervisor:
                 stack.callback(self._channel.close)
         self.health.set_state("running")
         log_activity("run", "started")
+
+    def _bind_research(self, store: Store) -> None:
+        """Build the flight research over this process's store and cache. It holds no embedder:
+        the research runs outside the model lock and a query embedding is a GPU job, so its
+        workflow memory and cache are keyword-only (the family and site words are always in the
+        query, so the right workflow is still nominated). The owner's approved workflows are
+        indexed again by the first prepare pass (`_sync_research_index`, off the event loop)."""
+        setup = None if self._prepare is None else self._prepare.research
+        if setup is None:
+            return
+        workflows = WorkflowStore(store, self._clock)
+        self._research = setup.build(
+            ResearchServices(
+                store=store,
+                clock=self._clock,
+                workflows=workflows,
+                memory=self.workflow_memory(workflows, dense=False),
+                observations=self.observation_cache(dense=False),
+                blocking=self._parts.blocking,
+            )
+        )
+
+    def _sync_research_index(self) -> None:
+        """Index the owner's approved workflows again (a forget erases the workflow index; the
+        workflows stay in the store, so this is how the replay rung finds them after one).
+        Blocking; a fault is logged by class and never stops the step."""
+        if self._research is None:
+            return
+        try:
+            self._research.sync_workflow_index(self._ctx)
+        except Exception as exc:
+            kind = exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+            _LOG.warning("the workflow index was not rebuilt (%s)", kind)
 
     # --- serve and stop ---------------------------------------------------------------------
 
@@ -1156,6 +1200,9 @@ class Supervisor:
         idle = float(self._settings.run_triage_idle_s)
         wake = self._prepare_wake = anyio.Event()
         await self._owner_first()
+        if self._research is not None and not self._research_indexed:
+            await self._parts.blocking(self._sync_research_index)
+            self._research_indexed = True
         with self._work():
             # Only the model run holds the lock; the notice and proposals run after it.
             report = await prepare_next(
@@ -1167,6 +1214,7 @@ class Supervisor:
                 self._prepare_state,
                 blocking=self._parts.blocking,
                 model_lock=self.model_lock,
+                research=self._research,
             )
         if report.failed:
             # Terminal for that revision and recorded as a typed run; shown, not retried.

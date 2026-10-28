@@ -53,6 +53,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import from_text, to_text
 from pa.db.jobs import JobRepository
 from pa.db.obligations import (
     ObligationEvent,
@@ -620,7 +621,9 @@ class ObligationService:
                         provider_id=event.provider_id,
                         span_start=0,
                         span_end=len(title),
-                        observed_at=at,
+                        # As stored: validation compares the reference with the event row, whose
+                        # `observed_at` is when it was handled; the message time is the anchor's.
+                        observed_at=event.observed_at,
                     ),
                 ),
                 revision=1,
@@ -634,6 +637,101 @@ class ObligationService:
             self._repo.insert_event(conn, created, None, "owner_created", None, created.evidence)
             self._derive_reminder(conn, created, now)
             return OwnerCreated(created, created=True)
+
+    def ensure_owner_trigger(self, ctx: TrustedContext, obligation_id: str, now: datetime) -> bool:
+        """Give the owner's own task the chain a preparation reads (D5.6f). True when this call
+        wrote it, False when it was already there. A task with no usable trigger (not the
+        owner's own, its message erased, or a reference that does not match its event) is
+        `invalid_input`, so the caller can stop trying instead of trying again for ever.
+
+        A preparation starts from a linked conversation window, its events and a `TRIAGE_WINDOW`
+        job (`HandoffBuilder`, and `NextStepService._job` re-checks the same chain). A task the
+        owner made in chat has none: its only evidence is the owner's task event and a cancelled
+        triage job. So one closed window holds exactly that event, a `created` link joins the task
+        to it, and its job is written **cancelled**, like the task's own: no worker leases it, so
+        triage never reads the owner's task and no model is called for it here. The owner's own
+        message is the trigger; nothing a third party wrote can be in this window.
+
+        Idempotent (ids come from the owner and the task), one short transaction, no model or
+        network call. A task whose evidence is anything but the owner's task event, or whose event
+        was erased, gets nothing."""
+        task = self._repo.get_obligation(ctx, obligation_id)
+        if task is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+        if not is_owner_authored(task) or len(task.evidence) != 1:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the task is not the owner's own request")
+        event_id = task.evidence[0].source_event_id
+        digest = hashlib.sha256(f"{ctx.owner_id}\x1f{task.obligation_id}".encode()).hexdigest()
+        window_id = f"win_ownertask_{digest[:32]}"
+        stamp = to_text(now)
+        with self._store.writer.transaction() as conn:
+            if conn.execute(
+                "SELECT 1 FROM obligation_links WHERE owner_id = ? AND obligation_id = ? LIMIT 1",
+                (ctx.owner_id, task.obligation_id),
+            ).fetchone():
+                return False
+            event = conn.execute(
+                "SELECT connection_id, connection_generation, resource_id, observed_at"
+                " FROM source_events WHERE owner_id = ? AND event_id = ? AND retention = ?",
+                (ctx.owner_id, event_id, RetentionState.RETAINED.value),
+            ).fetchone()
+            if event is None or event["observed_at"] != to_text(task.evidence[0].observed_at):
+                # Erased, or a task made before the reference matched its event (the time the
+                # message was handled): a preparation would fail validating it, so none is begun.
+                raise PaError(ErrorCategory.INVALID_INPUT, "the owner's task has no usable trigger")
+            opened = min(event["observed_at"], stamp)  # text order is time order (fixed width)
+            try:
+                conn.execute(
+                    "INSERT INTO conversation_windows (window_id, owner_id, connection_id,"
+                    " resource_id, state, opened_at, last_event_at, total_bytes, closed_at,"
+                    " close_reason) VALUES (?, ?, ?, ?, 'closed', ?, ?, ?, ?, 'quiet')",
+                    (
+                        window_id,
+                        ctx.owner_id,
+                        event["connection_id"],
+                        event["resource_id"],
+                        opened,
+                        opened,
+                        len(task.title.encode()),
+                        opened,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO window_events (window_id, owner_id, position, event_id)"
+                    " VALUES (?, ?, 0, ?)",
+                    (window_id, ctx.owner_id, event_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "the owner's task event is already in a window"
+                ) from exc
+            dedupe = stable_key(JobKind.TRIAGE_WINDOW, ctx.owner_id, window_id)
+            JobRepository.insert_job(
+                conn,
+                Job(
+                    job_id=JobId("job_" + dedupe[7:39]),
+                    owner_id=ctx.owner_id,
+                    kind=JobKind.TRIAGE_WINDOW,
+                    dedupe_key=dedupe,
+                    source_event_id=event_id,
+                    connection_id=ConnectionId(event["connection_id"]),
+                    connection_generation=event["connection_generation"],
+                    run_at=from_text(opened),
+                    state=JobState.CANCELLED,
+                    created_at=from_text(opened),
+                ),
+            )
+            self._repo.insert_link(
+                conn,
+                ctx.owner_id,
+                window_id,
+                LinkIntent.UPSERT,
+                LinkOutcome.CREATED,
+                task.obligation_id,
+                task.revision,
+                now,
+            )
+            return True
 
     def complete_by_owner(
         self,

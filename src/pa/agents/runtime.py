@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
@@ -298,12 +299,17 @@ class NextStepService:
         retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL,
         chunks: ChunkIndex | None = None,
         owner_entity: EntityId | None = None,
+        read_hosts: Collection[str] = (),
     ) -> None:
         if not is_guarded_model(model):
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "specialist requires the guarded local model"
             )
         self.store, self.clock, self.model = store, clock, model
+        # Hosts of the sites the application registered for the workflow ladder (trusted wiring,
+        # never a handoff or model field): a flights read pinned to one of them is accepted next
+        # to the fixture page, so a ladder read can reach the specialist (D5.6f).
+        self.read_hosts = frozenset(read_hosts)
         self.procedures = procedures
         self.retrieval_profile = retrieval_profile
         # Raises `invalid_input` for a hybrid profile without a dense lane, at construction.
@@ -618,10 +624,11 @@ class NextStepService:
                     else "leho.fixture.invalid"
                 )
                 expected_path = "/search" if h.browser.workflow == "flights" else "/courses"
+                registered = h.browser.workflow == "flights" and url.netloc in self.read_hosts
                 if (
                     url.scheme != "https"
-                    or url.netloc != expected_origin
-                    or url.path != expected_path
+                    or (url.netloc != expected_origin and not registered)
+                    or (url.path != expected_path and not registered)
                     or url.fragment
                 ):
                     raise PaError(
@@ -674,7 +681,15 @@ class NextStepService:
                         "currency": query.currency,
                     }
                 )
-                if h.browser.workflow != "flights" or h.browser.page_url != expected_url:
+                # A registered site's read is held to the search by `rank_offers` (an offer for
+                # another route or day is dropped); only the fixture page also pins the URL.
+                from_registered = (
+                    h.browser.page_url is not None
+                    and urlsplit(h.browser.page_url).netloc in self.read_hosts
+                )
+                if not from_registered and (
+                    h.browser.workflow != "flights" or h.browser.page_url != expected_url
+                ):
                     raise PaError(
                         ErrorCategory.INVALID_INPUT, "flight observation has another query"
                     )
@@ -685,7 +700,9 @@ class NextStepService:
             )
         with self.store.db.reader() as conn:
             for ref in unique:
-                validate_evidence(conn, ctx, ref, connection_ids=h.context.connection_ids)
+                validate_evidence(
+                    conn, ctx, ref, connection_ids=h.context.connection_ids, observed_ok=True
+                )
                 if ref.observed_at > h.context.cutoff:
                     raise PaError(ErrorCategory.INVALID_INPUT, "specialist source exceeds cutoff")
         return unique, pins, repair, preference_not_met

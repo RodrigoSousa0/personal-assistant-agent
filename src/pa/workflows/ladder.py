@@ -56,6 +56,7 @@ from pa.workflows.model import (
     WorkflowRunResult,
     WorkflowStop,
 )
+from pa.workflows.offload import Blocking, run_in_worker
 from pa.workflows.store import StoredWorkflow, WorkflowStore
 from pa.workflows.trace import DiscoveryTarget, Labeller
 
@@ -148,6 +149,7 @@ class WorkflowLadder:
         sources: RegisteredSources | None = None,
         demonstrations: OwnerDemonstrations | None = None,
         observations: ObservationCache | None = None,
+        blocking: Blocking = run_in_worker,
     ) -> None:
         self._workflows = workflows
         self._memory = memory
@@ -158,6 +160,9 @@ class WorkflowLadder:
         self._sources: RegisteredSources = sources or NoRegisteredSources()
         self._demonstrations: OwnerDemonstrations = demonstrations or WaitingForDemonstrations()
         self._observations = observations
+        # Every store read and write and the nominee search (a loopback embedding call under the
+        # hybrid profile) runs through this; only the browser and the sources stay on the loop.
+        self._off = blocking
 
     async def serve(
         self,
@@ -179,7 +184,7 @@ class WorkflowLadder:
             raise PaError(ErrorCategory.INVALID_INPUT, "that site is not registered for the family")
         began = time.perf_counter()
         request_id = new_id("wfreq")
-        cached = self._cached(ctx, request)
+        cached = await self._off(lambda: self._cached(ctx, request))
         if cached is not None:
             seen, records = cached
             return LadderOutcome(
@@ -227,35 +232,33 @@ class WorkflowLadder:
                 elapsed_ms=elapsed,
             )
             replayed = state.replayed
-            self._workflows.record_ladder(
-                ctx,
-                LadderRecord(
-                    request_id=request_id,
-                    task_family=request.task_family,
-                    site_key=request.site_key,
-                    phrase_hash=content_hash(request.phrase),
-                    phrase_length=len(request.phrase),
-                    search_hash=payload_hash(request.search),
-                    rungs_tried=tuple(tried),
-                    final_rung=tried[-1],
-                    outcome=kind,
-                    failure=failure,
-                    workflow_id=replayed.workflow.workflow_id if replayed else None,
-                    workflow_version=replayed.workflow.version if replayed else None,
-                    candidate_workflow_id=candidate.workflow.workflow_id if candidate else None,
-                    candidate_version=candidate.workflow.version if candidate else None,
-                    candidate_hash=candidate.payload_hash if candidate else None,
-                    derived_from_id=derived_from.workflow.workflow_id if derived_from else None,
-                    derived_from_version=derived_from.workflow.version if derived_from else None,
-                    model_calls=state.calls,
-                    input_tokens=state.input_tokens,
-                    output_tokens=state.output_tokens,
-                    elapsed_ms=elapsed,
-                    records_returned=len(records),
-                    started_at=started,
-                    finished_at=self._clock.now(),
-                ),
+            record = LadderRecord(
+                request_id=request_id,
+                task_family=request.task_family,
+                site_key=request.site_key,
+                phrase_hash=content_hash(request.phrase),
+                phrase_length=len(request.phrase),
+                search_hash=payload_hash(request.search),
+                rungs_tried=tuple(tried),
+                final_rung=tried[-1],
+                outcome=kind,
+                failure=failure,
+                workflow_id=replayed.workflow.workflow_id if replayed else None,
+                workflow_version=replayed.workflow.version if replayed else None,
+                candidate_workflow_id=candidate.workflow.workflow_id if candidate else None,
+                candidate_version=candidate.workflow.version if candidate else None,
+                candidate_hash=candidate.payload_hash if candidate else None,
+                derived_from_id=derived_from.workflow.workflow_id if derived_from else None,
+                derived_from_version=derived_from.workflow.version if derived_from else None,
+                model_calls=state.calls,
+                input_tokens=state.input_tokens,
+                output_tokens=state.output_tokens,
+                elapsed_ms=elapsed,
+                records_returned=len(records),
+                started_at=started,
+                finished_at=self._clock.now(),
             )
+            await self._off(lambda: self._workflows.record_ladder(ctx, record))
             return outcome
 
         # 1. replay
@@ -263,12 +266,12 @@ class WorkflowLadder:
         run = await self._replay(ctx, request, browser, site, state)
         if run is not None and run.stop is not WorkflowStop.FAILED:
             if run.stop is WorkflowStop.COMPLETED:  # a run stopped before an effect is not a read
-                self._remember(ctx, request, run.records)
+                await self._off(lambda: self._remember(ctx, request, run.records))
             return await finish(LadderOutcomeKind.SERVED, records=run.records)
 
         # 2. re-parameterise a related workflow of another site
         tried.append(Rung.REPARAMETERISE)
-        derived = self._reparameterise(ctx, request, target)
+        derived = await self._off(lambda: self._reparameterise(ctx, request, target))
         if derived is not None:
             candidate, source = derived
             return await finish(
@@ -351,6 +354,21 @@ class WorkflowLadder:
         state: _Cost,
     ) -> WorkflowRunResult | None:
         """Replay the best approved nominee for this family and site, if retrieval finds one."""
+        stored = await self._off(lambda: self._nominee(ctx, request))
+        if stored is None:
+            return None
+        state.replayed = stored
+        try:
+            state.run = await self._interpreter.run(
+                ctx, stored.workflow.workflow_id, request.search, browser=browser, site=site
+            )
+        except PaError:
+            return None
+        return state.run
+
+    def _nominee(self, ctx: TrustedContext, request: LadderRequest) -> StoredWorkflow | None:
+        """The first retrieved workflow that is approved, the owner's, and of this family and
+        site. Blocking: the search embeds the request under the hybrid profile."""
         hits = self._memory.search(
             ctx,
             task_family=request.task_family,
@@ -367,14 +385,7 @@ class WorkflowLadder:
             workflow = stored.workflow
             if workflow.task_family != request.task_family or workflow.site_key != request.site_key:
                 continue
-            state.replayed = stored
-            try:
-                state.run = await self._interpreter.run(
-                    ctx, workflow.workflow_id, request.search, browser=browser, site=site
-                )
-            except PaError:
-                return None
-            return state.run
+            return stored
         return None
 
     def _reparameterise(

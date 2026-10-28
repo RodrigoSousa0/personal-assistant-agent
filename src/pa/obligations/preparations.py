@@ -294,7 +294,7 @@ class PreparationService:
                 raise PaError(
                     ErrorCategory.SOURCE_UNAVAILABLE, "preparation source is outside scope"
                 )
-            validate_evidence(conn, ctx, ref, connection_ids=connection_ids)
+            validate_evidence(conn, ctx, ref, connection_ids=connection_ids, observed_ok=True)
 
     @staticmethod
     def _preflight_slot(

@@ -296,6 +296,17 @@ class WorkflowMemory:
         # The reference, and the fallback while the embedder is down or has built no vectors.
         return self._index.search(ctx, query(build_query(task_family, site_key, phrase))).hits
 
+    def indexed(self, ctx: TrustedContext) -> bool:
+        """Whether this owner has any workflow chunk (a forget leaves none)."""
+        with self._store.db.reader() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM retrieval_chunks WHERE owner_id=? AND corpus=? LIMIT 1",
+                    (ctx.owner_id, Corpus.WORKFLOW.value),
+                ).fetchone()
+                is not None
+            )
+
     def forget_all(self, ctx: TrustedContext) -> int:
         """Erase this owner's workflow chunks, text and vectors (`pa forget`); returns how many.
         The approved workflows stay in the store, so `sync` can index them again; this is the

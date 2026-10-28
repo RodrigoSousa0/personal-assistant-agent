@@ -258,6 +258,16 @@ class ConnectionRepository:
                     JobState.LEASED.value,
                 ),
             )
+            if state is ConnectionState.FORGOTTEN:
+                # The workflow and observation corpora carry no event and no connection, so
+                # the triggers above never reach them; they come from the owner's own requests
+                # and go with any forget of the owner's data, in this transaction (D5.6f).
+                # Vectors follow by cascade and the full-text copy by trigger.
+                conn.execute(
+                    "DELETE FROM retrieval_chunks WHERE owner_id = ?"
+                    " AND corpus IN ('workflow', 'observation')",
+                    (ctx.owner_id,),
+                )
             updated = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
                 (ctx.owner_id, connection_id),
@@ -302,6 +312,14 @@ class EventRepository:
         """
         with self._db.writer.transaction() as conn:
             return self._record_in(conn, ctx, event, body)
+
+    def record_source_event_in(
+        self, conn: sqlite3.Connection, ctx: TrustedContext, event: SourceEvent, body: str
+    ) -> bool:
+        """`record_source_event` inside the caller's writer transaction, for a caller that must
+        write something else atomically with the event (D5.6f: the cancelled job that keeps an
+        event the application staged from being routed to triage). Same checks, same result."""
+        return self._record_in(conn, ctx, event, body)
 
     def record_owner_command_event(
         self, conn: sqlite3.Connection, ctx: TrustedContext, event: SourceEvent, body: str
