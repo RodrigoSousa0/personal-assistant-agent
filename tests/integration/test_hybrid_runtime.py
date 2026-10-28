@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from pa.app import RuntimeSeams, _runtime_parts
+from pa.app import FIXTURE_OWNER, RuntimeSeams, _runtime_parts
 from pa.core.ids import OwnerId
 from pa.core.models import RuntimeMode
 from pa.db.store import Store, open_store
@@ -24,6 +24,7 @@ from pa.memory.chunk_index import ChunkIndex
 from pa.memory.dense import DenseIndex, Embedder, FakeEmbedder, OllamaEmbedder
 from tests.integration.d6_support import OWNER, build_world, count
 from tests.integration.telegram_support import memory_secrets
+from tests.integration.test_run_prepares import Model, prepared_notices, query, settle, world
 from tests.integration.test_run_supervisor import Rig, make_rig, running, settings_for
 
 pytestmark = pytest.mark.anyio
@@ -161,3 +162,37 @@ async def test_the_real_wiring_builds_a_dense_index_with_the_configured_floor(
         assert index.dense.min_cosine == 0.31
         assert index.dense.embedder is fake
     await close()
+
+
+# --- D4.13: the specialist's history follows the configured profile ----------------------------
+
+
+async def test_pa_run_prepares_through_the_hybrid_profile_when_the_index_is_on(
+    tmp_path: Path,
+) -> None:
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    rig.parts.index = lambda store: hybrid(FakeEmbedder())(store, rig)
+
+    async with running(rig.supervisor(FIXTURE_OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+
+    (prompt,) = scripted.prompts
+    assert "'history_status'" in prompt  # hybrid always tells the specialist how the history came
+    (row,) = query(rig.db, "SELECT output_json FROM specialist_runs")
+    assert "retrieval hybrid" in str(row[0])
+
+
+async def test_pa_run_without_the_index_keeps_the_lexical_specialist_payload(
+    tmp_path: Path,
+) -> None:
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+
+    async with running(rig.supervisor(FIXTURE_OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+
+    (prompt,) = scripted.prompts
+    assert "history_status" not in prompt
+    (row,) = query(rig.db, "SELECT output_json FROM specialist_runs")
+    assert "retrieval" not in str(row[0])

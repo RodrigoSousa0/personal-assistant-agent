@@ -17,6 +17,13 @@ frequencies and average length from the whole index, which holds every owner's c
 owner's data would change this owner's order. The formula is Lucene's (a positive idf); the
 header counts half as much as the text.
 
+Candidate selection (D4.13). BM25 is computed over at most SCAN_LIMIT candidates, and which ones
+they are is decided per query word, not by recency: first the chunks holding every query word
+that occurs in the scope, then each remaining word's newest matches with the rarest word first
+(an equal share of the free slots, a word with fewer matches leaving its share to the next). One
+frequent word therefore cannot push an older chunk with the rare word out of the candidates.
+Portuguese and English stop words are dropped from the query first (`memory/stopwords.py`).
+
 Erasure is done by triggers (migration 016) and, for expiry, by `purge_expired`. Personal text is
 stored byte for byte; the ingestion scan only adds flags.
 
@@ -100,6 +107,7 @@ from pa.memory.retrieval import (
     _unavailable,
     _window_start,
 )
+from pa.memory.stopwords import content_words
 
 SCAN_LIMIT = 512
 # Exact cosine over this many scoped vectors is cheap (flat search is the right default below
@@ -308,11 +316,12 @@ def _all_query_terms(query: str) -> tuple[str, ...]:
 
 
 def _query_terms(query: str) -> tuple[str, ...]:
-    """The lexical profile's terms: more than MAX_QUERY_TERMS distinct words is refused."""
+    """The lexical profile's terms: more than MAX_QUERY_TERMS distinct words is refused (the
+    raw count, as before), then the stop words are dropped from what is searched."""
     terms = _all_query_terms(query)
     if len(terms) > MAX_QUERY_TERMS:
         raise PaError(ErrorCategory.INVALID_INPUT, "chunk query has too many terms")
-    return terms
+    return content_words(terms)
 
 
 def _term_counts(text: str) -> Counter[str]:
@@ -504,23 +513,51 @@ class ChunkIndex:
     ) -> IndexReport:
         """Index the owner's eligible events that have no chunks yet, oldest first, at most
         `limit` per call. The catch-up the supervisor runs after a sync publication; repeat until
-        `indexed` is 0. An event that cannot be indexed (empty or unusable text) has no chunks and
-        is offered again on every call."""
+        `indexed` is 0.
+
+        An event whose text yields no chunk (blank, or a body that no longer matches its hash)
+        keeps having none, so it is offered again by a naive "first N without chunks" query and
+        256 of them would hide every later message for good. The walk therefore goes by position:
+        it moves past such events and stops only after `limit` events were indexed or the table
+        has none left (D4.13). `skipped` is capped at one batch of IDs."""
         if not 1 <= limit <= MAX_INDEX_BATCH:
             raise PaError(ErrorCategory.INVALID_INPUT, "index batch size is outside the limits")
-        with self._store.db.reader() as conn:
-            rows = conn.execute(
-                "SELECT e.event_id FROM source_events e "  # noqa: S608 - code-owned SQL, bound values
-                "JOIN connections k ON k.owner_id=e.owner_id AND k.connection_id=e.connection_id "
-                "JOIN source_bodies b ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash "
-                f"WHERE e.owner_id=? AND {_ELIGIBLE_EVENT} "
-                "AND length(b.body) BETWEEN 1 AND ? AND instr(b.body, char(0))=0 "
-                "AND NOT EXISTS (SELECT 1 FROM retrieval_chunks c "
-                "WHERE c.owner_id=e.owner_id AND c.event_id=e.event_id) "
-                "ORDER BY e.seq LIMIT ?",
-                (ctx.owner_id, OWNER_COMMAND_PROVIDER_PREFIX + "*", MAX_SOURCE_CHARS, limit),
-            ).fetchall()
-        return self.index_personal(ctx, [EventId(row["event_id"]) for row in rows])
+        indexed = unchanged = 0
+        skipped: list[str] = []
+        after = 0
+        while indexed + unchanged < limit:
+            with self._store.db.reader() as conn:
+                rows = conn.execute(
+                    "SELECT e.seq, e.event_id FROM source_events e "  # noqa: S608 - code-owned SQL, bound values
+                    "JOIN connections k ON k.owner_id=e.owner_id "
+                    "AND k.connection_id=e.connection_id "
+                    "JOIN source_bodies b ON b.owner_id=e.owner_id "
+                    "AND b.content_hash=e.content_hash "
+                    f"WHERE e.owner_id=? AND {_ELIGIBLE_EVENT} "
+                    "AND length(b.body) BETWEEN 1 AND ? AND instr(b.body, char(0))=0 "
+                    # ASCII whitespace only: a cheap first cut; the walk handles the rest.
+                    "AND trim(b.body, ' ' || char(9) || char(10) || char(11) || char(12) "
+                    "|| char(13))<>'' "
+                    "AND e.seq>? "
+                    "AND NOT EXISTS (SELECT 1 FROM retrieval_chunks c "
+                    "WHERE c.owner_id=e.owner_id AND c.event_id=e.event_id) "
+                    "ORDER BY e.seq LIMIT ?",
+                    (
+                        ctx.owner_id,
+                        OWNER_COMMAND_PROVIDER_PREFIX + "*",
+                        MAX_SOURCE_CHARS,
+                        after,
+                        limit - indexed - unchanged,
+                    ),
+                ).fetchall()
+            if not rows:
+                break
+            after = rows[-1]["seq"]
+            report = self.index_personal(ctx, [EventId(row["event_id"]) for row in rows])
+            indexed += report.indexed
+            unchanged += report.unchanged
+            skipped.extend(report.skipped[: MAX_INDEX_BATCH - len(skipped)])
+        return IndexReport(indexed, unchanged, tuple(skipped))
 
     def index_texts(
         self, ctx: TrustedContext, corpus: Corpus, items: Sequence[TextItem]
@@ -621,7 +658,7 @@ class ChunkIndex:
         dense = self._dense
         if dense is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "hybrid search needs a dense index")
-        every_term = _all_query_terms(query.query)
+        every_term = content_words(_all_query_terms(query.query))
         terms = every_term[:MAX_QUERY_TERMS]
         scope, params = _scope_sql(ctx, query)
         reasons: set[DegradedReason] = set()
@@ -793,8 +830,16 @@ def _lexical_lane(
     conn: sqlite3.Connection, terms: tuple[str, ...], scope: str, params: list[Any]
 ) -> _Lexical | None:
     """Counts, document frequencies and candidates from one snapshot (the caller opened it).
-    None when the scope holds no chunk at all."""
-    match_all = " OR ".join(f'"{term}"' for term in terms)
+    None when the scope holds no chunk at all.
+
+    Which SCAN_LIMIT chunks reach BM25 is decided here, and it must not be "the newest ones that
+    match any word": in a large mailbox one frequent word then fills the cap and an older chunk
+    holding the rare word is never scored (D4.13). Instead the candidates are, in this order:
+    the chunks that hold every word that occurs in the scope at all (AND), then each remaining
+    word's newest matches with the rarest word first and an equal share of the free slots, a word
+    with fewer matches than its share leaving the rest to the words after it. All of it is inside
+    the caller's scope clause and uses the owner-scoped frequencies, so no other owner's data can
+    take a slot or change an order. The final ranking is unchanged (owner-scoped BM25)."""
     total, average = conn.execute(
         "SELECT count(*), avg(c.lexical_length) FROM retrieval_chunks c "  # noqa: S608 - code-owned SQL, bound values
         f"{_JOINS} {scope}",
@@ -810,20 +855,44 @@ def _lexical_lane(
         ).fetchone()[0]
         for term in terms
     }
-    rows = conn.execute(
+    present = sorted(
+        (term for term in terms if frequencies[_key(term)]),
+        key=lambda term: (frequencies[_key(term)], _key(term)),
+    )
+    select = (
         "SELECT c.seq, c.chunk_id, c.corpus, c.source_kind, c.source_ref, c.event_id, "  # noqa: S608 - code-owned SQL, bound values
         "c.connection_id, c.span_start, c.span_end, c.header, c.text, c.scan_flags, "
         f"c.content_hash, c.lexical_length FROM retrieval_chunks_fts {_FTS_JOIN} {_JOINS} "
-        f"{scope} AND retrieval_chunks_fts MATCH ? ORDER BY c.seq DESC LIMIT ?",
-        [*params, match_all, SCAN_LIMIT + 1],
-    ).fetchall()
-    truncated = len(rows) > SCAN_LIMIT
-    rows = rows[:SCAN_LIMIT]
+        f"{scope} AND retrieval_chunks_fts MATCH ? ORDER BY c.seq DESC LIMIT ?"
+    )
+    chosen: dict[int, sqlite3.Row] = {}
+    capped = False
+    if len(present) > 1:
+        rows = conn.execute(
+            select, [*params, " AND ".join(f'"{term}"' for term in present), SCAN_LIMIT + 1]
+        ).fetchall()
+        capped = len(rows) > SCAN_LIMIT
+        chosen.update((row["seq"], row) for row in rows[:SCAN_LIMIT])
+    for position, term in enumerate(present):
+        quota = (SCAN_LIMIT - len(chosen)) // (len(present) - position)
+        if not quota:
+            capped = True  # a word with matches and no free slot
+            break
+        rows = conn.execute(select, [*params, f'"{term}"', quota + len(chosen) + 1]).fetchall()
+        added = 0
+        for row in rows:
+            if row["seq"] in chosen:
+                continue
+            if added == quota:
+                capped = True
+                break
+            chosen[row["seq"]] = row
+            added += 1
     scored = sorted(
-        ((_bm25(row, frequencies, total, average), row) for row in rows),
+        ((_bm25(row, frequencies, total, average), row) for row in chosen.values()),
         key=lambda pair: (-pair[0], pair[1]["chunk_id"]),
     )
-    return _Lexical(total, scored, truncated)
+    return _Lexical(total, scored, capped)
 
 
 def _thin(ordered: Sequence[str], crowding: dict[str, tuple[str, str, str]]) -> list[str]:

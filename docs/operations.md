@@ -646,9 +646,9 @@ uv run pa run --owner <owner>
 projection, unchanged) or `hybrid` (the chunk index's lexical lane plus a dense lane, fused by
 Reciprocal Rank Fusion). Anything else is refused at start-up. `ContextBuilder` takes
 `retrieval_profile` and `chunks` (a `ChunkIndex` built with a `DenseIndex`); the hybrid profile
-without them is `invalid_input`. **Nothing in the runtime passes the setting to the builder yet**
-(`agents/runtime.py`, `agents/output_gate.py`), so today the setting is read and not acted on;
-see the wiring recipe below. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
+without them is `invalid_input`. `pa run` passes the setting to the specialist's builder since
+D4.13 (section at the end of this file); `agents/output_gate.py` only re-validates a selection and
+retrieves nothing. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
 `PA_EMBED_QUERY_TIMEOUT_S` (default 5) and `PA_DENSE_MIN_COSINE` (default 0.2, see below).
 
 - **Embedding model.** `nomic-embed-text` through the local Ollama (`ollama pull
@@ -1354,3 +1354,48 @@ procedures on the real model and expects two different, code-computed slots.
     published answer would also be retried once.
   - An obligation the builder cannot serve (no window, paused source) is looked at again every
     five minutes, not on every tick.
+
+## The dense lane in preparation, and retrieval quality (D4.13)
+
+- **The switch.** With `PA_RETRIEVAL_PROFILE=hybrid`, `pa run` builds one `ChunkIndex` with its
+  `DenseIndex` (as before, for the index pass) and gives the same object to the prepare task:
+  `NextStepService(retrieval_profile=hybrid, chunks=...)` selects the specialist's history
+  through the fused search. `lexical` (the default) builds nothing and changes no request byte.
+  A hybrid service without a dense lane is refused when it is built, not at the first run.
+  The query embedding runs in a worker thread, off the event loop, under the 5 s query timeout.
+- **What the specialist reads.** Under `hybrid` the pinned `current_context` payload always
+  carries `history_status` (`complete`, `incomplete`, `stale` or `none`), `truncated` and
+  `degraded` (the embedder was down or the index not caught up, so the lexical lane answered).
+  Under `lexical` they appear only when there is something to report (an incomplete index, a cut
+  by the builder or the payload); a complete, uncut lexical run keeps exactly the payload it had.
+  A hybrid publication records `retrieval hybrid` (and `retrieval degraded: <reasons>`) in
+  `result.constraints`; a lexical one records nothing. The evaluation runner's `RunBatch` names
+  the profile (`retrieval_profile`, `lexical` today) so B0 to B3 are compared under one frozen
+  configuration.
+- **A payload that does not fit.** The 3,072-byte read bound no longer fails the preparation:
+  history hits are dropped last first, then fact slots, never the trigger, and `truncated` is
+  true. The builder's own 6,144-byte budget on the selection JSON (about 520 bytes of metadata per
+  excerpt) is stricter than this bound for realistic text, so the payload cut is a backstop.
+- **History query.** `pa.agents.handoff.history_query`: up to eight distinct keywords (four from
+  the verbatim quotes the obligation cites, re-read from the stored body and validated against
+  the event; two from the names of the entities its facts are about; the rest from the title),
+  then the whole title for the dense lane, cut to 256 characters. The obligation's cited events
+  on the same connection (other than the trigger) are passed as exact IDs. An erased or retracted
+  citation contributes neither a word nor an ID.
+- **Lexical candidates.** The chunk index's lexical lane no longer keeps "the newest 512 chunks
+  matching any word" before BM25. Candidates are the chunks holding every query word that occurs
+  in the scope, then each remaining word's newest matches, rarest first with an equal share of
+  the free slots. The scope SQL and the owner-scoped BM25 are unchanged. Portuguese and English
+  stop words (`pa.memory.stopwords`, from OpenClaw, MIT) are dropped from lexical queries; a
+  query of only stop words keeps them. The legacy whole-message lexical profile tries all words
+  (AND) first and, if no message has them all, falls back to the rarest-first per-word candidates
+  (OR); it also searches the first eight content words of a longer question instead of refusing it
+  (`invalid_input`), which used to fail a preparation for an obligation with a long title. The
+  plain chunk `search` (workflow memory) still refuses more than eight raw words.
+- **Indexing.** The catch-up (`index_missing_personal`) walks by position past events that
+  yield no chunk (blank bodies), so 256 of them cannot hide later messages. The embedding backfill
+  continues its scan after the last chunk taken and reads the primary key in order, instead of
+  re-scanning every chunk for every batch of 50.
+- **Not done here** (audit items 5 to 15): the dense lane still scans only the newest 8,192
+  vectors (about 2.6 s per query at 50,000 messages); source time in retrieval; calibrated token
+  admission; FTS integrity in `pa doctor`; the scale evaluation.

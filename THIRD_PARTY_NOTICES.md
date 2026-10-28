@@ -9,6 +9,7 @@ commit that adds a dependency (`uv add`). Transitive packages are pinned in `uv.
 |---|---|---|
 | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent/tree/bf0203a794a07aac3ff764972ab9087baa4e4f4e) | Metadata summaries and content-digest repeat suppression from `agent/skill_utils.py` and `tools/skills_tool_dedup.py`, adapted in `src/pa/skills/context.py` | MIT; Copyright (c) 2025 Nous Research. Full [copyright/permission notice](licenses/Hermes-MIT.txt) retained |
 | [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus/tree/01566b158e627748f70ac402571f2f78241fb6f9) | Reserve/window arithmetic from `src/context_budget.py`, adapted in `src/pa/agents/context_budget.py` | AGPL-3.0-or-later as specified by upstream README; full [license](licenses/Odysseus-AGPL-3.0.txt) retained |
+| [openclaw/openclaw](https://github.com/openclaw/openclaw/tree/2e5c67e203e66b27d598370fba591a2cc91b201c) | English and Portuguese stop-word lists (`STOP_WORDS_GENERAL`) from `packages/memory-host-sdk/src/host/query-expansion.ts`, adapted as data in `src/pa/memory/stopwords.py` | MIT; Copyright (c) 2026 OpenClaw Foundation. Full [copyright/permission notice](licenses/OpenClaw-MIT.txt) retained |
 
 See [reuse decisions and modifications](docs/upstream-reuse.md) and the pinned file hashes in
 `docs/upstream-provenance.toml`. Neither full upstream application is a dependency. User authorized

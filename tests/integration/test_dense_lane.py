@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,6 +58,8 @@ from pa.memory.dense import MAX_FAULT_CALLS, DenseIndex, EmbedderIdentity, FakeE
 
 T0 = datetime(2026, 10, 23, 10, tzinfo=UTC)
 LATER = T0 + timedelta(days=1)
+# 4,000 chunks: about 1,400 ticks of 1,000 VM steps now, about 13,000 with the batch re-scan.
+BACKFILL_STEP_BOUND = 5000
 OWNER = OwnerId("synthetic_owner")
 OTHER = OwnerId("synthetic_other")
 CHAT = ConnectionId("conn_chat")
@@ -1792,3 +1796,117 @@ def test_a_dense_index_refuses_a_floor_that_is_not_a_cosine(w: World) -> None:
         assert caught.value.category is ErrorCategory.INVALID_INPUT
     for fine in (-1.0, 0.0, 0.2, 1.0):
         assert DenseIndex(w.store, FakeEmbedder(), min_cosine=fine).min_cosine == fine
+
+
+def test_function_words_do_not_use_up_the_eight_lexical_words(w: World) -> None:
+    """D4.13: a natural question has many function words; they are dropped before the first eight
+    distinct words are taken, so the content word at the end of the question is still searched."""
+    target = w.event("synthetic family reunion")
+    w.indexed(target, w.event("synthetic unrelated note"))
+    w.embed()
+    chunk_of = {
+        r["event_id"]: r["chunk_id"]
+        for r in w.rows("SELECT event_id, chunk_id FROM retrieval_chunks")
+    }
+    question = "the plan to book the flight for the christmas trip in december with the family"
+
+    result = w.search(question)  # twelve distinct words, seven of them content words
+
+    assert DegradedReason.LEXICAL_QUERY_TRUNCATED not in result.degraded_reasons
+    assert result.lexical_chunk_ids == (chunk_of[target],)
+
+
+# --- D4.13: the embedding backfill walks forward instead of re-scanning every batch -----------
+
+
+def many_observations(w: World, count: int) -> None:
+    for start in range(0, count, chunk_index.MAX_INDEX_BATCH):
+        items = [
+            TextItem.model_validate(
+                {
+                    "source_kind": "page",
+                    "source_ref": f"page_{n:06d}",
+                    "text": f"synthetic observation number {n} about the coast",
+                    "at": T0,
+                }
+            )
+            for n in range(start, min(count, start + chunk_index.MAX_INDEX_BATCH))
+        ]
+        w.index.index_texts(ctx(), Corpus.OBSERVATION, items)
+
+
+def test_the_backfill_reads_each_chunk_once_not_once_per_batch(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every batch of 50 used to restart its "chunks without a vector" scan at the first chunk, so
+    embedding N chunks cost N squared row visits (17 to 55 chunks a second at 50,000 messages).
+    SQLite virtual-machine steps are the deterministic measure of that work: the bound is far
+    above the linear cost and far below the quadratic one."""
+    total = 4000
+    many_observations(w, total)
+    steps = [0]
+    original = w.store.db.reader
+
+    @contextmanager
+    def counting() -> Iterator[sqlite3.Connection]:
+        with original() as conn:
+
+            def tick() -> int:
+                steps[0] += 1
+                return 0
+
+            conn.set_progress_handler(tick, 1000)
+            yield conn
+
+    monkeypatch.setattr(w.store.db, "reader", counting)
+
+    report = w.embed(limit=500)
+    embedded = report.embedded
+    for _ in range(total // 500 + 2):
+        if report.complete:
+            break
+        report = w.embed(limit=500)
+        embedded += report.embedded
+
+    assert embedded == total and report.complete
+    assert steps[0] < BACKFILL_STEP_BOUND
+
+
+def test_twenty_thousand_chunks_are_embedded_within_a_generous_bound(w: World) -> None:
+    total = 20_000
+    with w.store.writer.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO retrieval_chunks (chunk_id, owner_id, corpus, source_kind, source_ref,"
+            " event_id, connection_id, connection_generation, ordinal, span_start, span_end,"
+            " header, text, content_hash, lexical_length, scan_flags, chunker_version, created_at,"
+            " expires_at) VALUES (?,?,?,?,?,NULL,NULL,NULL,0,0,?,?,?,?,6,'[]',?,?,NULL)",
+            (
+                (
+                    f"chk_{n:06d}",
+                    OWNER,
+                    "observation",
+                    "page",
+                    f"page_{n:06d}",
+                    len(f"synthetic note {n}"),
+                    "observation page",
+                    f"synthetic note {n}",
+                    content_hash(f"synthetic note {n}"),
+                    CHUNKER_VERSION,
+                    "2026-10-23T10:00:00.000000Z",
+                )
+                for n in range(total)
+            ),
+        )
+    started = time.monotonic()
+    report = w.embed(limit=500)
+    embedded = report.embedded
+    for _ in range(total // 500 + 2):
+        if report.complete:
+            break
+        report = w.embed(limit=500)
+        embedded += report.embedded
+    elapsed = time.monotonic() - started
+
+    assert embedded == total and report.complete
+    assert w.vector_count() == total
+    assert elapsed < 120  # about 10 s here; the per-batch re-scan took many times as long

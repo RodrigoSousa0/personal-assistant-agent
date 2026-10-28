@@ -11,7 +11,7 @@ from fastmcp.client.transports.memory import FastMCPTransport
 from pydantic_ai.mcp import MCPToolset
 
 from pa.core.canonical import canonical_json
-from pa.core.models import ScheduleRepairResult
+from pa.core.models import ContextSelection, IndexStatus, ScheduleRepairResult
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.calendar_projection import BusyReport
 
@@ -28,6 +28,73 @@ DESCRIPTIONS = {
 # takes none, and the owner is never an argument.
 _TOOL_ARGS = {"calendar_busy": ("start", "end")}
 CalendarLookup = Callable[[datetime, datetime], BusyReport]
+# What the specialist reads in one call: the bytes of its canonical JSON.
+PAYLOAD_LIMIT = 3072
+
+
+def specialist_payload(
+    domain: str,
+    selection: ContextSelection,
+    *,
+    report_retrieval: bool,
+    degraded: bool = False,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """The pinned snapshot the specialist reads, fitted to `limit` bytes.
+
+    The payload is `domain`, `sources` (the trigger messages, then the history evidence) and
+    `facts`. When it does not fit, the builder's own drop order applies (D4.13): the history
+    evidence goes first, last hit first, then the fact slots, last first; the trigger never does.
+    That used to be a hard `budget_exhausted` error at the server, so a rich context failed a
+    preparation. Whatever is dropped is said so: `truncated` is true.
+
+    `history_status`, `truncated` and `degraded` tell the specialist how far to trust the history
+    it was given (a stopped embedder, an index that has not caught up, a trimmed list). They are
+    always present when `report_retrieval` is set (the hybrid profile) and otherwise only when
+    there is something to report (an incomplete index, a builder or payload cut), so a lexical run
+    with a complete, uncut history keeps its request exactly as it was before they existed."""
+    limit = PAYLOAD_LIMIT if limit is None else limit
+    status = selection.history_index_status
+    sources = [
+        {"id": e.evidence.source_event_id, "text": e.text}
+        for e in (*selection.trigger, *selection.history)
+    ]
+    facts = [
+        {
+            "predicate": f.predicate,
+            "status": f.status.value,
+            "values": [a.value for a in f.assertions],
+            "sources": [r.source_event_id for a in f.assertions for r in a.evidence],
+        }
+        for f in selection.facts
+    ]
+    keep_sources, keep_facts, trimmed = len(sources), len(facts), False
+    while True:
+        payload: dict[str, Any] = {
+            "domain": domain,
+            "sources": sources[:keep_sources],
+            "facts": facts[:keep_facts],
+        }
+        report = (
+            report_retrieval
+            or degraded
+            or trimmed
+            or selection.truncated
+            or (status is not None and status is not IndexStatus.COMPLETE)
+        )
+        if report:
+            payload["history_status"] = "none" if status is None else status.value
+            payload["truncated"] = selection.truncated or trimmed
+            payload["degraded"] = degraded
+        if len(canonical_json(payload)) <= limit:
+            return payload
+        if keep_sources > len(selection.trigger):
+            keep_sources -= 1
+        elif keep_facts:
+            keep_facts -= 1
+        else:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist context exceeds read bound")
+        trimmed = True
 
 
 def _aware(value: str) -> datetime:
@@ -48,7 +115,8 @@ def make_context_server(
     calendar: CalendarLookup | None = None,
 ) -> FastMCP:
     encoded = canonical_json(payload).decode("utf-8")
-    if len(encoded.encode("utf-8")) > 3072:
+    # `specialist_payload` fits what the runtime builds; this guards any other caller.
+    if len(encoded.encode("utf-8")) > PAYLOAD_LIMIT:
         raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "specialist context exceeds read bound")
     server = FastMCP(SERVER_NAME)
     if "current_context" in allowed:
