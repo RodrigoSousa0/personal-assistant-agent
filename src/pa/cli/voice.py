@@ -1,0 +1,509 @@
+"""The words of the John AI command line: glossary, command table, error copy and reply rewriting.
+
+Copy that is not a screen lives here so one term means one thing everywhere (design spec section
+3). Plain, second person, active voice, sentence case; "task", not "obligation"; internal names
+(job kinds, error categories, revisions) appear only with `--verbose`. Replies of
+`OwnerCommandHandler` are reworded here, keyed on the command John sent and the text or typed
+refusal that came back; the Telegram texts themselves stay as they are.
+
+Decision for the orchestrator: the spec says "suggestion" for an invited task, and the orchestrator
+did not approve that rename (decision 10). The user-facing word stays "proposed", as in Telegram.
+It is defined once, in `PROPOSED`, so a later wording pass changes both channels together.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from pa.cli.render import Marker
+
+PROPOSED = "proposed"
+PROPOSED_HEADING = "Proposed by John"
+
+# Words forbidden in default-mode output (principle P2). `--verbose` may use them.
+FORBIDDEN_WORDS = (
+    "obligation",
+    "payload",
+    "nonce",
+    "generation",
+    "revision",
+    "quarantine",
+    "lease",
+    "stale_revision",
+)
+
+# --- states -----------------------------------------------------------------------------------
+
+TASK_STATE_WORDS = {
+    "proposed": PROPOSED,
+    "active": "open",
+    "waiting_user": "needs you",
+    "waiting_external": "waiting",
+    "blocked": "blocked",
+    "closed": "done",
+    "cancelled": "dropped",
+}
+# The states drawn with the warning style.
+TASK_STATE_WARN = frozenset({"waiting_user", "blocked"})
+
+ACTION_PHRASES = {
+    "proposed": "proposed",
+    "awaiting_approval": "waiting for approval",
+    "ready": "approved, ready to send",
+    "dispatching": "sending",
+    "confirmed": "sent and confirmed",
+    "known_not_sent": "not sent",
+    "unknown": "sent, never confirmed",
+    "denied": "refused",
+    "expired": "expired without an answer",
+    "cancelled": "cancelled",
+}
+
+SOURCE_NAMES = {
+    "gmail": "Gmail",
+    "google_calendar": "Google Calendar",
+    "whatsapp": "WhatsApp",
+    "telegram": "Telegram",
+}
+
+
+def source_name(provider: str) -> str:
+    return SOURCE_NAMES.get(provider) or provider.replace("_", " ").capitalize()
+
+
+# Names the owner can type for `/pause` and `/resume` besides a connection ID.
+SOURCE_ALIASES = {
+    "gmail": "gmail",
+    "mail": "gmail",
+    "calendar": "google_calendar",
+    "google_calendar": "google_calendar",
+    "whatsapp": "whatsapp",
+}
+
+
+# --- the session's commands --------------------------------------------------------------------
+
+ArgKind = str  # "task", "approval", "source", "text" or ""
+
+
+@dataclass(frozen=True, slots=True)
+class CommandSpec:
+    name: str
+    arg: str  # what the argument is called in /help, "" for none
+    summary: str
+    group: str
+    arg_kind: ArgKind = ""
+    mutating: bool = False
+    optional_arg: bool = False
+    detail: str = ""
+
+
+GROUPS = ("What is happening", "Decide", "Teach and control", "This session")
+
+COMMANDS: tuple[CommandSpec, ...] = (
+    CommandSpec(
+        "status",
+        "",
+        "How John is doing: run state, model, sources",
+        GROUPS[0],
+        detail="Shows whether John is running, the model, each source, Telegram and your tasks.",
+    ),
+    CommandSpec(
+        "tasks",
+        "",
+        "Your open tasks and the ones John proposes",
+        GROUPS[0],
+        detail="Open tasks, soonest due first, then the tasks John proposes for you to decide.",
+    ),
+    CommandSpec(
+        "why",
+        "<task>",
+        "Why a task exists: evidence and next step",
+        GROUPS[0],
+        "task",
+        detail="Shows the evidence behind a task, its next step and what it waits on.",
+    ),
+    CommandSpec(
+        "inbox",
+        "",
+        "Approvals waiting for you",
+        GROUPS[0],
+        detail="Lists the actions John wants to take that need your yes.",
+    ),
+    CommandSpec(
+        "accept",
+        "<task>",
+        "Keep a proposed task",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        detail="Turns a task John proposed into one of your tasks.",
+    ),
+    CommandSpec(
+        "dismiss",
+        "<task>",
+        "Drop a proposed task",
+        GROUPS[1],
+        "task",
+        mutating=True,
+        detail="Drops a proposed task. John will not track it.",
+    ),
+    CommandSpec(
+        "approve",
+        "<approval>",
+        "Approve an action, after you have seen it",
+        GROUPS[1],
+        "approval",
+        mutating=True,
+        detail=(
+            "Shows the action and asks before approving. The code is one-use and valid for 10 "
+            "minutes. If it is lost, /reissue gives a new one."
+        ),
+    ),
+    CommandSpec(
+        "deny",
+        "<approval>",
+        "Refuse an action",
+        GROUPS[1],
+        "approval",
+        mutating=True,
+        detail="Refuses an action. John will not propose it again unchanged.",
+    ),
+    CommandSpec(
+        "reissue",
+        "<approval>",
+        "New approval code when the old one is lost",
+        GROUPS[1],
+        "approval",
+        mutating=True,
+        detail="Makes a new one-use code for an action that still waits for your approval.",
+    ),
+    CommandSpec(
+        "correct",
+        "<text>",
+        "Tell John something it got wrong",
+        GROUPS[2],
+        "text",
+        mutating=True,
+        detail="Records what you type as a correction. The text is kept as your own words.",
+    ),
+    CommandSpec(
+        "pause",
+        "<source>",
+        "Stop reading a source, for example gmail",
+        GROUPS[2],
+        "source",
+        mutating=True,
+        detail="John stops reading the source and drops its queued work.",
+    ),
+    CommandSpec(
+        "resume",
+        "<source>",
+        "Start reading it again",
+        GROUPS[2],
+        "source",
+        mutating=True,
+        detail="John starts reading a paused source again.",
+    ),
+    CommandSpec(
+        "help",
+        "[command]",
+        "This list, or details for one command",
+        GROUPS[3],
+        optional_arg=True,
+    ),
+    CommandSpec("clear", "", "Clear the screen", GROUPS[3]),
+    CommandSpec("quit", "", "Leave (Ctrl-D works too)", GROUPS[3]),
+)
+COMMAND_NAMES = tuple(spec.name for spec in COMMANDS)
+_SPEC = {spec.name: spec for spec in COMMANDS}
+
+
+def spec_for(name: str) -> CommandSpec | None:
+    return _SPEC.get(name)
+
+
+def did_you_mean(word: str, names: Sequence[str] = COMMAND_NAMES) -> str | None:
+    """The closest command to a mistyped one (`taks` -> `tasks`), or None."""
+    close = difflib.get_close_matches(word.lower(), names, n=1, cutoff=0.6)
+    return close[0] if close else None
+
+
+# --- typed refusals -----------------------------------------------------------------------------
+
+# Default copy per error category (spec 3.3): what happened, then what to do. A caller may give
+# a more specific sentence; these are the fallbacks and never carry a raw exception text.
+ERROR_COPY: dict[str, tuple[str, str]] = {
+    "invalid_input": ("That is not valid.", "Check what you typed, then try again."),
+    "ambiguous": ("More than one thing matches.", "Type more characters, or list them first."),
+    "stale_revision": (
+        "That changed while you were deciding, so nothing was changed.",
+        "Look again to see it as it is now.",
+    ),
+    "permission_denied": ("John cannot do that.", "This is by design."),
+    "approval_expired": ("That approval ran out of time (10 minutes).", "Ask for a new code."),
+    "source_unavailable": (
+        "John cannot reach that service right now.",
+        "Check the connection or start the app. John retries on its own.",
+    ),
+    "rate_limited": ("The service is limiting requests.", "Nothing to do: John retries."),
+    "budget_exhausted": (
+        "John used its work budget for this item.",
+        "It tries again at the next change.",
+    ),
+    "known_not_sent": (
+        "Not sent. Nothing left this computer.",
+        "Fix the cause, then approve again.",
+    ),
+    "unknown_after_dispatch": (
+        "Sent, but there is no confirmation. John will not send it again.",
+        "Check the result yourself.",
+    ),
+    "verifier_failed": ("John could not confirm the result.", "Check it by hand."),
+}
+
+_CATEGORY_PREFIX = re.compile(r"^(?P<category>[a-z_]+): (?P<message>.*)$", re.DOTALL)
+
+
+def split_refusal(text: str) -> tuple[str | None, str]:
+    """`stale_revision: ...` as `OwnerCli.command` renders a typed refusal -> (category, text)."""
+    match = _CATEGORY_PREFIX.match(text)
+    if match and match["category"] in ERROR_COPY:
+        return match["category"], match["message"]
+    return None, text
+
+
+@dataclass(frozen=True, slots=True)
+class Reply:
+    """A reworded command reply: the marker, the sentence and the fix as copy."""
+
+    marker: Marker
+    text: str
+    fix: str | None = None  # copy: a command is marked with backticks (see `render.copy`)
+    category: str | None = None
+
+
+_ID = r"[A-Za-z0-9_.-]+"
+
+
+def reword_reply(
+    command: str, text: str, *, refused: bool, source_label: str | None = None
+) -> Reply:
+    """Rewrite what `OwnerCommandHandler` replied (or the typed refusal) for the session.
+
+    `command` is the slash command John sent (`accept`, `pause`, ...). `source_label` is the
+    friendly name of the connection a pause or resume named, resolved by the caller.
+    """
+    if refused:
+        category, message = split_refusal(text)
+        return _reword_refusal(command, category, message, source_label)
+    patterns: tuple[tuple[str, Marker, str, str | None], ...] = (
+        (
+            rf"^Accepted (?P<id>{_ID}); it is now an open task\.$",
+            Marker.DONE,
+            "Accepted {id}. It is now one of your tasks.",
+            None,
+        ),
+        (
+            rf"^Dismissed (?P<id>{_ID}); it will not be tracked\.$",
+            Marker.DONE,
+            "Dismissed {id}. John will not track it.",
+            None,
+        ),
+        (
+            rf"^Approved (?P<id>{_ID}); it is ready to send\.$",
+            Marker.DONE,
+            "Approved {id}. It is ready to send.",
+            None,
+        ),
+        (
+            rf"^Denied (?P<id>{_ID}); it will not be proposed again unchanged\.$",
+            Marker.DONE,
+            "Refused {id}. John will not propose it again unchanged.",
+            None,
+        ),
+    )
+    for pattern, marker, template, fix in patterns:
+        match = re.match(pattern, text)
+        if match:
+            return Reply(marker, template.format(id=match["id"]), fix)
+    match = re.match(rf"^(?P<id>{_ID}) is (?P<state>[a-z_]+), not waiting for a decision", text)
+    if match:
+        state = match["state"]
+        what = {
+            "closed": "already finished",
+            "cancelled": "already dropped",
+        }.get(state, "already one of your tasks")
+        return Reply(Marker.SKIPPED, f"{match['id']} is {what}. Nothing changed.")
+    if text == "Obligation not found.":
+        return Reply(Marker.FAILED, "No task with that ID.", "`/tasks` lists yours.")
+    if text == "Command recognised; not available yet.":
+        return Reply(Marker.ATTENTION, f"/{command} is not available in this session yet.")
+    name = source_label or "the source"
+    match = re.match(rf"^Paused {_ID}; generation \d+\.", text)
+    if match:
+        return Reply(
+            Marker.DONE,
+            f"Paused {name}. John stops reading it and drops its queued work.",
+            f"`/resume {command_argument_hint(source_label)}` starts it again.",
+        )
+    if re.match(rf"^Resumed {_ID}; generation \d+\.", text):
+        return Reply(Marker.DONE, f"Resumed {name}. John reads it again.")
+    match = re.match(rf"^{_ID} is already (?P<verb>paused|active); nothing changed", text)
+    if match:
+        word = "paused" if match["verb"] == "paused" else "running"
+        return Reply(Marker.SKIPPED, f"{name} is already {word}. Nothing changed.")
+    if text.startswith(("Correction recorded", "Correction already recorded")):
+        done = "already " if "already" in text else ""
+        return Reply(Marker.DONE, f"Correction {done}recorded.")
+    return Reply(Marker.DONE, text)
+
+
+def command_argument_hint(source_label: str | None) -> str:
+    if not source_label:
+        return "<source>"
+    for alias, provider in SOURCE_ALIASES.items():
+        if SOURCE_NAMES.get(provider) == source_label:
+            return alias
+    return source_label.lower()
+
+
+def _reword_refusal(
+    command: str, category: str | None, message: str, source_label: str | None
+) -> Reply:
+    if category == "stale_revision":
+        if "connection" in message:
+            return Reply(
+                Marker.FAILED,
+                "That source changed while you were deciding, so nothing was changed.",
+                "`/status` shows it as it is now.",
+                category,
+            )
+        return Reply(
+            Marker.FAILED,
+            "That task changed while you were deciding, so nothing was changed.",
+            "`/tasks` shows it as it is now.",
+            category,
+        )
+    if category == "permission_denied" and message.startswith("connection is "):
+        name = source_label or "That source"
+        return Reply(
+            Marker.FAILED,
+            f"{name} was disconnected, so it cannot be paused or resumed.",
+            "`john onboard google`",
+            category,
+        )
+    if category == "approval_expired":
+        return Reply(
+            Marker.FAILED,
+            "That approval ran out of time (10 minutes).",
+            "`/reissue <approval>` gives a new code.",
+            category,
+        )
+    if category == "invalid_input" and command in {"pause", "resume"}:
+        return Reply(
+            Marker.FAILED,
+            "John does not know that source.",
+            "`/status` lists your sources.",
+            category,
+        )
+    if category in ERROR_COPY:
+        what, do = ERROR_COPY[category]
+        return Reply(Marker.FAILED, what, do, category)
+    return Reply(Marker.FAILED, "John could not do that.", "`/help` lists the commands.")
+
+
+# --- onboarding ---------------------------------------------------------------------------------
+
+STEP_TITLES = {
+    "settings": "Settings",
+    "doctor": "Checks",
+    "instance": "Your data",
+    "telegram": "Telegram",
+    "model": "Model",
+    "google": "Google",
+    "next": "Summary",
+}
+STEP_LABELS = {
+    "telegram: token": "Bot token",
+    "telegram: webhook": "Webhook",
+    "telegram: pairing": "Pairing",
+    "telegram: connection": "Connection",
+    "telegram: setup message": "Test message",
+}
+SPINNER_TEXT = {
+    "doctor": "Checking this computer",
+    "instance": "Creating your database",
+    "model": "Asking Ollama",
+    "google": "Waiting for Google in your browser",
+    "telegram: token": "Checking the bot token with Telegram",
+    "telegram: webhook": "Checking for a webhook",
+    "telegram: pairing": "Waiting for you in Telegram",
+    "telegram: connection": "Registering Telegram",
+    "telegram: setup message": "Sending a test message",
+}
+
+# One line under the wait line, never a new error block (spec 4b "Pairing outcomes").
+PAIR_HINTS = {
+    "wrong_code": "That code does not match. Copy it exactly as shown, capitals and digits.",
+    "refused_not_private": (
+        "That came from a group. Pairing works only in a private chat with {bot}. The code is "
+        "used up; a new one is made next time."
+    ),
+    "refused_bot": "That message came from a bot, not from you, so it was refused.",
+    "refused_forwarded": "A forwarded message cannot pair. Send the code as a new message.",
+    "refused_edited": "An edited message cannot pair. Send the code as a new message.",
+    "refused_malformed": "That message could not be read. Send the code as a new message.",
+    "start_without_code": (
+        "You opened the bot without the code. Use the link above, or send /pair and the code."
+    ),
+    "expired": "The code expired after 5 minutes and nothing was paired.",
+    "locked": "The attempts are used up. Run {command} for a new code.",
+}
+
+
+# --- the activity log ---------------------------------------------------------------------------
+# A closed table: no free text from any source, message or model ever enters `john logs`. Rows
+# from the database are keyed by a state, rows from the log file by (area, code).
+
+ACTION_LOG: dict[str, tuple[Marker, str]] = {
+    "awaiting_approval": (Marker.ATTENTION, "waiting for approval"),
+    "ready": (Marker.DONE, "approved, ready to send"),
+    "confirmed": (Marker.DONE, "sent and confirmed"),
+    "known_not_sent": (Marker.ATTENTION, "not sent"),
+    "unknown": (Marker.ATTENTION, "sent, never confirmed"),
+    "denied": (Marker.SKIPPED, "refused"),
+    "expired": (Marker.SKIPPED, "expired without an answer"),
+}
+TASK_LOG: dict[str, tuple[Marker, str]] = {
+    "proposed": (Marker.ATTENTION, PROPOSED + " task created"),
+    "closed": (Marker.DONE, "task done"),
+    "cancelled": (Marker.SKIPPED, "task dropped"),
+}
+JOB_LOG: dict[str, tuple[Marker, str]] = {
+    "succeeded": (Marker.DONE, "triage finished"),
+    "failed": (Marker.FAILED, "triage failed"),
+}
+# (area, code) -> (marker, phrase). `{src}` is a source name from `SOURCE_NAMES`, `{n}` a count.
+ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
+    ("run", "started"): (Marker.DONE, "started"),
+    ("run", "stopped"): (Marker.SKIPPED, "stopped"),
+    ("run", "channel_stopped"): (Marker.FAILED, "Telegram stopped: check the bot token"),
+    ("run", "channel_failing"): (Marker.ATTENTION, "Telegram is failing, retrying"),
+    ("run", "rate_limited"): (Marker.ATTENTION, "{src} is rate limited, retrying"),
+    ("run", "source_unavailable"): (Marker.ATTENTION, "{src} cannot be reached, retrying"),
+    ("sync", "synced"): (Marker.DONE, "{src}: {n} new items"),
+    ("sync", "no_changes"): (Marker.DONE, "{src}: no changes"),
+    ("sync", "failed"): (Marker.FAILED, "{src}: read failed"),
+    ("job", "finished"): (Marker.DONE, "triage finished"),
+    ("job", "failed"): (Marker.FAILED, "triage failed"),
+    ("task", "proposed"): (Marker.ATTENTION, PROPOSED + " task created"),
+    ("task", "created"): (Marker.DONE, "task created"),
+    ("action", "awaiting_approval"): (Marker.ATTENTION, "waiting for approval"),
+    ("action", "approved"): (Marker.DONE, "approved, ready to send"),
+    ("action", "sent"): (Marker.DONE, "sent and confirmed"),
+    ("action", "unknown"): (Marker.ATTENTION, "sent, never confirmed"),
+}

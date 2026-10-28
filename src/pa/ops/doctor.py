@@ -39,6 +39,9 @@ class Check:
     name: str
     status: Status
     detail: str
+    # What to do about a failure or warning, filled in by `attach_fixes`. Lines are separated by
+    # "\n"; text between backticks is a command to type (rendered by `john doctor`).
+    fix: str | None = None
 
 
 def check_python() -> Check:
@@ -300,12 +303,12 @@ def run_checks(
     host = check_ollama_host(settings)
     checks.append(host)
     if host.status is Status.FAIL:
-        return checks
+        return attach_fixes(checks, settings)
     with httpx.Client(
         base_url=settings.ollama_url, timeout=REQUEST_TIMEOUT_S, transport=transport
     ) as client:
         checks.extend(check_ollama(settings, client, load=load))
-    return checks
+    return attach_fixes(checks, settings)
 
 
 def has_failures(checks: list[Check]) -> bool:
@@ -319,3 +322,73 @@ def format_report(checks: list[Check]) -> str:
     lines.append("")
     lines.append(f"{failed} failing check(s)" if failed else "environment ready")
     return "\n".join(lines)
+
+
+# --- remedies (D11.2, comparison item 10) -----------------------------------------------------
+
+BASE_MODEL = "qwen3.5:4b"  # the FROM line of models/Modelfile
+
+_CREATE = "`ollama create {model} -f models/Modelfile`"
+_FIXES: dict[str, str] = {
+    "python": "`uv python install 3.12`\n`uv sync --locked`",
+    "time zone": "`uv sync --locked` installs the time-zone data.",
+    "sqlite": "Use the Python that uv installs: `uv python install 3.12`",
+    "data dir": "Set PA_DATA_DIR in your settings file to a folder outside the repository.",
+    "secret store": (
+        "Sign in as a normal Windows user. The Credential Manager must store and read back a "
+        "secret."
+    ),
+    "storage": (
+        "Turn on BitLocker or Windows device encryption, or set PA_DATA_DIR to a folder on an "
+        "encrypted drive."
+    ),
+    "ollama host": "Set PA_OLLAMA_URL to a local address such as http://127.0.0.1:11434.",
+    "ollama server": "Start the Ollama app.",
+    "agent model": "`ollama pull " + BASE_MODEL + "`\n" + _CREATE,
+    "model num_ctx": _CREATE,
+    "model capabilities": "Rebuild the model: " + _CREATE,
+    "loaded model": "Start the Ollama app, then run `john doctor --load` again.",
+    "loaded context": "Stop the model so it reloads with the right context: `ollama stop {model}`",
+    "gpu placement": "Close other programs that use the GPU, then run `ollama stop {model}`",
+    "resident models": "Stop the other models with `ollama stop <name>`.",
+}
+
+
+def attach_fixes(checks: list[Check], settings: Settings) -> list[Check]:
+    """Give every failing or warning check its fix, with the real model name filled in."""
+    out: list[Check] = []
+    for check in checks:
+        template = _FIXES.get(check.name)
+        if check.status in {Status.FAIL, Status.WARN} and template is not None:
+            check = Check(
+                check.name, check.status, check.detail, template.format(model=settings.agent_model)
+            )
+        out.append(check)
+    return out
+
+
+def numbered_issues(checks: list[Check]) -> list[tuple[int, Check]]:
+    """The failing checks, numbered from 1 in the order they ran, so `john doctor` can say
+    "fix the first one"."""
+    return list(enumerate((c for c in checks if c.status is Status.FAIL), start=1))
+
+
+def checks_to_json(checks: list[Check]) -> dict[str, object]:
+    """The same structures as the text report, for `john doctor --json` (schema 1). Details are
+    paths, versions and addresses: no message text and no secret."""
+    issues = {c.name: n for n, c in numbered_issues(checks)}
+    return {
+        "schema": 1,
+        "ok": not has_failures(checks),
+        "problems": len(issues),
+        "checks": [
+            {
+                "name": c.name,
+                "status": c.status.value,
+                "detail": c.detail,
+                "fix": [] if c.fix is None else c.fix.replace("`", "").split("\n"),
+                "number": issues.get(c.name),
+            }
+            for c in checks
+        ],
+    }
