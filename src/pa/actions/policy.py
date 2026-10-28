@@ -16,7 +16,9 @@ from types import MappingProxyType
 from pa.core.models import ApprovalRule, CapabilityId, EffectClass
 from pa.core.results import ErrorCategory, PaError
 
-POLICY_REVISION = 1
+# 2: calendar_create_event added (D4.15). An action stored under revision 1 expires on upgrade,
+# because consent is never carried across a policy change (plan 24.8).
+POLICY_REVISION = 2
 
 # Default from plan section 9 ("approval lifetime ten minutes"); configurable later through a
 # reviewed policy change, never by a model.
@@ -71,6 +73,22 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             retry_known_not_sent=False,
             verifier="calendar.readback",
             arguments=frozenset({"calendar_id", "event_id", "etag", "start", "end"}),
+            target_required=True,
+        ),
+        CapabilityId.CALENDAR_CREATE_EVENT: CapabilitySpec(
+            capability=CapabilityId.CALENDAR_CREATE_EVENT,
+            capability_version=1,
+            payload_schema_version=1,
+            effect_class=EffectClass.PROVIDER_WRITE,
+            approval=ApprovalRule.OWNER_APPROVAL,
+            lifetime=APPROVAL_LIFETIME,
+            # The event id is derived from the effect's identity, so a repeat of the same insert
+            # is HTTP 409, never a second event. A provable non-send still needs a new preview
+            # and approval, not a silent second attempt.
+            retry_known_not_sent=False,
+            verifier="calendar.readback_created",
+            # `event_key` is the provider event id, chosen by code and never by a model.
+            arguments=frozenset({"calendar_id", "event_key", "title", "start", "end"}),
             target_required=True,
         ),
     }

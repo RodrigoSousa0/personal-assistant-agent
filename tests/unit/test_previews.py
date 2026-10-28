@@ -3,10 +3,11 @@ times are shown in Europe/Brussels (plan 16, 24.7)."""
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from pa.actions.calendar_events import calendar_create_payload
 from pa.actions.policy import POLICY_REVISION
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.previews import (
@@ -203,3 +204,67 @@ def test_an_expiry_across_the_fold_reads_after_the_proposal_time() -> None:
     expires = request(datetime(2026, 10, 25, 1, 5, tzinfo=UTC))  # 02:05 CET, ten minutes later
     assert "2026-10-25 02:55 CEST" in created
     assert "2026-10-25 02:05 CET" in expires
+
+
+# --- calendar_create_event (D4.15) ------------------------------------------------------------
+
+
+def create(
+    start: datetime, end: datetime, title: str = "Dentist", intent: str = "chat:1"
+) -> ActionPayload:
+    return calendar_create_payload(
+        OWNER, calendar_id="primary", intent_key=intent, title=title, start=start, end=end
+    )
+
+
+def test_the_create_preview_names_title_and_brussels_times() -> None:
+    # Friday 30 October 2026, 14:00Z is 15:00 CET (the clocks went back on the 25th).
+    preview = render_preview(
+        create(datetime(2026, 10, 30, 14, 0, tzinfo=UTC), datetime(2026, 10, 30, 15, 0, tzinfo=UTC))
+    )
+    assert preview == (
+        "Add to your calendar: Dentist on 2026-10-30 15:00 CET until 2026-10-30 16:00 CET "
+        "(Europe/Brussels)."
+    )
+
+
+def test_the_create_preview_is_single_line_clipped_and_free_of_control_characters() -> None:
+    start = datetime(2026, 10, 30, 14, 0, tzinfo=UTC)
+    preview = render_preview(create(start, start + timedelta(hours=1), title="A\nB\x00‮C" * 80))
+    assert "\n" not in preview
+    assert not any(ord(c) < 32 or c == "‮" for c in preview)
+    assert "…" in preview and len(preview) <= MAX_PREVIEW_CHARS
+
+
+def test_the_create_preview_tells_the_two_hours_of_the_repeated_hour_apart() -> None:
+    first = render_preview(
+        create(datetime(2026, 10, 25, 0, 30, tzinfo=UTC), datetime(2026, 10, 25, 0, 45, tzinfo=UTC))
+    )
+    second = render_preview(
+        create(datetime(2026, 10, 25, 1, 30, tzinfo=UTC), datetime(2026, 10, 25, 1, 45, tzinfo=UTC))
+    )
+    assert "2026-10-25 02:30 CEST" in first and "2026-10-25 02:30 CET" in second
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"end": "2026-10-30T13:00:00.000000Z"},  # ends before it starts
+        {"end": "2026-10-30T14:03:00.000000Z"},  # shorter than five minutes
+        {"end": "2026-10-31T14:00:00.000000Z"},  # longer than twelve hours
+        {"start": "1969-12-31T23:00:00.000000Z", "end": "1970-01-01T00:00:00.000000Z"},
+        {"start": "9999-12-31T22:00:00.000000Z", "end": "9999-12-31T23:00:00.000000Z"},
+        {"title": "two\nlines"},
+        {"event_key": "NOT_AN_ID"},
+    ],
+)
+def test_an_unusable_create_is_invalid_input_before_the_owner_is_asked(
+    changes: dict[str, str],
+) -> None:
+    good = create(
+        datetime(2026, 10, 30, 14, 0, tzinfo=UTC), datetime(2026, 10, 30, 15, 0, tzinfo=UTC)
+    )
+    forged = good.model_copy(update={"arguments": {**good.arguments, **changes}})
+    with pytest.raises(PaError) as caught:
+        render_preview(forged)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT

@@ -1282,6 +1282,9 @@ class PipelineRunner:
             return state.calendar
         if capability is CapabilityId.NOTIFY_OWNER:
             return state.channel
+        # calendar_create_event comes from an owner chat request, which no scenario scripts, so it
+        # has no adapter here: a create row would never be dispatched and the allowed-effect
+        # check would flag it. Any other capability is refused the same way (fail closed).
         return None
 
     def _dispatch_ready(self, step: _Step) -> None:

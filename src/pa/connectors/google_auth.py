@@ -1,4 +1,4 @@
-"""Google OAuth for the read-only Gmail and Calendar clients (D1.4; H-4 egress, H-7 scopes).
+"""Google OAuth for the Gmail and Calendar clients (D1.4; H-4 egress, H-7 scopes; D4.15).
 
 The owner downloads a desktop OAuth client from their own Google Cloud project, imports it with
 `pa google import-client`, and consents once in their own browser with `pa google consent`. The
@@ -28,7 +28,7 @@ import secrets
 import socketserver
 import threading
 import webbrowser
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,7 +53,22 @@ from pa.ops.secrets import SecretStore, open_windows_secret_store
 
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
-GOOGLE_SCOPES = (GMAIL_SCOPE, CALENDAR_SCOPE)
+# Calendar writes (D4.15, AD-28) are asked for in addition to the read scopes, never instead of
+# them: the read path is unchanged, and a grant without this scope simply has no writer.
+#
+# The scope asked for is the narrow one: "See, create, change, and delete events on Google
+# calendars you own" (developers.google.com/workspace/calendar/api/auth). The Calendar API
+# reference lists it among the scopes that authorise events.insert and events.patch, and the
+# primary calendar is one the owner owns. `calendar.events` ("view and edit events on all your
+# calendars") is never requested, but a grant that holds it already (an earlier consent, or the
+# owner's own choice in a hand-built request) is accepted, so that no one is forced to re-consent.
+CALENDAR_EVENTS_OWNED_SCOPE = "https://www.googleapis.com/auth/calendar.events.owned"
+CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+READ_SCOPES = (GMAIL_SCOPE, CALENDAR_SCOPE)
+GOOGLE_SCOPES = (GMAIL_SCOPE, CALENDAR_SCOPE, CALENDAR_EVENTS_OWNED_SCOPE)
+CALENDAR_WRITE_SCOPES = frozenset({CALENDAR_EVENTS_OWNED_SCOPE, CALENDAR_EVENTS_SCOPE})
+# Every scope a grant may hold without being refused.
+ACCEPTED_SCOPES = frozenset(GOOGLE_SCOPES) | CALENDAR_WRITE_SCOPES
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105  # pragma: allowlist secret  (a URL or a keyring name, not a credential)
@@ -167,10 +182,12 @@ def map_http_error(service: str, response: httpx.Response) -> PaError:
 
 
 def check_granted_scopes(granted: set[str]) -> tuple[str, ...]:
-    """H-7: the grant must be exactly the two read scopes. A missing one cannot do the job and
-    an extra one (a write scope above all) is more power than was asked for."""
-    wanted = set(GOOGLE_SCOPES)
-    missing, extra = sorted(wanted - granted), sorted(granted - wanted)
+    """H-7: the grant must hold both read scopes and may add the one calendar write scope that was
+    asked for. A missing read scope cannot do the job, and anything else (a mail write scope
+    above all) is more power than was asked for. Google lets the owner untick a scope, so a
+    grant without `calendar.events` is valid and means calendar changes stay off."""
+    missing = sorted(set(READ_SCOPES) - granted)
+    extra = sorted(granted - ACCEPTED_SCOPES)
     if missing or extra:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
@@ -180,7 +197,12 @@ def check_granted_scopes(granted: set[str]) -> tuple[str, ...]:
     return tuple(sorted(granted))
 
 
-def _scopes_of(value: object) -> set[str] | None:
+def calendar_writes_granted(scopes: Iterable[str]) -> bool:
+    """Whether a grant lets the assistant write calendar events (and so build the writer)."""
+    return not CALENDAR_WRITE_SCOPES.isdisjoint(scopes)
+
+
+def scopes_of(value: object) -> set[str] | None:
     return set(value.split()) if isinstance(value, str) and value.strip() else None
 
 
@@ -247,7 +269,7 @@ def client_id_fragment(client_id: str) -> str:
     return own[-6:]
 
 
-def _client_credentials(store: SecretStore) -> tuple[str, str]:
+def client_credentials(store: SecretStore) -> tuple[str, str]:
     client_id, client_secret = store.get(CLIENT_ID_KEY), store.get(CLIENT_SECRET_KEY)
     if not client_id or not client_secret:
         raise PaError(
@@ -271,7 +293,7 @@ class _TokenReply:
         return "_TokenReply(...)"
 
 
-def _parse_token_reply(response: httpx.Response) -> _TokenReply:
+def parse_token_reply(response: httpx.Response) -> _TokenReply:
     try:
         body = _object(response.json())
         if body is None:
@@ -295,7 +317,7 @@ def _parse_token_reply(response: httpx.Response) -> _TokenReply:
         ) from None
 
 
-def _token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
+def token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
     status = response.status_code
     if status == 429:
         return PaError(ErrorCategory.RATE_LIMITED, "token endpoint rate limit (HTTP 429)")
@@ -356,7 +378,7 @@ class GoogleTokenSource:
         """The granted scopes: from the last refresh, else what consent stored."""
         if self._scopes is not None:
             return self._scopes
-        return frozenset(_scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or ())
+        return frozenset(scopes_of(self._store.get(GRANTED_SCOPES_KEY)) or ())
 
     def _forget_grant(self) -> None:
         self.invalidate()
@@ -374,7 +396,7 @@ class GoogleTokenSource:
         now = self._clock.now()
         if self._token and self._expires_at and now + _EXPIRY_MARGIN < self._expires_at:
             return self._token
-        client_id, client_secret = _client_credentials(self._store)
+        client_id, client_secret = client_credentials(self._store)
         refresh = self._store.get(REFRESH_TOKEN_KEY)
         if not refresh:
             raise PaError(
@@ -393,13 +415,13 @@ class GoogleTokenSource:
             },
         )
         if response.status_code != 200:
-            raise _token_failure(response, refreshing=True)
-        reply = _parse_token_reply(response)
-        granted = _scopes_of(reply.scope)
+            raise token_failure(response, refreshing=True)
+        reply = parse_token_reply(response)
+        granted = scopes_of(reply.scope)
         # A refresh reply may omit `scope`. Then the grant verified at consent is the best
         # evidence there is, so `scopes` keeps returning the stored value.
         if granted is not None:
-            if granted - set(GOOGLE_SCOPES):
+            if granted - ACCEPTED_SCOPES:
                 # An over-scoped grant (a write scope above all) must not be usable again, by
                 # this process or the next one.
                 self._forget_grant()
@@ -557,7 +579,8 @@ async def run_consent(
 ) -> ConsentResult:
     """Consent in the owner's browser (PKCE S256, loopback redirect) and keep the refresh token.
 
-    Nothing is stored unless the granted scopes are exactly the two read scopes (H-7).
+    Nothing is stored unless the granted scopes are both read scopes, with or without the
+    calendar write scope (H-7).
 
     With `verify_principal`, or an `expected_principal` (the stored one of each live
     connection), the account is read from Gmail's `users.getProfile` with the fresh access token
@@ -570,7 +593,7 @@ async def run_consent(
     after the new account has been verified, so a consent that fails changes nothing.
     """
     clock = clock or SystemClock()
-    client_id, client_secret = _client_credentials(store)
+    client_id, client_secret = client_credentials(store)
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(32)
     server = _CallbackServer(state)
@@ -613,9 +636,9 @@ async def run_consent(
             },
         )
     if response.status_code != 200:
-        raise _token_failure(response, refreshing=False)
-    reply = _parse_token_reply(response)
-    granted = _scopes_of(reply.scope)
+        raise token_failure(response, refreshing=False)
+    reply = parse_token_reply(response)
+    granted = scopes_of(reply.scope)
     if granted is None:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED, "token reply does not state the granted scopes"

@@ -1832,6 +1832,7 @@ class CapabilityId(StrEnum):
 
     NOTIFY_OWNER = "notify_owner"
     CALENDAR_MOVE_EVENT = "calendar_move_event"
+    CALENDAR_CREATE_EVENT = "calendar_create_event"
 
 
 class EffectClass(StrEnum):
