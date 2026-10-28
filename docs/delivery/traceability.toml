@@ -236,6 +236,13 @@ decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
 status = "not_started"
 gap = "honing on snapshots, drift healing of changed regions, signal-driven refinement and the curator"
 
+[tasks."D5.6d"]
+decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
+status = "partial"
+code = ["src/pa/workflows/discovery.py", "src/pa/workflows/interpreter.py"]
+tests = ["tests/integration/test_workflow_discovery.py", "tests/policy/test_workflow_boundaries.py", "tests/contract/test_workflow_replay.py"]
+gap = "navigation on a slow runner (slice D5.6d, branch slice/d5.6c-navigation-robustness; not the honing task D5.6c): a failed goto is recorded as a closed kind, an interrupted goto waits for the error page commit and is retried once, and the navigation before any page is served has a 10 s bound. Proven offline and in a real headless Edge, 20 repeats under CPU load that may have eased; not shown on the hosted Windows runner. DEFER: the kinds are not in the stored DiscoveryTrace (a trace.py field), replay raises its PaError inside the except block"
+
 [tasks."D5.7"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
 status = "not_started"

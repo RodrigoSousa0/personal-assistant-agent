@@ -1131,3 +1131,25 @@ dispatched as before.
   message is hidden (text kept, never retrieved or triaged) as it already was in the other five
   orders. A stranger's delete on its own still removes nothing, and a stranger's delete that
   arrived before the message still does not hide it.
+
+- **Navigation on a slow runner.** A failed `goto` in discovery or replay is recorded as a kind
+  only (`timeout`, `interrupted`, `aborted`, `blocked`, `other`): never the URL, which may carry
+  typed values, and never the browser's text. Discovery returns the kinds in order as
+  `navigation_failures`, and `navigation_retries`; a failure message reads, for example, `the entry
+  page did not load (timeout)`. After a blocked or aborted navigation the tab is given time to
+  commit the browser's error page before the next navigation (counted by commit, not by address,
+  because two blocked navigations in a row end on the same error-page address), since a navigation
+  started while it is still on its way fails as `interrupted`. An interrupted navigation is retried
+  once, to the same URL, and only inside the navigation budget; a timeout or a blocked route is
+  never retried. While no page has been served yet, a navigation has a 10 s bound instead of 5 s (a
+  browser that has just started), so a blocked probe ahead of the first real page does not use it
+  up. The 15 s active timeout stays the outer limit and a replay shares that one cap across its
+  whole plan, so a first page that takes 8 to 10 s leaves the later steps little time and ends the
+  run as `budget_exhausted`, typed, not as a hang. If a failure message ends in `(timeout)` on a
+  runner, the page was slow; `(interrupted)` twice means the tab kept moving.
+- **Accepted limit of the navigation record.** The kinds and the retry are on the in-memory
+  `DiscoveryResult` and in the failure message, not in the stored `DiscoveryTrace` (a new field
+  there is a contract change outside this slice). Replay records the kind only in its failure
+  message. Known and deferred: the replay raises its `PaError` inside the `except` block, so the
+  exception's `__context__` still holds the browser's own text in memory; it is not stored or
+  logged.
