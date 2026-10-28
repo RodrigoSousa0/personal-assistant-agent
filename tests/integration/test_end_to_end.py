@@ -354,7 +354,12 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         run_at = from_text(due[0])
         assert run_at > vt.clock.now()
         before = len(world.fake.sent)
-        await vt.run_for(run_at - vt.clock.now() - timedelta(minutes=1))
+        # "By Friday" from a Monday email is days away. Every task still wakes at least every
+        # half hour across the quiet span (an early reminder would show), and the last half hour
+        # before the due time runs at the real cadence.
+        lead = run_at - vt.clock.now() - timedelta(minutes=1)
+        await vt.fast_forward(lead - timedelta(minutes=30))
+        await vt.run_for(timedelta(minutes=30))
         assert [t for t in world.replies()[before:] if t.startswith("Reminder:")] == []
         await vt.run_for(timedelta(minutes=3))
         # "by Friday" from a Monday email resolves (D4.10) to a dated reminder, not the
@@ -376,6 +381,31 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         "deleteWebhook",
     }
     assert not (tmp_path / "must-stay-empty").exists()
+    await world.close()
+
+
+IDLE_HOURS = 2
+# What the idle supervisor of this world sleeps per hour, by task: sync discovery and the ask
+# fallback every 30 s, the Gmail slice every 60 s, the outbox and the poller every 60 s, triage
+# backed off to 60 s, plus the cancelled timers of the waits that are woken first. A step added
+# that wakes more often than it needs to (the cause of the slow 4-day wait) raises this.
+IDLE_SLEEPS_PER_HOUR = 520
+
+
+@pytest.mark.anyio
+async def test_an_idle_supervisor_wakes_a_bounded_number_of_times(world: World) -> None:
+    """Over idle hours each polling step wakes at its own period, not every few seconds: the
+    "by Friday" wait of the test above crosses four such days, and a step that polls too often
+    is paid for in every one of them (and by `pa run` in every real day)."""
+    vt = world.vt
+    async with running(world.supervisor):
+        await vt.run_for(timedelta(minutes=20))  # the email is synced, triaged and an obligation
+        assert len(world.query("SELECT 1 FROM obligations")) == 1
+        before = vt.sleeps
+        await vt.run_for(timedelta(hours=IDLE_HOURS))
+        woke = vt.sleeps - before
+        assert not [t for t in world.replies() if t.startswith("Reminder:")]
+    assert woke < IDLE_SLEEPS_PER_HOUR * IDLE_HOURS, woke
     await world.close()
 
 
@@ -796,7 +826,8 @@ async def test_a_dismissed_invitation_is_cancelled_and_never_reminded(
 
         world.say(f"/dismiss {obligation_id}")
         await vt.run_for(timedelta(minutes=2))
-        await vt.run_for(timedelta(days=1))  # past the 08:00 digest
+        # Past the 08:00 digest; every task wakes at least each half hour on the way.
+        await vt.fast_forward(timedelta(days=1))
 
         assert any(t.startswith(f"Dismissed {obligation_id}") for t in world.replies())
         assert world.query("SELECT state FROM obligations") == [("cancelled",)]
