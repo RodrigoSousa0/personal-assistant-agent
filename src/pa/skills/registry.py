@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
@@ -55,6 +55,50 @@ MAX_DESCRIPTION_BYTES = 1_024  # SkillContext refuses a longer description for e
 # The channels an owner types a command on: only these can give the consent an action-bearing
 # skill needs (the worker acts on nobody's approval).
 _CONSENTING_CHANNELS = frozenset({TrustedChannel.OWNER_CHAT, TrustedChannel.CLI})
+
+
+_CONSENT_SEAL = object()
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerConsent:
+    """The owner's own consent to switch one skill on (plan 3.6), as a value.
+
+    Like `TrustedContext` it is not a Pydantic model, so no validator can build one from model
+    output or source JSON, and its constructor refuses anything but `issue_owner_consent`. That
+    function is called from one place, `ChatSkills.enable`, which only the router-handled
+    `/skills enable`, the John AI CLI verb and the onboarding section reach
+    (`tests/policy/test_skill_boundaries.py` pins it). It names the owner and the skill, so a
+    consent given for one skill is no consent for another."""
+
+    owner_id: OwnerId
+    skill: str
+    _seal: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._seal is not _CONSENT_SEAL:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "OwnerConsent must come from issue_owner_consent",
+            )
+
+
+def issue_owner_consent(ctx: TrustedContext, skill: str) -> OwnerConsent:
+    """Consent for `skill`, from an owner channel only (never the worker)."""
+    require_trusted(ctx)
+    if not _may_consent(ctx):
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "consent needs the owner's own channel")
+    return OwnerConsent(ctx.owner_id, skill, _seal=_CONSENT_SEAL)
+
+
+def _consent_holds(consent: OwnerConsent | None, ctx: TrustedContext, name: str) -> bool:
+    return (
+        isinstance(consent, OwnerConsent)
+        and consent._seal is _CONSENT_SEAL
+        and consent.owner_id == ctx.owner_id
+        and consent.skill == name
+        and _may_consent(ctx)
+    )
 
 
 def _may_consent(ctx: TrustedContext) -> bool:
@@ -473,20 +517,37 @@ class SkillRegistry:
         expected_active_version: str | None,
         expected_catalog_revision: int,
         reason: str,
-        owner_consent: bool = False,
+        consent: OwnerConsent | None = None,
+        shipped_content_hash: str | None = None,
     ) -> ActivationReceipt:
         """Point the skill at one validated version.
 
-        `owner_consent` is what an action-bearing version (one that names a capability) needs:
-        the owner's own command from an owner channel, which the caller passes only after the
-        owner typed it. The worker never has it, and nothing a model returns can set it."""
+        `consent` is what an action-bearing version (one that names a capability) needs: the
+        owner's own command for this skill, as a typed value only `issue_owner_consent` makes. The
+        worker never has it, and nothing a model returns can produce one.
+
+        `shipped_content_hash` is the content hash of the packaged built-in skill, computed by the
+        caller from the file it ships. With a valid `consent` for this skill and a stored version
+        whose content hash is exactly that, the activation does not need the `development` learning
+        mode: switching on a skill John AI ships is not learning. A paused or frozen policy still
+        refuses it, and any other version still needs `development`."""
         require_trusted(ctx)
         _check_reason(reason)
         with self.store.writer.transaction() as conn:
-            _require_development_in(conn, ctx)
+            row = None
+            shipped = False
+            if shipped_content_hash is not None and _consent_holds(consent, ctx, name):
+                row = _validated_row(conn, ctx, name, version)
+                shipped = row["content_hash"] == shipped_content_hash
+            if shipped:
+                policy = learning_policy_in(conn, ctx.owner_id)
+                if policy is not None and policy.mode is not LearningMode.DEVELOPMENT:
+                    raise PaError(ErrorCategory.PERMISSION_DENIED, "skill changes are not enabled")
+            else:
+                _require_development_in(conn, ctx)
             _require_activation_authority_in(conn, ctx)
             row = _validated_row(conn, ctx, name, version)
-            _require_activatable(row, ctx, owner_consent=owner_consent)
+            _require_activatable(row, ctx, consented=_consent_holds(consent, ctx, name))
             _require_passed_report(conn, ctx, row, report_id)
             current = _pointer_version(conn, ctx.owner_id, name)
             if current != expected_active_version:
@@ -549,7 +610,7 @@ class SkillRegistry:
             _require_development_in(conn, ctx)
             _require_activation_authority_in(conn, ctx)
             row = _validated_row(conn, ctx, name, to_version)
-            _require_activatable(row, ctx, owner_consent=False)
+            _require_activatable(row, ctx, consented=False)
             report = conn.execute(
                 "SELECT report_id FROM skill_validation_reports WHERE owner_id = ? AND name = ?"
                 " AND version = ? AND content_hash = ? AND passed = 1"
@@ -827,7 +888,7 @@ def _validated_row(
     return row
 
 
-def _require_activatable(row: sqlite3.Row, ctx: TrustedContext, *, owner_consent: bool) -> None:
+def _require_activatable(row: sqlite3.Row, ctx: TrustedContext, *, consented: bool) -> None:
     if row["state"] != SkillVersionState.VALIDATED.value or row["body"] is None:
         raise PaError(ErrorCategory.PERMISSION_DENIED, "only a validated version can be active")
     manifest = version_from_row(row).manifest
@@ -836,9 +897,7 @@ def _require_activatable(row: sqlite3.Row, ctx: TrustedContext, *, owner_consent
             ErrorCategory.PERMISSION_DENIED,
             "an imported blueprint is not the owner's own version and cannot be activated",
         )
-    if is_effect_bearing(manifest.required_capabilities) and not (
-        owner_consent and _may_consent(ctx)
-    ):
+    if is_effect_bearing(manifest.required_capabilities) and not consented:
         # Plan 3.6: an action-bearing procedure is switched on by the owner's own command from
         # their own channel, never by the worker, by a learning path or by anything a model said.
         raise PaError(

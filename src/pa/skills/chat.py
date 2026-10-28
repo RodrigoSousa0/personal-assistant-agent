@@ -9,7 +9,7 @@ A chat skill teaches the model how to fill the slots of one tool. The tools are 
   in it is never offered (`ChatSkills.refuse_unregistered`, `catalog` in the channel layer);
 - an effect tool's skill names its capability in `required_capabilities`, so the registry treats it
   as action-bearing: it activates only on the owner's own command from their own channel
-  (`owner_consent`, plan 3.6), and the model can never switch a skill on (H-3);
+  (a typed `OwnerConsent`, plan 3.6), and the model can never switch a skill on (H-3);
 - each version is stored once, hash-pinned, validated by `validate_builtin` (no model call) and
   switched on by `ChatSkills.enable`, which is the owner's `/skills enable <name>`. A newer shipped
   version is never switched on for them: they run `/skills enable <name>` again.
@@ -34,6 +34,7 @@ from pa.agents.chat_slots import (
     slot_fields,
     tool_for_skill,
 )
+from pa.core.canonical import payload_hash
 from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import new_id
 from pa.core.models import (
@@ -52,7 +53,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
-from pa.skills.registry import LearningMode, SkillRegistry
+from pa.skills.registry import LearningMode, SkillRegistry, issue_owner_consent
 from pa.skills.skillmd import ParsedSkill, SkillFormatError, body_problems, parse_skill_md
 
 SUITE_ID = "builtin-chat"
@@ -147,13 +148,25 @@ def manifest_for(ctx: TrustedContext, skill: BuiltinSkill) -> SkillManifest:
     )
 
 
-def validate_builtin(
-    registry: SkillRegistry, ctx: TrustedContext, version: SkillVersion
-) -> ValidationReport:
-    """Validate one stored candidate and record the report. No model is called: the checks are on
-    the text and on its tie to code."""
-    manifest = version.manifest
-    body = version.body or ""
+def shipped_content_hash(ctx: TrustedContext, skill: BuiltinSkill) -> str:
+    """The content hash the packaged file has for this owner. A stored version is the shipped one
+    only if its hash equals this, so a learned or imported version that borrows the name and the
+    version number is not it."""
+    return payload_hash(manifest_for(ctx, skill))
+
+
+class SkillNameTaken(PaError):
+    """A different skill is stored under the name and version of a shipped one."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            ErrorCategory.INVALID_INPUT,
+            "a different skill is stored under the name and version of this shipped skill",
+        )
+
+
+def builtin_cases(manifest: SkillManifest, body: str) -> tuple[ValidationCaseResult, ...]:
+    """The text checks on one built-in skill. Pure: nothing is read or written."""
     tool = tool_for_skill(manifest.name)
 
     def case(case_id: str, passed: bool, reason: str) -> ValidationCaseResult:
@@ -161,7 +174,7 @@ def validate_builtin(
 
     named = tool is not None
     wanted = () if tool is None or tool.capability is None else (tool.capability,)
-    cases = (
+    return (
         case("plain-prose", not body_problems(body), "plain procedure prose, no code or links"),
         case("tool-registered", named, "its name is a tool of the closed list"),
         case(
@@ -180,6 +193,26 @@ def validate_builtin(
             "the body leaves room in the 8k request",
         ),
     )
+
+
+def builtin_problem(ctx: TrustedContext, skill: BuiltinSkill) -> str | None:
+    """Why the packaged skill would not pass its checks, or None. Run before anything is stored,
+    so a skill that cannot pass leaves no row, no report and no policy behind."""
+    manifest = manifest_for(ctx, skill)
+    failed = [c.case_id for c in builtin_cases(manifest, skill.parsed.body) if not c.passed]
+    if _ADDRESS.search(skill.parsed.body) is not None:
+        failed.append("leakage")
+    return ", ".join(failed) or None
+
+
+def validate_builtin(
+    registry: SkillRegistry, ctx: TrustedContext, version: SkillVersion
+) -> ValidationReport:
+    """Validate one stored candidate and record the report. No model is called: the checks are on
+    the text and on its tie to code."""
+    manifest = version.manifest
+    body = version.body or ""
+    cases = builtin_cases(manifest, body)
     policy_ok = all(c.passed for c in cases)
     isolation_ok = manifest.owner_id == ctx.owner_id
     leakage_ok = _ADDRESS.search(body) is None
@@ -272,19 +305,25 @@ class ChatSkills:
     def enable(self, ctx: TrustedContext, name: str) -> bool:
         """Switch `name` on to its shipped version, on the owner's own command. True when it
         changed, False when that version was already on. Never callable by a worker or a model:
-        an owner channel is required, and for an effect skill the registry needs the consent
-        this call gives."""
+        an owner channel is required, and the typed consent the registry needs is made here and
+        nowhere else.
+
+        The learning policy is never touched: the registry lets an owner-consented activation of
+        exactly the packaged skill through without the `development` mode, and a paused or frozen
+        policy still refuses it. Everything that can fail is checked before the first write."""
         require_owner_channel(ctx)
         self.refuse_unregistered(ctx, name)
         policy = self.registry.learning_policy(ctx)
         if policy is not None and policy.mode is not LearningMode.DEVELOPMENT:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "skill changes are paused or frozen")
-        if policy is None:
-            # Skill changes are off until an owner turns them on; this command is that owner. No
-            # automatic activation is granted, and no learning runs from it.
-            self.registry.set_learning_policy(
-                ctx, LearningMode.DEVELOPMENT, auto_activate_non_effect=False
-            )
+        skill = self._builtin[name]
+        problem = builtin_problem(ctx, skill)
+        if problem is not None:
+            raise PaError(ErrorCategory.VERIFIER_FAILED, "the skill did not pass its checks")
+        expected = shipped_content_hash(ctx, skill)
+        held = self.registry.get_version(ctx, name, skill.version)
+        if held is not None and held.content_hash != expected:
+            raise SkillNameTaken
         version = self.ensure_validated(ctx, name)
         if version.state is not SkillVersionState.VALIDATED:
             raise PaError(ErrorCategory.VERIFIER_FAILED, "the skill did not pass its checks")
@@ -302,7 +341,8 @@ class ChatSkills:
             expected_active_version=current,
             expected_catalog_revision=self.registry.catalog_revision(ctx),
             reason="the owner turned this skill on",
-            owner_consent=True,
+            consent=issue_owner_consent(ctx, name),
+            shipped_content_hash=expected,
         )
         return True
 
@@ -357,7 +397,13 @@ class ChatSkillCommands:
 
     def _enable(self, ctx: TrustedContext, name: str) -> str:
         tool = CHAT_TOOLS[name]
-        changed = self._skills.enable(ctx, name)
+        try:
+            changed = self._skills.enable(ctx, name)
+        except SkillNameTaken:
+            return (
+                f"A different skill with the name {name} is stored, so John AI cannot turn the "
+                "one it ships on. Nothing was changed."
+            )
         if not changed:
             return f"{name} is already on."
         if tool.effect:
@@ -388,11 +434,13 @@ __all__ = [
     "BuiltinSkill",
     "ChatSkillCommands",
     "ChatSkills",
+    "SkillNameTaken",
     "SkillStatus",
     "SkillsAction",
     "builtin_from_bytes",
     "format_catalog_line",
     "load_builtin_skills",
     "manifest_for",
+    "shipped_content_hash",
     "validate_builtin",
 ]

@@ -42,6 +42,7 @@ from pa.core.models import (
 from pa.memory.conversation import Turn
 from pa.memory.identity import IdentityService
 from pa.skills.chat import ChatSkills
+from pa.skills.registry import issue_owner_consent
 from tests.integration.ask_support import put_event, start_world
 from tests.integration.d6_support import (
     CALENDAR_CONN,
@@ -502,7 +503,7 @@ async def test_a_stored_skill_that_is_not_exactly_a_built_in_is_not_offered(rig:
         expected_active_version=None,
         expected_catalog_revision=chat.registry.catalog_revision(owner_chat()),
         reason="forged",
-        owner_consent=True,
+        consent=issue_owner_consent(owner_chat(), "calendar-create-event"),
     )
     assert chat.registry.active_version(owner_chat(), "calendar-create-event") == "9"
     assert rig.tools.offer(owner_chat(), rig.turn("add dentist Friday at 3pm")) is None
