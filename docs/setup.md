@@ -300,10 +300,25 @@ Keep the window open; Ctrl-C stops it cleanly. Then, in your Telegram chat with 
    ("my dentist is Dr Silva") and it remembers it as a fact you can correct or erase; `/new`
    starts a fresh conversation (what you said before is still remembered), `/forget chat` asks and
    `/forget chat confirm` erases the conversation, what you told it and the profile built from
-   it. A greeting such as "hello" gets the help text. John cannot book, send or change anything
-   from chat yet; it answers with the right command. At most `PA_ASK_RATE_PER_HOUR` (default 20)
-   questions an hour are answered; set `PA_TELEGRAM_MINIMAL_REPLIES=true` to receive only the
-   evidence IDs and times.
+   it. A greeting such as "hello" gets the help text. At most `PA_ASK_RATE_PER_HOUR` (default 20)
+   questions an hour are answered (requests to act, below, count against the same cap); set
+   `PA_TELEGRAM_MINIMAL_REPLIES=true` to receive only the evidence IDs and times.
+8. Tell John what to do in plain words, in English or Portuguese:
+   - "remind me to call the dentist Friday at 10" makes a task of your own with a reminder; the
+     reply names it, shows the time John understood (Brussels time, worked out from when you
+     sent the message) and its ID. `/dismiss <id>` takes it back.
+   - After `/tasks`, "accept that task", "dismiss the second one" (the second line you were
+     just shown) or "mark the report as done" do what the commands `/accept`, `/dismiss` and
+     `/done <id>` do. If John cannot tell which task you mean it asks and lists the candidates.
+   - "move my 3pm to 4pm" does not move anything. John finds the event in your own calendar and
+     replies with an approval request; the move happens only after you send the exact
+     `/approve ...` line it shows. A plain "yes" or "ok do it" approves nothing and John says so.
+   - "pause the calendar" and "resume the calendar" pause and resume that source (never the
+     Telegram chat you are talking on). A correction in plain words is recorded like `/correct`.
+   - Anything else ("book a flight", "send Ana a message") gets "I can't do that from chat yet".
+     If John is unsure what you meant it asks one short question and changes nothing. A message
+     from anyone else, a forwarded or edited message, or text inside an email or a calendar title
+     never starts any of this.
 
 When a message becomes a task the assistant sends you one short notice: the kind, the due day
 (or "due date unclear"), the task ID and `/why <id>`. It never repeats what the message said, so
@@ -322,8 +337,8 @@ by another account or found inside an email do nothing, and neither does a repea
 the assistant already handled. A task with your own words ("I will ...") is active at once and gets
 a reminder.
 
-Other commands in the chat: `/pause <connection-id>`, `/resume <connection-id>`,
-`/correct <text>`, `/approve ...` and `/deny ...`. An action that changes something outside the
+Other commands in the chat: `/done <task-id>` (finish an active task), `/pause <connection-id>`,
+`/resume <connection-id>`, `/correct <text>`, `/approve ...` and `/deny ...`. An action that changes something outside the
 assistant (a calendar move) is only ever sent after you approve the exact action ID, payload hash
 and one-time code that the approval request shows. Saying "yes" never approves anything.
 
