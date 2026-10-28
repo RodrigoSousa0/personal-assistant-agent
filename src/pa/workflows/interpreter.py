@@ -68,6 +68,7 @@ from pa.workflows.model import (
     sanitize_hosts,
     validate_workflow,
 )
+from pa.workflows.offload import Blocking, run_in_worker
 from pa.workflows.store import WorkflowStore
 
 _GOTO_TIMEOUT_MS = 5000
@@ -190,9 +191,12 @@ class _Run:
 
 
 class WorkflowInterpreter:
-    def __init__(self, store: WorkflowStore, clock: Clock) -> None:
+    def __init__(
+        self, store: WorkflowStore, clock: Clock, *, blocking: Blocking = run_in_worker
+    ) -> None:
         self._store = store
         self._clock = clock
+        self._off = blocking  # the store's reads and the run record, off the event loop
 
     async def run(
         self,
@@ -205,9 +209,7 @@ class WorkflowInterpreter:
     ) -> WorkflowRunResult:
         """Replay the owner's approved workflow. Refusals before a browser opens are raised;
         everything after is returned as a typed, recorded result."""
-        stored = self._store.load_runnable(ctx, workflow_id, role=WorkflowRole.WORKFLOW)
-        workflow = validate_workflow(stored.workflow)
-        plan = self._plan(ctx, workflow)
+        workflow, plan = await self._off(lambda: self._load(ctx, workflow_id))
         values = input_values(search, frozenset(workflow.outbound_fields))
         started = self._clock.now()
         began = time.perf_counter()
@@ -252,8 +254,13 @@ class WorkflowInterpreter:
                 now=self._clock.now(),
                 observed=False,
             )
-        self._store.record_run(ctx, result)
+        await self._off(lambda: self._store.record_run(ctx, result))
         return result
+
+    def _load(self, ctx: TrustedContext, workflow_id: str) -> tuple[Workflow, list[_Planned]]:
+        stored = self._store.load_runnable(ctx, workflow_id, role=WorkflowRole.WORKFLOW)
+        workflow = validate_workflow(stored.workflow)
+        return workflow, self._plan(ctx, workflow)
 
     # --- planning -----------------------------------------------------------------------------
 

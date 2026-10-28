@@ -81,6 +81,14 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
                 RetentionState.ERASED.value,
             ),
         )
+        # What a site showed for a request built from the owner's words is a cache that costs
+        # one browser run to rebuild: an erase empties it (D5.6f). The workflow index holds
+        # code-owned text no message produced, so it stays. Vectors cascade, the FTS copy goes
+        # by trigger.
+        conn.execute(
+            "DELETE FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'observation'",
+            (ctx.owner_id,),
+        )
         for content_hash in {g["content_hash"] for g in group}:
             removed += conn.execute(
                 "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"

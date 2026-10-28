@@ -258,6 +258,16 @@ class ConnectionRepository:
                     JobState.LEASED.value,
                 ),
             )
+            if state is ConnectionState.FORGOTTEN:
+                # The workflow and observation corpora carry no event and no connection, so
+                # the triggers above never reach them; they come from the owner's own requests
+                # and go with any forget of the owner's data, in this transaction (D5.6f).
+                # Vectors follow by cascade and the full-text copy by trigger.
+                conn.execute(
+                    "DELETE FROM retrieval_chunks WHERE owner_id = ?"
+                    " AND corpus IN ('workflow', 'observation')",
+                    (ctx.owner_id,),
+                )
             updated = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
                 (ctx.owner_id, connection_id),
