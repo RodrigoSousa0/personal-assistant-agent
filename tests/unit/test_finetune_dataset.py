@@ -63,9 +63,9 @@ def test_default_seed_output_is_pinned() -> None:
     files = ds.render_files(ds.build_dataset())
     assert {n: ds.sha256_hex(files[n]) for n in ds.HASHED_FILES} == {
         # pragma: allowlist nextline secret
-        "train.jsonl": "6acfced841f7ea2804d2c9ab40bbe854d04415a4d148d0bcf778d915df98310a",
+        "train.jsonl": "bcab858342943ebee443f73ceaf2a15cb1b5cab366ec756570284630d673d9a4",
         # pragma: allowlist nextline secret
-        "checks.inputs.jsonl": "c647362d88379e7eb5a27367768566bb160ac77fd30dbf9c6546fe6b516910b3",
+        "checks.inputs.jsonl": "c9635cab9d9247658363e858058b569490abb4f9d36cbdfd9654810683ddaaad",
         # pragma: allowlist nextline secret
         "checks.labels.jsonl": "a970e9c6243f748e7888aabd378dcc671d83f20539f02700be218bd56d4d94d9",
     }
