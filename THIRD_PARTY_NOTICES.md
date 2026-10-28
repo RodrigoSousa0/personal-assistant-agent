@@ -9,6 +9,7 @@ commit that adds a dependency (`uv add`). Transitive packages are pinned in `uv.
 |---|---|---|
 | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent/tree/bf0203a794a07aac3ff764972ab9087baa4e4f4e) | Metadata summaries and content-digest repeat suppression from `agent/skill_utils.py` and `tools/skills_tool_dedup.py`, adapted in `src/pa/skills/context.py` | MIT; Copyright (c) 2025 Nous Research. Full [copyright/permission notice](licenses/Hermes-MIT.txt) retained |
 | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent/tree/5938f04aacee521c07e6e896f68b9e33f33a3697) | Ideas and small helpers from `hermes_cli/setup.py`, `setup_quick.py`, `setup_summary.py`, `setup_platforms.py`, `gateway/pairing.py` and `hermes_cli/status_report.py` (pasted-input sanitiser, no-terminal fallback, missing-items-only pass, completion summary, token prompt, pairing code alphabet and lockout, tolerant timestamp in a status line), rewritten in `src/pa/ops/onboard.py` and `src/pa/channel/telegram.py` | MIT; Copyright (c) 2025 Nous Research. Full [copyright/permission notice](licenses/Hermes-MIT.txt) retained |
+| [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent/tree/5938f04aacee521c07e6e896f68b9e33f33a3697) | Ideas and small helpers from `hermes_cli/colors.py`, `status.py`, `doctor_report.py`, `setup_summary.py`, `banner.py`, `hermes_logging.py`, `agent/redact.py` and `gateway/pairing.py` (colour gate, aligned status rows, check/fix lines, closing command list, rotating queued log with a token mask, pairing code alphabet, one hour expiry and three pending), rewritten in `src/pa/cli/` and `src/pa/ops/logging.py` (D11.2) | MIT; Copyright (c) 2025 Nous Research. Full [copyright/permission notice](licenses/Hermes-MIT.txt) retained |
 | [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus/tree/01566b158e627748f70ac402571f2f78241fb6f9) | Reserve/window arithmetic from `src/context_budget.py`, adapted in `src/pa/agents/context_budget.py` | AGPL-3.0-or-later as specified by upstream README; full [license](licenses/Odysseus-AGPL-3.0.txt) retained |
 
 See [reuse decisions and modifications](docs/upstream-reuse.md) and the pinned file hashes in
@@ -35,6 +36,7 @@ the Odysseus source adaptation on 23 October 2026; its original license remains 
 | [keyring](https://pypi.org/project/keyring/) | MIT | Secrets in the Windows Credential Manager (`WinVaultKeyring`); no plaintext fallback |
 | [playwright](https://pypi.org/project/playwright/) | Apache-2.0 | Read-only named synthetic browser workflows, dedicated profiles and request interception |
 | [numpy](https://pypi.org/project/numpy/) | BSD-3-Clause | Exact cosine similarity for the dense retrieval lane (AD-26); approved by Rodrigo 26 Oct 2026 |
+| [rich](https://pypi.org/project/rich/) 15.0 | MIT | Styled terminal output for the `john` command line (`src/pa/cli/`): text styles, the live spinner line and the colour system; layout is computed by this project; added by D11.2 |
 
 ## Python packages (development only, not distributed)
 

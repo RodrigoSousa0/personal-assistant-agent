@@ -263,6 +263,7 @@ def test_a_lost_code_says_so_and_reissue_keeps_the_new_one_in_memory(
         f"/approve {action_id}",
         f"/reissue {action_id}",
         f"/approve {action_id}",
+        "y",  # the short form always asks, even when the lines are scripted
         "/quit",
     )
     assert "is not stored on this computer." in out
@@ -299,3 +300,47 @@ def test_a_numbered_pick_chooses_among_proposed_tasks(db: World, tmp_path: Path)
     assert state_of(db, first) == ObligationState.ACTIVE.value
     _, cancelled, _ = converse(db, tmp_path, "/dismiss", "", "/quit")
     assert "Nothing was changed." in cancelled
+
+
+def test_owner_verbs_default_the_database_and_owner_from_the_environment(
+    db: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Design decision 2: `pa tasks` and friends work without --db and --owner, using the same
+    defaults as `pa run`; the explicit form is unchanged."""
+    from pa import app
+
+    seed_proposed(db, 1, "Return the borrowed drill")
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.setenv("PA_MODE", "personal")
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PA_RUN_OWNER", OWNER)
+    assert app.main(["tasks"]) == 0
+    default = capsys.readouterr().out
+    assert app.main(["tasks", "--db", str(tmp_path / "pa.db"), "--owner", OWNER]) == 0
+    explicit = capsys.readouterr().out
+    assert default == explicit and "obl_seed_1" in default
+    monkeypatch.delenv("PA_RUN_OWNER")
+    assert app.main(["tasks"]) == 1
+    assert "set PA_RUN_OWNER or pass --owner" in capsys.readouterr().out
+
+
+def test_status_banner_and_logs_carry_no_title_body_or_token(db: World, tmp_path: Path) -> None:
+    """Acceptance 3 and 5: the synthetic titles and bodies of the fixture appear in `/tasks` and
+    `/why` only, never in the banner, `/status` or the activity log."""
+    from pa.cli import screens
+    from pa.cli.views import build_logs_view, gather_log_entries
+
+    seed_obligation(db, 1, "Secret library card title", day(date(2026, 12, 24)))
+    propose_move(db)
+    _, out, _ = converse(db, tmp_path, "/status", "/quit")
+    ui, buffer = make_ui()
+    entries = gather_log_entries(db.store, db.ctx, tmp_path / "data", db.clock.now())
+    screens.draw_logs(ui, build_logs_view(entries, 50))
+    logs = buffer.getvalue()
+    for text in (out, logs):
+        assert "Secret library card title" not in text
+        assert "Synthetic source fixture" not in text and "Travel home for Christmas" not in text
+        assert "Move calendar event" not in text  # an approval preview is content
+    assert "waiting for approval" in logs and "act_" in logs
+    _, tasks, _ = converse(db, tmp_path, "/tasks", "/quit")
+    assert "Secret library card title" in tasks  # the session's own list shows it

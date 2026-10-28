@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -248,3 +249,42 @@ def test_the_default_stream_choice_is_ascii_without_a_terminal_and_flags_are_rea
     flags = flags_from_args(parser.parse_args(["-v", "--json", "--no-color", "--ascii"]))
     assert flags == Flags(no_color=True, ascii=True, verbose=True, json=True)
     assert flags_from_args(parser.parse_args([])) == Flags()
+
+
+class Tty(io.StringIO):
+    """A terminal stand-in: the profile asks `isatty` and the encoding."""
+
+    encoding = "utf-8"
+
+    def isatty(self) -> bool:
+        return True
+
+
+def status_through(env: dict[str, str], flags: Flags | None = None) -> str:
+    stream = Tty()
+    ui = build_ui(stream, {"COLUMNS": "80", **env}, flags)
+    assert run_status(ui, problem_inputs()) == 0
+    return stream.getvalue()
+
+
+def test_no_color_on_a_terminal_keeps_bold_and_dim_but_no_colour() -> None:
+    out = status_through({"NO_COLOR": "1", "TERM": "xterm"})
+    assert "\x1b[1m" in out and "\x1b[2m" in out
+    assert not re.search(r"\x1b\[(3[0-7]|9[0-7]|1;3[0-7])m", out)
+    assert "✓" in out  # Unicode glyphs stay on a capable terminal
+
+
+def test_term_dumb_and_a_pipe_have_no_escape_and_use_ascii() -> None:
+    dumb = status_through({"TERM": "dumb"})
+    assert "\x1b" not in dumb and dumb.isascii() and "+ " in dumb
+    piped = io.StringIO()
+    ui = build_ui(piped, {"COLUMNS": "80"})
+    run_status(ui, problem_inputs())
+    assert "\x1b" not in piped.getvalue() and piped.getvalue().isascii()
+
+
+def test_the_colour_terminal_uses_the_palette_and_the_ascii_flag_overrides_the_glyphs() -> None:
+    out = status_through({"TERM": "xterm"})
+    assert "\x1b[33m" in out and "\x1b[1;36m" in out  # warn and accent
+    ascii_out = status_through({"TERM": "xterm"}, Flags(ascii=True))
+    assert ascii_out.isascii() and "\x1b[33m" in ascii_out  # ASCII glyphs, colour kept

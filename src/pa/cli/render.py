@@ -7,6 +7,11 @@ safety, comparison item 12): the console is built with `markup=False`, and escap
 characters are removed here so a task titled `[/bold]` or `ESC[31m` prints literally and cannot
 move the cursor or change what the owner reads.
 
+The heading, aligned `marker label detail` row and indented fix line follow the helpers of Hermes
+`hermes_cli/status.py` and `doctor_report.py` (NousResearch/hermes-agent at commit
+5938f04aacee521c07e6e896f68b9e33f33a3697, MIT, see docs/upstream-reuse.md); the rest is this
+project's own.
+
 Layout is computed here, in terminal cells (`rich.cells.cell_len`), after the glyph set was chosen,
 so a row aligns on a Unicode and on an ASCII console. Rich only emits the styled text.
 """

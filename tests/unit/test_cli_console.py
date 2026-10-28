@@ -267,3 +267,45 @@ def test_a_long_path_in_a_step_detail_is_cut_in_the_middle() -> None:
     )
     assert all(len(line) <= 60 for line in buffer.getvalue().splitlines())
     assert "pa.db" in buffer.getvalue()
+
+
+def test_a_slow_step_shows_the_spinner_and_the_result_removes_it() -> None:
+    from dataclasses import replace
+
+    plain, buffer = make_ui()
+    log: list[str] = []
+    fired: list[object] = []
+
+    class Status:
+        def __init__(self, label: str) -> None:
+            log.append(f"start {label}")
+
+        def update(self, label: str) -> None:
+            log.append(f"update {label}")
+
+        def stop(self) -> None:
+            log.append("stop")
+
+    class Handle:
+        def cancel(self) -> None:
+            log.append("cancel")
+
+    def scheduler(delay, call):  # type: ignore[no-untyped-def]
+        fired.append(call)
+        return Handle()
+
+    ui = Ui(
+        plain.console,
+        replace(plain.profile, live=True),
+        prog="john",
+        prefix="",
+        scheduler=scheduler,
+        status_factory=Status,
+    )
+    c = RichConsole(ui, sections=SECTIONS, read=Terminal().read)
+    c.step("instance", StepState.START, "Your data")
+    fired[0]()  # type: ignore[operator]  # the 300 ms timer fires
+    c.step("instance", StepState.DONE, "Database created")
+    assert log[0] == "start Creating your database" and log[-1] == "stop"
+    assert buffer.getvalue() == "✓ 3/5 Your data  Database created\n"
+    c.close()

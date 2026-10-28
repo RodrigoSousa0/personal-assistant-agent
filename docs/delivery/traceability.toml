@@ -403,7 +403,37 @@ gap = "done: recovery fencing (D2.7), the backup command, the same-directory res
 
 [tasks."D11.2"]
 status = "partial"
-gap = "clean-machine replay on both environments"
+code = [
+    "src/pa/cli/theme.py",
+    "src/pa/cli/render.py",
+    "src/pa/cli/voice.py",
+    "src/pa/cli/views.py",
+    "src/pa/cli/screens.py",
+    "src/pa/cli/console.py",
+    "src/pa/cli/session.py",
+    "src/pa/cli/local_channel.py",
+    "src/pa/cli/pairing.py",
+    "src/pa/cli/main.py",
+    "src/pa/ops/logging.py",
+    "src/pa/ops/doctor.py",
+    "src/pa/channel/cli.py",
+]
+tests = [
+    "tests/unit/test_cli_theme.py",
+    "tests/unit/test_cli_render.py",
+    "tests/unit/test_cli_status.py",
+    "tests/unit/test_cli_screens.py",
+    "tests/unit/test_cli_console.py",
+    "tests/unit/test_cli_pairing.py",
+    "tests/unit/test_cli_voice.py",
+    "tests/unit/test_cli_logging.py",
+    "tests/unit/test_cli_main.py",
+    "tests/unit/test_cli_invariants.py",
+    "tests/unit/test_cli_doctor_fixes.py",
+    "tests/integration/test_john_cli.py",
+    "tests/integration/test_john_cli_session.py",
+]
+gap = "clean-machine replay on both environments. John AI command line (slice D11.2), part 1 of 2, offline with fakes: the presentation layer (one theme and render module, the screens of docs/delivery/john-cli-design.md for status, doctor, logs, pairing, the non-interactive setup list, the session banner, help, tasks, why, inbox and approve), the Rich console for the D3.18 Console protocol run against the real guided setup, the session over the same router and handler as Telegram with the owner from the local transport, the pending-pairing rules and approve screens, the content-free rotating log file, a fix per doctor check with JSON, and --db/--owner defaults for the owner verbs. Not done (part 2): the john script and the pa/john entry in app.py, john onboard flows and sections google and model, the Telegram side of pairing requests and the approve storage, the supervisor writing log lines, the heartbeat that status needs for quiet-process detection, the Ask John path in the session, README and docs/setup.md, the UX review at 80 and 60 columns"
 
 [tasks."D11.3"]
 status = "later"

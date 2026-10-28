@@ -156,3 +156,52 @@ def test_the_run_prints_nothing_wider_than_the_screen(tmp_path: Path, profile: s
     width = make_profile(profile).width
     for line in console.text.splitlines():
         assert len(line) <= width or "http" in line or "/pair" in line, line
+
+
+@pytest.mark.parametrize("interrupt_at", [0, 1, 2])
+def test_ctrl_c_at_each_question_stops_cleanly_with_130(tmp_path: Path, interrupt_at: int) -> None:
+    """The owner name, the mode question and the hidden token prompt each end in a clean stop."""
+    world = make_world(tmp_path)
+    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN])
+    calls = {"n": 0}
+
+    def maybe_interrupt(value: str) -> str:
+        if calls["n"] == interrupt_at:
+            raise KeyboardInterrupt
+        calls["n"] += 1
+        return value
+
+    original_read = console._read
+    original_secret = console._read_secret
+    console._read = lambda prompt: maybe_interrupt(original_read(prompt))
+    console._read_secret = lambda prompt: maybe_interrupt(original_secret(prompt))
+    world.console = console  # type: ignore[assignment]
+    assert world.run() == 130
+    assert "Stopped." in console.text and "Traceback" not in console.text
+    assert TOKEN not in console.text
+
+
+def test_the_non_interactive_list_reads_the_real_onboarding_status(tmp_path: Path) -> None:
+    """Acceptance 2, non-interactive half: a fresh directory lists exactly what is missing."""
+    from pa.cli.main import run_sections
+    from tests.cli_support import make_ui
+
+    world = make_world(tmp_path)
+    ui, buffer = make_ui()
+    code = run_sections(ui, world.status())
+    out = buffer.getvalue()
+    assert code == 1
+    assert out.startswith("John AI setup · what is left\n")
+    for title in ("Settings", "Your data", "Telegram"):
+        assert f"○ {title}" in out
+    assert (
+        "→ john onboard settings" in out
+        and "required steps are left. Next: john onboard settings" in out
+    )
+    # After the guided run everything is done and the list says so.
+    (tmp_path / "second").mkdir()
+    done_world, console = rich_world(tmp_path / "second")
+    assert done_world.run() == 0, console.text
+    ui, buffer = make_ui()
+    assert run_sections(ui, done_world.status()) == 0
+    assert buffer.getvalue().endswith("✓ Everything is set up. Start John: john run\n")
