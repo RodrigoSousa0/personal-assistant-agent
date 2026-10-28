@@ -834,3 +834,44 @@ def test_the_calendar_id_is_what_the_sync_stores() -> None:
 def test_the_offered_summaries_fit_the_compact_description(rig: Rig) -> None:
     for tool in CHAT_TOOLS.values():
         assert len(tool.summary) <= 60
+
+
+# --- an effect tool needs a word of its own in the message (S3) -----------------------------------
+
+
+async def test_a_model_that_picks_create_for_a_list_request_prepares_no_proposal(rig: Rig) -> None:
+    """The cheap-model failure the review found: with create-event and task-list both on, "list my
+    tasks tomorrow at 5pm" must not become a calendar event, whatever the model picked."""
+    rig.on("calendar-create-event", "task-list")
+    model = Model(
+        tool_request("calendar-create-event"),
+        create_slots(title="list my tasks", when_text="tomorrow at 5pm"),
+    )
+    result, _ = await rig.say(model, "list my tasks tomorrow at 5pm")
+    assert result is not None and result.plan["outcome"] == "clarify_unclear"
+    assert rig.actions() == []
+    assert model.calls == 1  # no slot call was spent on it
+
+
+@pytest.mark.parametrize(
+    ("skill", "message"),
+    [
+        ("calendar-create-event", "marca dentista sexta as 15h"),
+        ("calendar-create-event", "Schedule a call tomorrow at 10"),
+        ("calendar-move-event", "reschedule the review to Friday at 4pm"),
+    ],
+)
+async def test_an_effect_tool_with_a_word_of_its_own_in_the_message_still_goes_on(
+    rig: Rig, skill: str, message: str
+) -> None:
+    rig.on(skill)
+    model = Model(tool_request(skill), create_slots(title="x", when_text="y"))
+    result, _ = await rig.say(model, message)
+    assert model.calls == 2 or (result is not None and result.plan["outcome"] != "clarify_unclear")
+
+
+async def test_a_read_tool_needs_no_cue_word_in_the_message_beyond_the_gate(rig: Rig) -> None:
+    rig.on("task-list")
+    model = Model(tool_request("task-list"), '{"ambiguous": false}')
+    result, _ = await rig.say(model, "what are my tasks")
+    assert result is not None and result.plan["outcome"] != "clarify_unclear"

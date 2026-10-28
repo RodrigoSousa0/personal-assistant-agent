@@ -48,7 +48,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 
 from pa.agents.ask_text import clean_text, detect_language, fence, fold, quote
-from pa.agents.chat_slots import ToolCatalog
+from pa.agents.chat_slots import CHAT_TOOLS, ToolCatalog
 from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import INTENT
@@ -345,6 +345,13 @@ def validate_intent(
         # The model's own word for which skill: accepted only if it is exactly one that was
         # offered for this message. An unknown, misspelled or inactive name changes nothing.
         if raw.skill is None or raw.skill not in offered:
+            return Clarify.UNCLEAR
+        tool = CHAT_TOOLS.get(raw.skill)
+        if tool is not None and tool.effect and tool.cues.isdisjoint(_message_words(message)):
+            # A tool that changes the calendar needs a word of its own in the owner's message. The
+            # 4B model can name the wrong skill ("list my tasks tomorrow at 5pm" as a create), and
+            # an approval request for something the owner did not ask for is the one result that
+            # must not come from a model's word alone.
             return Clarify.UNCLEAR
         return ValidIntent(label, skill=raw.skill)
     when_text = _verbatim(raw.when_text, message)
