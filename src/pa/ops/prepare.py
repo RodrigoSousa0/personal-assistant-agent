@@ -537,7 +537,7 @@ async def _research_phase(
     if picked is None:
         return
     obligation, search = picked
-    result = await research.read(ctx, obligation, search)
+    result = await research.read(ctx, obligation.title, search)
     try:
         await blocking(lambda: stage_research(store, ctx, obligation, search, result, clock.now()))
     except PaError:

@@ -499,16 +499,17 @@ class FlightResearch:
         self._services.memory.sync(ctx)
 
     async def read(
-        self, ctx: TrustedContext, obligation: Obligation, search: FlightSearch
+        self, ctx: TrustedContext, phrase: str, search: FlightSearch
     ) -> BrowserReadResult:
         """Serve the search through the ladder and return it as a pinned read: completed with
-        typed offers, or stopped with a code-set reason. Spends no model call (discovery is off)."""
+        typed offers, or stopped with a code-set reason. Spends no model call (discovery is off).
+        `phrase` is the owner's own words and only steers the search for a workflow."""
         now = self.clock.now()
         site = await self._services.blocking(lambda: self._site_for(ctx))
         request = LadderRequest(
             task_family=FAMILY,
             site_key=site.target.site_key,
-            phrase=obligation.title[:200],
+            phrase=phrase[:200],
             search=search,
         )
         try:
