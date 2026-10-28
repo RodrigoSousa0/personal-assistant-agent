@@ -67,7 +67,12 @@ from pa.ops.doctor import (
     run_checks,
 )
 from pa.ops.fixture import fixture_replay_lock
-from pa.ops.onboard import add_onboard_subcommand, default_run, first_run_gate
+from pa.ops.onboard import (
+    add_onboard_subcommand,
+    default_run,
+    earlier_next_action,
+    first_run_gate,
+)
 from pa.ops.onboarding import (
     ProductionLinker,
     add_onboarding_subcommands,
@@ -762,7 +767,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             args,
             print,
             TelegramEnvironment(
-                data_dir=settings.data_dir, mode=settings.mode, default_owner=settings.run_owner
+                data_dir=settings.data_dir,
+                mode=settings.mode,
+                default_owner=settings.run_owner,
+                earlier_next=lambda: earlier_next_action(settings),
             ),
         )
     if args.command == "backup":

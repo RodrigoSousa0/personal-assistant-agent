@@ -40,6 +40,7 @@ from pa.ops.onboard import (
     Section,
     SectionStatus,
     StepState,
+    earlier_next_action,
     first_run_gate,
     not_set_up,
     onboarding_status,
@@ -84,10 +85,12 @@ class ScriptedConsole:
     lines: list[str] = field(default_factory=list)
     steps: list[tuple[str, StepState, str]] = field(default_factory=list)
     prompts: list[str] = field(default_factory=list)
+    kinds: list[tuple[str, str]] = field(default_factory=list)  # (kind, text) of every `say`
     countdowns: list[int] = field(default_factory=list)
     on_ask: Callable[[str], None] | None = None  # a test's hook: the world reacts to a question
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, *, kind: str = "text") -> None:
+        self.kinds.append((kind, text))
         self.lines.append(text)
 
     def ask(self, prompt: str, *, default: str | None = None) -> str:
@@ -145,6 +148,9 @@ class World:
         self.fake.on_poll = self._on_poll
 
     def _on_poll(self, fake: FakeTelegram) -> None:
+        # A real long poll takes time; without this a pairing that never arrives would loop
+        # forever on a clock that stands still instead of failing the test.
+        self.clock.advance(timedelta(seconds=1))
         code = self.console.code()
         if code is not None and self.deliver is not None and not self.delivered:
             self.delivered = True
@@ -311,10 +317,10 @@ def test_running_again_skips_every_step_and_changes_nothing(world: World) -> Non
 
     assert world.run() == 0, again.text
 
-    skipped = {name for name, state, _ in again.steps if state is StepState.SKIPPED}
-    assert skipped == {"settings", "doctor", "instance", "telegram", "model"}
+    already = {name for name, state, _ in again.steps if state is StepState.ALREADY}
+    assert already == {"settings", "doctor", "instance", "telegram", "model"}
+    assert not any(state is StepState.SKIPPED for _, state, _ in again.steps)
     assert again.states("next") == [StepState.START, StepState.DONE]  # the summary always shows
-    assert "already done" in again.text
     assert world.env_path.read_bytes() == env_before
     assert world.db.read_bytes() == db_before
     assert len(world.fake.calls) == calls_before  # not even a getMe: nothing new to do
@@ -329,7 +335,7 @@ def test_the_telegram_section_alone_reports_each_inner_step_as_already_done(worl
     assert world.run("telegram") == 0, again.text
 
     for name in ("token", "pairing", "connection", "setup message"):
-        assert again.states(f"telegram: {name}") == [StepState.SKIPPED], name
+        assert again.states(f"telegram: {name}") == [StepState.ALREADY], name
     assert sent_texts(world.fake) == [SETUP_LINE]  # never a second hello
     assert world.fake.count("sendMessage") == 1
     assert again.prompts == []
@@ -354,9 +360,9 @@ def test_killed_right_after_the_token_step_the_next_run_continues_at_pairing(wor
 
     assert world.run() == 0, resumed.text
 
-    assert resumed.states("settings") == [StepState.SKIPPED]
-    assert resumed.states("instance") == [StepState.SKIPPED]
-    assert resumed.states("telegram: token") == [StepState.SKIPPED]
+    assert resumed.states("settings") == [StepState.ALREADY]
+    assert resumed.states("instance") == [StepState.ALREADY]
+    assert resumed.states("telegram: token") == [StepState.ALREADY]
     assert resumed.states("telegram: pairing")[-1] is StepState.DONE
     assert resumed.prompts == []
     assert sent_texts(world.fake) == [SETUP_LINE]
@@ -486,7 +492,7 @@ def test_a_stored_token_is_validated_with_getme_and_kept_without_asking(tmp_path
     assert world.run("telegram") == 0, world.console.text
 
     assert world.fake.count("getMe") == 1  # validated against Telegram, not assumed
-    assert world.console.states("telegram: token") == [StepState.SKIPPED]
+    assert world.console.states("telegram: token") == [StepState.ALREADY]
     assert f"@{USERNAME} answers" in world.console.text
     assert TOKEN_KEY not in backend.writes  # kept, not rewritten
     assert world.console.prompts == []
@@ -1062,8 +1068,12 @@ def test_the_plain_console_prompts_with_defaults_and_hides_secrets() -> None:
     assert asked == ["Mode [personal]: ", "Go on? [y/N]: ", "Go on? [y/N]: "]
     assert hidden == ["Bot token: "] and "Please answer y or n." in written
     console.countdown("Waiting", 75)
-    console.step("telegram", StepState.SKIPPED, "already done")
-    assert written[-2:] == ["    Waiting: 1:15 left", "  - telegram: already done"]
+    console.step("telegram", StepState.ALREADY, "paired")
+    assert written[-2:] == ["    Waiting: 1:15 left", "  - telegram: already done: paired"]
+    console.step("model", StepState.TODO, "Ollama is not reachable")
+    assert written[-1] == "  ? model: to do: Ollama is not reachable"
+    console.say("https://t.me/x", kind="link")  # the kind styles a rich front end; plain ignores it
+    assert written[-1] == "https://t.me/x"
 
 
 @pytest.fixture
@@ -1275,7 +1285,7 @@ def test_skipping_ollama_finishes_with_the_model_as_to_do_and_telegram_ready(
     assert world.run() == 0, world.console.text
 
     text = world.console.text
-    assert world.console.states("model")[-1] is StepState.SKIPPED
+    assert world.console.states("model")[-1] is StepState.TODO
     assert "[todo] Model: Ollama is not reachable" in text
     assert "-> start the Ollama app, then run uv run pa onboard model" in text
     assert "Start John AI: uv run pa run" in text and f"/status to @{USERNAME}" in text
@@ -1400,3 +1410,279 @@ def test_main_prints_the_one_line_for_run_and_a_bare_pa(
     out = capsys.readouterr().out.splitlines()
     assert out == [NOT_SET_UP] * 3
     assert not (tmp_path / "data").exists()  # nothing was created by asking
+
+
+# --- 19. `pa telegram status` and `onboarding_status` agree on what comes first ----------------
+
+
+def status_with_earlier(world: World) -> list[str]:
+    out: list[str] = []
+    settings = world.settings(world.env_path)
+    env = TelegramEnvironment(
+        data_dir=world.data_dir,
+        mode=RuntimeMode.PERSONAL,
+        secrets=world.secrets,
+        transport=world.fake.transport(),
+        clock=world.clock,
+        earlier_next=lambda: earlier_next_action(settings, env_path=world.env_path),
+    )
+    run_telegram_command(
+        argparse.Namespace(telegram_command="status", db=world.db), out.append, env
+    )
+    return out
+
+
+def test_telegram_status_points_at_settings_before_telegram_when_there_is_no_dotenv(
+    world: World,
+) -> None:
+    out = status_with_earlier(world)
+
+    assert [line for line in out if line.startswith("next:")] == [
+        "next: uv run pa onboard settings"
+    ]
+
+
+def test_telegram_status_points_at_the_instance_before_the_token_when_the_database_is_missing(
+    world: World,
+) -> None:
+    world.env_path.write_bytes(ENV_BYTES)  # settings are done; the database is not; no token yet
+
+    out = status_with_earlier(world)
+
+    assert "token: absent" in out
+    assert [line for line in out if line.startswith("next:")] == [
+        "next: uv run pa onboard instance"
+    ]
+
+
+def test_telegram_status_keeps_the_telegram_action_once_settings_and_instance_are_done(
+    world: World,
+) -> None:
+    assert world.run() == 0
+    world.secrets.delete(BINDING_KEY)
+
+    out = status_with_earlier(world)
+
+    assert [line for line in out if line.startswith("next:")] == [
+        "next: uv run pa onboard telegram"
+    ]
+
+
+def test_earlier_next_action_is_none_when_settings_and_instance_are_done(world: World) -> None:
+    assert world.run() == 0
+
+    assert earlier_next_action(world.settings(world.env_path), env_path=world.env_path) is None
+
+
+def test_onboarding_status_can_be_limited_to_named_sections(world: World) -> None:
+    names = [
+        s.name
+        for s in onboarding_status(
+            world.settings(world.env_path), env_path=world.env_path, sections=("settings",)
+        )
+    ]
+
+    assert names == ["settings"]
+
+
+def test_main_wires_telegram_status_to_the_onboarding_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "data"))
+    for name in ("PA_RUN_OWNER", "PA_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("pa.channel.telegram.open_windows_secret_store", memory_secrets)
+
+    assert main(["telegram", "status"]) == 0
+
+    out = capsys.readouterr().out.splitlines()
+    assert [line for line in out if line.startswith("next:")] == [
+        "next: uv run pa onboard settings"
+    ]
+
+
+# --- 20. the summary says where everything lives and how to change it (real values) ------------
+
+
+def test_the_summary_lists_the_real_files_and_one_change_command_per_section(
+    tmp_path: Path,
+) -> None:
+    world = make_world(tmp_path, asks=["", ""], secrets=[TOKEN])
+    assert world.run() == 0, world.console.text
+
+    text = world.console.text
+
+    assert f"Settings file: {world.env_path.resolve()}" in text
+    assert f"Data folder: {world.data_dir}" in text
+    assert f"Database: {world.db}" in text
+    for section in ("settings", "doctor", "instance", "telegram", "model"):
+        assert f"uv run pa onboard {section}" in text
+    assert "uv run pa telegram status" in text and "uv run pa doctor --load" in text
+    assert "<" not in text  # no placeholder
+
+
+# --- 21. what Hermes' setup taught: pasted markers and a missing terminal ---------------------
+
+
+def test_bracketed_paste_markers_are_stripped_from_a_pasted_token_and_from_answers() -> None:
+    plain = PlainConsole(
+        write=lambda _t: None,
+        read=lambda _p: "\x1b[200~owner_alice\x1b[201~",
+        read_secret=lambda _p: f"\x1b[200~{TOKEN}\x1b[201~",
+    )
+
+    assert plain.ask_secret("Bot token") == TOKEN
+    assert plain.ask("Owner name") == "owner_alice"
+
+
+class PastingConsole(ScriptedConsole):
+    """A scripted console whose hidden prompt goes through the real `PlainConsole` sanitiser, as
+    a token pasted into a bracketed-paste terminal would."""
+
+    def ask_secret(self, prompt: str) -> str:
+        typed = super().ask_secret(prompt)
+        pasted = PlainConsole(read_secret=lambda _p: f"\x1b[200~{typed}\x1b[201~")
+        return pasted.ask_secret(prompt)
+
+
+def test_a_pasted_token_with_markers_is_accepted_by_the_token_step(tmp_path: Path) -> None:
+    world = make_world(tmp_path)
+    world.console = PastingConsole(asks=["", ""], secrets=[TOKEN])
+
+    assert world.run() == 0, world.console.text
+    assert world.secrets.get(TOKEN_KEY) == TOKEN
+
+
+def test_without_a_terminal_the_command_prints_the_next_action_instead_of_prompting(
+    tmp_path: Path,
+) -> None:
+    world = make_world(tmp_path)  # nothing scripted: any prompt would fail the test
+
+    code = onboard.default_run(
+        None,
+        False,
+        console=world.console,
+        seams=world.seams(),
+        has_terminal=lambda: False,
+    )
+
+    assert code == 1 and world.console.prompts == []
+    assert "No terminal is attached" in world.console.text
+    assert next_lines(world.console.text) == ["Next: uv run pa onboard settings"]
+    assert not world.env_path.exists()
+
+
+def test_with_a_terminal_the_command_asks_as_usual(tmp_path: Path) -> None:
+    world = make_world(tmp_path, asks=["", ""], secrets=[TOKEN])
+
+    code = onboard.default_run(
+        None, False, console=world.console, seams=world.seams(), has_terminal=lambda: True
+    )
+
+    assert code == 0, world.console.text
+    assert "No terminal is attached" not in world.console.text
+
+
+# --- 22. the console contract for a rich front end (D11.2) -------------------------------------
+
+
+def test_lines_carry_a_kind_so_a_front_end_can_style_them(world: World) -> None:
+    assert world.run() == 0, world.console.text
+
+    kinds = world.console.kinds
+    link = [text for kind, text in kinds if kind == "link"]
+    assert link == [f"    https://t.me/{USERNAME}?start={world.console.code()}"]
+    assert any(kind == "command" and "/pair " in text for kind, text in kinds)
+    assert ("command", "Start John AI: uv run pa run") in kinds
+    assert all(kind in {"text", "hint", "link", "command", "warn"} for kind, _ in kinds)
+
+
+def test_a_rejected_token_is_a_warning_and_a_group_chat_refusal_is_a_hint(world: World) -> None:
+    world.fake.script["getMe"] = [lambda _r: failure(401, "Unauthorized")]
+    world.console.secrets[:] = [TOKEN, TOKEN]
+    world.deliver = lambda code: [
+        update(
+            1,
+            message(
+                10,
+                f"/start {code}",
+                date=DATE,
+                chat_id=GROUP_ID,
+                chat_type="supergroup",
+                sender=user(USER_ID),
+            ),
+        )
+    ]
+
+    world.run()
+
+    kinds = world.console.kinds
+    assert any(kind == "warn" and "revoked or mistyped" in text for kind, text in kinds)
+    assert any(kind == "hint" and "group or channel" in text for kind, text in kinds)
+
+
+def test_next_actions_are_commands(tmp_path: Path) -> None:
+    world = make_world(tmp_path)
+
+    assert world.run(non_interactive=True) == 1
+
+    assert ("command", "Next: uv run pa onboard settings") in world.console.kinds
+
+
+def test_the_doctor_checks_are_steps_not_preformatted_lines(world: World) -> None:
+    assert world.run("doctor") == 0, world.console.text
+
+    names = [name for name, _, _ in world.console.steps if name.startswith("doctor: ")]
+    assert "doctor: python" in names and "doctor: sqlite" in names
+    assert all(
+        state is StepState.DONE
+        for name, state, _ in world.console.steps
+        if name.startswith("doctor: ")
+    )
+    assert not any(line.lstrip().startswith("[ok]") for line in world.console.lines)
+
+
+def test_a_failing_doctor_check_is_a_failed_step_with_its_fix(tmp_path: Path) -> None:
+    world = make_world(tmp_path, asks=["", ""], secrets=[TOKEN])
+    world.encrypted = False  # the storage check fails
+
+    assert world.run() == 1
+
+    failed = [(n, d) for n, state, d in world.console.steps if state is StepState.FAILED]
+    assert any(name == "doctor: storage" for name, _ in failed)
+    assert world.console.states("doctor")[-1] is StepState.FAILED
+
+
+def test_a_model_left_for_later_is_a_todo_step_and_a_finished_one_is_not(tmp_path: Path) -> None:
+    world = make_world(tmp_path, asks=["", "", "skip"], secrets=[TOKEN])
+    world.ollama = "down"
+
+    assert world.run() == 0, world.console.text
+
+    model = [(state, detail) for name, state, detail in world.console.steps if name == "model"]
+    assert model[-1][0] is StepState.TODO and "Ollama is not reachable" in model[-1][1]
+    assert not model[-1][1].startswith("to do")  # the state says it; the text does not repeat it
+    assert not any(detail.startswith("already done") for _, _, detail in world.console.steps)
+
+
+def test_step_names_are_a_section_or_a_section_and_a_step(world: World) -> None:
+    assert world.run() == 0, world.console.text
+
+    names = {name for name, _, _ in world.console.steps}
+    sections = set(onboard.section_names())
+    for name in names:
+        head, sep, tail = name.partition(": ")
+        assert head in sections and (not sep or tail), name
+
+
+def test_an_existing_dotenv_cannot_be_replaced_even_by_a_late_write(tmp_path: Path) -> None:
+    """The create is exclusive, so a file that appears between the check and the write (another
+    editor, a second `pa onboard`) is kept as it is."""
+    path = tmp_path / ".env"
+    path.write_bytes(b"PA_RUN_OWNER=owner_hand\n")
+
+    with pytest.raises(onboard.OnboardStop, match="appeared meanwhile"):
+        onboard._write_new_env(path, "PA_MODE=personal\n")
+
+    assert path.read_bytes() == b"PA_RUN_OWNER=owner_hand\n"

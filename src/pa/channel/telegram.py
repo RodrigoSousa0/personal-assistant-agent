@@ -34,6 +34,16 @@ Rules this module keeps:
   text is read. Forwarded, quoted and edited flags come from API fields only.
 - A send is never repeated: a refusal that provably sent nothing is `known_not_sent`; anything
   after the request may have left is an unknown outcome.
+
+Adapted from Hermes (MIT, Copyright (c) 2025 Nous Research;
+NousResearch/hermes-agent@5938f04aacee521c07e6e896f68b9e33f33a3697), ideas and constants only,
+rewritten for this module's stricter rules (see docs/upstream-reuse.md):
+
+- `gateway/pairing.py`: the 8-character code from a 32-character alphabet without 0/O/1/I, drawn
+  with `secrets`, and the lockout after five wrong attempts (`PairingSession`). Hermes approves a
+  code from its CLI; here the code is typed in the owner's private chat and binds the numeric ID.
+- `hermes_cli/status_report.py`: `pa telegram status` as ordered "label: value" lines with a
+  tolerant timestamp parse (`_poll_stamp`), shown in Europe/Brussels.
 """
 
 from __future__ import annotations
@@ -61,7 +71,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pa.actions.adapters import AdapterAck, KnownNotSent, effect_content_hash
 from pa.actions.approvals import ApprovalService
-from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
+from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices, local_time
 from pa.channel.inbound import LoopResult, OwnerChannelLoop
 from pa.channel.owner_router import (
     DurableSeenMessages,
@@ -1079,6 +1089,9 @@ class TelegramEnvironment:
     sleep: Callable[[float], None] = time.sleep
     minimal_replies: bool | None = None
     default_owner: str | None = None  # PA_RUN_OWNER: what `--owner` defaults to
+    # The next action of a section that comes before Telegram (settings, instance) when it is not
+    # done, else None. `pa onboard` supplies it so `pa telegram status` and `pa onboard` agree.
+    earlier_next: Callable[[], str | None] | None = None
 
     def secret_store(self) -> SecretStore:
         if self.secrets is None:
@@ -1381,11 +1394,27 @@ def _status(args: argparse.Namespace, emit: Callable[[str], None], env: Telegram
     for piece in pieces:
         emit(f"{piece.name}: {piece.detail}")
     files = TelegramFiles(env.data_dir, _paired_bot_id(env))
-    emit(f"last poll: {files.read_last_poll() or 'never'}")
+    emit(f"last poll: {_poll_stamp(files.read_last_poll())}")
     emit(f"offset: {files.read_offset()}")
+    earlier = env.earlier_next() if env.earlier_next is not None else None
     missing = next((p for p in pieces if not p.ok and p.next_action), None)
-    emit(f"next: {missing.next_action if missing else 'uv run pa run'}")
+    emit(f"next: {earlier or (missing.next_action if missing else 'uv run pa run')}")
     return 0
+
+
+def _poll_stamp(value: str | None) -> str:
+    """The stored last-poll time as Brussels wall time with its zone (CET or CEST tells the two
+    02:30s of 25 October apart), "never" when there is none and "unknown" when the file holds
+    anything else. Adapted from Hermes `timestamp_or`: a bad value is a default, not a crash."""
+    if value is None:
+        return "never"
+    try:
+        stamp = datetime.fromisoformat(value)
+        if not 1970 <= stamp.year <= 2200:  # range-check before any zone arithmetic
+            return "unknown"
+        return local_time(stamp)
+    except (ValueError, OverflowError):
+        return "unknown"
 
 
 def _paired_bot_id(env: TelegramEnvironment) -> int | None:

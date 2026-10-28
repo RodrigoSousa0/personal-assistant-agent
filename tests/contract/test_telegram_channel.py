@@ -1186,7 +1186,7 @@ def test_status_shows_presence_and_masked_ids_but_no_secret(tmp_path: Path) -> N
     shown = "\n".join(present)
     assert "token: present" in shown and f"@{USERNAME}" in shown and "offset: 321" in shown
     assert str(USER_ID) not in shown and TOKEN not in shown
-    assert "last poll: 2026-10-27T09:00:00+00:00" in shown
+    assert "last poll: 2026-10-27 10:00 CET" in shown  # shown in Europe/Brussels, not UTC
     assert "next: uv run pa onboard instance" in shown  # no database yet: the one next action
     # Status asks the bot (getMe) and polls for a webhook conflict (getUpdates, nothing
     # confirmed); it never sends and the token is not in a request it prints.
@@ -1296,6 +1296,22 @@ def test_replace_recovers_from_an_unreadable_stored_binding(tmp_path: Path) -> N
 
     assert code == 0
     assert TelegramBinding.from_json(secrets.get(BINDING_KEY) or "") == BINDING
+
+
+def test_status_shows_the_last_poll_in_brussels_time_with_the_zone_that_tells_the_two_0230s_apart(
+    tmp_path: Path,
+) -> None:
+    env = make_env(tmp_path, FakeTelegram(), memory_secrets())
+    files = TelegramFiles(env.data_dir)
+    for utc, shown in (
+        (datetime(2026, 10, 25, 0, 30, tzinfo=UTC), "last poll: 2026-10-25 02:30 CEST"),
+        (datetime(2026, 10, 25, 1, 30, tzinfo=UTC), "last poll: 2026-10-25 02:30 CET"),
+    ):
+        files.write_last_poll(utc)
+
+        _, out = run("status", env)
+
+        assert shown in out
 
 
 def test_status_reports_an_unreadable_binding_and_an_unreadable_last_poll(

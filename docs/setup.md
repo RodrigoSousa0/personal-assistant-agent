@@ -68,10 +68,13 @@ It runs these sections in order:
 | `doctor` | The environment and storage checks of `pa doctor`. It stops at the first failing check and says how to fix it (section 9). |
 | `instance` | `pa setup` for that owner: data folder, database, manifest key, owner entity. |
 | `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
-| `next` | A summary of what is done and the next commands. |
+| `model` | Checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
+| `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`uv run pa run`), which bot to message, and one command per section to change it later. |
 
 Run one section with `uv run pa onboard telegram`. With `--non-interactive` it never prompts:
-it stops and prints the one next action instead.
+it stops and prints the one next action instead. Without a terminal on standard input (piped or
+closed) it behaves the same way and says so. A token pasted into a terminal that wraps pastes in
+control markers still works: the markers are removed.
 
 ```powershell
 uv run pa onboard --non-interactive
@@ -102,8 +105,9 @@ uv run pa telegram status
 ```
 
 It reports whether the token is stored and the bot answers, whether a webhook is set, whether you
-are paired (masked), whether the connection is registered, when the last poll happened, and one
-`next:` line.
+are paired (masked), whether the connection is registered, when the last poll happened (in
+Brussels time), and one `next:` line. If the settings file or the database is missing, that comes
+first, so the single action is always the earliest one that is not done.
 
 `pa onboard` refuses to run while `pa run` is running (stop it first). The Google and WhatsApp
 steps (sections 5.1 and 5.3) and the model check (section 4) remain separate commands for now.

@@ -1256,3 +1256,16 @@ scripted console) prove it; it has not been run against Telegram.
   the pairing, the connection row and the setup message, and prints exactly one `next:` line for
   the first missing piece (`uv run pa onboard telegram`, `uv run pa onboard instance`, or `uv run
   pa run` when nothing is missing). While `pa run` holds the lock it does not poll.
+- **Console contract for a richer front end (D11.2).** `Console.say(text, *, kind=...)` carries a
+  kind (`text`, `hint`, `link`, `command`, `warn`; `SayKind`); `PlainConsole` ignores it. Steps use
+  `StepState.ALREADY` (done before) and `StepState.TODO` (left for later) instead of text prefixes
+  inside `SKIPPED`; `PlainConsole` adds the words "already done: " and "to do: " itself. Each doctor
+  check is a step `doctor: <name>` (`DONE`, `FAILED`; a warning is `DONE` with "warning: " in the
+  detail). Step names are `<section>` or `<section>: <step>`. The pinned question list is
+  unchanged.
+- **`earlier_next_action(settings)`** (also `onboarding_status(..., sections=...)`) gives the next
+  action of the first of `settings` and `instance` that is not done; `pa telegram status` prints it
+  as `next:` before its own pieces. `pa onboard` with no terminal on standard input runs as
+  `--non-interactive`.
+- **Hermes reuse.** Ideas adapted from `NousResearch/hermes-agent@5938f04` (MIT) are listed in
+  `docs/upstream-reuse.md` and `THIRD_PARTY_NOTICES.md`; nothing is vendored.
