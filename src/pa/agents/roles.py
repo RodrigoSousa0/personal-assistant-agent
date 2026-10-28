@@ -24,6 +24,8 @@ class RoleName(StrEnum):
     SPECIALIST = "specialist"
     SKILL_AUTHOR = "skill_author"
     LABELLER = "labeller"
+    ASK = "ask"
+    ASK_PROFILE = "ask_profile"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +96,26 @@ LABELLER = RoleCard(
     request_limit=1,
     tool_calls_limit=0,
 )
+ASK = RoleCard(
+    role=RoleName.ASK,
+    purpose="Tool-free grounded answer to one owner question over a code-built evidence context.",
+    prompt_version="ask-v1",
+    thinking=False,
+    max_output_tokens=384,  # a 600-character answer plus its citations and the JSON framing
+    request_limit=1,  # one call per attempt; the one structured repair is a separate attempt
+    tool_calls_limit=0,
+)
+ASK_PROFILE = RoleCard(
+    role=RoleName.ASK_PROFILE,
+    purpose="Tool-free extraction of facts the owner states about themselves in one message.",
+    prompt_version="ask-profile-v1",
+    thinking=False,
+    max_output_tokens=384,
+    request_limit=1,
+    tool_calls_limit=0,
+)
 
 ROLE_CARDS: dict[RoleName, RoleCard] = {
-    card.role: card for card in (TRIAGE, ORCHESTRATOR, SPECIALIST, SKILL_AUTHOR, LABELLER)
+    card.role: card
+    for card in (TRIAGE, ORCHESTRATOR, SPECIALIST, SKILL_AUTHOR, LABELLER, ASK, ASK_PROFILE)
 }

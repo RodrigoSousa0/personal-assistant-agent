@@ -1,0 +1,515 @@
+"""The owner's conversation with John AI, kept in the context database (D4.11, migration 025).
+
+Every message the owner types in the control chat is stored twice, in one writer transaction: as
+an owner-command source event (the path `/correct` uses, so a fact the owner states can cite it and
+erasing the event erases the text) and as an 'owner' turn row. John's reply is an 'assistant' turn
+linked to the message it answers. A reply is model output: it is never evidence, so nothing here
+returns it as support, and `live_cited` drops a reply whose own sources have since been erased
+or retracted rather than replaying it.
+
+Retrieval is owner-scoped and code-built: the newest turns of a session, and the owner turns whose
+words match a new message (SQLite FTS5 over the owner turns only; the match expression is built
+from alphanumeric words only, so owner text cannot inject FTS syntax). A past session stays
+retrievable; `/new` only changes which turns count as "recent".
+
+No model, network or file I/O happens in these methods. Question and reply text is returned to the
+caller and is never logged here.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from pa.core.canonical import content_hash, stable_key
+from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
+from pa.core.ids import ConnectionId, EventId, JobId, new_id
+from pa.core.models import (
+    OWNER_COMMAND_PROVIDER_PREFIX,
+    AnchorProvenance,
+    EventKind,
+    Job,
+    JobKind,
+    JobState,
+    RetentionState,
+    RevisionAuthority,
+    SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
+    TrustedContext,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import from_text, to_text
+from pa.db.jobs import JobRepository
+from pa.db.retention import erase_event_body
+from pa.db.store import Store
+from pa.memory.evidence import require_owner_channel
+
+MAX_TURN_CHARS = 4096
+MAX_SEARCH_TERMS = 6
+MAX_RECENT = 12
+MAX_RELATED = 8
+MAX_UNANSWERED = 50
+MAX_CITED = 32
+MAX_CITED_CHARS = 200
+CHAT_PROVIDER_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}chat:"
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# Words that match nearly every past message add noise, not relevance (English and Portuguese).
+_STOPWORDS = frozenset(
+    re.findall(
+        r"\S+",
+        """the and for are but not you your with from that this what when where who which how why
+    have has had was were will would could should can did does about into than then them they
+    there their our out any all one just also over some more most very much many too
+    que para com uma uns umas dos das nos nas por mais como mas foi são era tem têm seu sua
+    meu minha qual quando onde quem quê tudo isso isto esse essa este esta ele ela eles elas
+    mim ainda sobre entre até depois antes já só também""",
+    )
+)
+
+OWNER = "owner"
+ASSISTANT = "assistant"
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    seq: int
+    session_id: str
+    role: str
+    text: str
+    created_at: datetime
+    event_id: EventId | None = None
+    provider_message_id: str | None = None
+    reply_to_seq: int | None = None
+    cited: tuple[str, ...] = ()
+    plan: dict[str, object] | None = None
+
+    @property
+    def turn_id(self) -> str:
+        return f"turn_{self.seq}"
+
+
+@dataclass(frozen=True, slots=True)
+class Exchange:
+    """An owner message and John's reply to it, if one was recorded."""
+
+    owner: Turn
+    reply: Turn | None
+
+
+def _turn(row: sqlite3.Row) -> Turn:
+    plan = None if row["plan_json"] is None else json.loads(row["plan_json"])
+    return Turn(
+        seq=row["seq"],
+        session_id=row["session_id"],
+        role=row["role"],
+        text=row["text"],
+        created_at=from_text(row["created_at"]),
+        event_id=None if row["event_id"] is None else EventId(row["event_id"]),
+        provider_message_id=row["provider_message_id"],
+        reply_to_seq=row["reply_to_seq"],
+        cited=tuple(json.loads(row["cited_json"])) if row["cited_json"] else (),
+        plan=plan if isinstance(plan, dict) else None,
+    )
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[^\W_]{3,40}", text.casefold()) if w not in _STOPWORDS]
+
+
+class ConversationLog:
+    def __init__(self, store: Store, clock: Clock) -> None:
+        self._store = store
+        self._clock = clock
+
+    # --- sessions --------------------------------------------------------------------------
+
+    def start_session(self, ctx: TrustedContext) -> str:
+        """`/new`: begin a fresh session. Earlier turns stay stored and retrievable; only the
+        "recent turns" window restarts. The new session is current at once, so it survives a
+        restart before the next message."""
+        require_owner_channel(ctx)
+        with self._store.writer.transaction() as conn:
+            return self._new_session(conn, ctx)
+
+    def current_session(self, ctx: TrustedContext) -> str | None:
+        with self._store.db.reader() as conn:
+            return self._latest_session(conn, ctx)
+
+    @staticmethod
+    def _latest_session(conn: sqlite3.Connection, ctx: TrustedContext) -> str | None:
+        row = conn.execute(
+            "SELECT session_id FROM conversation_sessions WHERE owner_id = ?"
+            " ORDER BY seq DESC LIMIT 1",
+            (ctx.owner_id,),
+        ).fetchone()
+        return None if row is None else row["session_id"]
+
+    def _new_session(self, conn: sqlite3.Connection, ctx: TrustedContext) -> str:
+        session_id = new_id("sess")
+        conn.execute(
+            "INSERT INTO conversation_sessions (owner_id, session_id, started_at) VALUES (?, ?, ?)",
+            (ctx.owner_id, session_id, to_text(self._clock.now())),
+        )
+        return session_id
+
+    # --- writing ---------------------------------------------------------------------------
+
+    def record_owner_message(
+        self,
+        ctx: TrustedContext,
+        *,
+        connection_id: str,
+        chat_id: str,
+        provider_message_id: str,
+        text: str,
+        session_id: str | None = None,
+        sent_at: datetime | None = None,
+    ) -> Turn:
+        """Store the message as an owner-command event and an owner turn, atomically, in the
+        current session (or `session_id` when given). The same transport message stored again
+        returns the turn it already has; the same message ID with other text, or a message that
+        was erased since, is refused rather than stored again.
+
+        `sent_at` is when the transport says the owner sent it. The turn is dated by it (clamped
+        to now, never later), so "today" in a question is the day it was asked and not the day it
+        was processed. Without it the turn is dated by the time it was stored."""
+        if (
+            not text.strip()
+            or len(text) > MAX_TURN_CHARS
+            or "\x00" in text
+            or not provider_message_id
+            or (session_id is not None and not _SESSION_ID.fullmatch(session_id))
+        ):
+            raise PaError(ErrorCategory.INVALID_INPUT, "the message is empty, too long or invalid")
+        digest = stable_key("owner_chat", ctx.owner_id, connection_id, provider_message_id)[:32]
+        event_id = EventId(f"evt_ownerchat_{digest}")
+        connection = self._store.connections.get_connection(ctx, ConnectionId(connection_id))
+        if connection is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the control connection is unavailable")
+        observed = self._clock.now()
+        at = observed if sent_at is None else min(ensure_utc(sent_at), observed)
+        event = SourceEvent(
+            event_id=event_id,
+            owner_id=ctx.owner_id,
+            connection_id=connection.connection_id,
+            connection_generation=connection.generation,
+            provider_id=f"{CHAT_PROVIDER_PREFIX}{digest}",
+            revision="1",
+            revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+            event_kind=EventKind.MESSAGE,
+            provider_principal=connection.provider_principal,
+            resource_id=chat_id,
+            anchor=TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=(
+                    AnchorProvenance.TRANSPORT_RECEIVED
+                    if sent_at is None
+                    else AnchorProvenance.PROVIDER_TIMESTAMP
+                ),
+                at=at,
+                zone=OWNER_TIMEZONE,
+            ),
+            observed_at=observed,
+            content_hash=content_hash(text),
+        )
+        with self._store.writer.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM conversation_turns WHERE owner_id = ? AND event_id = ?",
+                (ctx.owner_id, event_id),
+            ).fetchone()
+            if existing is not None:
+                if existing["text"] != text:
+                    raise PaError(
+                        ErrorCategory.INVALID_INPUT,
+                        "this message ID was already used for different text",
+                    )
+                return _turn(existing)
+            self._store.events.record_owner_command_event(conn, ctx, event, text)
+            stored = conn.execute(
+                "SELECT retention FROM source_events WHERE owner_id = ? AND event_id = ?",
+                (ctx.owner_id, event_id),
+            ).fetchone()
+            if stored is None or stored["retention"] != RetentionState.RETAINED.value:
+                # A redelivery of a message the owner had erased must not bring its text back.
+                raise PaError(ErrorCategory.INVALID_INPUT, "this message was erased")
+            # Like a correction, the message must never be triaged as source content: a cancelled
+            # job with the dedupe key it would use keeps materialisation from making a runnable one.
+            JobRepository.insert_job(
+                conn,
+                Job(
+                    job_id=JobId(new_id("job")),
+                    owner_id=ctx.owner_id,
+                    kind=JobKind.TRIAGE_SOURCE_EVENT,
+                    dedupe_key=stable_key(
+                        JobKind.TRIAGE_SOURCE_EVENT,
+                        ctx.owner_id,
+                        event.connection_id,
+                        event.provider_id,
+                        event.revision,
+                    ),
+                    source_event_id=event.event_id,
+                    connection_id=event.connection_id,
+                    connection_generation=event.connection_generation,
+                    run_at=at,
+                    state=JobState.CANCELLED,
+                    created_at=at,
+                ),
+            )
+            if session_id is None:
+                session_id = self._latest_session(conn, ctx) or self._new_session(conn, ctx)
+            else:
+                conn.execute(
+                    "INSERT OR IGNORE INTO conversation_sessions (owner_id, session_id, started_at)"
+                    " VALUES (?, ?, ?)",
+                    (ctx.owner_id, session_id, to_text(at)),
+                )
+            cursor = conn.execute(
+                "INSERT INTO conversation_turns (owner_id, session_id, role, text, event_id,"
+                " provider_message_id, created_at) VALUES (?, ?, 'owner', ?, ?, ?, ?)",
+                (ctx.owner_id, session_id, text, event_id, provider_message_id, to_text(at)),
+            )
+            row = conn.execute(
+                "SELECT * FROM conversation_turns WHERE seq = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return _turn(row)
+
+    def record_reply(
+        self,
+        ctx: TrustedContext,
+        owner_turn: Turn,
+        text: str,
+        *,
+        cited: tuple[str, ...] = (),
+        plan: dict[str, object] | None = None,
+    ) -> Turn | None:
+        """Store John's reply to `owner_turn` (clipped to the turn cap); None when that turn
+        already has a reply or is not this owner's. `cited` names what the reply was built from
+        (`event:`, `obligation:`, `fact:` references) so `live_cited` can drop it later."""
+        if not text.strip() or "\x00" in text:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
+        if len(cited) > MAX_CITED or any(not c or len(c) > MAX_CITED_CHARS for c in cited):
+            raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites too many or invalid sources")
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO conversation_turns (owner_id, session_id, role, text,"
+                " reply_to_seq, cited_json, plan_json, created_at)"
+                " SELECT owner_id, session_id, 'assistant', ?, seq, ?, ?, ? FROM conversation_turns"
+                " WHERE owner_id = ? AND seq = ? AND role = 'owner'",
+                (
+                    text[:MAX_TURN_CHARS],
+                    json.dumps(list(cited)),
+                    None if plan is None else json.dumps(plan, sort_keys=True),
+                    to_text(self._clock.now()),
+                    ctx.owner_id,
+                    owner_turn.seq,
+                ),
+            )
+            if cursor.rowcount != 1:
+                return None
+            row = conn.execute(
+                "SELECT * FROM conversation_turns WHERE seq = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return _turn(row)
+
+    def erase_reply(self, ctx: TrustedContext, owner_turn: Turn) -> bool:
+        """Replace John's reply to `owner_turn` with the placeholder an erased source leaves
+        (the question stays answered). For a reply whose source went away while it was being
+        written; the triggers in migration 025 cover the sources that go later."""
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',"
+                " plan_json = '{\"outcome\":\"erased\"}' WHERE owner_id = ? AND role = 'assistant'"
+                " AND reply_to_seq = ?",
+                (ctx.owner_id, owner_turn.seq),
+            )
+        return cursor.rowcount == 1
+
+    # --- reading ---------------------------------------------------------------------------
+
+    def recent(
+        self, ctx: TrustedContext, session_id: str, limit: int, *, before_seq: int | None = None
+    ) -> tuple[Exchange, ...]:
+        """The newest `limit` (at most MAX_RECENT) exchanges of a session before `before_seq`,
+        oldest first."""
+        limit = max(0, min(limit, MAX_RECENT))
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT o.seq FROM conversation_turns o WHERE o.owner_id = ? AND o.session_id = ?"
+                " AND o.role = 'owner' AND o.seq < ? ORDER BY o.seq DESC LIMIT ?",
+                (
+                    ctx.owner_id,
+                    session_id,
+                    before_seq if before_seq is not None else 1 << 62,
+                    limit,
+                ),
+            ).fetchall()
+            return self._pairs(conn, ctx, sorted(r["seq"] for r in rows))
+
+    def related(
+        self,
+        ctx: TrustedContext,
+        text: str,
+        limit: int,
+        *,
+        exclude: frozenset[int] = frozenset(),
+        before_seq: int | None = None,
+    ) -> tuple[Exchange, ...]:
+        """Past owner messages whose words overlap `text`, best first, from any session. Only
+        owner turns are indexed, so John's replies are never found on their own."""
+        terms = list(dict.fromkeys(_words(text)))[:MAX_SEARCH_TERMS]
+        limit = min(limit, MAX_RELATED)
+        if not terms or limit < 1:
+            return ()
+        # Alphanumeric words only, each quoted: FTS operators, column filters and NEAR() in the
+        # owner's text stay literal strings.
+        expression = " OR ".join(f'"{term}"' for term in terms)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT t.seq FROM conversation_turns_fts f JOIN conversation_turns t"
+                " ON t.seq = f.rowid WHERE conversation_turns_fts MATCH ? AND t.owner_id = ?"
+                " AND t.role = 'owner' AND t.seq < ? ORDER BY bm25(conversation_turns_fts),"
+                " t.seq DESC LIMIT ?",
+                (
+                    expression,
+                    ctx.owner_id,
+                    before_seq if before_seq is not None else 1 << 62,
+                    limit + len(exclude),
+                ),
+            ).fetchall()
+            seqs = [r["seq"] for r in rows if r["seq"] not in exclude][:limit]
+            return self._pairs(conn, ctx, seqs)
+
+    def unanswered(
+        self, ctx: TrustedContext, since: datetime, limit: int = MAX_UNANSWERED
+    ) -> tuple[Turn, ...]:
+        """Owner turns newer than `since` that have no reply yet, oldest first: the questions a
+        crash left behind. A question older than `since` is not answered late."""
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM conversation_turns o WHERE o.owner_id = ? AND o.role = 'owner'"
+                " AND o.created_at >= ? AND NOT EXISTS (SELECT 1 FROM conversation_turns r"
+                " WHERE r.reply_to_seq = o.seq) ORDER BY o.seq LIMIT ?",
+                (ctx.owner_id, to_text(since), max(0, min(limit, MAX_UNANSWERED))),
+            ).fetchall()
+        return tuple(_turn(r) for r in rows)
+
+    def find_message(
+        self, ctx: TrustedContext, *, connection_id: str, provider_message_id: str
+    ) -> Turn | None:
+        """The owner turn stored for this transport message, if any: how the inbound loop tells a
+        redelivered question it already holds from a message that was never stored."""
+        digest = stable_key("owner_chat", ctx.owner_id, connection_id, provider_message_id)[:32]
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_turns WHERE owner_id = ? AND event_id = ?"
+                " AND role = 'owner'",
+                (ctx.owner_id, f"evt_ownerchat_{digest}"),
+            ).fetchone()
+        return None if row is None else _turn(row)
+
+    def count(self, ctx: TrustedContext) -> int:
+        with self._store.db.reader() as conn:
+            return conn.execute(
+                "SELECT count(*) FROM conversation_turns WHERE owner_id = ?", (ctx.owner_id,)
+            ).fetchone()[0]
+
+    @staticmethod
+    def _pairs(
+        conn: sqlite3.Connection, ctx: TrustedContext, seqs: list[int]
+    ) -> tuple[Exchange, ...]:
+        if not seqs:
+            return ()
+        marks = ",".join("?" * len(seqs))  # placeholders only; every value is bound
+        owners = {
+            r["seq"]: r
+            for r in conn.execute(
+                f"SELECT * FROM conversation_turns WHERE owner_id = ? AND seq IN ({marks})",  # noqa: S608 - placeholders only
+                (ctx.owner_id, *seqs),
+            )
+        }
+        replies = {
+            r["reply_to_seq"]: r
+            for r in conn.execute(
+                "SELECT * FROM conversation_turns WHERE owner_id = ?"  # noqa: S608 - placeholders only
+                f" AND reply_to_seq IN ({marks})",
+                (ctx.owner_id, *seqs),
+            )
+        }
+        return tuple(
+            Exchange(_turn(owners[seq]), None if seq not in replies else _turn(replies[seq]))
+            for seq in seqs
+            if seq in owners
+        )
+
+    def live_cited(self, ctx: TrustedContext, refs: tuple[str, ...]) -> bool:
+        """True while everything a reply was built from still exists. A reply that cited an
+        erased or retracted source is not replayed to the model."""
+        with self._store.db.reader() as conn:
+            for ref in refs:
+                kind, _, ident = ref.partition(":")
+                if kind == "event":
+                    ok = conn.execute(
+                        "SELECT 1 FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
+                        " AND e.retention = ? AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+                        " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)",
+                        (ctx.owner_id, ident, RetentionState.RETAINED.value),
+                    ).fetchone()
+                elif kind == "obligation":
+                    ok = conn.execute(
+                        "SELECT 1 FROM obligations o WHERE o.owner_id = ? AND o.obligation_id = ?"
+                        " AND NOT EXISTS (SELECT 1 FROM obligation_redactions d"
+                        " WHERE d.owner_id = o.owner_id AND d.obligation_id = o.obligation_id)",
+                        (ctx.owner_id, ident),
+                    ).fetchone()
+                elif kind == "fact":
+                    ok = conn.execute(
+                        "SELECT 1 FROM fact_changes WHERE owner_id = ? AND fact_id = ?"
+                        " AND erased = 0 AND payload_json IS NOT NULL",
+                        (ctx.owner_id, ident),
+                    ).fetchone()
+                else:
+                    ok = None
+                if ok is None:
+                    return False
+        return True
+
+    # --- erasure ---------------------------------------------------------------------------
+
+    def forget_all(self, ctx: TrustedContext) -> int:
+        """Erase every stored owner chat message through the existing erasure path (body scrub
+        and the deletion manifest). The 025 trigger removes the turns and their replies, and the
+        existing triggers redact the facts and pages that cited those events. Returns the number
+        of messages erased.
+
+        Messages are found by the reserved chat provider prefix, not through the turn table, so
+        a message whose turn row is already gone is still scrubbed."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            ids = [
+                EventId(r["event_id"])
+                for r in conn.execute(
+                    "SELECT event_id FROM source_events WHERE owner_id = ? AND retention = ?"
+                    " AND substr(provider_id, 1, ?) = ?",
+                    (
+                        ctx.owner_id,
+                        RetentionState.RETAINED.value,
+                        len(CHAT_PROVIDER_PREFIX),
+                        CHAT_PROVIDER_PREFIX,
+                    ),
+                ).fetchall()
+            ]
+        for event_id in ids:
+            erase_event_body(self._store, ctx, event_id)
+        with self._store.writer.transaction() as conn:
+            # Belt and braces: the trigger already removed these; nothing of the conversation
+            # may remain if a turn somehow outlived its event.
+            conn.execute("DELETE FROM conversation_turns WHERE owner_id = ?", (ctx.owner_id,))
+        return len(ids)
+
+
+def stale_cutoff(now: datetime, minutes: int = 10) -> datetime:
+    return now - timedelta(minutes=minutes)
