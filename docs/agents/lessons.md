@@ -90,3 +90,10 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
 - **Browser tests are timing-sensitive under load.** A cold Edge or a navigation right after a
   blocked one fails within 5 s on a busy runner; diagnose the failure kind before raising
   timeouts, and never mark the test flaky (D5.6c).
+- **"Files that import the touched module" is not the blast radius.** A stop-word list added to
+  personal-evidence search reached workflow memory through the shared chunk index and broke site
+  disambiguation ("site a" vs "site b") in a test file that imported neither changed module
+  (D4.13). Before reporting a change to shared search, tokenising or scoring code, run the whole
+  `tests/integration` directory once.
+- **Reviewers never check out anything in the main checkout.** The orchestrator runs the gate
+  there; use `git show <ref>:<path>` or a scratch worktree (D4.13 review).
