@@ -10,6 +10,7 @@ Easter in one chat stay separate.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import zoneinfo
 from collections.abc import Sequence
@@ -17,14 +18,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from pa.core.canonical import stable_key
-from pa.core.clock import OWNER_TIMEZONE
-from pa.core.ids import JobId, ObligationId, new_id
+from pa.core.canonical import content_hash, stable_key
+from pa.core.clock import OWNER_TIMEZONE, ensure_utc
+from pa.core.ids import ConnectionId, EventId, JobId, ObligationId, new_id
 from pa.core.models import (
     CLOSURE_FOR_KIND,
+    OWNER_COMMAND_PROVIDER_PREFIX,
     ActionState,
+    AnchorProvenance,
     CapabilityId,
     ClosurePredicate,
+    ConnectionState,
+    EventKind,
     EvidenceRef,
     Job,
     JobKind,
@@ -33,11 +38,17 @@ from pa.core.models import (
     LinkOutcome,
     LinkResult,
     Obligation,
+    ObligationKind,
     ObligationLinkCommand,
     ObligationState,
     ReceiptOrigin,
     ReceiptPhase,
     RetentionState,
+    RevisionAuthority,
+    SourceEvent,
+    TemporalAnchor,
+    TemporalPrecision,
+    TimeWindow,
     TransitionCommand,
     TrustedContext,
 )
@@ -68,6 +79,34 @@ _RECEIPT_FOR_CLOSURE: dict[ClosurePredicate, tuple[str, str]] = {
 
 def is_open(state: ObligationState) -> bool:
     return state not in _CLOSED_STATES
+
+
+# The states the owner can finish by saying so (D4.12): the transition table lets exactly these
+# three reach `closed`. A proposed obligation is decided first (`/accept`), a blocked one is
+# unblocked first, and a closed or cancelled one is already over.
+COMPLETABLE_STATES = frozenset(
+    {ObligationState.ACTIVE, ObligationState.WAITING_USER, ObligationState.WAITING_EXTERNAL}
+)
+OWNER_TASK_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}task:"
+OWNER_DONE_RECEIPT_PREFIX = "owner_done:"
+
+
+def is_owner_authored(obligation: Obligation) -> bool:
+    """Whether the owner created this obligation by asking for it (D4.12): its only evidence is
+    the owner's own task event, which only `create_owner_authored` can write (the owner-command
+    provider prefix is reserved, `record_owner_command_event`)."""
+    return bool(obligation.evidence) and all(
+        ref.provider_id.startswith(OWNER_TASK_PREFIX) for ref in obligation.evidence
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerCreated:
+    """The outcome of `create_owner_authored`: the obligation, and whether this call made it (a
+    redelivery of the same message finds the one it made and creates nothing)."""
+
+    obligation: Obligation
+    created: bool
 
 
 class Action(StrEnum):
@@ -475,6 +514,199 @@ class ObligationService:
                 raise PaError(
                     ErrorCategory.INVALID_INPUT, "the source of this obligation is no longer there"
                 )
+
+    # --- the owner's own words (D4.12) -------------------------------------------------------
+
+    def create_owner_authored(
+        self,
+        ctx: TrustedContext,
+        *,
+        connection_id: ConnectionId,
+        chat_id: str,
+        message_id: str,
+        title: str,
+        due: TimeWindow,
+        at: datetime,
+        now: datetime,
+    ) -> OwnerCreated:
+        """Create an active task the owner asked for in their own control chat ("remind me to
+        call the dentist Friday at 10"), with its reminder.
+
+        The owner's words are the evidence: the title is stored once as an owner-command event
+        (the path `/correct` uses, and apart from the conversation, so `/forget chat` does not
+        silently delete a task the owner made), cited by a span over it. The creation key names
+        the transport message, so the same message delivered again finds the task it made and
+        creates nothing. The title and the due are code's (the due is resolved by the temporal
+        resolver, never by a model). A task made this way is of kind `other` and closes when the
+        owner says it is done. Only the owner's own channel creates one."""
+        require_owner_channel(ctx)
+        if not message_id or not title.strip() or not chat_id:
+            raise PaError(ErrorCategory.INVALID_INPUT, "an owner-created task names its message")
+        key = stable_key("owner_task", ctx.owner_id, connection_id, message_id)
+        digest = hashlib.sha256(f"{connection_id}\x1f{message_id}".encode()).hexdigest()[:32]
+        at = min(ensure_utc(at), ensure_utc(now))
+        with self._store.writer.transaction() as conn:
+            earlier = self._repo.by_creation_key(conn, ctx.owner_id, key)
+            if earlier is not None:
+                return OwnerCreated(earlier, created=False)
+            connection = conn.execute(
+                "SELECT state, generation, provider_principal FROM connections"
+                " WHERE owner_id = ? AND connection_id = ?",
+                (ctx.owner_id, connection_id),
+            ).fetchone()
+            if connection is None or connection["state"] != ConnectionState.ACTIVE.value:
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE, "the control connection is unavailable"
+                )
+            event = SourceEvent(
+                event_id=EventId(f"evt_ownertask_{digest}"),
+                owner_id=ctx.owner_id,
+                connection_id=connection_id,
+                connection_generation=connection["generation"],
+                provider_id=f"{OWNER_TASK_PREFIX}{digest}",
+                revision="1",
+                revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+                event_kind=EventKind.MESSAGE,
+                provider_principal=connection["provider_principal"],
+                resource_id=chat_id,
+                anchor=TemporalAnchor(
+                    precision=TemporalPrecision.INSTANT,
+                    provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+                    at=at,
+                    zone=OWNER_TIMEZONE,
+                ),
+                observed_at=now,
+                content_hash=content_hash(title),
+            )
+            self._store.events.record_owner_command_event(conn, ctx, event, title)
+            # Like a correction, the text is evidence and never source content to triage: a
+            # cancelled job with the dedupe key triage would use keeps it from ever running.
+            JobRepository.insert_job(
+                conn,
+                Job(
+                    job_id=JobId(new_id("job")),
+                    owner_id=ctx.owner_id,
+                    kind=JobKind.TRIAGE_SOURCE_EVENT,
+                    dedupe_key=stable_key(
+                        JobKind.TRIAGE_SOURCE_EVENT,
+                        ctx.owner_id,
+                        event.connection_id,
+                        event.provider_id,
+                        event.revision,
+                    ),
+                    source_event_id=event.event_id,
+                    connection_id=event.connection_id,
+                    connection_generation=event.connection_generation,
+                    run_at=at,
+                    state=JobState.CANCELLED,
+                    created_at=at,
+                ),
+            )
+            created = Obligation(
+                obligation_id=ObligationId(new_id("obl")),
+                owner_id=ctx.owner_id,
+                creation_key=key,
+                kind=ObligationKind.OTHER,
+                title=title,
+                state=ObligationState.ACTIVE,
+                due=due,
+                tentative=False,
+                evidence=(
+                    EvidenceRef(
+                        source_event_id=event.event_id,
+                        revision=event.revision,
+                        provider_id=event.provider_id,
+                        span_start=0,
+                        span_end=len(title),
+                        observed_at=at,
+                    ),
+                ),
+                revision=1,
+                closure=CLOSURE_FOR_KIND[ObligationKind.OTHER],
+                created_at=now,
+                updated_at=now,
+            )
+            self._repo.insert(conn, created, connection_id, chat_id)
+            # Not "created": the new-task notice scan keys on that reason, and the owner was
+            # just told in the reply to their own message.
+            self._repo.insert_event(conn, created, None, "owner_created", None, created.evidence)
+            self._derive_reminder(conn, created, now)
+            return OwnerCreated(created, created=True)
+
+    def complete_by_owner(
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        *,
+        expected_revision: int,
+        receipt_key: str,
+        now: datetime,
+    ) -> Obligation:
+        """The owner says an active task is done (`/done <id>`, or the same in plain words).
+
+        The owner is the authority on their own task, so their command is the closing proof:
+        the receipt recorded is the owner's command (`owner_done:` plus the transport message
+        they sent), not a provider receipt, and the database's rule that a closed obligation
+        names one is kept. Only an `active`, `waiting_user` or `waiting_external` task closes
+        (the transition table); a proposed one is decided with `/accept` first. A revision that
+        moved since the caller read it is `stale_revision`. Pending reminders are cancelled, and
+        any action still pinned to the task can no longer be approved or sent (the pin is
+        checked against an open obligation)."""
+        require_owner_channel(ctx)
+        if not receipt_key:
+            raise PaError(ErrorCategory.INVALID_INPUT, "completing a task names the command")
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if current is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+            if current.state not in COMPLETABLE_STATES:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    f"only an active task can be completed, this one is {current.state.value}",
+                )
+            closed = current.transitioned(
+                TransitionCommand(
+                    obligation_id=current.obligation_id,
+                    expected_revision=expected_revision,
+                    to_state=ObligationState.CLOSED,
+                    reason="owner_completed",
+                    receipt_id=f"{OWNER_DONE_RECEIPT_PREFIX}{receipt_key}",
+                    requested_at=max(now, current.updated_at),
+                )
+            )
+            self._repo.update(conn, closed, current.revision)
+            self._repo.insert_event(conn, closed, current.state, "owner_completed", None, ())
+            self._repo.cancel_reminders(conn, ctx.owner_id, closed.obligation_id, None)
+            return closed
+
+    def cancel_owner_authored(
+        self, ctx: TrustedContext, obligation_id: str, *, expected_revision: int, now: datetime
+    ) -> Obligation:
+        """Take back a task the owner asked for: `/dismiss <id>` on one they created (the undo
+        every plain-language "remind me" reply offers). Only an owner-created task; an extracted
+        one is decided with `/accept` or `/dismiss` while it is still proposed."""
+        require_owner_channel(ctx)
+        with self._store.writer.transaction() as conn:
+            current = self._repo.get(conn, ctx.owner_id, obligation_id)
+            if current is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
+            if not is_owner_authored(current) or not is_open(current.state):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "only an open task the owner created is taken back"
+                )
+            cancelled = current.transitioned(
+                TransitionCommand(
+                    obligation_id=current.obligation_id,
+                    expected_revision=expected_revision,
+                    to_state=ObligationState.CANCELLED,
+                    reason="owner_dismissed",
+                    requested_at=max(now, current.updated_at),
+                )
+            )
+            self._repo.update(conn, cancelled, current.revision)
+            self._repo.insert_event(conn, cancelled, current.state, "owner_dismissed", None, ())
+            self._repo.cancel_reminders(conn, ctx.owner_id, cancelled.obligation_id, None)
+            return cancelled
 
     # --- receipt-driven closure (D6.4) ------------------------------------------------------
 

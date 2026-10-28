@@ -130,7 +130,9 @@ async def test_an_email_becomes_a_task_with_a_fact_a_why_and_a_reminder_on_the_r
             run_at = from_text(due[0])
             assert run_at > vt.clock.now()
             before = len(world.fake.sent)
-            await vt.run_for(run_at - vt.clock.now() - timedelta(minutes=1))
+            lead = run_at - vt.clock.now() - timedelta(minutes=1)
+            await vt.fast_forward(lead - timedelta(minutes=30))  # days of quiet, half-hourly
+            await vt.run_for(timedelta(minutes=30))
             assert not [t for t in world.replies()[before:] if t.startswith(("Possible", "Remind"))]
             await vt.run_for(timedelta(minutes=3))
             assert [t for t in world.replies()[before:] if t.startswith(("Possible", "Remind"))]

@@ -80,3 +80,6 @@ markers = [
     "local_model: needs the local Ollama server and agent model (run with: uv run pytest -m local_model)",
 ]
 xfail_strict = true
+# Each integration test leaves a ~2 MB database folder; kept for the whole session they filled
+# the hosted Ubuntu runner's /tmp quota. A passing test's folder is removed at its teardown.
+tmp_path_retention_policy = "failed"
