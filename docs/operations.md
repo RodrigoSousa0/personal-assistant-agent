@@ -1210,3 +1210,32 @@ B slice" are superseded by this one.
   message. Known and deferred: the replay raises its `PaError` inside the `except` block, so the
   exception's `__context__` still holds the browser's own text in memory; it is not stored or
   logged.
+
+## `pa run` prepares and proposes (D6.7)
+
+- **What runs.** A `prepare` task beside triage. It takes one active obligation revision of the
+  trusted owner that has no preparation and no recorded failed attempt, builds the specialist
+  handoff from the store (`pa.agents.handoff.HandoffBuilder`: the obligation's own source window
+  and connection, tools `current_context` and `calendar_busy`, no browser, condition B1), runs
+  `NextStepService.prepare` under the episode budget (8 calls, 120 s, shared with the triage job
+  of that window) and takes the same model lock as triage, so one model job runs at a time.
+- **Never twice.** The request key is `prep-<obligation>-r<revision>`. A completed key is replayed
+  from its stored output; a crash or a shutdown in the middle of a call leaves a claim that
+  start-up recovery invalidates, and the next pass records `budget_exhausted` without calling the
+  model (the triage rule). Every attempt is a row in `runs` with `prompt_version = prepare-v1`;
+  a failure carries `failure_stage = prepare:<obligation>:<revision>`, which ends preparation of
+  that revision. Health shows `prepare: N preparation(s) ended in a typed failure since start`.
+  To look: `SELECT status, failure_category, failure_stage FROM runs WHERE prompt_version =
+  'prepare-v1'`.
+- **The notice.** One `notify_owner` (template `prepared`, intent `prepared:<id>:<revision>`) to the
+  control chat: kind, ID, status, counts, `/why <id>`. Its action row is the done marker; if the
+  channel was down it is retried on the idle schedule (3 attempts) without another model call.
+- **Effects.** A trusted planner (`PrepareDeps.planners`) may return an owner-approval action;
+  `ActionService.propose` stores it `awaiting_approval` and the approval request (with the
+  one-time code) goes to the control chat. `RuntimeParts.effect_adapters` maps a capability to its
+  adapter; the outbox pass sends an approved action once, skips it when its obligation was
+  cancelled, closed or revised since, and closes the obligation only on the verified receipt.
+  Personal mode configures no planner and no adapter: nothing is proposed.
+- **Known limits.** A fact correction after preparation does not prepare the same revision again.
+  A preparation shares its triage job's episode, so a second revision of an obligation whose
+  newest window is the same job can end `budget_exhausted`; a new message gives a new window.
