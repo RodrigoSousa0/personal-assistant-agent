@@ -38,7 +38,9 @@ from pa.workflows import interpreter as interpreter_module
 from pa.workflows.distill import LABELLER, LABELLER_BUDGET, PROMPT_VERSION
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "pa" / "workflows"
-REPLAY = {"interpreter.py", "locators.py", "model.py", "store.py"}
+# `research.py` runs only approved workflows through the ladder and the browser (D5.6f), and
+# `offload.py` only moves calls to a worker thread: both are replay side, never learning.
+REPLAY = {"interpreter.py", "locators.py", "model.py", "store.py", "research.py", "offload.py"}
 LEARNING = {"discovery.py", "distill.py", "trace.py", "ladder.py", "memory.py", "approval.py"}
 MODULES = sorted(p for p in PACKAGE.glob("*.py") if p.name in LEARNING)
 
