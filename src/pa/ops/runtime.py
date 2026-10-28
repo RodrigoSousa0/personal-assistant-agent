@@ -88,6 +88,8 @@ from pa.core.models import (
     ConnectionState,
     DispatchOutcome,
     EpisodeBudget,
+    JobState,
+    PublishReceipt,
     RuntimeMode,
     SourceSyncState,
     TrustedChannel,
@@ -115,6 +117,7 @@ from pa.ops.deletion_manifest import (
     synchronise_on_open,
 )
 from pa.ops.doctor import Status, check_admission
+from pa.ops.logging import log_activity
 from pa.ops.prepare import (
     PrepareDeps,
     PrepareState,
@@ -182,6 +185,7 @@ TRIAGE_LEASE = timedelta(minutes=3)
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
+HEARTBEAT_S = 60.0  # how often the status file is rewritten, so "last tick" is true
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
@@ -372,6 +376,11 @@ class RuntimeHealth:
         self._state = state
         self._flush(force=True)
 
+    def touch(self) -> None:
+        """A heartbeat: rewrite the status file although no line changed, so `updated_at` says
+        when the supervisor last proved it was alive (`john status` shows it as "last tick")."""
+        self._flush(force=True)
+
     def status_lines(self) -> tuple[str, ...]:
         now = self._clock.now()
         lines: list[str] = []
@@ -392,6 +401,7 @@ class RuntimeHealth:
         body = {
             "state": self._state,
             "updated_at": self._clock.now().isoformat(),
+            "heartbeat_s": int(HEARTBEAT_S),
             "lines": list(lines),
         }
         temporary = self._path.with_name(self._path.name + ".partial")
@@ -502,6 +512,7 @@ class _SyncTask:
     not_before: datetime | None = None  # runtime floor: a run never starts earlier
     stale: int = 0  # lost races in a row
     resumes: int = 0  # staging slices in a row
+    logged: str | None = None  # the last activity code written, so a quiet source logs once
 
 
 def _need[T](value: T | None) -> T:
@@ -655,6 +666,7 @@ class Supervisor:
                 await self._serve()
             finally:
                 self.health.set_state("stopped")
+                log_activity("run", "stopped")
 
     # --- start ------------------------------------------------------------------------------
 
@@ -704,6 +716,7 @@ class Supervisor:
             if self._channel is not None:
                 stack.callback(self._channel.close)
         self.health.set_state("running")
+        log_activity("run", "started")
 
     # --- serve and stop ---------------------------------------------------------------------
 
@@ -732,6 +745,7 @@ class Supervisor:
             if self._ask is not None and self._channel is None:
                 self.health.note("ask", "waiting for the owner channel")
             tg.start_soon(self._forever, "backup", self._backup_step)
+            tg.start_soon(self._forever, "heartbeat", self._heartbeat_step)
             self.started.set()
             try:
                 await self._stop.wait()
@@ -740,6 +754,10 @@ class Supervisor:
                 with anyio.CancelScope(shield=True):
                     await self._drain()
                 tg.cancel_scope.cancel()
+
+    async def _heartbeat_step(self) -> float:
+        self.health.touch()
+        return HEARTBEAT_S
 
     async def _drain(self) -> None:
         self._stopping = True
@@ -776,6 +794,8 @@ class Supervisor:
             except Exception as exc:  # cancellation is a BaseException and passes through
                 failures += 1
                 _LOG.warning("%s failed (%s)", name, type(exc).__name__)
+                if name == "owner_channel" and failures == 1:
+                    log_activity("run", "channel_failing")
                 self.health.fail(name, _detail(exc))
                 delay = _backoff(failures)
             if delay is None:
@@ -957,6 +977,7 @@ class Supervisor:
                 return 0.0
         self.health.ok(name)
         task.stale = 0
+        self._log_sync(task, provider, receipt)
         if receipt is not None:
             task.resumes = 0
             task.not_before = now + interval
@@ -970,6 +991,18 @@ class Supervisor:
             task.resumes = 0
             task.not_before = now + interval
         return 0.0
+
+    @staticmethod
+    def _log_sync(task: _SyncTask, provider: str, receipt: PublishReceipt | None) -> None:
+        """One content-free line per outcome change: new items always, "no changes" once until
+        something else happens, so a quiet source does not fill the log every interval."""
+        arrived = 0 if receipt is None else receipt.events_new
+        if arrived:
+            log_activity("sync", "synced", count=arrived, source=provider)
+            task.logged = "synced"
+        elif task.logged != "no_changes":
+            log_activity("sync", "no_changes", source=provider)
+            task.logged = "no_changes"
 
     def _note_failed_run(
         self,
@@ -1005,6 +1038,17 @@ class Supervisor:
                 )
             except Exception:  # health bookkeeping must not end the task
                 _LOG.warning("could not record the sync failure")
+        if not self.health.failing(name):  # the first failure of a streak, not every retry
+            code = {
+                ErrorCategory.RATE_LIMITED: "rate_limited",
+                ErrorCategory.SOURCE_UNAVAILABLE: "source_unavailable",
+            }.get(category)
+            provider = name.removeprefix("sync:").partition(":")[0]
+            if code is None:
+                log_activity("sync", "failed", source=provider)
+            else:
+                log_activity("run", code, source=provider)
+            task.logged = "failed"
         self.health.fail(name, detail if detail is not None else category.value)
 
     def _batch_open(self, connection_id: ConnectionId, fingerprint: str) -> bool:
@@ -1046,6 +1090,10 @@ class Supervisor:
                     TRIAGE_LEASE,
                 )
         self.health.ok("triage")
+        for job in done:
+            log_activity(
+                "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
+            )
         remark = None if deps.note is None else deps.note()
         if remark is None:
             self.health.clear("owner_alias")
@@ -1463,6 +1511,7 @@ class Supervisor:
                 # A rejected token or the wrong bot never recovers by retrying; the rest of
                 # `pa run` goes on and the owner sees why the channel is silent.
                 self.health.fail("owner_channel", "stopped: " + _detail(exc))
+                log_activity("run", "channel_stopped")
                 return None
             if exc.category is ErrorCategory.RATE_LIMITED:
                 self.health.fail("owner_channel", _detail(exc))
