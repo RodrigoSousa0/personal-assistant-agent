@@ -1210,3 +1210,29 @@ B slice" are superseded by this one.
   message. Known and deferred: the replay raises its `PaError` inside the `except` block, so the
   exception's `__context__` still holds the browser's own text in memory; it is not stored or
   logged.
+
+## Hardening bundle (D3.17)
+
+- **A triage answer whose lease lapsed is kept.** The lease can run out while the model call is
+  still open (a suspended laptop, a stalled call). The validated answer is now stored with its run
+  before the lease check, and the lapsed worker links nothing and completes nothing. The next
+  worker finds the stored answer and publishes it without calling the model, so the window is not
+  lost and the "never re-prompt for unchanged input" rule still holds. Evidence is checked as
+  before: an answer whose source was erased, retracted or whose connection changed is not stored.
+  No schema change; it is the ordinary `runs` row with `status = completed`.
+- **New-task notices are capped.** At most `PA_NEW_TASK_NOTICES_PER_HOUR` (10) go out in any
+  rolling hour. When the cap is spent with tasks still waiting, one line, "+N more new tasks, see
+  /tasks", is sent (at most one per hour). The N tasks it counts get no notice of their own;
+  tasks created after the line are announced when the cap frees up. A line the channel refused is
+  retried and covers nothing until it is sent. The line is a `notify_owner` action with template
+  `new_task_overflow` and no obligation, so the receipt and reconcile paths treat it like any
+  notice. The cap is read from the environment on each pass; `pa run` passes nothing.
+- **The replay `PaError` no longer chains browser text.** It is raised after the `except` block,
+  so its `__context__` and `__cause__` are empty. This supersedes the "known and deferred" note in
+  the learned-workflows section above.
+- **Unknown-command reply** now lists `/accept` and `/dismiss`.
+- **Heads-up reminder time.** `obligations.reminders.heads_up_time` gives 08:00 Brussels time seven
+  days before a certain due that is more than 30 days away, else nothing. It is a pure function;
+  see the report of this slice for the one place in `obligations/service.py` that has to call it.
+- **Chat deletes carry an author.** A contract test pins it for the fixture chat and WhatsApp
+  adapters, and that Telegram has no delete to stage.

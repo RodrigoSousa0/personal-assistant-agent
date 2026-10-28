@@ -15,12 +15,21 @@ and sending, or a provably unsent message, is retried (at most `MAX_ATTEMPTS` ti
 
 The look-back bounds the scan: an obligation older than `LOOKBACK` is not announced late, because
 the reminder digest and `/tasks` already cover it.
+
+Flood cap (D3.17). At most `PA_NEW_TASK_NOTICES_PER_HOUR` (default 10) notices go out in any
+rolling hour, so a burst of third-party invitations cannot turn the control chat into a stream.
+When the cap is reached with obligations still waiting, one content-free line, "+N more new tasks,
+see /tasks", is sent (at most one per hour) and those N obligations count as announced by it: they
+get no notice of their own, and `/tasks` lists them. Obligations created after that line are
+announced normally once the cap frees up. An hour therefore holds at most N + 1 messages from
+this module.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from pa.actions.adapters import OwnerChannelAdapter
 from pa.actions.outbox import Outbox
@@ -30,6 +39,7 @@ from pa.channel.previews import render_new_task_notice
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId
 from pa.core.models import (
+    ActionPayload,
     ActionState,
     DispatchOutcome,
     LinkOutcome,
@@ -40,15 +50,18 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
+from pa.ops.config import Settings
 
 NEW_TASK_TEMPLATE = "new_task"
+OVERFLOW_TEMPLATE = "new_task_overflow"
 LOOKBACK = timedelta(hours=24)
 MAX_PER_PASS = 10
+CAP_WINDOW = timedelta(hours=1)
 
-_FIND = (
-    "SELECT o.obligation_id FROM obligations o JOIN obligation_events e"
+_WHERE = (
+    " FROM obligations o JOIN obligation_events e"
     " ON e.owner_id = o.owner_id AND e.obligation_id = o.obligation_id AND e.reason = ?"
-    " WHERE o.owner_id = ? AND o.state IN (?, ?) AND e.recorded_at >= ?"
+    " WHERE o.owner_id = ? AND o.state IN (?, ?) AND e.recorded_at >= ? AND e.recorded_at <= ?"
     # An obligation whose source the owner erased is not announced: its text is gone.
     " AND NOT EXISTS (SELECT 1 FROM obligation_redactions d WHERE d.owner_id = o.owner_id"
     " AND d.obligation_id = o.obligation_id)"
@@ -57,52 +70,154 @@ _FIND = (
     " AND json_extract(a.payload_json, '$.arguments.template') = ?"
     # Still to send: proposed but not dispatched, or provably not sent (bounded retries).
     " AND NOT (a.state IN (?, ?) AND a.attempts < ?))"
-    " ORDER BY e.recorded_at, o.obligation_id LIMIT ?"
+    # Folded into an overflow line that went out after the obligation was created.
+    " AND NOT EXISTS (SELECT 1 FROM actions v WHERE v.owner_id = o.owner_id"
+    " AND v.capability = 'notify_owner'"
+    " AND json_extract(v.payload_json, '$.arguments.template') = ?"
+    " AND v.state IN (?, ?) AND v.created_at >= e.recorded_at)"
+)
+_FIND = "SELECT o.obligation_id" + _WHERE + " ORDER BY e.recorded_at, o.obligation_id LIMIT ?"
+_COUNT = "SELECT COUNT(*)" + _WHERE
+# Messages of one template that went out (or may have) since a time. A notice still `ready` or
+# provably unsent has not reached the owner and does not use the cap.
+_SENT_SINCE = (
+    "SELECT COUNT(*) FROM actions WHERE owner_id = ? AND capability = 'notify_owner'"
+    " AND json_extract(payload_json, '$.arguments.template') = ? AND state IN (?, ?, ?)"
+    " AND created_at > ?"
 )
 
 
 @dataclass(frozen=True, slots=True)
 class NewTaskReport:
-    """Counts only; never an ID or any text."""
+    """Counts only; never an ID or any text. `folded` is the number of obligations announced by
+    the one overflow line instead of a notice of their own."""
 
     delivered: int = 0
     unknown: int = 0
     known_not_sent: int = 0
     deferred: int = 0
     failed: int = 0
+    folded: int = 0
     skipped_recovery: bool = False
 
 
+def render_new_task_overflow(waiting: int) -> str:
+    """The one line that stands for every notice the hourly cap held back. A number and a
+    command, nothing the sources said."""
+    return f"+{waiting} more new tasks, see /tasks"
+
+
+def _scope(ctx: TrustedContext, now: datetime) -> tuple[object, ...]:
+    """The parameters of `_WHERE`, in order."""
+    return (
+        LinkOutcome.CREATED.value,
+        ctx.owner_id,
+        ObligationState.PROPOSED.value,
+        ObligationState.ACTIVE.value,
+        to_text(now - LOOKBACK),
+        to_text(now),
+        NEW_TASK_TEMPLATE,
+        ActionState.READY.value,
+        ActionState.KNOWN_NOT_SENT.value,
+        MAX_ATTEMPTS,
+        OVERFLOW_TEMPLATE,
+        ActionState.CONFIRMED.value,
+        ActionState.UNKNOWN.value,
+    )
+
+
+def _sent_in_window(store: Store, ctx: TrustedContext, template: str, now: datetime) -> int:
+    with store.db.reader() as conn:
+        row = conn.execute(
+            _SENT_SINCE,
+            (
+                ctx.owner_id,
+                template,
+                ActionState.CONFIRMED.value,
+                ActionState.UNKNOWN.value,
+                ActionState.DISPATCHING.value,
+                to_text(now - CAP_WINDOW),
+            ),
+        ).fetchone()
+    return int(row[0])
+
+
+def _waiting(store: Store, ctx: TrustedContext, now: datetime) -> int:
+    with store.db.reader() as conn:
+        return int(conn.execute(_COUNT, _scope(ctx, now)).fetchone()[0])
+
+
+def _find(store: Store, ctx: TrustedContext, now: datetime, limit: int) -> list[str]:
+    with store.db.reader() as conn:
+        rows = conn.execute(_FIND, (*_scope(ctx, now), limit)).fetchall()
+    return [row["obligation_id"] for row in rows]
+
+
+_Send = Callable[[ActionPayload, str], DispatchOutcome | None]
+
+
 def deliver_new_task_notices(
-    ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
+    ctx: TrustedContext,
+    store: Store,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    *,
+    per_hour: int | None = None,
 ) -> NewTaskReport:
-    """Send the notice for every obligation created in the look-back that has none yet. One
-    obligation's failure never stops the pass. Blocking: call it from a worker thread."""
+    """Send the notice for every obligation created in the look-back that has none yet, within
+    the hourly cap; fold what the cap holds back into one "+N more" line. One obligation's
+    failure never stops the pass. Blocking: call it from a worker thread.
+
+    `per_hour` is the cap; None reads `PA_NEW_TASK_NOTICES_PER_HOUR` (default 10)."""
     if store.recovery.is_recovering():
         return NewTaskReport(skipped_recovery=True)  # nothing is sent during a recovery fence
+    cap = Settings().new_task_notices_per_hour if per_hour is None else per_hour
+    if cap < 1:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the new-task notice cap must be positive")
     now = clock.now()
-    with store.db.reader() as conn:
-        found = conn.execute(
-            _FIND,
-            (
-                LinkOutcome.CREATED.value,
-                ctx.owner_id,
-                ObligationState.PROPOSED.value,
-                ObligationState.ACTIVE.value,
-                to_text(now - LOOKBACK),
-                NEW_TASK_TEMPLATE,
-                ActionState.READY.value,
-                ActionState.KNOWN_NOT_SENT.value,
-                MAX_ATTEMPTS,
-                MAX_PER_PASS,
-            ),
-        ).fetchall()
+    slots = max(0, cap - _sent_in_window(store, ctx, NEW_TASK_TEMPLATE, now))
+    found = _find(store, ctx, now, min(slots, MAX_PER_PASS)) if slots else []
     obligations = ObligationRepository(store.db)
     actions = ActionService(store)
     outbox = Outbox(store)
     counts = {"delivered": 0, "unknown": 0, "known_not_sent": 0, "deferred": 0, "failed": 0}
-    for row in found:
-        obligation = obligations.get_obligation(ctx, row["obligation_id"])
+
+    def tally(outcome: DispatchOutcome) -> None:
+        if outcome is DispatchOutcome.CONFIRMED:
+            counts["delivered"] += 1
+        elif outcome is DispatchOutcome.UNKNOWN:
+            counts["unknown"] += 1
+        else:
+            counts["known_not_sent"] += 1
+
+    def send(payload: ActionPayload, intent_key: str) -> DispatchOutcome | None:
+        """Propose and dispatch one message; None when nothing was sent from here."""
+        try:
+            proposed = actions.propose(
+                ctx,
+                payload,
+                intent_key=intent_key,
+                now=now,
+                target_connection_id=ConnectionId(adapter.connection_id),
+            )
+            action_id = proposed.proposal.action_id
+            if proposed.state is ActionState.READY:
+                return outbox.dispatch(ctx, action_id, adapter, now).outcome
+            if proposed.state is ActionState.KNOWN_NOT_SENT:
+                return outbox.retry_known_not_sent(ctx, action_id, adapter, now).outcome
+            return None  # confirmed, in flight or unresolved: nothing to send from here
+        except PaError as exc:
+            if exc.category in {
+                ErrorCategory.SOURCE_UNAVAILABLE,  # the control connection is not active
+                ErrorCategory.KNOWN_NOT_SENT,  # held by recovery: nothing was written
+            }:
+                counts["deferred"] += 1
+            else:
+                counts["failed"] += 1
+            return None
+
+    for obligation_id in found:
+        obligation = obligations.get_obligation(ctx, obligation_id)
         if obligation is None:
             continue
         payload = notify_owner_payload(
@@ -113,39 +228,48 @@ def deliver_new_task_notices(
             obligation_id=obligation.obligation_id,
             obligation_revision=obligation.revision,
         )
-        try:
-            proposed = actions.propose(
-                ctx,
-                payload,
-                intent_key=f"new_task:{obligation.obligation_id}:{obligation.revision}",
-                now=now,
-                target_connection_id=ConnectionId(adapter.connection_id),
-            )
-            if proposed.state is ActionState.READY:
-                result = outbox.dispatch(ctx, proposed.proposal.action_id, adapter, now)
-            elif proposed.state is ActionState.KNOWN_NOT_SENT:
-                result = outbox.retry_known_not_sent(ctx, proposed.proposal.action_id, adapter, now)
-            else:
-                continue  # confirmed, in flight or unresolved: nothing to send from here
-        except PaError as exc:
-            if exc.category in {
-                ErrorCategory.SOURCE_UNAVAILABLE,  # the control connection is not active
-                ErrorCategory.KNOWN_NOT_SENT,  # held by recovery: nothing was written
-            }:
-                counts["deferred"] += 1
-            else:
-                counts["failed"] += 1
-            continue
-        if result.outcome is DispatchOutcome.CONFIRMED:
-            counts["delivered"] += 1
-        elif result.outcome is DispatchOutcome.UNKNOWN:
-            counts["unknown"] += 1
-        else:
-            counts["known_not_sent"] += 1
+        outcome = send(payload, f"new_task:{obligation.obligation_id}:{obligation.revision}")
+        if outcome is not None:
+            tally(outcome)
+    folded = _fold_overflow(store, ctx, adapter, now, cap, send)
     return NewTaskReport(
         delivered=counts["delivered"],
         unknown=counts["unknown"],
         known_not_sent=counts["known_not_sent"],
         deferred=counts["deferred"],
         failed=counts["failed"],
+        folded=folded,
     )
+
+
+def _fold_overflow(
+    store: Store,
+    ctx: TrustedContext,
+    adapter: OwnerChannelAdapter,
+    now: datetime,
+    cap: int,
+    send: _Send,
+) -> int:
+    """When the hourly cap is spent and obligations still wait, send the one "+N more" line (at
+    most one per hour) and return N. The line names no obligation and carries no source text.
+
+    The waiting set is read at `now`, the same instant the line is stamped with, so exactly the
+    obligations counted are the ones the line covers (`_WHERE` leaves out an obligation created
+    at or before a delivered line)."""
+    if cap - _sent_in_window(store, ctx, NEW_TASK_TEMPLATE, now) > 0:
+        return 0
+    waiting = _waiting(store, ctx, now)
+    if waiting == 0 or _sent_in_window(store, ctx, OVERFLOW_TEMPLATE, now) > 0:
+        return 0
+    payload = notify_owner_payload(
+        ctx.owner_id,
+        target=adapter.chat_id,
+        text=render_new_task_overflow(waiting),
+        template=OVERFLOW_TEMPLATE,
+    )
+    first = _find(store, ctx, now, 1)[0]
+    outcome = send(payload, f"new_task_overflow:{first}:{waiting}")
+    if outcome is None:
+        return 0
+    # An unknown outcome is never sent again, so it covers the obligations like a confirmed one.
+    return 0 if outcome is DispatchOutcome.KNOWN_NOT_SENT else waiting
