@@ -13,6 +13,7 @@ import ast
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
@@ -396,6 +397,7 @@ class ScriptedPage:
         self.urls: list[str] = []
         self.timeouts: list[float] = []
         self.url = "about:blank"
+        self.handlers: list[Any] = []
 
     async def goto(self, url: str, **options: Any) -> None:
         self.browser.navigations += 1
@@ -403,10 +405,13 @@ class ScriptedPage:
         self.timeouts.append(options["timeout"])
         outcome = self.outcomes.pop(0)
         if outcome is not None:
+            for handler in self.handlers:  # the error page commits, as after a real failure
+                handler(SimpleNamespace(parent_frame=None))
             raise outcome
 
-    async def wait_for_url(self, matcher: object, **options: Any) -> None:
-        self.url = "chrome-error://chromewebdata/"
+    def on(self, event: str, handler: Any) -> None:
+        assert event == "framenavigated"
+        self.handlers.append(handler)
 
 
 @dataclass(slots=True)
@@ -424,15 +429,13 @@ INTERRUPTED = (
 )
 
 
-async def replay_goto(page: ScriptedPage, browser: ScriptedBrowser, *, first: bool = True) -> None:
+async def replay_goto(page: ScriptedPage, browser: ScriptedBrowser) -> None:
     workflow = workflow_a()
     step = workflow.steps[0]
     assert isinstance(step, GotoStep)
     values = interpreter_module.input_values(SEARCH, frozenset(workflow.outbound_fields))
     interpreter = interpreter_module.WorkflowInterpreter(cast(Any, None), VirtualClock(T0))
-    await interpreter._goto(
-        step, workflow, values, cast(Any, page), cast(Any, browser), first=first
-    )
+    await interpreter._goto(step, workflow, values, cast(Any, page), cast(Any, browser))
 
 
 @pytest.mark.anyio
@@ -476,16 +479,28 @@ async def test_a_replay_retry_that_would_pass_the_navigation_budget_is_not_taken
 
 
 @pytest.mark.anyio
-async def test_the_first_replay_navigation_alone_gets_the_longer_bound() -> None:
+async def test_only_the_navigation_before_any_page_is_served_gets_the_longer_bound() -> None:
     browser = ScriptedBrowser()
     page = ScriptedPage(browser, None, None)
-    await replay_goto(page, browser, first=True)
-    await replay_goto(page, browser, first=False)
+    await replay_goto(page, browser)
+    await replay_goto(page, browser)
     first, later = page.timeouts
     assert first == interpreter_module._FIRST_GOTO_TIMEOUT_MS
     assert later == interpreter_module._GOTO_TIMEOUT_MS < first
-    # The active timeout stays the outer bound: the longer wait fits inside it with room to spare.
-    assert first / 1000 < driver._ACTIVE_TIMEOUT_SECONDS
+    # The 15 s active timeout is shared by the whole replay: the longer wait must leave room.
+    assert first / 1000 <= driver._ACTIVE_TIMEOUT_SECONDS - 5
+
+
+@pytest.mark.anyio
+async def test_a_replay_failure_carries_no_address_or_typed_value_from_the_browser_text() -> None:
+    browser = ScriptedBrowser()
+    error = PlaywrightError('Page.goto: net::ERR_FAILED at "https://x.invalid/search?q=SECRET"')
+    page = ScriptedPage(browser, error)
+    with pytest.raises(PaError) as refused:
+        await replay_goto(page, browser)
+    for text in (str(refused.value), refused.value.failure.message, *map(str, refused.value.args)):
+        assert "SECRET" not in text and "x.invalid" not in text
+    assert refused.value.failure.message == "the page did not load (other)"
 
 
 @pytest.mark.parametrize(
@@ -503,7 +518,7 @@ def test_a_failed_goto_is_classified_into_a_closed_kind_that_carries_no_content(
 ) -> None:
     error = PlaywrightTimeoutError(message) if kind == "timeout" else PlaywrightError(message)
     found = interpreter_module.classify_goto_error(error)
-    assert found.value == kind and "SECRET" not in found.value and "http" not in found.value
+    assert found.value == kind
     assert {k.value for k in interpreter_module.NavFailure} == {
         "timeout",
         "interrupted",

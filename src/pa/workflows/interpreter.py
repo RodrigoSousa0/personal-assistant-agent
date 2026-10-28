@@ -22,9 +22,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
-from anyio import fail_after, sleep
-from playwright.async_api import Error, Locator, Page
+from anyio import Event, fail_after, move_on_after, sleep
+from playwright.async_api import Error, Frame, Locator, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import ValidationError
 
@@ -70,15 +71,13 @@ from pa.workflows.model import (
 from pa.workflows.store import WorkflowStore
 
 _GOTO_TIMEOUT_MS = 5000
-# The first navigation of a session meets a browser that has only just started: its renderer and
-# network service warm up on that request. It gets a longer bound, still inside the 15 s active
-# timeout (which stays the outer limit for the whole step), rather than a warm-up navigation,
-# because a warm-up would be a second way to navigate outside `build_url`.
-_FIRST_GOTO_TIMEOUT_MS = 12000
+# Until a page has been served, the browser has only just started: its renderer and network
+# service warm up on that request. That navigation gets a longer bound, still inside the 15 s
+# active timeout (which stays the outer limit; a replay shares that one cap across its whole
+# plan, so 10 s leaves 5 s for the steps after it), rather than a warm-up navigation, because a
+# warm-up would be a second way to navigate outside `build_url`.
+_FIRST_GOTO_TIMEOUT_MS = 10000
 _FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*")
-# The browser's own error page. A blocked or aborted navigation ends there, and the next
-# navigation is "interrupted by another navigation" until the tab has arrived.
-_ERROR_PAGE = "chrome-error:"
 
 
 class NavFailure(StrEnum):
@@ -106,9 +105,10 @@ def classify_goto_error(error: Error) -> NavFailure:
     return NavFailure.OTHER
 
 
-def goto_timeout_ms(*, first_attempt: bool) -> int:
-    """The bound for one `goto`: the longer one only for the first navigation of a session."""
-    return _FIRST_GOTO_TIMEOUT_MS if first_attempt else _GOTO_TIMEOUT_MS
+def goto_timeout_ms(browser: FixtureBrowser) -> int:
+    """The bound for one `goto`: the longer one only while no page has been served yet, so a
+    blocked probe before the real first page does not use it up."""
+    return _FIRST_GOTO_TIMEOUT_MS if browser.navigations == 0 else _GOTO_TIMEOUT_MS
 
 
 def may_retry_goto(kind: NavFailure, attempts: int, browser: FixtureBrowser) -> bool:
@@ -122,19 +122,51 @@ def may_retry_goto(kind: NavFailure, attempts: int, browser: FixtureBrowser) -> 
     )
 
 
-async def leave_failed_navigation(page: Page, browser: FixtureBrowser, kind: NavFailure) -> None:
-    """Let the tab finish moving to the browser's error page before anything navigates again.
+class NavigationWatch:
+    """Counts the main-frame navigations that commit on one tab.
 
-    A blocked or aborted `goto` returns while the tab is still on its old page; the error page
-    commits a moment later and cancels whatever navigation started in between. Waiting for the
-    page address rather than for network idle does not depend on how long the runner takes."""
+    A navigation that fails (a blocked route, an abort) returns while the tab is still on its old
+    page; the browser's error page commits a moment later and cancels whatever navigation was
+    started in between. The tab's address cannot tell "arrived" from "already there" when two
+    blocked navigations follow each other, because both end on the same error-page address, so
+    arrival is counted by commit instead."""
+
+    def __init__(self, page: Page) -> None:
+        self.commits = 0
+        self._changed = Event()
+        page.on("framenavigated", self._committed)
+
+    def _committed(self, frame: Frame) -> None:
+        if frame.parent_frame is None:
+            self.commits += 1
+            self._changed.set()
+            self._changed = Event()
+
+    async def committed_since(self, since: int, *, timeout_ms: float) -> None:
+        """Wait until a commit after the count `since`; quietly give up at the bound."""
+        with move_on_after(timeout_ms / 1000):
+            while self.commits <= since:
+                await self._changed.wait()
+
+
+_WATCHES: WeakKeyDictionary[Page, NavigationWatch] = WeakKeyDictionary()
+
+
+def watch_for(page: Page) -> NavigationWatch:
+    """The watch of a tab, attached before its first navigation."""
+    watch = _WATCHES.get(page)
+    if watch is None:
+        watch = _WATCHES[page] = NavigationWatch(page)
+    return watch
+
+
+async def leave_failed_navigation(
+    page: Page, browser: FixtureBrowser, kind: NavFailure, *, since: int
+) -> None:
+    """Let the tab finish moving to the browser's error page before anything navigates again.
+    `since` is the commit count taken just before the failed `goto`."""
     if kind in {NavFailure.BLOCKED, NavFailure.ABORTED, NavFailure.INTERRUPTED}:
-        with suppress(Error):  # a tab that never gets there is judged by what it does next
-            await page.wait_for_url(
-                lambda address: address.startswith(_ERROR_PAGE),
-                wait_until="commit",
-                timeout=browser.settle_timeout_ms,
-            )
+        await watch_for(page).committed_since(since, timeout_ms=browser.settle_timeout_ms)
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,9 +316,7 @@ class WorkflowInterpreter:
             stop = False
             match step:
                 case GotoStep():
-                    # `_finish` records every step, so no earlier goto outcome means this is first.
-                    first = not any(o.op == "goto" for o in run.outcomes)
-                    await self._goto(step, workflow, values, page, browser, first=first)
+                    await self._goto(step, workflow, values, page, browser)
                 case FillStep():
                     target, outcome = await self._target(step, page, browser, outcome)
                     await target.fill(values[step.input_field], timeout=timeout)
@@ -360,8 +390,6 @@ class WorkflowInterpreter:
         values: dict[str, str],
         page: Page,
         browser: FixtureBrowser,
-        *,
-        first: bool,
     ) -> None:
         # Re-checked here, not only at load: a hand-built workflow must not reach the browser.
         if step.host not in workflow.approved_hosts:
@@ -371,20 +399,20 @@ class WorkflowInterpreter:
         url = build_url(step.host, step.path_template, values)
         if browser.navigations >= browser.max_navigations:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "navigation limit reached")
+        watch = watch_for(page)
         attempts = 0
         while True:
             attempts += 1
+            since = watch.commits
             try:
                 await page.goto(
-                    url,
-                    wait_until="domcontentloaded",
-                    timeout=goto_timeout_ms(first_attempt=first and attempts == 1),
+                    url, wait_until="domcontentloaded", timeout=goto_timeout_ms(browser)
                 )
                 return
             except Error as exc:
                 kind = classify_goto_error(exc)
                 self._check_boundary(browser, workflow)  # a refused route takes precedence
-                await leave_failed_navigation(page, browser, kind)
+                await leave_failed_navigation(page, browser, kind, since=since)
                 if not may_retry_goto(kind, attempts, browser):
                     # The kind only: the URL may carry typed values and the text is the browser's.
                     raise PaError(

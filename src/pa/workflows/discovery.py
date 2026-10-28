@@ -56,6 +56,7 @@ from pa.workflows.interpreter import (
     leave_failed_navigation,
     may_retry_goto,
     read_row,
+    watch_for,
 )
 from pa.workflows.model import (
     FLIGHT_FIELDS,
@@ -129,7 +130,6 @@ class _State:
     flagged_form: int = 0  # locator values refused as links, on the form
     flagged_results: int = 0  # and on the result region
     region_fingerprint: str | None = None
-    gotos: int = 0  # navigations begun, so the first one can have the longer bound
     nav_failures: list[NavFailure] = field(default_factory=list)
     nav_retries: int = 0
 
@@ -530,16 +530,14 @@ class DiscoveryRunner:
         if browser.navigations >= browser.max_navigations:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "navigation limit reached")
         built = build_url(host, template, values)
-        first = state.gotos == 0
-        state.gotos += 1
+        watch = watch_for(page)
         attempts = 0
         while True:
             attempts += 1
+            since = watch.commits
             try:
                 await page.goto(
-                    built,
-                    wait_until="domcontentloaded",
-                    timeout=goto_timeout_ms(first_attempt=first and attempts == 1),
+                    built, wait_until="domcontentloaded", timeout=goto_timeout_ms(browser)
                 )
                 break
             except Error as exc:
@@ -548,7 +546,7 @@ class DiscoveryRunner:
             self._check_boundary(browser, state, extra_blocked=1)
             # The tab is moving to the browser's error page; let that finish, or the next
             # navigation is "interrupted by another navigation".
-            await leave_failed_navigation(page, browser, kind)
+            await leave_failed_navigation(page, browser, kind, since=since)
             if not may_retry_goto(kind, attempts, browser):
                 await self._settle(page, browser)
                 return False
