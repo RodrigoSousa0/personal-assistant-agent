@@ -1504,10 +1504,13 @@ scripted console) prove it; it has not been run against Telegram.
 - **Dense lane.** Every query runs the scope SQL (owner, corpus, connection, retention,
   retraction, generation, cutoff and `since`) and reads IDs and content hashes only. The vectors of
   those chunks come from an in-process cache on the dense index (`DenseIndex.vectors`, one entry
-  per owner and generation, at most 100,000 vectors, about 300 MB at 768 dimensions). A vector is
-  loaded from the database the first time its chunk is scored and reused while the chunk's text
-  hash is unchanged; when the number of stored vectors of the generation changes, vectors whose
-  rows are gone leave the cache. The cache decides no scope: a chunk the SQL did not admit is not
+  per owner, one generation, at most 100,000 vectors and at most `cache_bytes` of them, default
+  256 MB, about 87,000 vectors at 768 dimensions; the matrix never grows past either limit). A
+  vector is loaded from the database the first time its chunk is scored and reused while the
+  chunk's text hash is unchanged; every query compares a token of the generation's stored vectors
+  (count, and the sum and maximum of their chunks' positions), and when it changed the vectors
+  whose rows are gone leave the cache (an erase followed by an add moves the positions, so the
+  erased vector does not stay resident). The cache decides no scope: a chunk the SQL did not admit is not
   scored, so erasure, retraction and the time range apply at once. If the scope holds more than
   100,000 chunks the newest are scored and the result says `dense_scan_capped`. Cosines are
   rounded to six decimals before ordering, so a last-bit difference never reorders equal chunks.
@@ -1523,12 +1526,17 @@ scripted console) prove it; it has not been run against Telegram.
   uses them yet (Ask John, D4.14b phase 2).
 - **Scan flags.** The ingestion scan is at pattern version 2 (Hermes threat shapes, flags only).
   `pa.memory.flags` reads a source's flags from its canonical body now, so a widened list applies
-  to old messages. The specialist payload carries `flags` on a flagged source. When every source a
-  preparation rests on is strongly flagged (`instruction_pattern`, `role_hijack`,
-  `leak_system_prompt`, `html_comment_injection`, `hidden_div`, `send_to_url`, `context_exfil`),
-  the preparation is refused with `permission_denied` before any model call; a candidate fact
-  whose label span is in a strongly flagged message is not published (the obligation is still
-  created). Weak flags (invisible characters such as an emoji's variation selector, mixed script,
+  to old messages. The flags are advice (ordinary business mail matches them) and a preparation is
+  never refused for them. The specialist payload carries `flags` on a flagged source; each body is
+  scanned once per preparation, off the event loop. When every source a preparation rests on is
+  strongly flagged (`instruction_pattern`, `role_hijack`, `leak_system_prompt`,
+  `html_comment_injection`, `hidden_div`, `send_to_url`, `context_exfil`) the owner's `prepared`
+  notice adds one fixed line ("The source looks like it contains instructions; check it before
+  acting."). A candidate fact is skipped only when a strong match overlaps its label span (a
+  flagged sentence elsewhere in the message does not stop it); each skip is counted
+  (`FactPublishingLinker.skipped_flagged`) and logged without text, and the obligation is still
+  created. The owner's own commands and chat messages with John are never flagged. Weak flags
+  (invisible characters such as an emoji's variation selector, mixed script,
   bidi marks, long lines) are shown and decide nothing.
 
 ## Ask John: free-text questions in the control chat (D4.11)
