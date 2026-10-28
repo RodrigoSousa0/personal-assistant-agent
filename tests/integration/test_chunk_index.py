@@ -36,6 +36,7 @@ from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 from pa.memory import chunk_index
 from pa.memory.chunk_index import (
+    MAX_INDEX_BATCH,
     SCAN_LIMIT,
     ChunkHit,
     ChunkIndex,
@@ -785,3 +786,126 @@ def test_two_owners_may_index_the_same_source_ref_independently(world: World) ->
         )
     assert len(world.chunks()) == 1 and len(world.chunks(OTHER)) == 1
     assert [h.text for h in world.hits("text", Corpus.REFERENCE, owner=OTHER)] == [f"{OTHER} text"]
+
+
+# --- D4.13: candidate selection that survives a large mailbox ----------------------------------
+
+
+def index_all(world: World, ids: list[EventId]) -> None:
+    for start in range(0, len(ids), 200):
+        world.index.index_personal(ctx(), ids[start : start + 200])
+
+
+def test_an_old_chunk_with_a_rare_word_survives_many_newer_common_word_matches(
+    world: World,
+) -> None:
+    """The scan cap used to keep the newest SCAN_LIMIT chunks matching ANY query word, then rank:
+    one frequent word in the query evicted an older exact match. The cap is now per term, the
+    rarest term first, so a rare word's few matches are never behind a common word's many."""
+    old = world.message("zebrafishneedle was agreed", observed=T0)
+    newer = [
+        world.message(f"meeting number {n} about the garden", observed=T0 + timedelta(minutes=n))
+        for n in range(1, 601)
+    ]
+    index_all(world, [old, *newer])
+
+    found = world.index.search(ctx(), world.query("zebrafishneedle meeting"))
+
+    assert found.hits[0].event_id == old
+    assert found.truncated  # the common word's matches did not all fit, and the result says so
+
+
+def test_the_chunk_matching_every_term_is_a_candidate_before_any_partial_match(
+    world: World,
+) -> None:
+    """AND first, then OR: a chunk with all the query words is in the candidate set even when each
+    word alone has more matches than its share of the cap."""
+    both = world.message("alphaword and betaword together", observed=T0)
+    only_alpha = [
+        world.message(f"alphaword {n}", observed=T0 + timedelta(minutes=n)) for n in range(1, 701)
+    ]
+    only_beta = [
+        world.message(f"betaword {n}", observed=T0 + timedelta(minutes=n)) for n in range(1, 701)
+    ]
+    index_all(world, [both, *only_alpha, *only_beta])
+
+    found = world.index.search(ctx(), world.query("alphaword betaword"))
+
+    assert found.hits[0].event_id == both
+
+
+def test_stop_words_do_not_take_query_terms_or_candidate_slots(world: World) -> None:
+    target = world.message("synthetic family reunion", observed=T0)
+    noise = [
+        world.message(f"o plano de hoje para a casa {n}", observed=T0 + timedelta(minutes=n))
+        for n in range(1, 40)
+    ]
+    index_all(world, [target, *noise])
+
+    # "de" and "para" are Portuguese function words: they match every noise chunk and are
+    # dropped, so the content words decide.
+    hits = world.hits("synthetic de para reunion")
+
+    assert [h.event_id for h in hits] == [target]
+
+
+def test_a_query_of_only_stop_words_still_searches(world: World) -> None:
+    kept = world.message("who is the owner of it", observed=T0)
+    world.index.index_personal(ctx(), [kept])
+    assert [h.event_id for h in world.hits("who is it")] == [kept]
+
+
+def test_another_owners_chunks_never_take_a_quota_slot(world: World) -> None:
+    mine = world.message("rareneedle in my chat", observed=T0)
+    foreign = [
+        world.message("rareneedle", owner=OTHER, cid=OTHER_CHAT, observed=T0 + timedelta(minutes=n))
+        for n in range(1, 60)
+    ]
+    world.index.index_personal(ctx(), [mine])
+    world.index.index_personal(ctx(OTHER), foreign)
+    assert [h.event_id for h in world.hits("rareneedle")] == [mine]
+
+
+# --- D4.13: the catch-up cannot be starved by events that have no text to chunk ---------------
+
+
+@pytest.mark.parametrize("blank", ["  \n\t ", chr(0x00A0) * 3], ids=["ascii-whitespace", "nbsp"])
+def test_blank_bodies_cannot_starve_the_catch_up_of_a_later_real_message(
+    world: World, blank: str
+) -> None:
+    """The catch-up offered the oldest un-chunked events first on every call, and a blank body
+    never gets chunks, so 256 of them hid every later message for good ("a cap that evicts is
+    not a cap"). It now walks by position past events that cannot be chunked."""
+    for n in range(MAX_INDEX_BATCH + 4):
+        world.message(blank, observed=T0 + timedelta(seconds=n))
+    real = world.message("a real message about the trip", observed=T0 + timedelta(hours=1))
+
+    report = world.index.index_missing_personal(ctx())
+
+    assert report.indexed == 1
+    assert [row["event_id"] for row in world.chunks()] == [real]
+    # and a second call has nothing left to do, however many blanks precede it
+    assert world.index.index_missing_personal(ctx()).indexed == 0
+
+
+def test_non_personal_corpora_keep_every_word_of_the_query(world: World) -> None:
+    """Workflow memory tells two sites apart by one letter ("site a", "site b"), and the request
+    of a workflow is matched on its exact words. Stop words are dropped only from a search of the
+    owner's own messages (D4.13 review)."""
+    world.index.index_texts(
+        ctx(),
+        Corpus.WORKFLOW,
+        [
+            world.item("wf_for", "search for flights", source_kind="workflow"),
+            world.item("wf_plain", "search flights", source_kind="workflow"),
+            world.item("wf_a", "flights site a", source_kind="workflow"),
+            world.item("wf_b", "flights site b", source_kind="workflow"),
+        ],
+    )
+
+    # "for" is a stop word in prose; here it is a term, so the text that has it scores higher.
+    first, second = world.hits("search for", Corpus.WORKFLOW)[:2]
+    assert first.source_ref == "wf_for" and first.score > second.score
+    # and the letter that names the site is a term too
+    assert world.hits("site a", Corpus.WORKFLOW)[0].source_ref == "wf_a"
+    assert world.hits("site b", Corpus.WORKFLOW)[0].source_ref == "wf_b"

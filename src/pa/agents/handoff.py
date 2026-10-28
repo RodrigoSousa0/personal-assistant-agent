@@ -11,7 +11,11 @@ evaluation runner build theirs by hand; `pa run` needs the same thing from the s
   owner by the runtime). Personal mode admits no browser site, so there is no browser
   observation and no flight constraint source;
 - the request key names the obligation, its revision and the attempt, so one revision is one
-  request per attempt and a linked correction is a different one.
+  request per attempt and a linked correction is a different one;
+- the history search is asked for the obligation's own words, not only its model-written English
+  title: keywords from the verbatim quotes the obligation cites (the source's language), the names
+  of the people the facts are about, then the title; and the events the obligation cites on this
+  connection are passed as exact IDs (D4.13).
 
 `calendar_move_planner` is the one production effect planner: it reads only the code-computed
 `ScheduleRepairResult` of a publication (never the model's prose) and proposes a calendar move
@@ -20,6 +24,7 @@ that still needs the owner's exact approval.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -51,6 +56,8 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
+from pa.memory.evidence import validate_evidence
+from pa.memory.stopwords import STOP_WORDS, fold
 
 __all__ = [
     "EffectPlanner",
@@ -58,6 +65,7 @@ __all__ = [
     "PlannedEffect",
     "calendar_move_planner",
     "fact_queries",
+    "history_query",
     "request_key",
     "request_key_prefix",
 ]
@@ -65,6 +73,13 @@ __all__ = [
 # The tool scope of a personal-mode handoff: the pinned context and the owner's busy time.
 PERSONAL_TOOLS = ("current_context", "calendar_busy")
 _MAX_TRIGGER_EVENTS = 20  # `TriggerIds`, and the specialist's own source-job check
+_QUERY_CHARS = 256  # `ContextRequest.history_query`
+_QUERY_KEYWORDS = 8  # what the lexical lanes search; more is cut there
+_QUOTE_KEYWORDS = 4  # of those, from the cited quotes (first: they are in the source's language)
+_ENTITY_KEYWORDS = 2
+_MAX_CITED_QUOTES = 4
+_MAX_CITED_EVENTS = 16  # `ExactIds`
+_WORD = re.compile(r"[^\W_]+")
 
 
 def request_key(obligation: Obligation, attempt: int = 1) -> str:
@@ -95,6 +110,48 @@ def fact_queries(
             (ctx.owner_id, connection_id, MAX_FACT_SLOTS),
         ).fetchall()
     return tuple(FactQuery(subject_id=EntityId(r[0]), predicate=r[1]) for r in rows)
+
+
+def history_query(*, quotes: Sequence[str], names: Sequence[str], title: str) -> str:
+    """The history search text: up to eight distinct content keywords (four from the verbatim
+    quotes, two from the entity names, the rest from the title), then the whole title so the
+    dense lane still reads a phrase. Stop words, numbers and one- or two-letter words are not
+    keywords.
+    Every part is data from the store or the model, used only to rank evidence: it is cut to
+    256 characters at a word boundary and never grants anything."""
+    if not quotes and not names:
+        return title.strip()[:_QUERY_CHARS]  # nothing to add: the title as it always was
+    keywords: list[str] = []
+    seen: set[str] = set()
+
+    def take(texts: Sequence[str], limit: int) -> None:
+        taken = 0
+        for text in texts:
+            for word in _WORD.findall(text):
+                key = fold(word)
+                if (
+                    taken >= limit
+                    or len(keywords) >= _QUERY_KEYWORDS
+                    or len(word) < 3
+                    or len(word) > 64
+                    or word.isdigit()  # a date or a number ranks nothing; the resolver owns it
+                    or key in STOP_WORDS
+                    or key in seen
+                ):
+                    continue
+                seen.add(key)
+                keywords.append(word)
+                taken += 1
+
+    take(quotes, _QUOTE_KEYWORDS)
+    take(names, _ENTITY_KEYWORDS)
+    take((title,), _QUERY_KEYWORDS)
+    text = " ".join((*keywords, title.strip()))
+    if len(text) > _QUERY_CHARS:
+        text = text[:_QUERY_CHARS]
+        if text[-1].isalnum() and " " in text:
+            text = text.rsplit(" ", 1)[0]  # no half word at the cut
+    return text.strip()
 
 
 def _domain(kind: ObligationKind) -> SpecialistDomain:
@@ -164,6 +221,12 @@ class HandoffBuilder:
         if connection is None or connection.state is not ConnectionState.ACTIVE:
             return None  # a paused or revoked source is not read for a preparation
         now = self._clock.now()
+        facts = fact_queries(store, ctx, connection_id) if self._condition.allows_temporal else ()
+        query, cited = (
+            self._history(ctx, obligation, connection_id, trigger, facts)
+            if self._condition.allows_history
+            else ("", ())
+        )
         try:
             return SpecialistHandoff(
                 request_key=request_key(obligation, attempt),
@@ -180,10 +243,9 @@ class HandoffBuilder:
                     trigger_event_ids=trigger,
                     cutoff=now,
                     valid_at=now,
-                    history_query=obligation.title[:256] if self._condition.allows_history else "",
-                    fact_queries=fact_queries(store, ctx, connection_id)
-                    if self._condition.allows_temporal
-                    else (),
+                    history_query=query,
+                    history_exact_ids=cited,
+                    fact_queries=facts,
                     operational=(
                         OperationalObligation(
                             obligation_id=obligation.obligation_id,
@@ -198,6 +260,70 @@ class HandoffBuilder:
             )
         except ValidationError:
             return None
+
+    def _history(
+        self,
+        ctx: TrustedContext,
+        obligation: Obligation,
+        connection_id: ConnectionId,
+        trigger: tuple[EventId, ...],
+        facts: tuple[FactQuery, ...],
+    ) -> tuple[str, tuple[EventId, ...]]:
+        """The history query and the exact IDs for one obligation. A cited quote is re-read from
+        the stored body and validated against its event (revision, span, hash); a quote whose
+        event was erased, retracted or changed is left out, never guessed."""
+        store = self._store
+        quotes: list[str] = []
+        with store.db.reader() as conn:
+            for ref in obligation.evidence[:_MAX_CITED_QUOTES]:
+                try:
+                    event, _ = validate_evidence(conn, ctx, ref, publishing=False)
+                    row = conn.execute(
+                        "SELECT b.body FROM source_bodies b WHERE b.owner_id=?"
+                        " AND b.content_hash=?",
+                        (ctx.owner_id, event.content_hash),
+                    ).fetchone()
+                except PaError:
+                    continue
+                if row is not None:
+                    quotes.append(ref.quote(row["body"]))
+            subjects = tuple(dict.fromkeys(q.subject_id for q in facts))
+            names = (
+                [
+                    r["display_name"]
+                    for r in conn.execute(
+                        "SELECT display_name FROM entities WHERE owner_id=?"  # noqa: S608 - placeholders only
+                        f" AND entity_id IN ({','.join('?' for _ in subjects)})"
+                        " ORDER BY entity_id",
+                        (ctx.owner_id, *subjects),
+                    )
+                ]
+                if subjects
+                else []
+            )
+            wanted = tuple(
+                dict.fromkeys(
+                    ref.source_event_id
+                    for ref in obligation.evidence
+                    if ref.source_event_id not in trigger
+                )
+            )[:_MAX_CITED_EVENTS]
+            cited = (
+                tuple(
+                    EventId(r["event_id"])
+                    for r in conn.execute(
+                        "SELECT event_id FROM source_events WHERE owner_id=? AND connection_id=?"  # noqa: S608 - placeholders only
+                        " AND retention='retained'"
+                        f" AND event_id IN ({','.join('?' for _ in wanted)})",
+                        (ctx.owner_id, connection_id, *wanted),
+                    )
+                )
+                if wanted
+                else ()
+            )
+        # Keep the evidence order (the SQL does not promise one).
+        cited = tuple(e for e in wanted if e in set(cited))
+        return history_query(quotes=quotes, names=names, title=obligation.title), cited
 
 
 # --- effect planning --------------------------------------------------------------------------
