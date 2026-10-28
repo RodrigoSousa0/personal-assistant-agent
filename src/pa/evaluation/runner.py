@@ -1679,7 +1679,8 @@ def print_batch(batch: RunBatch, target_name: str) -> None:
     if batch.unready_conditions:
         names = ", ".join(c.value for c in batch.unready_conditions)
         _say(
-            f"NOT READY: {names} ran, but no learned procedure was supplied, so their treatment "
+            f"NOT READY: {names} ran, but at least one run had no learned procedure to carry "
+            "(none supplied, or none for that case's owner), so some or all of their treatment "
             "reached no request. Keep them out of contrasts."
         )
     refused = sum(len(s.notes) for s in batch.summaries)

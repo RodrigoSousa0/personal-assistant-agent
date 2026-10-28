@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
@@ -67,6 +68,7 @@ from pa.skills.selection import (
     repair_with_procedure,
     select_procedure,
 )
+from pa.skills.skillmd import body_problems
 
 _SPECIALIST = (
     "You are the scoped preparation specialist. Call current_context before answering, "
@@ -89,10 +91,17 @@ PROCEDURE_LABEL = (
 )
 MAX_PROCEDURE_BLOCK_BYTES = 2048
 _LEARNED_CONDITIONS = (ContextCondition.B2, ContextCondition.B3)
-# A learned body that names a URL or an e-mail address is refused whole: the model must never be
-# handed a destination to repeat (H-13). Deliberately broad; a step has no need for either.
+# A learned body that names a URL, a host or an e-mail address is refused whole: the model must
+# never be handed a destination to repeat (H-13). Deliberately broad; a step has no need for any.
+# Checked on the NFKC form, so full-width look-alikes of the scheme and the at sign are caught.
+# Residual, accepted: bracket-obfuscated hosts ("example[.]com") and a bare host with no path.
 _CONTACT_OR_LINK = re.compile(
-    r"(?i)(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|\bmailto:|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)"
+    r"(?i)(?:"
+    r"\b[a-z][a-z0-9+.-]*://|\bwww\.|\bmailto:"  # scheme, www., mailto:
+    r"|(?<!:)//[\w-]"  # a protocol-relative "//host"
+    r"|[\w.+-]+@[\w-]+"  # an e-mail address, "user@localhost" included
+    r"|\b[\w-]+(?:\.[\w-]+)+/\S"  # a bare host or IPv4 address followed by a path
+    r")"
 )
 # What a specialist request holds besides the prompt and the data it reads: the tool and output
 # schemas, the turns before it and their tool calls (the model's call, then the tool returns it
@@ -270,7 +279,9 @@ class NextStepService:
             or manifest.required_capabilities
         ):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "procedure may not enter the request")
-        if _CONTACT_OR_LINK.search(version.body):
+        # Judged on the NFKC form; the body that is injected stays the pinned one, unchanged.
+        folded = unicodedata.normalize("NFKC", version.body)
+        if body_problems(folded) or _CONTACT_OR_LINK.search(folded):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "procedure names a link or address")
         return version
 
