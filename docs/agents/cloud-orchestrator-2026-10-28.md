@@ -239,8 +239,17 @@ and `traceability.toml` conflicts by keeping both sides (both are append-mostly)
 
 ### 9. Budget and cost rules (about €100)
 
-- You (Opus) orchestrate and read critical diffs. Implementers and reviewers are Sonnet;
-  lookups are Haiku. Do not use Opus subagents.
+- You (Opus) orchestrate and read critical diffs. **Deploy many Haiku and Sonnet subagents in
+  parallel to go fast** (owner, 28 October):
+  - **Sonnet:** one implementer per independent slice or sub-piece, and every reviewer.
+  - **Haiku:** lookups, fetching and summarising Hermes and OpenClaw files, running test chunks
+    and reporting failures, docs and traceability updates, and mechanical edits.
+  - Split a large slice (for example D4.11) into independent sub-pieces, each with its own
+    worktree and files: agenda reader, role and validation, conversation memory, routing and
+    runtime wiring. Merge them in order.
+  - Running about 6–10 subagents at once is fine.
+  - Never put two writers on the same files or worktree.
+  - Do not use Opus subagents.
 - Give implementers complete briefs, so they do not re-derive context.
 - At most two review rounds per slice. If a third would be needed, stop that slice: record
   what is left in the handoff and move on.
