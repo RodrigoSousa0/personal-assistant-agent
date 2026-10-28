@@ -312,8 +312,9 @@ class WorkflowInterpreter:
             index=position, op=step.op, via=planned.via, via_version=planned.via_version
         )
         timeout = browser.step_timeout_ms
+        page_failed = False
+        stop = False
         try:
-            stop = False
             match step:
                 case GotoStep():
                     await self._goto(step, workflow, values, page, browser)
@@ -351,13 +352,17 @@ class WorkflowInterpreter:
         except PaError as exc:
             self._finish(run, outcome, began, ok=False, category=exc.category)
             raise
-        except Error as exc:
+        except Error:
             self._finish(run, outcome, began, ok=False, category=ErrorCategory.SOURCE_UNAVAILABLE)
+            page_failed = True
+        if page_failed:
+            # Raised outside the `except`, with no `from`: the browser's text can carry the URL
+            # and typed values, and neither `__cause__` nor `__context__` may hold it.
             # An aborted request or closed page may be a boundary hit; that takes precedence.
             self._check_boundary(browser, workflow)
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE, "the page did not respond as the step expects"
-            ) from exc
+            )
         self._finish(run, outcome, began, ok=True)
         return stop
 
@@ -404,20 +409,26 @@ class WorkflowInterpreter:
         while True:
             attempts += 1
             since = watch.commits
+            caught: Error | None = None
             try:
                 await page.goto(
                     url, wait_until="domcontentloaded", timeout=goto_timeout_ms(browser)
                 )
-                return
             except Error as exc:
-                kind = classify_goto_error(exc)
-                self._check_boundary(browser, workflow)  # a refused route takes precedence
-                await leave_failed_navigation(page, browser, kind, since=since)
-                if not may_retry_goto(kind, attempts, browser):
-                    # The kind only: the URL may carry typed values and the text is the browser's.
-                    raise PaError(
-                        ErrorCategory.SOURCE_UNAVAILABLE, f"the page did not load ({kind.value})"
-                    ) from None
+                caught = exc
+            if caught is None:
+                return
+            # Everything below runs outside the `except`: a typed error raised inside it keeps
+            # the browser's error as `__context__` (`from None` only hides it from the display),
+            # and that text can carry the URL with the typed values.
+            kind = classify_goto_error(caught)
+            self._check_boundary(browser, workflow)  # a refused route takes precedence
+            await leave_failed_navigation(page, browser, kind, since=since)
+            if not may_retry_goto(kind, attempts, browser):
+                # The kind only: the URL may carry typed values and the text is the browser's.
+                raise PaError(
+                    ErrorCategory.SOURCE_UNAVAILABLE, f"the page did not load ({kind.value})"
+                )
 
     async def _target(
         self,

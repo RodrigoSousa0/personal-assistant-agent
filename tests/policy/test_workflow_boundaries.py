@@ -419,6 +419,7 @@ class ScriptedBrowser:
     navigations: int = 0
     max_navigations: int = 8
     settle_timeout_ms: int = 5
+    step_timeout_ms: int = 5
     boundary_events: tuple[str, ...] = ()
     hosts_seen: tuple[str, ...] = ()
 
@@ -746,3 +747,71 @@ def test_the_site_route_requires_plain_https() -> None:
         "ftp://flights-a.fixture.invalid/x",
     ):
         assert _site_url(url)[1] is False, url
+
+
+# --- the typed replay error carries no browser text through exception chaining (D3.17) ---------
+
+_BROWSER_TEXT = 'Page.goto: net::ERR_FAILED at "https://x.invalid/search?q=SECRET"'
+
+
+def _chain_texts(error: BaseException) -> list[str]:
+    """Every exception reachable through `__cause__` or `__context__`, as text."""
+    seen: list[str] = []
+    pending: list[BaseException | None] = [error.__cause__, error.__context__]
+    while pending:
+        link = pending.pop()
+        if link is not None:
+            seen.append(str(link))
+            pending.extend([link.__cause__, link.__context__])
+    return seen
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [PlaywrightError(_BROWSER_TEXT), PlaywrightError(INTERRUPTED + "?q=SECRET")],
+    ids=["other", "interrupted"],
+)
+async def test_a_failed_goto_error_is_raised_outside_the_except_block(
+    error: PlaywrightError,
+) -> None:
+    browser = ScriptedBrowser()
+    page = ScriptedPage(browser, error, error)
+    with pytest.raises(PaError) as refused:
+        await replay_goto(page, browser)
+    raised = refused.value
+    assert raised.__cause__ is None and raised.__context__ is None
+    assert _chain_texts(raised) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("boundary", [False, True], ids=["page_error", "boundary_hit"])
+async def test_a_failed_step_error_is_raised_outside_the_except_block(
+    monkeypatch: pytest.MonkeyPatch, boundary: bool
+) -> None:
+    """The step's own wrapper (`SOURCE_UNAVAILABLE`) and the boundary check that takes
+    precedence over it both leave the browser's text out of the chain."""
+    workflow = workflow_a()
+    step = workflow.steps[0]
+    assert isinstance(step, GotoStep)
+
+    async def browser_failure(*args: object, **kwargs: object) -> None:
+        raise PlaywrightError(_BROWSER_TEXT)
+
+    interpreter = interpreter_module.WorkflowInterpreter(cast(Any, None), VirtualClock(T0))
+    monkeypatch.setattr(interpreter, "_goto", browser_failure)
+    browser = ScriptedBrowser(boundary_events=("download",) if boundary else ())
+    with pytest.raises(PaError) as refused:
+        await interpreter._step(
+            interpreter_module._Run(),
+            0,
+            interpreter_module._Planned(step, None),
+            workflow,
+            {},
+            cast(Any, ScriptedPage(browser)),
+            cast(Any, browser),
+        )
+    expected = ErrorCategory.PERMISSION_DENIED if boundary else ErrorCategory.SOURCE_UNAVAILABLE
+    assert refused.value.category is expected
+    assert refused.value.__cause__ is None and refused.value.__context__ is None
+    assert _chain_texts(refused.value) == []
