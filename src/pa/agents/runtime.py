@@ -556,6 +556,10 @@ class NextStepService:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "specialist tool set differs from domain"
             )
+        if episode_key is not None and episode_key != h.request_key:
+            # A keyed episode belongs to exactly one request; never attach a handoff to another
+            # attempt's budget.
+            raise PaError(ErrorCategory.INVALID_INPUT, "episode key differs from the request key")
         self._job(ctx, h)
         episodes = EpisodeRepository(self.store.db)
         episode = (

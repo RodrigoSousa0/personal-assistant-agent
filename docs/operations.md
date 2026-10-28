@@ -1253,5 +1253,9 @@ B slice" are superseded by this one.
   - There is no hourly cap on prepared and approval notices.
   - The embedding and index pass does not take the model lock.
   - A crash between the specialist's completed write and the `runs` row leaves no run record.
+  - A stored answer whose claim was later invalidated (the context moved before its notice) counts
+    as a stale attempt and is prepared again, under the three-attempt cap. A crash-time claim is told
+    apart only by having no preparation buffer, so a crash in the instant between the buffer and the
+    published answer would also be retried once.
   - An obligation the builder cannot serve (no window, paused source) is looked at again every
     five minutes, not on every tick.
