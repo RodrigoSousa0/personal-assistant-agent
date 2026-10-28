@@ -203,3 +203,25 @@ or account-specific timings.
 duplicate messages" is not yet exercised. A longer run with a forced network drop is needed
 before D3.2 is accepted against live data. WhatsApp is a source only; Telegram is the control
 channel (slice D3.13).
+
+## Triage on a due-date announcement is borderline — 28 October 2026
+
+Capability fact from the real-model run of `tests/local/test_runner_local.py` (integration
+`34e41d3`, synthetic development family dev-c02, temperature 0, thinking off). An announcement of
+the form "<the report> is due <date>" is labelled by `triage-v1.3` as a deadline (or invited)
+obligation in some runs and as no obligation in others, on the same input and settings. Ollama and
+the GPU are not bit-reproducible at temperature 0. When triage labels it, the run takes about five
+model calls; when it does not, one call and no obligation. The pipeline's state after the run is
+correct either way. This is a measured triage-quality finding, not a pipeline defect, so the local
+test asserts only the pipeline invariants (status, budgets, provenance, reset) and checks the
+deadline kind only when an obligation exists. A fixed `seed` was not added: `ModelSettings` and the
+OpenAI chat model do carry a `seed` key, but the setting would have to go into the shared
+`role_settings` used in production, and its effect on Ollama's `/v1` has not been measured.
+
+## Specialist called a tool it was not offered — 28 October 2026
+
+Capability fact from the same laptop run (D6.7 production prepare, research handoff offering
+`current_context` and `calendar_busy`). The 4B model read the fixed instruction "schedule_candidates
+when available" as an order and called that tool, which was not offered; pydantic-ai rejected the
+unknown name and the revision ended as `verifier_failed`. The specialist instructions now name only
+the tools the handoff offers, and the failure has its own message.
