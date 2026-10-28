@@ -48,7 +48,7 @@ from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
 from pa.ops.config import RetrievalProfile, Settings
-from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host
+from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host, checks_to_json
 from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
@@ -544,17 +544,17 @@ def _model_rows(i: StatusInputs, compact: bool) -> list[VRow]:
             VRow(
                 Marker.ATTENTION,
                 "Search",
-                "exact words only (meaning search needs a model)",
+                "finds your words only (meaning needs the model)",
                 ("`ollama pull nomic-embed-text`",),
-                detail_compact="exact words only (no meaning search)",
+                detail_compact="finds your words only",
                 area="model",
                 code="search_degraded",
             )
         )
     elif i.hybrid_search:
-        rows.append(VRow(Marker.DONE, "Search", "exact words and meaning", area="model"))
+        rows.append(VRow(Marker.DONE, "Search", "finds your words and their meaning", area="model"))
     else:
-        rows.append(VRow(Marker.DONE, "Search", "exact words", area="model"))
+        rows.append(VRow(Marker.DONE, "Search", "finds your words", area="model"))
     return rows
 
 
@@ -835,6 +835,35 @@ def plain_fix(line: str) -> str:
     return line.replace("`", "")
 
 
+_COMMAND_WORDS = ("ollama ", "john ", "pa ", "uv ")
+
+
+def fix_to_json(line: str) -> dict[str, str | None]:
+    """A fix line as data for a script: the command to run and the words around it, so nobody
+    has to pull a command out of a sentence. A line that is only a command has no note."""
+    command = command_of(line)
+    if command is None:
+        plain = plain_fix(line).strip()
+        if plain.startswith(_COMMAND_WORDS):
+            return {"command": plain, "note": None}
+        return {"command": None, "note": plain or None}
+    rest = _BACKTICKED.sub("", line, count=1)
+    note = " ".join(rest.split()).strip()
+    if note.startswith("(") and note.endswith(")"):
+        note = note[1:-1]
+    return {"command": command, "note": note or None}
+
+
+def doctor_to_json(checks: Sequence[Check]) -> dict[str, object]:
+    """`john doctor --json`: the checks of `checks_to_json`, with each fix split into command and
+    note (`fix_to_json`)."""
+    document = checks_to_json(list(checks))
+    for entry, check in zip(document["checks"], checks, strict=True):  # type: ignore[arg-type]  # a list of dicts
+        lines = [] if check.fix is None else check.fix.split("\n")
+        entry["fix"] = [fix_to_json(line) for line in lines]  # type: ignore[index]  # same dicts
+    return document
+
+
 def status_to_json(view: StatusView) -> dict[str, object]:
     """`john status --json` (schema 1): states, counts and fix commands, no content."""
 
@@ -842,7 +871,7 @@ def status_to_json(view: StatusView) -> dict[str, object]:
         return {
             "area": row.area,
             "code": row.code,
-            "fix": [plain_fix(line) for line in row.fix],
+            "fix": [fix_to_json(line) for line in row.fix],
         }
 
     return {
@@ -1176,7 +1205,14 @@ def _failed(check: Check | None) -> bool:
 def _doctor_detail(check: Check) -> str:
     """The check's own detail with the first letter capitalised for a failure, as in the spec
     ("Not verified for the data folder")."""
-    return safe_text(check.detail)
+    detail = safe_text(check.detail)
+    if check.name == "ollama server" and detail.startswith("not reachable at"):
+        return "The Ollama app is not running."  # not "[Errno 111] Connection refused"
+    prefix = f"{check.name}: "
+    if detail.lower().startswith(prefix):  # the row's label already says it
+        detail = detail[len(prefix) :]
+        detail = detail[:1].upper() + detail[1:]
+    return detail
 
 
 # --- logs -------------------------------------------------------------------------------------
@@ -1205,6 +1241,10 @@ def build_logs_view(entries: Sequence[LogEntry], lines: int) -> LogsView:
     return LogsView(entries=tuple(ordered[-lines:]), total=len(ordered), lines=lines)
 
 
+# The log file's area codes, in words the owner reads: a "job" is a message being checked.
+LOG_AREA_LABELS = {"job": "check"}
+
+
 def activity_entries(records: Sequence[ActivityRecord]) -> list[LogEntry]:
     """Log-file records as entries. The phrase comes from the closed table; a record whose
     (area, code) is not in it is dropped, so no unknown text reaches the screen."""
@@ -1217,7 +1257,10 @@ def activity_entries(records: Sequence[ActivityRecord]) -> list[LogEntry]:
         source = voice.source_name(record.source) if record.source else "A source"
         count = record.count or 0
         phrase = template.format(src=source, n=count).replace("1 new items", "1 new item")
-        out.append(LogEntry(record.at, record.area, marker, phrase, record.ref or ""))
+        ref = "" if record.area == "job" else record.ref or ""  # a work item has no owner name
+        out.append(
+            LogEntry(record.at, LOG_AREA_LABELS.get(record.area, record.area), marker, phrase, ref)
+        )
     return out
 
 
@@ -1275,7 +1318,7 @@ def db_log_entries(store: Store, ctx: TrustedContext, since: datetime) -> list[L
         )
     for row in jobs:
         marker, phrase = voice.JOB_LOG[row["state"]]
-        entries.append(LogEntry(from_text(row["run_at"]), "job", marker, phrase, row["job_id"]))
+        entries.append(LogEntry(from_text(row["run_at"]), "check", marker, phrase, ""))
     return entries
 
 

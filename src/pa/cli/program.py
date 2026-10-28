@@ -268,7 +268,12 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     for sub in (accept, dismiss, done, correct, new, forget, help_):
         owner(sub)
 
-    logs = commands.add_parser("logs", help="recent activity: what ran and what changed")
+    logs = commands.add_parser(
+        "logs",
+        help="recent activity: what ran and what changed",
+        epilog="With --json every entry is one JSON object on its own line (NDJSON), "
+        "and --follow keeps adding lines.",
+    )
     logs.add_argument("--lines", type=int, default=20, help="entries to show (1 to 200)")
     logs.add_argument("--follow", action="store_true", help="keep watching for new entries")
 
@@ -289,6 +294,10 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     if status is not None:
         status.add_argument(
             "--check", action="store_true", help="exit 1 when something needs attention"
+        )
+        status.epilog = (
+            "Exit codes: 0 unless --check is given and something needs attention (then 1). "
+            "Where John AI is not set up, it prints the setup card and exits 1."
         )
     for name in _FLAG_VERBS:
         target = commands.choices.get(name)

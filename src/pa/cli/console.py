@@ -63,7 +63,7 @@ _TOKEN_REJECTED = re.compile(
 class _Section:
     name: str
     title: str
-    number: str  # "2/4" or ""
+    number: str  # "Step 2 of 4:" or ""
     heading_open: bool = False
     rows: int = 0
     held: list[tuple[str, StepState, str]] = field(default_factory=list)  # doctor sub-steps
@@ -243,7 +243,7 @@ class RichConsole:
         the glyph set's mask and the program this run was started as."""
         ui = self._ui
         text = _STARS.sub(lambda m: ui.glyphs.mask * 5 + m.group(1), text)
-        return text.replace("uv run pa ", f"{ui.prefix}{ui.prog} ")
+        return text.replace("uv run pa ", f"{ui.lead}{ui.prog} ")
 
     @staticmethod
     def _body(text: str, *, slash: bool = False) -> Text:
@@ -261,6 +261,8 @@ class RichConsole:
             return []
         if "`" not in text:
             text = _UV.sub(lambda m: "`john" + m.group()[len("uv run pa") :] + "`", text)
+            if self._ui.lead:  # "run `uv run john ...`" would say run twice
+                text = re.sub(r"\brun (`john)", r"\1", text)
         if " ; " not in text:
             return [text[:1].upper() + text[1:]]
         parts = [part.strip() for part in text.removeprefix("run: ").split(" ; ")]
@@ -334,7 +336,7 @@ class RichConsole:
 
     def _number(self, section: str) -> str:
         if section in self._sections:
-            return f"{self._sections.index(section) + 1}/{len(self._sections)}"
+            return f"Step {self._sections.index(section) + 1} of {len(self._sections)}:"
         return ""
 
     def _title(self, section: str) -> str:

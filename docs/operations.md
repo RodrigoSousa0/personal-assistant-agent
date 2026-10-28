@@ -1590,16 +1590,33 @@ opens the session; every other verb is the `pa` verb of the same name.
   the router's own grammar tables and fails when `john` cannot reach one (no verb in
   `pa.cli.program.OWNER_COMMAND_VERBS`, no session command, no sample), so a slice that adds a
   command to the router adds it to the CLI in the same change.
-- **Free text** takes the same path as `pa run`: `pa.cli.ask.CliAsk` uses the quick fixed replies,
-  the hourly cap (`PA_ASK_RATE_PER_HOUR`, in memory per session), owner-fact extraction, the
-  `ASK_*` context sizes, `AskService`, `render_reply` and `PA_TELEGRAM_MINIMAL_REPLIES`, built by
-  `pa.app.cli_ask_deps` from the same `_runtime_parts` wiring. It needs a Telegram pairing (the
-  conversation memory lives on the bot's control connection, which is the only connection
-  `OwnerProfile` accepts); without one a question gets the help text. The answer is composed first
-  and the question and its reply are stored together, so a running `pa run` never finds the
-  question unanswered and never sends its answer to Telegram. The model runs in the `john` process:
-  with `pa run` going at the same time, two processes may use the GPU at once (Ollama queues
-  them); the one-job rule holds per process.
+- **Free text and plain-language actions** take the same path as `pa run`: `pa.cli.ask.CliAsk`
+  uses the quick fixed replies, the hourly cap, `plain_action` (the one function the supervisor
+  also calls for D4.12: the intent role, the cue checks, `NlActions` built with
+  `channel=TrustedChannel.CLI`, so an approval request shows its exact line in the terminal only
+  and never goes to Telegram), owner-fact extraction, the `ASK_*` context sizes, `AskService`,
+  `render_reply` and the minimal-replies switch, built by `pa.app.cli_ask_deps` from the same
+  `_runtime_parts` wiring. It needs a Telegram pairing (the conversation memory lives on the
+  bot's control connection, which is the only connection `OwnerProfile` accepts); without one a
+  question gets the help text.
+- **Compose first, store once.** The answer is composed before anything is stored, and the
+  question and its reply are written together in ONE transaction
+  (`ConversationLog.record_exchange`), so a crash leaves nothing for `pa run` to answer. The one
+  exception is an owner statement of facts, which must cite the stored message: it stores first,
+  and any failure after that gives the question the fixed "unreliable" reply
+  (`CliAsk._settle`). `pa run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
+  `ConversationLog.unanswered(exclude_chats=...)` from `Supervisor._fresh_questions`), so it never
+  answers or sends a terminal question to Telegram.
+- **One process runs the model.** While `pa run` holds the instance lock the terminal answers
+  with a fixed line (ask on Telegram, or stop `john run`) and builds nothing; two `john` sessions
+  share an OS file lock in the data directory (`john-model.instance.lock`), held only around the
+  model call, and the second is told to ask again in a moment. The hourly cap counts the owner's
+  questions from the stored conversation, so Telegram and terminal questions share it; the
+  Telegram poller's own count stays in memory and a restart resets it.
+- **Light start.** `--version`, `--help`, `status`, `tasks`, `why` and `inbox` do not import the
+  model libraries: `pa.ops.paths` holds the paths, `RUN_ACTIVE_MESSAGE` and `InstanceBusy` the
+  entry needs, `pa.cli.lazy_ask` holds the terminal's lazy ask wrapper, and `pa.app` loads the
+  runtime on first use (`tests/unit/test_cli_startup.py` checks it in a subprocess).
 - **Confirmations.** The same steps in both places: `/forget chat` is explained in the chat and
   erased by the exact `/forget chat confirm` line; in the terminal it asks yes or no, and
   `john forget chat --yes` skips the question. Without a terminal and without `--yes` it refuses
@@ -1619,8 +1636,11 @@ opens the session; every other verb is the `pa` verb of the same name.
   in the keyring after a No-by-default question. Without `john run`, `john pairing list` asks
   Telegram itself, and only while unbound or in the replace window, so an owner's own commands are
   never read and confirmed away.
-- **Status without `--db`.** `john status` (and `pa status`) draws the dashboard; with `--db` and
-  `--owner` it prints the old plain text, which now also names the real mode.
+- **Screens without `--db`.** `john status`, `tasks`, `why`, `inbox`, `approve`, `deny` and
+  `reissue` draw the designed screens (the session's own); with `--db` or `--owner` they print
+  the old plain text, which now also names the real mode. `tasks all`/`--all`, `--json` for
+  `tasks`, `why` and `inbox`, and prefixes of an ID work like the session's. `.env` is read from
+  the data directory, then the current folder.
 
 ## Plain-language actions (D4.12)
 

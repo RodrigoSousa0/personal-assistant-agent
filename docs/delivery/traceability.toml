@@ -422,15 +422,25 @@ code = [
     "src/pa/cli/session.py",
     "src/pa/cli/local_channel.py",
     "src/pa/cli/ask.py",
+    "src/pa/cli/lazy_ask.py",
+    "src/pa/cli/parser.py",
     "src/pa/cli/program.py",
     "src/pa/cli/pairing.py",
     "src/pa/cli/main.py",
     "src/pa/channel/pairing_requests.py",
     "src/pa/channel/telegram.py",
     "src/pa/channel/cli.py",
+    "src/pa/channel/plain_action.py",
+    "src/pa/channel/nl_actions.py",
+    "src/pa/channel/inbound.py",
+    "src/pa/memory/conversation.py",
+    "src/pa/agents/ask_text.py",
+    "src/pa/connectors/google_auth.py",
     "src/pa/ops/logging.py",
     "src/pa/ops/doctor.py",
     "src/pa/ops/onboard.py",
+    "src/pa/ops/onboarding.py",
+    "src/pa/ops/paths.py",
     "src/pa/ops/runtime.py",
     "src/pa/app.py",
 ]
@@ -447,16 +457,21 @@ tests = [
     "tests/unit/test_cli_invariants.py",
     "tests/unit/test_cli_doctor_fixes.py",
     "tests/unit/test_john_docs.py",
+    "tests/unit/test_cli_parser.py",
+    "tests/unit/test_cli_startup.py",
+    "tests/unit/test_google_auth.py",
     "tests/integration/test_john_cli.py",
     "tests/integration/test_john_cli_session.py",
     "tests/integration/test_john_entry.py",
     "tests/integration/test_john_onboard.py",
     "tests/integration/test_john_ask.py",
+    "tests/integration/test_john_plain.py",
+    "tests/integration/test_onboard.py",
     "tests/integration/test_command_parity.py",
     "tests/integration/test_pairing_approve.py",
     "tests/integration/test_runtime_logging.py",
 ]
-gap = "clean-machine replay on both environments. John AI command line (slice D11.2), offline with fakes. Part 1: the presentation layer (one theme and render module, the screens of docs/delivery/john-cli-design.md for status, doctor, logs, pairing, the non-interactive setup list, the session banner, help, tasks, why, inbox and approve), the Rich console for the D3.18 Console protocol run against the real guided setup, the session over the same router and handler as Telegram with the owner from the local transport, the content-free rotating log file, a fix per doctor check with JSON, and --db/--owner defaults for the owner verbs. Part 2: the john script and one pa.app entry (program name only changes copy; bare john opens the session or offers setup, bare pa still prints help; status without --db and --owner draws the dashboard under both names, doctor and logs are screens, every other verb is the old handler), john onboard with the Rich console, --flow quickstart|advanced and the google section (client import, consent, connect both sources, each step skipped when done; consent and the account are faked in tests, the real browser flow is not run), the pending-pairing bot side (one fixed reply per chat per 10 minutes, at most 10 replies per 10 minutes, at most 3 pending for 1 hour, groups get a fixed notice, text and names never read or logged, intake open only while unbound or for 10 minutes after pairing list --replace) with TelegramPairingBackend over the file and the keyring (approve binds the numeric ID after a No-by-default question), pairing list asking Telegram itself only while unbound or in the replace window, the supervisor logging start, stop, sync, job and channel-stopped lines and a one-minute heartbeat, john run configuring the log, command parity (LocalOwnerChannel is the one command service: help, /new, /forget chat [confirm], free text through the same quick replies, hourly cap, owner-fact extraction, context sizes, AskService, render_reply and minimal replies as Telegram, with the question and its reply stored together so a running pa run never answers it; test_command_parity.py lists the commands from the router grammar and fails for a command in one channel only), docs. Not done: running the Ask path against a real model (GPU), the browser Google consent, the Windows terminal (spinner animation, readline, legacy console), pa doctor --fix beyond the existing index rebuild, a chat-side /onboard and /doctor (the parity table lists them; the router has no such command yet), /sites and /search verbs (D5.7 and D5.8 are not on this branch; the parity test fails for them when the router learns them). Limits: the CLI hourly question cap is per session, not shared with the supervisor's; john and pa run may both use the GPU at once; free text needs a Telegram pairing; a question whose owner facts were extracted but not recorded is stored before its answer is composed. The UX review of part 1 at 80 and 60 columns was done and its must-fix and should-fix items are fixed (UX fix round); the review of part 2 and a second look at the live terminal behaviour are owed"
+gap = "clean-machine replay on both environments. John AI command line (slice D11.2), offline with fakes. Part 1: the presentation layer (one theme and render module, the screens of docs/delivery/john-cli-design.md for status, doctor, logs, pairing, the non-interactive setup list, the session banner, help, tasks, why, inbox and approve), the Rich console for the D3.18 Console protocol run against the real guided setup, the session over the same router and handler as Telegram with the owner from the local transport, the content-free rotating log file, a fix per doctor check with JSON, and --db/--owner defaults for the owner verbs. Part 2: the john script and one pa.app entry (program name only changes copy; bare john opens the session or offers setup, bare pa still prints help; status without --db and --owner draws the dashboard under both names, doctor and logs are screens, every other verb is the old handler), john onboard with the Rich console, --flow quickstart|advanced and the google section (client import, consent, connect both sources, each step skipped when done; consent and the account are faked in tests, the real browser flow is not run), the pending-pairing bot side (one fixed reply per chat per 10 minutes, at most 10 replies per 10 minutes, at most 3 pending for 1 hour, groups get a fixed notice, text and names never read or logged, intake open only while unbound or for 10 minutes after pairing list --replace) with TelegramPairingBackend over the file and the keyring (approve binds the numeric ID after a No-by-default question), pairing list asking Telegram itself only while unbound or in the replace window, the supervisor logging start, stop, sync, job and channel-stopped lines and a two-minute heartbeat, john run configuring the log, command parity (LocalOwnerChannel is the one command service: help, /new, /forget chat [confirm], free text through the same quick replies, hourly cap, owner-fact extraction, context sizes, AskService, render_reply and minimal replies as Telegram, with the question and its reply stored together so a running pa run never answers it; test_command_parity.py lists the commands from the router grammar and fails for a command in one channel only), docs. Not done: running the Ask path against a real model (GPU), the browser Google consent, the Windows terminal (spinner animation, readline, legacy console), pa doctor --fix beyond the existing index rebuild, a chat-side /onboard and /doctor (the parity table lists them; the router has no such command yet), /sites and /search verbs (D5.7 and D5.8 are not on this branch; the parity test fails for them when the router learns them). Limits: the terminal's hourly question cap counts the stored questions of both channels, but the Telegram poller keeps its own count in memory (a restart resets it); while pa run is up the terminal builds no model and answers with a fixed line, and two terminals share a model lock; free text needs a Telegram pairing; a question whose owner facts were extracted is stored before its answer is composed (the one path that cannot be a single transaction), and any failure after that gives it the fixed unreliable reply. The UX review of part 1 at 80 and 60 columns was done and its must-fix and should-fix items are fixed (UX fix round); the review of part 2 and a second look at the live terminal behaviour are owed"
 
 [tasks."D11.3"]
 status = "later"
@@ -468,4 +483,4 @@ gap = "report"
 
 [tasks."D11.5"]
 status = "later"
-gap = "final demo and defence check"
+gap = "final demo and defence check. Fix round (after the security and UX reviews): D4.12 plain-language requests run from the terminal through the shared plain_action (NlActions with channel=CLI), /done is a verb, the product is named John AI everywhere, a terminal question is stored with its reply in one transaction and is never answered by pa run, pairing never shows codes and is refused while pa run is up, approve by ID needs a terminal and the last four characters of the code, history and log files are owner-only, the Google client file is read at most 64 KB; tasks, why, inbox, approve, deny and reissue are the designed screens (tasks all, --json), an unknown or incomplete command is one plain sentence with exit 2, john --help is the session help in the shell with the exit codes, the quickstart flow is Telegram only (the model check and Google are advanced), demo is accepted as a mode, .env is read from the data directory and the current folder, John AI starts without importing the model libraries, and the heartbeat is every two minutes to fit D4.12's idle budget. Not done in the fix round: a live pty run of the first-run prompt (the interrupt paths are tested with a scripted reader), the Windows terminal, and the Telegram-side wording 'Obligation not found' of the shared command handler (the CLI rewords it)"

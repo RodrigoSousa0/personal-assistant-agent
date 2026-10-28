@@ -1275,7 +1275,7 @@ Colour (80 columns; tags name the style role):
   [id]Ab3dE9[/]  [id]•••••1157[/]  12 min ago  in 48 min
 
 Approve one only if it is your own account: [cmd]john pairing approve K7Q2M9[/]
-[muted]Requests you do not recognise expire on their own after 1 hour.[/]
+[muted]Other requests expire on their own after 1 hour.[/]
 
 [accent]$[/] [typed]john pairing approve K7Q2M9[/]
 Bind [id]•••••4821[/] as the owner of [id]@john_example_bot[/]?
@@ -1294,7 +1294,7 @@ Pairing requests · private chats with @john_example_bot
   Ab3dE9  •••••1157  12 min ago  in 48 min
 
 Approve one only if it is your own account: john pairing approve K7Q2M9
-Requests you do not recognise expire on their own after 1 hour.
+Other requests expire on their own after 1 hour.
 
 $ john pairing approve K7Q2M9
 Bind •••••4821 as the owner of @john_example_bot?

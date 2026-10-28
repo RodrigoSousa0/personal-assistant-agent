@@ -6,7 +6,7 @@ Runtime
   + John AI            running, last tick 12 s ago
 Model
   + pa-qwen3.5-4b:8k   loaded, context 8192
-  + Search             exact words and meaning
+  + Search             finds your words and their meaning
 Sources
   + Gmail              last read 6 min ago
   + Google Calendar    last read 6 min ago

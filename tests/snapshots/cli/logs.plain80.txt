@@ -3,7 +3,7 @@ Recent activity · newest last · times Europe/Brussels
   Time      Area    What                               Ref
   14:12:40  run     ✓ started
   14:13:02  sync    ✓ Gmail: 3 new items
-  14:13:04  job     ✓ triage finished                  job_8c1f2a
+  14:13:04  check   ✓ checked a message for tasks
   14:13:05  task    ! proposed task created            obl_a41b77
   14:18:30  sync    ✓ Google Calendar: no changes
   14:24:11  action  ! waiting for approval             act_5d19e0

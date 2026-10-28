@@ -562,7 +562,8 @@ def test_logs_show_activity_with_ids_and_no_content(
 
     time.sleep(0.3)  # the queued writer drains on stop; a short wait keeps the read honest
     code, out = call(rig, monkeypatch, "logs")
-    assert code == 0 and "Gmail" in out and "job_ab12cd" in out
+    assert code == 0 and "Gmail" in out and "checked a message for tasks" in out
+    assert "job_" not in out and "triage" not in out  # a work item has no owner-facing name
     for planted in (TITLE, BODY):
         assert planted not in out
     code, out = call(rig, monkeypatch, "logs", "--json", "--lines", "5")

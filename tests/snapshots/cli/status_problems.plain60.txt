@@ -7,7 +7,7 @@ Runtime
       → john run
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
-  ! Search             exact words only (no meaning search)
+  ! Search             finds your words only
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests

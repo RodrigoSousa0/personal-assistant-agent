@@ -78,6 +78,17 @@ def test_doctor_exit_code_follows_failures_not_warnings() -> None:
     assert run_doctor(ui, checks(Status.OK), **kwargs) == 0
 
 
+def test_doctor_says_fix_it_for_one_problem_and_the_first_one_for_several() -> None:
+    kwargs = {"load": False, "mode": "personal", "ollama_url": "http://127.0.0.1:11434"}
+    ui, buffer = make_ui()
+    run_doctor(ui, checks(Status.FAIL), **kwargs)
+    assert "1 problem." in buffer.getvalue() and "Fix it, then run" in buffer.getvalue()
+    two = [*checks(Status.FAIL), Check("sqlite", Status.FAIL, "old")]
+    ui, buffer = make_ui()
+    run_doctor(ui, two, **kwargs)
+    assert "2 problems." in buffer.getvalue() and "Fix the first one, then" in buffer.getvalue()
+
+
 def test_doctor_json_numbers_the_issues_and_carries_the_fix() -> None:
     ui, buffer = make_ui()
     written, out = sink()
@@ -94,7 +105,8 @@ def test_doctor_json_numbers_the_issues_and_carries_the_fix() -> None:
     assert code == 1 and buffer.getvalue() == ""
     assert document["ok"] is False and document["problems"] == 1
     storage = next(c for c in document["checks"] if c["name"] == "storage")
-    assert storage["number"] == 1 and storage["fix"] and "`" not in storage["fix"][0]
+    assert storage["number"] == 1 and storage["fix"] and "`" not in json.dumps(storage["fix"])
+    assert set(storage["fix"][0]) == {"command", "note"}  # P6: a command and its words, apart
     python = next(c for c in document["checks"] if c["name"] == "python")
     assert python["number"] is None and python["fix"] == []
 
@@ -272,9 +284,9 @@ def status_through(env: dict[str, str], flags: Flags | None = None) -> str:
     return stream.getvalue()
 
 
-def test_no_color_on_a_terminal_keeps_bold_and_dim_but_no_colour() -> None:
+def test_no_color_on_a_terminal_keeps_bold_but_no_colour_and_no_dim() -> None:
     out = status_through({"NO_COLOR": "1", "TERM": "xterm"})
-    assert "\x1b[1m" in out and "\x1b[2m" in out
+    assert "\x1b[1m" in out and "\x1b[2m" not in out  # bold stays, nothing is dimmed
     assert not re.search(r"\x1b\[(3[0-7]|9[0-7]|1;3[0-7])m", out)
     assert "✓" in out  # Unicode glyphs stay on a capable terminal
 

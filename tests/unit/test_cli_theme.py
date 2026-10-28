@@ -124,12 +124,13 @@ def test_a_terminal_with_colour_uses_the_palette() -> None:
     assert f"{ESC}[1m" in out and f"{ESC}[2m" in out  # bold and dim
 
 
-def test_no_color_keeps_bold_and_dim_and_drops_every_colour() -> None:
+def test_no_color_keeps_bold_drops_every_colour_and_never_dims() -> None:
     stream = FakeStream(tty=True)
     console = build_console(detect_profile(stream, {"COLUMNS": "80", "NO_COLOR": "1"}), stream)
     console.print(styled(), soft_wrap=True)
     out = stream.getvalue()
-    assert f"{ESC}[1m" in out and f"{ESC}[2m" in out
+    assert f"{ESC}[1m" in out
+    assert f"{ESC}[2m" not in out  # P5: muted text is plain, so nothing is made faint
     assert not re.search(rf"{ESC}\[(3[0-7]|9[0-7])m", out)  # no colour sequence
 
 

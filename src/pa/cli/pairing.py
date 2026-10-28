@@ -115,10 +115,10 @@ def pairing_list(
     ]
     ui.table([Column("Telegram"), Column("Asked"), Column("Expires")], table)
     ui.blank()
-    ui.para("Approve only your own request: the one you sent a moment ago (see Asked).")
+    ui.para("Approve only your own request, the one you just sent.")
     ui.para("Type the code the bot sent to your own Telegram.")
     ui.line(ui.copy_line("To approve it: `john pairing approve` and then the code"))
-    ui.para("Requests you do not recognise expire on their own after 1 hour.", muted=True)
+    ui.para("Other requests expire on their own after 1 hour.", muted=True)
     return 0, rows
 
 

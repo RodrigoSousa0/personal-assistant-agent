@@ -157,7 +157,7 @@ def at(hour: int, minute: int, second: int) -> datetime:
 LOG_ENTRIES = [
     LogEntry(at(14, 12, 40), "run", Marker.DONE, "started"),
     LogEntry(at(14, 13, 2), "sync", Marker.DONE, "Gmail: 3 new items"),
-    LogEntry(at(14, 13, 4), "job", Marker.DONE, "triage finished", "job_8c1f2a"),
+    LogEntry(at(14, 13, 4), "check", Marker.DONE, "checked a message for tasks"),
     LogEntry(at(14, 13, 5), "task", Marker.ATTENTION, "proposed task created", "obl_a41b77"),
     LogEntry(at(14, 18, 30), "sync", Marker.DONE, "Google Calendar: no changes"),
     LogEntry(at(14, 24, 11), "action", Marker.ATTENTION, "waiting for approval", "act_5d19e0"),
@@ -172,7 +172,7 @@ Recent activity · newest last · times Europe/Brussels
   Time      Area    What                               Ref
   14:12:40  run     ✓ started
   14:13:02  sync    ✓ Gmail: 3 new items
-  14:13:04  job     ✓ triage finished                  job_8c1f2a
+  14:13:04  check   ✓ checked a message for tasks
   14:13:05  task    ! proposed task created            obl_a41b77
   14:18:30  sync    ✓ Google Calendar: no changes
   14:24:11  action  ! waiting for approval             act_5d19e0
@@ -367,7 +367,7 @@ def test_tasks_variants_empty_hidden_more_and_only_proposed() -> None:
         open=(task("obl_3f2a9c", "active", DUE_DEC, ""),), proposed=(), titles_hidden=True
     )
     out = draw_tasks(hidden)
-    assert "hidden" in out and "Titles are hidden by PA_TELEGRAM_MINIMAL_REPLIES." in out
+    assert "hidden" in out and "Titles are hidden because minimal replies are on." in out
     more = draw_tasks(tasks_view(more_open=3))
     assert "+3 more. /tasks all lists every task." in more
     assert "+3 more. john tasks --all lists every task." in draw_tasks(

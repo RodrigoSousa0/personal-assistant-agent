@@ -1,4 +1,4 @@
-4/4 Telegram
+Step 4 of 4: Telegram
   Open this link in Telegram, then press Start:
   ╭─ Pair your Telegram account ───────────────────────────────╮
   │ https://t.me/john_example_bot?start=K7Q2M9XD               │

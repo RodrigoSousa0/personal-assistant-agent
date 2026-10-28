@@ -208,7 +208,7 @@ def test_minimal_replies_hide_titles_in_tasks_and_why(db: World, tmp_path: Path)
     )
     _, out, _ = converse(db, tmp_path, "/tasks", f"/why {oid}", "/quit", minimal=True)
     assert "Secret title text" not in out and "Call Sam" not in out
-    assert "hidden" in out and "Titles are hidden by PA_TELEGRAM_MINIMAL_REPLIES." in out
+    assert "hidden" in out and "Titles are hidden because minimal replies are on." in out
     _, shown, _ = converse(db, tmp_path, "/tasks", f"/why {oid}", "/quit")
     assert "Secret title text" in shown and "Call Sam" in shown
 

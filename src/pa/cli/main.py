@@ -28,12 +28,13 @@ from pa.cli.views import (
     build_logs_view,
     build_sections_view,
     build_status_view,
+    doctor_to_json,
     sections_to_json,
     status_to_json,
 )
 from pa.cli.voice import ERROR_COPY
 from pa.core.results import PaError
-from pa.ops.doctor import Check, checks_to_json
+from pa.ops.doctor import Check
 
 __all__ = [
     "EXIT_INTERRUPTED",
@@ -152,7 +153,7 @@ def run_doctor(
     """`john doctor`: the checks as a list with the fix under each failure. Exit 1 when any
     check failed; warnings are listed but do not fail."""
     if as_json:
-        _emit_json(checks_to_json(list(checks)), out)
+        _emit_json(doctor_to_json(checks), out)
     else:
         screens.draw_doctor(
             ui, build_doctor_view(checks, load=load, mode=mode), ollama_url=ollama_url

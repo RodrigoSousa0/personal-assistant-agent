@@ -53,8 +53,9 @@ def test_a_section_with_one_result_is_one_line_and_a_resumed_one_says_already_do
     c.step("doctor", StepState.DONE, "environment and storage checks pass")
     c.step("settings", StepState.ALREADY, "personal mode, owner_demo")
     assert buffer.getvalue().splitlines() == [
-        "✓ 2/4 Checks     Python, time zones, SQLite, secrets and storage are fine",
-        "✓ 1/4 Settings   already done  personal mode, owner_demo",
+        "✓ Step 2 of 4: Checks     Python, time zones, SQLite, secrets and storage are",
+        "                          fine",
+        "✓ Step 1 of 4: Settings   already done  personal mode, owner_demo",
     ]
 
 
@@ -65,7 +66,7 @@ def test_a_failing_check_opens_the_section_and_shows_every_row() -> None:
     c.step("doctor: storage", StepState.FAILED, "not verified")
     c.step("doctor", StepState.FAILED, "storage: not verified")
     out = buffer.getvalue()
-    assert out.startswith("2/4 Checks\n")
+    assert out.startswith("Step 2 of 4: Checks\n")
     assert "  ✓ Python" in out and "  ✗ Disk encryption" in out
     assert "✗ Stopped at Checks. Storage: not verified." in out
 
@@ -82,7 +83,7 @@ def test_a_section_with_a_question_gets_a_heading_and_a_result_row() -> None:
         "settings", StepState.DONE, "Wrote .env with PA_MODE=personal and PA_RUN_OWNER=owner_demo"
     )
     assert buffer.getvalue().splitlines() == [
-        "1/4 Settings",
+        "Step 1 of 4: Settings",
         "  ✓ Settings file  Wrote .env with PA_MODE=personal and PA_RUN_OWNER=owner_demo",
     ]
     assert terminal.prompts == [
@@ -133,7 +134,7 @@ def test_confirm_defaults_asks_again_on_nonsense_and_names_the_default() -> None
 
 
 BOT_TOKEN_80 = """\
-4/4 Telegram
+Step 4 of 4: Telegram
   In Telegram, message @BotFather.
   ✗ Bot token      Telegram rejected that token. It was revoked or mistyped.
       → Copy it again from @BotFather (/mybots, API Token). Try 2 of 3.
@@ -310,7 +311,7 @@ def test_a_slow_step_shows_the_spinner_and_the_result_removes_it() -> None:
     fired[0]()  # type: ignore[operator]  # the 300 ms timer fires
     c.step("instance", StepState.DONE, "Database created")
     assert log[0] == "start Creating your database" and log[-1] == "stop"
-    assert buffer.getvalue() == "✓ 3/4 Your data  Database created\n"
+    assert buffer.getvalue() == "✓ Step 3 of 4: Your data  Database created\n"
     c.close()
 
 
@@ -445,5 +446,5 @@ def test_a_one_line_section_wraps_under_its_result_not_under_the_marker() -> Non
     c, buffer, _ = console("plain60")
     c.step("doctor", StepState.DONE, "x")
     lines = buffer.getvalue().splitlines()
-    assert lines[0].startswith("✓ 2/4 Checks     Python, time zones, SQLite, secrets and")
-    assert lines[1] == "                 storage are fine"
+    assert lines[0].startswith("✓ Step 2 of 4: Checks     Python, time zones, SQLite,")
+    assert lines[1] == "                          secrets and storage are fine"

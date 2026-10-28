@@ -244,7 +244,10 @@ def detect_profile(
 
 
 def theme_for(profile: Profile) -> Theme:
-    return THEME_LEGACY if profile.legacy else THEME
+    """Muted text is `dim` only where colour is on. Under `NO_COLOR` or a console without colour
+    it is plain: dim is decoration, and a person who asked for no styling must still be able to
+    read every line, which some terminals make faint to the point of unreadable."""
+    return THEME_LEGACY if profile.legacy or not profile.color else THEME
 
 
 def _force_terminal(profile: Profile, emits_ansi: bool) -> bool | None:
@@ -266,7 +269,7 @@ def build_console(profile: Profile, file: TextIO | None = None) -> Console:
         soft_wrap=True,
         width=profile.width,
         legacy_windows=profile.legacy,
-        # `no_color` strips the hues and keeps bold and dim, which are not colour (NO_COLOR).
+        # `no_color` strips the hues and keeps bold; muted text is plain then (`theme_for`).
         color_system="standard" if emits_ansi else None,
         no_color=not profile.color,
         force_terminal=True

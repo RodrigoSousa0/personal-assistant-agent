@@ -346,14 +346,23 @@ _SLASH_COMMAND = re.compile(rf"`/({_OWNER_VERBS})((?: [^`]*)?)`")
 _SHELL_COMMAND = re.compile(rf"`john ({_OWNER_VERBS})((?: [^`]*)?)`")
 
 
-def command_prefix(program: str, env: dict[str, str] | None = None) -> str:
-    """`uv run ` in front of a command hint only when the program is not on the PATH, so the hint
-    can be pasted as it is. `JOHN_CMD_PREFIX` (even empty) overrides, for tests and wrappers."""
+def command_prefix(
+    program: str, env: dict[str, str] | None = None, argv0: str | None = None
+) -> str:
+    """`uv run ` in front of a command hint only when the program was not started as an installed
+    script and is not on the PATH, so the hint can be pasted as it is. `JOHN_CMD_PREFIX` (even
+    empty) overrides, for tests and wrappers. `argv0` is how this process was started (the
+    default is `sys.argv[0]`): `bin/john` or `john.exe` is the installed script, whereas
+    `python -m pa` or `uv run` reaches it through a module."""
     import os
+    import sys
 
     source = os.environ if env is None else env
     if "JOHN_CMD_PREFIX" in source:
         return source["JOHN_CMD_PREFIX"]
+    started = (sys.argv[0] if argv0 is None else argv0).replace("\\", "/").rsplit("/", 1)[-1]
+    if started.lower().split(".", 1)[0] == program and started != "__main__.py":
+        return ""  # the owner typed `john` themselves, so it is on their PATH
     return "" if shutil.which(program) else "uv run "
 
 
@@ -536,9 +545,15 @@ class Ui:
         for index, piece in enumerate(wrapped):
             self._emit(t(" " * (indent if index == 0 else hang), piece))
 
+    @property
+    def lead(self) -> str:
+        """What goes before a program name in a hint: nothing inside the session, where the
+        owner is already in `john`; else the `uv run ` prefix when one is needed."""
+        return "" if self.in_session else self.prefix
+
     def cmd(self, *words: str) -> Text:
         """A command the owner can paste: `john onboard telegram`, `uv run ` first when needed."""
-        return t((self.prefix + " ".join((self.prog, *words)), Role.CMD))
+        return t((self.lead + " ".join((self.prog, *words)), Role.CMD))
 
     def slash(self, *words: str) -> Text:
         """A session command: `/tasks`."""
@@ -570,7 +585,7 @@ class Ui:
             text = text.replace("`/tasks all`", "`john tasks --all`")
             text = _SLASH_COMMAND.sub(lambda m: f"`john {m.group(1)}{m.group(2)}`", text)
         return re.sub(
-            r"`john( [^`]*)?`", lambda m: f"`{self.prefix}{self.prog}{m.group(1) or ''}`", text
+            r"`john( [^`]*)?`", lambda m: f"`{self.lead}{self.prog}{m.group(1) or ''}`", text
         )
 
     def copy_line(self, text: str) -> Text:

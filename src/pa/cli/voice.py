@@ -576,8 +576,8 @@ TASK_LOG: dict[str, tuple[Marker, str]] = {
     "cancelled": (Marker.SKIPPED, "task dropped"),
 }
 JOB_LOG: dict[str, tuple[Marker, str]] = {
-    "succeeded": (Marker.DONE, "triage finished"),
-    "failed": (Marker.FAILED, "triage failed"),
+    "succeeded": (Marker.DONE, "checked a message for tasks"),
+    "failed": (Marker.FAILED, "could not check a message"),
 }
 # (area, code) -> (marker, phrase). `{src}` is a source name from `SOURCE_NAMES`, `{n}` a count.
 ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
@@ -590,8 +590,8 @@ ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
     ("sync", "synced"): (Marker.DONE, "{src}: {n} new items"),
     ("sync", "no_changes"): (Marker.DONE, "{src}: no changes"),
     ("sync", "failed"): (Marker.FAILED, "{src}: read failed"),
-    ("job", "finished"): (Marker.DONE, "triage finished"),
-    ("job", "failed"): (Marker.FAILED, "triage failed"),
+    ("job", "finished"): (Marker.DONE, "checked a message for tasks"),
+    ("job", "failed"): (Marker.FAILED, "could not check a message"),
     ("task", "proposed"): (Marker.ATTENTION, PROPOSED + " task created"),
     ("task", "created"): (Marker.DONE, "task created"),
     ("action", "awaiting_approval"): (Marker.ATTENTION, "waiting for approval"),

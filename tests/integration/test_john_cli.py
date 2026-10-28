@@ -85,9 +85,12 @@ class ScriptedRich(RichConsole):
         return [s for n, s, _ in self.steps if n == name]
 
 
-def rich_world(tmp_path: Path, **kw: object) -> tuple[World, ScriptedRich]:
+def rich_world(
+    tmp_path: Path, extra_answers: list[str] | None = None, **kw: object
+) -> tuple[World, ScriptedRich]:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN], **kw)  # type: ignore[arg-type]
+    answers = ["owner_alice", "personal", *(extra_answers or [])]
+    console = ScriptedRich(answers=answers, secrets=[TOKEN], **kw)  # type: ignore[arg-type]
     world.console = console  # type: ignore[assignment]  # duck-typed: the world reads .code()
     return world, console
 
@@ -107,7 +110,7 @@ def test_the_full_guided_run_completes_every_section_with_the_rich_console(
     assert "Pair your Telegram account" in text
     assert f"https://t.me/{USERNAME}?start={console.code()}" in text
     assert TOKEN not in text
-    assert "4/4 Telegram" in text or "Telegram" in text
+    assert "Step 4 of 4: Telegram" in text
     assert console.states("telegram: connection") == [StepState.DONE]
     assert console.countdowns
 
@@ -297,8 +300,8 @@ def test_the_summary_is_data_with_real_values_and_the_account_masked(tmp_path: P
 
 
 def test_live_sections_say_they_were_checked_now_not_already_done(tmp_path: Path) -> None:
-    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
-    assert world.run() == 0
+    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal", ""], secrets=[TOKEN])
+    assert world.run(flow="advanced") == 0  # S9: the model check is part of the advanced flow
     assert console.states("doctor") == [StepState.DONE]  # it asked the machine just now
     assert console.states("model") == [StepState.DONE]
     assert console.states("settings") == [StepState.START, StepState.DONE]
@@ -318,10 +321,12 @@ def test_default_output_shows_no_connection_id_and_no_numeric_account(tmp_path: 
 
 
 def test_a_fresh_run_says_checked_now_for_checks_and_the_model(tmp_path: Path) -> None:
-    world, console = rich_world(tmp_path)
-    assert world.run() == 0
+    world, console = rich_world(tmp_path, extra_answers=[""])  # no Google client file
+    assert world.run(flow="advanced") == 0
     lines = console.text.splitlines()
-    assert any(line.startswith("✓ 2/4 Checks ") and "already" not in line for line in lines)
+    assert any(
+        line.startswith("✓ Step 2 of 4: Checks ") and "already" not in line for line in lines
+    )
     assert any(line.startswith("✓ Model ") and "already" not in line for line in lines)
 
 
@@ -342,10 +347,10 @@ def test_the_third_rejected_token_stops_with_the_spec_block(tmp_path: Path) -> N
 
 def test_ollama_down_is_said_once_and_the_summary_says_what_to_do(tmp_path: Path) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_demo", "personal", "skip"], secrets=[TOKEN])
+    console = ScriptedRich(answers=["owner_demo", "personal", "skip", ""], secrets=[TOKEN])
     world.console = console  # type: ignore[assignment]
     world.ollama = "down"
-    assert world.run() == 0
+    assert world.run(flow="advanced") == 0
     text = console.text
     assert text.count("Ollama is not") == 1  # the question is the prompt; the row says it once
     assert "○ Model      Ollama is not reachable\n" in text
@@ -355,10 +360,10 @@ def test_ollama_down_is_said_once_and_the_summary_says_what_to_do(tmp_path: Path
 
 def test_a_missing_model_lists_the_commands_with_the_real_model_name(tmp_path: Path) -> None:
     world = make_world(tmp_path)
-    console = ScriptedRich(answers=["owner_demo", "personal"], secrets=[TOKEN])
+    console = ScriptedRich(answers=["owner_demo", "personal", ""], secrets=[TOKEN])
     world.console = console  # type: ignore[assignment]
     world.ollama = "no_model"
-    assert world.run() == 0
+    assert world.run(flow="advanced") == 0
     text = console.text
     assert "○ Model      pa-qwen3.5-4b:8k is not installed" in text
     assert "→ ollama pull qwen3.5:4b" in text

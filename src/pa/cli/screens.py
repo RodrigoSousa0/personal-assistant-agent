@@ -256,7 +256,7 @@ def draw_tasks(ui: Ui, view: TasksView) -> None:
             )
     if view.titles_hidden:
         ui.blank()
-        ui.para("Titles are hidden by PA_TELEGRAM_MINIMAL_REPLIES.", indent=2, muted=True)
+        ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
 
 
 def _task_list(
@@ -334,7 +334,7 @@ def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
     if ui.verbose:
         ui.para(f"(state {view.state}, revision {view.revision})", indent=2, muted=True)
     if view.titles_hidden:
-        ui.para("Titles are hidden by PA_TELEGRAM_MINIMAL_REPLIES.", indent=2, muted=True)
+        ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
 
 
 def draw_inbox(ui: Ui, view: InboxView) -> None:
@@ -379,7 +379,7 @@ def draw_approve_card(
             ),
             t(preview)
             if preview
-            else t(("Preview hidden by PA_TELEGRAM_MINIMAL_REPLIES.", Role.MUTED)),
+            else t(("Preview hidden because minimal replies are on.", Role.MUTED)),
         ],
         title="Approve this action?",
     )
@@ -501,7 +501,10 @@ def draw_doctor(ui: Ui, view: DoctorView, *, ollama_url: str) -> None:
         ui.verdict(
             Marker.FAILED,
             plural(view.problems, "problem") + ".",
-            ui.copy_line("Fix the first one, then run `john doctor` again."),
+            ui.copy_line(
+                ("Fix it" if view.problems == 1 else "Fix the first one")
+                + ", then run `john doctor` again."
+            ),
         )
     else:
         ui.verdict(Marker.DONE, "Everything checks out.")
@@ -645,7 +648,7 @@ def draw_not_set_up(ui: Ui, searched: Sequence[str] = ()) -> None:
     if searched:
         ui.blank()
         where = " and ".join(searched)
-        ui.para(f"Looked for .env in {where}.", indent=2, muted=True)
+        ui.para(f"Looked for .env in {where}.", indent=2)  # the owner needs this one
 
 
 def draw_stopped(ui: Ui, done: Sequence[str], resume: str | None) -> None:

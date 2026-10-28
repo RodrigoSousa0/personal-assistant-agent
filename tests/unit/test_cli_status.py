@@ -23,6 +23,7 @@ from pa.cli.views import (
     StatusInputs,
     TelegramInfo,
     build_status_view,
+    fix_to_json,
     status_to_json,
 )
 from pa.ops.run_status import RuntimeView
@@ -46,7 +47,7 @@ Runtime
   ✓ John AI            running, last tick 12 s ago
 Model
   ✓ pa-qwen3.5-4b:8k   loaded, context 8192
-  ✓ Search             exact words and meaning
+  ✓ Search             finds your words and their meaning
 Sources
   ✓ Gmail              last read 6 min ago
   ✓ Google Calendar    last read 6 min ago
@@ -69,7 +70,7 @@ Runtime
       → john run  (keep that window open)
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
-  ! Search             exact words only (meaning search needs a model)
+  ! Search             finds your words only (meaning needs the model)
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests (3 tries in a row)
@@ -94,7 +95,7 @@ Runtime
       → john run
 Model
   ✓ pa-qwen3.5-4b:8k   installed, loads when needed
-  ! Search             exact words only (no meaning search)
+  ! Search             finds your words only
       → ollama pull nomic-embed-text
 Sources
   ! Gmail              Google is limiting requests
@@ -247,6 +248,21 @@ def test_status_json_has_a_schema_and_no_content() -> None:
     text = json.dumps(data)
     assert "4821" not in text and "owner_demo" in text  # the owner name is not content
     assert "run" in text
+    # P6: a fix is a command and a note, never a sentence with a command buried in it.
+    not_running = next(p for p in data["problems"] if p["code"] == "not_running")  # type: ignore[index, union-attr]
+    assert not_running["fix"] == [{"command": "john run", "note": "keep that window open"}]
+    assert fix_to_json("Check the result yourself, then run `john why obl_3f2a9c`") == {
+        "command": "john why obl_3f2a9c",
+        "note": "Check the result yourself, then run",
+    }
+    assert fix_to_json("Nothing to do: John AI retries on its own.") == {
+        "command": None,
+        "note": "Nothing to do: John AI retries on its own.",
+    }
+    assert fix_to_json("ollama create pa:8k -f models/Modelfile") == {
+        "command": "ollama create pa:8k -f models/Modelfile",
+        "note": None,
+    }
 
 
 def test_verbose_adds_internal_names_only_there() -> None:
