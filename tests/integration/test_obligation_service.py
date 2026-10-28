@@ -452,6 +452,98 @@ def test_a_cancel_with_the_same_key_cancels_it_and_every_pending_or_leased_remin
     assert reminders(store, JobState.LEASED) == ()
 
 
+def far_cmd(window_id: str, days: int, *, state: ObligationState = ObligationState.ACTIVE) -> Any:
+    """An upsert whose due is a certain day `days` after T0 (a flight booked weeks ahead)."""
+    day = (T0 + timedelta(days=days)).date()
+    return cmd(window_id, when="voo de natal", state=state).model_copy(
+        update={"due": TimeWindow(start_day=day, zone="Europe/Brussels", uncertain=False)}
+    )
+
+
+def test_a_certain_due_40_days_away_gets_the_due_day_reminder_and_a_heads_up_7_days_before(
+    store: Store, service: ObligationService
+) -> None:
+    add_window(store, "win_1")
+    result = service.create_or_link(ctx(), far_cmd("win_1", 40))
+    assert result.obligation_id is not None
+
+    # T0 is 24 Oct 2026; 40 days on is 3 Dec. The heads-up is 26 Nov 08:00 CET (07:00Z).
+    pending = sorted(reminders(store, JobState.PENDING), key=lambda j: j.run_at)
+    assert [j.run_at for j in pending] == [
+        datetime(2026, 11, 26, 7, 0, tzinfo=UTC),
+        datetime(2026, 12, 3, 7, 0, tzinfo=UTC),
+    ]
+    assert pending[1].run_at - pending[0].run_at == timedelta(days=7)
+    assert {(j.obligation_id, j.obligation_revision) for j in pending} == {
+        (result.obligation_id, 1)
+    }
+    assert len({j.dedupe_key for j in pending}) == 2
+
+
+def test_a_certain_due_10_days_away_gets_only_the_due_day_reminder(
+    store: Store, service: ObligationService
+) -> None:
+    add_window(store, "win_1")
+    service.create_or_link(ctx(), far_cmd("win_1", 10))
+
+    (only,) = reminders(store)
+    assert only.run_at == datetime(2026, 11, 3, 7, 0, tzinfo=UTC)
+
+
+def test_an_uncertain_due_far_away_gets_no_heads_up(
+    store: Store, service: ObligationService
+) -> None:
+    add_window(store, "win_1")
+    far = far_cmd("win_1", 90)
+    uncertain = far.model_copy(update={"due": far.due.model_copy(update={"uncertain": True})})
+    service.create_or_link(ctx(), uncertain)
+
+    assert len(reminders(store)) == 1
+
+
+def test_accepting_a_proposed_far_due_derives_both_reminders_and_a_cancel_removes_both(
+    store: Store, service: ObligationService
+) -> None:
+    add_window(store, "win_1")
+    created = service.create_or_link(ctx(), far_cmd("win_1", 40, state=ObligationState.PROPOSED))
+    assert created.obligation_id is not None
+    assert reminders(store) == ()
+
+    service.decide_proposed(
+        ctx(), created.obligation_id, accept=True, expected_revision=1, now=T0 + timedelta(hours=1)
+    )
+    assert len(reminders(store, JobState.PENDING)) == 2
+
+    add_window(store, "win_2")
+    cancel = far_cmd("win_2", 40).model_copy(
+        update={"intent": LinkIntent.CANCEL, "requested_at": T0 + timedelta(hours=2)}
+    )
+    service.create_or_link(ctx(), cancel)
+
+    jobs = reminders(store)
+    assert len(jobs) == 2 and all(j.state is JobState.CANCELLED for j in jobs)
+
+
+def test_a_new_revision_replaces_both_reminders_with_two_for_the_new_revision(
+    store: Store, service: ObligationService
+) -> None:
+    add_window(store, "win_1")
+    first = service.create_or_link(ctx(), far_cmd("win_1", 40))
+    add_window(store, "win_2")
+    moved = service.create_or_link(
+        ctx(),
+        far_cmd("win_2", 40).model_copy(
+            update={"evidence": (evidence(1), evidence(2)), "requested_at": T0 + timedelta(hours=1)}
+        ),
+    )
+    assert moved.outcome is LinkOutcome.LINKED and moved.obligation_id == first.obligation_id
+
+    assert [j.obligation_revision for j in reminders(store, JobState.CANCELLED)] == [1, 1]
+    pending = reminders(store, JobState.PENDING)
+    assert [j.obligation_revision for j in pending] == [2, 2]
+    assert len({j.run_at for j in pending}) == 2  # the heads-up and the due-day reminder
+
+
 def test_a_cancel_leaves_finished_reminders_alone(store: Store, service: ObligationService) -> None:
     seed(store, service)
     now = FIRST_DIGEST + timedelta(hours=1)
