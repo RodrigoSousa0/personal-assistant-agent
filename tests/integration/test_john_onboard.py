@@ -66,7 +66,8 @@ def test_non_interactive_lists_what_is_missing_with_one_action_each(tmp_path: Pa
         ("Telegram", "john onboard telegram"),
     ):
         assert section in out and action in out
-    assert "optional" in out and "john onboard google" in out  # the optional rows say so
+    assert "Flow: quickstart (Telegram only)." in out  # S9: Telegram only, and it says so
+    assert "Google" not in out.split("Flow:")[0]  # not even as an optional row
     assert not world.env_path.exists() and not world.data_dir.exists()  # nothing was written
     assert world.fake.calls == []  # and Telegram was not asked
 
@@ -80,6 +81,9 @@ def test_the_json_form_names_every_section_and_exits_one_while_a_required_one_is
     assert code == 1 and document["schema"] == 1
     names = [row["name"] for row in document["sections"]]
     assert names[:4] == ["settings", "doctor", "instance", "telegram"]
+    assert "google" not in names and "model" not in names  # S9: quickstart is Telegram only
+    code, out = entry(world, "onboard", "--non-interactive", "--json", "--flow", "advanced")
+    names = [row["name"] for row in json.loads(out)["sections"]]
     assert "google" in names and "model" in names
 
 
@@ -87,6 +91,7 @@ def test_without_a_terminal_onboard_does_not_prompt(tmp_path: Path) -> None:
     world = make_world(tmp_path)
     code, out = entry(world, "onboard")  # no flag, no terminal
     assert code == 1 and "what is left" in out and not world.env_path.exists()
+    assert out.count("No terminal, so nothing was asked.") == 1  # said once, and only here
 
 
 def test_a_finished_setup_lists_everything_done_and_exits_zero(tmp_path: Path) -> None:
@@ -259,7 +264,7 @@ def test_demo_mode_never_connects_a_real_google_account(
     seams = world.seams()  # not synthetic: this is what a missed PA_MODE=personal looks like
     plain = ScriptedConsole()
     code = run_onboard("google", non_interactive=False, console=plain, seams=seams)
-    assert code == 1 and "demo (fixture) mode never connects a real Google account" in plain.text
+    assert code == 1 and "demo mode never connects a real Google account" in plain.text
     assert calls == [] and world.secrets.get(CLIENT_ID_KEY) is None
 
 

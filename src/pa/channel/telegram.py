@@ -1551,7 +1551,9 @@ class TelegramEnvironment:
 
 
 def add_telegram_subcommands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    telegram = commands.add_parser("telegram", help="Telegram control channel (D3.13)")
+    telegram = commands.add_parser(
+        "telegram", help="the Telegram control channel: pair, check, run"
+    )
     sub = telegram.add_subparsers(dest="telegram_command", required=True)
     sub.add_parser("import-token", help="read the bot token (hidden input) into the keyring")
     pair = sub.add_parser("pair", help="bind your Telegram account with a one-time code")

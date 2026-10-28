@@ -64,13 +64,20 @@ def call(
     lines: tuple[str, ...] = (),
     env: dict[str, str] | None = None,
     tty: bool = False,
+    cwd: Path | None = None,
+    from_dotenv: bool = False,
     **seam_fields: object,
 ) -> tuple[int, str]:
-    """Run the entry as `prog` over this rig's data directory; return (exit code, output)."""
-    monkeypatch.chdir(rig.db.parent)  # no .env here
-    monkeypatch.setenv("PA_MODE", "personal")
+    """Run the entry as `prog` over this rig's data directory; return (exit code, output).
+    `from_dotenv` leaves the mode and owner to a `.env` file instead of the environment."""
+    monkeypatch.chdir(cwd or rig.db.parent)  # no .env here unless the test wrote one
     monkeypatch.setenv("PA_DATA_DIR", str(rig.db.parent))
-    monkeypatch.setenv("PA_RUN_OWNER", OWNER)
+    if from_dotenv:
+        monkeypatch.delenv("PA_MODE", raising=False)
+        monkeypatch.delenv("PA_RUN_OWNER", raising=False)
+    else:
+        monkeypatch.setenv("PA_MODE", "personal")
+        monkeypatch.setenv("PA_RUN_OWNER", OWNER)
     out = io.StringIO()
     fields: dict[str, object] = {
         "stdout": out,
@@ -477,6 +484,61 @@ def test_doctor_is_a_checklist_with_a_fix_and_a_json_form(
         rig, monkeypatch, "doctor", "--json", ollama_transport=httpx.MockTransport(refuse)
     )
     assert code == 1 and isinstance(json.loads(out), dict)
+
+
+def test_a_dotenv_in_the_data_directory_is_found_from_any_folder_and_the_local_one_wins(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """S: `john` run from another folder still finds the settings in the data directory; a
+    `.env` in the current folder overrides it; status and doctor read the same settings."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (rig.db.parent / ".env").write_text(f"PA_MODE=personal\nPA_RUN_OWNER={OWNER}\n")
+    code, out = call(rig, monkeypatch, "status", cwd=elsewhere, from_dotenv=True)
+    assert code == 0 and out.splitlines()[0].endswith(f"personal mode | {OWNER}")
+    code, out = call(rig, monkeypatch, "doctor", "--json", cwd=elsewhere, from_dotenv=True)
+    assert json.loads(out) is not None and "personal" in out  # doctor reads the same mode
+
+
+def test_the_local_dotenv_overrides_the_data_directorys_key_by_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, here = tmp_path / "data", tmp_path / "here"
+    data.mkdir()
+    here.mkdir()
+    # pragma: allowlist nextline secret
+    from_data = "PA_MODE=personal\nPA_RUN_OWNER=owner_from_data\n"
+    (data / ".env").write_text(from_data)
+    (here / ".env").write_text("PA_RUN_OWNER=owner_from_here\n")
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PA_DATA_DIR", str(data))
+    settings = program.load_settings(ProgramSeams())
+    assert settings.run_owner == "owner_from_here" and settings.mode.value == "personal"
+    monkeypatch.setenv("PA_RUN_OWNER", "owner_from_environment")  # the environment beats both
+    assert program.load_settings(ProgramSeams()).run_owner == "owner_from_environment"
+    one = program.load_settings(ProgramSeams(env_path=data / ".env"))  # a named file alone
+    assert one.mode.value == "personal"
+
+
+def test_the_first_run_card_names_the_folders_it_looked_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = tmp_path / "here"
+    here.mkdir()
+    data = tmp_path / "data"
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PA_DATA_DIR", str(data))
+    monkeypatch.delenv("PA_RUN_OWNER", raising=False)
+    out = io.StringIO()
+    seams = ProgramSeams(stdout=out, env={"NO_COLOR": "1"}, stdin_tty=lambda: False)
+    assert app.main(["tasks"], prog="john", seams=seams) == 1
+    text = " ".join(out.getvalue().split())
+    assert f"Looked for .env in {data} and {here}." in text
+    out.seek(0)
+    out.truncate()
+    (here / ".env").write_text("PA_MODE=personal\n")  # a file exists: no need to say where
+    assert app.main(["tasks"], prog="john", seams=seams) == 1
+    assert "Looked for .env" not in out.getvalue()
 
 
 def test_logs_show_activity_with_ids_and_no_content(

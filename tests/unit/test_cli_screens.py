@@ -557,6 +557,11 @@ def test_first_run_card_and_stop_messages_are_the_spec() -> None:
         "  Run  john onboard\n"
     )
     ui, buffer = make_ui()
+    screens.draw_not_set_up(ui, ("/data/john", "/home/me"))
+    assert buffer.getvalue().endswith(
+        "  Run  john onboard\n\n  Looked for .env in /data/john and /home/me.\n"
+    )
+    ui, buffer = make_ui()
     screens.draw_stopped(
         ui,
         ["Settings", "Checks", "Your data", "Bot token"],

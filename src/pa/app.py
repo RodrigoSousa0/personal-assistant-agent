@@ -50,6 +50,7 @@ from pa.cli.program import (
     add_john_commands,
     detect_prog,
     first_run_for,
+    load_settings,
     run_bare_session,
     run_onboard_command,
     run_program_command,
@@ -156,7 +157,7 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         dest="command", metavar="<command>"
     )  # type: ignore[assignment]  # the verbs' parsers are ProgramParsers, which are ArgumentParsers
 
-    doctor = commands.add_parser("doctor", help="check the local development environment")
+    doctor = commands.add_parser("doctor", help="check this computer")
     doctor.add_argument(
         "--load",
         action="store_true",
@@ -168,20 +169,18 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         help="rebuild a drifted full-text index (refused while pa run is active)",
     )
 
-    probe = commands.add_parser("probe", help="measure the runtime or local model (gate G0)")
+    probe = commands.add_parser("probe", help="measure the runtime or the local model")
     probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE))
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
-    probe.add_argument(
-        "--minutes", type=float, default=30.0, help="duration of the workload probe (D1.3)"
-    )
+    probe.add_argument("--minutes", type=float, default=30.0, help="duration of the workload probe")
     probe.add_argument(
         "--model", help="Ollama model for the vision (default: agent) or embeddings probe"
     )
     probe.add_argument("--model-4k", help="the 4k-context model of the contexts probe")
     probe.add_argument("--model-8k", help="the 8k-context model of the contexts probe")
 
-    google = commands.add_parser("google", help="Google OAuth for the read-only probes (D1.4)")
+    google = commands.add_parser("google", help="Google sign-in for the read-only probes")
     google_commands = google.add_subparsers(dest="google_command", required=True)
     import_client = google_commands.add_parser(
         "import-client", help="store a downloaded desktop OAuth client in the keyring"
@@ -203,7 +202,7 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         "forgotten in --db (otherwise a different account is refused)",
     )
 
-    whatsapp = commands.add_parser("whatsapp", help="link the spare test number (D1.4)")
+    whatsapp = commands.add_parser("whatsapp", help="link the spare test number")
     whatsapp_commands = whatsapp.add_subparsers(dest="whatsapp_command", required=True)
     pair = whatsapp_commands.add_parser("pair", help="show the pairing QR and link this device")
     pair.add_argument("--timeout-seconds", type=float, default=240.0, help="how long to wait")
@@ -259,7 +258,7 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
 
     run = commands.add_parser(
         "run",
-        help="run the assistant: sync, triage, reminders, owner channel, backups (D3.7)",
+        help="start John AI: sync, triage, reminders, Telegram, backups",
         description="One long-running process that holds the instance lock for its database.",
     )
     run.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)")
@@ -786,7 +785,7 @@ def main(
     args = build_parser(prog).parse_args(argv)
     if args.command in SCREEN_OWNER_VERBS and args.db is None and args.owner is None:
         # The designed screens. With an explicit database or owner the old plain text stays.
-        return run_program_command(args, Settings(), prog=prog, seams=seams) or 0
+        return run_program_command(args, load_settings(seams), prog=prog, seams=seams) or 0
     if args.command == "recovery":
         return run_recovery(args)
     if args.command == "workflow":
@@ -861,7 +860,7 @@ def main(
     if args.command == "onboard":
         # Reads its own settings (the `.env` it may be about to create), so it comes first.
         return run_onboard_command(args, prog=prog, seams=seams)
-    settings = Settings()
+    settings = load_settings(seams)
     if args.command is None and prog == "john":
         return run_bare_session(args, settings, prog=prog, seams=seams)
     gate = first_run_for(args, settings, prog=prog, seams=seams)

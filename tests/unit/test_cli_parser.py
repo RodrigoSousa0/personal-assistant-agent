@@ -10,7 +10,7 @@ import argparse
 import pytest
 
 from pa import app
-from pa.cli.parser import HIDDEN_VERBS, JOHN_HELP_GROUPS, john_help
+from pa.cli.parser import HIDDEN_VERBS, help_rows, john_help
 
 
 def registered(prog: str) -> set[str]:
@@ -20,13 +20,26 @@ def registered(prog: str) -> set[str]:
 
 
 def test_the_help_lists_every_verb_a_person_uses_and_no_developer_verb() -> None:
-    listed = {verb for _, verbs in JOHN_HELP_GROUPS for verb, _ in verbs}
+    listed = {verb for _, rows in help_rows() for verb, _, _ in rows}
     verbs = registered("john")
     assert listed <= verbs, f"help names a verb that does not exist: {listed - verbs}"
     assert verbs - listed == HIDDEN_VERBS & verbs, "a verb is neither in the help nor hidden"
     text = john_help()
     for hidden in HIDDEN_VERBS:
         assert f"  {hidden} " not in text
+
+
+def test_the_help_is_the_sessions_help_run_in_the_shell() -> None:
+    """S4: one source. Every session command with a shell verb is there with its own summary."""
+    from pa.cli import voice
+
+    text = john_help()
+    for spec in voice.COMMANDS:
+        if spec.name in {"clear", "quit"}:
+            continue
+        assert spec.summary in text, spec.name
+    for group in voice.GROUPS[:-1]:
+        assert group in text
 
 
 def test_the_help_is_plain_ascii_within_80_columns_and_says_the_exit_codes() -> None:

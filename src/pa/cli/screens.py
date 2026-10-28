@@ -626,7 +626,9 @@ def draw_sections(ui: Ui, view: SectionsView) -> None:
         ui.note(Marker.DONE, "Everything is set up. Start John AI: ", ui.cmd("run"))
 
 
-def draw_not_set_up(ui: Ui) -> None:
+def draw_not_set_up(ui: Ui, searched: Sequence[str] = ()) -> None:
+    """The first-run card. `searched` names the folders a `.env` was looked for in, so a person
+    who has one somewhere else can see why it was not used."""
     ui.line(t(("John AI", Role.ACCENT), " isn't set up yet."))
     ui.blank()
     if ui.profile.compact:
@@ -640,6 +642,10 @@ def draw_not_set_up(ui: Ui) -> None:
         ui.line("computer. Setup takes about 3 minutes, and you can stop and continue.", indent=2)
     ui.blank()
     ui.line(t("Run  ", ui.cmd("onboard")), indent=2)
+    if searched:
+        ui.blank()
+        where = " and ".join(searched)
+        ui.para(f"Looked for .env in {where}.", indent=2, muted=True)
 
 
 def draw_stopped(ui: Ui, done: Sequence[str], resume: str | None) -> None:

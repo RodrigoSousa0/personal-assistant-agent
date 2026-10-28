@@ -23,7 +23,7 @@ import contextlib
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -100,14 +100,17 @@ from pa.ops.config import Settings
 from pa.ops.doctor import run_checks
 from pa.ops.logging import log_path, read_activity
 from pa.ops.onboard import (
+    NO_TERMINAL,
     OnboardSeams,
     default_run,
     first_run_gate,
+    flow_line,
     numbered_sections,
     onboarding_status,
     stdin_is_terminal,
 )
 from pa.ops.onboarding import find_owner_entity
+from pa.ops.paths import default_env_path, env_search_paths
 from pa.ops.run_status import lock_is_held, read_run_status, read_run_view
 from pa.ops.runtime import AskDeps, database_path
 from pa.ops.secrets import SecretStore, open_windows_secret_store
@@ -202,7 +205,7 @@ class ProgramSeams:
     telegram_transport: httpx.BaseTransport | None = None
     onboard: OnboardSeams | None = None
     ask_deps: AskDepsFactory | None = None
-    env_path: Path = field(default_factory=lambda: Path(".env"))
+    env_path: Path | None = None  # None: look in the data directory, then the current folder
     history: bool = True
     sleep: Callable[[float], None] | None = None
     follow_rounds: int | None = None
@@ -247,7 +250,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     correct.add_argument("text", nargs="+", help="what John AI should know")
     for name, text in (("pause", "stop reading a source"), ("resume", "read a source again")):
         sub = commands.add_parser(name, help=text)
-        sub.add_argument("source", help="gmail, calendar, or a connection ID")
+        sub.add_argument("source", help="gmail, calendar, or a source ID")
         owner(sub)
     new = commands.add_parser(
         "new", help="start a new conversation (John AI keeps what it learned)"
@@ -357,7 +360,7 @@ def open_world(
     owner_text = getattr(args, "owner", None) or settings.run_owner
     db: Path = getattr(args, "db", None) or database_path(settings)
     if not owner_text or not db.is_file():
-        screens.draw_not_set_up(ui)
+        screens.draw_not_set_up(ui, _searched(seams))
         return None
     clock = seams.clock or SystemClock()
     owner = OwnerId(owner_text)
@@ -404,7 +407,7 @@ def open_world(
             channel,
             ask,
             minimal,
-            seams.env_path,
+            _env_path(seams),
             seams.ollama_transport,
         )
     except BaseException:
@@ -606,7 +609,9 @@ def run_bare_session(
         outcome: list[tuple[int, bool]] = []
 
         def offer() -> int:
-            outcome.append(run_first_run(ui, bare=True, tty=tty, read=read))
+            outcome.append(
+                run_first_run(ui, bare=True, tty=tty, read=read, searched=_searched(seams))
+            )
             return outcome[0][0]
 
         code = guarded(offer, ui)
@@ -813,15 +818,16 @@ def run_onboard_command(
     ui = _ui(args, seams, prog)
     tty = _stdin_tty(seams)
     onboard_seams = seams.onboard or OnboardSeams(
-        secrets=seams.secrets, guard=seams.guard, clock=seams.clock, env_path=seams.env_path
+        secrets=seams.secrets, guard=seams.guard, clock=seams.clock, env_path=_env_path(seams)
     )
     section: str | None = getattr(args, "section", None)
     flow: str | None = getattr(args, "flow", None)
-    non_interactive = bool(getattr(args, "non_interactive", False)) or not tty
+    asked_not_to = bool(getattr(args, "non_interactive", False))
+    non_interactive = asked_not_to or not tty
 
     def command() -> int:
         if non_interactive and section is None:
-            settings = _read_onboard_settings(onboard_seams)
+            settings = _read_onboard_settings(onboard_seams, settings_files(seams))
             statuses = onboarding_status(
                 settings,
                 env_path=onboard_seams.env_path,
@@ -829,11 +835,16 @@ def run_onboard_command(
                 guard=onboard_seams.guard,
                 clock=onboard_seams.clock,
                 ollama_transport=onboard_seams.ollama_transport,
-                advanced=True,
+                advanced=flow == "advanced",
             )
-            return run_sections(
-                ui, statuses, as_json=bool(getattr(args, "json", False)), out=_writer(seams)
-            )
+            as_json = bool(getattr(args, "json", False))
+            code = run_sections(ui, statuses, as_json=as_json, out=_writer(seams))
+            if not as_json:
+                ui.blank()
+                ui.para(flow_line(flow), muted=True)
+                if not tty and not asked_not_to:
+                    ui.para(NO_TERMINAL, muted=True)
+            return code
         console = RichConsole(
             ui,
             sections=numbered_sections(),
@@ -843,7 +854,7 @@ def run_onboard_command(
         )
         return default_run(
             section,
-            non_interactive,
+            asked_not_to,
             console=console,
             seams=onboard_seams,
             has_terminal=lambda: tty,
@@ -853,11 +864,35 @@ def run_onboard_command(
     return guarded(command, ui)
 
 
-def _read_onboard_settings(seams: OnboardSeams) -> Settings:
+def _env_path(seams: ProgramSeams) -> Path:
+    """The `.env` this run reads and extends."""
+    return seams.env_path if seams.env_path is not None else default_env_path()
+
+
+def settings_files(seams: ProgramSeams) -> tuple[Path, ...]:
+    """Every `.env` that feeds the settings, the later one winning: the data directory's, then
+    the current folder's. A test or wrapper that names one file gets only that file."""
+    return (seams.env_path,) if seams.env_path is not None else env_search_paths()
+
+
+def _searched(seams: ProgramSeams) -> tuple[str, ...]:
+    """The folders a `.env` was looked for in, when none was found (for the first-run card)."""
+    files = settings_files(seams)
+    if any(file.is_file() for file in files):
+        return ()
+    return tuple(dict.fromkeys(str(file.parent) for file in files))
+
+
+def load_settings(seams: ProgramSeams) -> Settings:
+    """The settings of a `john` run: the environment first, then the `.env` files above."""
+    return Settings(_env_file=settings_files(seams))  # pyright: ignore[reportCallIssue] - runtime-only argument
+
+
+def _read_onboard_settings(seams: OnboardSeams, files: tuple[Path, ...]) -> Settings:
     factory = seams.settings_factory
     if factory is not None:
         return factory(seams.env_path)
-    return Settings(_env_file=seams.env_path)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    return Settings(_env_file=files)  # pyright: ignore[reportCallIssue] - runtime-only argument
 
 
 def _hidden_input(prompt: str) -> str:
@@ -879,6 +914,6 @@ def first_run_for(
     ui = _ui(args, seams, prog)
 
     def card(_line: str) -> None:
-        screens.draw_not_set_up(ui)
+        screens.draw_not_set_up(ui, _searched(seams))
 
     return first_run_gate(args, settings, card)

@@ -75,7 +75,7 @@ def test_a_section_with_a_question_gets_a_heading_and_a_result_row() -> None:
     c.step("settings", StepState.START, "Settings file")
     assert c.ask("Owner name", default="owner_demo") == "owner_demo"
     assert (
-        c.ask("Use your real accounts (personal) or a safe demo (fixture)?", default="personal")
+        c.ask("Use your real accounts (personal) or a safe demo (demo)?", default="personal")
         == "personal"
     )
     c.step(
@@ -87,7 +87,7 @@ def test_a_section_with_a_question_gets_a_heading_and_a_result_row() -> None:
     ]
     assert terminal.prompts == [
         "  Owner name [owner_demo]: ",
-        "  Use your real accounts (personal) or a safe demo (fixture)? [personal]: ",
+        "  Use your real accounts (personal) or a safe demo (demo)? [personal]: ",
     ]
 
 

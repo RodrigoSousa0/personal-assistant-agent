@@ -167,7 +167,6 @@ __all__ = [
 ]
 
 OWNER_RULE = re.compile(r"[a-z][a-z0-9_]{2,39}")  # lower-case, starts with a letter, 3 to 40
-MODES = ("personal", "fixture")
 MAX_TRIES = 3
 ONBOARD = "uv run pa onboard"
 RUN_COMMAND = "uv run pa run"
@@ -574,7 +573,7 @@ def _settings_check(ctx: OnboardContext) -> SectionStatus:
         return SectionStatus(
             "settings",
             False,
-            f"{env_path.name} does not set PA_MODE, so this runs in fixture mode",
+            f"{env_path.name} does not set PA_MODE, so this runs in demo mode",
             f"{ONBOARD} settings",
         )
     return SectionStatus(
@@ -605,7 +604,9 @@ def _ask_valid(
 
 
 OWNER_QUESTION = "Owner name"
-MODE_QUESTION = "Use your real accounts (personal) or a safe demo (fixture)?"
+MODE_QUESTION = "Use your real accounts (personal) or a safe demo (demo)?"
+# What a person types for the demo mode; the settings file keeps the name the code knows.
+MODE_ANSWERS = {"personal": "personal", "demo": "fixture", "fixture": "fixture"}
 
 
 def _settings_run(ctx: OnboardContext) -> str:
@@ -665,10 +666,11 @@ def _settings_run(ctx: OnboardContext) -> str:
             ctx,
             MODE_QUESTION,
             "personal",
-            lambda text: text in MODES,
-            "Answer personal or fixture.",
+            lambda text: text.lower() in MODE_ANSWERS,
+            "Answer personal or demo.",
             f"{ONBOARD} settings",
         )
+        mode = MODE_ANSWERS[mode.lower()]
     added = [
         *([f"PA_MODE={mode}"] if need_mode else []),
         *([f"PA_RUN_OWNER={owner}"] if need_owner else []),
@@ -1141,7 +1143,7 @@ def _telegram_check(ctx: OnboardContext) -> SectionStatus:
 
 
 FIXTURE_TELEGRAM_NOTE = (
-    "Demo (fixture) mode keeps your Google and WhatsApp accounts out, but this step uses a real "
+    "Demo mode keeps your Google and WhatsApp accounts out, but this step uses a real "
     "Telegram bot: the token and the pairing are stored in your Windows keyring, which demo and "
     "personal mode share."
 )
@@ -1294,9 +1296,11 @@ def _google_run(ctx: OnboardContext) -> str:
     console, seams = ctx.console, ctx.seams
     if not _instance_check(ctx).done:
         raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    if not ctx.interactive:  # a client file path and a browser sign-in need the owner
+        raise OnboardStop("Google needs you at the keyboard", f"{ONBOARD} google")
     if ctx.settings.mode is RuntimeMode.FIXTURE and not seams.synthetic:
         raise OnboardStop(
-            "demo (fixture) mode never connects a real Google account: it skips the storage checks",
+            "demo mode never connects a real Google account: it skips the storage checks",
             f"set PA_MODE=personal in {seams.env_path.name}, then run {ONBOARD} google",
         )
     secrets = ctx.secret_store()
@@ -1455,10 +1459,19 @@ _SECTIONS: list[Section] = [
     Section("google", "Gmail and Google Calendar", _google_check, _google_run, required=False),
     Section("next", "Summary and next steps", _next_check, _next_run, always=True),
 ]
-# Sections a full run leaves out unless `--flow advanced` asks for them: they need the owner's
-# own Google Cloud client, and Telegram does not depend on them.
-ADVANCED_ONLY = frozenset({"google"})
+# Sections a full run leaves out unless `--flow advanced` asks for them: Telegram does not depend
+# on the local model check, and Google needs the owner's own Google Cloud client. Naming one
+# (`john onboard model`) always runs it.
+ADVANCED_ONLY = frozenset({"model", "google"})
 FLOWS = ("quickstart", "advanced")
+NO_TERMINAL = "No terminal, so nothing was asked."
+
+
+def flow_line(flow: str | None) -> str:
+    """Which sections a full run covers, said once at the start (the default is quickstart)."""
+    if flow == "advanced":
+        return "Flow: advanced (Telegram, the local model check and Google)."
+    return "Flow: quickstart (Telegram only). --flow advanced adds Google and the model."
 
 
 def section_names() -> tuple[str, ...]:
@@ -1638,7 +1651,8 @@ def add_onboard_subcommand(
         "--flow",
         choices=FLOWS,
         default=None,
-        help="quickstart (the default): Telegram first; advanced: also Gmail and Google Calendar",
+        help="quickstart (the default): Telegram only; advanced: also the model check and "
+        "Gmail and Google Calendar",
     )
 
 
@@ -1695,6 +1709,8 @@ def run_onboard(
         # now, unless the settings section is about to create the file (then say it after).
         announced = ctx.seams.env_path.is_file() or all(s.name != "settings" for s in selected)
         _open(ctx, selected, full=section is None, announced=announced)
+        if section is None:
+            console.say(flow_line(flow), kind="hint")
         for item in selected:
             current = item.name
             if section is None and not item.always:
@@ -1768,10 +1784,7 @@ def default_run(
     stdin it behaves as `--non-interactive` and says so, instead of dying at the first prompt."""
     console = console or PlainConsole()
     if not non_interactive and not has_terminal():
-        console.say(
-            "No terminal is attached, so nothing will be asked (as with --non-interactive).",
-            kind="hint",
-        )
+        console.say(NO_TERMINAL, kind="hint")
         non_interactive = True
     return run_onboard(
         section,

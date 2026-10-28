@@ -162,7 +162,7 @@ class WorkflowApprovals:
 
 def add_workflow_subcommands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     workflow = commands.add_parser(
-        "workflow", help="learned workflows: list, show, approve, retire (D5.6b)"
+        "workflow", help="learned workflows: list, show, approve, retire"
     )
     verbs = workflow.add_subparsers(dest="workflow_command", required=True)
     helps = {

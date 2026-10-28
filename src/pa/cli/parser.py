@@ -14,7 +14,14 @@ import difflib
 import re
 from typing import NoReturn
 
-__all__ = ["EXIT_CODES_LINE", "HIDDEN_VERBS", "JOHN_HELP_GROUPS", "ProgramParser", "john_help"]
+__all__ = [
+    "EXIT_CODES_LINE",
+    "HIDDEN_VERBS",
+    "SHELL_ONLY",
+    "ProgramParser",
+    "help_rows",
+    "john_help",
+]
 
 EXIT_USAGE = 2
 EXIT_CODES_LINE = (
@@ -39,56 +46,17 @@ HIDDEN_VERBS = frozenset(
     }
 )
 
-# (group, ((verb, what it does), ...)). The test compares this with the registered verbs, so a
-# new verb cannot be missing from the help by accident.
-JOHN_HELP_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
-    (
-        "Start here",
-        (
-            ("onboard", "Set up John AI step by step"),
-            ("run", "Start John AI and keep it running"),
-            ("status", "Is everything working?"),
-            ("doctor", "Check this computer"),
-        ),
-    ),
-    (
-        "Your tasks",
-        (
-            ("tasks", "Your open tasks and the ones John AI proposes"),
-            ("why", "Why a task exists: evidence and next step"),
-            ("accept", "Keep a task John AI proposed"),
-            ("dismiss", "Drop a task"),
-            ("done", "Mark a task as finished"),
-        ),
-    ),
-    (
-        "Approvals",
-        (
-            ("inbox", "Approvals waiting for you"),
-            ("approve", "Approve an action after you have seen it"),
-            ("deny", "Refuse an action"),
-            ("reissue", "A new approval code, when the old one is lost"),
-        ),
-    ),
-    (
-        "Teach and control",
-        (
-            ("correct", "Tell John AI something it got wrong"),
-            ("pause", "Stop reading a source"),
-            ("resume", "Read a source again"),
-            ("new", "Start a new conversation"),
-            ("forget", "Erase the conversation John AI stored"),
-        ),
-    ),
-    (
-        "Also",
-        (
-            ("logs", "Recent activity: what ran and what changed"),
-            ("pairing", "Approve the Telegram account that asked"),
-            ("help", "The commands John AI understands"),
-        ),
-    ),
+# Commands that exist in the shell only: starting, checking and watching John AI.
+SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
+    ("onboard", "[section]", "Set up John AI step by step"),
+    ("run", "", "Start John AI and keep it running"),
+    ("doctor", "", "Check this computer"),
+    ("logs", "", "Recent activity: what ran and what changed"),
+    ("pairing", "list | approve", "Approve the Telegram account that asked"),
 )
+# Session-only lines: they have no shell verb.
+SESSION_ONLY = frozenset({"clear", "quit"})
+SET_UP_GROUP = "Set up, run and help"
 
 _OPTIONS = (
     ("--json", "One JSON document, for scripts"),
@@ -100,8 +68,30 @@ _OPTIONS = (
 )
 
 
+def help_rows() -> list[tuple[str, list[tuple[str, str, str]]]]:
+    """(group, [(verb, argument, summary)]): the session's own `/help` groups and wording, run
+    in the shell, then the commands that only exist there. One source, so the two cannot drift."""
+    from pa.cli import voice
+
+    groups: list[tuple[str, list[tuple[str, str, str]]]] = []
+    session_rows: list[tuple[str, str, str]] = []
+    for group in voice.GROUPS:
+        rows = [
+            (spec.name, spec.arg, spec.summary)
+            for spec in voice.COMMANDS
+            if spec.group == group and spec.name not in SESSION_ONLY
+        ]
+        if group == voice.GROUPS[-1]:  # "This session": only `help` has a shell verb
+            session_rows = rows
+        elif rows:
+            groups.append((group, rows))
+    groups.append((SET_UP_GROUP, [*SHELL_ONLY, *session_rows]))
+    return groups
+
+
 def john_help() -> str:
-    """The root help of `john`, grouped by purpose. Plain ASCII so any console prints it."""
+    """The root help of `john`: the session's grouped `/help`, as shell commands. Plain ASCII so
+    any console prints it."""
     lines = [
         "John AI CLI: your assistant, from the terminal.",
         "",
@@ -109,11 +99,13 @@ def john_help() -> str:
         "       john                 opens the John AI session",
         "",
     ]
-    for group, verbs in JOHN_HELP_GROUPS:
-        lines.append(group)
-        lines.extend(f"  {verb:<9} {text}" for verb, text in verbs)
-        lines.append("")
-    lines.append("Options (before or after the command)")
+    rows = help_rows()
+    column = max(len(f"{verb} {arg}".strip()) for _, group in rows for verb, arg, _ in group) + 2
+    for name, group in rows:
+        lines.append(name)
+        for verb, arg, summary in group:
+            lines.append(f"  {f'{verb} {arg}'.strip():<{column}}{summary}")
+    lines += ["", "Options (before or after the command)"]
     lines.extend(f"  {flag:<14} {text}" for flag, text in _OPTIONS)
     lines += ["", EXIT_CODES_LINE, "Developer commands are listed by `pa --help`.", ""]
     return "\n".join(lines)
