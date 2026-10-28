@@ -164,7 +164,7 @@ def test_the_corpus_check_matches_the_code_vocabulary_exactly(store: Store) -> N
         ).fetchone()[0]
     for corpus in Corpus:
         assert f"'{corpus.value}'" in sql
-    assert len(list(Corpus)) == 4
+    assert len(list(Corpus)) == 5  # the memory corpus joined in migration 026
     with pytest.raises(sqlite3.IntegrityError), store.writer.transaction() as conn:
         insert(conn, corpus="web")
 
