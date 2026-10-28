@@ -1010,3 +1010,13 @@ dispatched as before.
   sender's zone is used for the day; a message with no zone is read in Brussels time and marked
   uncertain. Recurring quotes ("every Friday") are not due dates. Two messages with the same words
   on different days are different obligations (the creation key carries the resolved day).
+- **Review changes.** A quote that points back in time ("last Monday", "sexta passada", "2 days
+  ago") is never resolved to a future date. A negation anywhere in the quote ("can't do Friday")
+  leaves it unresolved. A number the grammar did not read ("Friday 20") makes the result
+  uncertain. A message whose sent time is outside 1900-2200 is left with the label-only due, and
+  a fault in the resolver does the same, so a hostile timestamp cannot stall triage. A reminder
+  for a due later today goes out before the due (an hour before it, or sooner when it is near),
+  and a one-day window is shown as one date, a longer one as its first to its last day.
+- **Keys.** Obligations stored before D4.10 keep the old creation key (the normalised quote
+  alone). Only new resolved quotes carry the day (`quote|day`, with `|` and `\` in the quote
+  escaped). This is accepted: the project holds fixture data only.

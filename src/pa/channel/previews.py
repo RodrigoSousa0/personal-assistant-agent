@@ -8,7 +8,7 @@ callers decide where the text goes.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
@@ -85,6 +85,10 @@ def _describe_window(window: TimeWindow) -> str | None:
     """Dates of a window as the owner reads them, or None when it carries none."""
     begin = window.start or window.start_day
     finish = window.end or window.end_day
+    if window.start is None and window.start_day is not None and window.end_day is not None:
+        # A day window's end is exclusive: 30 to 31 October is the 30th alone.
+        begin = window.start_day
+        finish = max(begin, window.end_day - timedelta(days=1))
 
     def show(value: date) -> str:
         return _local(value) if isinstance(value, datetime) else value.isoformat()

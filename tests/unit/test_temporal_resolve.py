@@ -58,7 +58,7 @@ def show(result: ResolvedTime) -> str:
         ResolvedPrecision.DAY: "D",
         ResolvedPrecision.WINDOW: "W",
         ResolvedPrecision.INSTANT: "I",
-    }[result.precision]  # type: ignore[index]  # resolved results always carry a precision
+    }[result.precision]  # type: ignore[index]  # reason: show() runs on resolved results, so precision is set
     head += "" if result.certain else "?"
     if result.precision is ResolvedPrecision.INSTANT:
         assert result.start is not None
@@ -244,6 +244,26 @@ CASES: list[tuple[str, str, str | None, str]] = [
     ("amanhã às 2h", "mar28", None, "I? 2026-03-29T03:00+02:00 [skipped_hour]"),
     ("amanhã às 3h30", "mar28", None, "I 2026-03-29T03:30+02:00"),
     ("amanhã às 1h30", "mar28", None, "I 2026-03-29T01:30+01:00"),
+    # --- past references are never a future date (D4.10 review B2) -------------------------
+    ("last Monday", "wed", None, "X past_reference"),
+    ("sexta passada", "wed", None, "X past_reference"),
+    ("previous Friday", "wed", None, "X past_reference"),
+    ("past Friday", "wed", None, "X past_reference"),
+    ("sexta anterior", "wed", None, "X past_reference"),
+    ("Friday last week", "wed", None, "X past_reference"),
+    ("20 November last year", "wed", None, "X past_reference"),
+    ("the 20th of last month", "wed", None, "X past_reference"),
+    ("2 days ago", "wed", None, "X past_reference"),
+    ("3 dias atrás", "wed", None, "X past_reference"),
+    ("última sexta", "wed", None, "X past_reference"),
+    # --- negation anywhere in the quote; a number the grammar left over ----------------------
+    ("can't do Friday", "wed", None, "X negated"),
+    ("Friday is not possible", "wed", None, "X negated"),
+    ("sexta não dá", "wed", None, "X negated"),
+    ("até sexta, sem falta", "wed", None, "D 2026-11-06 +dl"),
+    ("no later than Friday", "wed", None, "D 2026-11-06 +dl"),
+    ("Friday 20", "wed", None, "D? 2026-11-06 [unparsed_number]"),
+    ("tomorrow at 9.30", "wed", None, "D? 2026-11-05 [unparsed_number]"),
 ]
 
 
@@ -313,7 +333,7 @@ def test_a_date_only_deadline_on_the_25_hour_day_still_ends_at_local_23_59_59() 
     result = resolve_time("até domingo", ANCHORS["oct24"])
     assert result.start_day == date(2026, 10, 25)
     assert result.due_at == datetime(2026, 10, 25, 22, 59, 59, tzinfo=UTC)
-    assert result.end - result.start == timedelta(hours=25)  # type: ignore[operator]
+    assert result.end - result.start == timedelta(hours=25)  # type: ignore[operator]  # reason: a resolved day has both bounds
 
 
 def test_a_date_only_deadline_on_the_23_hour_day_ends_in_summer_time() -> None:
@@ -364,7 +384,7 @@ def test_the_resolver_has_no_clock_input_and_is_pure(monkeypatch: pytest.MonkeyP
 
     class Frozen(dt.datetime):
         @classmethod
-        def now(cls, tz: object = None) -> Frozen:  # type: ignore[override]
+        def now(cls, tz: object = None) -> Frozen:  # type: ignore[override]  # reason: the stub only raises
             raise AssertionError("the resolver must not read the clock")
 
         @classmethod
@@ -475,9 +495,113 @@ def test_random_text_never_raises_and_never_resolves_outside_the_bound() -> None
         if result.resolved:
             assert result.start_day is not None and result.end_day is not None
             assert abs(result.start_day.year - 2026) <= 4
-            assert result.end <= datetime(2032, 1, 1, tzinfo=UTC)  # type: ignore[operator]
+            assert result.end <= datetime(2032, 1, 1, tzinfo=UTC)  # type: ignore[operator]  # reason: resolved means end is set
             assert result.reasons or result.certain
             assert result.span is not None
             assert quote[result.span[0] : result.span[1]]
         else:
             assert len(result.reasons) == 1
+
+
+# --- review B1: an extreme anchor is refused, never an exception ----------------------------------
+
+ZONES = ["UTC", "Europe/Brussels", "America/Los_Angeles", "Pacific/Kiritimati"]
+EXTREME_INSTANTS = [
+    datetime.min.replace(tzinfo=UTC),
+    datetime.max.replace(tzinfo=UTC),
+    datetime(9999, 12, 31, 23, 0, tzinfo=UTC),
+    datetime(9999, 12, 1, tzinfo=UTC),
+    datetime(1, 1, 1, 12, 0, tzinfo=UTC),
+    datetime(1899, 12, 31, 23, 59, tzinfo=UTC),
+    datetime(2201, 1, 1, tzinfo=UTC),
+]
+QUOTES = ["tomorrow", "yesterday", "next week", "20 November", "end of next month", "in 300 days"]
+
+
+@pytest.mark.parametrize("zone", ZONES)
+@pytest.mark.parametrize("at", EXTREME_INSTANTS)
+def test_an_extreme_instant_anchor_is_unresolved_with_a_reason(at: datetime, zone: str) -> None:
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+        at=at,
+        zone=zone,
+    )
+    for quote in QUOTES:
+        assert show(resolve_time(quote, anchor)) == "X anchor_out_of_range"
+
+
+@pytest.mark.parametrize("zone", ZONES)
+@pytest.mark.parametrize("day", [date.min, date.max, date(9999, 12, 1), date(1899, 12, 31)])
+def test_an_extreme_date_anchor_is_unresolved_with_a_reason(day: date, zone: str) -> None:
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.DATE,
+        provenance=AnchorProvenance.CONVENTION,
+        day=day,
+        zone=zone,
+    )
+    for quote in QUOTES:
+        assert show(resolve_time(quote, anchor)) == "X anchor_out_of_range"
+
+
+@pytest.mark.parametrize("zone", ZONES)
+def test_the_edges_of_the_accepted_range_do_not_raise(zone: str) -> None:
+    for at in (datetime(1900, 1, 1, tzinfo=UTC), datetime(2200, 12, 31, 23, 59, tzinfo=UTC)):
+        anchor = TemporalAnchor(
+            precision=TemporalPrecision.INSTANT,
+            provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+            at=at,
+            zone=zone,
+        )
+        for quote in [*QUOTES, "yesterday at 9h", "20/11/2203", "in 366 days"]:
+            resolve_time(quote, anchor)  # resolved or refused, never an exception
+
+
+def test_an_overflow_inside_the_body_is_backstopped_as_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pa.memory.temporal_resolve as module
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise OverflowError("synthetic")
+
+    monkeypatch.setattr(module, "_assemble", boom)
+    assert show(resolve_time("tomorrow", ANCHORS["wed"])) == "X anchor_out_of_range"
+
+
+# --- review P4: the cap is checked before and after composition ---------------------------------
+
+
+def test_the_cap_counts_the_raw_quote_before_composition() -> None:
+    decomposed = "a\u0303" * 100  # 200 code points that compose to 100
+    assert len(decomposed) > MAX_QUOTE_CHARS
+    assert show(resolve_time(decomposed + " amanhã", ANCHORS["wed"])) == "X quote_too_long"
+
+
+# --- review P9: the module reads no clock ---------------------------------------------------------
+
+
+def test_the_module_source_never_names_a_clock() -> None:
+    import ast
+    from pathlib import Path
+
+    import pa.memory.temporal_resolve as module
+
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    imported = {
+        alias.name.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {
+        (node.module or "").split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+    }
+    assert not imported & {"time", "random", "os", "sys", "socket"}
+    called = {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr in {"now", "today", "utcnow", "time"}
+    }
+    assert not called, f"the resolver must not read the clock: {called}"

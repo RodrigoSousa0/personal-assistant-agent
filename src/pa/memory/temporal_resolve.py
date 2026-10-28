@@ -44,6 +44,11 @@ from pa.core.models import TemporalAnchor, TemporalPrecision, TimeWindow
 MAX_QUOTE_CHARS = 120
 YEAR_BOUND = 2
 MAX_RELATIVE_DAYS = 366
+# A sent time outside these bounds is a corrupt or hostile timestamp; date arithmetic near
+# datetime.min/max would overflow, so the resolver refuses it before doing any.
+ANCHOR_EARLIEST = datetime(1900, 1, 1, tzinfo=UTC)
+ANCHOR_LATEST = datetime(2200, 12, 31, 23, 59, 59, tzinfo=UTC)
+_DIGIT = re.compile(r"\d", re.ASCII)
 
 
 class ResolvedPrecision(StrEnum):
@@ -57,6 +62,8 @@ class Reason(StrEnum):
     EMPTY = "empty"
     QUOTE_TOO_LONG = "quote_too_long"
     ANCHOR_UNKNOWN = "anchor_unknown"
+    ANCHOR_OUT_OF_RANGE = "anchor_out_of_range"
+    PAST_REFERENCE = "past_reference"
     NO_TEMPORAL_EXPRESSION = "no_temporal_expression"
     RECURRING = "recurring"
     ALTERNATIVES = "alternatives"
@@ -87,6 +94,7 @@ class Reason(StrEnum):
     REPEATED_HOUR = "repeated_hour"
     SKIPPED_HOUR = "skipped_hour"
     SPAN_DEADLINE = "span_deadline"
+    UNPARSED_NUMBER = "unparsed_number"
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,8 +185,17 @@ _MARKERS = {
 }
 _ALTERNATIVES = {"en": r"or|either|and/or", "pt": r"ou"}
 _NEGATIONS = {
-    "en": r"not|never|except|excluding|without|isnt",
-    "pt": r"nao|nunca|exceto|menos|sem",
+    "en": (
+        r"not|never|except|excluding|without|unable|impossible|cannot"
+        r"|(?:isn|aren|can|won|don|doesn|didn)[\u2019']?t"
+    ),
+    "pt": r"nao|nunca|exceto|menos|sem(?!\s+falta)|nem|impossivel",
+}
+# Words that point back in time: a due date is never "last Monday", and resolving the weekday
+# alone would put it in the future.
+_PAST = {
+    "en": r"last|previous|past|ago",
+    "pt": r"passad[oa]s?|anterior(?:es)?|atras|previ[oa]|ultim[oa]s?",
 }
 _RECURRING = {
     "en": r"every|each|weekly|daily|monthly|yearly",
@@ -209,6 +226,7 @@ class _Grammar:
     marker: re.Pattern[str]
     alternatives: re.Pattern[str]
     negation: re.Pattern[str]
+    past: re.Pattern[str]
     recurring: re.Pattern[str]
     before_after: re.Pattern[str]
 
@@ -294,6 +312,7 @@ def _grammar(lang: str | None) -> _Grammar:
         marker=_rx(word.format("|".join(_MARKERS[c] for c in langs))),
         alternatives=_rx(word.format("|".join(_ALTERNATIVES[c] for c in langs))),
         negation=_rx(word.format("|".join(_NEGATIONS[c] for c in langs))),
+        past=_rx(word.format("|".join(_PAST[c] for c in langs))),
         recurring=_rx(word.format("|".join(_RECURRING[c] for c in langs))),
         before_after=_rx(word.format("|".join(_BEFORE_AFTER[c] for c in langs))),
     )
@@ -467,11 +486,31 @@ def resolve_time(
     if lang is not None and lang not in _LANGS:
         raise ValueError(f"unsupported language hint: {lang!r}")
     zone_key = anchor.zone or owner_zone
+    # Cap before composing (a long input must not cost a normalisation) and again after it.
+    if len(quote) > MAX_QUOTE_CHARS:
+        return _unresolved(Reason.QUOTE_TOO_LONG, zone_key)
     text = unicodedata.normalize("NFC", quote)
     if len(text) > MAX_QUOTE_CHARS:
         return _unresolved(Reason.QUOTE_TOO_LONG, zone_key)
     if not text.strip():
         return _unresolved(Reason.EMPTY, zone_key)
+    if not _anchor_in_range(anchor):
+        return _unresolved(Reason.ANCHOR_OUT_OF_RANGE, zone_key)
+    try:
+        return _resolve(text, anchor, zone_key, lang)
+    except (OverflowError, ValueError):  # backstop: date arithmetic at an edge of the calendar
+        return _unresolved(Reason.ANCHOR_OUT_OF_RANGE, zone_key)
+
+
+def _anchor_in_range(anchor: TemporalAnchor) -> bool:
+    if anchor.at is not None:
+        return ANCHOR_EARLIEST <= anchor.at <= ANCHOR_LATEST
+    if anchor.day is not None:
+        return ANCHOR_EARLIEST.date() <= anchor.day <= ANCHOR_LATEST.date()
+    return True  # an unknown anchor is refused later, as unknown
+
+
+def _resolve(text: str, anchor: TemporalAnchor, zone_key: str, lang: str | None) -> ResolvedTime:
     today = _anchor_day(anchor, zone_key)
     if today is None:
         return _unresolved(Reason.ANCHOR_UNKNOWN, zone_key)
@@ -483,12 +522,13 @@ def resolve_time(
     try:
         if grammar.recurring.search(folded):
             raise _Refused(Reason.RECURRING)
+        if grammar.past.search(folded):
+            raise _Refused(Reason.PAST_REFERENCE)
         if not items:
             raise _Refused(Reason.NO_TEMPORAL_EXPRESSION)
         if grammar.alternatives.search(rest):
             raise _Refused(Reason.ALTERNATIVES)
-        before = folded[max(0, items[0].start - 24) : items[0].start]
-        if grammar.negation.search(before):
+        if grammar.negation.search(folded):
             raise _Refused(Reason.NEGATED)
         if grammar.before_after.search(rest):
             raise _Refused(Reason.BEFORE_AFTER_UNSUPPORTED)
@@ -500,6 +540,9 @@ def resolve_time(
     span = result.span
     if span is None:  # unreachable: a resolved value has at least one part
         return _unresolved(Reason.NO_TEMPORAL_EXPRESSION, zone_key)
+    if _DIGIT.search(rest) and Reason.UNPARSED_NUMBER not in result.reasons:
+        # A number the grammar did not consume ("Friday 20") may change the meaning.
+        result = replace(result, reasons=(*result.reasons, Reason.UNPARSED_NUMBER))
     return replace(result, matched_text=text[span[0] : span[1]])
 
 

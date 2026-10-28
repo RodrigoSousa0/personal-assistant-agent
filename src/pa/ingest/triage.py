@@ -147,6 +147,11 @@ def _evidence(message: TriageMessage, start: int, end: int) -> EvidenceRef:
     )
 
 
+def _escape_pipe(quote: str) -> str:
+    """Make a pipe and a backslash literal in a key part, so a quote cannot forge the separator."""
+    return quote.replace("\\", "\\\\").replace("|", "\\|")
+
+
 def _resolved_key(resolved: ResolvedTime) -> str:
     if resolved.precision is ResolvedPrecision.INSTANT and resolved.start is not None:
         return resolved.start.isoformat()
@@ -199,17 +204,23 @@ def derive_command(
         return None, tuple(notes)
     when = quotes["when_quote"]
     due = TimeWindow(label=when, uncertain=True)
-    when_key = normalise_when(when) if when is not None else None
+    when_key = None if when is None else normalise_when(_escape_pipe(when))
     if when is not None and when_message is not None:
-        resolved = resolve_time(when, when_message.event.anchor)
-        due = due_window(
-            resolved, when, deadline=resolved.deadline or answer.kind in _DEADLINE_KINDS
-        )
-        if resolved.resolved:
-            # The same words a week apart are different dues, so the key carries the day.
-            when_key = normalise_when(f"{when}|{_resolved_key(resolved)}")
+        try:
+            resolved = resolve_time(when, when_message.event.anchor)
+        except Exception:  # a resolver fault must degrade to the label-only due, not wedge triage
+            logger.warning("due quote resolver failed; keeping the label-only due")
         else:
-            logger.info("due quote left unresolved: %s", resolved.reasons[0].value)
+            due = due_window(
+                resolved, when, deadline=resolved.deadline or answer.kind in _DEADLINE_KINDS
+            )
+            if resolved.resolved:
+                # The same words a week apart are different dues, so the key carries the day.
+                # A pipe in the quote is escaped so it cannot forge the separator.
+                escaped = _escape_pipe(when)
+                when_key = normalise_when(f"{escaped}|{_resolved_key(resolved)}")
+            else:
+                logger.info("due quote left unresolved: %s", resolved.reasons[0].value)
     window = context.window
     return ObligationLinkCommand(
         owner_id=window.owner_id,

@@ -116,7 +116,18 @@ def test_a_window_with_an_end_shows_both_ends() -> None:
             tentative=False,
         )
     )
-    assert text == "Reminder: Travel home — 2026-12-24 to 2026-12-26"
+    # A day window's end is exclusive: 24 to 26 December is the 24th and the 25th.
+    assert text == "Reminder: Travel home — 2026-12-24 to 2026-12-25"
+
+
+def test_a_one_day_window_shows_one_date() -> None:
+    text = render_reminder_text(
+        obligation(
+            TimeWindow(start_day=date(2026, 10, 30), end_day=date(2026, 10, 31), uncertain=False),
+            tentative=False,
+        )
+    )
+    assert text == "Reminder: Travel home — 2026-10-30"
 
 
 def test_reminder_text_is_bounded_to_fit_an_argument_value() -> None:

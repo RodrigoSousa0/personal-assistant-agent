@@ -189,7 +189,7 @@ async def run_d4_demo(db_path: Path | None = None) -> dict[str, object]:
         _require(
             not obligation.due.uncertain
             and obligation.due.start is None
-            and obligation.due.end is not None
+            and obligation.due.end == datetime(2026, 10, 26, 22, 59, 59, tzinfo=UTC)
             and obligation.due.label == "2026-10-26",
             "quoted deadline resolves to its end of day",
         )

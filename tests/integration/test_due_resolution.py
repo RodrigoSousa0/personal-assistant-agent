@@ -27,6 +27,7 @@ from pa.core.models import (
     ConnectionState,
     EventKind,
     JobKind,
+    JobState,
     Obligation,
     ObligationKind,
     RevisionAuthority,
@@ -81,6 +82,7 @@ def add_message(
     text: str,
     *,
     sent_at: datetime = SAT_EVENING,
+    observed_at: datetime | None = None,
     zone: str | None = "Europe/Brussels",
     handle: str = "owner_handle",
     number: int = 0,
@@ -97,7 +99,7 @@ def add_message(
         provider_principal="synthetic",
         resource_id="chat_a",
         author_handle=handle,
-        observed_at=sent_at,
+        observed_at=observed_at or sent_at,
         content_hash=content_hash(text),
         anchor=TemporalAnchor(
             precision=TemporalPrecision.INSTANT,
@@ -109,7 +111,7 @@ def add_message(
     store.events.record_source_event(ctx(), event, text)
     windows = WindowRepository(store.db)
     windows.admit_event(ctx(), event.event_id)
-    windows.close_due_windows(ctx(), sent_at + timedelta(minutes=5))
+    windows.close_due_windows(ctx(), (observed_at or sent_at) + timedelta(minutes=5))
     return event
 
 
@@ -340,8 +342,21 @@ def test_an_uncertain_or_dateless_due_keeps_the_next_digest(due: TimeWindow) -> 
     assert reminder_time(NOW, due, BRUSSELS) == next_digest_time(NOW, BRUSSELS)
 
 
-def test_a_due_that_is_already_today_falls_back_to_the_next_digest() -> None:
-    due = window(end=datetime(2026, 10, 24, 21, 59, 59, tzinfo=UTC), zone="Europe/Brussels")
+def test_a_due_later_today_is_reminded_before_it_not_at_the_next_digest() -> None:
+    end = datetime(2026, 10, 24, 21, 59, 59, tzinfo=UTC)
+    when = reminder_time(NOW, window(end=end, zone="Europe/Brussels"), BRUSSELS)
+    assert NOW < when < end
+    assert when == datetime(2026, 10, 24, 20, 59, 59, tzinfo=UTC)  # an hour before
+
+
+def test_a_due_within_the_hour_is_reminded_between_now_and_the_due() -> None:
+    at = NOW + timedelta(minutes=3)
+    when = reminder_time(NOW, window(start=at, end=at, zone="Europe/Brussels"), BRUSSELS)
+    assert NOW < when < at
+
+
+def test_a_due_that_is_already_past_falls_back_to_the_next_digest() -> None:
+    due = window(end=datetime(2026, 10, 24, 15, 0, tzinfo=UTC), zone="Europe/Brussels")
     assert reminder_time(NOW, due, BRUSSELS) == next_digest_time(NOW, BRUSSELS)
 
 
@@ -349,3 +364,31 @@ def test_an_early_instant_is_reminded_an_hour_before_it_not_after() -> None:
     at = datetime(2026, 10, 30, 6, 30, tzinfo=UTC)  # 07:30 CET: before the 08:00 digest hour
     due = window(start=at, end=at, zone="Europe/Brussels")
     assert reminder_time(NOW, due, BRUSSELS) == at - timedelta(hours=1)
+
+
+# --- review: a duplicate delivery, and an extreme sent_at that must not wedge the queue ------
+
+
+@pytest.mark.anyio
+async def test_the_same_message_delivered_twice_is_one_obligation(store: Store) -> None:
+    add_message(store, "Entrego até sexta.", number=0)
+    add_message(store, "Entrego até sexta.", number=1)
+    service = await triage(
+        store, answer(when="até sexta"), processed_at=SAT_EVENING + timedelta(hours=1)
+    )
+    assert len(service.list_obligations(ctx())) == 1
+
+
+@pytest.mark.anyio
+async def test_an_extreme_sent_at_keeps_the_label_only_due_and_does_not_wedge_the_job(
+    store: Store,
+) -> None:
+    far = datetime(9999, 12, 31, 22, 0, tzinfo=UTC)
+    # The claimed send time is hostile; the bridge's own receive time (observed_at) is sane.
+    add_message(store, "Entrego até sexta.", sent_at=far, observed_at=SAT_EVENING)
+    service = await triage(
+        store, answer(when="até sexta"), processed_at=SAT_EVENING + timedelta(hours=1)
+    )
+    jobs = [j for j in store.jobs.list_jobs(ctx()) if j.kind is JobKind.TRIAGE_WINDOW]
+    assert jobs and all(j.state is JobState.SUCCEEDED for j in jobs)
+    assert only_obligation(service).due == TimeWindow(label="até sexta", uncertain=True)
