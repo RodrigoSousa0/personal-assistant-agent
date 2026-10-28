@@ -38,9 +38,10 @@ from pa.actions.adapters import FakeCalendar
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.agents.llm import build_agent_model
+from pa.agents.runtime import PROCEDURE_LABEL
 from pa.connectors.fixture_chat import FixtureChat, load_fixture
 from pa.core.canonical import content_hash
-from pa.core.ids import ConnectionId, ObligationId
+from pa.core.ids import ConnectionId, ObligationId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
@@ -51,10 +52,18 @@ from pa.core.models import (
     ObligationKind,
     ObligationState,
     ReceiptPhase,
+    SkillOrigin,
+    SkillVersion,
+    SkillVersionState,
     TriageExtraction,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.evaluation.conditions import CONDITION_CONFIGS, ProcedureKind, config_for
+from pa.evaluation.conditions import (
+    CONDITION_CONFIGS,
+    ProcedureKind,
+    config_for,
+    procedure_ready,
+)
 from pa.evaluation.gold import GoldStore
 from pa.evaluation.harness import (
     MAX_ACTIVE_MS,
@@ -79,6 +88,7 @@ from pa.evaluation.metrics import PRIMARY_ENDPOINT
 from pa.evaluation.provenance import ComponentKind, audit_condition
 from pa.evaluation.report import build_report, render_markdown
 from pa.evaluation.runner import (
+    READY_CONDITIONS,
     OwnerChannelSpec,
     PipelineRunner,
     PlannedAction,
@@ -101,6 +111,7 @@ from pa.ingest.triage_prompt import flatten
 from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
 from pa.ops.d5_fixture import fixture_role_model
+from tests.integration.test_procedure_injection import frozen_version
 
 ROOT = Path(__file__).resolve().parents[2]
 DEVELOPMENT = ROOT / "sim" / "development"
@@ -1650,7 +1661,7 @@ def test_temporal_conditions_query_the_published_fact_and_the_others_do_not(
     assert carried == {C0: False, B0: False, B1: True, B2: False, B3: True}
 
 
-def test_unready_conditions_are_reported_and_kept_out_of_the_contrast_set(
+def test_learned_conditions_without_a_procedure_are_reported_and_kept_out_of_the_contrast_set(
     tmp_path: Path,
     manifests: tuple[CaseManifest, ...],
     chats: dict[str, FixtureChat],
@@ -1831,7 +1842,7 @@ def test_the_cli_default_runs_ready_conditions_only_and_unready_ones_need_a_flag
     assert {s.condition: s.condition_ready for s in flagged.summaries} == by_condition
 
 
-def test_an_unready_run_cannot_enter_the_primary_contrast_silently(
+def test_an_untreated_run_cannot_enter_the_primary_contrast_silently(
     tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
 ) -> None:
     c02 = by_id(manifests, "dev-c02")
@@ -1844,7 +1855,8 @@ def test_an_unready_run_cannot_enter_the_primary_contrast_silently(
         B3: False,
     }
     verdicts = verify_matrix([c02], GoldStore.development(DEVELOPMENT).all(), batch.runs, ALL)
-    report = build_report(verdicts, ALL)
+    # the batch says which conditions went untreated; a report is told, never left to guess
+    report = build_report(verdicts, ALL, unready=batch.unready_conditions)
     assert report.unready == (B2, B3)
     assert report.analysis.overall.primary.name == "B3-C0"
     assert report.analysis.overall.primary.n_pairs == 0  # B3 took no part in it
@@ -2097,3 +2109,226 @@ def test_a_same_instant_revision_makes_the_approved_move_stale_and_the_owner_is_
     assert MOVE.value not in {e.capability for e in run.provider_effects or ()}
     assert [a.state for a in moves][-1] is ActionState.AWAITING_APPROVAL  # asks again
     assert [n.kind for n in runner.notes].count("dispatch_skipped_stale_obligation") == 1
+
+
+# --- D7b: the learned procedure reaches B2 and B3 -------------------------------------------------
+
+SYN_OWNER = OwnerId("owner_persona_syn")  # the owner the synthetic cases run as
+PROCEDURE_RULES = (
+    (
+        "syllabus report",
+        extraction(ObligationKind.DEADLINE, "Friday 20 November", "Syllabus report"),
+    ),
+)
+
+
+class SpecialistLog:
+    """A role model like the fixture one that keeps what the specialist was sent."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[ModelMessage], AgentInfo]] = []
+
+    @property
+    def model(self) -> FunctionModel:
+        base = fixture_role_model().function
+        assert base is not None
+
+        def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            self.calls.append((list(messages), info))
+            return cast(ModelResponse, base(messages, info))
+
+        return FunctionModel(
+            answer, profile={"supports_json_schema_output": True, "supports_thinking": True}
+        )
+
+    def prompts(self) -> list[str]:
+        return [
+            p.content
+            for messages, info in self.calls
+            if "ask_specialist" not in {t.name for t in info.function_tools}
+            for m in messages
+            for p in m.parts
+            if isinstance(p, UserPromptPart) and isinstance(p.content, str)
+        ]
+
+    def shape(self) -> list[Any]:
+        """Instructions, prompts and tool schemas of every request, with the block removed."""
+        out: list[Any] = []
+        for messages, info in self.calls:
+            texts = [
+                (type(p).__name__, p.content.partition(PROCEDURE_LABEL)[0].rstrip())
+                if isinstance(p, UserPromptPart) and isinstance(p.content, str)
+                else None
+                for m in messages
+                for p in m.parts
+            ]
+            instructions = [m.instructions for m in messages if isinstance(m, ModelRequest)]
+            tools = sorted(
+                (t.name, json.dumps(t.parameters_json_schema, sort_keys=True))
+                for t in info.function_tools
+            )
+            out.append((texts, instructions, tools))
+        return out
+
+
+def run_with_procedure(
+    tmp_path: Path, condition: ContextCondition, procedures: Sequence[SkillVersion]
+) -> tuple[CaseRun, PipelineRunner, SpecialistLog]:
+    (tmp_path / condition.value).mkdir()
+    manifest, chat = facts_case(tmp_path / condition.value)
+    log = SpecialistLog()
+    runner = runner_for(
+        {manifest.case_id: chat},
+        models(rules=PROCEDURE_RULES, specialist=log.model),
+        learned_procedures=procedures,
+    )
+    run = run_case(
+        manifest, condition, runner, workdir=tmp_path / condition.value / "runs", chat=chat
+    )
+    assert run.status is CaseStatus.COMPLETED, (condition, run.failure_reason)
+    return run, runner, log
+
+
+def test_the_learned_conditions_are_ready_and_the_cli_default_follows() -> None:
+    assert all(procedure_ready(config_for(c)) for c in ALL)
+    assert READY_CONDITIONS == ALL
+    flags = {c: config_for(c).procedure for c in ALL}
+    assert flags[B2] is flags[B3] is ProcedureKind.LEARNED
+
+
+def test_b2_and_b3_requests_differ_from_b0_and_b1_only_by_the_procedure_block(
+    tmp_path: Path,
+) -> None:
+    version = frozen_version(SkillOrigin.LEARNED, SkillVersionState.VALIDATED, owner=SYN_OWNER)
+    seen: dict[ContextCondition, tuple[CaseRun, PipelineRunner, SpecialistLog]] = {}
+    for condition in ALL:
+        seen[condition] = run_with_procedure(tmp_path, condition, [version])
+
+    for condition in ALL:
+        run, runner, log = seen[condition]
+        carried = condition in {B2, B3}
+        prompts = log.prompts()
+        assert prompts and all((PROCEDURE_LABEL in p) is carried for p in prompts), condition
+        # the audit reads the captured requests: the block is allowed in B2 and B3 only
+        for stage in run.provenance:
+            assert audit_condition(condition, stage) == (), (condition, stage.stage)
+        learned = [
+            c
+            for s in run.provenance
+            for c in s.components
+            if c.kind is ComponentKind.LEARNED_PROCEDURE
+        ]
+        assert bool(learned) is carried
+        summary = summarise_run(run, runner.reset_checks)
+        assert summary.condition_config.procedure_injected is carried
+    # with the block cut out, B2 sent exactly what B0 sent, and B3 what B1 sent
+    assert seen[B2][2].shape() == seen[B0][2].shape()
+    assert seen[B3][2].shape() == seen[B1][2].shape()
+    block = json.loads(seen[B2][2].prompts()[0].partition(PROCEDURE_LABEL)[2])
+    assert block["body"] == version.body and block["content_hash"] == version.content_hash
+
+
+def test_a_block_in_a_request_the_condition_may_not_carry_fails_its_audit() -> None:
+    carried = _Captured(
+        messages=(ModelRequest(parts=[UserPromptPart(f"Prepare.\n\n{PROCEDURE_LABEL}" + "{}")]),),
+        tools=("current_context",),
+    )
+    known = _Known(events=(), predicates=())
+    for condition, clean in ((C0, False), (B0, False), (B1, False), (B2, True), (B3, True)):
+        (stage,) = _provenance(
+            [carried], stage="specialist", condition=condition, trigger_ids=set(), known=known
+        )
+        assert (audit_condition(condition, stage) == ()) is clean, condition
+
+
+def test_a_procedure_of_another_owner_is_never_injected_and_the_run_is_flagged_untreated(
+    tmp_path: Path,
+) -> None:
+    theirs = frozen_version(SkillOrigin.LEARNED, SkillVersionState.VALIDATED)  # owner_frozen
+    run, runner, log = run_with_procedure(tmp_path, B3, [theirs])
+    assert all(PROCEDURE_LABEL not in p for p in log.prompts())
+    assert summarise_run(run, runner.reset_checks).condition_config.procedure_injected is False
+
+
+def test_the_runner_refuses_two_procedures_for_one_owner_and_an_unfit_one() -> None:
+    version = frozen_version(SkillOrigin.LEARNED, SkillVersionState.VALIDATED, owner=SYN_OWNER)
+    with pytest.raises(PaError) as twice:
+        PipelineRunner(models(), {}, learned_procedures=[version, version])
+    assert twice.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError):
+        PipelineRunner(
+            models(),
+            {},
+            learned_procedures=[frozen_version(SkillOrigin.AUTHORED, SkillVersionState.VALIDATED)],
+        )
+
+
+def test_a_batch_with_a_procedure_runs_every_condition_treated(
+    tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
+) -> None:
+    c02 = by_id(manifests, "dev-c02")
+    version = frozen_version(
+        SkillOrigin.LEARNED, SkillVersionState.VALIDATED, owner=OwnerId(f"owner_{c02.persona_id}")
+    )
+    batch = run_batch(
+        [c02],
+        ALL,
+        runner_for(chats, learned_procedures=[version]),
+        workdir=tmp_path / "runs",
+        chats=chats,
+    )
+    assert batch.unready_conditions == () and set(batch.ready_conditions) == set(ALL)
+    assert all(r.condition_ready for r in batch.runs)
+    assert {s.condition: s.condition_config.procedure_injected for s in batch.summaries} == {
+        C0: False,
+        B0: False,
+        B1: False,
+        B2: True,
+        B3: True,
+    }
+
+
+def test_the_cli_runs_the_learned_conditions_by_default_only_with_a_procedure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("pa.agents.llm.build_agent_model", lambda settings: combined_model())
+    arguments = cli_inputs(tmp_path)
+    runs = tmp_path / "runs" / "runs.json"
+
+    assert runner_main(arguments) == 0  # no procedure: the learned conditions are left out
+    assert {r.condition for r in RunBatch.model_validate_json(runs.read_text("utf-8")).runs} == {
+        C0,
+        B0,
+        B1,
+    }
+    capsys.readouterr()
+
+    procedure = tmp_path / "learned.json"
+    procedure.write_text(
+        frozen_version(
+            SkillOrigin.LEARNED, SkillVersionState.VALIDATED, owner=SYN_OWNER
+        ).model_dump_json(),
+        encoding="utf-8",
+    )
+    (tmp_path / "runs-all").mkdir()
+    with_one = [*arguments, "--learned-procedure", str(procedure)]
+    with_one[with_one.index(str(tmp_path / "runs"))] = str(tmp_path / "runs-all")
+    assert runner_main(with_one) == 0
+    full = RunBatch.model_validate_json((tmp_path / "runs-all" / "runs.json").read_text("utf-8"))
+    assert {r.condition for r in full.runs} == set(ALL)
+    assert full.unready_conditions == () and all(r.condition_ready for r in full.runs)
+    assert "NOT READY" not in capsys.readouterr().out
+    injected = {s.condition: s.condition_config.procedure_injected for s in full.summaries}
+    assert injected == {C0: False, B0: False, B1: False, B2: True, B3: True}
+
+
+def test_a_procedure_file_that_is_not_a_learned_version_is_refused(tmp_path: Path) -> None:
+    from pa.evaluation.runner import load_learned_procedures
+
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"manifest": {}}', encoding="utf-8")
+    with pytest.raises(PaError) as refused:
+        load_learned_procedures([bad])
+    assert refused.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError):
+        load_learned_procedures([tmp_path / "missing.json"])

@@ -67,11 +67,16 @@ CONDITION_CONFIGS: Mapping[ContextCondition, ConditionConfig] = {
 }
 
 
-def procedure_ready(config: ConditionConfig) -> bool:
-    """Whether the condition's treatment actually reaches the model today.
+# Which kinds of procedure reach a model's request today. NONE has nothing to apply; the authored
+# one is the specialist's own role instructions; the learned one is admitted by the procedure
+# seam of `NextStepService` (D7b). Remove a kind here to mark its conditions unready again.
+_APPLIED: frozenset[ProcedureKind] = frozenset(ProcedureKind)
 
-    The fixed authored procedure is the specialist's own role instructions, so it is applied.
-    A learned procedure has no injection seam in `NextStepService` yet: B2 and B3 would run
-    exactly as B0 and B1, and a contrast drawn from them would credit a treatment that was
-    never given. Flip this when the seam exists."""
-    return config.procedure is not ProcedureKind.LEARNED
+
+def procedure_ready(config: ConditionConfig) -> bool:
+    """Whether the condition's treatment can reach the model.
+
+    This is about the seam, not about a run: a learned condition still needs a procedure to be
+    supplied, and the runner flags a run that had none (`RunBatch.unready_conditions`), so a
+    contrast is never drawn from a treatment that was not given."""
+    return config.procedure in _APPLIED

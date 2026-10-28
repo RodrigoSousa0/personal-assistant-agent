@@ -298,9 +298,10 @@ code = ["src/pa/skills/registry.py"]
 tests = ["tests/integration/test_skill_registry.py"]
 
 [tasks."D7.5"]
-status = "fixture_done"
-code = ["src/pa/skills/selection.py"]
-tests = ["tests/unit/test_skill_procedure.py"]
+status = "partial"
+code = ["src/pa/skills/selection.py", "src/pa/agents/runtime.py"]
+tests = ["tests/unit/test_skill_procedure.py", "tests/integration/test_procedure_injection.py", "tests/local/test_procedure_local.py"]
+gap = "D7b injects the selected, pinned, active learned procedure into the specialist request (labelled data block, counted in the budget, narrowing schedule repair, recorded in the publication's constraints) and the D8.6 runner passes a frozen one to B2 and B3; proven offline with FunctionModel only. tests/local/test_procedure_local.py has not been run on the GPU (orchestrator). The trace is carried by SpecialistResult.constraints because SpecialistTrace is a core record (a dedicated field is a contract change); an owner-consented action-bearing activation and D8's independent promotion cases remain open"
 
 [tasks."D8.1"]
 status = "fixture_done"
@@ -331,7 +332,7 @@ gap = "hidden gold is authored by the gold custodian outside this repository"
 status = "partial"
 code = ["src/pa/evaluation/clock.py", "src/pa/evaluation/provenance.py", "src/pa/evaluation/runner.py", "src/pa/evaluation/conditions.py"]
 tests = ["tests/unit/test_eval_clock.py", "tests/unit/test_eval_provenance.py", "tests/integration/test_condition_runner.py", "tests/local/test_runner_local.py"]
-gap = "the real condition runner (D8.6) drives triage, obligations, context, the specialist, the gateway with fake adapters and receipts for one run per (case, condition), proven offline with scripted models only; tests/local/test_runner_local.py has not been run on the GPU (orchestrator). Provenance is derived from the requests the models actually received. Not yet wired: the learned procedure is configured but not injected (B2 and B3 are flagged unready and kept out of contrasts) and no frozen profile exists, a window's quiet period cannot absorb an event observed inside it (harness wake-up needed), schedule repair needs a calendar snapshot (a planner seam exists, D3.15 fills it), the pipeline leaves due dates as uncertain labels so the matcher's due_day finds no detection, and an invited obligation has no owner-acceptance transition. Deferred from the D8.6 reviews: dispatch ordering inside a window's quiet period (needs the harness wake-up); an action the runner skips (stale, refused) stays READY with no terminal state, only a run note; the finalizer for a collected runner releases the loop but does not close the HTTP clients (close() does); fact slots beyond eight are dropped silently; the fresh-process test of `run` covers --help, not a real run"
+gap = "the real condition runner (D8.6) drives triage, obligations, context, the specialist, the gateway with fake adapters and receipts for one run per (case, condition), proven offline with scripted models only; tests/local/test_runner_local.py has not been run on the GPU (orchestrator). Provenance is derived from the requests the models actually received. The learned procedure is injected into B2 and B3 from a frozen validated version supplied per owner (--learned-procedure); a learned condition with none supplied is flagged unready and kept out of contrasts. Not yet wired: no frozen profile exists, a window's quiet period cannot absorb an event observed inside it (harness wake-up needed), schedule repair needs a calendar snapshot (a planner seam exists, D3.15 fills it), the pipeline leaves due dates as uncertain labels so the matcher's due_day finds no detection, and an invited obligation has no owner-acceptance transition. Deferred from the D8.6 reviews: dispatch ordering inside a window's quiet period (needs the harness wake-up); an action the runner skips (stale, refused) stays READY with no terminal state, only a run note; the finalizer for a collected runner releases the loop but does not close the HTTP clients (close() does); fact slots beyond eight are dropped silently; the fresh-process test of `run` covers --help, not a real run"
 
 [tasks."D8.5"]
 status = "partial"
