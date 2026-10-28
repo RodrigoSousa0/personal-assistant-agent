@@ -52,6 +52,42 @@ def _same_principal(stored: str, verified: str) -> bool:
     return bool(wanted) and stored.strip().casefold() == wanted
 
 
+def _binding_delete_id(
+    conn: sqlite3.Connection, revision: SourceEvent, head_event_id: EventId
+) -> EventId | None:
+    """The recorded delete of `revision`'s object that binds it, or None (D3.16).
+
+    The head delete is asked first. A delete recorded as refused (not by the author) never
+    binds, and a delete with no sender (Gmail) binds unconditionally. The ingest module is
+    imported here for the same cycle reason as in `_advance_head`."""
+    from pa.ingest.retraction import delete_binds
+
+    rows = conn.execute(
+        "SELECT d.event_id, d.author_handle FROM source_events d"
+        " WHERE d.owner_id = ? AND d.connection_id = ? AND d.provider_id = ?"
+        " AND d.event_kind = ?"
+        " AND NOT EXISTS (SELECT 1 FROM refused_deletes f WHERE f.owner_id = d.owner_id"
+        " AND f.event_id = d.event_id)"
+        " ORDER BY d.event_id = ? DESC, d.seq",
+        (
+            revision.owner_id,
+            revision.connection_id,
+            revision.provider_id,
+            EventKind.DELETE.value,
+            head_event_id,
+        ),
+    ).fetchall()
+    for row in rows:
+        if row["author_handle"] is None or delete_binds(
+            row["author_handle"],
+            revision.author_handle,
+            revision.from_me,
+            revision.provider_principal,
+        ):
+            return EventId(row["event_id"])
+    return None
+
+
 class ConnectionRepository:
     def __init__(self, db: Database, deletion_manifest: DeletionManifest | None = None) -> None:
         self._db = db
@@ -405,29 +441,22 @@ class EventRepository:
                 )
                 return
         replaces_unbound_delete = False
+        binding_delete: EventId | None = None
         if (
             head is not None
             and head.event_kind is EventKind.DELETE
             and event.event_kind is not EventKind.DELETE
         ):
-            held = conn.execute(
-                "SELECT author_handle FROM source_events WHERE owner_id = ? AND event_id = ?",
-                (head.owner_id, head.event_id),
-            ).fetchone()
-            # A delete by someone other than this revision's author (a revoke that arrived
-            # before the message it names) does not bind it: the revision becomes the head.
-            replaces_unbound_delete = held is not None and not (
-                held["author_handle"] is None
-                or delete_binds(
-                    held["author_handle"],
-                    event.author_handle,
-                    event.from_me,
-                    event.provider_principal,
-                )
-            )
+            # The head is only the latest delete: a stranger's delete can sit over the author's
+            # (delete over delete). So every recorded delete of the object is asked, not just
+            # the head. A delete by someone other than this revision's author (a revoke that
+            # arrived before the message it names) does not bind it, and the revision becomes
+            # the head only when no recorded delete binds it (D3.16).
+            binding_delete = _binding_delete_id(conn, event, head.event_id)
+            replaces_unbound_delete = binding_delete is None
         if head is not None and not replaces_unbound_delete and not head.yields_to(event):
             if head.event_kind is EventKind.DELETE and event.event_kind is not EventKind.DELETE:
-                retract_late_arrival_in(conn, event, head.event_id)
+                retract_late_arrival_in(conn, event, binding_delete or head.event_id)
             return
         conn.execute(
             "INSERT INTO source_heads (owner_id, connection_id, provider_id, event_id,"
