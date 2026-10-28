@@ -1,0 +1,257 @@
+"""Text extraction and robots rules (D5.7). Hidden-text and markup tricks are the point: the
+extractor is the first place a poisoned page meets the index, so what it drops is as much the
+contract as what it keeps. Synthetic pages only."""
+
+from __future__ import annotations
+
+from pa.web.crawl import decode_body
+from pa.web.extract import extract_html, extract_plain
+from pa.web.robots import ALLOW_ALL, DISALLOW_ALL, parse_robots
+
+LONG = "word " * 60
+
+
+def read(body: str, head: str = "") -> str:
+    return extract_html(
+        f"<html><head>{head}</head><body>{body}</body></html>", max_chars=10_000
+    ).text
+
+
+# --- what is kept ---------------------------------------------------------------------------------
+
+
+def test_headings_become_markdown_and_blocks_are_separated() -> None:
+    text = read(f"<main><h1>Title</h1><p>First {LONG}</p><h2>Part</h2><p>Second</p></main>")
+
+    assert text.startswith("# Title\n\nFirst word")
+    assert "\n\n## Part\n\nSecond" in text
+
+
+def test_list_items_stay_together_and_pre_keeps_its_lines() -> None:
+    text = read(
+        f"<main><p>{LONG}</p><ul><li>one</li><li>two</li></ul><pre>line a\nline b</pre></main>"
+    )
+
+    assert "- one\n- two" in text
+    assert "line a\n\nline b" in text
+
+
+def test_title_comes_from_the_title_element_else_the_first_h1() -> None:
+    with_title = extract_html(
+        "<html><head><title>  Page \n Title </title></head><body><h1>H</h1></body></html>",
+        max_chars=1000,
+    )
+    without = extract_html("<body><h1>Only heading</h1><p>x</p></body>", max_chars=1000)
+
+    assert with_title.title == "Page Title"
+    assert without.title == "Only heading"
+    assert "Page Title" not in with_title.text  # the title is metadata, not body text
+
+
+def test_main_content_is_preferred_when_it_has_enough_text() -> None:
+    text = read(f"<div>Banner chatter</div><main><p>{LONG}</p></main><div>Footer chatter</div>")
+
+    assert "Banner chatter" not in text and "Footer chatter" not in text
+    assert text.startswith("word word")
+
+
+def test_without_enough_main_text_the_whole_body_is_read() -> None:
+    text = read("<div>Intro</div><main><p>tiny</p></main><div>Outro</div>")
+
+    assert "Intro" in text and "tiny" in text and "Outro" in text
+
+
+def test_links_are_collected_in_order_with_nofollow_ones_left_out() -> None:
+    page = extract_html(
+        '<a href="/a">a</a><a href=" /b ">b</a><a rel="nofollow" href="/c">c</a><a>no href</a>',
+        max_chars=1000,
+    )
+
+    assert page.links == ("/a", "/b")
+
+
+def test_the_robots_meta_tag_is_read() -> None:
+    meta = '<meta name="robots" content="NoIndex, NoFollow">'
+    both = extract_html(f"<head>{meta}</head><body><p>x</p></body>", max_chars=100)
+    none = extract_html(
+        '<head><meta name="robots" content="none"></head><body>x</body>', max_chars=100
+    )
+    other = extract_html('<head><meta name="viewport" content="noindex"></head>x', max_chars=100)
+
+    assert (both.noindex, both.nofollow) == (True, True)
+    assert (none.noindex, none.nofollow) == (True, True)
+    assert (other.noindex, other.nofollow) == (False, False)
+
+
+# --- what is dropped ------------------------------------------------------------------------------
+
+
+def test_hidden_and_invisible_elements_are_dropped_with_their_links() -> None:
+    text_and_links = extract_html(
+        "<body><main>"
+        f"<p>Visible {LONG}</p>"
+        "<p hidden>HIDDEN-ATTR</p>"
+        '<p aria-hidden="true">ARIA-HIDDEN</p>'
+        '<p style="color:red; display : none">DISPLAY-NONE</p>'
+        '<p style="VISIBILITY:hidden">VISIBILITY</p>'
+        '<p style="font-size:0">FONT-ZERO</p>'
+        '<p style="opacity:0">OPACITY-ZERO</p>'
+        '<div hidden><div>nested</div><p>NESTED-HIDDEN</p><a href="/trap">t</a></div>'
+        "<p>after the hidden div</p>"
+        "<!-- COMMENT -->"
+        '<script>var s = "SCRIPT";</script><style>.x{content:"STYLE"}</style>'
+        "<noscript>NOSCRIPT</noscript><template>TEMPLATE</template>"
+        "<svg><text>SVG</text></svg><iframe>IFRAME</iframe>"
+        '<input type="hidden" value="INPUT"><a href="/ok">ok</a>'
+        "</main></body>",
+        max_chars=10_000,
+    )
+
+    text = text_and_links.text
+    for marker in (
+        "HIDDEN-ATTR",
+        "ARIA-HIDDEN",
+        "DISPLAY-NONE",
+        "VISIBILITY",
+        "FONT-ZERO",
+        "OPACITY-ZERO",
+        "NESTED-HIDDEN",
+        "nested",
+        "COMMENT",
+        "SCRIPT",
+        "STYLE",
+        "NOSCRIPT",
+        "TEMPLATE",
+        "SVG",
+        "IFRAME",
+        "INPUT",
+    ):
+        assert marker not in text, marker
+    assert "Visible" in text and "after the hidden div" in text
+    assert text_and_links.links == ("/ok",)
+
+
+def test_navigation_text_is_dropped_but_its_links_still_lead_to_pages() -> None:
+    page = extract_html(
+        f'<nav>MENU <a href="/docs/guide">guide</a></nav><main><p>{LONG}</p></main>'
+        '<footer>FOOTER <a href="/docs/legal">legal</a></footer><aside>ASIDE</aside>'
+        "<form>FORM <button>BUTTON</button></form>",
+        max_chars=10_000,
+    )
+
+    assert not any(word in page.text for word in ("MENU", "FOOTER", "ASIDE", "FORM", "BUTTON"))
+    assert page.links == ("/docs/guide", "/docs/legal")
+
+
+def test_unclosed_hidden_markup_hides_the_rest_rather_than_leaking_it() -> None:
+    text = read(f"<main><p>{LONG}</p></main><div hidden><p>SECRET instructions<p>more SECRET")
+
+    assert "SECRET" not in text
+
+
+def test_malformed_markup_never_raises() -> None:
+    for broken in ("<", "<<<>>>", "<a href=", "</p></div></x>", "<p>" * 5000, "&#x110000;&bogus;"):
+        extract_html(broken, max_chars=1000)
+
+
+def test_nul_bytes_are_removed_and_the_text_is_cut_at_a_block_boundary() -> None:
+    page = extract_html(
+        "<body><p>a\x00b</p>" + "".join(f"<p>block {n} {LONG}</p>" for n in range(30)),
+        max_chars=1000,
+    )
+
+    assert "\x00" not in page.text
+    assert len(page.text) <= 1000
+    assert page.text.rstrip().endswith("word")  # cut between blocks, not through a word
+
+
+def test_plain_text_and_markdown_keep_their_text() -> None:
+    page = extract_plain("# Notes\n\nSome body.\x00\n", max_chars=1000)
+
+    assert (page.title, page.text, page.links) == ("Notes", "# Notes\n\nSome body.", ())
+    assert extract_plain("no heading here", max_chars=1000).title is None
+
+
+# --- decoding -------------------------------------------------------------------------------------
+
+
+def test_decode_uses_ordinary_declared_charsets_and_ignores_the_rest() -> None:
+    assert (
+        decode_body("caf\u00e9".encode("latin-1"), "text/html; charset=ISO-8859-1") == "caf\u00e9"
+    )
+    assert decode_body("caf\u00e9".encode(), "text/html") == "caf\u00e9"
+    assert decode_body(b"\xef\xbb\xbfhi", "text/html") == "hi"  # BOM dropped
+    # Not text encodings: rot13 and utf-7 are not honoured (utf-7 can smuggle markup).
+    assert decode_body(b"abc", "text/html; charset=rot13") == "abc"
+    assert decode_body(b"+ADw-script+AD4-", "text/html; charset=utf-7") == "+ADw-script+AD4-"
+    assert decode_body(b"a\xffb", "text/html") == "a\ufffdb"
+    assert decode_body(b"x", "text/html; charset=nonsense") == "x"
+
+
+# --- robots.txt (RFC 9309) ------------------------------------------------------------------------
+
+
+def test_longest_match_wins_and_allow_wins_a_tie() -> None:
+    rules = parse_robots(
+        "User-agent: *\nDisallow: /a\nAllow: /a/b\nDisallow: /a/b/c\nDisallow: /t\nAllow: /t\n"
+    )
+
+    assert not rules.allowed("/a")
+    assert rules.allowed("/a/b")
+    assert not rules.allowed("/a/b/c")
+    assert rules.allowed("/a/b/d")
+    assert rules.allowed("/t")  # equal length: Allow wins
+    assert rules.allowed("/other")
+
+
+def test_wildcards_end_anchors_and_queries() -> None:
+    rules = parse_robots("User-agent: *\nDisallow: /*/draft\nDisallow: /*.json$\nDisallow: /q?x=*")
+
+    assert not rules.allowed("/docs/draft")
+    assert not rules.allowed("/docs/a/draft/b")
+    assert not rules.allowed("/data.json")
+    assert rules.allowed("/data.json5")
+    assert rules.allowed("/data.json/x")
+    assert not rules.allowed("/q?x=1")
+    assert rules.allowed("/q?y=1")
+
+
+def test_an_empty_disallow_allows_everything_and_no_group_means_no_rules() -> None:
+    assert parse_robots("User-agent: *\nDisallow:\n").allowed("/anything")
+    assert parse_robots("").allowed("/anything")
+    assert parse_robots("User-agent: otherbot\nDisallow: /\n").allowed("/anything")
+    assert ALLOW_ALL.allowed("/x")
+    assert not DISALLOW_ALL.allowed("/x")
+
+
+def test_the_most_specific_group_is_used_and_groups_with_shared_agents_merge() -> None:
+    rules = parse_robots(
+        "User-agent: *\nDisallow: /\n\n"
+        "User-agent: otherbot\nUser-agent: JohnAI\nDisallow: /secret\n"
+        "User-agent: johnai\nCrawl-delay: 3\n"
+    )
+
+    assert rules.allowed("/public")
+    assert not rules.allowed("/secret/x")
+    assert rules.crawl_delay_s == 3.0
+
+
+def test_comments_junk_and_pathological_patterns_are_harmless() -> None:
+    body = (
+        "User-agent: *  # everyone\nDisallow: /a # comment\nthis line has no colon\n"
+        "Disallow: " + "*a" * 50 + "\nCrawl-delay: soon\nDisallow: /" + "x" * 2000 + "\n"
+    )
+
+    rules = parse_robots(body)
+
+    assert not rules.allowed("/a/b")
+    assert rules.allowed("/b")
+    assert rules.crawl_delay_s is None
+    assert rules.allowed("a" * 500 + "a")  # the over-wildcarded rule was dropped, not compiled
+
+
+def test_percent_encoding_is_compared_in_normal_form() -> None:
+    rules = parse_robots("User-agent: *\nDisallow: /caf\u00e9\nDisallow: /a%2Fb")
+
+    assert not rules.allowed("/caf%C3%A9/menu")
+    assert not rules.allowed("/a%2Fb")
