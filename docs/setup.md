@@ -50,10 +50,77 @@ uv sync --locked --extra whatsapp
 Run every command in this guide from the repository folder: settings are read from a `.env` file
 there.
 
-## 3. Settings
+## 3. Guided setup: `pa onboard`
 
-Create a `.env` file in the repository folder (it is git-ignored; copy `.env.example` if you want
-every key). It holds locations and names only, never a token or a password:
+One command takes you from a fresh clone to a paired Telegram bot. It is resumable and safe to
+run again: every section looks at the real state (the `.env` file, the database, the keyring) and
+skips what is already done.
+
+```powershell
+uv run pa onboard
+```
+
+It runs these sections in order:
+
+| Section | What it does |
+|---|---|
+| `settings` | Writes `.env` with `PA_MODE` and `PA_RUN_OWNER` only (UTF-8, no byte-order mark). It asks for an owner ID (default from your Windows user name) and a mode (default `personal`). An existing `.env` is never overwritten: it shows the key names and carries on. |
+| `doctor` | The environment and storage checks of `pa doctor`. It stops at the first failing check and says how to fix it (section 9). |
+| `instance` | `pa setup` for that owner: data folder, database, manifest key, owner entity. |
+| `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
+| `model` | Checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
+| `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`uv run pa run`), which bot to message, and one command per section to change it later. |
+
+Run one section with `uv run pa onboard telegram`. With `--non-interactive` it never prompts:
+it stops and prints the one next action instead. Without a terminal on standard input (piped or
+closed) it behaves the same way and says so. A token pasted into a terminal that wraps pastes in
+control markers still works: the markers are removed.
+
+```powershell
+uv run pa onboard --non-interactive
+```
+
+**The Telegram section.** First create the bot: in Telegram message `@BotFather`, send
+`/newbot` and follow the prompts. Then:
+
+1. The command asks for the token with hidden input (nothing is echoed) and checks it with
+   Telegram at once. A token Telegram rejects is reported as revoked or mistyped and asked again,
+   at most three times. The token goes to the Windows Credential Manager and nowhere else.
+2. It removes a webhook if one is set (a webhook makes polling fail) and says so.
+3. It prints a one-time code, a countdown and a link of the form
+   `https://t.me/<your-bot-username>?start=<code>`. Open the link and press Start, or send
+   `/pair <code>` in a **private** chat with the bot. The code lasts 5 minutes and allows 5
+   attempts. Pairing binds your numeric Telegram user ID, never a username (usernames can
+   change). A group chat, a forwarded message, a wrong or expired code, or a bot cannot pair, and
+   each gets a plain-language hint.
+4. It registers the Telegram connection and sends one short message, "Setup complete; try
+   /status", to your chat through the same outbox every notice uses. It sends it once, however
+   often you run the command.
+
+If the token stops working later, run `uv run pa onboard telegram` again: it offers to replace it.
+To see what is set up and what to do next, without changing anything:
+
+```powershell
+uv run pa telegram status
+```
+
+It reports whether the token is stored and the bot answers, whether a webhook is set, whether you
+are paired (masked), whether the connection is registered, when the last poll happened (in
+Brussels time), and one `next:` line. If the settings file or the database is missing, that comes
+first, so the single action is always the earliest one that is not done.
+
+`pa onboard` refuses to run while `pa run` is running (stop it first). The Google and WhatsApp
+steps (sections 5.1 and 5.3) and the model check (section 4) remain separate commands for now.
+
+The rest of this section and sections 5.2 and 6 describe the same steps by hand, in case you
+want to run them one at a time or something fails.
+
+### 3.1 By hand: settings
+
+Create a `.env` file in the repository folder (it is ignored by version control; copy
+`.env.example` if you want every key). It holds locations and names only, never a token or a
+password. If you write it in PowerShell, `Set-Content -Encoding utf8` adds a byte-order mark; the
+settings loader accepts it, and `pa onboard settings` writes the file without one:
 
 ```text
 PA_MODE=personal
@@ -119,7 +186,7 @@ Everything here happens in **your** Google Cloud project, in Testing mode.
    In Testing status Google expires the refresh token after about seven days. When Gmail starts
    failing with "consent expired or revoked", stop `pa run` (consent is refused while it runs) and run `pa google consent` again.
 
-### 5.2 Telegram, your own bot
+### 5.2 Telegram, your own bot (by hand; `pa onboard telegram` does all of this)
 
 1. In Telegram, message `@BotFather`, send `/newbot` and follow the prompts. Keep the token to
    yourself: it is a password. The bot's name is `<your-bot-username>`.
@@ -151,7 +218,11 @@ to receive the history WhatsApp sends once, right after linking. Do not interrup
 up, send one message from the linked phone to any chat so the assistant can tell which messages
 are yours.
 
-## 6. Prepare the instance and connect your sources
+## 6. Prepare the instance and connect your sources (by hand)
+
+`uv run pa onboard instance` and `uv run pa onboard telegram` do the setup, the pairing and the
+Telegram connection. The commands below are the same steps one at a time, and the way to connect
+Gmail, Calendar and WhatsApp.
 
 ```powershell
 uv run pa setup --owner <your-owner-id>

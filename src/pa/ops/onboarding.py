@@ -108,6 +108,7 @@ __all__ = [
     "add_onboarding_subcommands",
     "connect_provider",
     "find_owner_entity",
+    "mode_banner",
     "owner_handle_for",
     "owner_handles",
     "run_onboarding_command",
@@ -748,13 +749,39 @@ class OnboardingSeams:
     transport: httpx.AsyncBaseTransport | None = None  # Google HTTP, for offline tests
 
 
-def _next_steps() -> tuple[str, ...]:
-    return (
-        "next: pa google import-client <path>, then pa google consent (Gmail and Calendar)",
-        "next: pa telegram import-token, then pa telegram pair --db <db> --owner <owner>",
-        "next: pa connect gmail, pa connect google_calendar, pa connect telegram",
-        "then: pa run",
-    )
+def mode_banner(mode: RuntimeMode) -> str:
+    """The first line `pa setup` and `pa onboard` print: a fixture-mode run uses a different
+    database folder and reads no real account, which a missing `.env` hides."""
+    if mode is RuntimeMode.FIXTURE:
+        return (
+            "Mode: FIXTURE (synthetic data; your accounts will not be used). "
+            "Set PA_MODE=personal in .env to use your own accounts."
+        )
+    return "Mode: PERSONAL (your own accounts; the storage checks run first)."
+
+
+def _quoted(path: Path) -> str:
+    text = str(path)
+    return f'"{text}"' if " " in text else text
+
+
+def _next_steps(settings: Settings, db: Path, owner: OwnerId) -> tuple[str, ...]:
+    """Real values, no placeholders: the database this run used and the owner it set up."""
+    lines: list[str] = []
+    if settings.mode is RuntimeMode.FIXTURE:
+        lines.append(
+            "next: set PA_MODE=personal in .env (or run uv run pa onboard) to use your own "
+            "accounts; this database is the fixture one"
+        )
+    lines += [
+        "next: uv run pa onboard telegram  (token, pairing and connection in one go), or by hand: "
+        f"uv run pa telegram import-token, then uv run pa telegram pair --db {_quoted(db)} "
+        f"--owner {owner}",
+        "next: uv run pa connect gmail, pa connect google_calendar (after pa google consent; "
+        "docs/setup.md section 5.1)",
+        f"then: uv run pa run --db {_quoted(db)} --owner {owner}",
+    ]
+    return tuple(lines)
 
 
 def run_onboarding_command(
@@ -778,12 +805,14 @@ def run_onboarding_command(
             registry=SourceRegistry(settings), secrets=secrets, guard=seams.guard, clock=clock
         )
         if args.command == "setup":
+            emit(mode_banner(settings.mode))
             report = run_setup(settings, parts, owner, db_path=args.db)
+            emit(f"database: {report.db_path}")
             emit(
                 f"data directory ready; database {'created' if report.database_created else 'kept'}"
             )
             emit(f"owner {owner}: entity {'created' if report.entity_created else 'kept'}")
-            for line in _next_steps():
+            for line in _next_steps(settings, report.db_path, owner):
                 emit(line)
             return 0
         return _run_connect(args, settings, emit, seams, parts, secrets, clock, owner)

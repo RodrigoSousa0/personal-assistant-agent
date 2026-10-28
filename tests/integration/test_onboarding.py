@@ -1528,3 +1528,44 @@ def test_the_guide_says_remove_does_not_erase_and_consent_needs_pa_run_stopped()
     assert "stops future reads only" in text and "erasure goes through the forget path" in text
     consent_row = next(line for line in text.splitlines() if line.startswith("| `consent expired"))
     assert "Stop `pa run` first" in consent_row
+
+
+# --- D3.18: setup says the mode first and prints real values ------------------------------------
+
+
+def test_setup_says_the_fixture_mode_on_its_first_line_and_prints_real_values(rig: Rig) -> None:
+    code, out = rig.run("setup", "--owner", str(OWNER))
+
+    lines = out.splitlines()
+    assert code == 0, out
+    assert lines[0] == (
+        "Mode: FIXTURE (synthetic data; your accounts will not be used). "
+        "Set PA_MODE=personal in .env to use your own accounts."
+    )
+    assert f"database: {rig.db}" in lines  # the path it actually used, under fixture/
+    assert rig.db.parent.name == "fixture"
+    steps = [line for line in lines if line.startswith(("next:", "then:"))]
+    assert any("set PA_MODE=personal in .env" in line for line in steps)
+    pair = next(line for line in steps if "pa telegram pair" in line)
+    assert f"--db {rig.db}" in pair and f"--owner {OWNER}" in pair
+    assert f"uv run pa run --db {rig.db} --owner {OWNER}" in out
+    assert "<" not in out and ">" not in out  # no placeholder survives
+
+
+def test_setup_says_the_personal_mode_on_its_first_line(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path, mode=RuntimeMode.PERSONAL, guard_encrypted=True)
+
+    code, out = rig.run("setup", "--owner", str(OWNER))
+
+    assert code == 0, out
+    assert out.splitlines()[0].startswith("Mode: PERSONAL (your own accounts")
+    assert f"database: {rig.db}" in out and "set PA_MODE=personal" not in out
+
+
+def test_setup_quotes_a_database_path_that_contains_a_space(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path / "with space")
+
+    code, out = rig.run("setup", "--owner", str(OWNER))
+
+    assert code == 0, out
+    assert f'--db "{rig.db}"' in out  # copy and paste works in PowerShell

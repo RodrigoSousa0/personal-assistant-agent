@@ -34,6 +34,16 @@ Rules this module keeps:
   text is read. Forwarded, quoted and edited flags come from API fields only.
 - A send is never repeated: a refusal that provably sent nothing is `known_not_sent`; anything
   after the request may have left is an unknown outcome.
+
+Adapted from Hermes (MIT, Copyright (c) 2025 Nous Research;
+NousResearch/hermes-agent@5938f04aacee521c07e6e896f68b9e33f33a3697), ideas and constants only,
+rewritten for this module's stricter rules (see docs/upstream-reuse.md):
+
+- `gateway/pairing.py`: the 8-character code from a 32-character alphabet without 0/O/1/I, drawn
+  with `secrets`, and the lockout after five wrong attempts (`PairingSession`). Hermes approves a
+  code from its CLI; here the code is typed in the owner's private chat and binds the numeric ID.
+- `hermes_cli/status_report.py`: `pa telegram status` as ordered "label: value" lines with a
+  tolerant timestamp parse (`_poll_stamp`), shown in Europe/Brussels.
 """
 
 from __future__ import annotations
@@ -46,6 +56,7 @@ import logging
 import math
 import re
 import secrets
+import sqlite3
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Mapping
@@ -60,7 +71,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pa.actions.adapters import AdapterAck, KnownNotSent, effect_content_hash
 from pa.actions.approvals import ApprovalService
-from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
+from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices, local_time
 from pa.channel.inbound import LoopResult, OwnerChannelLoop
 from pa.channel.owner_router import (
     DurableSeenMessages,
@@ -104,9 +115,14 @@ PAIR_POLL_TIMEOUT_S = 10
 PAIR_CODE_LENGTH = 8
 PAIR_CODE_TTL = timedelta(minutes=5)
 PAIR_MAX_ATTEMPTS = 5
+PAIR_CLOCK_SKEW_S = 30  # how far a message date may precede the session and still count
 _PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # pragma: allowlist secret  (no 0/O/1/I)
-_PAIR_TEXT = re.compile(r"/pair(?:\s|@|$)")
-_PAIR_EXACT = re.compile(r"/pair ([A-Za-z0-9]+)")
+# `/start <code>` is what Telegram sends when the owner opens the deep link
+# `t.me/<bot>?start=<code>`; the 8-character code fits the payload alphabet (A-Z a-z 0-9 _ -,
+# at most 64 characters). It is judged exactly like `/pair <code>`.
+_PAIR_TEXT = re.compile(r"/(?:pair|start)(?:\s|@|$)")
+_PAIR_EXACT = re.compile(r"/(?:pair|start) ([A-Za-z0-9]+)")
+_BARE_START = re.compile(r"/start(?:@\w+)?")
 MAX_BACKOFF_S = 60.0
 MAX_KEPT_RESULTS = 100
 REPLY_TEMPLATE = "owner_reply"  # the loop's template; only these replies are minimised
@@ -604,14 +620,18 @@ class PairOutcome(StrEnum):
     EXPIRED = "expired"
     LOCKED = "locked"  # the attempts are used up
     USED = "used"  # the code already paired
+    START_WITHOUT_CODE = "start_without_code"  # the bot was opened without the link; no attempt
 
 
 class PairingSession:
     """A one-time code: 8 characters, single use, valid for 5 minutes, at most 5 attempts.
 
-    Every message that looks like `/pair ...` uses an attempt, whatever its chat, sender or
-    flags, so a group or forwarded guess is not a free try. The right code from a group, a bot
-    or a forward is still refused.
+    Pairing binds the numeric Telegram user ID from the update, never a username (usernames can
+    change or be taken). `/start <code>` (the deep link) is judged exactly like `/pair <code>`.
+
+    Every message that looks like `/pair ...` or `/start ...` uses an attempt, whatever its chat,
+    sender or flags, so a group or forwarded guess is not a free try. The right code from a
+    group, a bot or a forward is still refused.
     """
 
     def __init__(
@@ -626,7 +646,8 @@ class PairingSession:
         self._code = code or "".join(
             secrets.choice(_PAIR_ALPHABET) for _ in range(PAIR_CODE_LENGTH)
         )
-        self._expires_at = clock.now() + ttl
+        self._started_at = clock.now()
+        self._expires_at = self._started_at + ttl
         self._max_attempts = max_attempts
         self.attempts = 0
         self.paired: tuple[int, int] | None = None
@@ -638,6 +659,10 @@ class PairingSession:
     @property
     def code(self) -> str:
         return self._code
+
+    @property
+    def started_at(self) -> datetime:
+        return self._started_at
 
     @property
     def expires_at(self) -> datetime:
@@ -666,6 +691,10 @@ class PairingSession:
         text = message.get("text") if message is not None else None
         if message is None or not isinstance(text, str) or not _PAIR_TEXT.match(text):
             return PairOutcome.IGNORED
+        if _BARE_START.fullmatch(text):
+            # Telegram sends a bare /start whenever the bot is opened by hand. It carries no code,
+            # so it must not use up one of the attempts.
+            return PairOutcome.START_WITHOUT_CODE
         if self.attempts >= self._max_attempts:
             return PairOutcome.LOCKED
         self.attempts += 1
@@ -1047,7 +1076,7 @@ class TelegramSettings(BaseSettings):
     `pa.ops.config.Settings` is (docs/setup.md tells the owner to put it there)."""
 
     model_config = SettingsConfigDict(
-        env_prefix="PA_", env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_prefix="PA_", env_file=".env", env_file_encoding="utf-8-sig", extra="ignore"
     )
 
     telegram_minimal_replies: bool = False
@@ -1065,6 +1094,10 @@ class TelegramEnvironment:
     read_token: Callable[[str], str] = getpass.getpass
     sleep: Callable[[float], None] = time.sleep
     minimal_replies: bool | None = None
+    default_owner: str | None = None  # PA_RUN_OWNER: what `--owner` defaults to
+    # The next action of a section that comes before Telegram (settings, instance) when it is not
+    # done, else None. `pa onboard` supplies it so `pa telegram status` and `pa onboard` agree.
+    earlier_next: Callable[[], str | None] | None = None
 
     def secret_store(self) -> SecretStore:
         if self.secrets is None:
@@ -1079,10 +1112,13 @@ def add_telegram_subcommands(commands: argparse._SubParsersAction[argparse.Argum
     pair = sub.add_parser("pair", help="bind your Telegram account with a one-time code")
     run = sub.add_parser("run", help="long-poll the bot and answer control-chat commands")
     for parser in (pair, run):
-        parser.add_argument("--db", type=Path, required=True, help="SQLite file to use")
-        parser.add_argument("--owner", required=True, help="owner ID")
+        parser.add_argument(
+            "--db", type=Path, help="SQLite file (default: the database for the current mode)"
+        )
+        parser.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
     pair.add_argument("--replace", action="store_true", help="replace an existing pairing")
-    sub.add_parser("status", help="token, bot, pairing and last poll (no secrets)")
+    status = sub.add_parser("status", help="token, bot, webhook, pairing, next step")
+    status.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR)")
 
 
 def run_telegram_command(
@@ -1107,7 +1143,7 @@ def run_telegram_command(
             case "run":
                 return _run(args, emit, env)
             case _:
-                return _status(emit, env)
+                return _status(args, emit, env)
     except PaError as exc:
         emit(str(exc))
         return 1
@@ -1180,12 +1216,26 @@ def pair_owner(
     files: TelegramFiles,
     *,
     clock: Clock,
+    on_wait: Callable[[int], None] | None = None,
+    on_outcome: Callable[[PairOutcome], None] | None = None,
+    retry_command: str = "pa telegram pair",
 ) -> tuple[int, int]:
-    """Long-poll until the right `/pair` arrives, the code expires or its attempts are used.
-    Updates seen meanwhile are confirmed, so old chat history is never replayed as commands."""
+    """Long-poll until the right `/pair` (or `/start`) arrives, the code expires or its attempts
+    are used. Updates seen meanwhile are confirmed, so old chat history is never replayed as
+    commands. `on_wait` gets the seconds left before each poll and `on_outcome` what became of
+    each update: a guided setup shows a countdown and a plain-language hint from them. They
+    carry no message text and cannot change the verdict.
+
+    Telegram keeps undelivered updates for up to 24 hours, and a stranger may have written to the
+    bot before this session existed. An update dated before the session started (less a small
+    clock skew) is confirmed but never offered, so it cannot use up the five attempts. The code
+    did not exist then, so no message from before can have carried it."""
     confirmed = files.read_offset()
+    cutoff = int(session.started_at.timestamp()) - PAIR_CLOCK_SKEW_S
     while not session.finished:
         remaining = max(1, math.ceil((session.expires_at - clock.now()).total_seconds()))
+        if on_wait is not None:
+            on_wait(remaining)
         updates = client.get_updates(
             confirmed + 1 if confirmed else None, min(PAIR_POLL_TIMEOUT_S, remaining)
         )
@@ -1194,7 +1244,11 @@ def pair_owner(
             if update_id <= confirmed:
                 continue
             confirmed = update_id
-            session.offer(update)
+            if not _sent_since(update, cutoff):
+                continue
+            outcome = session.offer(update)
+            if on_outcome is not None:
+                on_outcome(outcome)
             if session.paired is not None:
                 break
         if updates:
@@ -1208,14 +1262,54 @@ def pair_owner(
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
             f"pairing failed: all {PAIR_MAX_ATTEMPTS} attempts were used ({refused} messages "
-            "refused); run pa telegram pair again",
+            f"refused); run {retry_command} again",
         )
     raise PaError(
-        ErrorCategory.APPROVAL_EXPIRED, "pairing code expired; run pa telegram pair again"
+        ErrorCategory.APPROVAL_EXPIRED, f"pairing code expired; run {retry_command} again"
     )
 
 
+def _sent_since(update: Mapping[str, Any], cutoff: int) -> bool:
+    """Is the message dated at or after `cutoff` (Unix seconds)? A missing or odd date is not."""
+    message = _object(update.get("message") or update.get("edited_message"))
+    date = message.get("date") if message is not None else None
+    return _is_int(date) and date >= cutoff
+
+
+def _resolve_db_and_owner(
+    args: argparse.Namespace, env: TelegramEnvironment
+) -> tuple[Path, OwnerId]:
+    """`--db` and `--owner`, defaulting to the current mode's database and `PA_RUN_OWNER`. A
+    missing database says which mode it looked in and where, because a fixture-mode `pa setup`
+    and a personal-mode `pair` look in different folders."""
+    owner_text = getattr(args, "owner", None) or env.default_owner
+    if not owner_text:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "no owner: set PA_RUN_OWNER in .env or pass --owner"
+        )
+    db: Path = getattr(args, "db", None) or telegram_db_path(env)
+    if not db.is_file():
+        mode = env.mode.value
+        other_mode = (
+            RuntimeMode.PERSONAL if env.mode is RuntimeMode.FIXTURE else RuntimeMode.FIXTURE
+        )
+        other = telegram_db_path(TelegramEnvironment(data_dir=env.data_dir, mode=other_mode))
+        hint = (
+            f"; a database exists at {other} ({other_mode.value} mode): set "
+            f"PA_MODE={other_mode.value} in .env to use it"
+            if other.is_file()
+            else ""
+        )
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"no database at {db} (mode: {mode}); nothing was created. Run uv run pa onboard, "
+            f"or uv run pa setup --owner {owner_text}{hint}",
+        )
+    return db, OwnerId(owner_text)
+
+
 def _pair(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnvironment) -> int:
+    db, owner = _resolve_db_and_owner(args, env)
     secrets_store = env.secret_store()
     try:
         existing = load_binding(secrets_store)
@@ -1227,9 +1321,6 @@ def _pair(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEn
         raise PaError(
             ErrorCategory.INVALID_INPUT, "already paired; pass --replace to pair another account"
         )
-    if not args.db.is_file():
-        raise PaError(ErrorCategory.INVALID_INPUT, "no database at that path; nothing was created")
-    owner = OwnerId(args.owner)
     client = _client_from_keyring(env)
     try:
         bot = client.get_me()
@@ -1248,7 +1339,7 @@ def _pair(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEn
     binding = TelegramBinding(user_id=user_id, chat_id=chat_id, bot_id=bot.bot_id)
     connection_id = telegram_connection_id(bot.bot_id)
     ctx = issue_trusted_context(owner, TrustedChannel.CLI, env.mode)
-    with open_store(args.db) as store:
+    with open_store(db) as store:
         if store.connections.get_connection(ctx, connection_id) is None:
             store.connections.register_connection(
                 ctx,
@@ -1273,9 +1364,7 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
     binding = load_binding(secrets_store)
     if binding is None:
         raise PaError(ErrorCategory.PERMISSION_DENIED, "not paired; run pa telegram pair")
-    if not args.db.is_file():
-        raise PaError(ErrorCategory.INVALID_INPUT, "no database at that path; nothing was created")
-    owner = OwnerId(args.owner)
+    db, owner = _resolve_db_and_owner(args, env)
     client = _client_from_keyring(env, owner_chat_id=binding.chat_id)
     if client.bot_id != binding.bot_id:
         client.close()
@@ -1288,7 +1377,7 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
         else TelegramSettings().telegram_minimal_replies
     )
     try:
-        with open_store(args.db) as store:
+        with open_store(db) as store:
             channel = build_telegram_channel(
                 store,
                 client=client,
@@ -1319,21 +1408,234 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
     return 0
 
 
-def _status(emit: Callable[[str], None], env: TelegramEnvironment) -> int:
+def _status(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnvironment) -> int:
+    """Token, bot, webhook, pairing, control connection, setup message and last poll, then the
+    one next action for the first piece that is missing. No secret is printed."""
+    db = getattr(args, "db", None) or telegram_db_path(env)
+    pieces = telegram_pieces(env, db, probe=True)
+    for piece in pieces:
+        emit(f"{piece.name}: {piece.detail}")
+    files = TelegramFiles(env.data_dir, _paired_bot_id(env))
+    emit(f"last poll: {_poll_stamp(files.read_last_poll())}")
+    emit(f"offset: {files.read_offset()}")
+    earlier = env.earlier_next() if env.earlier_next is not None else None
+    missing = next((p for p in pieces if not p.ok and p.next_action), None)
+    emit(f"next: {earlier or (missing.next_action if missing else 'uv run pa run')}")
+    return 0
+
+
+def _poll_stamp(value: str | None) -> str:
+    """The stored last-poll time as Brussels wall time with its zone (CET or CEST tells the two
+    02:30s of 25 October apart), "never" when there is none and "unknown" when the file holds
+    anything else. Adapted from Hermes `timestamp_or`: a bad value is a default, not a crash."""
+    if value is None:
+        return "never"
+    try:
+        stamp = datetime.fromisoformat(value)
+        if not 1970 <= stamp.year <= 2200:  # range-check before any zone arithmetic
+            return "unknown"
+        return local_time(stamp)
+    except (ValueError, OverflowError):
+        return "unknown"
+
+
+def _paired_bot_id(env: TelegramEnvironment) -> int | None:
+    try:
+        binding = load_binding(env.secret_store())
+    except PaError:
+        return None
+    return binding.bot_id if binding is not None else None
+
+
+# --- what is set up, and what to do next (shared by `pa telegram status` and `pa onboard`) -----
+
+ONBOARD_TELEGRAM = "uv run pa onboard telegram"
+ONBOARD_INSTANCE = "uv run pa onboard instance"
+SETUP_TEMPLATE = "setup_check"
+SETUP_TEXT = "Setup complete; try /status"
+DB_FILE_NAME = "pa.db"
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramPiece:
+    """One thing the control channel needs. `next_action` is the single command that fixes it
+    (None when it is fine or when another piece's action comes first)."""
+
+    name: str
+    ok: bool
+    detail: str
+    next_action: str | None = None
+
+
+def telegram_db_path(env: TelegramEnvironment) -> Path:
+    """Where `pa setup` puts the database for this mode (the same rule as `database_path`)."""
+    base = env.data_dir / "fixture" if env.mode is RuntimeMode.FIXTURE else env.data_dir
+    return base / DB_FILE_NAME
+
+
+def setup_intent_key(binding: TelegramBinding) -> str:
+    """One setup message per paired chat, however often the guided setup runs."""
+    return f"onboard:setup:{telegram_connection_id(binding.bot_id)}:{binding.chat_id}"
+
+
+def _read_only(db: Path) -> sqlite3.Connection | None:
+    if not db.is_file():
+        return None
+    try:
+        return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+
+
+def connection_state(db: Path, connection_id: ConnectionId) -> str | None:
+    """The state of the Telegram connection row, read without taking the instance lock; None
+    when there is no database or no row."""
+    conn = _read_only(db)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT state FROM connections WHERE connection_id = ? AND provider = 'telegram'",
+            (connection_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return None if row is None else str(row[0])
+
+
+def setup_message_state(db: Path, binding: TelegramBinding) -> str | None:
+    """The state of the setup message sent to the paired chat (None when never proposed)."""
+    conn = _read_only(db)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT state FROM actions WHERE capability = 'notify_owner'"
+            " AND instr(payload_json, ?) > 0 AND instr(payload_json, ?) > 0"
+            " ORDER BY created_at DESC LIMIT 1",
+            (f'"template":"{SETUP_TEMPLATE}"', f'"target":"{binding.chat_id}"'),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return None if row is None else str(row[0])
+
+
+def telegram_pieces(env: TelegramEnvironment, db: Path, *, probe: bool) -> list[TelegramPiece]:
+    """The pieces of a working control channel. `probe=False` reads only the keyring, the
+    non-secret files and the database (no network). `probe=True` also asks Telegram whether the
+    bot answers (`getMe`) and whether a webhook blocks `getUpdates`, using the allowed methods
+    only."""
     secrets_store = env.secret_store()
     token = secrets_store.get(TOKEN_KEY)
     try:
         binding = load_binding(secrets_store)
+        binding_error = False
     except PaError:
-        binding = None
-        binding_text = "unreadable; pair again with --replace"
-    else:
-        binding_text = binding.masked() if binding is not None else "absent"
+        binding, binding_error = None, True
     files = TelegramFiles(env.data_dir, binding.bot_id if binding is not None else None)
     username = files.read_bot_username()
-    emit(f"token: {'present' if token else 'absent'}")
-    emit(f"bot: {'@' + username if username else 'unknown'}")
-    emit(f"binding: {binding_text}")
-    emit(f"last poll: {files.read_last_poll() or 'never'}")
-    emit(f"offset: {files.read_offset()}")
-    return 0
+    name = f"@{username}" if username else "unknown"
+    token_bot_id = int(token.split(":", 1)[0]) if token and TOKEN_SHAPE.fullmatch(token) else None
+
+    pieces: list[TelegramPiece] = []
+    if not token:
+        pieces.append(TelegramPiece("token", False, "absent", ONBOARD_TELEGRAM))
+    elif token_bot_id is None:
+        pieces.append(
+            TelegramPiece("token", False, "stored value is not a bot token", ONBOARD_TELEGRAM)
+        )
+    else:
+        pieces.append(TelegramPiece("token", True, "present"))
+    if probe:
+        pieces.append(_probe_bot(env, token, token_bot_id, name))
+        pieces.append(_probe_webhook(env, token, token_bot_id, db))
+
+    if binding_error:
+        pieces.append(
+            TelegramPiece(
+                "binding", False, "unreadable; pair again with --replace", ONBOARD_TELEGRAM
+            )
+        )
+    elif binding is None:
+        pieces.append(TelegramPiece("binding", False, "absent", ONBOARD_TELEGRAM))
+    elif token_bot_id is not None and token_bot_id != binding.bot_id:
+        pieces.append(
+            TelegramPiece(
+                "binding", False, "belongs to another bot than the stored token", ONBOARD_TELEGRAM
+            )
+        )
+    else:
+        pieces.append(TelegramPiece("binding", True, binding.masked()))
+
+    if not db.is_file():
+        pieces.append(TelegramPiece("connection", False, "no database yet", ONBOARD_INSTANCE))
+        pieces.append(TelegramPiece("setup message", False, "not sent", ONBOARD_INSTANCE))
+        return pieces
+    state = (
+        connection_state(db, telegram_connection_id(binding.bot_id))
+        if binding is not None
+        else None
+    )
+    if state == "active":
+        pieces.append(TelegramPiece("connection", True, "registered"))
+    else:
+        detail = "not registered" if state is None else f"registered but {state}"
+        pieces.append(TelegramPiece("connection", False, detail, ONBOARD_TELEGRAM))
+    sent = setup_message_state(db, binding) if binding is not None else None
+    if sent in {"confirmed", "unknown"}:
+        pieces.append(TelegramPiece("setup message", True, "sent" if sent == "confirmed" else sent))
+    else:
+        pieces.append(TelegramPiece("setup message", False, "not sent", ONBOARD_TELEGRAM))
+    return pieces
+
+
+def _probe_bot(
+    env: TelegramEnvironment, token: str | None, token_bot_id: int | None, name: str
+) -> TelegramPiece:
+    if not token or token_bot_id is None:
+        return TelegramPiece("bot", False, name)
+    client = TelegramClient(token, transport=env.transport)
+    try:
+        bot = client.get_me()
+    except TelegramApiError as exc:
+        if exc.category is ErrorCategory.PERMISSION_DENIED:
+            return TelegramPiece(
+                "bot",
+                False,
+                f"{name} (Telegram rejected the token: revoked or replaced)",
+                ONBOARD_TELEGRAM,
+            )
+        return TelegramPiece("bot", False, f"{name} (no answer: {exc.category.value}; try again)")
+    finally:
+        client.close()
+    return TelegramPiece("bot", True, f"@{bot.username} (answers)")
+
+
+def _probe_webhook(
+    env: TelegramEnvironment, token: str | None, token_bot_id: int | None, db: Path
+) -> TelegramPiece:
+    from pa.ops.run_status import lock_is_held  # local: keeps the import graph shallow
+
+    if not token or token_bot_id is None:
+        return TelegramPiece("webhook", False, "not checked (no usable token)")
+    if lock_is_held(db):
+        return TelegramPiece("webhook", True, "not checked while pa run is polling")
+    client = TelegramClient(token, transport=env.transport)
+    try:
+        client.get_updates(None, 0)  # no offset: nothing is confirmed, nothing is lost
+    except TelegramApiError as exc:
+        if exc.conflict:
+            return TelegramPiece(
+                "webhook",
+                False,
+                "a webhook is set, or another program polls this bot",
+                ONBOARD_TELEGRAM,
+            )
+        return TelegramPiece("webhook", False, f"not checked ({exc.category.value})")
+    finally:
+        client.close()
+    return TelegramPiece("webhook", True, "none set")

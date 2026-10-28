@@ -61,8 +61,9 @@ Optional settings go in `.env` (copy `.env.example`). Tokens and passwords never
 go in `.env`: they go in the Windows Credential Manager through `keyring`.
 
 **Running your own assistant** (your own Google, Telegram and optional WhatsApp
-accounts, `pa setup`, `pa connect`, `pa run`, testing from Telegram) is a separate
-step-by-step guide: [docs/setup.md](docs/setup.md). Everything personal stays in your
+accounts, `pa onboard`, `pa connect`, `pa run`, testing from Telegram) is a separate
+step-by-step guide: [docs/setup.md](docs/setup.md). `uv run pa onboard` is the guided,
+resumable path to a paired Telegram bot. Everything personal stays in your
 data directory and keyring; the repository holds no account values.
 
 ## Daily commands
