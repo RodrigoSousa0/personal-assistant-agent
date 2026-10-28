@@ -71,7 +71,16 @@ the ledger. You have **a budget of about €100 of tokens**: follow the cost rul
      - Fetch a Hermes file with
        `curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/5938f04aacee521c07e6e896f68b9e33f33a3697/<path>`.
        Read only; never execute.
-     - Adapt functions; never vendor whole files; no new dependency beyond Rich in D11.2.
+     - **The owner explicitly wants aggressive reuse** ("do not be shy in copying code from
+       OpenClaw and Hermes if it speeds up implementation"). Copy and adapt Hermes functions
+       freely, and port OpenClaw logic from TypeScript to Python where it is the faster path.
+       Whole Hermes modules may be vendored under `src/pa/vendor/hermes/` when their internal
+       imports can be cut cleanly; prefer that over rewriting. The limits:
+       - no new third-party dependency beyond Rich in D11.2, unless you decide it is necessary
+         and add it with `uv add` and its licence row;
+       - **our security model wins wherever theirs is looser**: secrets and owner binding in the
+         keyring, never `.env`; our pairing checks; the effects gateway with exact approval; the
+         token budget; no hosted-model fallback.
      - Attribution in the same commit: a module comment with path and commit, a
        `THIRD_PARTY_NOTICES.md` row, and a `docs/upstream-reuse.md` entry. The licence is
        already at `licenses/Hermes-MIT.txt`.
@@ -117,6 +126,24 @@ the ledger. You have **a budget of about €100 of tokens**: follow the cost rul
 | 5 | D4.11 Ask John (grounded free-text answers, multi-turn memory in the context DB, persona, typing indicator) | `docs/slices/D4.11-ask-john.md` | `slice/d4.11-ask-john` | storage layer only; see the handoff |
 | 6 | D11.2 John AI CLI (`john`, Rich, Telegram-first, `pairing approve`, Hermes reuse) | `docs/slices/D11.2-john-ai-cli.md` | new from integration after #4 merges | not started |
 | 7 | D4.12 plain-language actions | `docs/slices/D4.12-natural-language-actions.md` | new from integration after #2 and #5 merge | not started |
+
+**Comparison and improvement pass (owner, 28 October).** After Wave A merges, run one slice,
+**D11.3**, that systematically compares John AI with Hermes and OpenClaw and improves John where
+it falls short. Briefly: a read-only Sonnet reviewer produces a comparison table, the
+orchestrator picks the items that pay off within budget, and implementers port them.
+- Areas to compare:
+  - Telegram (pairing and allowlist by numeric ID, `/start` deep links, typing indicator,
+    long-message splitting, markdown escaping, retry and backoff on 429 and 5xx with
+    `retry_after`, offset handling, command menu through `setMyCommands`);
+  - onboarding and doctor and status UX;
+  - chat (session handling, memory fencing, small talk, interrupt and cancel, streaming or
+    partial replies);
+  - reminders and scheduling;
+  - error messages.
+- Each adopted item is its own small change, with a test and attribution.
+- Any new Bot API method (for example `setMyCommands`) is an integration-owner decision: record
+  it in the brief and update the pinned-method test.
+- Write the comparison to `docs/delivery/hermes-openclaw-comparison.md`.
 
 Also, as one small orchestrator slice after #3 merges: the **dense lane in model-facing
 search**. `NextStepService` and `output_gate` use the hybrid `ContextBuilder` when
@@ -227,7 +254,8 @@ and `traceability.toml` conflicts by keeping both sides (both are append-mostly)
   5. D11.2;
   6. D7b;
   7. D4.12;
-  8. the dense-lane switch.
+  8. the comparison pass D11.3 (its most valuable items can move up);
+  9. the dense-lane switch.
 
 ### 10. Stop conditions
 
