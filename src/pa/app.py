@@ -23,6 +23,7 @@ import anyio
 import httpx
 
 from pa import __version__
+from pa.actions.adapters import EffectAdapter
 from pa.channel.cli import CLI_VERBS, add_owner_subcommands, run_owner_cli
 from pa.channel.owner_router import (
     InMemorySeenMessages,
@@ -59,6 +60,7 @@ from pa.connectors.whatsapp import ChatBridge
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
+    CapabilityId,
     Connection,
     ConnectionState,
     JobKind,
@@ -126,9 +128,11 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
 
     from pa.agents.ask import AskService, Retriever
     from pa.agents.llm import build_agent_model
+    from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.triage_job import process_triage_jobs
     from pa.ops.runtime import (
         AskDeps,
+        ChatWiring,
         PrepareDeps,
         RuntimeParts,
         Supervisor,
@@ -149,6 +153,8 @@ _LAZY: dict[str, tuple[str, str]] = {
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
+    "ChatWiring": ("pa.ops.runtime", "ChatWiring"),
+    "LiveCalendarAdapter": ("pa.connectors.calendar_write", "LiveCalendarAdapter"),
     "PrepareDeps": ("pa.ops.runtime", "PrepareDeps"),
     "RuntimeParts": ("pa.ops.runtime", "RuntimeParts"),
     "Supervisor": ("pa.ops.runtime", "Supervisor"),
@@ -666,6 +672,23 @@ def _runtime_parts(
         chunks.append(ChunkIndex(store, dense, embed_on_index=False))
         return chunks[0]
 
+    # One calendar adapter for both calendar capabilities (D4.15), personal mode only: fixture mode
+    # never writes a real calendar. It reads the consent and the connection when it is used, so a
+    # grant made after start-up takes effect on the next request, and it fails closed without one.
+    calendar = (
+        LiveCalendarAdapter(secrets, lambda: holder.store, owner, settings.mode, clock=clock)
+        if personal
+        else None
+    )
+    effect_adapters: dict[CapabilityId, EffectAdapter] = (
+        {}
+        if calendar is None
+        else {
+            CapabilityId.CALENDAR_MOVE_EVENT: calendar,
+            CapabilityId.CALENDAR_CREATE_EVENT: calendar,
+        }
+    )
+
     def ask(store: Store) -> AskDeps | None:
         """The owner's free-text questions (D4.11): the guarded model shared with triage, the
         conversation memory of the paired control chat, and the configured retrieval (lexical, or
@@ -689,6 +712,9 @@ def _runtime_parts(
             log=log,
             profile=profile,
             minimal_replies=minimal_replies_setting(env),
+            # Chat tools exist where a calendar writer does: personal mode. Fixture mode keeps
+            # the plain-language actions of D4.12 only, since it never writes a real calendar.
+            chat=None if calendar is None else ChatWiring(calendar_problem=calendar.problem),
         )
 
     async def close() -> None:
@@ -716,6 +742,8 @@ def _runtime_parts(
             store, env, owner, ask_per_hour=settings.ask_rate_per_hour
         ),
         ask=ask,
+        effect_adapters=effect_adapters,
+        calendar_health=None if calendar is None else calendar.health,
         clock=clock,
         on_store=holder.set,
         announce_new_tasks=True,

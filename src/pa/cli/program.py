@@ -455,6 +455,7 @@ def _ask_builder(
         if factory is None or control is None:
             return None
         # Imported here: both pull in the model libraries, which only a question needs.
+        from pa.channel.chat_tools import ChatTools
         from pa.channel.nl_actions import NlActions
         from pa.cli.ask import CliAsk
 
@@ -471,6 +472,12 @@ def _ask_builder(
             minimal=deps.minimal_replies,
             channel=TrustedChannel.CLI,
         )
+        # The same chat tools `pa run` offers on Telegram, over the same wiring (D11.2 parity).
+        chat = (
+            None
+            if deps.chat is None
+            else ChatTools(store, clock, actions, calendar_problem=deps.chat.calendar_problem)
+        )
         return CliAsk(
             deps,
             ctx,
@@ -479,6 +486,7 @@ def _ask_builder(
             db_path=db,
             per_hour=settings.ask_rate_per_hour,
             actions=actions,
+            chat=chat,
             closer=closer,
         )
 
@@ -673,6 +681,7 @@ def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: Program
             fix=args.fix,
             guard=seams.guard,
             transport=seams.ollama_transport,
+            secrets=_secrets(seams),
         )
     return run_doctor(
         ui,

@@ -39,6 +39,7 @@ from pa.actions.adapters import (
     provider_content_hash,
 )
 from pa.actions.calendar_events import CreateRequest, in_band, is_event_id, parse_create
+from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.calendar_http import CALENDAR_BASE
 from pa.connectors.google_auth import (
     ACCEPTED_SCOPES,
@@ -56,9 +57,19 @@ from pa.connectors.google_auth import (
     token_failure,
 )
 from pa.core.clock import Clock, SystemClock
-from pa.core.models import ActionPayload, CapabilityId
+from pa.core.ids import OwnerId
+from pa.core.models import (
+    ActionPayload,
+    CapabilityId,
+    Connection,
+    ConnectionState,
+    RuntimeMode,
+    TrustedChannel,
+    issue_trusted_context,
+)
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
+from pa.db.store import Store
 from pa.ops.secrets import SecretStore
 
 _SERVICE = "calendar api"
@@ -610,3 +621,129 @@ def configure_calendar_writer(
         payload_of=payload_of,
         clock=clock,
     )
+
+
+# --- the adapter the runtime registers -----------------------------------------------------
+
+
+class LiveCalendarAdapter:
+    """The calendar adapter `pa run` registers for both calendar capabilities (D4.15).
+
+    The runtime builds its adapters before the database is open and before the owner has
+    consented to calendar writes, so this one decides lazily and again on every call: the writer
+    exists only while the stored grant holds a write scope and exactly one active calendar
+    connection exists, and its account check compares the keyring's account with the one that
+    connection was made for. Everything it reads is the owner's own state; nothing comes from a
+    message or a model. Without a writer it fails closed: `execute` raises `KnownNotSent`,
+    `lookup` finds nothing and `readback` is a source failure, never "the event is gone"."""
+
+    def __init__(
+        self,
+        secrets: SecretStore,
+        store_of: Callable[[], Store | None],
+        owner: OwnerId,
+        mode: RuntimeMode,
+        *,
+        clock: Clock | None = None,
+        calendar_id: str = "primary",
+        provider: str = CALENDAR_PROVIDER,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self._secrets = secrets
+        self._store_of = store_of
+        self._owner = owner
+        self._mode = mode
+        self._clock = clock or SystemClock()
+        self._calendar_id = calendar_id
+        self._provider = provider
+        self._client = client
+        self._lock = threading.Lock()
+        self._built: tuple[str, str, GoogleCalendarWriter] | None = None
+
+    def __repr__(self) -> str:
+        return "LiveCalendarAdapter(...)"
+
+    # --- what the owner's state says -----------------------------------------------------
+
+    def _connection(self) -> Connection | None:
+        store = self._store_of()
+        if store is None:
+            return None
+        ctx = issue_trusted_context(self._owner, TrustedChannel.WORKER, self._mode)
+        active = [
+            c
+            for c in store.connections.list_connections(ctx, provider=self._provider)
+            if c.state is ConnectionState.ACTIVE
+        ]
+        return active[0] if len(active) == 1 else None
+
+    def _writer(self) -> GoogleCalendarWriter | None:
+        connection = self._connection()
+        if connection is None:
+            return None
+        key = (connection.connection_id, connection.provider_principal)
+        with self._lock:
+            if self._built is not None and self._built[:2] == key:
+                return self._built[2]
+            if self._client is None:
+                self._client = build_google_sync_client()
+            writer = configure_calendar_writer(
+                self._secrets,
+                self._client,
+                calendar_id=self._calendar_id,
+                connection_id=connection.connection_id,
+                payload_of=self._payload_of,
+                clock=self._clock,
+                principal=connection.provider_principal,
+            )
+            self._built = None if writer is None else (*key, writer)
+            return writer
+
+    def _payload_of(self, action_id: str) -> ActionPayload | None:
+        """The payload of one of this owner's actions. An action of another owner is no action
+        here: `ActionService.get` reads only the owner's own rows."""
+        from pa.actions.proposals import ActionService  # local: it imports the channel previews
+
+        store = self._store_of()
+        if store is None:
+            return None
+        ctx = issue_trusted_context(self._owner, TrustedChannel.WORKER, self._mode)
+        stored = ActionService(store).get(ctx, action_id)
+        return None if stored is None else stored.payload
+
+    def problem(self) -> str | None:
+        """Why a calendar change cannot be made right now, as owner-facing text, or None.
+        No connection is not a problem of consent: the caller reports that on its own."""
+        granted = scopes_of(self._secrets.get(GRANTED_SCOPES_KEY)) or set()
+        if not calendar_writes_granted(granted):
+            return NO_WRITE_SCOPE_REPLY
+        writer = self._writer()
+        return None if writer is None else writer.health()
+
+    def health(self) -> str | None:
+        """`problem`, but silent for an owner with no active calendar connection: a standing
+        health note about calendar changes means nothing to someone who never connected one."""
+        return None if self._connection() is None else self.problem()
+
+    # --- EffectAdapter / ReadbackAdapter -----------------------------------------------------
+
+    @property
+    def connection_id(self) -> str:
+        connection = self._connection()
+        return "" if connection is None else str(connection.connection_id)
+
+    def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        writer = self._writer()
+        if writer is None:
+            raise KnownNotSent(self.problem() or "no calendar connection is available")
+        return writer.execute(payload, correlation)
+
+    def lookup(self, correlation: str) -> tuple[AdapterAck, ...]:
+        writer = self._writer()
+        return () if writer is None else writer.lookup(correlation)
+
+    def readback(self, event_id: str) -> CalendarEvent | None:
+        writer = self._writer()
+        if writer is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the calendar writer is not available")
+        return writer.readback(event_id)

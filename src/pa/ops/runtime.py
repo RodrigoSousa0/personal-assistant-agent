@@ -76,6 +76,7 @@ from pa.agents.ask import (
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.runtime import recover_interrupted_specialist_claims
+from pa.channel.chat_tools import ChatTools
 from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.nl_actions import NlActions
@@ -250,6 +251,15 @@ class TypingPort(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class ChatWiring:
+    """What the owner's chat tools (D4.15) need from the real wiring: why the calendar cannot be
+    changed right now (no write consent, the account changed), as owner-facing text or None.
+    Absent from `AskDeps` means no chat tools: a plain request is then answered as before."""
+
+    calendar_problem: Callable[[], str | None] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AskDeps:
     """What the ask step needs (D4.11). `model` is the guarded local model, the same one triage
     uses; `service` answers one question; `log` and `profile` are the conversation memory.
@@ -261,6 +271,7 @@ class AskDeps:
     profile: OwnerProfile
     minimal_replies: bool = False
     stale_after: timedelta = ASK_STALE_AFTER
+    chat: ChatWiring | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +295,9 @@ class RuntimeParts:
     triage: Callable[[Store], TriageDeps] | None = None
     owner_channel: Callable[[Store], OwnerChannelPort | None] | None = None
     effect_adapters: Mapping[CapabilityId, EffectAdapter] = field(default_factory=dict)
+    # Why calendar changes are off right now (no consent, the account changed), or None; read each
+    # outbox tick for the health lines. None: no calendar writer in this wiring.
+    calendar_health: Callable[[], str | None] | None = None
     clock: Clock = field(default_factory=SystemClock)
     sleep: Callable[[float], Awaitable[None]] = field(default=anyio.sleep)
     blocking: BlockingRunner = field(default=run_in_thread)
@@ -651,6 +665,7 @@ class Supervisor:
         self._window_hold_until: datetime | None = None
         self._ask: AskDeps | None = None
         self._nl: NlActions | None = None
+        self._chat: ChatTools | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
@@ -1426,6 +1441,7 @@ class Supervisor:
             episode,
             blocking=self._parts.blocking,
             recent=lambda: self._ask_ctx_recent(deps, turn),
+            chat=self._chat_tools(deps, actions),
         )
         if outcome is None:
             return None, episode
@@ -1435,6 +1451,17 @@ class Supervisor:
         return deps.log.recent(
             self._ask_ctx, turn.session_id, ASK_RECENT_TURNS, before_seq=turn.seq
         )
+
+    def _chat_tools(self, deps: AskDeps, actions: NlActions) -> ChatTools | None:
+        """The owner's chat tools, built once over the same `NlActions`; None when the wiring
+        has none (a test or a mode that does not offer them)."""
+        if deps.chat is None:
+            return None
+        if self._chat is None:
+            self._chat = ChatTools(
+                self.store, self._clock, actions, calendar_problem=deps.chat.calendar_problem
+            )
+        return self._chat
 
     def _nl_actions(self, deps: AskDeps) -> NlActions | None:
         """The plain-language actions for the paired control chat, built once from the channel's
@@ -1559,6 +1586,7 @@ class Supervisor:
                         ctx, store, self._parts.effect_adapters, self._clock, self._settled_effects
                     )
                 )
+        await self._note_calendar_health()
         if report.skipped_recovery:
             self.health.note("notices", "paused: the instance is in recovery")
         else:
@@ -1570,6 +1598,22 @@ class Supervisor:
         else:
             self.health.ok("outbox")
         return float(self._settings.run_outbox_tick_s)
+
+    async def _note_calendar_health(self) -> None:
+        """A standing, content-free line while calendar changes are off for an owner who has a
+        calendar connected; gone again when a consent makes them work (D4.15)."""
+        check = self._parts.calendar_health
+        if check is None:
+            return
+        try:
+            problem = await self._parts.blocking(check)
+        except Exception:  # a health probe must never stop the outbox tick
+            problem = None
+            _LOG.info("calendar health could not be read")
+        if problem is None:
+            self.health.clear("calendar")
+        else:
+            self.health.note("calendar", "changes are off; run john google consent")
 
     def _reconcile_unknown(self) -> None:
         """Ask the provider about actions left `unknown`. Never sends: `reconcile` only confirms

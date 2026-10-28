@@ -20,10 +20,17 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from pa.connectors.google_auth import (
+    GRANTED_SCOPES_KEY,
+    REFRESH_TOKEN_KEY,
+    calendar_writes_granted,
+    scopes_of,
+)
 from pa.core.models import RuntimeMode
 from pa.core.results import PaError
 from pa.ops.config import Settings
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
+from pa.ops.secrets import SecretStore
 from pa.ops.storage import AdmissionCheckName, StorageGuard, find_repo_root
 
 LOAD_TIMEOUT_S = 180.0
@@ -209,6 +216,22 @@ def _rebuild(conn: sqlite3.Connection, db_path: Path, table: str) -> Check:
 FIXTURE_NOT_NEEDED = "not needed in fixture mode"
 
 
+def check_calendar_changes(secrets: SecretStore) -> Check:
+    """Can John AI change the calendar, when the owner asks and then approves (D4.15)?
+
+    A WARN (never a FAIL): reading works without it, so the assistant is usable, and the one thing
+    to do is a consent. Only the stored scopes are read; no token and no request."""
+    try:
+        if secrets.get(REFRESH_TOKEN_KEY) is None:
+            return Check("calendar changes", Status.SKIP, "no Google consent yet")
+        granted = scopes_of(secrets.get(GRANTED_SCOPES_KEY)) or set()
+    except PaError:
+        return Check("calendar changes", Status.SKIP, "the secret store could not be read")
+    if calendar_writes_granted(granted):
+        return Check("calendar changes", Status.OK, "enabled")
+    return Check("calendar changes", Status.WARN, "needs consent")
+
+
 def check_mode(settings: Settings) -> Check:
     if settings.mode is RuntimeMode.FIXTURE:
         return Check(
@@ -384,6 +407,7 @@ def run_checks(
     guard: StorageGuard | None = None,
     db_path: Path | None = None,
     fix: bool = False,
+    secrets: SecretStore | None = None,
 ) -> list[Check]:
     root = repo_root or find_repo_root()
     checks = [
@@ -403,6 +427,8 @@ def run_checks(
 
             db_path = database_path(settings)
         checks.extend(check_fts(db_path, fix=fix))
+    if secrets is not None:
+        checks.append(check_calendar_changes(secrets))
     host = check_ollama_host(settings)
     checks.append(host)
     if host.status is Status.FAIL:
@@ -444,6 +470,10 @@ _FIXES: dict[str, str] = {
     "storage": (
         "Turn on BitLocker or Windows device encryption, or set PA_DATA_DIR to a folder on an "
         "encrypted drive."
+    ),
+    "calendar changes": (
+        "Run `john google consent` and allow calendar changes. Until then John AI can still read "
+        "your calendar."
     ),
     "ollama host": "Set PA_OLLAMA_URL to a local address such as http://127.0.0.1:11434.",
     "ollama server": "Start the Ollama app.",

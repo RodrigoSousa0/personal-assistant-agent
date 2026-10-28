@@ -52,6 +52,7 @@ from pa.agents.ask_text import (
     looks_like_question,
     small_talk,
 )
+from pa.channel.chat_tools import ChatTools
 from pa.channel.inbound import ASK_WINDOW
 from pa.channel.nl_actions import NlActions
 from pa.channel.plain_action import plain_action
@@ -105,6 +106,7 @@ class CliAsk:
         db_path: Path,
         per_hour: int,
         actions: NlActions | None = None,
+        chat: ChatTools | None = None,
         closer: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._deps = deps
@@ -114,6 +116,7 @@ class CliAsk:
         self._db = db_path
         self._per_hour = max(1, per_hour)
         self._actions = actions
+        self._chat = chat
         self._closer = closer
         self._runner = asyncio.Runner()  # one loop for the session: the model keeps its client
 
@@ -206,6 +209,7 @@ class CliAsk:
                 episode,
                 blocking=_inline,
                 recent=lambda: self._recent(session),
+                chat=self._chat,
             )
             if outcome is not None:
                 composed = _Composed(
