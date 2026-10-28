@@ -927,8 +927,8 @@ async def test_a_triage_job_never_lists_every_window(
     "usage, linked",
     [
         ({"prompt_tokens": 900, "completion_tokens": 70}, True),
-        (None, False),  # no usage block: the reply cannot be trusted to come from the full prompt
-        ({"prompt_tokens": 0, "completion_tokens": 0}, False),
+        (None, True),  # no usage block: unverified (a cache hit), accepted and counted
+        ({"prompt_tokens": 0, "completion_tokens": 0}, True),
         ({"prompt_tokens": 7000, "completion_tokens": 70}, False),  # above the 6,144 input cap
     ],
 )

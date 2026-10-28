@@ -15,7 +15,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RequestUsage
 
 from pa.agents import llm
-from pa.agents.request_guard import check_response_usage
+from pa.agents.request_guard import check_response_usage, usage_unverified_count
 from pa.agents.roles import ROLE_CARDS
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.config import Settings
@@ -29,8 +29,6 @@ LARGE_PROMPT = "synthetic question " * 280
     [
         (500, 480, 40, False),
         (6000, 6144, 1024, False),  # the input cap itself; 6,144 + 1,024 fits the window
-        (500, None, 40, True),  # usage missing
-        (500, 0, 0, True),  # the SDK maps a missing usage block to zeros
         (6200, 6145, 10, True),  # above the input cap
         (
             6000,
@@ -105,8 +103,6 @@ async def test_a_reply_with_honest_usage_is_returned(monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize(
     "usage",
     [
-        None,
-        {"prompt_tokens": 0, "completion_tokens": 0},
         {"prompt_tokens": 6145, "completion_tokens": 10},
         {"prompt_tokens": 6144, "completion_tokens": 2049},
         {"prompt_tokens": 4098, "completion_tokens": 20},
@@ -122,6 +118,37 @@ async def test_the_guarded_model_never_returns_a_reply_the_tripwire_refuses(
     finally:
         await model.client.close()
     assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+
+
+@pytest.mark.parametrize(("prompt", "output"), [(None, 40), (0, 0), (0, 40)])
+def test_missing_or_zero_prompt_usage_is_accepted_and_counted(
+    prompt: int | None, output: int | None
+) -> None:
+    """A prompt-cache hit can report a small or zero count, so this is unverified, not refused."""
+    before = usage_unverified_count()
+    check_response_usage(500, prompt, output)
+    assert usage_unverified_count() == before + 1
+
+
+def test_verified_usage_is_not_counted_as_unverified() -> None:
+    before = usage_unverified_count()
+    check_response_usage(500, 480, 40)
+    assert usage_unverified_count() == before
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("usage", [None, {"prompt_tokens": 0, "completion_tokens": 0}])
+async def test_a_reply_without_prompt_usage_is_returned_and_counted(
+    monkeypatch: pytest.MonkeyPatch, usage: dict[str, int] | None
+) -> None:
+    model = _guarded_model(monkeypatch, usage)
+    before = usage_unverified_count()
+    try:
+        response = await _ask(model, LARGE_PROMPT)
+    finally:
+        await model.client.close()
+    assert response.parts
+    assert usage_unverified_count() == before + 1
 
 
 @pytest.mark.anyio

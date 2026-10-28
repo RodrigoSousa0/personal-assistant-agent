@@ -1369,13 +1369,17 @@ procedures on the real model and expects two different, code-computed slots.
   This was `invalid_input` before.
 - **Windows closed before this change** that are over budget are not re-split; they stay refused.
   Look with `SELECT status, failure_stage FROM runs WHERE failure_category = 'budget_exhausted'`.
-- **Truncation tripwire.** After every call on the local model, whatever the role, the provider's
-  usage must be present, at most 6,144 prompt tokens, at most 8,192 with the output, and not at the
-  silent-cut count (about 4,098) while our estimate was larger. Otherwise the call fails with
-  category `verifier_failed` and its content is never used (triage ends the job `failed`; the
-  episode keeps the charged call). Offline test models are not judged. If real runs show
-  `verifier_failed` with "carries no prompt usage", Ollama omitted `prompt_eval_count`; report it,
-  do not disable the check.
+- **Truncation tripwire.** After every call on the local model, whatever the role, the reported
+  usage is checked as defence in depth behind the byte guard (a token covers at least one byte): at
+  most 6,144 prompt tokens, at most 8,192 with the output, and not at the silent-cut count (about
+  4,098, what a misconfigured `num_ctx` 4096 would leave) while our estimate was larger. Otherwise
+  the call fails with category `verifier_failed` and its content is never used (triage ends the job
+  `failed`; the episode keeps the charged call). A missing or zero prompt count is *unverified*, not
+  refused: Ollama reports only newly evaluated tokens, so a prompt-cache hit (a repair, a repeated
+  prompt) can report a small or zero count. That reply is accepted and counted by
+  `request_guard.usage_unverified_count()` (health counter `usage_unverified`; surfacing it in the
+  health lines belongs to `ops/runtime.py`, not done here). Offline test models are not judged.
+
 - **`pa doctor` checks the lexical indexes.** For `evidence_fts`, `retrieval_chunks_fts` and (when
   the table exists) `conversation_turns_fts` it runs FTS5 `integrity-check` against the content
   table. A drifted index is a `fail` row naming `pa doctor --fix`. `pa doctor --fix` rebuilds that

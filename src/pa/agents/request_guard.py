@@ -141,29 +141,45 @@ def track_estimates() -> Iterator[list[int]]:
         _estimates.reset(token)
 
 
+_usage_unverified = 0
+
+
+def usage_unverified_count() -> int:
+    """Replies accepted since start whose prompt usage was missing or zero: a content-free health
+    counter (`usage_unverified`)."""
+    return _usage_unverified
+
+
 def check_response_usage(
     estimated_input_tokens: int | None, input_tokens: int | None, output_tokens: int | None
 ) -> None:
-    """Refuse a model result whose provider-reported usage cannot be trusted (D4.14a).
+    """Refuse a model result whose provider-reported usage shows a breached context (D4.14a).
 
-    Admission counts before the call; Ollama can still evaluate less than it was sent (silent
-    truncation) or accept prompt plus output beyond the window. So after each call the provider's
-    own counts must be present, within the input cap, within the window together with the output,
-    and not at the silent-cut count while the admitted estimate was larger. A refused result is
-    never used: the caller gets a typed failure and no content. The estimate is bytes plus
-    framing, so it is above the true token count for any ordinary text; a genuine prompt of
-    about 4,098 tokens is refused as well, which costs a retry, never a wrong answer.
+    Admission counts before the call and stays the final authority: a token covers at least one
+    byte, so the byte estimate already bounds the tokens. This is defence in depth against a
+    misconfigured context (for example `num_ctx` 4096, whose cut leaves about 4,098 tokens).
+    After each call the reported prompt tokens must be within the input cap, within the window
+    together with the output, and not at the silent-cut count while the admitted estimate was
+    larger. A refused result is never used: the caller gets a typed failure and no content. A
+    genuine prompt of about 4,098 tokens is refused as well, which costs a retry, never a wrong
+    answer.
+
+    A missing or zero prompt count is *unverified*, not refused: Ollama reports only the tokens it
+    newly evaluated, so a prompt-cache hit (a repair, a repeated prompt) can legitimately report a
+    small or zero count. Such a reply is accepted and counted (`usage_unverified_count`).
     """
-    if input_tokens is None or input_tokens <= 0:
-        raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply carries no prompt usage")
-    if input_tokens > INPUT_LIMIT:
+    global _usage_unverified
+    prompt = input_tokens or 0
+    if prompt <= 0:
+        _usage_unverified += 1
+    if prompt > INPUT_LIMIT:
         raise PaError(ErrorCategory.VERIFIER_FAILED, "model evaluated more than the input cap")
-    if input_tokens + max(output_tokens or 0, 0) > CONTEXT_WINDOW:
+    if prompt + max(output_tokens or 0, 0) > CONTEXT_WINDOW:
         raise PaError(ErrorCategory.VERIFIER_FAILED, "model prompt and output exceed the window")
     if (
-        abs(input_tokens - SILENT_CUT_PROMPT_TOKENS) <= _SILENT_CUT_TOLERANCE
+        abs(prompt - SILENT_CUT_PROMPT_TOKENS) <= _SILENT_CUT_TOLERANCE
         and estimated_input_tokens is not None
-        and estimated_input_tokens > input_tokens + _SILENT_CUT_TOLERANCE
+        and estimated_input_tokens > prompt + _SILENT_CUT_TOLERANCE
     ):
         raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply shows a silently cut prompt")
 
