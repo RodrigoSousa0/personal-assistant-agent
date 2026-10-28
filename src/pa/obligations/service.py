@@ -51,7 +51,7 @@ from pa.db.obligations import (
 )
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
-from pa.obligations.reminders import reminder_time
+from pa.obligations.reminders import heads_up_time, reminder_time
 
 _CLOSED_STATES = frozenset({ObligationState.CLOSED, ObligationState.CANCELLED})
 
@@ -363,27 +363,37 @@ class ObligationService:
             conn, obligation.owner_id, obligation.obligation_id, obligation.revision
         ):
             return
-        run_at = reminder_time(requested_at, obligation.due, zoneinfo.ZoneInfo(OWNER_TIMEZONE))
-        JobRepository.insert_job(
-            conn,
-            Job(
-                job_id=JobId(new_id("job")),
-                owner_id=obligation.owner_id,
-                kind=JobKind.OBLIGATION_REMINDER,
-                dedupe_key=stable_key(
-                    JobKind.OBLIGATION_REMINDER,
-                    obligation.owner_id,
-                    obligation.obligation_id,
-                    obligation.revision,
-                    run_at,
+        zone = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+        times = [(reminder_time(requested_at, obligation.due, zone), "reminder")]
+        # A certain due more than 30 days away also gets a heads-up seven days before, derived in
+        # the same transaction: `has_reminder` above would otherwise hide it on every later pass.
+        heads_up = heads_up_time(requested_at, obligation.due, zone)
+        if heads_up is not None:
+            times.append((heads_up, "heads_up"))
+        for run_at, role in times:
+            JobRepository.insert_job(
+                conn,
+                Job(
+                    job_id=JobId(new_id("job")),
+                    owner_id=obligation.owner_id,
+                    kind=JobKind.OBLIGATION_REMINDER,
+                    # The role keeps the key of the due-day reminder as it was before the
+                    # heads-up existed; the heads-up has its own key and its own action.
+                    dedupe_key=stable_key(
+                        JobKind.OBLIGATION_REMINDER,
+                        obligation.owner_id,
+                        obligation.obligation_id,
+                        obligation.revision,
+                        run_at,
+                        *(() if role == "reminder" else (role,)),
+                    ),
+                    run_at=run_at,
+                    state=JobState.PENDING,
+                    obligation_id=obligation.obligation_id,
+                    obligation_revision=obligation.revision,
+                    created_at=requested_at,
                 ),
-                run_at=run_at,
-                state=JobState.PENDING,
-                obligation_id=obligation.obligation_id,
-                obligation_revision=obligation.revision,
-                created_at=requested_at,
-            ),
-        )
+            )
 
     # --- the owner's decision on a proposed obligation ---------------------------------------
 

@@ -5,7 +5,7 @@ service; the owner channel is the in-memory fake."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,15 +19,23 @@ from pa.channel.notifications import (
     notify_owner_payload,
 )
 from pa.channel.previews import render_reminder_text
-from pa.core.ids import ActionId, JobId
+from pa.core.ids import ActionId, EventId, JobId
 from pa.core.models import (
     ActionPayload,
     DispatchResult,
+    EvidenceRef,
     Job,
     JobKind,
     JobState,
+    LinkIntent,
+    ObligationKind,
+    ObligationLinkCommand,
+    ObligationState,
+    TimeWindow,
     TrustedContext,
+    normalise_when,
 )
+from pa.db.codec import to_text
 from pa.db.jobs import JobRepository
 from tests.integration.d6_support import (
     CONTROL_CHAT,
@@ -35,6 +43,7 @@ from tests.integration.d6_support import (
     DUE,
     OTHER,
     OWNER,
+    SOURCE_CONN,
     T0,
     ProcessDied,
     World,
@@ -321,3 +330,71 @@ def test_a_reminder_released_while_the_action_is_still_dispatching_is_not_resent
     assert w.outbox.recover_in_flight(w.ctx, w.clock.now()) == 1
     assert rows(w.store, "SELECT state FROM actions")[0][0] == "unknown"
     assert deliver(w) == ReminderReport()
+
+
+def far_due_obligation(w: World) -> str:
+    """A second, active obligation whose certain due is 40 days after T0 (3 Dec 2026), so the
+    service derives the due-day reminder and the 7-day heads-up together."""
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
+            " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
+            " VALUES ('win_far', ?, ?, 'chat_family', 'closed', ?, ?, 10, ?, 'quiet')",
+            (OWNER, SOURCE_CONN, to_text(T0), to_text(T0), to_text(T0)),
+        )
+    result = w.obligations.create_or_link(
+        w.ctx,
+        ObligationLinkCommand(
+            owner_id=OWNER,
+            connection_id=SOURCE_CONN,
+            resource_id="chat_family",
+            window_id="win_far",
+            intent=LinkIntent.UPSERT,
+            kind=ObligationKind.TRAVEL,
+            state=ObligationState.ACTIVE,
+            tentative=False,
+            title="Fly to the wedding",
+            due=TimeWindow(
+                start_day=(T0 + timedelta(days=40)).date(), zone="Europe/Brussels", uncertain=False
+            ),
+            when_key=normalise_when("casamento"),
+            evidence=(
+                EvidenceRef(
+                    source_event_id=EventId("evt_3"),
+                    revision="1",
+                    provider_id="msg_3",
+                    span_start=0,
+                    span_end=5,
+                    observed_at=T0,
+                ),
+            ),
+            requested_at=T0,
+        ),
+    )
+    assert result.obligation_id is not None
+    return result.obligation_id
+
+
+def test_a_far_due_obligation_delivers_its_heads_up_and_its_due_day_reminder_once_each(
+    w: World,
+) -> None:
+    obligation_id = far_due_obligation(w)
+    heads_up_at = datetime(2026, 11, 26, 7, 0, tzinfo=UTC)
+    due_at = datetime(2026, 12, 3, 7, 0, tzinfo=UTC)
+    mine = [
+        j
+        for j in w.store.jobs.list_jobs(w.ctx)
+        if j.kind is JobKind.OBLIGATION_REMINDER and j.obligation_id == obligation_id
+    ]
+    assert sorted(j.run_at for j in mine) == [heads_up_at, due_at]
+    w.channel.log.clear()
+
+    w.clock.set_wall(heads_up_at)
+    assert deliver(w).delivered == 2  # the Natal reminder from the fixture is due too
+    w.clock.set_wall(due_at)
+    assert deliver(w) == ReminderReport(delivered=1)
+    assert deliver(w) == ReminderReport()
+
+    texts = [r.text for r in w.channel.log if "Fly to the wedding" in r.text]
+    assert len(texts) == 2 and len(set(texts)) == 1  # one message per reminder, never doubled
+    assert all(j.state is JobState.SUCCEEDED for j in w.store.jobs.list_jobs(w.ctx))

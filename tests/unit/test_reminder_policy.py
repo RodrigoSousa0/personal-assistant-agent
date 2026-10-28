@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import zoneinfo
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from pa.obligations.reminders import next_digest_time
+from pa.core.models import TimeWindow
+from pa.obligations.reminders import heads_up_time, next_digest_time, reminder_time
 
 BRUSSELS = zoneinfo.ZoneInfo("Europe/Brussels")
 
@@ -81,3 +82,63 @@ def test_a_naive_input_is_rejected_not_guessed() -> None:
 def test_an_hour_outside_the_day_is_rejected(hour: int) -> None:
     with pytest.raises(ValueError, match="hour"):
         next_digest_time(utc(2026, 10, 24, 12, 0), BRUSSELS, hour=hour)
+
+
+# --- the heads-up for a due that is far away (D3.17, the D4.2 deferral) --------------------------
+
+NOW = utc(2026, 9, 20, 10, 0)
+
+
+def day_due(day: date, *, uncertain: bool = False) -> TimeWindow:
+    return TimeWindow(start_day=day, zone="Europe/Brussels", uncertain=uncertain)
+
+
+def test_a_certain_due_more_than_30_days_away_gets_a_heads_up_seven_days_before() -> None:
+    # Due 1 Nov 2026: 7 days before is 25 Oct, the day the clocks went back, so 08:00 is CET.
+    assert heads_up_time(NOW, day_due(date(2026, 11, 1)), BRUSSELS) == utc(2026, 10, 25, 7, 0)
+    # The due-day reminder itself is unchanged: the heads-up is in addition to it.
+    assert reminder_time(NOW, day_due(date(2026, 11, 1)), BRUSSELS) == utc(2026, 11, 1, 7, 0)
+
+
+def test_a_summer_heads_up_is_08_00_summer_time() -> None:
+    assert heads_up_time(NOW, day_due(date(2027, 7, 15)), BRUSSELS) == utc(2027, 7, 8, 6, 0)
+
+
+def test_an_instant_due_counts_its_local_day() -> None:
+    due = TimeWindow(start=utc(2026, 12, 24, 23, 30), zone="Europe/Brussels", uncertain=False)
+    # 23:30Z is 00:30 on the 25th in Brussels, so the heads-up is the morning of the 18th.
+    assert heads_up_time(NOW, due, BRUSSELS) == utc(2026, 12, 18, 7, 0)
+
+
+def test_30_days_exactly_and_nearer_get_no_heads_up() -> None:
+    at_limit = TimeWindow(start=NOW + timedelta(days=30), zone="Europe/Brussels", uncertain=False)
+    assert heads_up_time(NOW, at_limit, BRUSSELS) is None
+    just_over = TimeWindow(
+        start=NOW + timedelta(days=30, minutes=1), zone="Europe/Brussels", uncertain=False
+    )
+    assert heads_up_time(NOW, just_over, BRUSSELS) is not None
+    # A day-only due counts from the start of its day in Brussels (22:00Z the evening before).
+    assert heads_up_time(NOW, day_due(date(2026, 10, 20)), BRUSSELS) is None
+    assert heads_up_time(NOW, day_due(date(2026, 10, 21)), BRUSSELS) == utc(2026, 10, 14, 6, 0)
+
+
+def test_an_uncertain_or_dateless_due_never_gets_a_heads_up() -> None:
+    assert heads_up_time(NOW, day_due(date(2027, 1, 1), uncertain=True), BRUSSELS) is None
+    assert heads_up_time(NOW, TimeWindow(label="Natal", uncertain=True), BRUSSELS) is None
+
+
+def test_the_heads_up_is_always_after_the_request_and_before_the_due() -> None:
+    for days in (31, 32, 45, 400):
+        due = TimeWindow(start=NOW + timedelta(days=days), zone="Europe/Brussels", uncertain=False)
+        found = heads_up_time(NOW, due, BRUSSELS)
+        assert found is not None and found.tzinfo is UTC
+        assert NOW + timedelta(days=22) < found < NOW + timedelta(days=days)
+
+
+def test_a_naive_request_time_is_rejected_for_a_heads_up_too() -> None:
+    with pytest.raises(ValueError, match="naive"):
+        heads_up_time(
+            datetime(2026, 9, 20),  # noqa: DTZ001 - the point
+            day_due(date(2026, 11, 1)),
+            BRUSSELS,
+        )

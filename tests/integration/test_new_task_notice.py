@@ -7,18 +7,23 @@ short ID, and nothing the source said. Synthetic data only.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from pa.channel.new_task_notices import (
     LOOKBACK,
     NEW_TASK_TEMPLATE,
+    OVERFLOW_TEMPLATE,
     NewTaskReport,
     deliver_new_task_notices,
 )
+from pa.channel.notifications import MAX_ATTEMPTS
 from pa.channel.previews import render_new_task_notice
 from pa.core.ids import EventId
 from pa.core.models import (
@@ -31,6 +36,7 @@ from pa.core.models import (
     TimeWindow,
     normalise_when,
 )
+from pa.core.results import PaError
 from pa.db.codec import to_text
 from pa.db.retention import erase_event_body
 from pa.ops.recovery import RecoveryReason
@@ -334,3 +340,279 @@ def test_an_invitation_whose_source_the_owner_erased_gets_no_notice(w: World) ->
 
     assert sent(w) == []
     assert count(w.store, "actions", "capability = 'notify_owner'") == 0
+
+
+# --- the hourly cap (D3.17 item 2) --------------------------------------------------------------
+
+OVERFLOW_LINE = re.compile(r"\+(\d+) more new tasks, see /tasks")
+
+
+def flood(w: World, count: int, *, first: int = 0) -> list[str]:
+    """`count` more invited obligations, each with its own window and wording."""
+    made: list[str] = []
+    for i in range(first, first + count):
+        with w.store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO conversation_windows (window_id, owner_id, connection_id,"
+                " resource_id, state, opened_at, last_event_at, total_bytes, closed_at,"
+                " close_reason) VALUES (?, ?, ?, ?, 'closed', ?, ?, 10, ?, 'quiet')",
+                (
+                    f"win_flood_{i}",
+                    OWNER,
+                    SOURCE_CONN,
+                    FAMILY,
+                    to_text(T0),
+                    to_text(T0),
+                    to_text(T0),
+                ),
+            )
+        result = w.obligations.create_or_link(
+            w.ctx,
+            ObligationLinkCommand(
+                owner_id=OWNER,
+                connection_id=SOURCE_CONN,
+                resource_id=FAMILY,
+                window_id=f"win_flood_{i}",
+                intent=LinkIntent.UPSERT,
+                kind=ObligationKind.MEETING,
+                state=ObligationState.PROPOSED,
+                tentative=True,
+                title=f"Synthetic invitation {i}",
+                due=TimeWindow(
+                    start_day=date(2026, 10, 30), zone="Europe/Brussels", uncertain=False
+                ),
+                when_key=normalise_when(f"synthetic dinner number {i}"),
+                evidence=(_evidence(3),),
+                requested_at=w.clock.now(),
+            ),
+        )
+        assert result.obligation_id is not None
+        made.append(result.obligation_id)
+    return made
+
+
+def run_passes(w: World, minutes: int, *, per_hour: int, every: int = 1) -> int:
+    """Run the pass every `every` minutes for `minutes` minutes; the folded total."""
+    folded = 0
+    for _ in range(0, minutes, every):
+        folded += deliver_new_task_notices(
+            w.ctx, w.store, w.channel, w.clock, per_hour=per_hour
+        ).folded
+        w.clock.advance(timedelta(minutes=every))
+    return folded
+
+
+def overflow_lines(w: World) -> list[str]:
+    return [text for text in sent(w) if OVERFLOW_LINE.fullmatch(text)]
+
+
+def test_a_flood_of_invitations_gives_at_most_the_cap_plus_one_line_and_loses_none(
+    w: World,
+) -> None:
+    invited = flood(w, 50)  # with the world's own obligation: 51 in all
+    assert len(invited) == 50
+
+    folded = run_passes(w, 59, per_hour=10)
+
+    notices = [text for text in sent(w) if text.startswith("New task")]
+    lines = overflow_lines(w)
+    assert len(sent(w)) <= 10 + 1  # the cap, plus the one overflow line
+    assert len(notices) == 10 and len(lines) == 1
+    # Every obligation is either named by a notice or counted by the line.
+    counted = int(OVERFLOW_LINE.fullmatch(lines[0]).group(1))  # pyright: ignore[reportOptionalMemberAccess]
+    assert counted == folded == 51 - 10
+    assert len(notices) + counted == 51
+    # Content-free: a number and a command, nothing a source said.
+    assert lines[0] == f"+{counted} more new tasks, see /tasks"
+    assert not any("Synthetic" in text or INVITED_TITLE in text for text in sent(w))
+
+
+def test_the_folded_obligations_get_no_notice_of_their_own_later(w: World) -> None:
+    flood(w, 20)
+    run_passes(w, 30, per_hour=5)
+    first_hour = list(sent(w))
+
+    w.clock.advance(timedelta(hours=3))  # the cap is free again; the folded ones stay folded
+    run_passes(w, 5, per_hour=5)
+
+    assert sent(w) == first_hour
+
+
+def test_a_new_obligation_after_the_line_is_announced_once_the_hour_has_passed(w: World) -> None:
+    flood(w, 12)
+    run_passes(w, 10, per_hour=3)
+    assert len(sent(w)) == 3 + 1
+
+    late = flood(w, 2, first=100)  # created after the line: not covered by it
+    run_passes(w, 20, per_hour=3)
+    assert len(sent(w)) == 3 + 1  # the cap is still spent, and the line is not repeated
+
+    w.clock.advance(timedelta(minutes=61))
+    run_passes(w, 5, per_hour=3)
+    announced = [text for text in sent(w)[4:] if text.startswith("New task")]
+    assert len(announced) == 2 and all(any(i in text for i in late) for text in announced)
+    assert len(overflow_lines(w)) == 1
+
+
+def test_an_hour_never_holds_more_than_the_cap_plus_one_even_across_hours(w: World) -> None:
+    flood(w, 40)
+    sent_at: list[tuple[int, str]] = []
+    for minute in range(0, 180, 2):
+        before = len(sent(w))
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=4)
+        sent_at.extend((minute, text) for text in sent(w)[before:])
+        w.clock.advance(timedelta(minutes=2))
+    for start in range(0, 180):
+        in_window = [text for minute, text in sent_at if start <= minute < start + 60]
+        assert len(in_window) <= 4 + 1, (start, in_window)
+
+
+def test_a_refused_overflow_line_is_retried_and_covers_nothing_until_it_is_sent(w: World) -> None:
+    flood(w, 1)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert len(sent(w)) == 2 and overflow_lines(w) == []  # no one waits yet
+    flood(w, 5, first=10)
+
+    w.channel.refuse_next()
+    refused = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert refused.folded == 0 and len(sent(w)) == 2
+
+    delivered = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert delivered.folded == 5
+    assert overflow_lines(w) == ["+5 more new tasks, see /tasks"]
+    assert count(w.store, "actions", "capability = 'notify_owner'") == 3  # one action, retried
+
+
+def test_the_cap_defaults_from_the_setting(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PA_NEW_TASK_NOTICES_PER_HOUR", "3")
+    flood(w, 10)
+
+    for _ in range(5):
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock)
+
+    assert len([t for t in sent(w) if t.startswith("New task")]) == 3
+    assert len(overflow_lines(w)) == 1
+
+
+def test_a_cap_below_one_is_refused(w: World) -> None:
+    with pytest.raises(PaError):
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=0)
+    assert sent(w) == []
+
+
+def test_the_overflow_template_is_not_a_new_task_notice(w: World) -> None:
+    flood(w, 4)
+    run_passes(w, 2, per_hour=1)
+    templates = [r["payload_json"] for r in rows(w.store, "SELECT payload_json FROM actions")]
+    assert sum(f'"template":"{OVERFLOW_TEMPLATE}"' in t for t in templates) == 1
+    assert sum(f'"template":"{NEW_TASK_TEMPLATE}"' in t for t in templates) == 1
+
+
+# --- review fixes: one snapshot for the line, and a bound on its attempts --------------------
+
+
+class _Replay:
+    """Rows already fetched, handed back as if the cursor were still open."""
+
+    def __init__(self, found: list[Any]) -> None:
+        self._found = found
+
+    def fetchall(self) -> list[Any]:
+        return self._found
+
+    def fetchone(self) -> Any:
+        return self._found[0] if self._found else None
+
+
+def dismiss_after_the_first_scan(w: World, obligation_id: str) -> None:
+    """Make the owner dismiss `obligation_id` right after the first scan of waiting obligations,
+    as a second process would between two separate reads."""
+    real = w.store.db.reader
+    fired = False
+
+    class Spy:
+        def __init__(self, conn: Any) -> None:
+            self._conn = conn
+
+        def execute(self, sql: str, *args: Any) -> Any:
+            nonlocal fired
+            result = self._conn.execute(sql, *args)
+            if fired or "obligation_events e" not in sql:
+                return result
+            fired = True
+            found = result.fetchall()
+            w.obligations.decide_proposed(
+                w.ctx, obligation_id, accept=False, expected_revision=1, now=w.clock.now()
+            )
+            return _Replay(found)
+
+    @contextmanager
+    def reader() -> Iterator[Any]:
+        with real() as conn:
+            yield Spy(conn)
+
+    w.store.db.reader = reader  # type: ignore[method-assign]  # test-only interleaving
+
+
+def test_the_only_waiting_obligation_dismissed_mid_pass_does_not_crash_the_overflow_line(
+    w: World,
+) -> None:
+    assert send(w).delivered == 1  # the world's own obligation uses the single slot
+    (late,) = flood(w, 1)
+    dismiss_after_the_first_scan(w, late)
+
+    report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+
+    # Counted and covered from the same read, so the line is consistent and nothing escapes.
+    assert report.folded == 1 and overflow_lines(w) == ["+1 more new tasks, see /tasks"]
+
+
+def test_an_empty_waiting_set_sends_no_overflow_line(w: World) -> None:
+    send(w)
+    report = deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=1)
+    assert report.folded == 0 and overflow_lines(w) == []
+
+
+def test_a_channel_that_keeps_refusing_the_overflow_line_gets_a_bounded_number_of_attempts(
+    w: World,
+) -> None:
+    flood(w, 1)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert len(sent(w)) == 2
+    extra = 100
+    for _ in range(25):  # 50 minutes, every tick refused, and a new waiter each time
+        flood(w, 1, first=extra)
+        extra += 1
+        w.channel.refuse_next()
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+        w.clock.advance(timedelta(minutes=2))
+
+    assert overflow_lines(w) == []
+    attempts = rows(
+        w.store,
+        "SELECT count(*) AS n FROM dispatch_attempts t JOIN actions a ON a.action_id = t.action_id"
+        " WHERE json_extract(a.payload_json, '$.arguments.template') = ?",
+        OVERFLOW_TEMPLATE,
+    )[0]["n"]
+    assert attempts <= MAX_ATTEMPTS
+    overflow_actions = count(
+        w.store,
+        "actions",
+        "json_extract(payload_json, '$.arguments.template') = ?",
+        OVERFLOW_TEMPLATE,
+    )
+    assert overflow_actions <= MAX_ATTEMPTS
+
+
+def test_after_the_hour_the_cap_is_free_again_and_waiters_are_announced(w: World) -> None:
+    flood(w, 1)
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    flood(w, 3, first=50)
+    for _ in range(6):
+        w.channel.refuse_next()
+        deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert overflow_lines(w) == []
+
+    w.clock.advance(timedelta(minutes=61))
+    deliver_new_task_notices(w.ctx, w.store, w.channel, w.clock, per_hour=2)
+    assert any(text.startswith("New task") for text in sent(w)[2:])

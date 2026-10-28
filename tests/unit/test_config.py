@@ -68,3 +68,20 @@ def test_mode_rejects_anything_else(value: str, monkeypatch: pytest.MonkeyPatch)
 def test_fixture_database_lives_under_its_own_directory(tmp_path: Path) -> None:
     settings = make_settings(data_dir=tmp_path)
     assert settings.fixture_dir == tmp_path / "fixture"
+
+
+def test_the_new_task_notice_cap_defaults_to_ten_and_reads_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert make_settings().new_task_notices_per_hour == 10
+    monkeypatch.setenv("PA_NEW_TASK_NOTICES_PER_HOUR", "3")
+    assert make_settings().new_task_notices_per_hour == 3
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "many"])
+def test_the_new_task_notice_cap_must_be_a_positive_number(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PA_NEW_TASK_NOTICES_PER_HOUR", value)
+    with pytest.raises(ValidationError):
+        make_settings()
