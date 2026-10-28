@@ -7,8 +7,9 @@ capacity, moving the watermark in the same transaction as the jobs it covers.
 Routing by kind (AD-27 item 5, H-6): only a message, edit or email that is not retracted gets a
 triage job, so the model never sees a delete, a calendar change or a revision of a deleted
 object. A delete was retracted when it was recorded (`pa.ingest.retraction`); a calendar change
-has no projection to hand it to yet. Every other event is still passed by the watermark, and
-`event_routes` records where it went and why.
+goes to the calendar projection (`pa.memory.calendar_projection`, D3.15) in the same transaction
+that records its route. Every other event is still passed by the watermark, and `event_routes`
+records where it went and why.
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ _FINISHING = frozenset({JobState.SUCCEEDED, JobState.FAILED})
 _TRIAGE_KINDS = frozenset({EventKind.MESSAGE.value, EventKind.EDIT.value, EventKind.EMAIL.value})
 ROUTE_REASON_RETRACTED = "retracted"
 ROUTE_REASON_DELETE = "retracted_at_intake"
-ROUTE_REASON_CALENDAR = "no_calendar_projection"
 ROUTE_REASON_REFUSED_DELETE = "delete_not_by_author"
 ROUTE_REASON_UNCHANGED = "unchanged_content"
 
@@ -54,9 +54,10 @@ class JobRepository:
         """Create triage jobs, in intake order, for events past the owner's watermark.
 
         Only `message`, `edit` and `email` events that are not retracted get a job. A `delete`
-        was already retracted at intake; a `calendar_change` is a no-op route until a calendar
-        projection exists (reported as a gap). Neither calls a model. The watermark passes every
-        event, and `event_routes` keeps the route and the reason.
+        was already retracted at intake; a `calendar_change` is projected into `calendar_slots`
+        in this same transaction (busy and free time, no event text). Neither calls a model. The
+        watermark passes every event, and `event_routes` keeps the route and the reason (for a
+        calendar change: projected, superseded by a newer head, unprojectable, ...).
 
         Stops when the owner has `capacity` pending-or-leased jobs, so a burst of intake waits
         as events, not as an unbounded queue. An event whose connection moved on since intake
@@ -67,6 +68,11 @@ class JobRepository:
             raise PaError(ErrorCategory.INVALID_INPUT, "capacity must be at least 1")
         stamp = to_text(now)
         with self._db.writer.transaction() as conn:
+            # A connection that is active again at a newer generation gets its calendar slots
+            # back from the source heads (the projection's own rule; no model, no I/O).
+            from pa.memory.calendar_projection import rebuild_stale_in
+
+            rebuild_stale_in(conn, ctx.owner_id, now)
             active = conn.execute(
                 "SELECT COUNT(*) FROM jobs WHERE owner_id = ? AND state IN (?, ?)",
                 (ctx.owner_id, JobState.PENDING.value, JobState.LEASED.value),
@@ -102,6 +108,11 @@ class JobRepository:
             created: list[Job] = []
             for ev in events:
                 route, reason = self._route(ev)
+                if route == "calendar":
+                    # Imported here: pa.memory imports the stores, which import this module.
+                    from pa.memory.calendar_projection import project_event_in
+
+                    reason = project_event_in(conn, ctx.owner_id, ev["event_id"], now)
                 conn.execute(
                     "INSERT OR IGNORE INTO event_routes (owner_id, event_id, route, reason,"
                     " routed_at) VALUES (?, ?, ?, ?, ?)",
@@ -150,7 +161,7 @@ class JobRepository:
                 return "skipped", ROUTE_REASON_REFUSED_DELETE
             return "retraction", ROUTE_REASON_DELETE
         if kind == EventKind.CALENDAR_CHANGE.value:
-            return "calendar", ROUTE_REASON_CALENDAR
+            return "calendar", None  # the reason is the projection's outcome, set by the caller
         if kind in _TRIAGE_KINDS and event["retracted"]:
             return "skipped", ROUTE_REASON_RETRACTED
         if kind in _TRIAGE_KINDS and event["unchanged"]:
