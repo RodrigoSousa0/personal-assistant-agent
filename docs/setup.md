@@ -213,9 +213,22 @@ Keep the window open; Ctrl-C stops it cleanly. Then, in your Telegram chat with 
    it was observed), the next action and any pending action.
 5. At the next morning digest time the assistant sends a reminder to the same Telegram chat.
 
+When a message becomes a task the assistant sends you one short notice: the kind, the due day
+(or "due date unclear"), the task ID and `/why <id>`. It never repeats what the message said, so
+no title or quote passes through Telegram in it. You get it once per task, however often the same
+message is delivered again.
+
 An email from someone else that asks you for something becomes a **proposed** task, not an active
-one: the assistant does not assume you agreed. A task with your own words ("I will ...") is active
-and gets a reminder.
+one: the assistant does not assume you agreed. `/tasks` lists proposed tasks apart, under "Proposed",
+and its notice names the two commands that decide it:
+
+- `/accept <task-id>` makes it an active task (and schedules its reminder);
+- `/dismiss <task-id>` drops it (it is cancelled and never reminded).
+
+Only your own message in the control chat counts. The same words forwarded, quoted, edited, typed
+by another account or found inside an email do nothing, and neither does a repeat of a message
+the assistant already handled. A task with your own words ("I will ...") is active at once and gets
+a reminder.
 
 Other commands in the chat: `/pause <connection-id>`, `/resume <connection-id>`,
 `/correct <text>`, `/approve ...` and `/deny ...`. An action that changes something outside the
@@ -233,6 +246,13 @@ uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
 
 - Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to
   end against fakes in the test-suite and are meant for your first real run.
+- Search over your history is lexical by default. `PA_RETRIEVAL_PROFILE=hybrid` adds the dense
+  lane (it needs `ollama pull nomic-embed-text`; without it everything stays lexical and is shown
+  as degraded in the status lines). `pa run` builds the index in the background either way only
+  when the profile is `hybrid`.
+- `pa run` does not yet propose calendar moves or send an approved action on its own: the
+  approval round trip (propose, approve with the exact line, dispatch, receipt) is proven in the
+  test-suite, and the part that proposes it for you is not wired into `pa run`.
 - **WhatsApp as a source is not live yet.** `pa whatsapp pair`, `pa connect whatsapp --list` and
   `--chat` work, but the bridge that exists today records only hashed IDs and flags, never message
   text, so `pa run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a
@@ -252,6 +272,7 @@ uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
 | `/status` shows `Runtime: not running (stale ...)` | Nothing is running. Start `pa run`. If it is running, check that you are talking to the right bot. |
 | `owner_channel: failing (...)` in the status lines | The Telegram poller is down. `409 conflict` means another program is polling the same bot or a webhook is set. Stop the other one. |
 | `not ready: no adapter for gmail yet` | Consent or the client is missing from the Credential Manager (repeat section 5.1), or the stored credential is no longer the one `pa connect` verified for this connection (for example after consenting again). Stop `pa run`, then run `uv run pa connect gmail` again: it asks Google whose credential it is and refuses another account. |
+| `index_missing_personal: degraded, lexical only ...` in the status lines | Only with `PA_RETRIEVAL_PROFILE=hybrid` (`.env`, section 3). The embedding model is not installed or Ollama is not answering, so search stays lexical and nothing fails. Run `ollama pull nomic-embed-text`; the vectors are built in the background within a minute or two and the line goes away. |
 | Sources show `sync failing (rate_limited ...)` | Google or Telegram is throttling. Nothing to do; it backs off and retries. |
 | The first task never gets a dated fact | The owner alias is still `pending`: send yourself an email (section 6) and wait for the next task. |
 | `/tasks` is empty | The sync runs every few minutes and triage runs after it. Send `/status` to see the last publication time per source. |

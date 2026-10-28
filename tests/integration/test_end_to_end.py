@@ -228,6 +228,7 @@ def start_world(
     bridge: FakeChatBridge | None = None,
     replies: list[str] | None = None,
     minimal_replies: bool = False,
+    real_model: bool = False,
 ) -> World:
     fake = FakeTelegram()
     prompts: list[str] = []
@@ -260,7 +261,7 @@ def start_world(
             secrets=secrets,
             google=FakeGoogle(gmail),
             telegram=env,
-            model=lambda: model,
+            model=None if real_model else (lambda: model),  # None: the guarded local model
             whatsapp_bridge=None if bridge is None else (lambda: bridge),
             clock=vt.clock,
         ),

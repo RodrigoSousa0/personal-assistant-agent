@@ -906,10 +906,16 @@ class Sim:
             return
         rows = self._quarantine(c)
         erased_objects = {obj for (obj, _rev), e in events.items() if e["retention"] == "erased"}
+        # D3.14b: intake asks the manifest about the whole object, so any later revision of an
+        # object a forgotten connection of this account held is refused too, not only the
+        # identities it held.
+        refused_objects = {obj for obj, _rev in self.refused}
         for entry in self.provider.log[: position(cursor["token"])]:
             stored = events.get(entry.ident)
             q = rows.get(entry.ident)
-            if entry.ident in self.refused:
+            if entry.ident in self.refused or (
+                entry.kind != "delete" and entry.obj in refused_objects
+            ):
                 continue  # held by a forgotten connection of this account: refused
             if entry.kind == "rejected":
                 if q is None:

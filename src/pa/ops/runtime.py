@@ -11,7 +11,8 @@ while it runs.
 (before any file is touched); 3. the instance lock; 4. the store is opened with the deletion
 manifest; 5. `synchronise_on_open` applies the manifest; 6. `verify_identity`; then stranded
 specialist claims and in-flight dispatches are recovered (this process now has exclusive
-admission) and the loops start.
+admission), `reapply_retractions` repairs any delete whose effects are missing (D3.14b), and the
+loops start.
 
 **Scheduling.** A sync task per active connection sleeps until the later of the sync state's
 `next_due_at` (failure backoff, owned by `SyncRepository`) and a floor kept here: a run that

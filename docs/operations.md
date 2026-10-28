@@ -1076,3 +1076,60 @@ dispatched as before.
   fragment and fail discovery as `source_unavailable`. Selects, multi-page results and live sites
   are out of scope. The labeller budget for a prompt is 4,096 estimated tokens (one per byte plus
   framing): a results row with more than about 30 offerable elements (the fixture rows have 15) is refused rather than cut.
+
+## Runnable assistant, part B (D3.14b)
+
+What `pa run` gained after part A. Earlier sections that call these "part B" or "for the D3.14 part
+B slice" are superseded by this one.
+
+- **Intake honours erasure.** `EventRepository.is_listed_forgotten` asks the deletion manifest
+  `is_object_forgotten` beside the per-revision question, so a new revision of an erased provider
+  object (a Gmail `readded:<id>`, or an edit) is refused with `permission_denied` and no body is
+  stored, even on a database that never held the erased row (a restored older copy). An empty
+  delete of the erased object is never refused. The stale sentence in the `deletion_manifest.py`
+  module docstring ("the event intake path does not consult `is_object_forgotten` yet") is wrong
+  now; that file was outside this slice. Two older tests that asserted the opposite ("accepted by
+  design") were reversed.
+- **Retractions are reapplied at start-up.** The supervisor calls `reapply_retractions` once after
+  recovering stranded claims and attempts, in one short transaction. `StartupReport` carries
+  `retractions_reapplied`. A second start finds nothing to do.
+- **`/accept <id>` and `/dismiss <id>`** decide an obligation in `proposed` state.
+  - The router returns an `ObligationDecision` (not an `OwnerCommand`: `OwnerCommandKind` is a
+    shared core enum) under the same rules as every command: owner handle and control chat from
+    configuration, no forwarded, quoted, edited or replayed message.
+  - `ObligationService.decide_proposed` moves it to `active` (and derives its reminder) or to
+    `cancelled` (there is no `dismissed` state; the history reason is `owner_dismissed`), with a
+    compare-and-set on the revision the owner was shown (`stale_revision` on a race).
+  - Any other state is answered "not waiting for a decision", an unknown or another owner's ID
+    "Obligation not found."
+  - `/tasks` keeps `Open tasks (N)` for non-proposed tasks and lists proposed ones under
+    `Proposed (M)` with both commands named. The minimal-replies reduction covers the new lines.
+- **New-task notice.** After the reminders, each outbox pass calls
+  `channel.new_task_notices.deliver_new_task_notices` when `RuntimeParts.announce_new_tasks` is
+  true (the real wiring sets it).
+  - It finds the owner's obligations with a `created` history row in the last 24 hours and no
+    `new_task` notice, proposes one `notify_owner` action each (intent key
+    `new_task:<id>:<revision>`, pinned to the obligation) and dispatches it through `Outbox`.
+  - Text: kind, due day (or "due date unclear"), ID, `/why <id>`, and for an invitation both
+    decision commands. It never carries a title, a quote or source wording, so
+    `PA_TELEGRAM_MINIMAL_REPLIES` changes nothing about it.
+  - A `ready` or provably unsent notice is retried (three attempts), an `unknown` one never is,
+    nothing is sent during a recovery fence, and a paused control connection defers it.
+- **Retrieval profile.** `agents/prompt_compiler.py` copies `retrieval_profile` into its trace. With
+  `PA_RETRIEVAL_PROFILE=hybrid`, `pa run` builds one `DenseIndex(min_cosine=PA_DENSE_MIN_COSINE)`
+  inside a `ChunkIndex(embed_on_index=False)`; the lexical default builds nothing. The supervisor's
+  `index` task chunks what sync published (`index_missing_personal`, at most four batches) and calls
+  `embed_pending` once per pass, then waits 30 seconds when idle. A missing embedding model or a
+  stopped Ollama shows `index_missing_personal: degraded, lexical only ...` (a note, never a
+  failure) and clears when vectors exist. Not wired yet: `NextStepService` and `output_gate` still
+  build the lexical `ContextBuilder`, so no model-facing search uses the dense lane in `pa run`.
+- **Planner and calendar.** `seed_d5_workflow(..., calendar_busy=True)` (the only handoff builder in
+  `src`) adds `calendar_busy` to the tool scope; the runtime binds it to the handoff's owner. No
+  code path in `pa run` builds a specialist handoff yet, so this is exercised in fixture runs only
+  (`tests/integration/test_planner_calendar.py`: a trip over a busy slot reads as a busy day).
+- **Calendar patches.** `CalendarEvent.updated` outside 1970 to 2200 is unknown (`None`) instead
+  of an `OverflowError` that failed the page; `project_event_in` swallows only `PaError`,
+  `ValueError` and `OverflowError` from a body, so a defect rolls the transaction back.
+- **Still not wired in `pa run`:** proposing a calendar move and dispatching an approved action.
+  The approval round trip is proven end to end in `tests/integration/test_end_to_end.py`, with the
+  test acting as the planner and the dispatcher.
