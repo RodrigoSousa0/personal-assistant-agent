@@ -62,6 +62,36 @@ async def test_a_health_probe_that_raises_never_stops_the_outbox_tick(tmp_path: 
     assert len(channel.adapter.log) == 1  # the due reminder was still delivered
 
 
+async def test_a_probe_that_raises_keeps_the_previous_state_and_never_reports_healthy(
+    tmp_path: Path,
+) -> None:
+    """A failing probe says nothing new: a line that was showing stays, and a state that was fine
+    stays fine. It must not clear a standing warning just because the keyring was briefly locked."""
+    rig, _, _ = world_rig(tmp_path)
+    state: list[object] = ["off"]  # a string is a problem, None is healthy, an exception raises
+
+    def probe() -> str | None:
+        value = state[0]
+        if isinstance(value, Exception):
+            raise value
+        return None if value is None else str(value)
+
+    rig.parts.calendar_health = probe
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        await rig.vt.run_for(timedelta(minutes=2))
+        assert LINE in sup.health.status_lines()
+        state[0] = PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the keyring is locked")
+        await rig.vt.run_for(timedelta(minutes=3))
+        assert LINE in sup.health.status_lines()  # not cleared by a failed read
+        state[0] = None  # a real answer: healthy
+        await rig.vt.run_for(timedelta(minutes=2))
+        assert not any(line.startswith("calendar:") for line in sup.health.status_lines())
+        state[0] = PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the keyring is locked")
+        await rig.vt.run_for(timedelta(minutes=3))
+        assert not any(line.startswith("calendar:") for line in sup.health.status_lines())
+        assert not sup.health.failing("outbox")
+
+
 def secrets(scopes: tuple[str, ...] | None, *, refresh: bool = True) -> SecretStore:
     store = SecretStore(MemoryBackend())
     if refresh:

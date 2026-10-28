@@ -1622,8 +1622,9 @@ class Supervisor:
         try:
             problem = await self._parts.blocking(check)
         except Exception:  # a health probe must never stop the outbox tick
-            problem = None
+            # A failed read says nothing new: keep what the board showed, never clear it to healthy.
             _LOG.info("calendar health could not be read")
+            return
         if problem is None:
             self.health.clear("calendar")
         else:
