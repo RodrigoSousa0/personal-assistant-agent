@@ -49,7 +49,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="PA_",
         env_file=".env",
-        env_file_encoding="utf-8",
+        # utf-8-sig reads a file with or without a byte-order mark; PowerShell's `utf8` writes one,
+        # and it would otherwise become part of the first key and silently drop that setting.
+        env_file_encoding="utf-8-sig",
         extra="ignore",
     )
 

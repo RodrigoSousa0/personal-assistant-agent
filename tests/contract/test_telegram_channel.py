@@ -56,6 +56,7 @@ from pa.channel.telegram import (
     minimal_reply,
     run_telegram_command,
     telegram_connection_id,
+    telegram_db_path,
 )
 from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
@@ -514,6 +515,84 @@ def test_a_pair_message_with_extra_text_is_wrong_not_paired(clock: VirtualClock)
     assert session.paired is None
 
 
+# --- the deep link: `/start <code>` is judged exactly like `/pair <code>` -----------------------
+
+
+def start_text(code: str) -> str:
+    return f"/start {code}"
+
+
+def test_the_deep_link_start_message_pairs_the_sender_by_numeric_id(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+
+    assert session.offer(pair_update(1, start_text("ABCD2345"))) is PairOutcome.PAIRED
+    assert session.paired == (USER_ID, USER_ID)  # the numeric ID, never a username
+
+
+def test_a_start_in_a_group_is_refused_and_burns_the_session(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    group = pair_update(
+        1, start_text("ABCD2345"), chat_id=GROUP_ID, chat_type="supergroup", sender=user()
+    )
+
+    assert session.offer(group) is PairOutcome.REFUSED_NOT_PRIVATE and session.paired is None
+    assert session.offer(pair_update(2, start_text("ABCD2345"))) is PairOutcome.LOCKED
+
+
+def test_an_expired_code_does_not_pair_through_the_deep_link(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    clock.advance(timedelta(minutes=6))
+
+    assert session.offer(pair_update(1, start_text("ABCD2345"))) is PairOutcome.EXPIRED
+    assert session.paired is None
+
+
+def test_a_wrong_start_code_from_another_account_does_not_pair(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    stranger = pair_update(
+        1, start_text("WRONGCOD"), sender=user(OTHER_USER_ID), chat_id=OTHER_USER_ID
+    )
+
+    assert session.offer(stranger) is PairOutcome.WRONG_CODE and session.paired is None
+    assert session.offer(pair_update(2, start_text("ABCD2345"))) is PairOutcome.PAIRED
+    assert session.paired == (USER_ID, USER_ID)
+
+
+def test_a_bare_start_pairs_nothing_and_costs_no_attempt(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+
+    for n, text in enumerate(["/start", f"/start@{USERNAME}"]):
+        assert session.offer(pair_update(n, text)) is PairOutcome.START_WITHOUT_CODE
+    assert session.attempts == 0 and session.paired is None
+    assert session.offer(pair_update(9, start_text("ABCD2345"))) is PairOutcome.PAIRED
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"forward_origin": {"type": "user"}}, {"reply_to_message": {"message_id": 1}}],
+    ids=["forwarded", "quoting"],
+)
+def test_a_forwarded_start_is_refused(clock: VirtualClock, extra: dict[str, Any]) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+
+    outcome = session.offer(pair_update(1, start_text("ABCD2345"), **extra))
+
+    assert outcome is PairOutcome.REFUSED_FORWARDED and session.paired is None
+
+
+def test_a_bot_sender_cannot_pair_through_the_deep_link(clock: VirtualClock) -> None:
+    session = PairingSession(clock, code="ABCD2345")
+    bot = pair_update(1, start_text("ABCD2345"), sender=user(USER_ID, is_bot=True))
+
+    assert session.offer(bot) is PairOutcome.REFUSED_BOT and session.paired is None
+
+
+def test_a_generated_code_fits_the_deep_link_payload_alphabet(clock: VirtualClock) -> None:
+    # Telegram allows A-Z a-z 0-9 _ - and up to 64 characters in a start parameter.
+    for _ in range(50):
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", PairingSession(clock).code)
+
+
 def test_the_session_repr_does_not_show_the_code(clock: VirtualClock) -> None:
     assert "ABCD2345" not in repr(PairingSession(clock, code="ABCD2345"))
 
@@ -672,6 +751,94 @@ def test_the_pairing_command_never_creates_a_database(tmp_path: Path) -> None:
 
     assert code == 1 and "nothing was created" in out[0]
     assert not (tmp_path / "missing.db").exists()
+
+
+def test_pair_defaults_to_the_current_modes_database_and_the_configured_owner(
+    tmp_path: Path,
+) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            fake.pending = [update(101, message(4, pair_text(code), date=DATE))]
+
+    _fake, env, secrets, _unused, shown = pairing_world(tmp_path, script)
+    env.default_owner = str(OWNER)  # PA_RUN_OWNER
+    default_db = telegram_db_path(env)
+    default_db.parent.mkdir(parents=True)
+    open_store(default_db).close()
+    assert default_db == env.data_dir / "fixture" / "pa.db"  # fixture mode: its own folder
+
+    out: list[str] = []
+
+    def emit(line: str) -> None:
+        out.append(line)
+        found = re.match(r"pairing code: (\S+)", line)
+        if found:
+            shown.append(found.group(1))
+
+    code = run_telegram_command(command("pair", replace=False), emit, env)  # no --db, no --owner
+
+    assert code == 0, out
+    assert TelegramBinding.from_json(secrets.get(BINDING_KEY) or "") == BINDING
+    with open_store(default_db) as store:
+        from pa.core.models import TrustedChannel, issue_trusted_context
+
+        ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+        assert store.connections.get_connection(ctx, CONN) is not None
+
+
+def test_pair_without_a_database_says_the_mode_the_path_and_the_fix(tmp_path: Path) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(TOKEN_KEY, TOKEN)
+    env = make_env(tmp_path, fake, secrets, default_owner=str(OWNER))
+
+    code, out = run("pair", env, replace=False)
+
+    expected = env.data_dir / "fixture" / "pa.db"
+    assert code == 1
+    assert f"no database at {expected}" in out[0] and "mode: fixture" in out[0]
+    assert "uv run pa onboard" in out[0] and f"uv run pa setup --owner {OWNER}" in out[0]
+    assert "nothing was created" in out[0] and not expected.exists()
+    assert fake.calls == []  # refused before any request
+
+
+def test_pair_points_at_the_other_modes_database_when_only_that_one_exists(
+    tmp_path: Path,
+) -> None:
+    """The owner's first run: `pa setup` ran in fixture mode (no .env), then pairing looked in
+    the personal folder."""
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(TOKEN_KEY, TOKEN)
+    env = make_env(tmp_path, fake, secrets, mode=RuntimeMode.PERSONAL, default_owner=str(OWNER))
+    fixture_db = env.data_dir / "fixture" / "pa.db"
+    fixture_db.parent.mkdir(parents=True)
+    open_store(fixture_db).close()
+
+    code, out = run("pair", env, replace=False)
+
+    assert code == 1 and "mode: personal" in out[0]
+    assert f"no database at {env.data_dir / 'pa.db'}" in out[0]
+    assert f"a database exists at {fixture_db} (fixture mode)" in out[0]
+    assert "set PA_MODE=fixture in .env" in out[0]
+
+
+def test_pair_and_run_without_an_owner_name_the_one_fix(tmp_path: Path) -> None:
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(TOKEN_KEY, TOKEN)
+    secrets.set(BINDING_KEY, BINDING.to_json())
+    env = make_env(tmp_path, fake, secrets)  # no PA_RUN_OWNER
+
+    for name in ("pair", "run"):
+        code, out = run(name, env, replace=False)
+        assert code == 1 and "set PA_RUN_OWNER in .env or pass --owner" in out[0], name
+
+
+def test_the_pair_and_run_flags_are_optional_on_the_command_line() -> None:
+    from pa.app import build_parser
+
+    parsed = build_parser().parse_args(["telegram", "pair"])
+
+    assert parsed.db is None and parsed.owner is None
+    assert build_parser().parse_args(["telegram", "run"]).db is None
 
 
 # --- 3. inbound mapping ------------------------------------------------------------------------
@@ -1020,7 +1187,10 @@ def test_status_shows_presence_and_masked_ids_but_no_secret(tmp_path: Path) -> N
     assert "token: present" in shown and f"@{USERNAME}" in shown and "offset: 321" in shown
     assert str(USER_ID) not in shown and TOKEN not in shown
     assert "last poll: 2026-10-27T09:00:00+00:00" in shown
-    assert fake.calls == []  # status makes no network call
+    assert "next: uv run pa onboard instance" in shown  # no database yet: the one next action
+    # Status asks the bot (getMe) and polls for a webhook conflict (getUpdates, nothing
+    # confirmed); it never sends and the token is not in a request it prints.
+    assert fake.methods() <= {"getMe", "getUpdates"} and fake.sent == []
 
 
 def test_commands_refuse_a_data_directory_inside_a_repository(tmp_path: Path) -> None:

@@ -1210,3 +1210,49 @@ B slice" are superseded by this one.
   message. Known and deferred: the replay raises its `PaError` inside the `except` block, so the
   exception's `__context__` still holds the browser's own text in memory; it is not stored or
   logged.
+
+## Guided setup: `pa onboard` (D3.18)
+
+`pa onboard [section] [--non-interactive]` (module `pa.ops.onboard`) is the guided, resumable path
+from a fresh clone to a paired Telegram bot. Offline tests (fake Bot API, in-memory keyring,
+scripted console) prove it; it has not been run against Telegram.
+
+- **Sections**, each with a done-check that reads real state and an idempotent `run`: `settings`
+  (`.env`), `doctor` (the environment and storage checks), `instance` (`pa setup`), `telegram`
+  (token, webhook, pairing, connection, setup message) and `next` (the summary, which always
+  runs). `pa onboard` skips the sections already done; `pa onboard telegram` runs one, and its
+  inner steps each report "already done" or do their part. Later sections (Google, WhatsApp, the
+  model) register through `register_section`; the command line and `onboarding_status` pick them up.
+- **Console seam.** All prompting and printing goes through the `Console` protocol (`say`, `ask`,
+  `ask_secret`, `confirm`, `step`, `countdown`); `PlainConsole` is `print`, `input` and `getpass`.
+  A front end supplies its own. `--non-interactive` never prompts: it stops with `Next: <command>`.
+- **`onboarding_status(settings)`** returns each section's name, done or missing, a detail and the
+  one next action, from the keyring, the files and the database only: no prompt, no network. It does
+  not know whether the stored token is still valid; `pa telegram status` asks Telegram.
+- **`.env`.** Written with exclusive creation (`open(..., "xb")`), UTF-8, no BOM, LF, only `PA_MODE`
+  and `PA_RUN_OWNER`. An existing file is shown by key name (values only for those two) and never
+  touched; a key whose name looks like a secret is flagged. Both settings loaders read with
+  `utf-8-sig`, so a file written by PowerShell's `utf8` (which adds a BOM) works.
+- **Token.** Only `Console.ask_secret`, then `getMe`. A 401 is "revoked or mistyped", asked again up
+  to three times; a network failure is not blamed on the token. Stored in the keyring, never in
+  output, logs, exceptions or files (a test scans everything under `tmp_path`).
+- **Webhook.** `getUpdates` with no offset and `timeout=0` (nothing is confirmed) detects a
+  conflict, then `deleteWebhook` always runs. `getWebhookInfo` is not an allowed method, so a set
+  webhook is inferred from the 409. A 409 that survives the delete means another program polls the
+  bot.
+- **Pairing.** `PairingSession` unchanged except that `/start <code>` (the deep link
+  `https://t.me/<bot>?start=<code>`) is judged exactly like `/pair <code>`: one use, five minutes,
+  five attempts, private chat only, `is_bot` false, no forward, no edit. A bare `/start` (the bot
+  opened by hand) pairs nothing and costs no attempt. The 8-character code (A-Z and 2-9) fits the
+  start-parameter alphabet. The binding is the numeric Telegram user ID of the sender, never a
+  username. Whoever sends the correct code from their own private chat is the owner: the code is
+  shown only on the terminal. Each refusal prints a plain-language hint; the countdown comes from
+  `pair_owner`'s `on_wait` and `on_outcome` hooks.
+- **Setup message.** One `notify_owner` action, "Setup complete; try /status", proposed with the
+  intent key `onboard:setup:<connection>:<chat>`, dispatched through the `Outbox` and receipted
+  like any notice. A rerun finds it `confirmed` and sends nothing. An `unknown` outcome is reported
+  and never retried.
+- **`pa telegram status [--db]`** now asks the bot (`getMe`), checks for a webhook conflict, reads
+  the pairing, the connection row and the setup message, and prints exactly one `next:` line for
+  the first missing piece (`uv run pa onboard telegram`, `uv run pa onboard instance`, or `uv run
+  pa run` when nothing is missing). While `pa run` holds the lock it does not poll.
