@@ -631,6 +631,11 @@ def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
     if not owner:
         print("pa sync: set PA_RUN_OWNER or pass --owner")
         return 1
+    # Checked before the secret store and adapters are built, so a running `pa run` gets this
+    # answer on every platform; `sync_now` checks again under the lock.
+    if lock_is_held(args.db if args.db is not None else database_path(settings)):
+        print(RUN_ACTIVE_MESSAGE)
+        return 1
     try:
         parts, close = _runtime_parts(settings, OwnerId(owner))
     except PaError as exc:
