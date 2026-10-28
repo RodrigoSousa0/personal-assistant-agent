@@ -1232,8 +1232,12 @@ B slice" are superseded by this one.
   the learned-workflows section above.
 - **Unknown-command reply** now lists `/accept` and `/dismiss`.
 - **Heads-up reminder time.** `obligations.reminders.heads_up_time` gives 08:00 Brussels time seven
-  days before a certain due that is more than 30 days away, else nothing. It is a pure function;
-  see the report of this slice for the one place in `obligations/service.py` that has to call it.
+  days before a certain due that is more than 30 days away, else nothing. `ObligationService`
+  inserts that second `obligation_reminder` job in the same transaction as the due-day reminder
+  (on create, link, and accepting a proposed task). Each is delivered once, as its own
+  `notify_owner` action with the usual reminder text (which names the due date); a revision change,
+  a cancel or a retraction cancels both, because the cancel works on the obligation, not the job.
+  `/tasks` lists obligations, so it shows no second row.
 - **Chat deletes carry an author.** A contract test pins it for the fixture chat and WhatsApp
   adapters, and that Telegram has no delete to stage.
 - **Help in the control chat.** `/help`, and any plain text that is not a command (a first
