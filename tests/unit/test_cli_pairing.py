@@ -152,12 +152,13 @@ def two_requests() -> PendingPairings:
 LIST_80 = """\
 Pairing requests · private chats with @john_example_bot
 
-  Code    Telegram   Asked       Expires
-  K7Q2M9  •••••4821  4 min ago   in 56 min
-  AB3DE9  •••••1157  12 min ago  in 48 min
+  Telegram   Asked       Expires
+  •••••4821  4 min ago   in 56 min
+  •••••1157  12 min ago  in 48 min
 
 Approve only your own request: the one you sent a moment ago (see Asked).
-Newest one: john pairing approve K7Q2M9
+Type the code the bot sent to your own Telegram.
+To approve it: john pairing approve and then the code
 Requests you do not recognise expire on their own after 1 hour.
 """
 
@@ -188,7 +189,7 @@ def test_list_empty_says_how_to_ask() -> None:
 def test_list_json_has_the_masked_account_and_times() -> None:
     ui, _ = make_ui()
     _, rows = pairing_list(ui, FakeBackend(two_requests()), NOW, as_json=True)
-    assert set(rows[0]) == {"code", "telegram", "asked_at", "expires_at"}
+    assert set(rows[0]) == {"telegram", "asked_at", "expires_at"}  # never a code
 
 
 def approve(

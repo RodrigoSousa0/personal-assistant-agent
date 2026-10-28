@@ -202,6 +202,7 @@ def test_the_command_table_is_consistent() -> None:
     assert {s.name for s in voice.COMMANDS if s.mutating} == {
         "accept",
         "dismiss",
+        "done",
         "approve",
         "deny",
         "reissue",
@@ -263,6 +264,9 @@ def test_an_ambiguous_prefix_lists_the_candidates_and_picks_none() -> None:
         ("book me a flight", False),
         ("/pause gmail", True),
         ("/anything K7Q2M9", False),  # a line with a pairing code
+        ("/frobnicate", False),  # not a command John AI knows: it may be anything pasted
+        ("/tsks", False),
+        ("/forget chat", True),
     ],
 )
 def test_history_keeps_only_safe_slash_commands(line: str, kept: bool) -> None:
@@ -302,6 +306,7 @@ class FakeReadline:
 
     def write_history_file(self, path: str) -> None:
         self.saved = Path(path)
+        self.mode_when_written = self.saved.stat().st_mode & 0o777  # before the first byte
         self.saved.write_text("\n".join(self.items), encoding="utf-8")
 
     def get_current_history_length(self) -> int:
@@ -326,6 +331,8 @@ def test_unsafe_lines_are_taken_back_out_of_the_history_before_it_is_saved(tmp_p
     assert path.read_text(encoding="utf-8").splitlines() == ["/tasks", "/why obl_3f2a9c"]
     assert fake.delims == " " and fake.bound == ["tab: complete"]
     assert oct(path.stat().st_mode & 0o777) == "0o600"
+    # Owner-only from the start: the file already had that mode when readline wrote into it.
+    assert oct(fake.mode_when_written) == "0o600"
 
 
 def test_libedit_binds_tab_differently_and_a_missing_history_file_is_fine(tmp_path: Path) -> None:

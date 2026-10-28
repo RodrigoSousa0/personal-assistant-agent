@@ -938,11 +938,19 @@ class PairingIntake:
 
 
 def collect_pairing_requests(
-    client: TelegramClient, files: TelegramFiles, intake: PairingIntake, *, timeout_s: int = 0
+    client: TelegramClient,
+    files: TelegramFiles,
+    intake: PairingIntake,
+    *,
+    timeout_s: int = 0,
+    protect_user: int | None = None,
 ) -> int:
     """One `getUpdates` batch for the on-demand case: no `pa run` is polling (John is not paired
-    yet, or not running), so `john pairing list` asks Telegram itself. Every update is confirmed,
-    so none is read twice. Returns how many requests were recorded."""
+    yet, or not running), so `john pairing list` asks Telegram itself. Every update it read is
+    confirmed, so none is read twice, with one exception: `protect_user` is the paired owner's
+    number, and the first update from that account (and everything after it, since a confirmed
+    offset covers all lower ones) stays unconfirmed. The owner's own commands are never read and
+    confirmed away here; `pa run` still gets them. Returns how many requests were recorded."""
     confirmed = files.read_offset()
     updates = client.get_updates(confirmed + 1 if confirmed else None, timeout_s)
     before = intake.recorded
@@ -951,11 +959,21 @@ def collect_pairing_requests(
         update_id = int(update["update_id"])
         if update_id <= confirmed:
             continue
+        if protect_user is not None and _update_sender(update) == protect_user:
+            break
         highest = max(highest, update_id)
         intake.offer(update)
     if highest != confirmed:
         files.write_offset(highest)
     return intake.recorded - before
+
+
+def _update_sender(update: Mapping[str, Any]) -> int | None:
+    """The account number a message update came from; nothing else of it is read."""
+    message = _object(update.get("message"))
+    sender = _object(message.get("from")) if message is not None else None
+    found = None if sender is None else sender.get("id")
+    return found if isinstance(found, int) and not isinstance(found, bool) else None
 
 
 def build_pairing_intake(

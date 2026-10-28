@@ -84,7 +84,7 @@ from pa.cli.views import (
 )
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import EntityId, OwnerId
-from pa.core.models import TrustedChannel, issue_trusted_context
+from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import PaError
 from pa.db.store import Store, open_store
 from pa.memory.conversation import CLI_CHAT_ID
@@ -607,8 +607,14 @@ def _pairing(
     clock = seams.clock or SystemClock()
     secrets = _secrets(seams)
     if secrets is None:
+        if settings.mode is RuntimeMode.FIXTURE:
+            ui.note(Marker.SKIPPED, "Pairing is not used in demo mode.")
+            ui.fix(ui.fix_copy("`john onboard` can switch to your real accounts."), indent=2)
+            return 1
         ui.error(
-            "John could not reach the secret store.", None, ui.fix_copy("`john doctor` checks it.")
+            "John AI could not reach the secret store.",
+            None,
+            ui.fix_copy("`john doctor` checks it."),
         )
         return 1
     env = TelegramEnvironment(
@@ -628,10 +634,26 @@ def _pairing(
         if args.replace:
             TelegramFiles(settings.data_dir).open_replace_window(now)
         _collect_requests(env, settings, ui, db, bool(args.replace), quiet=bool(args.json))
+        if not args.json and db.is_file() and lock_is_held(db) and backend.bound_user() is None:
+            # An unbound `john run` does not poll for pairing requests: nothing can arrive.
+            ui.note(
+                Marker.ATTENTION,
+                "John AI is running but not paired, so it is not listening for pairing requests.",
+            )
+            ui.fix(ui.fix_copy("Stop `john run`, then run `john pairing list` again."), indent=2)
         code, rows = pairing_list(ui, backend, now, as_json=bool(args.json))
         if args.json:
             _writer(seams)(json.dumps({"schema": 1, "requests": rows}, indent=2) + "\n")
         return code
+    if db.is_file() and lock_is_held(db):
+        # The running assistant keeps the binding it read at start: changing the keyring under
+        # it would leave two owners (the old one in `john run`, the new one on disk).
+        ui.error(
+            "John AI is running, so the pairing cannot change now.",
+            None,
+            ui.fix_copy("Stop `john run`, approve, then start it again."),
+        )
+        return 1
     return pairing_approve(
         ui,
         backend,
@@ -660,7 +682,8 @@ def _collect_requests(
         return  # `john run` polls and records them
     secrets = env.secret_store()
     try:
-        bound = load_binding(secrets) is not None
+        binding = load_binding(secrets)
+        bound = binding is not None
         token = secrets.get(TOKEN_KEY)
     except PaError:
         return
@@ -671,7 +694,9 @@ def _collect_requests(
     try:
         intake = build_pairing_intake(files, env.clock, client, secrets)
         with ui.spinner("Asking Telegram for new requests"):
-            collect_pairing_requests(client, files, intake)
+            collect_pairing_requests(
+                client, files, intake, protect_user=None if binding is None else binding.user_id
+            )
     except (TelegramApiError, PaError, OSError):
         if not quiet:
             ui.note(

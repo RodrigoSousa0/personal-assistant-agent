@@ -82,7 +82,6 @@ def pairing_list(
     requests = backend.pending(now)
     rows: list[dict[str, str]] = [
         {
-            "code": r.code,
             "telegram": mask_id(r.user_id, ui.glyphs),
             "asked_at": r.asked_at.isoformat(),
             "expires_at": r.expires_at.isoformat(),
@@ -104,20 +103,21 @@ def pairing_list(
             indent=2,
         )
         return 0, rows
+    # The codes are not shown: the owner types the one the bot sent to their own phone, so a
+    # stranger's request can never be approved by copying what this screen suggests.
     table: list[list[Text | str]] = [
         [
-            t((r.code, Role.ID)),
             t((mask_id(r.user_id, ui.glyphs), Role.ID)),
             fmt_ago(r.asked_at, now),
             fmt_in(r.expires_at, now),
         ]
         for r in requests
     ]
-    ui.table([Column("Code"), Column("Telegram"), Column("Asked"), Column("Expires")], table)
+    ui.table([Column("Telegram"), Column("Asked"), Column("Expires")], table)
     ui.blank()
     ui.para("Approve only your own request: the one you sent a moment ago (see Asked).")
-    lead = "Newest one:" if len(requests) > 1 else "To approve it:"
-    ui.line(ui.copy_line(f"{lead} `john pairing approve {requests[0].code}`"))
+    ui.para("Type the code the bot sent to your own Telegram.")
+    ui.line(ui.copy_line("To approve it: `john pairing approve` and then the code"))
     ui.para("Requests you do not recognise expire on their own after 1 hour.", muted=True)
     return 0, rows
 
@@ -136,7 +136,15 @@ def pairing_approve(
     """Bind the account behind `code`. Exit 0 when bound, 1 when refused. Asks with No as the
     default and names the real account and bot; `--yes` skips only the question."""
     wanted = code.strip().upper()
-    request = next((r for r in backend.pending(now) if hmac.compare_digest(r.code, wanted)), None)
+    wanted_bytes = wanted.encode("utf-8")  # compare_digest raises on a non-ASCII str
+    request = next(
+        (
+            r
+            for r in backend.pending(now)
+            if hmac.compare_digest(r.code.encode("utf-8"), wanted_bytes)
+        ),
+        None,
+    )
     shown = (code.strip().upper() or "?")[:12]
     if request is None:
         ui.error(

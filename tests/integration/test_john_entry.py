@@ -460,10 +460,10 @@ def test_a_pending_request_is_listed_masked_and_approving_it_binds_the_numeric_i
     assert code == 0 and "•••••" not in out and "*****" in out  # a pipe: the ASCII mask
     assert str(STRANGER) not in out and "Mallory" not in out
     assert paired.fake.sent[-1]["text"].startswith("Your pairing code is ")
-    code_text = re.search(r"\b([A-Z2-9]{6})\b", out)
-    assert code_text is not None
+    (request,) = TelegramFiles(paired.dir).read_pending().pending(paired.clock.now())
+    assert request.code not in out  # the owner types the code from their phone (review S4)
     assert load_binding(paired.secrets) is None  # a request is not an approval
-    code, out = paired.run("pairing", "approve", code_text.group(1), "--yes")
+    code, out = paired.run("pairing", "approve", request.code, "--yes")
     assert code == 0 and "Paired" in out and str(STRANGER) not in out
     binding = load_binding(paired.secrets)
     assert binding is not None and binding.user_id == STRANGER and binding.chat_id == STRANGER
@@ -556,3 +556,97 @@ def test_run_writes_the_content_free_log_file_and_logs_reads_it(
         assert planted not in shown
     code, out = call(rig, monkeypatch, "run", prog="pa")
     assert out.startswith("pa run started")
+
+
+# --- security review S2, S4, S5, S6 ---------------------------------------------------------------
+
+
+def test_the_list_never_prints_a_code_and_never_suggests_one(paired: Paired) -> None:
+    """S4: with several requests nothing says which to approve, and no screen or JSON shows a
+    code; the owner types the one the bot sent to their own phone."""
+    paired.fake.allowed_chat = None
+    for n, who in enumerate((STRANGER, STRANGER + 1, STRANGER + 2), start=1):
+        paired.fake.pending.append(
+            update(
+                200 + n,
+                message(
+                    n,
+                    "/start",
+                    date=int(T0.timestamp()),
+                    sender={"id": who, "is_bot": False, "first_name": "X"},
+                    chat_id=who,
+                ),
+            )
+        )
+    code, out = paired.run("pairing", "list")
+    codes = [r.code for r in TelegramFiles(paired.dir).read_pending().pending(paired.clock.now())]
+    assert code == 0 and len(codes) >= 2
+    assert all(c not in out for c in codes) and "Newest one" not in out
+    assert "Type the code the bot sent to your own Telegram." in out
+    code, out = paired.run("pairing", "list", "--json")
+    assert all(c not in out for c in codes) and '"code"' not in out
+
+
+def test_a_code_with_a_non_ascii_letter_is_just_not_found(paired: Paired) -> None:
+    """S6: the comparison works on bytes, so a pasted "Ä" is a refusal, not a traceback."""
+    paired.run("pairing", "list")
+    code, out = paired.run("pairing", "approve", "ÄBC123", "--yes")
+    assert code == 1 and "No pairing request with code" in out and "Traceback" not in out
+    assert load_binding(paired.secrets) is None
+
+
+def test_approving_is_refused_while_john_run_holds_the_instance_lock(paired: Paired) -> None:
+    """S2: a running assistant keeps the binding it read at start."""
+    from pa.ops.backup import instance_lock
+    from pa.ops.config import Settings
+    from pa.ops.runtime import database_path
+
+    paired.run("pairing", "list")
+    (request,) = TelegramFiles(paired.dir).read_pending().pending(paired.clock.now())
+    db = database_path(Settings())
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.touch()
+    with instance_lock(db):
+        code, out = paired.run("pairing", "approve", request.code, "--yes")
+        assert code == 1 and "Stop john run, approve, then start it again." in out
+        code, listed = paired.run("pairing", "list")
+        assert "not paired" in listed and "Stop john run" in listed
+    assert load_binding(paired.secrets) is None
+    code, out = paired.run("pairing", "approve", request.code, "--yes")
+    assert code == 0 and load_binding(paired.secrets) is not None
+
+
+def test_replace_never_reads_the_owners_own_updates_away(paired: Paired) -> None:
+    """S5: with the replace window open, the owner's own commands stay unconfirmed, so the
+    offset does not move past them and `pa run` still receives them."""
+    paired.secrets.set(
+        BINDING_KEY, f'{{"bot_id": {BOT_ID}, "chat_id": {USER_ID}, "user_id": {USER_ID}}}'
+    )
+    paired.fake.allowed_chat = None
+    owner_says = update(
+        100,
+        message(5, "/tasks", date=int(T0.timestamp()), chat_id=USER_ID),
+    )
+    paired.fake.pending.insert(0, owner_says)  # before the stranger's update (id 101)
+    code, _ = paired.run("pairing", "list", "--replace")
+    assert code == 0
+    files = TelegramFiles(paired.dir, BOT_ID)
+    assert files.read_offset() < 100  # nothing from the owner (or after it) was confirmed
+    assert files.read_pending().pending(paired.clock.now()) == []
+    # Updates before the owner's are still taken and confirmed.
+    paired.fake.pending.insert(
+        0,
+        update(
+            99,
+            message(
+                4,
+                "/start",
+                date=int(T0.timestamp()),
+                sender={"id": STRANGER + 5, "is_bot": False, "first_name": "Y"},
+                chat_id=STRANGER + 5,
+            ),
+        ),
+    )
+    paired.run("pairing", "list", "--replace")
+    assert files.read_offset() == 99
+    assert len(files.read_pending().pending(paired.clock.now())) == 1

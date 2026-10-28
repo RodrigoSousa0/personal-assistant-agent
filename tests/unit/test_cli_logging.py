@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -44,6 +45,15 @@ def test_a_token_and_a_bot_url_never_reach_the_file(
     text = log_path(tmp_path).read_text(encoding="utf-8")
     assert TOKEN not in text and "AbCdEfGhIjKl" not in text and "abcdefghijkl" not in text
     assert MASK in text and "/bot" + MASK + "/getMe" in text
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_the_log_folder_and_file_are_owner_only(tmp_path: Path, pa_logger: logging.Logger) -> None:
+    (tmp_path / "logs").mkdir(mode=0o755)  # an older, wider folder is narrowed too
+    with configure_logging(tmp_path, logger=pa_logger):
+        pa_logger.info("hello")
+    assert oct((tmp_path / "logs").stat().st_mode & 0o777) == "0o700"
+    assert oct(log_path(tmp_path).stat().st_mode & 0o777) == "0o600"
 
 
 def test_mask_secrets_leaves_ordinary_text_alone() -> None:

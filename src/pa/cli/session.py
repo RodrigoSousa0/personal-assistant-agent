@@ -16,6 +16,7 @@ short IDs. History never keeps `/approve`, `/correct`, `/reissue`, free text or 
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import time
 from collections.abc import Callable, Sequence
@@ -84,7 +85,12 @@ def history_allowed(line: str) -> bool:
     if not stripped.startswith("/"):
         return False
     word = stripped[1:].split(" ", 1)[0].lower()
-    return word not in _NO_HISTORY and _CODE.search(stripped) is None
+    # Only commands John AI knows: a mistyped line may be anything, a pasted code included.
+    return (
+        voice.spec_for(ALIASES.get(word, word)) is not None
+        and word not in _NO_HISTORY
+        and _CODE.search(stripped) is None
+    )
 
 
 # --- completion and history (standard library only) ----------------------------------------------
@@ -143,8 +149,11 @@ class LineEditing:
             return
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            # Owner-only from the first byte: create the file with the mode, then let readline
+            # write into it (a chmod after the write would leave a window).
+            os.close(os.open(self._path, os.O_WRONLY | os.O_CREAT, 0o600))
+            self._path.chmod(0o600)  # an older file; a no-op on Windows
             rl.write_history_file(str(self._path))
-            self._path.chmod(0o600)  # owner only; a no-op on Windows
         except (OSError, ValueError):
             pass
 
@@ -434,7 +443,18 @@ class Session:
         parts = argument.split()
         if len(parts) == 3:
             # The three-value form is what a script pipes in; it asks only at a terminal.
-            self._approve_line(parts[0], f"/approve {argument}", ask=self._interactive)
+            self._approve_line(
+                parts[0], f"/approve {argument}", confirm="yes" if self._interactive else "none"
+            )
+            return
+        if not self._interactive:
+            # A piped "y" must never approve. Approving by ID needs a person at the terminal;
+            # a script pastes the exact line (three values), which is its own confirmation.
+            self.failed = True
+            ui.note(Marker.FAILED, "Approving by ID needs a terminal.")
+            ui.fix(
+                ui.fix_copy("Paste the exact `/approve` line John AI sent to Telegram."), indent=2
+            )
             return
         full = self._resolve(
             "approval", argument, self._approval_ids(), "/inbox", self._approval_picker
@@ -462,10 +482,14 @@ class Session:
                 indent=2,
             )
             return
-        self._approve_line(full, line, ask=True)
+        self._approve_line(full, line, confirm="code")
 
-    def _approve_line(self, action_id: str, line: str, *, ask: bool) -> None:
-        """Show the action, ask with No as the default, then send the exact approve line."""
+    def _approve_line(self, action_id: str, line: str, *, confirm: str) -> None:
+        """Show the action, ask, then send the exact approve line. `confirm` is `none` (a script
+        pasted the exact line), `yes` (the owner typed the whole line: y or n, No by default) or
+        `code` (the owner picked it by ID: they type the last 4 characters of its one-use code,
+        which they read in the request John AI sent to Telegram, so a habitual "y" cannot
+        approve)."""
         ui = self._ui
         view, _ = build_inbox_view(
             self._s.store, self._s.channel.ctx, self._s.clock.now(), minimal=self._s.minimal
@@ -475,10 +499,32 @@ class Session:
             screens.draw_approve_card(
                 ui, entry.action_id, entry.expires_at, view.now, entry.preview or None
             )
-        if ask and not self._confirm("Approve it?", default=False):
+        if confirm == "yes" and not self._confirm("Approve it?", default=False):
+            ui.note(Marker.SKIPPED, "Nothing was approved.")
+            return
+        if confirm == "code" and not self._confirm_code(line):
             ui.note(Marker.SKIPPED, "Nothing was approved.")
             return
         self._send("approve", line, action_id)
+
+    def _confirm_code(self, line: str) -> bool:
+        """The owner types the last 4 characters of the code, from the request they received."""
+        nonce = line.split()[-1]
+        answer = self._ui.read_line(
+            self._input,
+            t(
+                "  Type the last 4 characters of the code to approve ",
+                ("(Enter to cancel)", Role.MUTED),
+                ": ",
+            ),
+            tty=self._interactive,
+        ).strip()
+        if not answer:
+            return False
+        if answer != nonce[-4:]:
+            self._ui.line("That does not match the code.", indent=2)
+            return False
+        return True
 
     def _reissue(self, argument: str) -> None:
         ui = self._ui
@@ -500,7 +546,12 @@ class Session:
         ui.note(
             Marker.DONE, "New code made for ", (shown, Role.ID), ". The old one no longer works."
         )
-        ui.fix(ui.fix_copy(f"`/approve {shown}` to look at it and approve"), indent=2)
+        ui.fix(
+            ui.fix_copy(
+                f"`/approve {shown}` to look at it. The new code ends in {issued.nonce[-4:]}."
+            ),
+            indent=2,
+        )
 
     def _pause_resume(self, name: str, argument: str) -> None:
         sources = [(s.connection_id, s.provider) for s in self._s.status_inputs(False).sources]

@@ -6,6 +6,7 @@ configuration. The world is the D6 synthetic one; input is scripted; everything 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
@@ -248,21 +249,45 @@ def test_free_text_goes_to_ask_when_provided(db: World, tmp_path: Path) -> None:
     assert "Line one" in out and "\x1b" not in out
 
 
-def test_approve_asks_with_no_as_default_and_never_prints_the_nonce(
+def test_approve_by_id_needs_the_last_four_characters_of_the_code_and_never_prints_the_nonce(
     db: World, tmp_path: Path
 ) -> None:
+    """Security review S7: picking an approval by ID is confirmed by typing the end of the
+    one-use code, which the owner reads in the request they received; "y" approves nothing."""
     action_id, _, nonce, _ = waiting_move_with_request(db)
     code, out, script = converse(
-        db, tmp_path, "/inbox", f"/approve {action_id}", "n", "/quit", interactive=True
+        db, tmp_path, "/inbox", f"/approve {action_id}", "y", "/quit", interactive=True
     )
     assert code == 0
     assert action_state_of(db, action_id) == "awaiting_approval"
     assert "Approve this action?" in out and "Nothing was approved." in out
+    assert "does not match" in out
     assert nonce not in out and nonce not in "".join(script.prompts)
-    _, out2, _ = converse(db, tmp_path, f"/approve {action_id}", "y", "/quit", interactive=True)
+    _, wrong, _ = converse(db, tmp_path, f"/approve {action_id}", "zzzz", "/quit", interactive=True)
+    assert action_state_of(db, action_id) == "awaiting_approval" and "does not match" in wrong
+    _, out2, _ = converse(
+        db, tmp_path, f"/approve {action_id}", nonce[-4:], "/quit", interactive=True
+    )
     assert action_state_of(db, action_id) == "ready"
     assert "Approved" in out2 and "It is ready to send." in out2
     assert nonce not in out2
+
+
+def test_approve_by_id_is_refused_without_a_terminal_so_a_piped_y_never_approves(
+    db: World, tmp_path: Path
+) -> None:
+    action_id, _, nonce, _ = waiting_move_with_request(db)
+    _, out, _ = converse(db, tmp_path, f"/approve {action_id}", "y", "y", "/quit")
+    assert action_state_of(db, action_id) == "awaiting_approval"
+    assert "Approving by ID needs a terminal." in out
+    # A script pastes the exact line instead: that is its own confirmation.
+    line = f"/approve {action_id} {_hash(db, action_id)} {nonce}"
+    _, scripted, _ = converse(db, tmp_path, line, "/quit")
+    assert action_state_of(db, action_id) == "ready" and "Approved" in scripted
+
+
+def _hash(w: World, action_id: str) -> str:
+    return rows(w.store, "SELECT payload_hash FROM actions WHERE action_id = ?", action_id)[0][0]
 
 
 def test_a_lost_code_says_so_and_reissue_keeps_the_new_one_in_memory(
@@ -270,18 +295,24 @@ def test_a_lost_code_says_so_and_reissue_keeps_the_new_one_in_memory(
 ) -> None:
     proposed = propose_move(db)  # no approval-request notice: the clear nonce is nowhere
     action_id = proposed.proposal.action_id
-    _, out, _ = converse(
-        db,
-        tmp_path,
-        f"/approve {action_id}",
-        f"/reissue {action_id}",
-        f"/approve {action_id}",
-        "y",  # the short form always asks, even when the lines are scripted
-        "/quit",
-    )
+    ui, buffer = make_ui("plain80")
+    typed: list[str] = ["/approve " + action_id, "/reissue " + action_id, "/approve " + action_id]
+
+    def read(prompt: str) -> str:
+        if typed:
+            return typed.pop(0)
+        if "last 4 characters" in prompt:
+            found = re.search(r"ends in (\S{4})\.", buffer.getvalue())
+            assert found is not None
+            return found.group(1)
+        return "/quit"
+
+    code = Session(services(db, tmp_path), ui, read, interactive=True).run()
+    out = buffer.getvalue()
+    assert code == 0
     assert "is not stored on this computer." in out
-    assert "New code made for" in out
-    assert action_state_of(db, action_id) == "ready"  # the reissued code was used, never printed
+    assert "New code made for" in out and "The new code ends in" in out
+    assert action_state_of(db, action_id) == "ready"  # the reissued code was used
     assert proposed.nonce is not None and proposed.nonce not in out
 
 

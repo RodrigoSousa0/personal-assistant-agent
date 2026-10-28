@@ -23,11 +23,13 @@ never in the repository.
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import TextIOWrapper
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 from types import TracebackType
@@ -117,7 +119,14 @@ class SafeQueueHandler(QueueHandler):
 
 
 class SafeRotatingFileHandler(RotatingFileHandler):
-    """A rollover that fails because the file is open elsewhere (Windows) does not raise."""
+    """A rollover that fails because the file is open elsewhere (Windows) does not raise. On POSIX
+    the file is created owner-only (0600) from the start, rotated copies included."""
+
+    def _open(self) -> TextIOWrapper:
+        if os.name == "posix":
+            descriptor = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            os.close(descriptor)
+        return super()._open()
 
     def doRollover(self) -> None:
         try:
@@ -164,7 +173,9 @@ def configure_logging(
     """Send the `pa` loggers to `<data dir>/logs/john.log` through a queue. Call once from the
     entry point; the returned handle stops the writer thread."""
     path = log_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "posix":
+        path.parent.chmod(0o700)  # owner only, also when the folder already existed
     file_handler = SafeRotatingFileHandler(
         path, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding="utf-8", delay=True
     )
