@@ -379,6 +379,23 @@ def test_a_bare_confirmation_is_ambiguous_and_asks_for_the_action_id(text: str) 
     assert "action ID" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["yes do it", "Ok, do it!", "yes please", "ok go ahead please", "sim, faz isso", "yeah sure"],
+)
+def test_an_agreeing_phrase_is_as_empty_as_a_bare_yes(text: str) -> None:
+    with pytest.raises(PaError) as caught:
+        router().route(msg(text))
+    assert caught.value.category is ErrorCategory.AMBIGUOUS
+
+
+@pytest.mark.parametrize(
+    "text", ["do it tomorrow", "is it ok", "yes remind me to call Ana", "please"]
+)
+def test_other_words_are_not_mistaken_for_a_confirmation(text: str) -> None:
+    assert isinstance(router().route(msg(text)), OwnerQuestion)
+
+
 @pytest.mark.parametrize("text", ["yes", "Sim!", "ok"])
 def test_a_bare_confirmation_in_the_family_chat_is_source_content(text: str) -> None:
     assert isinstance(router().route(msg(text, chat_id=FAMILY_CHAT)), SourceContent)

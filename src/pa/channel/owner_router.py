@@ -97,6 +97,12 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
     (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
 )
 
+# The words that make an agreeing phrase read as consent ("do it" alone is not one).
+_APPROVING_WORDS = frozenset(
+    {"yes", "y", "yep", "yeah", "sure", "sim", "ok", "okay", "approve", "approved", "confirm",
+     "confirmed", "aprovo", "aprovado", "claro", "go", "ahead", "faz", "pode"}
+)  # fmt: skip
+
 _BARE_CONFIRMATIONS = frozenset(
     {
         "yes",
@@ -281,13 +287,33 @@ def _is_malformed_command(text: str) -> bool:
     return False
 
 
+# Words that only agree with something. "yes do it" and "ok go ahead please" say nothing about
+# which action, so they are as empty as "yes" (D4.12): an owner who types them after a prepared
+# change is told the exact line to send, and nothing is approved.
+_AGREEING_WORDS = frozenset(
+    {
+        "yes", "y", "yep", "yeah", "sure", "sim", "ok", "okay", "approve", "approved", "confirm",
+        "confirmed", "go", "ahead", "do", "it", "please", "pf", "por", "favor", "aprovo",
+        "aprovado", "faz", "isso", "pode", "ser", "claro", "that", "this", "now",
+    }
+)  # fmt: skip
+_MAX_AGREEING_WORDS = 6
+
+
 def _is_bare_confirmation(text: str) -> bool:
     kept = "".join(
         " " if ch.isspace() else ch
         for ch in text.casefold()
         if not unicodedata.category(ch).startswith(("P", "S"))
     )
-    return " ".join(kept.split()) in _BARE_CONFIRMATIONS
+    words = kept.split()
+    if " ".join(words) in _BARE_CONFIRMATIONS:
+        return True
+    return (
+        0 < len(words) <= _MAX_AGREEING_WORDS
+        and all(word in _AGREEING_WORDS for word in words)
+        and any(word in _APPROVING_WORDS for word in words)
+    )
 
 
 class OwnerRouter:

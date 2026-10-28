@@ -103,6 +103,7 @@ RECENT_REPLIES = 3  # earlier replies of John's read for "that task"
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 _OBLIGATION_ID = re.compile(r"\bobl_[A-Za-z0-9_-]{1,100}\b")
 _WORD = re.compile(r"[^\W_]{3,40}")
+_TOKEN = re.compile(r"\w{3,80}")  # a connection ID keeps its underscores
 _MORNING_HOURS = range(7, 13)  # a bare "10" for a reminder is read as 10:00
 
 UNDO = (
@@ -567,7 +568,7 @@ class NlActions:
         verb = "pause" if pausing else "resume"
         wanted_state = ConnectionState.ACTIVE if pausing else ConnectionState.PAUSED
         target = ConnectionState.PAUSED if pausing else ConnectionState.ACTIVE
-        words = set(_WORD.findall(fold(intent.target_text or "")))
+        words = set(_TOKEN.findall(fold(intent.target_text or "")))
         connections = self._store.connections.list_connections(ctx)
         matching = [c for c in connections if _is_source(c, words)]
         for connection in matching:
