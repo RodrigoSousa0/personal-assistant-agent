@@ -1,0 +1,1458 @@
+"""`pa onboard`: one guided, idempotent, resumable path from a fresh clone to a paired Telegram bot
+(D3.18).
+
+The command is a list of independently runnable **sections**, each with a done-check that reads
+real state (the `.env` file, the database, the keyring) and never a progress file:
+
+- `settings`: writes `.env` (UTF-8, no BOM, `PA_MODE` and `PA_RUN_OWNER` only), never over one
+- `doctor`: `pa doctor`'s environment and storage checks; stops at the first failure with its fix
+- `instance`: `pa setup` for the owner
+- `telegram`: token (hidden input, checked with `getMe`), webhook, pairing, connection and one
+  setup message
+- `next`: the summary and the next commands
+
+`pa onboard` runs every section in order and skips those already done; `pa onboard telegram` runs
+one. `--non-interactive` never prompts: it stops with the one next action instead. A later
+section for Google, WhatsApp or the model registers itself with `register_section`; the command
+line picks it up. `onboarding_status` answers "what is done and what next" without prompting and
+without calling Telegram (the model check asks the loopback Ollama), for a dashboard.
+
+All prompting and printing goes through `Console`. `PlainConsole` is `print`, `input` and
+`getpass`; a richer front end implements the same protocol. Nothing here imports a terminal
+library.
+
+Secrets: the bot token is read with `Console.ask_secret` (hidden input) and written to the keyring
+only. It is never printed, logged, put in an error, `.env` or any file. Owner binding comes from
+the transport: the numeric user ID of whoever sends the one-time code in a private chat (as
+`/pair <code>` or through the deep link `t.me/<bot>?start=<code>`), never a username and never a
+value typed here. The pairing checks are `PairingSession`'s, unchanged.
+
+Adapted from Hermes (MIT, Copyright (c) 2025 Nous Research;
+NousResearch/hermes-agent@5938f04aacee521c07e6e896f68b9e33f33a3697), ideas rewritten against this
+module's rules and nothing vendored (see docs/upstream-reuse.md and THIRD_PARTY_NOTICES.md):
+
+- `hermes_cli/setup.py`: `_sanitize_pasted_input` (terminal bracketed-paste markers are stripped
+  from what is typed), `is_interactive_stdin` and `print_noninteractive_setup_guidance` (without a
+  terminal the guide prints the next action instead of prompting), the section runner
+  (`_run_setup_section`: one named section on its own).
+- `hermes_cli/setup_quick.py`: the "quick setup, missing items only" pass, which is each section's
+  done-check here (a section already done is skipped and said so).
+- `hermes_cli/setup_summary.py`: the completion summary (where the files live, the command to
+  start, one command to change each part later: `_EDIT_WIZARD_ROWS`, `_READY_ROWS`).
+- `hermes_cli/setup_platforms.py`: the hidden bot-token prompt that re-asks on a wrong shape
+  (`_prompt_telegram_bot_token`).
+Hermes writes the token to `.env`, allowlists user IDs by hand and can create the bot through a
+hosted service; none of that is taken. The token and the binding stay in the keyring.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import difflib
+import getpass
+import os
+import re
+import sqlite3
+import sys
+from collections.abc import Callable, Collection, Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+from pathlib import Path
+from typing import Literal, Protocol
+
+import httpx
+from pydantic import ValidationError
+
+from pa.actions.outbox import Outbox
+from pa.actions.proposals import ActionService
+from pa.channel.notifications import notify_owner_payload
+from pa.channel.telegram import (
+    BINDING_KEY,
+    ONBOARD_INSTANCE,
+    ONBOARD_TELEGRAM,
+    SETUP_TEMPLATE,
+    SETUP_TEXT,
+    TOKEN_KEY,
+    TOKEN_SHAPE,
+    BotIdentity,
+    PairingSession,
+    PairOutcome,
+    TelegramApiError,
+    TelegramBinding,
+    TelegramClient,
+    TelegramEnvironment,
+    TelegramFiles,
+    TelegramOwnerChannel,
+    connection_state,
+    load_binding,
+    pair_owner,
+    setup_intent_key,
+    setup_message_state,
+    telegram_connection_id,
+    telegram_db_path,
+    telegram_pieces,
+)
+from pa.core.clock import Clock, SystemClock
+from pa.core.ids import OwnerId
+from pa.core.models import (
+    ActionState,
+    DispatchOutcome,
+    EntityKind,
+    RuntimeMode,
+    TrustedChannel,
+    issue_trusted_context,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.ops.config import Settings
+from pa.ops.doctor import (
+    Check,
+    Status,
+    check_admission,
+    check_data_dir,
+    check_ollama,
+    check_ollama_host,
+    check_python,
+    check_sqlite,
+    check_timezone,
+)
+from pa.ops.onboarding import OWNER_ENTITY_NAME, connect_provider, mode_banner, run_setup
+from pa.ops.run_status import lock_is_held
+from pa.ops.runtime import (
+    RUN_ACTIVE_MESSAGE,
+    InstanceBusy,
+    RuntimeParts,
+    database_path,
+    open_runtime_store,
+)
+from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.ops.sources import SourceRegistry
+from pa.ops.storage import StorageGuard, find_repo_root
+
+__all__ = [
+    "FIXTURE_TELEGRAM_NOTE",
+    "NOT_SET_UP",
+    "Console",
+    "OnboardSeams",
+    "OnboardStop",
+    "PlainConsole",
+    "SayKind",
+    "Section",
+    "SectionStatus",
+    "StepState",
+    "add_onboard_subcommand",
+    "default_run",
+    "earlier_next_action",
+    "first_run_gate",
+    "not_set_up",
+    "onboarding_status",
+    "register_section",
+    "run_onboard",
+    "section_names",
+]
+
+OWNER_RULE = re.compile(r"[a-z][a-z0-9_]{2,39}")  # lower-case, starts with a letter, 3 to 40
+MODES = ("personal", "fixture")
+MAX_TRIES = 3
+ONBOARD = "uv run pa onboard"
+_SECRET_LOOKING = re.compile(r"TOKEN|SECRET|PASSWORD|KEY", re.IGNORECASE)
+
+# --- the console seam -------------------------------------------------------------------------
+
+
+class StepState(StrEnum):
+    """What a step reports. `ALREADY` (nothing to do, it was done before) and `TODO` (left for
+    later, the run goes on) say what used to be an "already done: " or "to do: " prefix inside
+    `SKIPPED`; a front end styles them itself. `SKIPPED` stays for a step that does not apply."""
+
+    START = "start"
+    DONE = "done"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+    ALREADY = "already"
+    TODO = "todo"
+
+
+# What a line is, so a front end can style it: plain text, a hint (why, or what to try), a link to
+# open, a command to type, or a warning. A plain console ignores it.
+SayKind = Literal["text", "hint", "link", "command", "warn"]
+
+
+class Console(Protocol):
+    """Everything the guided setup says or asks. A front end implements this; tests script it.
+    `ask_secret` is the only way a secret is read and must not echo."""
+
+    def say(self, text: str, *, kind: SayKind = "text") -> None: ...
+
+    def ask(self, prompt: str, *, default: str | None = None) -> str: ...
+
+    def ask_secret(self, prompt: str) -> str: ...
+
+    def confirm(self, prompt: str, *, default: bool = True) -> bool: ...
+
+    def step(self, name: str, state: StepState, detail: str = "") -> None: ...
+
+    def countdown(self, label: str, remaining_s: int) -> None: ...
+
+
+# Terminals in bracketed-paste mode wrap pasted text in these markers; a token pasted from
+# @BotFather would otherwise fail its shape check for a reason the owner cannot see (Hermes
+# `_sanitize_pasted_input`).
+_BRACKETED_PASTE = re.compile(r"\x1b\[\s*20[01]~")
+
+
+def _sanitize_pasted(value: str) -> str:
+    return _BRACKETED_PASTE.sub("", value)
+
+
+class PlainConsole:
+    """`print`, `input` and `getpass`."""
+
+    def __init__(
+        self,
+        write: Callable[[str], None] = print,
+        read: Callable[[str], str] = input,
+        read_secret: Callable[[str], str] = getpass.getpass,
+    ) -> None:
+        self._write = write
+        self._read = read
+        self._read_secret = read_secret
+
+    def say(self, text: str, *, kind: SayKind = "text") -> None:
+        self._write(text)  # no styling here: the kind is for a richer front end
+
+    def ask(self, prompt: str, *, default: str | None = None) -> str:
+        suffix = f" [{default}]" if default else ""
+        return _sanitize_pasted(self._read(f"{prompt}{suffix}: ")).strip() or (default or "")
+
+    def ask_secret(self, prompt: str) -> str:
+        return _sanitize_pasted(self._read_secret(f"{prompt}: "))
+
+    def confirm(self, prompt: str, *, default: bool = True) -> bool:
+        hint = "[Y/n]" if default else "[y/N]"
+        while True:
+            answer = self._read(f"{prompt} {hint}: ").strip().lower()
+            if not answer:
+                return default
+            if answer in {"y", "yes"}:
+                return True
+            if answer in {"n", "no"}:
+                return False
+            self._write("Please answer y or n.")
+
+    def step(self, name: str, state: StepState, detail: str = "") -> None:
+        label = {
+            StepState.START: "==>",
+            StepState.DONE: " ok",
+            StepState.SKIPPED: "  -",
+            StepState.FAILED: "!!!",
+            StepState.ALREADY: "  -",
+            StepState.TODO: "  ?",
+        }[state]
+        if state is StepState.ALREADY:
+            detail = f"already done: {detail}" if detail else "already done"
+        elif state is StepState.TODO:
+            detail = f"to do: {detail}" if detail else "to do"
+        self._write(f"{label} {name}" + (f": {detail}" if detail else ""))
+
+    def countdown(self, label: str, remaining_s: int) -> None:
+        minutes, seconds = divmod(max(0, remaining_s), 60)
+        self._write(f"    {label}: {minutes}:{seconds:02d} left")
+
+
+class _SilentConsole:
+    """For status queries: nothing is said, nothing may be asked."""
+
+    def say(self, text: str, *, kind: SayKind = "text") -> None:
+        pass
+
+    def ask(self, prompt: str, *, default: str | None = None) -> str:
+        raise OnboardStop("a status query cannot prompt", None)
+
+    def ask_secret(self, prompt: str) -> str:
+        raise OnboardStop("a status query cannot prompt", None)
+
+    def confirm(self, prompt: str, *, default: bool = True) -> bool:
+        raise OnboardStop("a status query cannot prompt", None)
+
+    def step(self, name: str, state: StepState, detail: str = "") -> None:
+        pass
+
+    def countdown(self, label: str, remaining_s: int) -> None:
+        pass
+
+
+class OnboardStop(Exception):  # control flow, not an error condition
+    """A section cannot go on. `message` says why in plain words (never a secret, a URL or
+    message text); `next_action` is the one thing the owner should do."""
+
+    def __init__(self, message: str, next_action: str | None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.next_action = next_action
+
+
+# --- context and sections ---------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class OnboardSeams:
+    """What a test replaces. Every default is the real thing."""
+
+    secrets: SecretStore | None = None
+    guard: StorageGuard | None = None
+    clock: Clock | None = None
+    transport: httpx.BaseTransport | None = None
+    env_path: Path = Path(".env")
+    settings_factory: Callable[[Path], Settings] | None = None
+    os_user: Callable[[], str] = getpass.getuser
+    ollama_transport: httpx.BaseTransport | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SectionStatus:
+    name: str
+    done: bool
+    detail: str
+    next_action: str | None = None
+    required: bool = True
+
+
+@dataclass(slots=True)
+class OnboardContext:
+    console: Console
+    seams: OnboardSeams
+    interactive: bool
+    settings: Settings = field(init=False)
+    _secrets: SecretStore | None = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        self._secrets = self.seams.secrets
+        self.reload_settings()
+
+    @property
+    def clock(self) -> Clock:
+        if self.seams.clock is None:
+            self.seams.clock = SystemClock()
+        return self.seams.clock
+
+    @property
+    def db(self) -> Path:
+        return database_path(self.settings)
+
+    @property
+    def owner(self) -> OwnerId:
+        if not self.settings.run_owner:
+            raise OnboardStop("no owner is set yet", f"{ONBOARD} settings")
+        return OwnerId(self.settings.run_owner)
+
+    def reload_settings(self) -> None:
+        factory = self.seams.settings_factory or _read_settings
+        try:
+            self.settings = factory(self.seams.env_path)
+        except ValidationError as exc:
+            fields = sorted({str(e["loc"][0]) for e in exc.errors() if e["loc"]})
+            raise OnboardStop(
+                f"the settings in {self.seams.env_path.name} are not valid ({', '.join(fields)})",
+                f"fix {self.seams.env_path.name} (see .env.example), then run {ONBOARD}",
+            ) from None
+        except UnicodeError:
+            # Windows PowerShell's `>` writes UTF-16, which no loader can read as UTF-8.
+            raise OnboardStop(
+                f"{self.seams.env_path.name} is not UTF-8 text (Windows PowerShell's `>` writes "
+                "UTF-16)",
+                f"rename it to {self.seams.env_path.name}.old, then run {ONBOARD} settings",
+            ) from None
+
+    def secret_store(self) -> SecretStore:
+        if self._secrets is None:
+            try:
+                self._secrets = open_windows_secret_store()
+            except PaError as exc:
+                raise OnboardStop(
+                    f"the secret store is unavailable: {exc.failure.message}",
+                    f"{ONBOARD} doctor",
+                ) from None
+        return self._secrets
+
+    def telegram_env(self) -> TelegramEnvironment:
+        return TelegramEnvironment(
+            data_dir=self.settings.data_dir,
+            mode=self.settings.mode,
+            secrets=self.secret_store(),
+            transport=self.seams.transport,
+            clock=self.clock,
+        )
+
+    def parts(self) -> RuntimeParts:
+        return RuntimeParts(
+            registry=SourceRegistry(self.settings),
+            secrets=self.secret_store(),
+            guard=self.seams.guard,
+            clock=self.clock,
+        )
+
+
+def _read_settings(env_path: Path) -> Settings:
+    # `_env_file` is a runtime-only pydantic-settings argument that pyright's synthesized
+    # signature omits.
+    return Settings(_env_file=env_path)  # pyright: ignore[reportCallIssue] - runtime-only argument
+
+
+@dataclass(frozen=True, slots=True)
+class Section:
+    """One independently runnable part of the setup. `check` reads real state without prompting
+    or calling Telegram; `run` does the work and is idempotent on its own. `always` sections
+    (the summary) run even when `check` says done."""
+
+    name: str
+    title: str
+    check: Callable[[OnboardContext], SectionStatus]
+    run: Callable[[OnboardContext], str]
+    always: bool = False
+    # A section that is not required may fail without ending a full run: Telegram does not
+    # depend on Ollama, so the model is reported as to do and the run goes on.
+    required: bool = True
+
+
+# --- settings ---------------------------------------------------------------------------------
+
+
+def _env_keys(env_path: Path) -> dict[str, str]:
+    try:
+        text = env_path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        key = key.strip().upper()  # settings names are case-insensitive; `export` is allowed
+        if sep and key and not key.startswith("#"):
+            found[key] = value.strip()
+    return found
+
+
+def _mode_is_set(env_path: Path) -> bool:
+    """Was PA_MODE chosen (in the file or the environment), rather than defaulted to fixture?"""
+    return "PA_MODE" in _env_keys(env_path) or "PA_MODE" in os.environ
+
+
+def _settings_check(ctx: OnboardContext) -> SectionStatus:
+    env_path = ctx.seams.env_path
+    if not env_path.is_file():
+        return SectionStatus("settings", False, f"no {env_path.name} yet", f"{ONBOARD} settings")
+    if not ctx.settings.run_owner:
+        return SectionStatus(
+            "settings",
+            False,
+            f"{env_path.name} has no PA_RUN_OWNER",
+            f"{ONBOARD} settings",
+        )
+    if not _mode_is_set(env_path):
+        return SectionStatus(
+            "settings",
+            False,
+            f"{env_path.name} does not set PA_MODE, so this runs in fixture mode",
+            f"{ONBOARD} settings",
+        )
+    return SectionStatus(
+        "settings",
+        True,
+        f"{env_path.name} kept: PA_MODE={ctx.settings.mode.value}, "
+        f"PA_RUN_OWNER={ctx.settings.run_owner}",
+    )
+
+
+def _default_owner(os_user: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]", "", os_user.lower())[:24]
+    candidate = f"owner_{cleaned}" if cleaned else "owner_me"
+    return candidate if OWNER_RULE.fullmatch(candidate) else "owner_me"
+
+
+def _ask_valid(
+    ctx: OnboardContext,
+    prompt: str,
+    default: str,
+    valid: Callable[[str], bool],
+    rule: str,
+    next_action: str,
+) -> str:
+    for _ in range(MAX_TRIES):
+        answer = ctx.console.ask(prompt, default=default).strip()
+        if valid(answer):
+            return answer
+        ctx.console.say(rule, kind="hint")
+    raise OnboardStop(f"{prompt}: {MAX_TRIES} answers in a row were not valid", next_action)
+
+
+OWNER_QUESTION = "Owner name"
+MODE_QUESTION = "Use your real accounts (personal) or a safe demo (fixture)?"
+
+
+def _settings_run(ctx: OnboardContext) -> str:
+    """Make `.env` hold PA_MODE and PA_RUN_OWNER. A new file is written whole (exclusive create,
+    UTF-8, no BOM). An existing one is never rewritten: only a missing key is appended, after
+    the diff is shown and the owner agrees."""
+    env_path = ctx.seams.env_path
+    console = ctx.console
+    exists = env_path.is_file()
+    keys = _env_keys(env_path) if exists else {}
+    if exists:
+        shown = [f"{k}={keys[k]}" for k in ("PA_MODE", "PA_RUN_OWNER") if k in keys]
+        others = sorted(k for k in keys if k not in {"PA_MODE", "PA_RUN_OWNER"})
+        console.say(
+            f"{env_path.name} exists and is never overwritten. "
+            + (", ".join(shown) if shown else "It sets neither PA_MODE nor PA_RUN_OWNER")
+            + (f". Other keys (names only): {', '.join(others)}" if others else "")
+        )
+        if any(_SECRET_LOOKING.search(k) for k in keys):
+            console.say(
+                "A key here looks like a secret. Secrets belong in the keyring, not in "
+                f"{env_path.name}; remove it.",
+                kind="warn",
+            )
+    need_owner = not ctx.settings.run_owner
+    need_mode = not (exists and _mode_is_set(env_path))
+    if not need_owner and not need_mode:
+        return _settings_check(ctx).detail
+    if not ctx.interactive:
+        raise OnboardStop(
+            f"{env_path.name} is missing "
+            + " and ".join(
+                name
+                for name, needed in (("PA_RUN_OWNER", need_owner), ("PA_MODE", need_mode))
+                if needed
+            ),
+            f"{ONBOARD} settings",
+        )
+    owner = ctx.settings.run_owner or ""
+    if need_owner:
+        owner = _ask_valid(
+            ctx,
+            OWNER_QUESTION,
+            _default_owner(ctx.seams.os_user()),
+            lambda text: OWNER_RULE.fullmatch(text) is not None,
+            "Use 3 to 40 characters: lower-case letters, digits and underscores, starting with "
+            "a letter.",
+            f"{ONBOARD} settings",
+        )
+    mode = ctx.settings.mode.value
+    if need_mode:
+        mode = _ask_valid(
+            ctx,
+            MODE_QUESTION,
+            "personal",
+            lambda text: text in MODES,
+            "Answer personal or fixture.",
+            f"{ONBOARD} settings",
+        )
+    added = [
+        *([f"PA_MODE={mode}"] if need_mode else []),
+        *([f"PA_RUN_OWNER={owner}"] if need_owner else []),
+    ]
+    if not exists:
+        _write_new_env(env_path, "".join(f"{line}\n" for line in added))
+        ctx.reload_settings()
+        return f"wrote {env_path.name} with {' and '.join(added)}"
+    _append_to_env(ctx, added)
+    ctx.reload_settings()
+    return f"added {' and '.join(added)} to {env_path.name}"
+
+
+def _write_new_env(env_path: Path, text: str) -> None:
+    try:
+        with env_path.open("xb") as handle:  # exclusive: never replaces a file
+            handle.write(text.encode())  # UTF-8, no BOM, LF
+    except FileExistsError:
+        raise OnboardStop(
+            f"{env_path.name} appeared meanwhile and was kept", f"{ONBOARD} settings"
+        ) from None
+    except OSError:
+        raise OnboardStop(f"{env_path.name} could not be written", f"{ONBOARD} settings") from None
+
+
+def _append_to_env(ctx: OnboardContext, added: Sequence[str]) -> None:
+    """Append `added` lines to an existing file after showing the diff and asking. The existing
+    bytes (a BOM, CRLF line ends, comments) are kept as they are."""
+    env_path, console = ctx.seams.env_path, ctx.console
+    try:
+        old = env_path.read_bytes()
+    except OSError:
+        raise OnboardStop(f"{env_path.name} could not be read", f"{ONBOARD} settings") from None
+    newline = b"\r\n" if b"\r\n" in old else b"\n"
+    glue = b"" if not old or old.endswith(b"\n") else newline
+    addition = newline.join(line.encode() for line in added) + newline
+    before = old.decode("utf-8-sig").splitlines()
+    after = [*before, *added]
+    console.say("This is the change to make to the file:")
+    # No context lines (n=0): a neighbouring line may be a secret that must not reach the screen.
+    for line in difflib.unified_diff(
+        before, after, env_path.name, f"{env_path.name} (proposed)", lineterm="", n=0
+    ):
+        console.say(f"    {line}")
+    if not console.confirm(
+        f"Add {'these lines' if len(added) > 1 else 'this line'} to {env_path.name}?"
+    ):
+        raise OnboardStop(
+            f"{env_path.name} was left unchanged",
+            f"add {' and '.join(added)} to {env_path.name} yourself, or run {ONBOARD} settings",
+        )
+    try:
+        with env_path.open("ab") as handle:
+            handle.write(glue + addition)
+    except OSError:
+        raise OnboardStop(f"{env_path.name} could not be written", f"{ONBOARD} settings") from None
+
+
+# --- doctor -----------------------------------------------------------------------------------
+
+_FIXES = {
+    "python": "install Python 3.12 (uv python install 3.12) and run uv sync --locked",
+    "time zone": "run uv sync --locked to install the time-zone data",
+    "sqlite": "use the Python that uv installs (uv python install 3.12)",
+    "data dir": "set PA_DATA_DIR in .env to a folder outside the repository",
+    "secret store": "the Windows Credential Manager must store and read back a secret; sign in "
+    "as a normal Windows user and try again",
+    "storage": "turn on BitLocker or Windows device encryption (or point PA_DATA_DIR at an "
+    "encrypted volume) and keep the folder readable by your account only; see docs/setup.md "
+    "section 9",
+}
+
+
+def _doctor_checks(ctx: OnboardContext) -> list[Check]:
+    guard = ctx.seams.guard or StorageGuard.production(repo_root=find_repo_root())
+    return [
+        check_python(),
+        check_timezone(),
+        check_sqlite(),
+        check_data_dir(ctx.settings, find_repo_root()),
+        *check_admission(ctx.settings, guard),
+    ]
+
+
+def _doctor_check(ctx: OnboardContext) -> SectionStatus:
+    try:
+        checks = _doctor_checks(ctx)
+    except PaError as exc:
+        return SectionStatus("doctor", False, exc.failure.message, f"{ONBOARD} doctor")
+    failed = next((c for c in checks if c.status is Status.FAIL), None)
+    if failed is None:
+        return SectionStatus("doctor", True, "environment and storage checks pass")
+    fix = _FIXES.get(failed.name, "fix it")
+    return SectionStatus(
+        "doctor", False, f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor"
+    )
+
+
+_DOCTOR_STATE = {
+    Status.OK: StepState.DONE,
+    Status.WARN: StepState.DONE,
+    Status.FAIL: StepState.FAILED,
+    Status.SKIP: StepState.SKIPPED,
+}
+
+
+def _doctor_run(ctx: OnboardContext) -> str:
+    checks = _doctor_checks(ctx)
+    for check in checks:
+        state, detail = _DOCTOR_STATE[check.status], check.detail
+        if check.status is Status.WARN:
+            detail = f"warning: {detail}"
+        ctx.console.step(f"doctor: {check.name}", state, detail)
+    failed = next((c for c in checks if c.status is Status.FAIL), None)
+    if failed is not None:
+        fix = _FIXES.get(failed.name, "fix it")
+        raise OnboardStop(f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor")
+    ctx.console.say(
+        "The local model is checked separately: uv run pa doctor --load, before pa run.",
+        kind="hint",
+    )
+    return "environment and storage checks pass"
+
+
+# --- instance ---------------------------------------------------------------------------------
+
+
+def _owner_entity_exists(db: Path, owner: str) -> bool:
+    if not db.is_file():
+        return False
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return False
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM entities WHERE owner_id = ? AND kind = ? AND display_name = ?",
+            (owner, EntityKind.PERSON.value, OWNER_ENTITY_NAME),
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+    return row is not None
+
+
+def _instance_check(ctx: OnboardContext) -> SectionStatus:
+    owner = ctx.settings.run_owner
+    if not owner:
+        return SectionStatus("instance", False, "no owner yet", f"{ONBOARD} settings")
+    if _owner_entity_exists(ctx.db, owner):
+        return SectionStatus(
+            "instance", True, f"database ready for {owner} at {ctx.db} ({ctx.settings.mode.value})"
+        )
+    return SectionStatus("instance", False, "no database for this owner yet", ONBOARD_INSTANCE)
+
+
+def _instance_run(ctx: OnboardContext) -> str:
+    report = run_setup(ctx.settings, ctx.parts(), ctx.owner)
+    return (
+        f"database {'created' if report.database_created else 'kept'} at {report.db_path} "
+        f"({ctx.settings.mode.value} mode), "
+        f"owner entity {'created' if report.entity_created else 'kept'}"
+    )
+
+
+# --- telegram ---------------------------------------------------------------------------------
+
+_PAIR_HINTS = {
+    PairOutcome.WRONG_CODE: (
+        "That code does not match. Copy it exactly as shown above (capital letters and digits)."
+    ),
+    PairOutcome.REFUSED_NOT_PRIVATE: (
+        "That came from a group or channel. Pairing only works in your private chat with the "
+        "bot, and the code is now used up: a new one is made next time."
+    ),
+    PairOutcome.REFUSED_BOT: "That message came from a bot, not from you; it was refused.",
+    PairOutcome.REFUSED_FORWARDED: (
+        "A forwarded or quoted message cannot pair. Send the code as a fresh message."
+    ),
+    PairOutcome.REFUSED_EDITED: "An edited message cannot pair. Send the code as a new message.",
+    PairOutcome.REFUSED_MALFORMED: "That message could not be read as a private message.",
+    PairOutcome.EXPIRED: "The code expired.",
+    PairOutcome.LOCKED: "The attempts are used up.",
+    PairOutcome.START_WITHOUT_CODE: (
+        "You opened the bot without the code. Use the link above, or send /pair followed by "
+        "the code."
+    ),
+    PairOutcome.IGNORED: (
+        "That message is not the pairing code. Use the link above, or send /pair followed by "
+        "the code."
+    ),
+}
+
+
+def _verify_token(ctx: OnboardContext, token: str) -> BotIdentity | None:
+    """The bot behind `token`, or None when Telegram rejects it. Anything else (no network, a
+    rate limit) stops the setup without calling the token bad."""
+    if not TOKEN_SHAPE.fullmatch(token):
+        return None
+    client = TelegramClient(token, transport=ctx.seams.transport)
+    try:
+        return client.get_me()
+    except TelegramApiError as exc:
+        if exc.category is ErrorCategory.PERMISSION_DENIED:
+            return None
+        raise OnboardStop(
+            f"could not reach Telegram ({exc.category.value}); the token was not judged",
+            ONBOARD_TELEGRAM,
+        ) from None
+    finally:
+        client.close()
+
+
+def _step_token(ctx: OnboardContext, files: TelegramFiles) -> tuple[str, BotIdentity]:
+    console, secrets = ctx.console, ctx.secret_store()
+    stored = secrets.get(TOKEN_KEY)
+    if stored:
+        bot = _verify_token(ctx, stored)
+        if bot is not None:
+            files.write_bot_username(bot.username)
+            console.step("telegram: token", StepState.ALREADY, f"stored; @{bot.username} answers")
+            return stored, bot
+        console.say(
+            "The stored token was rejected by Telegram: it was revoked or replaced.", kind="warn"
+        )
+        if not ctx.interactive or not console.confirm("Replace it with a new token?"):
+            raise OnboardStop("the stored token no longer works", ONBOARD_TELEGRAM)
+    elif not ctx.interactive:
+        raise OnboardStop(
+            "a bot token is needed and can only be typed at a hidden prompt", ONBOARD_TELEGRAM
+        )
+    console.step("telegram: token", StepState.START)
+    console.say(
+        "In Telegram, message @BotFather, send /newbot and follow the prompts. Then paste the "
+        "token it gives you. What you type is hidden and goes only to the Windows Credential "
+        "Manager.",
+        kind="hint",
+    )
+    for attempt in range(1, MAX_TRIES + 1):
+        token = console.ask_secret("Bot token").strip()
+        if not TOKEN_SHAPE.fullmatch(token):
+            console.say(
+                f"That does not look like a bot token (digits, a colon, then letters). "
+                f"Copy all of it from @BotFather. Try {attempt} of {MAX_TRIES}.",
+                kind="warn",
+            )
+            continue
+        bot = _verify_token(ctx, token)
+        if bot is None:
+            console.say(
+                "Telegram rejected that token: it was revoked or mistyped. Copy it again from "
+                f"@BotFather. Try {attempt} of {MAX_TRIES}.",
+                kind="warn",
+            )
+            continue
+        secrets.set(TOKEN_KEY, token)
+        files.write_bot_username(bot.username)
+        console.step("telegram: token", StepState.DONE, f"stored for @{bot.username}")
+        return token, bot
+    raise OnboardStop(f"{MAX_TRIES} tokens in a row did not work", ONBOARD_TELEGRAM)
+
+
+def _step_webhook(ctx: OnboardContext, client: TelegramClient) -> None:
+    """A set webhook makes `getUpdates` fail with a conflict. The probe asks without confirming
+    any update; `deleteWebhook` is idempotent and keeps pending updates."""
+    console = ctx.console
+
+    def blocked() -> bool:
+        try:
+            client.get_updates(None, 0)
+        except TelegramApiError as exc:
+            if exc.conflict:
+                return True
+            raise OnboardStop(
+                f"could not reach Telegram ({exc.category.value})", ONBOARD_TELEGRAM
+            ) from None
+        return False
+
+    was_set = blocked()
+    try:
+        client.delete_webhook()
+    except TelegramApiError as exc:
+        raise OnboardStop(
+            f"Telegram refused to clear the webhook ({exc.category.value})", ONBOARD_TELEGRAM
+        ) from None
+    if blocked():
+        raise OnboardStop(
+            "another program is polling this bot; stop it (another pa run, a script or a "
+            "second computer), then try again",
+            ONBOARD_TELEGRAM,
+        )
+    console.step(
+        "telegram: webhook",
+        StepState.DONE,
+        "a webhook was set and is now removed" if was_set else "none set (cleared anyway)",
+    )
+
+
+def _step_pairing(
+    ctx: OnboardContext, env: TelegramEnvironment, client: TelegramClient, bot: BotIdentity
+) -> TelegramBinding:
+    console, secrets = ctx.console, ctx.secret_store()
+    try:
+        existing = load_binding(secrets)
+    except PaError:
+        existing = None
+        console.say("The stored pairing is unreadable; pairing again.", kind="warn")
+    if existing is not None and existing.bot_id == bot.bot_id:
+        console.step("telegram: pairing", StepState.ALREADY, f"paired {existing.masked()}")
+        return existing
+    if existing is not None:
+        console.say(
+            "The stored pairing belongs to another bot than this token; pairing again.", kind="warn"
+        )
+    if not ctx.interactive:
+        raise OnboardStop(
+            "pairing needs you to open a link in Telegram while this waits", ONBOARD_TELEGRAM
+        )
+    session = PairingSession(env.clock)
+    console.step("telegram: pairing", StepState.START)
+    console.say("Open this link on the phone or computer where you use Telegram, then press Start:")
+    console.say(f"    https://t.me/{bot.username}?start={session.code}", kind="link")
+    console.say(
+        f"Or, in a private chat with @{bot.username}, send exactly: /pair {session.code}  "
+        "(valid 5 minutes, 5 attempts)",
+        kind="command",
+    )
+    files = TelegramFiles(env.data_dir, bot.bot_id)
+
+    def hint(outcome: PairOutcome) -> None:
+        text = _PAIR_HINTS.get(outcome)
+        if text is not None:
+            console.say(f"    {text}", kind="hint")
+
+    try:
+        user_id, chat_id = pair_owner(
+            client,
+            session,
+            files,
+            clock=env.clock,
+            on_wait=lambda left: console.countdown("Waiting for you in Telegram", left),
+            on_outcome=hint,
+            retry_command=ONBOARD_TELEGRAM,
+        )
+    except TelegramApiError as exc:
+        raise OnboardStop(
+            f"could not reach Telegram while waiting ({exc.category.value})", ONBOARD_TELEGRAM
+        ) from None
+    except PaError as exc:
+        if exc.category is ErrorCategory.APPROVAL_EXPIRED:
+            raise OnboardStop(
+                "the code expired after 5 minutes and nothing was paired. If nothing arrived, "
+                f"check that you opened @{bot.username} (not a different bot) in a private "
+                "chat; a new code is made next time",
+                ONBOARD_TELEGRAM,
+            ) from None
+        raise OnboardStop(
+            f"{exc.failure.message}. Open the link from a private chat with @{bot.username}",
+            ONBOARD_TELEGRAM,
+        ) from None
+    binding = TelegramBinding(user_id=user_id, chat_id=chat_id, bot_id=bot.bot_id)
+    secrets.set(BINDING_KEY, binding.to_json())
+    files.write_bot_username(bot.username)
+    console.step(
+        "telegram: pairing",
+        StepState.DONE,
+        f"paired {binding.masked()} with @{bot.username} (bound to your numeric Telegram ID)",
+    )
+    return binding
+
+
+def _step_connect(ctx: OnboardContext, binding: TelegramBinding) -> None:
+    console = ctx.console
+    connection_id = telegram_connection_id(binding.bot_id)
+    if connection_state(ctx.db, connection_id) == "active":
+        console.step("telegram: connection", StepState.ALREADY, f"{connection_id} is registered")
+        return
+    with ExitStack() as stack:
+        store, _, _ = open_runtime_store(ctx.settings, ctx.parts(), ctx.db, stack, ctx.clock.now())
+        result = asyncio.run(
+            connect_provider(
+                "telegram",
+                store=store,
+                clock=ctx.clock,
+                owner=ctx.owner,
+                mode=ctx.settings.mode,
+                data_dir=ctx.settings.data_dir,
+                secrets=ctx.secret_store(),
+            )
+        )
+    console.step(
+        "telegram: connection",
+        StepState.DONE,
+        f"{'registered' if result.created else 'already registered'} {result.connection_id}",
+    )
+
+
+def _step_setup_message(
+    ctx: OnboardContext, binding: TelegramBinding, token: str, env: TelegramEnvironment
+) -> None:
+    """One content-free message through the ordinary notice path: proposed, claimed, sent once,
+    receipted. The intent key is per paired chat, so running this again never sends another."""
+    console = ctx.console
+    state = setup_message_state(ctx.db, binding)
+    if state in {"confirmed", "unknown"}:
+        detail = "already sent" if state == "confirmed" else "was sent; its delivery is unknown"
+        console.step("telegram: setup message", StepState.ALREADY, detail)
+        return
+    ctx_trusted = issue_trusted_context(ctx.owner, TrustedChannel.CLI, ctx.settings.mode)
+    connection_id = telegram_connection_id(binding.bot_id)
+    client = TelegramClient(token, transport=env.transport, owner_chat_id=binding.chat_id)
+    try:
+        adapter = TelegramOwnerChannel(client, binding, connection_id, ctx.clock)
+        payload = notify_owner_payload(
+            ctx.owner, target=adapter.chat_id, text=SETUP_TEXT, template=SETUP_TEMPLATE
+        )
+        with ExitStack() as stack:
+            store, _, _ = open_runtime_store(
+                ctx.settings, ctx.parts(), ctx.db, stack, ctx.clock.now()
+            )
+            now = ctx.clock.now()
+            proposed = ActionService(store).propose(
+                ctx_trusted,
+                payload,
+                intent_key=setup_intent_key(binding),
+                now=now,
+                target_connection_id=connection_id,
+            )
+            action_id = proposed.proposal.action_id
+            if proposed.state is ActionState.READY:
+                result = Outbox(store).dispatch(ctx_trusted, action_id, adapter, now)
+            elif proposed.state is ActionState.KNOWN_NOT_SENT:
+                result = Outbox(store).retry_known_not_sent(ctx_trusted, action_id, adapter, now)
+            else:
+                console.step("telegram: setup message", StepState.ALREADY, "handled before")
+                return
+    finally:
+        client.close()
+    if result.outcome is DispatchOutcome.CONFIRMED:
+        console.step("telegram: setup message", StepState.DONE, "sent to your Telegram chat")
+    elif result.outcome is DispatchOutcome.UNKNOWN:
+        console.step(
+            "telegram: setup message",
+            StepState.DONE,
+            "sent, but Telegram's answer was lost; it will not be sent again",
+        )
+    else:
+        raise OnboardStop(
+            "Telegram did not accept the setup message (nothing was sent)", ONBOARD_TELEGRAM
+        )
+
+
+def _telegram_check(ctx: OnboardContext) -> SectionStatus:
+    try:
+        env = ctx.telegram_env()
+    except OnboardStop as stop:
+        return SectionStatus("telegram", False, stop.message, stop.next_action)
+    pieces = telegram_pieces(env, telegram_db_path(env), probe=False)
+    missing = next((p for p in pieces if not p.ok), None)
+    if missing is None:
+        return SectionStatus("telegram", True, "token, pairing, connection and setup message ok")
+    return SectionStatus(
+        "telegram", False, f"{missing.name}: {missing.detail}", missing.next_action
+    )
+
+
+FIXTURE_TELEGRAM_NOTE = (
+    "Demo (fixture) mode keeps your Google and WhatsApp accounts out, but this step uses a real "
+    "Telegram bot: the token and the pairing are stored in your Windows keyring, which demo and "
+    "personal mode share."
+)
+
+
+def _telegram_run(ctx: OnboardContext) -> str:
+    if not _instance_check(ctx).done:
+        raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    if ctx.settings.mode is RuntimeMode.FIXTURE:
+        ctx.console.say(FIXTURE_TELEGRAM_NOTE, kind="warn")
+    env = ctx.telegram_env()
+    files = TelegramFiles(ctx.settings.data_dir)
+    token, bot = _step_token(ctx, files)
+    client = TelegramClient(token, transport=ctx.seams.transport)
+    try:
+        _step_webhook(ctx, client)
+        binding = _step_pairing(ctx, env, client, bot)
+    finally:
+        client.close()
+    _step_connect(ctx, binding)
+    _step_setup_message(ctx, binding, token, env)
+    return f"@{bot.username} is paired, connected and has said hello"
+
+
+# --- model (Ollama) ---------------------------------------------------------------------------
+
+MAX_MODEL_RETRIES = 20  # a bounded loop: every Enter is one retry
+
+
+def _model_state(ctx: OnboardContext) -> tuple[SectionStatus, bool]:
+    """Is the local model usable? Also whether the server itself is unreachable (the one case
+    where waiting for the owner to start it helps). Loopback only, never a model load."""
+    settings = ctx.settings
+    host = check_ollama_host(settings)
+    if host.status is Status.FAIL:
+        return (
+            SectionStatus(
+                "model",
+                False,
+                host.detail,
+                f"set PA_OLLAMA_URL in .env to a loopback address, then run {ONBOARD} model",
+            ),
+            False,
+        )
+    with httpx.Client(
+        base_url=settings.ollama_url,
+        timeout=2.0,
+        transport=ctx.seams.ollama_transport,
+        trust_env=False,
+    ) as client:
+        checks = check_ollama(settings, client, load=False)
+    failed = next((c for c in checks if c.status is Status.FAIL), None)
+    if failed is None:
+        return SectionStatus(
+            "model", True, f"Ollama answers; {settings.agent_model} is ready"
+        ), False
+    if failed.name == "ollama server":
+        return (
+            SectionStatus(
+                "model",
+                False,
+                f"Ollama is not reachable at {settings.ollama_url}",
+                f"start the Ollama app, then run {ONBOARD} model",
+            ),
+            True,
+        )
+    return (
+        SectionStatus(
+            "model",
+            False,
+            f"{failed.name}: {failed.detail}",
+            f"run: ollama pull qwen3.5:4b ; ollama create {settings.agent_model} -f "
+            f"models/Modelfile ; then {ONBOARD} model",
+        ),
+        False,
+    )
+
+
+def _model_check(ctx: OnboardContext) -> SectionStatus:
+    return _model_state(ctx)[0]
+
+
+def _model_run(ctx: OnboardContext) -> str:
+    """Telegram does not depend on Ollama. When the server is down, say so in one line and wait
+    in place for the owner to start it; they can also skip it (the summary then lists the model
+    as to do)."""
+    console = ctx.console
+    for _ in range(MAX_MODEL_RETRIES):
+        status, unreachable = _model_state(ctx)
+        if status.done:
+            return status.detail
+        if not (unreachable and ctx.interactive):
+            raise OnboardStop(status.detail, status.next_action)
+        console.say(f"Ollama is not running at {ctx.settings.ollama_url}.", kind="warn")
+        answer = console.ask(
+            "Start the Ollama app, then press Enter to retry (type skip to continue without it)",
+            default="",
+        )
+        if answer.strip().lower() == "skip":
+            raise OnboardStop(status.detail, status.next_action)
+    raise OnboardStop(
+        "Ollama still does not answer", f"start the Ollama app, then run {ONBOARD} model"
+    )
+
+
+# --- next -------------------------------------------------------------------------------------
+
+_LABELS = {"settings": "Settings", "instance": "Instance", "telegram": "Telegram", "model": "Model"}
+
+
+def _next_check(ctx: OnboardContext) -> SectionStatus:
+    return _next_check_from(_status_of(ctx))
+
+
+def _bot_name(ctx: OnboardContext) -> str:
+    username = TelegramFiles(ctx.settings.data_dir).read_bot_username()
+    return f"@{username}" if username else "your bot"
+
+
+def _next_run(ctx: OnboardContext) -> str:
+    """The checklist, then the two things to do. Real values only: the mode, the database, the
+    owner and the bot's name, never a placeholder."""
+    console = ctx.console
+    statuses = [s for s in _status_of(ctx) if s.name != "doctor"]
+    console.say("Summary")
+    console.say(f"    {mode_banner(ctx.settings.mode)}")
+    console.say(f"    Owner: {ctx.settings.run_owner or '-'}")
+    console.say(f"    Settings file: {ctx.seams.env_path.resolve()}")
+    console.say(f"    Data folder: {ctx.settings.data_dir}")
+    console.say(f"    Database: {ctx.db}")
+    for status in statuses:
+        label = _LABELS.get(status.name, status.name.capitalize())
+        line = f"    [{'done' if status.done else 'todo'}] {label}: {status.detail}"
+        if not status.done and status.next_action:
+            line += f"  -> {status.next_action}"
+        console.say(line)
+    required_pending = next((s for s in statuses if s.required and not s.done), None)
+    if required_pending is not None:
+        raise OnboardStop(f"{required_pending.name} is not done", required_pending.next_action)
+    console.say("Start John AI: uv run pa run", kind="command")
+    console.say(f"Then send /status to {_bot_name(ctx)}.")
+    if any(not s.done for s in statuses):
+        console.say(
+            "The model is still to do: Telegram works without it, but John AI cannot read "
+            "your sources until it answers.",
+            kind="warn",
+        )
+    console.say("To change or check something later (each one is safe to run again):")
+    for section in _SECTIONS:
+        if section.name != "next":
+            console.say(f"    {ONBOARD} {section.name:<9} {section.title}", kind="command")
+    console.say(
+        f"    {'uv run pa telegram status':<{len(ONBOARD) + 10}} Check the bot and the pairing",
+        kind="command",
+    )
+    console.say(
+        f"    {'uv run pa doctor --load':<{len(ONBOARD) + 10}} Check the local model",
+        kind="command",
+    )
+    console.say(
+        "Later: Gmail and Calendar (docs/setup.md, section 5.1) and WhatsApp (uv run pa "
+        "whatsapp pair).",
+        kind="hint",
+    )
+    return "set up; start it with: uv run pa run"
+
+
+# --- the section list -------------------------------------------------------------------------
+
+_SECTIONS: list[Section] = [
+    Section("settings", "Settings file", _settings_check, _settings_run),
+    Section("doctor", "Environment checks", _doctor_check, _doctor_run),
+    Section("instance", "Database and owner", _instance_check, _instance_run),
+    Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
+    Section("model", "Local model", _model_check, _model_run, required=False),
+    Section("next", "Summary and next steps", _next_check, _next_run, always=True),
+]
+
+
+def section_names() -> tuple[str, ...]:
+    return tuple(section.name for section in _SECTIONS)
+
+
+def register_section(section: Section) -> None:
+    """Add a section (Google, WhatsApp or the model) before the summary. The command line and
+    `onboarding_status` pick it up; a name already present is refused."""
+    if section.name in section_names():
+        raise ValueError(f"onboard section {section.name!r} already exists")
+    _SECTIONS.insert(len(_SECTIONS) - 1, section)
+
+
+def _status_of(ctx: OnboardContext, only: Collection[str] | None = None) -> list[SectionStatus]:
+    statuses: list[SectionStatus] = []
+    for section in _SECTIONS:
+        if section.name == "next" or (only is not None and section.name not in only):
+            continue
+        statuses.append(replace(section.check(ctx), required=section.required))
+    return statuses
+
+
+def onboarding_status(
+    settings: Settings,
+    *,
+    env_path: Path = Path(".env"),
+    secrets: SecretStore | None = None,
+    guard: StorageGuard | None = None,
+    clock: Clock | None = None,
+    ollama_transport: httpx.BaseTransport | None = None,
+    sections: Collection[str] | None = None,
+) -> list[SectionStatus]:
+    """Every section's name, done or missing, a detail and the one next action. Never prompts and
+    never calls Telegram (the model check asks the loopback Ollama). `settings` is what to
+    report on (a front end builds it the way `pa onboard` does). `sections` limits the answer to
+    those names, without the closing "next" entry and without running the other checks."""
+    seams = OnboardSeams(
+        secrets=secrets,
+        guard=guard,
+        clock=clock,
+        env_path=env_path,
+        settings_factory=lambda _path: settings,
+        ollama_transport=ollama_transport,
+    )
+    ctx = OnboardContext(_SilentConsole(), seams, interactive=False)
+    statuses = _status_of(ctx, sections)
+    if sections is not None:
+        return statuses
+    return [*statuses, _next_check_from(statuses)]
+
+
+def earlier_next_action(
+    settings: Settings,
+    *,
+    env_path: Path = Path(".env"),
+    secrets: SecretStore | None = None,
+    guard: StorageGuard | None = None,
+    clock: Clock | None = None,
+) -> str | None:
+    """The next action of the first of `settings` and `instance` that is not done, else None.
+    `pa telegram status` puts it before its own pieces: a bot cannot be paired into a database
+    that does not exist, so the owner is sent to the earlier step first."""
+    for status in onboarding_status(
+        settings,
+        env_path=env_path,
+        secrets=secrets,
+        guard=guard,
+        clock=clock,
+        sections=("settings", "instance"),
+    ):
+        if not status.done:
+            return status.next_action
+    return None
+
+
+def _next_check_from(statuses: Sequence[SectionStatus]) -> SectionStatus:
+    pending = next((s for s in statuses if s.required and not s.done), None)
+    if pending is None:
+        return SectionStatus("next", True, "everything is set up", "uv run pa run")
+    return SectionStatus("next", False, f"{pending.name} is not done", pending.next_action)
+
+
+# --- first-run detection ----------------------------------------------------------------------
+
+NOT_SET_UP = "John AI isn't set up yet. Run: uv run pa onboard"
+
+
+def not_set_up(
+    settings: Settings,
+    *,
+    owner: str | None = None,
+    db: Path | None = None,
+    need_binding: bool = False,
+    secrets: SecretStore | None = None,
+) -> bool:
+    """True in a fresh state: no owner (no `.env`), no instance (no database with the owner's
+    entity) or, when asked, no Telegram pairing. Reads files and the keyring only."""
+    owner = owner or settings.run_owner
+    if not owner:
+        return True
+    if not _owner_entity_exists(db or database_path(settings), owner):
+        return True
+    if not need_binding:
+        return False
+    try:
+        return load_binding(secrets if secrets is not None else open_windows_secret_store()) is None
+    except PaError:
+        return False  # cannot tell: never claim a fresh state that was not proven
+
+
+def first_run_gate(
+    args: argparse.Namespace,
+    settings: Settings,
+    emit: Callable[[str], None],
+    *,
+    secrets: SecretStore | None = None,
+) -> int | None:
+    """One line instead of a stack of errors: `pa run`, `pa telegram pair|run`, `pa connect` and
+    a bare `pa` in a fresh state say how to start. None means "go on"; 1 is a refusal; a bare
+    `pa` that is not set up exits 0 (it only guides)."""
+    command = args.command
+    if command is None:
+        needs, binding, code = True, True, 0
+    elif command == "run" or (command == "connect" and not args.list_chats):
+        needs, binding, code = True, False, 1
+    elif command == "telegram" and args.telegram_command in {"pair", "run"}:
+        needs, binding, code = True, args.telegram_command == "run", 1
+    else:
+        return None
+    if needs and not_set_up(
+        settings,
+        owner=getattr(args, "owner", None),
+        db=getattr(args, "db", None),
+        need_binding=binding,
+        secrets=secrets,
+    ):
+        emit(NOT_SET_UP)
+        return code
+    return None
+
+
+# --- command line -----------------------------------------------------------------------------
+
+
+def add_onboard_subcommand(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Register `pa onboard [section] [--non-interactive]`. The section choices are read when
+    the parser is built, so a registered section appears."""
+    parser = commands.add_parser(
+        "onboard",
+        help="guided setup: settings, checks, database, Telegram (resumable)",
+        description="Runs every section in order and skips the ones already done. Name one "
+        "section to run only that. Never overwrites .env; the bot token is typed at a hidden "
+        "prompt and stored in the Windows Credential Manager only.",
+    )
+    parser.add_argument("section", nargs="?", choices=section_names(), help="run only this one")
+    parser.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="never prompt: stop with the one next action instead",
+    )
+
+
+def run_onboard(
+    section: str | None,
+    *,
+    non_interactive: bool,
+    console: Console,
+    seams: OnboardSeams,
+) -> int:
+    """Run the sections. Returns 0 when every selected section is done, 1 at the first one that
+    cannot go on (after saying the one next action), 130 when interrupted."""
+    current = "onboard"
+    try:
+        ctx = OnboardContext(console, seams, interactive=not non_interactive)
+        selected = [s for s in _SECTIONS if section is None or s.name == section]
+        if not selected:
+            raise OnboardStop(f"there is no section {section!r}", f"{ONBOARD} --help")
+        if any(s.name in {"instance", "telegram"} for s in selected) and lock_is_held(ctx.db):
+            raise OnboardStop(
+                RUN_ACTIVE_MESSAGE, f"stop pa run (Ctrl-C in its window), then run {ONBOARD}"
+            )
+        # With no .env the mode is the fixture default, which the owner may not realise; say so
+        # now, unless the settings section is about to create the file (then say it after).
+        announced = ctx.seams.env_path.is_file() or all(s.name != "settings" for s in selected)
+        if announced:
+            console.say(mode_banner(ctx.settings.mode))
+        for item in selected:
+            current = item.name
+            if section is None and not item.always:
+                status = item.check(ctx)
+                if status.done:
+                    console.step(item.name, StepState.ALREADY, status.detail)
+                    continue
+            console.step(item.name, StepState.START, item.title)
+            try:
+                detail = item.run(ctx)
+            except OnboardStop as stop:
+                if section is not None or item.required:
+                    raise
+                console.step(item.name, StepState.TODO, stop.message)
+                continue
+            console.step(item.name, StepState.DONE, detail)
+            if not announced and item.name == "settings":
+                announced = True  # the file exists now, so the mode is the one just chosen
+                console.say(mode_banner(ctx.settings.mode))
+    except OnboardStop as stop:
+        console.step(current, StepState.FAILED, stop.message)
+        if stop.next_action:
+            console.say(f"Next: {stop.next_action}", kind="command")
+        return 1
+    except InstanceBusy:
+        console.step(current, StepState.FAILED, RUN_ACTIVE_MESSAGE)
+        console.say(f"Next: stop pa run (Ctrl-C in its window), then run {ONBOARD}", kind="command")
+        return 1
+    except PaError as exc:
+        console.step(current, StepState.FAILED, f"{exc.category.value}: {exc.failure.message}")
+        console.say(f"Next: {ONBOARD} {current}", kind="command")
+        return 1
+    except (OSError, sqlite3.Error) as exc:
+        console.step(current, StepState.FAILED, f"a file operation failed ({type(exc).__name__})")
+        console.say(f"Next: {ONBOARD} {current}", kind="command")
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        console.say("")
+        console.say(
+            f"Stopped. Nothing is half-written; run {ONBOARD} again to continue.", kind="hint"
+        )
+        return 130
+    return 0
+
+
+def stdin_is_terminal() -> bool:
+    """Is a person at the keyboard? Piped or closed input cannot answer a prompt (Hermes
+    `is_interactive_stdin`)."""
+    try:
+        return bool(sys.stdin.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def default_run(
+    section: str | None,
+    non_interactive: bool,
+    *,
+    console: Console | None = None,
+    seams: OnboardSeams | None = None,
+    has_terminal: Callable[[], bool] = stdin_is_terminal,
+) -> int:
+    """What `pa onboard` runs with the real console and the real keyring. With no terminal on
+    stdin it behaves as `--non-interactive` and says so, instead of dying at the first prompt."""
+    console = console or PlainConsole()
+    if not non_interactive and not has_terminal():
+        console.say(
+            "No terminal is attached, so nothing will be asked (as with --non-interactive).",
+            kind="hint",
+        )
+        non_interactive = True
+    return run_onboard(
+        section, non_interactive=non_interactive, console=console, seams=seams or OnboardSeams()
+    )
