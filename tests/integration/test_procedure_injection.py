@@ -16,7 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+import httpx2
 import pytest
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -26,9 +28,13 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models import override_allow_model_requests
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.ollama import OllamaModel
+from pydantic_ai.providers.ollama import OllamaProvider
 
 import pa.agents.runtime as runtime
+from pa.agents.request_guard import INPUT_LIMIT, observe_requests, request_hook
 from pa.agents.runtime import (
     PROCEDURE_LABEL,
     FrozenProcedure,
@@ -42,6 +48,7 @@ from pa.core.models import (
     CapabilityId,
     PreconditionField,
     RepairState,
+    RequestAccounting,
     RuntimeMode,
     SkillManifest,
     SkillOrigin,
@@ -363,6 +370,138 @@ async def test_a_refused_procedure_leaves_no_half_run_that_could_be_resumed(
                 "SELECT count(*) FROM preparations WHERE state='ready'"
             ).fetchone()[0]
         assert states == ["invalidated"] and buffered == 0
+
+
+# --- the reserve is checked against the wire counter, not assumed -----------------------------
+
+
+async def wire_estimates(recorder: Recorder) -> list[int]:
+    """The wire guard's own estimate (body bytes plus framing) for every call a run made.
+
+    Each recorded call is replayed through the real OpenAI-compatible request mapping and the
+    production `request_hook`, so the number is what the local model would have been charged. A
+    request over the cap raises the guard's typed error here, which fails the caller's test."""
+    seen: list[int] = []
+
+    async def transport(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={
+                "id": "synthetic_completion",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "pa-qwen3.5-4b:8k",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "{}"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    def account(accounting: RequestAccounting, _parsed: dict[str, Any]) -> None:
+        seen.append(accounting.estimated_input_tokens)
+
+    client = AsyncOpenAI(
+        api_key="synthetic",  # pragma: allowlist secret  (offline fixture, not a credential)
+        base_url="http://127.0.0.1:11434/v1",
+        max_retries=0,
+        http_client=DefaultAsyncHttpxClient(
+            transport=httpx2.MockTransport(transport),
+            event_hooks={"request": [request_hook]},
+        ),
+    )
+    provider = OllamaProvider(openai_client=client)
+    profile: dict[str, object] = dict(provider.model_profile("pa-qwen3.5-4b:8k") or {})
+    profile.update(supports_thinking=True, openai_chat_supports_max_completion_tokens=False)
+    model = OllamaModel(
+        "pa-qwen3.5-4b:8k",
+        provider=provider,
+        profile=profile,  # pyright: ignore[reportArgumentType] - TypedDict built from the provider dict
+    )
+    with override_allow_model_requests(True), observe_requests(account):
+        for messages, info in recorder.calls:
+            await model.request(messages, info.model_settings, info.model_request_parameters)
+    await client.close()
+    return seen
+
+
+def maximal_body(prefix: str = "# Prepare\n\nSteps:\n") -> str:
+    """The longest body whose rendered block still fits the 2,048-byte block cap."""
+    line = "- read the deadline and the calendar before choosing\n"
+    lines = 0
+    while True:
+        body = prefix + line * (lines + 1)
+        block = len(
+            json.dumps(
+                {"name": SKILL, "version": "2", "content_hash": "0" * 64, "body": body},
+                sort_keys=True,
+            ).encode()
+        ) + len(PROCEDURE_LABEL.encode())
+        if block > runtime.MAX_PROCEDURE_BLOCK_BYTES:
+            return prefix + line * lines
+        lines += 1
+
+
+@pytest.mark.parametrize(
+    "domain", [SpecialistDomain.DEADLINE, SpecialistDomain.SCHEDULE], ids=lambda d: d.value
+)
+async def test_a_maximal_procedure_and_the_heaviest_fixture_request_fit_the_wire_guard(
+    tmp_path: Path, domain: SpecialistDomain
+) -> None:
+    async with rig(tmp_path, domain) as r:
+        r.install(body=maximal_body())
+        recorder = Recorder()
+        await r.service(recorder, procedures=r.pinned()).prepare(r.ctx, r.handoff)
+        block = block_of(recorder.specialist_prompts()[0])
+        # the block really is at its cap, so this measures the worst case the cap allows
+        rendered = PROCEDURE_LABEL + json.dumps(block, sort_keys=True)
+        assert runtime.MAX_PROCEDURE_BLOCK_BYTES - 120 <= len(rendered.encode()) <= 2048
+        estimates = await wire_estimates(recorder)  # raises BUDGET_EXHAUSTED if any call is over
+        assert len(estimates) == len(recorder.calls) >= 2
+        assert max(estimates) <= INPUT_LIMIT
+
+
+async def test_the_pre_check_admits_nothing_the_wire_guard_would_refuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the edge of the pre-check, not only at the 2 KiB cap: lift the block cap, grow the body
+    until the pre-check refuses, and replay the largest body it still admitted through the guard.
+    A reserve set too low would let that last admitted run exceed the wire cap."""
+    monkeypatch.setattr(runtime, "MAX_PROCEDURE_BLOCK_BYTES", 100_000)
+    line = "- read the deadline and the calendar before choosing\n"
+
+    runs = 0
+
+    async def attempt(lines: int) -> list[int] | None:
+        nonlocal runs
+        runs += 1  # a fresh database for each try: a refused run leaves its own rows behind
+        async with rig(tmp_path, name=f"edge{runs}") as r:
+            r.install(body="# Prepare\n\nSteps:\n" + line * lines)
+            recorder = Recorder()
+            try:
+                await r.service(recorder, procedures=r.pinned()).prepare(r.ctx, r.handoff)
+            except PaError as refused:
+                assert refused.category is ErrorCategory.BUDGET_EXHAUSTED
+                assert recorder.calls == []  # typed refusal before any model call
+                return None
+            return await wire_estimates(recorder)
+
+    low, high = 1, 200  # `low` is admitted, `high` is refused (a 200-line body is ~10 KB)
+    assert await attempt(low) is not None and await attempt(high) is None
+    while high - low > 1:
+        mid = (low + high) // 2
+        if await attempt(mid) is None:
+            high = mid
+        else:
+            low = mid
+    estimates = await attempt(low)
+    assert estimates is not None and max(estimates) <= INPUT_LIMIT
+    # and the pre-check is not wastefully far below the wire cap: it refuses within one
+    # reserve's worth of what the guard would still take
+    assert INPUT_LIMIT - max(estimates) <= 2 * runtime._REQUEST_RESERVE
 
 
 # --- acceptance 3: injected text stays data ----------------------------------------------------

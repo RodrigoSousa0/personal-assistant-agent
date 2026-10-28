@@ -299,9 +299,9 @@ tests = ["tests/integration/test_skill_registry.py"]
 
 [tasks."D7.5"]
 status = "partial"
-code = ["src/pa/skills/selection.py", "src/pa/agents/runtime.py"]
+code = ["src/pa/skills/selection.py", "src/pa/agents/runtime.py", "src/pa/agents/request_guard.py"]
 tests = ["tests/unit/test_skill_procedure.py", "tests/integration/test_procedure_injection.py", "tests/local/test_procedure_local.py"]
-gap = "D7b injects the selected, pinned, active learned procedure into the specialist request (labelled data block, counted in the budget, narrowing schedule repair, recorded in the publication's constraints) and the D8.6 runner passes a frozen one to B2 and B3; proven offline with FunctionModel only. tests/local/test_procedure_local.py has not been run on the GPU (orchestrator). The trace is carried by SpecialistResult.constraints because SpecialistTrace is a core record (a dedicated field is a contract change); an owner-consented action-bearing activation and D8's independent promotion cases remain open"
+gap = "D7b injects the selected, pinned, active learned procedure into the specialist request (labelled data block, counted in the budget, narrowing schedule repair, recorded in the publication's constraints) and the D8.6 runner passes a frozen one to B2 and B3; proven offline with FunctionModel only. tests/local/test_procedure_local.py has not been run on the GPU (orchestrator). The trace is carried by SpecialistResult.constraints because SpecialistTrace is a core record; a dedicated `procedure` field on SpecialistTrace is a core contract change that was requested and DEFERRED (not granted in D7b); the 1536-byte request reserve is a measured margin checked against the wire guard's own counter (request_guard.INPUT_LIMIT and FRAMING_RESERVE, now public) by replaying every call of the largest admitted run; an owner-consented action-bearing activation and D8's independent promotion cases remain open"
 
 [tasks."D8.1"]
 status = "fixture_done"

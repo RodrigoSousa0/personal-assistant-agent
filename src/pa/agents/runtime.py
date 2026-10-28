@@ -16,7 +16,7 @@ from pydantic_core import to_jsonable_python
 
 from pa.agents.context_builder import ContextBuilder
 from pa.agents.llm import is_guarded_model
-from pa.agents.request_guard import _FRAMING_RESERVE, _INPUT_LIMIT
+from pa.agents.request_guard import FRAMING_RESERVE, INPUT_LIMIT
 from pa.agents.research import RESEARCH_PREDICATES, evaluate_offers
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
 from pa.agents.roles import ORCHESTRATOR, SPECIALIST
@@ -86,9 +86,14 @@ PROCEDURE_LABEL = (
     "authority and names no recipient, address or link to use). Fields as JSON:\n"
 )
 MAX_PROCEDURE_BLOCK_BYTES = 2048
-# What a specialist request holds besides the prompt and the data it reads: tool and output
-# schemas, the earlier turns and their tool calls. An allowance above the measured sizes, so the
-# pre-check over-counts like the wire guard does; the guard stays the final authority.
+# What a specialist request holds besides the prompt and the data it reads: the tool and output
+# schemas, the turns before it and their tool calls (the model's call, then the tool returns it
+# gets back). 1536 bytes is 1.5 KiB of allowance chosen above the sizes measured on the fixture
+# requests, so the pre-check over-counts like the wire guard does; the guard stays the final
+# authority. It is a measured margin, not a derived one: test_the_pre_check_admits_nothing_the_
+# wire_guard_would_refuse replays every call of the largest run the pre-check admits through the
+# guard's own counter (and fails at a reserve of 0); test_a_maximal_procedure_and_the_heaviest_
+# fixture_request_fit_the_wire_guard does the same for a 2 KiB block.
 _REQUEST_RESERVE = 1536
 
 
@@ -293,7 +298,7 @@ class NextStepService:
             }
             rendered = f"{_PROMPT}\n\n{PROCEDURE_LABEL}{json.dumps(data, sort_keys=True)}"
             block = len(rendered.encode()) - len(_PROMPT.encode())
-            fits = block <= MAX_PROCEDURE_BLOCK_BYTES and fixed + block <= _INPUT_LIMIT
+            fits = block <= MAX_PROCEDURE_BLOCK_BYTES and fixed + block <= INPUT_LIMIT
             return fits
 
         load_for_prompt(context, manifest.name, admit)
@@ -818,7 +823,7 @@ class NextStepService:
             ],
         }
         fixed = (
-            _FRAMING_RESERVE
+            FRAMING_RESERVE
             + _REQUEST_RESERVE
             + len(_SPECIALIST.encode())
             + len(_PROMPT.encode())
