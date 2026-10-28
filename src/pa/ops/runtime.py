@@ -1,8 +1,10 @@
 """`pa run`: the runtime supervisor (D3.7; AD-27 item 1).
 
 One process holds the instance lock for one database and drives everything already built:
-per-connection sync loops, the triage worker, reminder delivery through the Outbox, the owner
-channel poller, scheduled backups and the receipt prune. It is the only process that writes
+per-connection sync loops, the triage worker, the prepare task (the next step of each active
+obligation revision, with effects proposed for the owner's approval; `pa.ops.prepare`), reminder
+delivery and approved-effect dispatch through the Outbox, the owner channel poller, scheduled
+backups and the receipt prune. It is the only process that writes
 while it runs.
 
 **Start-up order** (`open_runtime_store`, then `Supervisor.run`):
@@ -96,6 +98,12 @@ from pa.ops.deletion_manifest import (
     synchronise_on_open,
 )
 from pa.ops.doctor import Status, check_admission
+from pa.ops.prepare import (
+    PrepareDeps,
+    PrepareState,
+    dispatch_approved,
+    prepare_next,
+)
 from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
@@ -107,6 +115,7 @@ __all__ = [
     "BlockingRunner",
     "InstanceBusy",
     "OwnerChannelPort",
+    "PrepareDeps",
     "RuntimeHealth",
     "RuntimeParts",
     "StartupReport",
@@ -230,6 +239,10 @@ class RuntimeParts:
     # The hybrid retrieval profile's chunk index with its dense lane, built for the opened store;
     # None (or a factory that returns None) is the lexical profile, which needs no index pass.
     index: Callable[[Store], ChunkIndex | None] | None = None
+    # Prepare the next step of each active obligation revision once and propose effects for the
+    # owner's exact approval (D6.7). Needs the owner channel; None leaves preparation off, which
+    # the tests that count every model call or message rely on.
+    prepare: Callable[[Store], PrepareDeps] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -486,6 +499,13 @@ class Supervisor:
         self._runner: SyncRunner | None = None
         self._triage: TriageDeps | None = None
         self._index: ChunkIndex | None = None
+        self._prepare: PrepareDeps | None = None
+        self._prepare_state = PrepareState()
+        self._prepare_failures = 0
+        self._settled_effects: set[str] = set()
+        # One local model, one GPU job at a time: triage and preparation take turns. Public so
+        # any later model step (the D4.11 ask step) takes the same `Supervisor.model_lock`.
+        self.model_lock = anyio.Lock()
         self._channel: OwnerChannelPort | None = None
         self._sync_tasks: set[ConnectionId] = set()
         # Health and log labels: `provider:<ordinal>`, never the connection ID (for the Telegram
@@ -549,6 +569,8 @@ class Supervisor:
             self._triage = self._parts.triage(store)
         if self._parts.index is not None:
             self._index = self._parts.index(store)
+        if self._parts.prepare is not None:
+            self._prepare = self._parts.prepare(store)
         if self._parts.owner_channel is not None:
             try:
                 self._channel = self._parts.owner_channel(store)
@@ -574,10 +596,14 @@ class Supervisor:
                 tg.start_soon(self._forever, "index", self._index_step)
             if self._channel is not None:
                 tg.start_soon(self._forever, "outbox", self._outbox_step)
+                if self._prepare is not None:
+                    tg.start_soon(self._forever, "prepare", self._prepare_step)
                 tg.start_soon(self._forever, "owner_channel", self._poller_step)
                 tg.start_soon(self._forever, "prune", self._prune_step)
             elif not self.health.failing("owner_channel"):
                 self.health.note("owner_channel", "not configured")
+            if self._prepare is not None and self._channel is None:
+                self.health.note("prepare", "waiting for the owner channel")
             tg.start_soon(self._forever, "backup", self._backup_step)
             self.started.set()
             try:
@@ -878,17 +904,19 @@ class Supervisor:
                 ctx, store.jobs, EVENT_WORKER, now, TRIAGE_LEASE, WindowLimits()
             )
             windows.close_due_windows(ctx, now, WindowLimits())
-            # One job at a time: this call is the only triage caller and drains serially.
-            done = await process_triage_jobs(
-                ctx,
-                store,
-                deps.model,
-                deps.linker,
-                deps.owner_handles,
-                self._clock,
-                TRIAGE_WORKER,
-                TRIAGE_LEASE,
-            )
+            # One job at a time: this call is the only triage caller and drains serially, and
+            # it takes the model lock so a preparation never runs beside it.
+            async with self.model_lock:
+                done = await process_triage_jobs(
+                    ctx,
+                    store,
+                    deps.model,
+                    deps.linker,
+                    deps.owner_handles,
+                    self._clock,
+                    TRIAGE_WORKER,
+                    TRIAGE_LEASE,
+                )
         self.health.ok("triage")
         remark = None if deps.note is None else deps.note()
         if remark is None:
@@ -896,6 +924,45 @@ class Supervisor:
         else:
             self.health.note("owner_alias", remark)
         return 0.0 if (created or admitted or done) else idle
+
+    # --- preparation ------------------------------------------------------------------------
+
+    async def _prepare_step(self) -> float:
+        """Prepare the next step of one active obligation revision that has none (D6.7).
+
+        At most one model-bound run per pass, under the model lock, with the episode budget
+        (8 calls, 120 s) enforced by `NextStepService`. Nothing is re-prompted for a revision
+        that was prepared or failed: see `pa.ops.prepare`. No transaction is open across the
+        model call."""
+        deps = _need(self._prepare)
+        channel = _need(self._channel)
+        idle = float(self._settings.run_triage_idle_s)
+        with self._work():
+            # Only the model run holds the lock; the notice and proposals run after it.
+            report = await prepare_next(
+                self._ctx,
+                self.store,
+                deps,
+                channel.adapter,
+                self._clock,
+                self._prepare_state,
+                blocking=self._parts.blocking,
+                model_lock=self.model_lock,
+            )
+        if report.failed:
+            # Terminal for that revision and recorded as a typed run; shown, not retried.
+            self._prepare_failures += report.failed
+            self.health.note(
+                "prepare",
+                f"{self._prepare_failures} preparation(s) ended in a typed failure since start",
+            )
+        elif report.notices_failed or report.effects_refused:
+            self.health.fail("prepare", "a notice or proposal was not delivered")
+        elif not self._prepare_failures:
+            self.health.ok("prepare")
+        # A pass whose notice could not be delivered is retried on the idle schedule, so a
+        # silent channel cannot make this a hot loop.
+        return 0.0 if report.worked and not report.notices_failed else idle
 
     # --- retrieval index --------------------------------------------------------------------
 
@@ -956,6 +1023,14 @@ class Supervisor:
             if self._parts.announce_new_tasks:
                 fresh = await self._parts.blocking(
                     lambda: deliver_new_task_notices(ctx, store, channel.adapter, self._clock)
+                )
+            # Then what the owner approved: dispatched once through the Outbox, verified, and
+            # the obligation closes only on its receipt.
+            if self._parts.effect_adapters:
+                await self._parts.blocking(
+                    lambda: dispatch_approved(
+                        ctx, store, self._parts.effect_adapters, self._clock, self._settled_effects
+                    )
                 )
         if report.skipped_recovery:
             self.health.note("notices", "paused: the instance is in recovery")

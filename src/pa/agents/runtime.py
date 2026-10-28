@@ -778,8 +778,15 @@ class NextStepService:
                     )
 
     async def prepare(
-        self, ctx: TrustedContext, handoff: SpecialistHandoff
+        self,
+        ctx: TrustedContext,
+        handoff: SpecialistHandoff,
+        *,
+        episode_key: str | None = None,
     ) -> SpecialistPublication:
+        """Run the specialist for one pinned handoff. `episode_key` (D6.7) gives the run an
+        episode of its own, keyed by the caller's request key; without it the episode is the
+        source job's, as for the fixtures and the evaluation runner."""
         try:
             h = SpecialistHandoff.model_validate(handoff.model_dump())
         except ValidationError as exc:
@@ -793,9 +800,17 @@ class NextStepService:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "specialist tool set differs from domain"
             )
+        if episode_key is not None and episode_key != h.request_key:
+            # A keyed episode belongs to exactly one request; never attach a handoff to another
+            # attempt's budget.
+            raise PaError(ErrorCategory.INVALID_INPUT, "episode key differs from the request key")
         self._job(ctx, h)
         episodes = EpisodeRepository(self.store.db)
-        episode = episodes.get_or_create(ctx, h.job_id, self.clock.now())
+        episode = (
+            episodes.get_or_create(ctx, h.job_id, self.clock.now())
+            if episode_key is None
+            else episodes.get_or_create_keyed(ctx, episode_key, self.clock.now())
+        )
         if self.procedures is not None:
             # The episode's procedure is fixed here, before anything can activate a newer one.
             self.procedures.pin(ctx, episode.episode_id)
