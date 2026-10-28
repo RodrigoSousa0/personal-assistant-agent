@@ -24,6 +24,7 @@ import pytest
 from pa import app
 from pa.connectors import google_auth
 from pa.connectors.google_auth import (
+    CALENDAR_EVENTS_SCOPE,
     CALENDAR_SCOPE,
     CLIENT_ID_KEY,
     CLIENT_SECRET_KEY,
@@ -34,6 +35,7 @@ from pa.connectors.google_auth import (
     ConsentResult,
     GoogleTokenSource,
     build_google_client,
+    calendar_writes_granted,
     import_client,
     run_consent,
 )
@@ -235,7 +237,7 @@ def grant(code: str = "synthetic-code") -> Callable[[dict[str, str]], str]:
 class TokenEndpoint:
     def __init__(self, scope: str | None = None, refresh_token: str | None = REFRESH_TOKEN) -> None:
         self.requests: list[httpx.Request] = []
-        self._scope = scope if scope is not None else f"{GMAIL_SCOPE} {CALENDAR_SCOPE}"
+        self._scope = scope if scope is not None else " ".join(GOOGLE_SCOPES)
         self._refresh = refresh_token
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -270,7 +272,9 @@ async def consent(
     )
 
 
-async def test_consent_builds_a_pkce_url_with_exactly_the_two_read_scopes() -> None:
+async def test_consent_builds_a_pkce_url_with_the_read_scopes_and_the_calendar_write_scope() -> (
+    None
+):
     store, endpoint, browser = seeded_store(), TokenEndpoint(), Browser(grant())
     result = await consent(store, browser, endpoint)
     url = urlsplit(browser.urls[0])
@@ -281,7 +285,7 @@ async def test_consent_builds_a_pkce_url_with_exactly_the_two_read_scopes() -> N
         "/o/oauth2/v2/auth",
     )
     assert params["code_challenge_method"] == "S256"
-    assert set(params["scope"].split()) == {GMAIL_SCOPE, CALENDAR_SCOPE}
+    assert set(params["scope"].split()) == {GMAIL_SCOPE, CALENDAR_SCOPE, CALENDAR_EVENTS_SCOPE}
     assert params["access_type"] == "offline"
     assert params["prompt"] == "consent"
     assert params["response_type"] == "code"
@@ -364,6 +368,37 @@ async def test_no_callback_before_the_deadline_is_a_typed_timeout() -> None:
     assert store.get(REFRESH_TOKEN_KEY) is None
 
 
+async def test_a_grant_of_the_read_scopes_alone_is_valid_and_leaves_calendar_changes_off() -> None:
+    store = seeded_store()
+    endpoint = TokenEndpoint(scope=f"{GMAIL_SCOPE} {CALENDAR_SCOPE}")  # the owner unticked it
+    result = await consent(store, Browser(grant()), endpoint)
+    assert set(result.granted_scopes) == {GMAIL_SCOPE, CALENDAR_SCOPE}
+    assert set((store.get(GRANTED_SCOPES_KEY) or "").split()) == {GMAIL_SCOPE, CALENDAR_SCOPE}
+    assert calendar_writes_granted(result.granted_scopes) is False
+    assert store.get(REFRESH_TOKEN_KEY) == REFRESH_TOKEN
+
+
+async def test_a_full_grant_turns_calendar_changes_on() -> None:
+    result = await consent(seeded_store(), Browser(grant()), TokenEndpoint())
+    assert calendar_writes_granted(result.granted_scopes) is True
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        f"{GMAIL_SCOPE} {CALENDAR_EVENTS_SCOPE}",  # the calendar read scope is missing
+        f"{CALENDAR_SCOPE} {CALENDAR_EVENTS_SCOPE}",  # the mail read scope is missing
+        CALENDAR_EVENTS_SCOPE,
+    ],
+)
+async def test_the_write_scope_never_stands_in_for_a_missing_read_scope(scope: str) -> None:
+    store = seeded_store()
+    with pytest.raises(PaError) as caught:
+        await consent(store, Browser(grant()), TokenEndpoint(scope=scope))
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert store.get(REFRESH_TOKEN_KEY) is None and store.get(GRANTED_SCOPES_KEY) is None
+
+
 async def test_a_reply_missing_one_scope_is_refused_and_nothing_is_stored() -> None:
     store, endpoint = seeded_store(), TokenEndpoint(scope=GMAIL_SCOPE)
     with pytest.raises(PaError) as caught:
@@ -376,7 +411,7 @@ async def test_a_reply_missing_one_scope_is_refused_and_nothing_is_stored() -> N
 
 async def test_a_reply_adding_a_write_scope_is_refused_and_nothing_is_stored() -> None:
     store = seeded_store()
-    endpoint = TokenEndpoint(scope=f"{GMAIL_SCOPE} {CALENDAR_SCOPE} {WRITE_SCOPE}")
+    endpoint = TokenEndpoint(scope=f"{' '.join(GOOGLE_SCOPES)} {WRITE_SCOPE}")
     with pytest.raises(PaError) as caught:
         await consent(store, Browser(grant()), endpoint)
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
@@ -529,7 +564,7 @@ async def test_refresh_returns_an_access_token_and_caches_it_in_memory() -> None
     form = url_params("?" + seen[0].content.decode())
     assert form["grant_type"] == "refresh_token"
     assert form["refresh_token"] == REFRESH_TOKEN
-    assert source.scopes == frozenset(GOOGLE_SCOPES)
+    assert source.scopes == frozenset({CALENDAR_SCOPE, GMAIL_SCOPE})
     clock.advance(timedelta(seconds=3600))  # past expiry: a new refresh
     await source.access_token()
     assert len(seen) == 2
@@ -740,3 +775,20 @@ def test_the_parser_accepts_the_google_commands() -> None:
     assert parser.parse_args(["google", "consent"]).google_command == "consent"
     assert parser.parse_args(["probe", "gmail"]).name == "gmail"
     assert parser.parse_args(["probe", "calendar"]).name == "calendar"
+
+
+async def test_a_refresh_stating_the_calendar_write_scope_keeps_the_grant_and_reports_it() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "access_token": ACCESS_TOKEN,
+                "expires_in": 3599,
+                "scope": " ".join(GOOGLE_SCOPES),
+            },
+        )
+
+    source, _ = source_with(handler)
+    assert await source.access_token() == ACCESS_TOKEN
+    assert calendar_writes_granted(source.scopes) is True
+    assert REFRESH_TOKEN not in repr(source)

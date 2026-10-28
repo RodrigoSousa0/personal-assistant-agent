@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from pa.actions.policy import POLICY_REVISION
 from pa.actions.proposals import nonce_digest
 from pa.core.ids import ActionId, EventId, ObligationId
 from pa.core.models import (
@@ -73,7 +74,7 @@ def test_a_move_is_stored_awaiting_approval_and_only_the_nonce_hash_is_kept(w: W
     assert row["nonce_hash"] == nonce_digest(proposed.nonce)
     assert proposed.nonce not in "".join(str(value) for value in tuple(row))
     assert row["payload_hash"] == proposed.proposal.payload_hash
-    assert row["policy_revision"] == 1 and row["capability"] == "calendar_move_event"
+    assert row["policy_revision"] == POLICY_REVISION and row["capability"] == "calendar_move_event"
     assert count(w.store, "approval_decisions") == 0
 
 
@@ -92,7 +93,7 @@ def test_an_automatic_notice_is_stored_ready_without_a_nonce(w: World) -> None:
         ({"owner_id": OTHER}, ErrorCategory.PERMISSION_DENIED),
         ({"capability_version": 2}, ErrorCategory.INVALID_INPUT),
         ({"payload_schema_version": 2}, ErrorCategory.INVALID_INPUT),
-        ({"policy_revision": 2}, ErrorCategory.INVALID_INPUT),
+        ({"policy_revision": POLICY_REVISION + 1}, ErrorCategory.INVALID_INPUT),
         ({"arguments": {"template": "t", "text": "x", "extra": "y"}}, ErrorCategory.INVALID_INPUT),
         ({"arguments": {"text": "x"}}, ErrorCategory.INVALID_INPUT),
         (
@@ -310,10 +311,23 @@ def test_a_cancelled_obligation_makes_the_approval_stale(w: World) -> None:
     assert action_state(w.store, proposed.proposal.action_id) == "cancelled"
 
 
+def test_a_pending_approval_from_policy_revision_one_expires_after_the_upgrade(w: World) -> None:
+    """D4.15 moved the policy to revision 2: nothing approved under revision 1 may dispatch."""
+    proposed = propose_move(w)
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE actions SET policy_revision = 1")
+    with pytest.raises(PaError) as caught:
+        w.approvals.record(w.ctx, approve(w, proposed), w.clock.now())
+    assert category(caught) is ErrorCategory.APPROVAL_EXPIRED
+    assert_nothing_sent(w)
+
+
 def test_a_changed_policy_revision_expires_the_consent(w: World) -> None:
     proposed = propose_move(w)
     with w.store.writer.transaction() as conn:
-        conn.execute("UPDATE actions SET policy_revision = 2")  # stored under another policy
+        conn.execute(
+            "UPDATE actions SET policy_revision = ?", (POLICY_REVISION + 1,)
+        )  # another policy
     with pytest.raises(PaError) as caught:
         w.approvals.record(w.ctx, approve(w, proposed), w.clock.now())
     assert category(caught) is ErrorCategory.APPROVAL_EXPIRED

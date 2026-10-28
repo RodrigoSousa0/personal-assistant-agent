@@ -12,16 +12,19 @@ timed out with no trace.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from pa.actions.calendar_events import parse_create
 from pa.connectors.base import InboundMessage
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import ConnectionId
 from pa.core.models import ActionPayload, CapabilityId
+from pa.core.results import PaError
 
 # What the provider can see of an effect, per capability. Fields the provider does not know
 # (template, obligation pin, ETag that changes on every write) are left out, so a provider
@@ -29,18 +32,24 @@ from pa.core.models import ActionPayload, CapabilityId
 _CONTENT_FIELDS: dict[CapabilityId, tuple[str, ...]] = {
     CapabilityId.NOTIFY_OWNER: ("text",),
     CapabilityId.CALENDAR_MOVE_EVENT: ("calendar_id", "event_id", "start", "end"),
+    CapabilityId.CALENDAR_CREATE_EVENT: ("calendar_id", "event_key", "title", "start", "end"),
 }
+
+
+def provider_content_hash(
+    capability: CapabilityId, target: str, arguments: Mapping[str, object]
+) -> str:
+    """Hash of the provider-visible fields of an effect. A live adapter builds `arguments` from
+    what the provider holds, so `reconcile` can compare it with the hash of what was approved."""
+    fields = _CONTENT_FIELDS[capability]
+    return stable_key(
+        "effect-content", capability, target, *(arguments.get(name) for name in fields)
+    )
 
 
 def effect_content_hash(payload: ActionPayload) -> str:
     """Hash of the provider-visible content of an effect, used to match a lookup result."""
-    fields = _CONTENT_FIELDS[payload.capability]
-    return stable_key(
-        "effect-content",
-        payload.capability,
-        payload.target,
-        *(payload.arguments.get(name) for name in fields),
-    )
+    return provider_content_hash(payload.capability, payload.target, payload.arguments)
 
 
 class KnownNotSent(Exception):
@@ -95,6 +104,9 @@ class CalendarEvent:
     start: datetime
     end: datetime
     etag: str
+    # The event title as the provider holds it, where the adapter reports it. A create is only
+    # verified when it matches; a move does not read it.
+    summary: str | None = None
 
 
 @runtime_checkable
@@ -223,23 +235,38 @@ class FakeOwnerChannel(_FaultInjection):
 
 
 @dataclass(frozen=True, slots=True)
-class _CalendarMove:
+class _CalendarWrite:
     correlation: str
+    capability: CapabilityId
     event_id: str
     content_hash: str
     reference: str
     observed_at: datetime
+    # False for a replayed create that found its own earlier event: nothing new was made.
+    made: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredEvent:
+    start: datetime
+    end: datetime
+    etag: str
+    summary: str | None
 
 
 class FakeCalendar(_FaultInjection):
-    """In-memory calendar with ETag preconditions. Satisfies `ReadbackAdapter`."""
+    """In-memory calendar with ETag preconditions. Satisfies `ReadbackAdapter`.
+
+    It writes the two calendar capabilities the way Google does: a move needs the current ETag,
+    and a create names its own event ID, so a second insert of that ID is a conflict that is
+    confirmed only when the event already holds the same content."""
 
     def __init__(self, clock: Clock, connection_id: str) -> None:
         super().__init__()
         self._clock = clock
         self._connection_id = connection_id
-        self._events: dict[str, tuple[datetime, datetime, str]] = {}
-        self._moves: list[_CalendarMove] = []
+        self._events: dict[str, _StoredEvent] = {}
+        self._writes: list[_CalendarWrite] = []
         self._revision = 1
 
     @property
@@ -247,24 +274,79 @@ class FakeCalendar(_FaultInjection):
         return self._connection_id
 
     def add_event(
-        self, event_id: str, start: datetime, end: datetime, etag: str = "etag-1"
+        self,
+        event_id: str,
+        start: datetime,
+        end: datetime,
+        etag: str = "etag-1",
+        summary: str | None = None,
     ) -> None:
-        self._events[event_id] = (ensure_utc(start), ensure_utc(end), etag)
+        self._events[event_id] = _StoredEvent(ensure_utc(start), ensure_utc(end), etag, summary)
 
     def change_externally(self, event_id: str, start: datetime, end: datetime) -> None:
         """Someone else edits the event: its ETag changes, so an older preview goes stale."""
         self._revision += 1
-        self._events[event_id] = (ensure_utc(start), ensure_utc(end), f"etag-ext-{self._revision}")
+        old = self._events.get(event_id)
+        self._events[event_id] = _StoredEvent(
+            ensure_utc(start),
+            ensure_utc(end),
+            f"etag-ext-{self._revision}",
+            None if old is None else old.summary,
+        )
 
     def readback(self, event_id: str) -> CalendarEvent | None:
         found = self._events.get(event_id)
-        return None if found is None else CalendarEvent(*found)
+        if found is None:
+            return None
+        return CalendarEvent(found.start, found.end, found.etag, found.summary)
 
     @property
     def moves(self) -> int:
-        return len(self._moves)
+        return sum(w.capability is CapabilityId.CALENDAR_MOVE_EVENT for w in self._writes)
+
+    @property
+    def creates(self) -> int:
+        """Events this calendar created, whatever the number of attempts that asked for them."""
+        return sum(
+            w.capability is CapabilityId.CALENDAR_CREATE_EVENT and w.made for w in self._writes
+        )
+
+    @property
+    def event_count(self) -> int:
+        return len(self._events)
 
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        if payload.capability is CapabilityId.CALENDAR_CREATE_EVENT:
+            return self._create(payload, correlation)
+        return self._move(payload, correlation)
+
+    def _create(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        fault = self._take()
+        try:
+            request = parse_create(payload)
+        except PaError:
+            raise KnownNotSent("the calendar only accepts well-formed create requests") from None
+        if fault is _Fault.REFUSE:
+            raise KnownNotSent("the calendar refused the request")
+        if fault is _Fault.TIMEOUT:
+            raise TimeoutError("the calendar did not answer")
+        held = self._events.get(request.event_key)
+        if held is not None:
+            # HTTP 409 in a real provider. Same content: this is our own earlier insert, so the
+            # create stands and no second event exists. Anything else is somebody else's event.
+            if (held.start, held.end, held.summary) != (request.start, request.end, request.title):
+                raise KnownNotSent("an event with that id already holds different content")
+            return self._record(
+                payload, correlation, request.event_key, held.etag, fault, made=False
+            )
+        self._revision += 1
+        etag = f"etag-{self._revision}"
+        self._events[request.event_key] = _StoredEvent(
+            request.start, request.end, etag, request.title
+        )
+        return self._record(payload, correlation, request.event_key, etag, fault, made=True)
+
+    def _move(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         fault = self._take()
         arguments = payload.arguments
         event_id = arguments.get("event_id")
@@ -286,35 +368,50 @@ class FakeCalendar(_FaultInjection):
         current = self._events.get(event_id)
         if current is None:
             raise KnownNotSent("the event does not exist")
-        if current[2] != etag:
+        if current.etag != etag:
             # HTTP 412 in a real provider: the precondition failed, nothing was changed.
             raise KnownNotSent("the event changed since the preview", stale=True)
         self._revision += 1
         new_etag = f"etag-{self._revision}"
-        self._events[event_id] = (
+        self._events[event_id] = _StoredEvent(
             ensure_utc(datetime.fromisoformat(start_text)),
             ensure_utc(datetime.fromisoformat(end_text)),
             new_etag,
+            current.summary,
         )
-        move = _CalendarMove(
+        return self._record(payload, correlation, event_id, new_etag, fault, made=True)
+
+    def _record(
+        self,
+        payload: ActionPayload,
+        correlation: str,
+        event_id: str,
+        etag: str,
+        fault: _Fault | None,
+        *,
+        made: bool,
+    ) -> AdapterAck:
+        write = _CalendarWrite(
             correlation=correlation,
+            capability=payload.capability,
             event_id=event_id,
             content_hash=effect_content_hash(payload),
-            reference=f"{event_id}:{new_etag}",
+            reference=f"{event_id}:{etag}",
             observed_at=ensure_utc(self._clock.now()),
+            made=made,
         )
-        self._moves.append(move)
+        self._writes.append(write)
         if fault is _Fault.CRASH_AFTER_ACCEPT:
-            raise RuntimeError("the process stopped after the provider accepted the move")
-        return self._ack(move)
+            raise RuntimeError("the process stopped after the provider accepted the request")
+        return self._ack(write)
 
     def lookup(self, correlation: str) -> tuple[AdapterAck, ...]:
-        return tuple(self._ack(m) for m in self._moves if m.correlation == correlation)
+        return tuple(self._ack(w) for w in self._writes if w.correlation == correlation)
 
     @staticmethod
-    def _ack(move: _CalendarMove) -> AdapterAck:
+    def _ack(write: _CalendarWrite) -> AdapterAck:
         return AdapterAck(
-            provider_reference=move.reference,
-            content_hash=move.content_hash,
-            observed_at=move.observed_at,
+            provider_reference=write.reference,
+            content_hash=write.content_hash,
+            observed_at=write.observed_at,
         )

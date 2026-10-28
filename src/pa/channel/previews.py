@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from pa.actions.calendar_events import parse_create
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
 from pa.core.models import ActionPayload, CapabilityId, Obligation, ObligationState, TimeWindow
@@ -60,6 +61,15 @@ def render_preview(payload: ActionPayload) -> str:
         return _clip(
             f"Move calendar event {_argument_text(payload, 'event_id')} "
             f"to {_local(start)} until {_local(end)}.",
+            MAX_PREVIEW_CHARS,
+        )
+    if payload.capability is CapabilityId.CALENDAR_CREATE_EVENT:
+        # `parse_create` re-checks everything the adapter will rely on, so a payload that would
+        # be refused at dispatch is refused here, before the owner is asked to approve it.
+        event = parse_create(payload)
+        return _clip(
+            f"Add to your calendar: {event.title} on {_local(event.start)} "
+            f"until {_local(event.end)} (Europe/Brussels).",
             MAX_PREVIEW_CHARS,
         )
     raise PaError(ErrorCategory.INVALID_INPUT, "no preview exists for this capability")

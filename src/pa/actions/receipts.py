@@ -2,8 +2,8 @@
 
 A dispatch outcome says what the adapter reported; a receipt says a check against the provider
 agrees. The verifier named by the capability spec decides which phase the evidence supports:
-an owner notice is only `accepted` (the chat provider took it), a calendar move is
-`domain_completed` once a read-back shows the requested times. A receipt never closes an
+an owner notice is only `accepted` (the chat provider took it), a calendar move or create is
+`domain_completed` once a read-back shows the requested event. A receipt never closes an
 obligation; that is a separate, later transition.
 """
 
@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from pa.actions.adapters import AdapterAck, EffectAdapter, ReadbackAdapter
+from pa.actions.calendar_events import parse_create
 from pa.actions.policy import spec_for
 from pa.core.canonical import payload_hash as hash_payload
 from pa.core.clock import ensure_utc
@@ -60,6 +61,32 @@ def _calendar_readback(
     return ReceiptPhase.DOMAIN_COMPLETED
 
 
+def _calendar_readback_created(
+    payload: ActionPayload, ack: AdapterAck, adapter: EffectAdapter
+) -> ReceiptPhase:
+    """A create is done only when reading the event ID back shows the approved title and times.
+
+    A different event under the same ID (a conflict) or an adapter that cannot report the title
+    is not proof, so both fail the check rather than count as done."""
+    if not isinstance(adapter, ReadbackAdapter):
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "this adapter cannot read the event back")
+    try:
+        request = parse_create(payload)
+        found = adapter.readback(request.event_key)
+    except Exception as exc:  # any failure to read it back means the create is unverified
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "the event could not be read back") from exc
+    if (
+        found is None
+        or found.summary != request.title
+        or found.start != request.start
+        or found.end != request.end
+    ):
+        raise PaError(
+            ErrorCategory.VERIFIER_FAILED, "the event read back does not match the approved event"
+        )
+    return ReceiptPhase.DOMAIN_COMPLETED
+
+
 def _argument_time(payload: ActionPayload, name: str) -> datetime:
     value = payload.arguments.get(name)
     if not isinstance(value, str):
@@ -75,6 +102,7 @@ def _argument_time(payload: ActionPayload, name: str) -> datetime:
 VERIFIERS: dict[str, _Verifier] = {
     "owner_channel.accepted": _owner_channel_accepted,
     "calendar.readback": _calendar_readback,
+    "calendar.readback_created": _calendar_readback_created,
 }
 
 

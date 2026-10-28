@@ -58,6 +58,8 @@ _CLOSED_STATES = frozenset({ObligationState.CLOSED, ObligationState.CANCELLED})
 
 # The provider receipt (capability, phase) that closes each predicate. Only verifiers that
 # exist are listed; the others keep their obligations open rather than accept a weaker proof.
+# calendar_create_event is deliberately absent: an event the owner asked for in chat is not
+# evidence that any obligation is done, so a create receipt never closes one.
 _RECEIPT_FOR_CLOSURE: dict[ClosurePredicate, tuple[str, str]] = {
     ClosurePredicate.CALENDAR_READBACK: (
         CapabilityId.CALENDAR_MOVE_EVENT.value,
