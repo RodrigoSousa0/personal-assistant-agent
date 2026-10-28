@@ -1585,6 +1585,14 @@ scripted console) prove it; it has not been run against Telegram.
   checked for instruction-like text in a 4,096-character window either side of it, and a source's
   flags are read from its first 64 KB, so a hostile body cannot hold the writer or a worker for
   seconds.
+- **Trigger text steers which owner facts the specialist sees (known, accepted).** The question
+  the builder searches with (`history_query`) comes from the preparation's trigger, which is text
+  written by other people, so a message can nudge which of the owner's facts are added as slots. No
+  code fix exists, because choosing by the text is what retrieval is. It is acceptable because
+  every slot passes the same owner, scope, validity and support checks as any other, the specialist
+  is read-only, and any effect it proposes still needs the owner's exact approval; a nudged slot can
+  at worst put a true fact of the owner's in front of a read-only step. The backfill's work list
+  (personal chunks with no message time) has its own partial index, so a pass costs what is left.
 - **Message time.** A personal chunk's `source_at` is its message's anchor instant (a date-only
   anchor: the local midnight of that day; no usable anchor: none, so the message is outside every
   range). `ChunkQuery.source_from` and `source_until` are a half-open range on it, and

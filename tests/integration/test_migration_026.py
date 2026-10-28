@@ -201,6 +201,25 @@ def test_the_new_corpus_and_a_bad_one_are_checked(tmp_path: Path) -> None:
             )
 
 
+def test_the_backfill_work_list_is_answered_by_the_partial_index(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "backfill-plan.db")
+    with store.db.reader() as conn:
+        plan = " ".join(
+            row[3]
+            for row in conn.execute(
+                # The backfill's own work-list query (chunk_index.backfill_source_at).
+                "EXPLAIN QUERY PLAN SELECT min(c.seq) AS seq, c.event_id, e.anchor_json"
+                " FROM retrieval_chunks c JOIN source_events e"
+                " ON e.owner_id=c.owner_id AND e.event_id=c.event_id"
+                " WHERE c.owner_id=? AND c.corpus='personal' AND c.source_at IS NULL AND c.seq>?"
+                " AND json_extract(e.anchor_json, '$.precision')='instant'"
+                " GROUP BY c.event_id ORDER BY min(c.seq) LIMIT ?",
+                ("o", 0, 256),
+            )
+        )
+    assert "retrieval_chunks_source_at_null" in plan
+
+
 def test_the_neighbour_index_answers_the_chat_lookup(tmp_path: Path) -> None:
     store = open_store(tmp_path / "plan.db")
     with store.db.reader() as conn:

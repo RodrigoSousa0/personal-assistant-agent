@@ -84,6 +84,10 @@ PRAGMA legacy_alter_table = OFF;
 CREATE INDEX retrieval_chunks_scope ON retrieval_chunks (owner_id, corpus, created_at);
 CREATE INDEX retrieval_chunks_source_at ON retrieval_chunks (owner_id, corpus, source_at)
     WHERE source_at IS NOT NULL;
+-- The backfill's work list: personal chunks with no message time yet, walked by position. Rows
+-- leave the index as they are filled, so a pass costs what is left, not every NULL row.
+CREATE INDEX retrieval_chunks_source_at_null ON retrieval_chunks (owner_id, seq)
+    WHERE corpus = 'personal' AND source_at IS NULL;
 CREATE INDEX retrieval_chunks_event ON retrieval_chunks (owner_id, event_id);
 CREATE INDEX retrieval_chunks_connection ON retrieval_chunks (owner_id, connection_id);
 CREATE INDEX retrieval_chunks_expiry ON retrieval_chunks (owner_id, expires_at)
