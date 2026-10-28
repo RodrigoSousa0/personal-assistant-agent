@@ -1269,3 +1269,8 @@ scripted console) prove it; it has not been run against Telegram.
   `--non-interactive`.
 - **Hermes reuse.** Ideas adapted from `NousResearch/hermes-agent@5938f04` (MIT) are listed in
   `docs/upstream-reuse.md` and `THIRD_PARTY_NOTICES.md`; nothing is vendored.
+- **Pairing ignores older updates.** `pair_owner` confirms but never offers an update dated more
+  than 30 seconds before the pairing session started, so Telegram's retained updates and strangers'
+  earlier messages cannot use the five attempts. The `.env` change preview shows only the added
+  lines (no neighbouring lines), `.env` keys match without regard to case and accept `export `, and
+  in demo mode the Telegram section states that it uses a real bot.

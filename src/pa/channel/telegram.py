@@ -115,6 +115,7 @@ PAIR_POLL_TIMEOUT_S = 10
 PAIR_CODE_LENGTH = 8
 PAIR_CODE_TTL = timedelta(minutes=5)
 PAIR_MAX_ATTEMPTS = 5
+PAIR_CLOCK_SKEW_S = 30  # how far a message date may precede the session and still count
 _PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # pragma: allowlist secret  (no 0/O/1/I)
 # `/start <code>` is what Telegram sends when the owner opens the deep link
 # `t.me/<bot>?start=<code>`; the 8-character code fits the payload alphabet (A-Z a-z 0-9 _ -,
@@ -645,7 +646,8 @@ class PairingSession:
         self._code = code or "".join(
             secrets.choice(_PAIR_ALPHABET) for _ in range(PAIR_CODE_LENGTH)
         )
-        self._expires_at = clock.now() + ttl
+        self._started_at = clock.now()
+        self._expires_at = self._started_at + ttl
         self._max_attempts = max_attempts
         self.attempts = 0
         self.paired: tuple[int, int] | None = None
@@ -657,6 +659,10 @@ class PairingSession:
     @property
     def code(self) -> str:
         return self._code
+
+    @property
+    def started_at(self) -> datetime:
+        return self._started_at
 
     @property
     def expires_at(self) -> datetime:
@@ -1212,13 +1218,20 @@ def pair_owner(
     clock: Clock,
     on_wait: Callable[[int], None] | None = None,
     on_outcome: Callable[[PairOutcome], None] | None = None,
+    retry_command: str = "pa telegram pair",
 ) -> tuple[int, int]:
     """Long-poll until the right `/pair` (or `/start`) arrives, the code expires or its attempts
     are used. Updates seen meanwhile are confirmed, so old chat history is never replayed as
     commands. `on_wait` gets the seconds left before each poll and `on_outcome` what became of
     each update: a guided setup shows a countdown and a plain-language hint from them. They
-    carry no message text and cannot change the verdict."""
+    carry no message text and cannot change the verdict.
+
+    Telegram keeps undelivered updates for up to 24 hours, and a stranger may have written to the
+    bot before this session existed. An update dated before the session started (less a small
+    clock skew) is confirmed but never offered, so it cannot use up the five attempts. The code
+    did not exist then, so no message from before can have carried it."""
     confirmed = files.read_offset()
+    cutoff = int(session.started_at.timestamp()) - PAIR_CLOCK_SKEW_S
     while not session.finished:
         remaining = max(1, math.ceil((session.expires_at - clock.now()).total_seconds()))
         if on_wait is not None:
@@ -1231,6 +1244,8 @@ def pair_owner(
             if update_id <= confirmed:
                 continue
             confirmed = update_id
+            if not _sent_since(update, cutoff):
+                continue
             outcome = session.offer(update)
             if on_outcome is not None:
                 on_outcome(outcome)
@@ -1247,11 +1262,18 @@ def pair_owner(
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
             f"pairing failed: all {PAIR_MAX_ATTEMPTS} attempts were used ({refused} messages "
-            "refused); run pa telegram pair again",
+            f"refused); run {retry_command} again",
         )
     raise PaError(
-        ErrorCategory.APPROVAL_EXPIRED, "pairing code expired; run pa telegram pair again"
+        ErrorCategory.APPROVAL_EXPIRED, f"pairing code expired; run {retry_command} again"
     )
+
+
+def _sent_since(update: Mapping[str, Any], cutoff: int) -> bool:
+    """Is the message dated at or after `cutoff` (Unix seconds)? A missing or odd date is not."""
+    message = _object(update.get("message") or update.get("edited_message"))
+    date = message.get("date") if message is not None else None
+    return _is_int(date) and date >= cutoff
 
 
 def _resolve_db_and_owner(

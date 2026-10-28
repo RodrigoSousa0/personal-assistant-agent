@@ -384,7 +384,10 @@ def test_an_expired_code_stops_with_one_next_action_and_the_next_run_resumes(wor
     assert next_lines(text) == ["Next: uv run pa onboard telegram"]
     assert world.secrets.get(BINDING_KEY) is None
     world.fake.on_poll = world._on_poll
-    world.deliver = owner_sends_start
+    # six minutes later: the owner's message is dated now, not at the first session's time
+    world.deliver = lambda code: [
+        update(1, message(10, f"/start {code}", date=int(world.clock.now().timestamp())))
+    ]
     resumed = world.new_console()
     assert world.run() == 0, resumed.text
 
@@ -1686,3 +1689,80 @@ def test_an_existing_dotenv_cannot_be_replaced_even_by_a_late_write(tmp_path: Pa
         onboard._write_new_env(path, "PA_MODE=personal\n")
 
     assert path.read_bytes() == b"PA_RUN_OWNER=owner_hand\n"
+
+
+# --- 23. security review fixes ------------------------------------------------------------------
+
+
+def test_the_proposed_change_never_shows_a_neighbouring_dotenv_line(tmp_path: Path) -> None:
+    world = make_world(tmp_path, asks=["personal"], confirms=[True])
+    # pragma: allowlist nextline secret
+    secretish = b"PA_RUN_OWNER=owner_hand\nPA_SECRET_THING=hunter2-not-for-the-screen\n"
+    world.env_path.write_bytes(secretish)
+
+    assert world.run("settings") == 0, world.console.text
+
+    assert "hunter2" not in world.console.text and "PA_SECRET_THING=" not in world.console.text
+    assert "+PA_MODE=personal" in world.console.text  # only the line to add is shown
+    assert "PA_SECRET_THING" in world.console.text  # its name is flagged, never its value
+
+
+def test_stale_strangers_updates_from_before_the_session_do_not_use_the_attempts(
+    world: World,
+) -> None:
+    stale = DATE - 3600  # Telegram keeps undelivered updates for a day
+
+    def deliver(code: str) -> list[dict[str, Any]]:
+        junk = [
+            update(
+                100 + n, message(n + 1, f"/start junk{n}", date=stale, sender=user(OTHER_USER_ID))
+            )
+            for n in range(5)
+        ]
+        owner = update(200, message(10, f"/start {code}", date=DATE))
+        return [*junk, owner]
+
+    world.deliver = deliver
+
+    assert world.run() == 0, world.console.text
+
+    binding = TelegramBinding.from_json(world.secrets.get(BINDING_KEY) or "")
+    assert binding.user_id == USER_ID
+
+
+def test_the_exhausted_attempts_message_names_the_onboard_command(world: World) -> None:
+    world.deliver = lambda code: [
+        update(100 + n, message(n + 1, f"/start WRONG{n:03d}X", date=DATE)) for n in range(5)
+    ]
+
+    assert world.run() == 1
+
+    assert "attempts were used" in world.console.text
+    assert "run uv run pa onboard telegram again" in world.console.text
+    assert "pa telegram pair again" not in world.console.text
+
+
+def test_demo_mode_says_the_telegram_step_uses_a_real_bot(tmp_path: Path) -> None:
+    world = make_world(tmp_path, asks=["", "fixture"], secrets=[TOKEN])
+
+    assert world.run() == 0, world.console.text
+
+    assert (onboard.FIXTURE_TELEGRAM_NOTE, "warn") in [(t, k) for k, t in world.console.kinds]
+    assert "real Telegram bot" in world.console.text
+    assert "your accounts will not be used" in world.console.text  # the banner is still there
+
+
+def test_personal_mode_does_not_print_the_demo_note(world: World) -> None:
+    assert world.run() == 0
+
+    assert "real Telegram bot" not in world.console.text
+
+
+def test_an_export_prefix_and_lower_case_keys_count_as_set(tmp_path: Path) -> None:
+    world = make_world(tmp_path)
+    world.env_path.write_bytes(b"export pa_mode=personal\nexport PA_RUN_OWNER=owner_hand\n")
+
+    statuses = {s.name: s for s in world.status()}
+
+    assert statuses["settings"].done, statuses["settings"].detail
+    assert world.run("settings") == 0 and world.console.prompts == []

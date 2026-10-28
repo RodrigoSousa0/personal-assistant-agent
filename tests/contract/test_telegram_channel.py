@@ -683,6 +683,67 @@ def test_the_pairing_command_stores_the_binding_and_registers_the_connection(
     assert str(USER_ID) not in shown and TOKEN not in shown
 
 
+def test_updates_dated_before_the_session_are_confirmed_but_never_offered(
+    tmp_path: Path,
+) -> None:
+    stale = DATE - 3600
+
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            junk = [
+                update(200 + n, message(n + 1, pair_text("WRONGCOD"), date=stale)) for n in range(5)
+            ]
+            fake.pending = [*junk, update(210, message(9, pair_text(code), date=DATE))]
+
+    _fake, env, secrets, db, shown = pairing_world(tmp_path, script)
+
+    code, out = run_pair(env, db, shown)
+
+    assert code == 0, out
+    assert TelegramBinding.from_json(secrets.get(BINDING_KEY) or "") == BINDING
+    assert TelegramFiles(env.data_dir, BOT_ID).read_offset() == 210  # all confirmed
+
+
+def test_a_stale_message_carrying_the_right_code_does_not_pair(tmp_path: Path) -> None:
+    """The code did not exist an hour ago, so a message from then cannot carry it; a replayed
+    update must never pair."""
+
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            fake.pending = [update(300, message(1, pair_text(code), date=DATE - 3600))]
+
+    clock = VirtualClock(NOW)
+    fake, secrets = FakeTelegram(), memory_secrets()
+    secrets.set(TOKEN_KEY, TOKEN)
+    env = make_env(tmp_path, fake, secrets, clock=clock)
+    shown: list[str] = []
+    state = {"polls": 0}
+
+    def on_poll(f: FakeTelegram) -> None:
+        state["polls"] += 1
+        script(f, shown[0] if shown else "", state)
+        clock.advance(timedelta(minutes=3))
+
+    fake.on_poll = on_poll
+
+    code, out = run_pair(env, make_db(tmp_path), shown)
+
+    assert code == 1 and "expired" in out[-1]
+    assert secrets.get(BINDING_KEY) is None
+
+
+def test_a_message_a_few_seconds_older_than_the_session_still_counts(tmp_path: Path) -> None:
+    def script(fake: FakeTelegram, code: str, state: dict[str, int]) -> None:
+        if state["polls"] == 1:
+            fake.pending = [update(400, message(1, pair_text(code), date=DATE - 20))]
+
+    _fake, env, _secrets, db, shown = pairing_world(tmp_path, script)
+
+    code, out = run_pair(env, db, shown)
+
+    assert code == 0, out  # within the clock-skew allowance
+
+
 def test_the_pairing_command_fails_with_fixed_text_when_the_attempts_run_out(
     tmp_path: Path,
 ) -> None:

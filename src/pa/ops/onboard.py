@@ -100,6 +100,7 @@ from pa.core.models import (
     ActionState,
     DispatchOutcome,
     EntityKind,
+    RuntimeMode,
     TrustedChannel,
     issue_trusted_context,
 )
@@ -130,6 +131,7 @@ from pa.ops.sources import SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 
 __all__ = [
+    "FIXTURE_TELEGRAM_NOTE",
     "NOT_SET_UP",
     "Console",
     "OnboardSeams",
@@ -424,9 +426,10 @@ def _env_keys(env_path: Path) -> dict[str, str]:
         return {}
     found: dict[str, str] = {}
     for line in text.splitlines():
-        key, sep, value = line.strip().partition("=")
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        key = key.strip().upper()  # settings names are case-insensitive; `export` is allowed
         if sep and key and not key.startswith("#"):
-            found[key.strip()] = value.strip()
+            found[key] = value.strip()
     return found
 
 
@@ -583,8 +586,9 @@ def _append_to_env(ctx: OnboardContext, added: Sequence[str]) -> None:
     before = old.decode("utf-8-sig").splitlines()
     after = [*before, *added]
     console.say("This is the change to make to the file:")
+    # No context lines (n=0): a neighbouring line may be a secret that must not reach the screen.
     for line in difflib.unified_diff(
-        before, after, env_path.name, f"{env_path.name} (proposed)", lineterm="", n=1
+        before, after, env_path.name, f"{env_path.name} (proposed)", lineterm="", n=0
     ):
         console.say(f"    {line}")
     if not console.confirm(
@@ -886,6 +890,7 @@ def _step_pairing(
             clock=env.clock,
             on_wait=lambda left: console.countdown("Waiting for you in Telegram", left),
             on_outcome=hint,
+            retry_command=ONBOARD_TELEGRAM,
         )
     except TelegramApiError as exc:
         raise OnboardStop(
@@ -1009,9 +1014,18 @@ def _telegram_check(ctx: OnboardContext) -> SectionStatus:
     )
 
 
+FIXTURE_TELEGRAM_NOTE = (
+    "Demo (fixture) mode keeps your Google and WhatsApp accounts out, but this step uses a real "
+    "Telegram bot: the token and the pairing are stored in your Windows keyring, which demo and "
+    "personal mode share."
+)
+
+
 def _telegram_run(ctx: OnboardContext) -> str:
     if not _instance_check(ctx).done:
         raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    if ctx.settings.mode is RuntimeMode.FIXTURE:
+        ctx.console.say(FIXTURE_TELEGRAM_NOTE, kind="warn")
     env = ctx.telegram_env()
     files = TelegramFiles(ctx.settings.data_dir)
     token, bot = _step_token(ctx, files)
