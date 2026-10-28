@@ -118,12 +118,33 @@ class VirtualTime:
         self._waiters: list[tuple[datetime, int, anyio.Event]] = []
         self._seq = 0
         self.hot_loop = False  # set by a fake that is being called far too often
+        self.sleeps = 0  # timed sleeps requested so far: the supervisor's wake-ups
+
+    async def fast_forward(self, delta: timedelta, step: timedelta = timedelta(minutes=30)) -> None:
+        """Cross a long quiet span cheaply: the clock jumps `step` at a time and every sleeper due
+        by then wakes once, instead of once per period. Only for spans in which nothing is
+        expected to happen on a schedule finer than `step`; `run_for` covers the part that is
+        under test."""
+        end = self.clock.now() + delta
+        while self.clock.now() < end:
+            await self.settle(12)
+            if self.hot_loop:
+                raise AssertionError("a loop is calling its adapter without sleeping (hot loop)")
+            target = min(self.clock.now() + step, end)
+            self.clock.advance(target - self.clock.now())
+            due = []
+            while self._waiters and self._waiters[0][0] <= target:
+                due.append(heapq.heappop(self._waiters))
+            for _, _, event in due:
+                event.set()
+        await self.settle()
 
     async def sleep(self, seconds: float) -> None:
         if seconds <= 0:
             await anyio.lowlevel.checkpoint()
             return
         self._seq += 1
+        self.sleeps += 1
         event = anyio.Event()
         heapq.heappush(
             self._waiters, (self.clock.now() + timedelta(seconds=seconds), self._seq, event)
