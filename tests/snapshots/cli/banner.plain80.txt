@@ -1,0 +1,7 @@
+John AI · personal mode · owner_demo
+
+✓ John AI is running  last tick 12 s ago
+✓ 2 open tasks        1 proposed task to review
+! 1 approval waiting  → /inbox
+
+Type /help for commands, /quit to leave. Tab completes commands and IDs.

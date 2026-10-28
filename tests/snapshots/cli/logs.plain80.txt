@@ -1,0 +1,14 @@
+Recent activity · newest last · times Europe/Brussels
+
+  Time      Area    What                               Ref
+  14:12:40  run     ✓ started
+  14:13:02  sync    ✓ Gmail: 3 new items
+  14:13:04  check   ✓ checked a message for tasks
+  14:13:05  task    ! proposed task created            obl_a41b77
+  14:18:30  sync    ✓ Google Calendar: no changes
+  14:24:11  action  ! waiting for approval             act_5d19e0
+  14:26:40  action  ✓ approved, ready to send          act_5d19e0
+  14:26:42  action  ✓ sent and confirmed               act_5d19e0
+  14:31:50  run     ! Gmail is rate limited, retrying
+
+Showing the last 9 entries. Keep watching: john logs --follow

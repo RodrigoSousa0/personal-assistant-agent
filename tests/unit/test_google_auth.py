@@ -120,6 +120,16 @@ def test_import_stores_two_keyring_entries_and_returns_only_the_id_tail(tmp_path
     assert path.exists()  # the owner's file stays where it was
 
 
+def test_import_reads_at_most_64_kb_of_a_client_file(tmp_path: Path) -> None:
+    store, backend = make_store()
+    path = tmp_path / "huge.json"
+    path.write_bytes(b'{"installed": {"client_id": "' + b"x" * 70_000 + b'"}}')
+    with pytest.raises(PaError) as caught:
+        import_client(path, store)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert "too large" in str(caught.value) and backend.items == {}
+
+
 def test_import_refuses_a_web_client(tmp_path: Path) -> None:
     store, backend = make_store()
     path = write_client_json(tmp_path / "client.json", {"web": installed_section()})

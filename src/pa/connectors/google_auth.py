@@ -225,6 +225,9 @@ def _credential(section: dict[str, object], key: str) -> str:
     return value
 
 
+MAX_CLIENT_FILE_BYTES = 64 * 1024
+
+
 def import_client(path: Path, store: SecretStore) -> str:
     """Store a downloaded desktop-client file's ID and secret in the keyring.
 
@@ -233,8 +236,11 @@ def import_client(path: Path, store: SecretStore) -> str:
     step. Every refusal is fixed text, since the file holds a secret.
     """
     try:
-        text = path.read_text(encoding="utf-8")
-        loaded: object = json.loads(text)
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CLIENT_FILE_BYTES + 1)  # a client file is a few hundred bytes
+        if len(raw) > MAX_CLIENT_FILE_BYTES:
+            raise PaError(ErrorCategory.INVALID_INPUT, "client file is too large to be a client")
+        loaded: object = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         raise PaError(
             ErrorCategory.INVALID_INPUT, "client file is missing or not valid JSON"

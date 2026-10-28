@@ -314,7 +314,11 @@ class NlActions:
         owner_entity: EntityId,
         minimal: bool = False,
         listing: ListingMemory | None = None,
+        channel: TrustedChannel = TrustedChannel.OWNER_CHAT,
     ) -> None:
+        if channel not in (TrustedChannel.OWNER_CHAT, TrustedChannel.CLI):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "this requires an owner channel")
+        self._channel = channel  # the Telegram chat, or the John AI CLI (D11.2)
         self._store = store
         self._clock = clock
         self._minimal = minimal
@@ -353,7 +357,7 @@ class NlActions:
         """Run `intent`, which was classified from `turn` (the owner's own message), and return
         the reply. Never raises for a refusal: a refusal is a reply. A bug or a store fault
         propagates to the caller, which answers with a fixed text and tries once more."""
-        if ctx.channel is not TrustedChannel.OWNER_CHAT:
+        if ctx.channel is not self._channel:  # the one channel this instance serves
             raise PaError(ErrorCategory.PERMISSION_DENIED, "this requires the owner's own chat")
         language = detect_language(turn.text)
         try:
@@ -460,7 +464,7 @@ class NlActions:
         decision = ObligationDecision(
             owner_id=ctx.owner_id,
             kind=kind,
-            channel=TrustedChannel.OWNER_CHAT,
+            channel=self._channel,
             provider_message_id=turn.provider_message_id or f"turn_{turn.seq}",
             received_at=now,
             obligation_id=obligation.obligation_id,

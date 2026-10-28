@@ -61,6 +61,11 @@ APPROVE_NOTE = (
     "The nonce is one-use, bound to the payload hash and valid for 10 minutes. It appears in "
     "your shell history."
 )
+APPROVE_HELP = (
+    "Approve an action after you have seen it. Give the approval ID and John AI asks for the last "
+    "four characters of its code, or paste the three values of the approve line that "
+    "`john inbox` shows. The code is one-use and valid for 10 minutes."
+)
 MAX_INBOX_ITEMS = 10
 MAX_PREVIEW_CHARS = 200
 
@@ -301,30 +306,44 @@ def command_text(args: argparse.Namespace) -> str:
 def add_owner_subcommands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register the verbs on the top-level parser (`pa inbox`, `pa approve`, ...)."""
     helps = {
-        "inbox": "list the actions awaiting your approval, with the exact approve line",
-        "status": "connections, jobs, open obligations and pending approvals",
-        "tasks": "open obligations, soonest due first",
-        "why": "why one obligation exists: evidence, next action, pending actions",
-        "approve": "approve one action with the exact values from its preview",
-        "deny": "deny one action",
-        "reissue": "new one-use nonce and a fresh 10-minute window for an action awaiting approval",
+        "inbox": "the approvals waiting for you",
+        "status": "is everything working: run state, model, sources, tasks",
+        "tasks": "your open tasks and the ones John AI proposes",
+        "why": "why a task exists: evidence and next step",
+        "approve": "approve an action after you have seen it",
+        "deny": "refuse an action",
+        "reissue": "a new approval code, when the old one is lost",
     }
     for verb in CLI_VERBS:
+        description = APPROVE_HELP if verb == "approve" else helps[verb].capitalize() + "."
         sub = commands.add_parser(
             verb,
             help=helps[verb],
-            description=helps[verb] + (f". {APPROVE_NOTE}" if verb == "approve" else ""),
+            description=description,
+            epilog="`john inbox` shows the exact line." if verb == "approve" else None,
         )
-        sub.add_argument("--db", type=Path, required=True, help="SQLite file to use")
-        sub.add_argument("--owner", required=True, help="owner ID")
+        sub.add_argument(
+            "--db", type=Path, help="SQLite file to use (default: from PA_DATA_DIR and PA_MODE)"
+        )
+        sub.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
         if verb == "why":
-            sub.add_argument("obligation_id")
+            sub.add_argument("obligation_id", metavar="task", help="the task ID or its start")
+        if verb == "tasks":
+            sub.add_argument("--all", action="store_true", help="list every task, not the first")
         if verb in {"approve", "deny", "reissue"}:
-            sub.add_argument("action_id")
+            sub.add_argument("action_id", metavar="approval", help="the approval ID")
         if verb == "approve":
-            sub.add_argument("payload_hash", help="sha256:... from the preview")
             sub.add_argument(
-                "nonce", help="the one-use nonce from the preview (kept in shell history)"
+                "payload_hash",
+                metavar="hash",
+                nargs="?",
+                help="the second value of the approve line (sha256:...)",
+            )
+            sub.add_argument(
+                "nonce",
+                metavar="code",
+                nargs="?",
+                help="the one-use code, the third value (kept in shell history)",
             )
 
 
@@ -332,14 +351,47 @@ def run_owner_cli(
     args: argparse.Namespace,
     emit: Callable[[str], None],
     clock: Clock | None = None,
+    *,
+    prog: str = "pa",
 ) -> int:
-    """`pa inbox|status|tasks|why|approve|deny|reissue`. Never creates a database."""
-    if not args.db.is_file():
+    """`pa inbox|status|tasks|why|approve|deny|reissue`. Never creates a database. `prog` only
+    words the messages with the name the owner typed."""
+    db, owner = args.db, args.owner
+    # The mode only titles `/status` ("Status (personal mode)"), as in the chat. Imported here
+    # because the runtime imports this package's neighbours.
+    from pydantic import ValidationError
+
+    from pa.ops.config import Settings
+    from pa.ops.runtime import database_path
+
+    try:
+        settings = Settings()
+    except ValidationError:
+        settings = None
+    mode = RuntimeMode.FIXTURE if settings is None else settings.mode
+    if db is None or not owner:
+        # The same defaults as `pa run`: the database from PA_DATA_DIR and PA_MODE, the owner
+        # from PA_RUN_OWNER.
+        if settings is None:
+            emit(
+                f"{prog} {args.command}: the settings are not valid; "
+                "fix .env or pass --db and --owner"
+            )
+            return 1
+        db = db if db is not None else database_path(settings)
+        owner = owner or settings.run_owner
+    if not owner:
+        emit(f"{prog} {args.command}: set PA_RUN_OWNER or pass --owner")
+        return 1
+    if not db.is_file():
         emit("no database at that path; nothing was created")
         return 1
+    if args.command == "approve" and not (args.payload_hash and args.nonce):
+        emit(f"{prog} approve with --db or --owner needs all three values of the approve line")
+        return 2
     try:
-        with open_store(args.db) as store:
-            cli = OwnerCli(store, OwnerId(args.owner), clock or SystemClock())
+        with open_store(db) as store:
+            cli = OwnerCli(store, OwnerId(owner), clock or SystemClock(), mode)
             if args.command == "inbox":
                 result = cli.inbox()
             elif args.command == "reissue":

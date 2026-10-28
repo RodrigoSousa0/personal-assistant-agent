@@ -576,7 +576,7 @@ async def test_a_three_turn_follow_up_moves_from_today_to_tomorrow_to_who_is_in_
     assert r3.outcome is AskOutcome.ANSWERED and r3.cited_refs == (
         "event:evt_cal_owner_a_planning_1",
     )
-    # John's earlier replies are in the recent block as continuity only.
+    # John AI's earlier replies are in the recent block as continuity only.
     assert prompt.count("(not evidence)") == 2
 
 

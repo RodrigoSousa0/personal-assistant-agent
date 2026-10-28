@@ -195,18 +195,29 @@ class World:
             ollama_transport=self.ollama_transport(),
         )
 
-    def run(self, section: str | None = None, *, non_interactive: bool = False) -> int:
+    def run(
+        self,
+        section: str | None = None,
+        *,
+        non_interactive: bool = False,
+        flow: str | None = None,
+    ) -> int:
         return run_onboard(
-            section, non_interactive=non_interactive, console=self.console, seams=self.seams()
+            section,
+            non_interactive=non_interactive,
+            console=self.console,
+            seams=self.seams(),
+            flow=flow,
         )
 
-    def status(self) -> list[SectionStatus]:
+    def status(self, *, advanced: bool = False) -> list[SectionStatus]:
         return onboarding_status(
             self.settings(self.env_path),
             env_path=self.env_path,
             secrets=self.secrets,
             guard=guard(self.tmp, encrypted=self.encrypted),
             ollama_transport=self.ollama_transport(),
+            advanced=advanced,
         )
 
     @property
@@ -318,7 +329,11 @@ def test_running_again_skips_every_step_and_changes_nothing(world: World) -> Non
     assert world.run() == 0, again.text
 
     already = {name for name, state, _ in again.steps if state is StepState.ALREADY}
-    assert already == {"settings", "doctor", "instance", "telegram", "model"}
+    assert already == {"settings", "instance", "telegram"}
+    # The checks ask the machine every time; a run that just asked says so instead of claiming
+    # they were "already done". The model check is not in the quickstart flow (S9).
+    assert again.states("doctor") == [StepState.DONE]
+    assert again.states("model") == []
     assert not any(state is StepState.SKIPPED for _, state, _ in again.steps)
     assert again.states("next") == [StepState.START, StepState.DONE]  # the summary always shows
     assert world.env_path.read_bytes() == env_before
@@ -412,9 +427,12 @@ def test_the_third_wrong_token_ends_the_run_and_stores_nothing(tmp_path: Path) -
     assert world.run() == 1
 
     assert world.console.text.count("revoked or mistyped") == 3
-    assert "Try 3 of 3" in world.console.text and "3 tokens in a row" in world.console.text
+    assert "Try 3 of 3" in world.console.text
+    assert "Three tokens in a row were rejected" in world.console.text
     assert world.secrets.get(TOKEN_KEY) is None
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard telegram"]
+    assert next_lines(world.console.text) == [
+        "Next: get a fresh token from @BotFather, then run uv run pa onboard telegram"
+    ]
     assert world.fake.count("deleteWebhook") == 0
 
 
@@ -601,7 +619,7 @@ def test_a_set_webhook_is_removed_and_said_so(world: World) -> None:
     assert world.run() == 0, world.console.text
 
     assert world.fake.count("deleteWebhook") == 1
-    assert "a webhook was set and is now removed" in world.console.text
+    assert "A webhook would have blocked John AI from reading your messages" in world.console.text
 
 
 def test_another_program_polling_the_bot_stops_the_setup(world: World) -> None:
@@ -903,12 +921,20 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
 ) -> None:
     before = {s.name: s for s in world.status()}
 
-    assert [s.name for s in world.status()] == [
+    assert [s.name for s in world.status()] == [  # S9: quickstart is Telegram only
+        "settings",
+        "doctor",
+        "instance",
+        "telegram",
+        "next",
+    ]
+    assert [s.name for s in world.status(advanced=True)] == [
         "settings",
         "doctor",
         "instance",
         "telegram",
         "model",
+        "google",
         "next",
     ]
     assert before["settings"].next_action == "uv run pa onboard settings"
@@ -1092,12 +1118,12 @@ def test_a_registered_section_runs_in_order_before_the_summary(
     ran: list[str] = []
     register_section(
         Section(
-            "google",
-            "Google",
+            "whatsapp",
+            "WhatsApp",
             lambda _ctx: SectionStatus(
-                "google", False, "not connected", "uv run pa onboard google"
+                "whatsapp", False, "not connected", "uv run pa onboard whatsapp"
             ),
-            lambda _ctx: ran.append("google") or "connected",
+            lambda _ctx: ran.append("whatsapp") or "connected",
         )
     )
 
@@ -1108,10 +1134,11 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "telegram",
         "model",
         "google",
+        "whatsapp",
         "next",
     )
-    assert world.run("google") == 0 and ran == ["google"]
-    assert [s.name for s in world.status()][-2:] == ["google", "next"]
+    assert world.run("whatsapp") == 0 and ran == ["whatsapp"]
+    assert [s.name for s in world.status()][-2:] == ["whatsapp", "next"]
     with pytest.raises(ValueError, match="already exists"):
         register_section(onboard._SECTIONS[0])
 
@@ -1127,7 +1154,7 @@ def test_the_setup_guide_names_the_onboard_command() -> None:
 
 QUESTIONS = [
     "Owner name",
-    "Use your real accounts (personal) or a safe demo (fixture)?",
+    "Use your real accounts (personal) or a safe demo (demo)?",
     "Bot token",
 ]
 
@@ -1159,7 +1186,8 @@ def test_one_command_from_a_fresh_clone_asks_only_three_questions_and_ends_ready
     assert "<" not in text and "placeholder" not in text  # real values only
     assert str(world.db) in text and "owner_aliceexample" in text
     assert "[done] Settings" in text and "[done] Instance" in text
-    assert "[done] Telegram" in text and "[done] Model" in text
+    assert "[done] Telegram" in text
+    assert "Model" not in text.split("Flow:", 1)[1].split("done next", 1)[0]  # S9: advanced only
     lines = world.console.lines
     banner = next(i for i, line in enumerate(lines) if line.startswith("Mode: PERSONAL"))
     done_settings = next(i for i, line in enumerate(lines) if line.startswith("done settings"))
@@ -1204,6 +1232,21 @@ def test_a_missing_newline_is_supplied_before_the_added_line(tmp_path: Path) -> 
     # pragma: allowlist nextline secret
     expected = b"PA_RUN_OWNER=owner_hand\nPA_MODE=fixture\n"
     assert world.env_path.read_bytes() == expected
+
+
+def test_the_demo_mode_is_answered_as_demo_and_kept_as_the_name_the_code_knows(
+    tmp_path: Path,
+) -> None:
+    """S: the question says "demo", so "demo" is a valid answer; `fixture` still works and the
+    file keeps `PA_MODE=fixture`. A wrong answer is told what to type."""
+    world = make_world(tmp_path, asks=["owner_x", "nonsense", "Demo"], confirms=[True])
+    world.env_path.write_bytes(b"# my settings\n")
+
+    assert world.run("settings") == 0, world.console.text
+
+    assert "Answer personal or demo." in world.console.text
+    # pragma: allowlist nextline secret
+    assert world.env_path.read_bytes() == b"# my settings\nPA_MODE=fixture\nPA_RUN_OWNER=owner_x\n"
 
 
 def test_a_dotenv_without_an_owner_gets_one_asked_for_and_appended(tmp_path: Path) -> None:
@@ -1262,17 +1305,19 @@ def test_status_flags_a_dotenv_that_never_chose_a_mode(
 
 
 def test_a_stopped_ollama_is_retried_in_place_after_the_owner_starts_it(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["", "", ""], secrets=[TOKEN])  # the last ask is Enter
+    # The asks: owner, mode, the Enter that retries Ollama, and no Google client file (S9: the
+    # advanced flow reaches both optional sections).
+    world = make_world(tmp_path, asks=["", "", "", ""], secrets=[TOKEN])
     world.ollama = "down"
     world.console.on_ask = lambda prompt: (
         setattr(world, "ollama", "up") if "Ollama" in prompt else None
     )
 
-    assert world.run() == 0, world.console.text
+    assert world.run(flow="advanced") == 0, world.console.text
 
-    prompt = world.console.prompts[-1]
-    assert prompt.startswith("Start the Ollama app, then press Enter to retry")
-    assert "Ollama is not running at http://127.0.0.1:11434." in world.console.text
+    prompt = next(p for p in world.console.prompts if "Ollama" in p)
+    assert prompt.startswith("Ollama is not running. Start the Ollama app, then press Enter")
+    assert "Ollama is not running" not in world.console.text  # only the question says it
     assert world.console.states("model")[-1] is StepState.DONE
     assert "[done] Model" in world.console.text
     steps = [(name, state) for name, state, _ in world.console.steps]
@@ -1282,10 +1327,10 @@ def test_a_stopped_ollama_is_retried_in_place_after_the_owner_starts_it(tmp_path
 def test_skipping_ollama_finishes_with_the_model_as_to_do_and_telegram_ready(
     tmp_path: Path,
 ) -> None:
-    world = make_world(tmp_path, asks=["", "", "skip"], secrets=[TOKEN])
+    world = make_world(tmp_path, asks=["", "", "skip", ""], secrets=[TOKEN])
     world.ollama = "down"
 
-    assert world.run() == 0, world.console.text
+    assert world.run(flow="advanced") == 0, world.console.text
 
     text = world.console.text
     assert world.console.states("model")[-1] is StepState.TODO
@@ -1294,17 +1339,17 @@ def test_skipping_ollama_finishes_with_the_model_as_to_do_and_telegram_ready(
     assert "Start John AI: uv run pa run" in text and f"/status to @{USERNAME}" in text
     assert TelegramBinding.from_json(world.secrets.get(BINDING_KEY) or "") == BINDING
     assert sent_texts(world.fake) == [SETUP_LINE]
-    statuses = {s.name: s for s in world.status()}
+    statuses = {s.name: s for s in world.status(advanced=True)}
     assert not statuses["model"].done and statuses["next"].done  # the model is not required
 
 
 def test_non_interactive_with_ollama_down_does_not_wait_and_exits_zero(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["", "", "skip"], secrets=[TOKEN])
+    world = make_world(tmp_path, asks=["", "", "skip", ""], secrets=[TOKEN])
     world.ollama = "down"
-    assert world.run() == 0
+    assert world.run(flow="advanced") == 0
     world.new_console()
 
-    assert world.run(non_interactive=True) == 0, world.console.text
+    assert world.run(non_interactive=True, flow="advanced") == 0, world.console.text
 
     assert world.console.prompts == []
     assert "[todo] Model" in world.console.text
@@ -1571,7 +1616,7 @@ def test_without_a_terminal_the_command_prints_the_next_action_instead_of_prompt
     )
 
     assert code == 1 and world.console.prompts == []
-    assert "No terminal is attached" in world.console.text
+    assert world.console.text.count("No terminal, so nothing was asked.") == 1
     assert next_lines(world.console.text) == ["Next: uv run pa onboard settings"]
     assert not world.env_path.exists()
 
@@ -1658,15 +1703,30 @@ def test_a_failing_doctor_check_is_a_failed_step_with_its_fix(tmp_path: Path) ->
 
 
 def test_a_model_left_for_later_is_a_todo_step_and_a_finished_one_is_not(tmp_path: Path) -> None:
-    world = make_world(tmp_path, asks=["", "", "skip"], secrets=[TOKEN])
+    world = make_world(tmp_path, asks=["", "", "skip", ""], secrets=[TOKEN])
     world.ollama = "down"
 
-    assert world.run() == 0, world.console.text
+    assert world.run(flow="advanced") == 0, world.console.text
 
     model = [(state, detail) for name, state, detail in world.console.steps if name == "model"]
     assert model[-1][0] is StepState.TODO and "Ollama is not reachable" in model[-1][1]
     assert not model[-1][1].startswith("to do")  # the state says it; the text does not repeat it
     assert not any(detail.startswith("already done") for _, _, detail in world.console.steps)
+
+
+def test_the_quickstart_flow_is_telegram_only_and_says_so(world: World) -> None:
+    """S9: the default run covers settings, checks, data and Telegram. The model check and Google
+    come with `--flow advanced`; naming a section still runs it."""
+    assert world.run() == 0, world.console.text
+    assert world.console.text.count("Flow: quickstart (Telegram only).") == 1
+    assert "--flow advanced adds Google and the model." in world.console.text
+    assert world.console.states("model") == [] and world.console.states("google") == []
+    advanced = world.new_console(asks=[""])  # no Google client file: that section stays to do
+    assert world.run(flow="advanced") == 0, advanced.text
+    assert advanced.text.count("Flow: advanced") == 1 and "Flow: quickstart" not in advanced.text
+    assert advanced.states("model") != []
+    only = world.new_console()
+    assert world.run("model") == 0 and only.states("model") != []
 
 
 def test_step_names_are_a_section_or_a_section_and_a_step(world: World) -> None:

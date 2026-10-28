@@ -1,0 +1,7 @@
+Step 4 of 4: Telegram
+  Open this link in Telegram, then press Start:
+  ╭─ Pair your Telegram account ───────────────────────────────╮
+  │ https://t.me/john_example_bot?start=K7Q2M9XD               │
+  │ No link? Send /pair K7Q2M9XD to @john_example_bot          │
+  │ The code works once and expires in 5 minutes.              │
+  ╰────────────────────────────────────────────────────────────╯

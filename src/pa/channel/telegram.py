@@ -51,6 +51,7 @@ rewritten for this module's stricter rules (see docs/upstream-reuse.md):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import hmac
 import json
@@ -81,6 +82,14 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerRouter,
     StoredSentMessages,
+)
+from pa.channel.pairing_requests import (
+    CODE_ALPHABET,
+    GROUP_REPLY,
+    PendingPairings,
+    PendingRequest,
+    RegisterOutcome,
+    request_reply,
 )
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock, SystemClock
@@ -130,6 +139,13 @@ _PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # pragma: allowlist secret 
 _PAIR_TEXT = re.compile(r"/(?:pair|start)(?:\s|@|$)")
 _PAIR_EXACT = re.compile(r"/(?:pair|start) ([A-Za-z0-9]+)")
 _BARE_START = re.compile(r"/start(?:@\w+)?")
+PENDING_FILE = "pending_pairings.json"
+REPLIED_FILE = "pairing_replies.json"
+WINDOW_FILE = "pairing_window"
+REPLACE_WINDOW = timedelta(minutes=10)  # how long `--replace` lets a new account ask
+REPLY_COOLDOWN = timedelta(minutes=10)  # the bot answers one chat once per this long
+MAX_REPLIES_PER_COOLDOWN = 10  # across all chats: a flood of accounts is ignored, not answered
+REPLIED_KEPT = 50
 MAX_BACKOFF_S = 60.0
 TYPING_TIMEOUT_S = 5.0  # a typing bubble is not worth a long wait
 TYPING_MAX_REJECTIONS = 3  # consecutive 4xx answers (token, block, chat) before typing stops
@@ -423,6 +439,25 @@ class TelegramClient:
             read_timeout_s=TYPING_TIMEOUT_S,
         )
 
+    def send_pairing_reply(self, chat_id: int, code: str | None) -> None:
+        """The one thing the bot says to a chat that is not the paired one (D11.2): a fixed text,
+        built here from a pairing code, or the group notice when `code` is None. No caller can
+        pass other text, so a stranger is never sent anything a person or a model wrote. The
+        outcome is not tracked: the request is on the computer either way."""
+        if not _is_int(chat_id) or chat_id == 0:
+            raise TelegramApiError(ErrorCategory.INVALID_INPUT, "not a chat number")
+        if code is None:
+            text = GROUP_REPLY
+        elif len(code) == 6 and all(ch in CODE_ALPHABET for ch in code):
+            text = request_reply(code)
+        else:
+            raise TelegramApiError(ErrorCategory.INVALID_INPUT, "not a pairing code")
+        self._call(
+            "sendMessage",
+            {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}},
+            read_timeout_s=15.0,
+        )
+
 
 # --- stored state ------------------------------------------------------------------------------
 
@@ -490,11 +525,14 @@ class TelegramFiles:
         # offset left by a previous bot would hide every new update.
         self._bot_id = bot_id
 
-    def _write(self, name: str, text: str) -> None:
+    def _write(self, name: str, text: str, *, private: bool = False) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
         target = self._dir / name
         temporary = target.with_name(name + ".tmp")
         temporary.write_text(text, encoding="utf-8")
+        if private:
+            with contextlib.suppress(OSError):  # owner only; a no-op on Windows
+                temporary.chmod(0o600)
         temporary.replace(target)
 
     def _read(self, name: str) -> str | None:
@@ -540,6 +578,59 @@ class TelegramFiles:
 
     def write_bot_username(self, username: str) -> None:
         self._write("bot_username", username)
+
+    # --- pending pairing requests (D11.2) -----------------------------------------------------
+    # Account numbers and one-time codes of people who opened the bot: owner-only files, never
+    # logged, never shown unmasked. They are a request list, not a trust list: only the owner's
+    # local approval binds an account.
+
+    def read_pending(self) -> PendingPairings:
+        return PendingPairings.from_json(self._read(PENDING_FILE))
+
+    def write_pending(self, book: PendingPairings) -> None:
+        self._write(PENDING_FILE, book.to_json(), private=True)
+
+    def read_replied(self) -> dict[int, datetime]:
+        """When the bot last answered each chat (by number), for the once-per-10-minutes rule.
+        Damaged content reads as empty."""
+        found: dict[int, datetime] = {}
+        try:
+            loaded: object = json.loads(self._read(REPLIED_FILE) or "{}")
+            for key, value in (loaded if isinstance(loaded, dict) else {}).items():
+                when = datetime.fromisoformat(str(value))
+                if _plain_number(str(key).lstrip("-")) and when.tzinfo is not None:
+                    found[int(key)] = when
+        except (ValueError, TypeError):
+            return {}
+        return found
+
+    def write_replied(self, replied: Mapping[int, datetime]) -> None:
+        newest = sorted(replied.items(), key=lambda item: item[1], reverse=True)[:REPLIED_KEPT]
+        self._write(
+            REPLIED_FILE,
+            json.dumps({str(k): v.isoformat() for k, v in newest}, sort_keys=True),
+            private=True,
+        )
+
+    def open_replace_window(self, now: datetime) -> datetime:
+        """Local act (`john pairing list --replace`): for a short while the bot records requests
+        from other accounts although John is paired. Returns when it closes."""
+        until = now + REPLACE_WINDOW
+        self._write(WINDOW_FILE, until.isoformat(), private=True)
+        return until
+
+    def replace_window_open(self, now: datetime) -> bool:
+        text = self._read(WINDOW_FILE)
+        if not text:
+            return False
+        try:
+            return datetime.fromisoformat(text) > now
+        except ValueError:
+            return False
+
+    def close_replace_window(self) -> None:
+        with contextlib.suppress(OSError):
+            (self._dir / WINDOW_FILE).unlink()
 
 
 # --- inbound mapping ---------------------------------------------------------------------------
@@ -761,6 +852,230 @@ class PairingSession:
         return None, (user_id, chat_id)
 
 
+# --- pending pairing requests (D11.2) ----------------------------------------------------------
+
+
+class PairingIntake:
+    """The bot side of `john pairing`: an account that opens the bot gets a short code and a
+    pending row; the owner approves it on the computer (`pa.cli.pairing`). It never binds.
+
+    Strict limits, all checked here:
+
+    - it listens only while no owner is bound, or inside the short window a local
+      `john pairing list --replace` opened; otherwise every other account is ignored in silence;
+    - it reads three facts of an update (chat type, chat number, sender number and bot flag),
+      never its text, the sender's name or username, and never logs any of them;
+    - a private chat gets one fixed reply per 10 minutes, a group gets the fixed group notice,
+      and at most 10 replies go out per 10 minutes in all; beyond that nothing is recorded;
+    - the list keeps at most 3 requests for 1 hour (`PendingPairings`).
+    """
+
+    def __init__(
+        self,
+        files: TelegramFiles,
+        clock: Clock,
+        *,
+        bound: Callable[[], bool],
+        send: Callable[[int, str | None], object],
+    ) -> None:
+        self._files = files
+        self._clock = clock
+        self._bound = bound
+        self._send = send
+        self.recorded = 0  # content-free counts for the caller
+        self.answered = 0
+
+    def accepting(self) -> bool:
+        return not self._bound() or self._files.replace_window_open(self._clock.now())
+
+    def offer(self, update: Mapping[str, Any]) -> RegisterOutcome | None:
+        """Handle an update from an account that is not the paired owner. Returns what became of
+        it, or None when the intake is closed or the update is not a message."""
+        if not self.accepting():
+            return None
+        message = _object(update.get("message"))
+        chat = _object(message.get("chat")) if message is not None else None
+        sender = _object(message.get("from")) if message is not None else None
+        if chat is None or sender is None:
+            return None
+        chat_id, chat_type, user_id = chat.get("id"), chat.get("type"), sender.get("id")
+        if not _is_int(chat_id) or not isinstance(chat_type, str):
+            return None
+        now = self._clock.now()
+        replied = {
+            key: when
+            for key, when in self._files.read_replied().items()
+            if now - when < REPLY_COOLDOWN
+        }
+        if chat_id in replied or len(replied) >= MAX_REPLIES_PER_COOLDOWN:
+            return None  # answered a moment ago, or a flood: no record, no reply
+        book = self._files.read_pending()
+        outcome, request = book.register(
+            chat_type=chat_type,
+            user_id=user_id if chat_id == user_id else None,  # a private chat has the user's number
+            is_bot=sender.get("is_bot") is not False,
+            now=now,
+        )
+        code: str | None
+        if outcome is RegisterOutcome.NOT_PRIVATE:
+            code = None
+        elif outcome in {RegisterOutcome.RECORDED, RegisterOutcome.ALREADY_PENDING}:
+            code = None if request is None else request.code
+        else:
+            return outcome  # a bot or a malformed sender: nothing recorded, nothing said
+        if outcome is RegisterOutcome.RECORDED:
+            self._files.write_pending(book)
+            self.recorded += 1
+        try:
+            self._send(chat_id, code)
+        except PaError:
+            pass  # the request (if any) is on the computer; the answer is a courtesy
+        else:
+            self.answered += 1
+        replied[chat_id] = now
+        self._files.write_replied(replied)
+        return outcome
+
+
+def collect_pairing_requests(
+    client: TelegramClient,
+    files: TelegramFiles,
+    intake: PairingIntake,
+    *,
+    timeout_s: int = 0,
+    protect_user: int | None = None,
+) -> int:
+    """One `getUpdates` batch for the on-demand case: no `pa run` is polling (John is not paired
+    yet, or not running), so `john pairing list` asks Telegram itself. Every update it read is
+    confirmed, so none is read twice, with one exception: `protect_user` is the paired owner's
+    number, and the first update from that account (and everything after it, since a confirmed
+    offset covers all lower ones) stays unconfirmed. The owner's own commands are never read and
+    confirmed away here; `pa run` still gets them. Returns how many requests were recorded."""
+    confirmed = files.read_offset()
+    updates = client.get_updates(confirmed + 1 if confirmed else None, timeout_s)
+    before = intake.recorded
+    highest = confirmed
+    for update in updates:
+        update_id = int(update["update_id"])
+        if update_id <= confirmed:
+            continue
+        if protect_user is not None and _update_sender(update) == protect_user:
+            break
+        highest = max(highest, update_id)
+        intake.offer(update)
+    if highest != confirmed:
+        files.write_offset(highest)
+    return intake.recorded - before
+
+
+def _update_sender(update: Mapping[str, Any]) -> int | None:
+    """The account number a message update came from; nothing else of it is read."""
+    message = _object(update.get("message"))
+    sender = _object(message.get("from")) if message is not None else None
+    found = None if sender is None else sender.get("id")
+    return found if isinstance(found, int) and not isinstance(found, bool) else None
+
+
+def build_pairing_intake(
+    files: TelegramFiles,
+    clock: Clock,
+    client: TelegramClient,
+    secrets_store: SecretStore,
+) -> PairingIntake:
+    """The intake over a client and the keyring. `bound` is read on every update, so an approval
+    made meanwhile closes it at once."""
+
+    def bound() -> bool:
+        try:
+            return load_binding(secrets_store) is not None
+        except PaError:
+            return True  # an unreadable pairing is not "no owner": fail closed
+
+    return PairingIntake(files, clock, bound=bound, send=client.send_pairing_reply)
+
+
+def register_telegram_connection(
+    db: Path, owner: OwnerId, mode: RuntimeMode, bot_id: int, clock: Clock
+) -> ConnectionId:
+    """Make the paired bot's control connection exist in the database (idempotent)."""
+    connection_id = telegram_connection_id(bot_id)
+    ctx = issue_trusted_context(owner, TrustedChannel.CLI, mode)
+    with open_store(db) as store:
+        if store.connections.get_connection(ctx, connection_id) is None:
+            store.connections.register_connection(
+                ctx,
+                Connection(
+                    connection_id=connection_id,
+                    owner_id=owner,
+                    provider="telegram",
+                    provider_principal=str(bot_id),
+                    state=ConnectionState.ACTIVE,
+                    generation=1,
+                ),
+                clock.now(),
+            )
+    return connection_id
+
+
+class TelegramPairingBackend:
+    """`pa.cli.pairing.PairingBackend` over the pending file and the keyring. Approving binds
+    the numeric ID of the request (a private chat has the user's number as its own); a username
+    is never stored or compared. The caller has already asked the owner, with No as default."""
+
+    def __init__(
+        self,
+        env: TelegramEnvironment,
+        *,
+        db: Path | None = None,
+        owner: OwnerId | None = None,
+    ) -> None:
+        self._env = env
+        self._files = TelegramFiles(env.data_dir)
+        self._db = db
+        self._owner = owner
+
+    @property
+    def bot_username(self) -> str | None:
+        return self._files.read_bot_username()
+
+    def pending(self, now: datetime) -> list[PendingRequest]:
+        return self._files.read_pending().pending(now)
+
+    def bound_user(self) -> int | None:
+        try:
+            binding = load_binding(self._env.secret_store())
+        except PaError:
+            return None
+        return None if binding is None else binding.user_id
+
+    def approve(self, request: PendingRequest, *, replace: bool, now: datetime) -> None:
+        secrets_store = self._env.secret_store()
+        try:
+            existing = load_binding(secrets_store)
+        except PaError:
+            if not replace:
+                raise
+            existing = None
+        if existing is not None and existing.user_id != request.user_id and not replace:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "already paired; approving needs --replace"
+            )
+        token = secrets_store.get(TOKEN_KEY)
+        if not token or not TOKEN_SHAPE.fullmatch(token):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "no bot token is stored")
+        bot_id = int(token.split(":", 1)[0])
+        binding = TelegramBinding(user_id=request.user_id, chat_id=request.user_id, bot_id=bot_id)
+        if self._db is not None and self._owner is not None and self._db.is_file():
+            register_telegram_connection(
+                self._db, self._owner, self._env.mode, bot_id, self._env.clock
+            )
+        secrets_store.set(BINDING_KEY, binding.to_json())
+        book = self._files.read_pending()
+        book.remove(request)
+        self._files.write_pending(book)
+        self._files.close_replace_window()
+
+
 # --- outbound adapter --------------------------------------------------------------------------
 
 _TASK_LINE = re.compile(r"(?P<id>\S+) \[(?P<state>[a-z_]+)\] .* - due (?P<due>.+)")
@@ -942,6 +1257,9 @@ class PollStats:
     dropped: Counter[DropReason] = field(default_factory=Counter)
 
 
+_STRANGER_DROPS = frozenset({DropReason.NOT_PRIVATE, DropReason.WRONG_CHAT, DropReason.WRONG_USER})
+
+
 class TelegramPoller:
     def __init__(
         self,
@@ -952,6 +1270,7 @@ class TelegramPoller:
         loop: OwnerChannelLoop,
         files: TelegramFiles,
         clock: Clock,
+        intake: PairingIntake | None = None,
     ) -> None:
         self._client = client
         self._binding = binding
@@ -959,6 +1278,7 @@ class TelegramPoller:
         self._loop = loop
         self._files = files
         self._clock = clock
+        self._intake = intake
         self.stats = PollStats()
         # The last results only: a long run must not grow without bound.
         self.results: deque[LoopResult] = deque(maxlen=MAX_KEPT_RESULTS)
@@ -980,6 +1300,13 @@ class TelegramPoller:
             mapped = map_update(update, self._binding, self._connection_id)
             if isinstance(mapped, DropReason):
                 self.stats.dropped[mapped] += 1
+                if self._intake is not None and mapped in _STRANGER_DROPS:
+                    # Another account (or a group) wrote to the bot. Only while the owner has
+                    # opened the replace window does this record a request; it never reads text.
+                    try:
+                        self._intake.offer(update)
+                    except (PaError, OSError):
+                        self.stats.loop_errors += 1
                 continue
             try:
                 self.results.append(self._loop.process(mapped))
@@ -1171,13 +1498,15 @@ def build_telegram_channel(
         typing=None if typing is None else typing.send,
         ask_per_hour=DEFAULT_ASK_PER_HOUR if ask_per_hour is None else ask_per_hour,
     )
+    files = TelegramFiles(env.data_dir, binding.bot_id)
     poller = TelegramPoller(
         client=client,
         binding=binding,
         connection_id=connection_id,
         loop=loop,
-        files=TelegramFiles(env.data_dir, binding.bot_id),
+        files=files,
         clock=env.clock,
+        intake=build_pairing_intake(files, env.clock, client, env.secret_store()),
     )
     return TelegramChannel(
         client=client, binding=binding, poller=poller, adapter=adapter, loop=loop, typing=typing
@@ -1222,7 +1551,9 @@ class TelegramEnvironment:
 
 
 def add_telegram_subcommands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    telegram = commands.add_parser("telegram", help="Telegram control channel (D3.13)")
+    telegram = commands.add_parser(
+        "telegram", help="the Telegram control channel: pair, check, run"
+    )
     sub = telegram.add_subparsers(dest="telegram_command", required=True)
     sub.add_parser("import-token", help="read the bot token (hidden input) into the keyring")
     pair = sub.add_parser("pair", help="bind your Telegram account with a one-time code")
@@ -1457,22 +1788,7 @@ def _pair(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEn
     finally:
         client.close()
     binding = TelegramBinding(user_id=user_id, chat_id=chat_id, bot_id=bot.bot_id)
-    connection_id = telegram_connection_id(bot.bot_id)
-    ctx = issue_trusted_context(owner, TrustedChannel.CLI, env.mode)
-    with open_store(db) as store:
-        if store.connections.get_connection(ctx, connection_id) is None:
-            store.connections.register_connection(
-                ctx,
-                Connection(
-                    connection_id=connection_id,
-                    owner_id=owner,
-                    provider="telegram",
-                    provider_principal=str(bot.bot_id),
-                    state=ConnectionState.ACTIVE,
-                    generation=1,
-                ),
-                env.clock.now(),
-            )
+    connection_id = register_telegram_connection(db, owner, env.mode, bot.bot_id, env.clock)
     secrets_store.set(BINDING_KEY, binding.to_json())
     files.write_bot_username(bot.username)
     emit(f"paired {binding.masked()} with @{bot.username}; connection {connection_id}")

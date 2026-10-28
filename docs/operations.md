@@ -1611,6 +1611,8 @@ scripted console) prove it; it has not been run against Telegram.
 
 ## Ask John: free-text questions in the control chat (D4.11)
 
+## Ask John AI: free-text questions in the control chat (D4.11)
+
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands
   are unchanged; forwarded, quoted, edited, third-party and group messages are never processed;
   `/new`, `/forget chat` and `/forget chat confirm` are exact lines. A message that starts with
@@ -1642,7 +1644,7 @@ scripted console) prove it; it has not been run against Telegram.
   not stored and is not answered; otherwise the turn is dated by the transport's send time
   (clamped to now), and "today" is read against that day, not the processing day. The ask step
   also drops a stored question older than ten minutes silently.
-- **What John may write.** A time in an answer must be one the cited item shows: for a calendar
+- **What John AI may write.** A time in an answer must be one the cited item shows: for a calendar
   event or a task only the time built from its start, end or due fields counts (never a time in
   its title), for a message or something the owner said any time that text states. Times are
   read as `HH:MM`, `2 pm`, `14h30` and `14.00`; a 4-digit `1400` is not recognised (it collides
@@ -1686,9 +1688,75 @@ scripted console) prove it; it has not been run against Telegram.
   silently; `plan_json` does not record the model version; the owner CLI needs its own
   connection for `OwnerProfile`.
 
+## The John AI command line (D11.2)
+
+`john` and `pa` are one entry (`pa.app:main`); the program name changes only the copy. `john` alone
+opens the session; every other verb is the `pa` verb of the same name.
+
+- **One command service.** The session and `john <verb>` run a line through `LocalOwnerChannel`
+  (`pa.cli.local_channel`): the strict `OwnerRouter` grammar with `TrustedChannel.CLI`, then what
+  the Telegram loop hands the same result to: `OwnerCommandHandler` (commands, `/accept`,
+  `/dismiss`), the fixed help text (`/help`, `/start`, greetings), `ConversationCommands` (`/new`,
+  `/forget chat [confirm]`) and the ask path (free text). The owner is `PA_RUN_OWNER` on this
+  data directory, never the text. `tests/integration/test_command_parity.py` lists the commands from
+  the router's own grammar tables and fails when `john` cannot reach one (no verb in
+  `pa.cli.program.OWNER_COMMAND_VERBS`, no session command, no sample), so a slice that adds a
+  command to the router adds it to the CLI in the same change.
+- **Free text and plain-language actions** take the same path as `pa run`: `pa.cli.ask.CliAsk`
+  uses the quick fixed replies, the hourly cap, `plain_action` (the one function the supervisor
+  also calls for D4.12: the intent role, the cue checks, `NlActions` built with
+  `channel=TrustedChannel.CLI`, so an approval request shows its exact line in the terminal only
+  and never goes to Telegram), owner-fact extraction, the `ASK_*` context sizes, `AskService`,
+  `render_reply` and the minimal-replies switch, built by `pa.app.cli_ask_deps` from the same
+  `_runtime_parts` wiring. It needs a Telegram pairing (the conversation memory lives on the
+  bot's control connection, which is the only connection `OwnerProfile` accepts); without one a
+  question gets the help text.
+- **Compose first, store once.** The answer is composed before anything is stored, and the
+  question and its reply are written together in ONE transaction
+  (`ConversationLog.record_exchange`), so a crash leaves nothing for `pa run` to answer. The one
+  exception is an owner statement of facts, which must cite the stored message: it stores first,
+  and any failure after that gives the question the fixed "unreliable" reply
+  (`CliAsk._settle`). `pa run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
+  `ConversationLog.unanswered(exclude_chats=...)` from `Supervisor._fresh_questions`), so it never
+  answers or sends a terminal question to Telegram.
+- **One process runs the model.** While `pa run` holds the instance lock the terminal answers
+  with a fixed line (ask on Telegram, or stop `john run`) and builds nothing; two `john` sessions
+  share an OS file lock in the data directory (`john-model.instance.lock`), held only around the
+  model call, and the second is told to ask again in a moment. The hourly cap counts the owner's
+  questions from the stored conversation, so Telegram and terminal questions share it; the
+  Telegram poller's own count stays in memory and a restart resets it.
+- **Light start.** `--version`, `--help`, `status`, `tasks`, `why` and `inbox` do not import the
+  model libraries: `pa.ops.paths` holds the paths, `RUN_ACTIVE_MESSAGE` and `InstanceBusy` the
+  entry needs, `pa.cli.lazy_ask` holds the terminal's lazy ask wrapper, and `pa.app` loads the
+  runtime on first use (`tests/unit/test_cli_startup.py` checks it in a subprocess).
+- **Confirmations.** The same steps in both places: `/forget chat` is explained in the chat and
+  erased by the exact `/forget chat confirm` line; in the terminal it asks yes or no, and
+  `john forget chat --yes` skips the question. Without a terminal and without `--yes` it refuses
+  (exit 1). An effect needs the exact `/approve` line in both. Secrets are typed only at hidden
+  local prompts (`john onboard telegram`, `john onboard google`).
+- **Activity log.** `john run` writes `logs/john.log` under the data directory through a queue
+  (rotating, content-free by construction, token-shaped strings masked as a backstop); the
+  supervisor adds start, stop, sync results by source, job results by ID and a stopped Telegram
+  channel, and rewrites the status file every two minutes so `john status` can say "last tick". `john
+  logs` reads that file and the action, task and job states of the last week; `--json` and
+  `--follow` exist; none shows a message, a title or a token.
+- **Pairing.** While no owner is bound (or for ten minutes after `john pairing list --replace`) the
+  bot answers a private chat once per ten minutes with a fixed text and a six-character code, a
+  group with a fixed notice, and records at most three pending requests for an hour in
+  `telegram/pending_pairings.json` (owner-only file). It reads three facts of an update, never the
+  text, a name or a username, and logs none. `john pairing approve <code>` binds that numeric ID
+  in the keyring after a No-by-default question. Without `john run`, `john pairing list` asks
+  Telegram itself, and only while unbound or in the replace window, so an owner's own commands are
+  never read and confirmed away.
+- **Screens without `--db`.** `john status`, `tasks`, `why`, `inbox`, `approve`, `deny` and
+  `reissue` draw the designed screens (the session's own); with `--db` or `--owner` they print
+  the old plain text, which now also names the real mode. `tasks all`/`--all`, `--json` for
+  `tasks`, `why` and `inbox`, and prefixes of an ID work like the session's. `.env` is read from
+  the data directory, then the current folder.
+
 ## Plain-language actions (D4.12)
 
-The owner can tell John what to do in the control chat. The loop still only stores the message
+The owner can tell John AI what to do in the control chat. The loop still only stores the message
 (like a question, so the same hourly cap and the same redelivery protection apply); the
 supervisor's ask step then does the work, inside the question's episode (at most 8 model calls
 and 120 s, shared with the answer if the message turns out to be a question).
@@ -1701,14 +1769,14 @@ and 120 s, shared with the answer if the message turns out to be a question).
   message. (3) Code drops any phrase that is not in the message, and a missing needed field or
   an `ambiguous` flag becomes one fixed clarifying question. (4) A `question`, or an answer that
   is unusable (malformed, over the size limit, model unavailable, budget spent), goes on to the
-  ordinary ask path unchanged; its own fixed hint says what John cannot do.
+  ordinary ask path unchanged; its own fixed hint says what John AI cannot do.
 - **Times and targets are code's.** `temporal_resolve` works from the message's own send time in
   Europe/Brussels. A bare hour from 07 to 12 for a reminder ("Friday at 10") is read as that hour
   and the reply states it; any other doubt (3 without am or pm, the repeated hour on 25 October
   2026, a time already past, no time at all) is a question. Targets are the owner's own
   obligations in an allowed state, found by a typed ID, an ordinal against the last `/tasks`
-  listing (kept in memory for 30 minutes and forgotten on restart), title words, the task John's
-  last reply was about, or the one candidate; otherwise John lists the candidates by ID.
+  listing (kept in memory for 30 minutes and forgotten on restart), title words, the task John AI's
+  last reply was about, or the one candidate; otherwise John AI lists the candidates by ID.
 - **Owner-local actions run at once**, through the commands' own services: a new task is
   `ObligationService.create_owner_authored` (kind `other`, active, its reminder derived in the
   same transaction, evidence the owner's own words stored as a cancelled-triage owner-command
@@ -1731,14 +1799,14 @@ and 120 s, shared with the answer if the message turns out to be a question).
   intent are not trusted on their own: accept or dismiss needs an accept or dismiss word that
   agrees (not negated, no opposite one), an ordinal is kept only if the message says that number,
   done, a correction, pause and resume need their own words (English and Portuguese lists in
-  `agents/intent.py`). Without them John asks one question and changes nothing. An ordinal and
-  title words that name different tasks, or several tasks named by John's last replies, are a
+  `agents/intent.py`). Without them John AI asks one question and changes nothing. An ordinal and
+  title words that name different tasks, or several tasks named by John AI's last replies, are a
   question listing the IDs; a lone candidate is acted on only if the message says "that", "it",
   "esse" or the like. After dismiss and done the reply points at `/tasks` and promises no undo.
 - **Agreeing is not approving.** "yes", "ok do it", "yes please", "sim, faz isso" and the like are
   the router's AMBIGUOUS refusal, which says to send the exact `/approve` line. "approve ..."
   and "deny ..." in other words get the fixed refusal and never reach a model.
-- **Logs** carry counts only. The plan stored with John's reply holds the outcome name
+- **Logs** carry counts only. The plan stored with John AI's reply holds the outcome name
   (`created`, `decided`, `move_proposed`, `which`, `clarify_*`, `refused_*`, ...) and the number of
   model calls. A reply that names a task is dropped if that task's source is later erased.
 - **Limits.** A crash between an action and the stored reply repeats the action on the retry; the

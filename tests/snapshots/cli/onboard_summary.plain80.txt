@@ -1,0 +1,11 @@
+✓ You are set up.
+
+  ✓ Settings   personal mode, owner_demo
+  ✓ Checks     Python, time zones, SQLite, secrets, storage
+  ✓ Your data  pa.db for owner_demo
+  ✓ Telegram   @john_example_bot paired with •••••4821
+  ✓ Model      pa-qwen3.5-4b:8k is ready
+
+Next
+  1  Start John AI:  john run
+  2  Then send /status to @john_example_bot in Telegram.

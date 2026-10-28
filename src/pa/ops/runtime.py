@@ -75,12 +75,12 @@ from pa.agents.ask import (
     render_reply,
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
-from pa.agents.intent import IntentLabel, classify_intent, needs_intent
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
+from pa.channel.plain_action import plain_action
 from pa.channel.telegram import TelegramApiError
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
@@ -90,6 +90,8 @@ from pa.core.models import (
     ConnectionState,
     DispatchOutcome,
     EpisodeBudget,
+    JobState,
+    PublishReceipt,
     RuntimeMode,
     SourceSyncState,
     TrustedChannel,
@@ -105,7 +107,7 @@ from pa.db.windows import WindowRepository
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
-from pa.memory.conversation import ConversationLog, Exchange, Turn
+from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange, Turn
 from pa.memory.dense import EmbedReport
 from pa.memory.owner_profile import OwnerProfile
 from pa.ops.backup import create_backup, instance_lock, list_backups
@@ -117,6 +119,8 @@ from pa.ops.deletion_manifest import (
     synchronise_on_open,
 )
 from pa.ops.doctor import Status, check_admission
+from pa.ops.logging import log_activity
+from pa.ops.paths import DB_FILE_NAME, RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.prepare import (
     PrepareDeps,
     PrepareState,
@@ -152,8 +156,6 @@ __all__ = [
 
 _LOG = logging.getLogger(__name__)
 
-DB_FILE_NAME = "pa.db"
-RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
 
 # Providers that are never a sync source. The Telegram connection is the control channel:
 # its messages are commands, so they must never be staged as source events.
@@ -185,6 +187,8 @@ _WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is 
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
+HEARTBEAT_S = 120.0  # how often the status file is rewritten, so "last tick" is true (the quiet
+# warning comes after 3 minutes; D4.12's idle-wake budget leaves room for only a slow extra step)
 IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, never beyond
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
@@ -318,10 +322,6 @@ class StartupReport:
     retractions_reapplied: int = 0
 
 
-class InstanceBusy(PaError):
-    """Another process holds the instance lock (a running `pa run`, or a restore)."""
-
-
 # --- health -----------------------------------------------------------------------------------
 
 
@@ -376,6 +376,11 @@ class RuntimeHealth:
         self._state = state
         self._flush(force=True)
 
+    def touch(self) -> None:
+        """A heartbeat: rewrite the status file although no line changed, so `updated_at` says
+        when the supervisor last proved it was alive (`john status` shows it as "last tick")."""
+        self._flush(force=True)
+
     def status_lines(self) -> tuple[str, ...]:
         now = self._clock.now()
         lines: list[str] = []
@@ -396,6 +401,7 @@ class RuntimeHealth:
         body = {
             "state": self._state,
             "updated_at": self._clock.now().isoformat(),
+            "heartbeat_s": int(HEARTBEAT_S),
             "lines": list(lines),
         }
         temporary = self._path.with_name(self._path.name + ".partial")
@@ -415,11 +421,6 @@ def _age(now: datetime, item: _Component) -> str:
 
 
 # --- start-up ---------------------------------------------------------------------------------
-
-
-def database_path(settings: Settings) -> Path:
-    base = settings.fixture_dir if settings.mode is RuntimeMode.FIXTURE else settings.data_dir
-    return base / DB_FILE_NAME
 
 
 def _require_database_under_data_dir(settings: Settings, db_path: Path) -> None:
@@ -506,6 +507,7 @@ class _SyncTask:
     not_before: datetime | None = None  # runtime floor: a run never starts earlier
     stale: int = 0  # lost races in a row
     resumes: int = 0  # staging slices in a row
+    logged: str | None = None  # the last activity code written, so a quiet source logs once
 
 
 class _IdleBackoff:
@@ -692,6 +694,7 @@ class Supervisor:
                 await self._serve()
             finally:
                 self.health.set_state("stopped")
+                log_activity("run", "stopped")
 
     # --- start ------------------------------------------------------------------------------
 
@@ -742,6 +745,7 @@ class Supervisor:
             if self._channel is not None:
                 stack.callback(self._channel.close)
         self.health.set_state("running")
+        log_activity("run", "started")
 
     # --- serve and stop ---------------------------------------------------------------------
 
@@ -770,6 +774,7 @@ class Supervisor:
             if self._ask is not None and self._channel is None:
                 self.health.note("ask", "waiting for the owner channel")
             tg.start_soon(self._forever, "backup", self._backup_step)
+            tg.start_soon(self._forever, "heartbeat", self._heartbeat_step)
             self.started.set()
             try:
                 await self._stop.wait()
@@ -778,6 +783,10 @@ class Supervisor:
                 with anyio.CancelScope(shield=True):
                     await self._drain()
                 tg.cancel_scope.cancel()
+
+    async def _heartbeat_step(self) -> float:
+        self.health.touch()
+        return HEARTBEAT_S
 
     async def _drain(self) -> None:
         self._stopping = True
@@ -814,6 +823,8 @@ class Supervisor:
             except Exception as exc:  # cancellation is a BaseException and passes through
                 failures += 1
                 _LOG.warning("%s failed (%s)", name, type(exc).__name__)
+                if name == "owner_channel" and failures == 1:
+                    log_activity("run", "channel_failing")
                 self.health.fail(name, _detail(exc))
                 delay = _backoff(failures)
             if delay is None:
@@ -995,6 +1006,7 @@ class Supervisor:
                 return 0.0
         self.health.ok(name)
         task.stale = 0
+        self._log_sync(task, provider, receipt)
         if receipt is not None:
             task.resumes = 0
             task.not_before = now + interval
@@ -1009,6 +1021,18 @@ class Supervisor:
             task.resumes = 0
             task.not_before = now + interval
         return 0.0
+
+    @staticmethod
+    def _log_sync(task: _SyncTask, provider: str, receipt: PublishReceipt | None) -> None:
+        """One content-free line per outcome change: new items always, "no changes" once until
+        something else happens, so a quiet source does not fill the log every interval."""
+        arrived = 0 if receipt is None else receipt.events_new
+        if arrived:
+            log_activity("sync", "synced", count=arrived, source=provider)
+            task.logged = "synced"
+        elif task.logged != "no_changes":
+            log_activity("sync", "no_changes", source=provider)
+            task.logged = "no_changes"
 
     def _note_failed_run(
         self,
@@ -1044,6 +1068,17 @@ class Supervisor:
                 )
             except Exception:  # health bookkeeping must not end the task
                 _LOG.warning("could not record the sync failure")
+        if not self.health.failing(name):  # the first failure of a streak, not every retry
+            code = {
+                ErrorCategory.RATE_LIMITED: "rate_limited",
+                ErrorCategory.SOURCE_UNAVAILABLE: "source_unavailable",
+            }.get(category)
+            provider = name.removeprefix("sync:").partition(":")[0]
+            if code is None:
+                log_activity("sync", "failed", source=provider)
+            else:
+                log_activity("run", code, source=provider)
+            task.logged = "failed"
         self.health.fail(name, detail if detail is not None else category.value)
 
     def _batch_open(self, connection_id: ConnectionId, fingerprint: str) -> bool:
@@ -1089,6 +1124,10 @@ class Supervisor:
                     TRIAGE_LEASE,
                 )
         self.health.ok("triage")
+        for job in done:
+            log_activity(
+                "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
+            )
         remark = None if deps.note is None else deps.note()
         if remark is None:
             self.health.clear("owner_alias")
@@ -1156,7 +1195,8 @@ class Supervisor:
         """Stored questions without a reply that are still worth answering, oldest first. A
         question older than `stale_after` (a long outage) gets no late answer."""
         since = self._clock.now() - deps.stale_after
-        return deps.log.unanswered(self._ask_ctx, since, limit)
+        # The John AI CLI answers its own questions in the terminal: never one on Telegram.
+        return deps.log.unanswered(self._ask_ctx, since, limit, exclude_chats=(CLI_CHAT_ID,))
 
     async def _owner_first(self) -> None:
         """Background model work (triage, preparation) lets a waiting question go first: while
@@ -1371,34 +1411,25 @@ class Supervisor:
     async def _plain_action(
         self, deps: AskDeps, turn: Turn, episode: EpisodeBudget
     ) -> tuple[_Composed | None, EpisodeBudget]:
-        """Do what the owner's own message asked, or say what is missing (D4.12).
-
-        Only a stored question of the paired owner gets here (the loop stores nothing else), and
-        a message without an action word is never classified. The classifier sees the one
-        message, nothing else; code resolves the targets and the times. Returns None for a
-        question, or when the model gave no usable answer: the message then goes to `ask`."""
-        if not needs_intent(turn.text):
-            return None, episode
+        """Do what the owner's own message asked, or say what is missing (D4.12): the shared
+        `plain_action`, which the John AI CLI calls too. Only a stored question of the paired
+        owner gets here (the loop stores nothing else)."""
         actions = self._nl_actions(deps)
         if actions is None:
             return None, episode
-        result = await classify_intent(deps.model, self._clock, turn.text, episode=episode)
-        episode = result.episode or episode
-        plan: dict[str, object] = {"model_calls": episode.calls_used}
-        if result.intent is None:
-            if result.clarify is None:
-                return None, episode
-            reply = actions.clarify(result.clarify, turn.text)
-        elif result.intent.label is IntentLabel.QUESTION:
+        outcome, episode = await plain_action(
+            deps.model,
+            self._clock,
+            actions,
+            self._ask_ctx,
+            turn,
+            episode,
+            blocking=self._parts.blocking,
+            recent=lambda: self._ask_ctx_recent(deps, turn),
+        )
+        if outcome is None:
             return None, episode
-        else:
-            intent = result.intent
-            recent = await self._parts.blocking(lambda: self._ask_ctx_recent(deps, turn))
-            reply = await self._parts.blocking(
-                lambda: actions.execute(self._ask_ctx, turn, intent, recent)
-            )
-        plan["outcome"] = reply.outcome
-        return _Composed(reply.log_text or reply.text, reply.cited, plan, reply.text), episode
+        return _Composed(outcome.log_text, outcome.cited, outcome.plan, outcome.send_text), episode
 
     def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
         return deps.log.recent(
@@ -1599,6 +1630,7 @@ class Supervisor:
                 # A rejected token or the wrong bot never recovers by retrying; the rest of
                 # `pa run` goes on and the owner sees why the channel is silent.
                 self.health.fail("owner_channel", "stopped: " + _detail(exc))
+                log_activity("run", "channel_stopped")
                 return None
             if exc.category is ErrorCategory.RATE_LIMITED:
                 self.health.fail("owner_channel", _detail(exc))

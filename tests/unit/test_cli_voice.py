@@ -1,0 +1,382 @@
+"""Words, ID resolution and line editing: the parts of the session that need no database.
+
+The reworded replies are keyed on the text `OwnerCommandHandler` really returns today (design
+spec 3.4); if the handler's wording changes, these tests say so.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pa.cli import voice
+from pa.cli.render import Marker
+from pa.cli.session import LineEditing, history_allowed
+from pa.cli.views import resolve_prefix
+
+OBL = "obl_3f2a9c0123456789abcdef0123456789"  # pragma: allowlist secret
+OBL2 = "obl_3f2b11" + "0" * 26  # pragma: allowlist secret
+ACT = "act_5d19e0aaaaaaaaaaaaaaaaaaaaaaaaaa"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    ("command", "text", "marker", "expected", "fix"),
+    [
+        (
+            "accept",
+            f"Accepted {OBL}; it is now an open task.",
+            Marker.DONE,
+            f"Accepted {OBL}. It is now one of your tasks.",
+            None,
+        ),
+        (
+            "dismiss",
+            f"Dismissed {OBL}; it will not be tracked.",
+            Marker.DONE,
+            f"Dismissed {OBL}. John AI will not track it.",
+            None,
+        ),
+        (
+            "accept",
+            f"{OBL} is active, not waiting for a decision; nothing changed.",
+            Marker.SKIPPED,
+            f"{OBL} is already one of your tasks. Nothing changed.",
+            None,
+        ),
+        (
+            "accept",
+            f"{OBL} is closed, not waiting for a decision; nothing changed.",
+            Marker.SKIPPED,
+            f"{OBL} is already finished. Nothing changed.",
+            None,
+        ),
+        (
+            "why",
+            "Obligation not found.",
+            Marker.FAILED,
+            "No task with that ID.",
+            "`/tasks` lists yours.",
+        ),
+        (
+            "correct",
+            "Command recognised; not available yet.",
+            Marker.ATTENTION,
+            "/correct is not available in this session yet.",
+            None,
+        ),
+        (
+            "approve",
+            f"Approved {ACT}; it is ready to send.",
+            Marker.DONE,
+            f"Approved {ACT}. It is ready to send.",
+            None,
+        ),
+        (
+            "deny",
+            f"Denied {ACT}; it will not be proposed again unchanged.",
+            Marker.DONE,
+            f"Refused {ACT}. John AI will not propose it again unchanged.",
+            None,
+        ),
+    ],
+)
+def test_handler_replies_are_reworded(
+    command: str, text: str, marker: Marker, expected: str, fix: str | None
+) -> None:
+    reply = voice.reword_reply(command, text)
+    assert (reply.marker, reply.text, reply.fix) == (marker, expected, fix)
+
+
+def test_connection_replies_use_the_friendly_source_name() -> None:
+    paused = voice.reword_reply(
+        "pause",
+        "Paused con_gmail; generation 3. Queued jobs for it were cancelled and open sync "
+        "batches abandoned.",
+        source_label="Gmail",
+    )
+    assert paused.text == "Paused Gmail. John AI stops reading it and drops its queued work."
+    assert paused.fix == "`/resume gmail` starts it again."
+    assert voice.reword_reply(
+        "resume", "Resumed con_gmail; generation 4.", source_label="Gmail"
+    ).text == ("Resumed Gmail. John AI reads it again.")
+    already = voice.reword_reply(
+        "pause",
+        "con_gmail is already paused; nothing changed (generation 3).",
+        source_label="Gmail",
+    )
+    assert (already.marker, already.text) == (
+        Marker.SKIPPED,
+        "Gmail is already paused. Nothing changed.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "category", "text", "what", "fix"),
+    [
+        (
+            "accept",
+            "stale_revision",
+            "the task changed in the meantime and nothing was changed; send /tasks to see it",
+            "That task changed while you were deciding, so nothing was changed.",
+            "`/tasks` shows it as it is now.",
+        ),
+        (
+            "pause",
+            "stale_revision",
+            "the connection changed in the meantime and nothing was changed",
+            "That source changed while you were deciding, so nothing was changed.",
+            "`/status` shows it as it is now.",
+        ),
+        (
+            "pause",
+            "permission_denied",
+            "connection is revoked",
+            "Gmail was disconnected, so it cannot be paused or resumed.",
+            "`john onboard google`",
+        ),
+        (
+            "approve",
+            "approval_expired",
+            "the approval window has passed",
+            "That approval ran out of time (10 minutes).",
+            "`/inbox` lists your approvals.",
+        ),
+        (
+            "pause",
+            "invalid_input",
+            "unknown connection",
+            "John AI does not know that source.",
+            "`/status` lists your sources.",
+        ),
+        (
+            "correct",
+            "source_unavailable",
+            "the control connection is unavailable",
+            "A correction is recorded through your Telegram channel, which is not set up yet.",
+            "`john onboard telegram`",
+        ),
+        (
+            "why",
+            "ambiguous",
+            "x",
+            "More than one thing matches.",
+            "Type more characters, or list them first.",
+        ),
+    ],
+)
+def test_typed_refusals_become_what_happened_and_what_to_do(
+    command: str, category: str, text: str, what: str, fix: str
+) -> None:
+    reply = voice.reword_reply(command, text, category=category, source_label="Gmail")
+    assert (reply.marker, reply.text, reply.fix, reply.category) == (
+        Marker.FAILED,
+        what,
+        fix,
+        category,
+    )
+
+
+def test_every_error_category_has_default_copy_and_no_internal_name() -> None:
+    for category, (what, do) in voice.ERROR_COPY.items():
+        assert what and do and category not in what + do
+        for word in voice.FORBIDDEN_WORDS:
+            assert word not in (what + do).lower()
+
+
+def test_an_unknown_refusal_never_echoes_the_raw_message() -> None:
+    reply = voice.reword_reply("approve", "RAW SECRET MESSAGE", category="not_a_category")
+    assert "RAW SECRET MESSAGE" not in reply.text and reply.marker is Marker.FAILED
+
+
+def test_did_you_mean_suggests_the_closest_command_or_nothing() -> None:
+    assert voice.did_you_mean("taks") == "tasks"
+    assert voice.did_you_mean("aprove") == "approve"
+    assert voice.did_you_mean("zzzzz") is None
+
+
+def test_the_command_table_is_consistent() -> None:
+    names = [spec.name for spec in voice.COMMANDS]
+    assert len(names) == len(set(names))
+    assert {s.name for s in voice.COMMANDS if s.mutating} == {
+        "accept",
+        "dismiss",
+        "done",
+        "approve",
+        "deny",
+        "reissue",
+        "correct",
+        "pause",
+        "resume",
+        "new",
+        "forget",
+    }
+    assert {s.group for s in voice.COMMANDS} == set(voice.GROUPS)
+
+
+# --- ID resolution ------------------------------------------------------------------------
+
+IDS = [OBL, OBL2, "obl_aaaaaa" + "1" * 26]  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    ("typed", "full", "reason"),
+    [
+        (OBL, OBL, "ok"),
+        ("obl_3f2a9c", OBL, "ok"),  # the short ID
+        ("obl_3f2a", OBL, "ok"),  # a unique prefix of four
+        ("3f2a9c", OBL, "ok"),  # without the type prefix
+        ("obl_3f2", None, "too_short"),
+        ("obl_3f", None, "too_short"),
+        ("obl_zzzzzz", None, "none"),
+        ("act_3f2a9c", None, "none"),  # the type prefix must match
+    ],
+)
+def test_unique_prefixes_resolve_and_the_rest_is_refused(
+    typed: str, full: str | None, reason: str
+) -> None:
+    found = resolve_prefix(typed, IDS)
+    assert (found.full, found.reason) == (full, reason)
+
+
+def test_an_ambiguous_prefix_lists_the_candidates_and_picks_none() -> None:
+    twin = OBL[:-1] + "z"
+    both = resolve_prefix("obl_3f2a9c01", [OBL, twin])
+    assert both.reason == "ambiguous" and both.full is None and set(both.candidates) == {OBL, twin}
+    assert resolve_prefix("obl_3f2", [OBL, twin]).reason == "too_short"  # under four: refused
+
+
+# --- history and completion ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("/status", True),
+        ("/tasks", True),
+        ("/why obl_3f2a9c", True),
+        ("/accept obl_3f2a9c", True),
+        ("/approve act_5d19e0", False),
+        ("/approve act_x sha256:abc nonce1234", False),
+        ("/correct my flight is on the 3rd", False),
+        ("/reissue act_5d19e0", False),
+        ("book me a flight", False),
+        ("/pause gmail", True),
+        ("/anything K7Q2M9", False),  # a line with a pairing code
+        ("/frobnicate", False),  # not a command John AI knows: it may be anything pasted
+        ("/tsks", False),
+        ("/forget chat", True),
+    ],
+)
+def test_history_keeps_only_safe_slash_commands(line: str, kept: bool) -> None:
+    assert history_allowed(line) is kept
+
+
+class FakeReadline:
+    """The part of `readline` the session uses, recording what it is asked."""
+
+    __doc__ = "GNU readline stand-in"
+
+    def __init__(self, file_text: str = "") -> None:
+        self.items: list[str] = []
+        self.completer: Any = None
+        self.delims = ""
+        self.bound: list[str] = []
+        self.buffer = ""
+        self.file_text = file_text
+        self.saved: Path | None = None
+
+    def set_completer_delims(self, delims: str) -> None:
+        self.delims = delims
+
+    def set_completer(self, function: Any) -> None:
+        self.completer = function
+
+    def parse_and_bind(self, line: str) -> None:
+        self.bound.append(line)
+
+    def set_history_length(self, length: int) -> None:
+        self.length = length
+
+    def read_history_file(self, path: str) -> None:
+        if not self.file_text:
+            raise FileNotFoundError(path)
+        self.items = self.file_text.splitlines()
+
+    def write_history_file(self, path: str) -> None:
+        self.saved = Path(path)
+        self.mode_when_written = self.saved.stat().st_mode & 0o777  # before the first byte
+        self.saved.write_text("\n".join(self.items), encoding="utf-8")
+
+    def get_current_history_length(self) -> int:
+        return len(self.items)
+
+    def remove_history_item(self, index: int) -> None:
+        del self.items[index]
+
+    def get_line_buffer(self) -> str:
+        return self.buffer
+
+
+def test_unsafe_lines_are_taken_back_out_of_the_history_before_it_is_saved(tmp_path: Path) -> None:
+    fake = FakeReadline()
+    path = tmp_path / "cli_history"
+    editing = LineEditing(fake, path, lambda buffer: [])
+    editing.start()
+    for line in ("/tasks", "/approve act_5d19e0", "free text", "/why obl_3f2a9c", "/correct oops"):
+        fake.items.append(line)  # readline adds every line it reads
+        editing.after_line(line)
+    editing.stop()
+    assert path.read_text(encoding="utf-8").splitlines() == ["/tasks", "/why obl_3f2a9c"]
+    assert fake.delims == " " and fake.bound == ["tab: complete"]
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    # Owner-only from the start: the file already had that mode when readline wrote into it.
+    assert oct(fake.mode_when_written) == "0o600"
+
+
+def test_libedit_binds_tab_differently_and_a_missing_history_file_is_fine(tmp_path: Path) -> None:
+    class Libedit(FakeReadline):
+        __doc__ = "libedit readline emulation"
+
+    fake = Libedit()
+    LineEditing(fake, tmp_path / "missing", lambda buffer: []).start()
+    assert fake.bound == ["bind ^I rl_complete"]
+
+
+def test_completion_offers_commands_then_ids_from_the_candidate_source() -> None:
+    fake = FakeReadline()
+    offered = {"": ["/tasks", "/status"], "/why ": ["obl_3f2a9c", "obl_81c0de"]}
+    editing = LineEditing(
+        fake, None, lambda buffer: offered.get(buffer.split(" ")[0] if False else buffer, [])
+    )
+    editing.start()
+    fake.buffer = ""
+    assert fake.completer("/t", 0) == "/tasks" and fake.completer("/t", 1) is None
+    fake.buffer = "/why "
+    assert fake.completer("obl_81", 0) == "obl_81c0de"
+
+
+def test_without_readline_nothing_happens() -> None:
+    editing = LineEditing(None, Path("x"), lambda buffer: [])
+    editing.start()
+    editing.after_line("/approve a")
+    editing.stop()
+    assert editing.available is False
+
+
+def test_a_refusal_names_the_real_approval_in_its_fix() -> None:
+    reply = voice.reword_reply("approve", "x", category="approval_expired", subject="act_5d19e0")
+    assert reply.fix == "`/reissue act_5d19e0` gives a new code."
+    assert "<" not in reply.fix  # no placeholder in any fix line
+
+
+def test_demo_providers_are_never_called_fixture_and_duplicates_are_numbered() -> None:
+    assert voice.source_name("chat_fixture") == "Demo chat"
+    assert voice.source_name("calendar_fixture") == "Demo calendar"
+    assert "fixture" not in voice.source_name("something_fixture").lower()
+    assert voice.number_duplicates(["Gmail", "Demo chat", "Demo chat"]) == [
+        "Gmail",
+        "Demo chat 1",
+        "Demo chat 2",
+    ]

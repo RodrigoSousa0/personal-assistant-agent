@@ -918,6 +918,7 @@ dependencies = [
     { name = "playwright" },
     { name = "pydantic-ai-slim", extra = ["mcp", "openai"] },
     { name = "pydantic-settings" },
+    { name = "rich" },
     { name = "tzdata" },
 ]
 
@@ -944,6 +945,7 @@ requires-dist = [
     { name = "playwright", specifier = ">=1.64,<2" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai"], specifier = ">=2.59,<3" },
     { name = "pydantic-settings", specifier = ">=2.10,<3" },
+    { name = "rich", specifier = ">=15.0.0" },
     { name = "tzdata", specifier = ">=2026.1" },
 ]
 provides-extras = ["whatsapp"]

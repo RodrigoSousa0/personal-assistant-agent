@@ -1,0 +1,1448 @@
+"""View models and the code that reads services into them (design spec section 7.3).
+
+Builders only read: the database (`read_status`, `ObligationService`, `read_inbox`,
+`pending_actions`), the run-status file, the keyring (only "is a token stored", never the value),
+the loopback Ollama and `onboarding_status()`. They return counts, short IDs, states, times and
+fixed phrases; never a message body or a token. The one exception is task titles and approval
+previews, which the session's own `/tasks`, `/why` and `/inbox` show unless
+`PA_TELEGRAM_MINIMAL_REPLIES` is on, and which `status`, `logs`, the banner and pairing never carry.
+
+A fix is a string of copy in which `backticks` mark a command (see `render.copy`), so a view stays
+plain data: it can be turned into JSON, and the screen decides how the program is named.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Literal, Protocol
+
+import httpx
+
+from pa.channel.cli import Inbox, read_inbox
+from pa.channel.status import StatusSnapshot, pending_actions, read_status
+from pa.channel.telegram import TOKEN_KEY, TelegramFiles, load_binding
+from pa.cli import voice
+from pa.cli.render import (
+    Marker,
+    fmt_ago,
+    fmt_clock_time,
+    fmt_when,
+    mask_id,
+    plural,
+    safe_text,
+)
+from pa.cli.theme import UNICODE
+from pa.core.models import (
+    ActionState,
+    Obligation,
+    ObligationState,
+    TimeWindow,
+    TrustedContext,
+)
+from pa.core.results import PaError
+from pa.db.codec import from_text, to_text
+from pa.db.store import Store
+from pa.obligations.service import ObligationService, is_open
+from pa.ops.config import RetrievalProfile, Settings
+from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host, checks_to_json
+from pa.ops.logging import ActivityRecord, log_path, read_activity
+from pa.ops.run_status import RuntimeView
+from pa.ops.secrets import SecretStore
+
+MAX_OPEN_SHOWN = 10  # as `OwnerCommandHandler`
+MAX_PROPOSED_SHOWN = 5
+MAX_EVIDENCE_DAYS = 14
+QUIET_AFTER = timedelta(minutes=3)
+OLLAMA_PROBE_TIMEOUT_S = 2.0
+EXPIRY_NOTE = "expired without an answer"
+MIN_PREFIX = 4  # characters of an ID the owner must type before a prefix resolves
+
+Kind = Literal["health", "decision", "info"]
+
+
+@dataclass(frozen=True, slots=True)
+class VRow:
+    """One row of a screen. `kind` says whether it is a system problem to fix (`health`), a
+    decision that waits for the owner (`decision`) or information. `fix` is copy, one entry per
+    line; `fix_compact` replaces it in the compact layout."""
+
+    marker: Marker
+    label: str
+    detail: str = ""
+    fix: tuple[str, ...] = ()
+    verbose: str = ""
+    kind: Kind = "health"
+    area: str = ""
+    code: str = ""
+    detail_compact: str | None = None
+    fix_compact: tuple[str, ...] | None = None
+
+    @property
+    def nothing_to_do(self) -> bool:
+        return bool(self.fix) and all(line.startswith("Nothing to do") for line in self.fix)
+
+    @property
+    def is_problem(self) -> bool:
+        return (
+            self.kind == "health"
+            and self.marker in {Marker.FAILED, Marker.ATTENTION, Marker.TODO_REQUIRED}
+            and not self.nothing_to_do
+        )
+
+    @property
+    def is_decision(self) -> bool:
+        return self.kind == "decision" and self.marker is Marker.ATTENTION
+
+
+# --- tasks ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TaskItem:
+    obligation_id: str
+    state: str
+    due: date | datetime | None
+    due_prefix: str  # "" or "by "
+    uncertain: bool
+    title: str  # already safe text; empty when titles are hidden
+
+
+@dataclass(frozen=True, slots=True)
+class TasksView:
+    open: tuple[TaskItem, ...]
+    proposed: tuple[TaskItem, ...]
+    more_open: int
+    more_proposed: int
+    titles_hidden: bool
+    now: datetime
+
+
+def _due_of(window: TimeWindow) -> tuple[date | datetime | None, str]:
+    if window.start is not None:
+        return window.start, ""
+    if window.start_day is not None:
+        return window.start_day, ""
+    if window.end is not None:
+        return window.end, "by "
+    if window.end_day is not None:
+        return window.end_day, "by "
+    return None, ""
+
+
+def _due_sort_key(value: date | datetime | None) -> tuple[int, str]:
+    """Soonest first, undated last. Ordering by the ISO text avoids arithmetic on a date that
+    may be absurd (a source can say year 1 or 9999)."""
+    if value is None:
+        return (1, "")
+    return (0, value.astimezone(UTC).isoformat() if isinstance(value, datetime) else f"{value}T")
+
+
+def build_tasks_view(
+    store: Store,
+    ctx: TrustedContext,
+    now: datetime,
+    *,
+    minimal: bool,
+    show_all: bool = False,
+) -> TasksView:
+    everything = [o for o in ObligationService(store).list_obligations(ctx) if is_open(o.state)]
+
+    def item(o: Obligation) -> TaskItem:
+        due, prefix = _due_of(o.due)
+        return TaskItem(
+            obligation_id=o.obligation_id,
+            state=o.state.value,
+            due=due,
+            due_prefix=prefix,
+            uncertain=o.due.uncertain,
+            title="" if minimal else safe_text(o.title),
+        )
+
+    proposed = sorted(
+        (item(o) for o in everything if o.state is ObligationState.PROPOSED),
+        key=lambda i: (_due_sort_key(i.due), i.obligation_id),
+    )
+    open_ones = sorted(
+        (item(o) for o in everything if o.state is not ObligationState.PROPOSED),
+        key=lambda i: (_due_sort_key(i.due), i.obligation_id),
+    )
+    open_limit = len(open_ones) if show_all else MAX_OPEN_SHOWN
+    proposed_limit = len(proposed) if show_all else MAX_PROPOSED_SHOWN
+    return TasksView(
+        open=tuple(open_ones[:open_limit]),
+        proposed=tuple(proposed[:proposed_limit]),
+        more_open=max(len(open_ones) - open_limit, 0),
+        more_proposed=max(len(proposed) - proposed_limit, 0),
+        titles_hidden=minimal,
+        now=now,
+    )
+
+
+def task_due_text(task: TaskItem, now: datetime) -> str:
+    return task.due_prefix + fmt_when(task.due, now, uncertain=task.uncertain)
+
+
+@dataclass(frozen=True, slots=True)
+class WhyView:
+    obligation_id: str
+    state: str
+    title: str
+    due_text: str
+    evidence_count: int
+    first_seen: datetime | None
+    next_step: str
+    waiting_on: tuple[tuple[str, str], ...]  # (action ID, state)
+    titles_hidden: bool
+    revision: int
+
+
+def build_why_view(
+    store: Store, ctx: TrustedContext, obligation_id: str, now: datetime, *, minimal: bool
+) -> WhyView | None:
+    obligation = ObligationService(store).get_obligation(ctx, obligation_id)
+    if obligation is None:
+        return None
+    seen: dict[str, datetime] = {}
+    for ref in obligation.evidence:
+        seen.setdefault(ref.source_event_id, ref.observed_at)
+    due, prefix = _due_of(obligation.due)
+    found = pending_actions(store, ctx, obligation.obligation_id, now)
+    return WhyView(
+        obligation_id=obligation.obligation_id,
+        state=obligation.state.value,
+        title="" if minimal else safe_text(obligation.title),
+        due_text=prefix + fmt_when(due, now, uncertain=obligation.due.uncertain),
+        evidence_count=len(seen),
+        first_seen=min(seen.values()) if seen else None,
+        next_step=""
+        if minimal or not obligation.next_action
+        else safe_text(obligation.next_action),
+        waiting_on=tuple((str(a), s.value) for a, s in found),
+        titles_hidden=minimal,
+        revision=obligation.revision,
+    )
+
+
+def _utc_text(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _due_json(value: date | datetime | None) -> str | None:
+    """A due value for scripts: aware UTC for a moment, the plain date for a day, None unknown."""
+    if value is None:
+        return None
+    return _utc_text(value) if isinstance(value, datetime) else value.isoformat()
+
+
+def tasks_to_json(view: TasksView) -> dict[str, object]:
+    """`john tasks --json` (schema 1). Titles are null when the minimal-replies setting hides
+    them, as on every other screen."""
+
+    def entry(task: TaskItem) -> dict[str, object]:
+        return {
+            "id": task.obligation_id,
+            "state": task.state,
+            "due": _due_json(task.due),
+            "due_is": "by" if task.due_prefix else "at",
+            "due_uncertain": task.uncertain,
+            "title": None if view.titles_hidden else task.title,
+        }
+
+    return {
+        "schema": 1,
+        "open": [entry(t) for t in view.open],
+        "proposed": [entry(t) for t in view.proposed],
+        "more_open": view.more_open,
+        "more_proposed": view.more_proposed,
+    }
+
+
+def why_to_json(view: WhyView) -> dict[str, object]:
+    """`john why <task> --json` (schema 1)."""
+    return {
+        "schema": 1,
+        "id": view.obligation_id,
+        "state": view.state,
+        "title": None if view.titles_hidden else view.title,
+        "due": view.due_text,
+        "evidence_count": view.evidence_count,
+        "first_seen": None if view.first_seen is None else _utc_text(view.first_seen),
+        "next_step": None if view.titles_hidden else view.next_step,
+        "waiting_on": [{"action": action, "state": state} for action, state in view.waiting_on],
+        "revision": view.revision,
+    }
+
+
+# --- the inbox --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class InboxEntry:
+    action_id: str
+    preview: str  # empty when hidden
+    expires_at: datetime
+    has_line: bool
+
+
+@dataclass(frozen=True, slots=True)
+class InboxView:
+    items: tuple[InboxEntry, ...]
+    hidden: int
+    expired: int
+    titles_hidden: bool
+    now: datetime
+
+
+def build_inbox_view(
+    store: Store, ctx: TrustedContext, now: datetime, *, minimal: bool
+) -> tuple[InboxView, Inbox]:
+    """The view and the raw inbox (the session needs the verified approve line, which it never
+    prints)."""
+    inbox = read_inbox(store, ctx, now)
+    view = InboxView(
+        items=tuple(
+            InboxEntry(
+                action_id=item.action_id,
+                preview="" if minimal else safe_text(item.preview),
+                expires_at=item.expires_at,
+                has_line=item.approve_line is not None,
+            )
+            for item in inbox.items
+        ),
+        hidden=inbox.hidden,
+        expired=inbox.expired,
+        titles_hidden=minimal,
+        now=now,
+    )
+    return view, inbox
+
+
+def inbox_to_json(view: InboxView) -> dict[str, object]:
+    """`john inbox --json` (schema 1): which approvals wait and until when. Never the approve
+    line or its code."""
+    return {
+        "schema": 1,
+        "items": [
+            {
+                "id": entry.action_id,
+                "preview": None if view.titles_hidden else entry.preview,
+                "expires_at": _utc_text(entry.expires_at),
+                "line_available": entry.has_line,
+            }
+            for entry in view.items
+        ],
+        "more": view.hidden,
+        "expired": view.expired,
+    }
+
+
+# --- status -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SourceInfo:
+    connection_id: str
+    provider: str
+    state: str
+    last_published_at: datetime | None
+    quarantined: int = 0
+    oldest_gap_at: datetime | None = None
+    sync_failures: int = 0
+    last_failure: str | None = None
+    generation: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class OllamaProbe:
+    reachable: bool
+    model_installed: bool = False
+    loaded: bool = False
+    loaded_context: int | None = None
+    version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramInfo:
+    configured: bool  # a bot token is stored
+    bot_username: str | None = None
+    user_id: int | None = None  # the paired account; masked when drawn, never shown whole
+    last_poll_at: datetime | None = None
+    token_rejected: bool = False
+    conflict: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StatusInputs:
+    mode: str  # "personal" or "fixture"
+    owner: str
+    now: datetime
+    db_path: str
+    runtime: RuntimeView
+    sources: tuple[SourceInfo, ...]
+    open_tasks: int
+    proposed_tasks: int
+    approvals_waiting: int
+    approvals_expired: int
+    unconfirmed: int = 0
+    unconfirmed_obligation: str | None = None
+    queued_jobs: int = 0
+    running_jobs: int = 0
+    ollama: OllamaProbe | None = None
+    telegram: TelegramInfo | None = None
+    agent_model: str = "pa-qwen3.5-4b:8k"
+    num_ctx: int = 8192
+    ollama_url: str = "http://127.0.0.1:11434"
+    hybrid_search: bool = False
+    search_degraded: bool = False
+    env_path: str | None = None
+    # True once the supervisor reports a heartbeat; the status file alone changes only when a
+    # health line changes, so "quiet for N min" is meaningless without it.
+    heartbeat: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StatusView:
+    mode: str
+    owner: str
+    blocks: tuple[tuple[str, tuple[VRow, ...]], ...]
+    problems: tuple[VRow, ...]
+    decisions: tuple[VRow, ...]
+    first_fix: str | None
+    runtime_state: str
+    last_tick: datetime | None
+    tasks: dict[str, int]
+    env_path: str | None
+    db_path: str
+    verdict: Literal["all_good", "healthy", "attention"]
+
+    @property
+    def attention(self) -> int:
+        return len(self.problems)
+
+
+def _fix_commands(*lines: str) -> tuple[str, ...]:
+    return tuple(lines)
+
+
+def _runtime_row(i: StatusInputs, compact: bool) -> VRow:
+    view = i.runtime
+    if view.running:
+        if view.updated_at is None:
+            return VRow(Marker.DONE, "John AI", "running", area="runtime", code="running")
+        quiet = i.now - view.updated_at
+        if i.heartbeat and quiet >= QUIET_AFTER:
+            return VRow(
+                Marker.ATTENTION,
+                "John AI",
+                f"running, but quiet for {int(quiet.total_seconds() // 60)} min",
+                ("`john logs`",),
+                area="runtime",
+                code="quiet",
+            )
+        return VRow(
+            Marker.DONE,
+            "John AI",
+            f"running, last tick {fmt_ago(view.updated_at, i.now)}",
+            area="runtime",
+            code="running",
+        )
+    if view.state is None:
+        return VRow(
+            Marker.TODO_REQUIRED,
+            "John AI",
+            "not running, never started",
+            ("`john run`",),
+            area="runtime",
+            code="never_started",
+        )
+    seen = ""
+    if view.updated_at is not None:
+        seen = ", last seen " + _last_seen(view.updated_at, i.now, compact)
+    return VRow(
+        Marker.TODO_REQUIRED,
+        "John AI",
+        "not running" + seen,
+        ("`john run`  (keep that window open)",),
+        fix_compact=("`john run`",),
+        area="runtime",
+        code="not_running",
+    )
+
+
+def _last_seen(at: datetime, now: datetime, compact: bool) -> str:
+    when = fmt_when(at, now)
+    if when.startswith("today "):
+        return when.removeprefix("today ") + ("" if compact else " today")
+    return when
+
+
+def _model_rows(i: StatusInputs, compact: bool) -> list[VRow]:
+    rows: list[VRow] = []
+    probe = i.ollama
+    create = f"`ollama create {i.agent_model} -f models/Modelfile`"
+    if probe is None:
+        rows.append(VRow(Marker.SKIPPED, "Ollama", "not checked here", kind="info", area="model"))
+    elif not probe.reachable:
+        rows.append(
+            VRow(
+                Marker.FAILED,
+                "Ollama",
+                f"not reachable at {i.ollama_url}",
+                ("Start the Ollama app, then run `john status`",),
+                area="model",
+                code="ollama_unreachable",
+            )
+        )
+    elif not probe.model_installed:
+        rows.append(
+            VRow(
+                Marker.FAILED,
+                i.agent_model,
+                "not installed",
+                (f"`ollama pull {BASE_MODEL}`", create),
+                area="model",
+                code="model_missing",
+            )
+        )
+    elif probe.loaded and probe.loaded_context not in (None, i.num_ctx):
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                i.agent_model,
+                f"context is {probe.loaded_context}, John AI needs {i.num_ctx}",
+                (create,),
+                area="model",
+                code="wrong_context",
+            )
+        )
+    elif probe.loaded:
+        rows.append(
+            VRow(
+                Marker.DONE,
+                i.agent_model,
+                f"loaded, context {probe.loaded_context or i.num_ctx}",
+                area="model",
+                code="loaded",
+            )
+        )
+    else:
+        rows.append(
+            VRow(
+                Marker.DONE,
+                i.agent_model,
+                "installed, loads when needed",
+                area="model",
+                code="installed",
+            )
+        )
+    if i.search_degraded:
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                "Search",
+                "finds your words only (meaning needs the model)",
+                ("`ollama pull nomic-embed-text`",),
+                detail_compact="finds your words only",
+                area="model",
+                code="search_degraded",
+            )
+        )
+    elif i.hybrid_search:
+        rows.append(VRow(Marker.DONE, "Search", "finds your words and their meaning", area="model"))
+    else:
+        rows.append(VRow(Marker.DONE, "Search", "finds your words", area="model"))
+    return rows
+
+
+_SERVICE = {"gmail": "Google", "google_calendar": "Google"}
+
+
+def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> VRow:
+    service = _SERVICE.get(source.provider, name)
+    verbose = f"{source.connection_id}, generation {source.generation}"
+    area = f"source:{source.provider}"
+    if source.state in {"revoked", "forgotten"}:
+        return VRow(
+            Marker.FAILED,
+            name,
+            "disconnected",
+            ("`john onboard google`",),
+            verbose,
+            area=area,
+            code="disconnected",
+        )
+    if source.state == "paused":
+        alias = voice.command_argument_hint(name)
+        return VRow(
+            Marker.SKIPPED,
+            name,
+            "paused",
+            (f"`john resume {alias}`",),
+            verbose,
+            kind="info",
+            area=area,
+            code="paused",
+        )
+    tries = f" ({source.sync_failures} tries in a row)"
+    if source.sync_failures and source.last_failure == "permission_denied":
+        return VRow(
+            Marker.FAILED,
+            name,
+            f"{service} no longer accepts the saved sign-in",
+            ("`john onboard google`",),
+            verbose,
+            area=area,
+            code="sign_in_rejected",
+        )
+    if source.sync_failures and source.last_failure in {"rate_limited", "source_unavailable"}:
+        limited = source.last_failure == "rate_limited"
+        detail = f"{service} is limiting requests" if limited else f"John AI cannot reach {service}"
+        retry = (
+            "Nothing to do: John AI retries."
+            if compact
+            else "Nothing to do: John AI retries on its own."
+        )
+        return VRow(
+            Marker.ATTENTION,
+            name,
+            detail + ("" if compact else tries),
+            (retry,),
+            verbose,
+            detail_compact=detail,
+            area=area,
+            code=str(source.last_failure),
+        )
+    if source.sync_failures:
+        return VRow(
+            Marker.ATTENTION,
+            name,
+            f"John AI could not read it{tries}",
+            ("`john logs`",),
+            verbose,
+            area=area,
+            code="sync_failing",
+        )
+    if source.quarantined and source.oldest_gap_at is not None:
+        return VRow(
+            Marker.ATTENTION,
+            name,
+            f"{plural(source.quarantined, 'unreadable item')}, the oldest from "
+            f"{fmt_ago(source.oldest_gap_at, now)}".replace(" ago", " ago"),
+            ("`john logs`",),
+            verbose,
+            area=area,
+            code="unreadable_items",
+        )
+    if source.last_published_at is None:
+        return VRow(
+            Marker.SKIPPED,
+            name,
+            "waiting for the first read",
+            verbose=verbose,
+            kind="info",
+            area=area,
+            code="waiting",
+        )
+    return VRow(
+        Marker.DONE,
+        name,
+        f"last read {fmt_ago(source.last_published_at, now)}",
+        verbose=verbose,
+        area=area,
+        code="ok",
+    )
+
+
+def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
+    info = i.telegram
+    if info is None or not info.configured:
+        return VRow(
+            Marker.TODO_REQUIRED,
+            "Telegram",
+            "not set up",
+            ("`john onboard telegram`",),
+            area="telegram",
+            code="not_set_up",
+        )
+    bot = f"@{info.bot_username}" if info.bot_username else "Your bot"
+    if info.token_rejected:
+        return VRow(
+            Marker.FAILED,
+            bot,
+            "Telegram no longer accepts the saved token",
+            ("`john onboard telegram`",),
+            area="telegram",
+            code="token_rejected",
+        )
+    if info.conflict:
+        return VRow(
+            Marker.FAILED,
+            bot,
+            "another program is polling this bot",
+            ("Stop the other program (another John AI window, a script or a second computer).",),
+            area="telegram",
+            code="poll_conflict",
+        )
+    if info.user_id is None:
+        return VRow(
+            Marker.ATTENTION,
+            bot,
+            "not paired yet",
+            ("`john onboard telegram`",),
+            area="telegram",
+            code="not_paired",
+        )
+    poll = ""
+    if info.last_poll_at is not None:
+        poll = f", last poll {fmt_ago(info.last_poll_at, i.now)}"
+    return VRow(
+        Marker.DONE, bot, f"paired with {mask(info.user_id)}{poll}", area="telegram", code="ok"
+    )
+
+
+def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
+    rows = [VRow(Marker.DONE, "Open", str(i.open_tasks), kind="info", area="tasks")]
+    if i.proposed_tasks:
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                "Proposed tasks",
+                f"{i.proposed_tasks} waiting for your decision",
+                ("`john tasks`",),
+                kind="decision",
+                area="tasks",
+                code="proposed_waiting",
+            )
+        )
+    else:
+        rows.append(VRow(Marker.DONE, "Proposed tasks", "none waiting", kind="info", area="tasks"))
+    if i.unconfirmed:
+        where = (
+            f"`john why {i.unconfirmed_obligation}`" if i.unconfirmed_obligation else "`john tasks`"
+        )
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                "Approvals",
+                f"{i.unconfirmed} sent but never confirmed (John AI will not retry)",
+                (f"Check the result yourself, then run {where}",),
+                detail_compact=f"{i.unconfirmed} sent, never confirmed",
+                fix_compact=(f"Check it yourself: {where}",),
+                area="actions",
+                code="unconfirmed",
+            )
+        )
+    if i.approvals_waiting:
+        expired = f" ({i.approvals_expired} {EXPIRY_NOTE})" if i.approvals_expired else ""
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                "Approvals",
+                f"{i.approvals_waiting} waiting for you{expired}",
+                ("`john inbox`",),
+                kind="decision",
+                area="actions",
+                code="approval_waiting",
+            )
+        )
+    elif not i.unconfirmed:
+        expired = f", {i.approvals_expired} {EXPIRY_NOTE}" if i.approvals_expired else ""
+        rows.append(
+            VRow(Marker.DONE, "Approvals", "none waiting" + expired, kind="info", area="actions")
+        )
+    return rows
+
+
+def _masked(user_id: int) -> str:
+    """The default mask: never the digits, in any caller that forgets to pass one."""
+    return mask_id(user_id, UNICODE)
+
+
+def build_status_view(
+    i: StatusInputs, *, compact: bool = False, mask: Callable[[int], str] = _masked
+) -> StatusView:
+    """The five fixed blocks (Runtime, Model, Sources, Telegram, Tasks) and the verdict. The
+    blocks never reorder; a problem is found by its marker and by the verdict."""
+    shown = [s for s in i.sources if s.provider != "telegram"]
+    names = voice.number_duplicates([voice.source_name(s.provider) for s in shown])
+    sources = [_source_row(s, i.now, compact, n) for s, n in zip(shown, names, strict=True)]
+    if not sources:
+        sources = [
+            VRow(
+                Marker.TODO_OPTIONAL,
+                "Google",
+                "Gmail and Google Calendar not connected (optional)",
+                ("`john onboard google`",),
+                kind="info",
+                area="sources",
+                code="none",
+            )
+        ]
+    blocks = (
+        ("Runtime", (_runtime_row(i, compact),)),
+        ("Model", tuple(_model_rows(i, compact))),
+        ("Sources", tuple(sources)),
+        ("Telegram", (_telegram_row(i, mask),)),
+        ("Tasks", tuple(_task_rows(i, compact))),
+    )
+    rows = [row for _, group in blocks for row in group]
+    problems = tuple(r for r in rows if r.is_problem)
+    decisions = tuple(r for r in rows if r.is_decision)
+    fixes = [line for row in (*problems, *decisions) for line in row.fix if line.startswith("`")]
+    first = next((command_of(line) for line in fixes), None) or next(
+        (command_of(line) for r in problems for line in r.fix), None
+    )
+    if problems:
+        verdict: Literal["all_good", "healthy", "attention"] = "attention"
+    elif decisions:
+        verdict = "healthy"
+    else:
+        verdict = "all_good"
+    return StatusView(
+        mode=i.mode,
+        owner=i.owner,
+        blocks=blocks,
+        problems=problems,
+        decisions=decisions,
+        first_fix=first,
+        runtime_state="running" if i.runtime.running else "stopped",
+        last_tick=i.runtime.updated_at,
+        tasks={
+            "open": i.open_tasks,
+            "proposed": i.proposed_tasks,
+            "approvals": i.approvals_waiting,
+            "unconfirmed": i.unconfirmed,
+        },
+        env_path=i.env_path,
+        db_path=i.db_path,
+        verdict=verdict,
+    )
+
+
+_BACKTICKED = re.compile(r"`([^`]+)`")
+
+
+def command_of(line: str) -> str | None:
+    match = _BACKTICKED.search(line)
+    return match.group(1) if match else None
+
+
+def plain_fix(line: str) -> str:
+    return line.replace("`", "")
+
+
+_COMMAND_WORDS = ("ollama ", "john ", "pa ", "uv ")
+
+
+def fix_to_json(line: str) -> dict[str, str | None]:
+    """A fix line as data for a script: the command to run and the words around it, so nobody
+    has to pull a command out of a sentence. A line that is only a command has no note."""
+    command = command_of(line)
+    if command is None:
+        plain = plain_fix(line).strip()
+        if plain.startswith(_COMMAND_WORDS):
+            return {"command": plain, "note": None}
+        return {"command": None, "note": plain or None}
+    rest = _BACKTICKED.sub("", line, count=1)
+    note = " ".join(rest.split()).strip()
+    if note.startswith("(") and note.endswith(")"):
+        note = note[1:-1]
+    return {"command": command, "note": note or None}
+
+
+def doctor_to_json(checks: Sequence[Check]) -> dict[str, object]:
+    """`john doctor --json`: the checks of `checks_to_json`, with each fix split into command and
+    note (`fix_to_json`)."""
+    document = checks_to_json(list(checks))
+    for entry, check in zip(document["checks"], checks, strict=True):  # type: ignore[arg-type]  # a list of dicts
+        lines = [] if check.fix is None else check.fix.split("\n")
+        entry["fix"] = [fix_to_json(line) for line in lines]  # type: ignore[index]  # same dicts
+    return document
+
+
+def status_to_json(view: StatusView) -> dict[str, object]:
+    """`john status --json` (schema 1): states, counts and fix commands, no content."""
+
+    def entry(row: VRow) -> dict[str, object]:
+        return {
+            "area": row.area,
+            "code": row.code,
+            "fix": [fix_to_json(line) for line in row.fix],
+        }
+
+    return {
+        "schema": 1,
+        "mode": view.mode,
+        "owner": view.owner,
+        "verdict": {"all_good": "ok", "healthy": "decisions", "attention": "attention"}[
+            view.verdict
+        ],
+        "attention": view.attention,
+        "runtime": {
+            "state": view.runtime_state,
+            "last_tick": None
+            if view.last_tick is None
+            else view.last_tick.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+        "problems": [entry(r) for r in view.problems],
+        "decisions": [entry(r) for r in view.decisions],
+        "tasks": view.tasks,
+    }
+
+
+# --- gathering --------------------------------------------------------------------------------
+
+
+def probe_ollama(
+    settings: Settings, *, transport: httpx.BaseTransport | None = None
+) -> OllamaProbe:
+    """Ask the loopback Ollama three read-only questions with a 2 s timeout. A non-loopback
+    address is not contacted at all (the doctor reports it)."""
+    if check_ollama_host(settings).status is Status.FAIL:
+        return OllamaProbe(reachable=False)
+    try:
+        with httpx.Client(
+            base_url=settings.ollama_url, timeout=OLLAMA_PROBE_TIMEOUT_S, transport=transport
+        ) as client:
+            version = client.get("/api/version").raise_for_status().json().get("version")
+            shown = client.post("/api/show", json={"model": settings.agent_model})
+            if shown.status_code == 404:
+                return OllamaProbe(reachable=True, version=str(version))
+            shown.raise_for_status()
+            running = client.get("/api/ps").raise_for_status().json().get("models", [])
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return OllamaProbe(reachable=False)
+    entry = next((m for m in running if m.get("name") == settings.agent_model), None)
+    context = entry.get("context_length") if entry else None
+    return OllamaProbe(
+        reachable=True,
+        model_installed=True,
+        loaded=entry is not None,
+        loaded_context=context if isinstance(context, int) else None,
+        version=None if version is None else str(version),
+    )
+
+
+def gather_telegram_info(
+    data_dir: Path, secrets: SecretStore | None, health_lines: Sequence[str]
+) -> TelegramInfo:
+    """Is a token stored, who is paired, when did the bot last poll. Never the token itself."""
+    files = TelegramFiles(data_dir)
+    configured, user_id = False, None
+    if secrets is not None:
+        try:
+            configured = secrets.get(TOKEN_KEY) is not None
+            binding = load_binding(secrets)
+            user_id = None if binding is None else binding.user_id
+        except PaError:
+            configured = False
+    polled = files.read_last_poll()
+    last_poll: datetime | None = None
+    if polled and polled != "unknown":
+        try:
+            last_poll = datetime.fromisoformat(polled)
+        except ValueError:
+            last_poll = None
+    channel = next((line for line in health_lines if line.startswith("owner_channel:")), "")
+    return TelegramInfo(
+        configured=configured,
+        bot_username=files.read_bot_username(),
+        user_id=user_id,
+        last_poll_at=last_poll,
+        token_rejected="stopped: permission_denied" in channel,
+        conflict="409 conflict" in channel,
+    )
+
+
+def gather_status_inputs(
+    settings: Settings,
+    store: Store,
+    ctx: TrustedContext,
+    now: datetime,
+    db_path: Path,
+    runtime: RuntimeView,
+    *,
+    ollama: OllamaProbe | None,
+    telegram: TelegramInfo | None,
+    env_path: Path | None = None,
+    heartbeat: bool = False,
+) -> StatusInputs:
+    snapshot: StatusSnapshot = read_status(store, ctx, now)
+    obligations = [o for o in ObligationService(store).list_obligations(ctx) if is_open(o.state)]
+    providers: dict[str, str] = {}
+    with store.db.reader() as conn:
+        for row in conn.execute(
+            "SELECT connection_id, provider FROM connections WHERE owner_id = ?", (ctx.owner_id,)
+        ):
+            providers[row["connection_id"]] = row["provider"]
+        unconfirmed = conn.execute(
+            "SELECT obligation_id FROM actions WHERE owner_id = ? AND state = ?"
+            " ORDER BY updated_at, action_id",
+            (ctx.owner_id, ActionState.UNKNOWN.value),
+        ).fetchall()
+    health = runtime.lines
+    return StatusInputs(
+        mode=settings.mode.value,
+        owner=ctx.owner_id,
+        now=now,
+        db_path=str(db_path),
+        runtime=runtime,
+        sources=tuple(
+            SourceInfo(
+                connection_id=c.connection_id,
+                provider=providers.get(c.connection_id, "source"),
+                state=c.state.value,
+                last_published_at=c.last_published_at,
+                quarantined=c.quarantined,
+                oldest_gap_at=c.oldest_gap_at,
+                sync_failures=c.sync_failures,
+                last_failure=None if c.last_failure is None else c.last_failure.value,
+                generation=c.generation,
+            )
+            for c in snapshot.connections
+        ),
+        open_tasks=sum(1 for o in obligations if o.state is not ObligationState.PROPOSED),
+        proposed_tasks=sum(1 for o in obligations if o.state is ObligationState.PROPOSED),
+        approvals_waiting=snapshot.awaiting_approval,
+        approvals_expired=snapshot.expired_approvals,
+        unconfirmed=len(unconfirmed),
+        unconfirmed_obligation=next(
+            (r["obligation_id"] for r in unconfirmed if r["obligation_id"]), None
+        ),
+        queued_jobs=snapshot.pending_jobs,
+        running_jobs=snapshot.leased_jobs,
+        ollama=ollama,
+        telegram=telegram,
+        agent_model=settings.agent_model,
+        num_ctx=settings.agent_num_ctx,
+        ollama_url=settings.ollama_url,
+        hybrid_search=settings.retrieval_profile is RetrievalProfile.HYBRID,
+        search_degraded=any(line.startswith("index_missing_personal:") for line in health),
+        env_path=None if env_path is None else str(env_path),
+        heartbeat=heartbeat,
+    )
+
+
+# --- the banner -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class BannerRow:
+    marker: Marker
+    text: str
+    extra: str = ""  # muted facts after the text
+    fix: str | None = None  # inline, after an arrow, copy
+
+
+@dataclass(frozen=True, slots=True)
+class BannerView:
+    mode: str
+    owner: str
+    rows: tuple[BannerRow, ...]
+    env_path: str | None
+
+
+def build_banner_view(i: StatusInputs) -> BannerView:
+    """Three rows from the database only (never Ollama or Telegram), so it appears at once."""
+    rows: list[BannerRow] = []
+    run = i.runtime
+    if run.running:
+        tick = "" if run.updated_at is None else f"last tick {fmt_ago(run.updated_at, i.now)}"
+        rows.append(BannerRow(Marker.DONE, "John AI is running", tick))
+    else:
+        rows.append(
+            BannerRow(
+                Marker.TODO_REQUIRED,
+                "John AI is not running",
+                "start it in another window: `john run`",
+            )
+        )
+    if i.open_tasks:
+        extra = (
+            f"{plural(i.proposed_tasks, voice.PROPOSED + ' task')} to review"
+            if i.proposed_tasks
+            else ""
+        )
+        rows.append(BannerRow(Marker.DONE, plural(i.open_tasks, "open task"), extra))
+    else:
+        extra = (
+            f"{plural(i.proposed_tasks, voice.PROPOSED + ' task')} to review"
+            if i.proposed_tasks
+            else ""
+        )
+        rows.append(BannerRow(Marker.DONE, "no open tasks", extra))
+    if i.approvals_waiting:
+        rows.append(
+            BannerRow(
+                Marker.ATTENTION,
+                plural(i.approvals_waiting, "approval") + " waiting",
+                fix="`/inbox`",
+            )
+        )
+    if i.unconfirmed:
+        rows.append(
+            BannerRow(
+                Marker.ATTENTION,
+                plural(i.unconfirmed, "action") + " sent, never confirmed",
+                fix="`/inbox`",
+            )
+        )
+    return BannerView(i.mode, i.owner, tuple(rows), i.env_path)
+
+
+# --- doctor -----------------------------------------------------------------------------------
+
+DOCTOR_NAMES = {
+    "python": "Python",
+    "time zone": "Time zones",
+    "sqlite": "SQLite",
+    "mode": "Mode",
+    "data dir": "Data folder",
+    "secret store": "Secret store",
+    "storage": "Disk encryption",
+    "ollama host": "Ollama address",
+    "ollama server": "Ollama",
+    "agent model": "Model",
+    "model num_ctx": "Context size",
+    "model capabilities": "Tool calling",
+    "loaded model": "Model loads",
+    "loaded context": "Context in memory",
+    "gpu placement": "GPU",
+    "resident models": "Other models",
+}
+DOCTOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("This computer", ("python", "time zone", "sqlite")),
+    ("Storage and secrets", ("data dir", "secret store", "storage")),
+    (
+        "Local model",
+        ("ollama host", "ollama server", "agent model", "model num_ctx", "model capabilities"),
+    ),
+    ("Model in memory", ("loaded model", "loaded context", "gpu placement", "resident models")),
+)
+_NOT_CHECKED_BECAUSE = (
+    ("ollama host", "the address is not local"),
+    ("ollama server", "Ollama is not reachable"),
+    ("agent model", "the model is missing"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DoctorRow:
+    status: Status
+    label: str
+    detail: str
+    fix: tuple[str, ...]
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class DoctorView:
+    groups: tuple[tuple[str, tuple[DoctorRow, ...]], ...]
+    problems: int
+    warnings: int
+    loaded: bool
+    mode: str
+
+
+def build_doctor_view(checks: Sequence[Check], *, load: bool, mode: str) -> DoctorView:
+    """The checks in four groups. A check that could not run because an earlier one failed shows
+    as skipped with the reason, never as a pass."""
+    by_name = {c.name: c for c in checks}
+    failed_early = next(
+        (reason for name, reason in _NOT_CHECKED_BECAUSE if _failed(by_name.get(name))), None
+    )
+    groups: list[tuple[str, tuple[DoctorRow, ...]]] = []
+    for title, names in DOCTOR_GROUPS:
+        if title == "Model in memory" and not load:
+            continue
+        rows: list[DoctorRow] = []
+        for name in names:
+            check = by_name.get(name)
+            if check is None:
+                if (
+                    name in {"loaded model", "loaded context", "gpu placement", "resident models"}
+                    and failed_early is None
+                ):
+                    continue
+                if failed_early is None:
+                    continue
+                rows.append(
+                    DoctorRow(
+                        Status.SKIP, DOCTOR_NAMES[name], f"not checked: {failed_early}", (), name
+                    )
+                )
+                continue
+            if check.status is Status.SKIP:
+                continue
+            rows.append(
+                DoctorRow(
+                    check.status,
+                    DOCTOR_NAMES.get(name, name.capitalize()),
+                    _doctor_detail(check),
+                    () if check.fix is None else tuple(check.fix.split("\n")),
+                    name,
+                )
+            )
+        if rows:
+            groups.append((title, tuple(rows)))
+    return DoctorView(
+        groups=tuple(groups),
+        problems=sum(c.status is Status.FAIL for c in checks),
+        warnings=sum(c.status is Status.WARN for c in checks),
+        loaded=load,
+        mode=mode,
+    )
+
+
+def _failed(check: Check | None) -> bool:
+    return check is not None and check.status is Status.FAIL
+
+
+def _doctor_detail(check: Check) -> str:
+    """The check's own detail with the first letter capitalised for a failure, as in the spec
+    ("Not verified for the data folder")."""
+    detail = safe_text(check.detail)
+    if check.name == "ollama server" and detail.startswith("not reachable at"):
+        return "The Ollama app is not running."  # not "[Errno 111] Connection refused"
+    prefix = f"{check.name}: "
+    if detail.lower().startswith(prefix):  # the row's label already says it
+        detail = detail[len(prefix) :]
+        detail = detail[:1].upper() + detail[1:]
+    return detail
+
+
+# --- logs -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class LogEntry:
+    at: datetime
+    area: str
+    marker: Marker
+    phrase: str
+    ref: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class LogsView:
+    entries: tuple[LogEntry, ...]
+    total: int
+    lines: int
+
+
+def build_logs_view(entries: Sequence[LogEntry], lines: int) -> LogsView:
+    """The last `lines` entries (1 to 200), oldest first, newest last."""
+    lines = max(1, min(lines, 200))
+    ordered = sorted(entries, key=lambda e: (e.at, e.area, e.ref))
+    return LogsView(entries=tuple(ordered[-lines:]), total=len(ordered), lines=lines)
+
+
+# The log file's area codes, in words the owner reads: a "job" is a message being checked.
+LOG_AREA_LABELS = {"job": "check"}
+
+
+def activity_entries(records: Sequence[ActivityRecord]) -> list[LogEntry]:
+    """Log-file records as entries. The phrase comes from the closed table; a record whose
+    (area, code) is not in it is dropped, so no unknown text reaches the screen."""
+    out: list[LogEntry] = []
+    for record in records:
+        spec = voice.ACTIVITY_PHRASES.get((record.area, record.code))
+        if spec is None:
+            continue
+        marker, template = spec
+        source = voice.source_name(record.source) if record.source else "A source"
+        count = record.count or 0
+        phrase = template.format(src=source, n=count).replace("1 new items", "1 new item")
+        ref = "" if record.area == "job" else record.ref or ""  # a work item has no owner name
+        out.append(
+            LogEntry(record.at, LOG_AREA_LABELS.get(record.area, record.area), marker, phrase, ref)
+        )
+    return out
+
+
+def gather_log_entries(
+    store: Store, ctx: TrustedContext, data_dir: Path, now: datetime
+) -> list[LogEntry]:
+    """The log file plus action, task and job states of the last week, merged without repeats."""
+    entries = activity_entries(read_activity(log_path(data_dir)))
+    entries += db_log_entries(store, ctx, now - timedelta(days=7))
+    seen: set[tuple[str, str, str]] = set()
+    unique: list[LogEntry] = []
+    for entry in sorted(entries, key=lambda e: e.at):
+        key = (entry.area, entry.ref, entry.phrase)
+        if entry.ref and key in seen:
+            continue
+        seen.add(key)
+        unique.append(entry)
+    return unique
+
+
+def log_time(entry: LogEntry) -> str:
+    return fmt_clock_time(entry.at)
+
+
+def db_log_entries(store: Store, ctx: TrustedContext, since: datetime) -> list[LogEntry]:
+    """Action, task and job states from the database as log entries, with IDs only. The phrase
+    comes from a closed table keyed by the state; no text from any row is used."""
+    entries: list[LogEntry] = []
+    with store.db.reader() as conn:
+        actions = conn.execute(
+            "SELECT action_id, state, updated_at FROM actions WHERE owner_id = ?"
+            " AND updated_at >= ? AND redacted = 0 ORDER BY updated_at",
+            (ctx.owner_id, to_text(since)),
+        ).fetchall()
+        tasks = conn.execute(
+            "SELECT obligation_id, state, created_at FROM obligations WHERE owner_id = ?"
+            " AND created_at >= ? ORDER BY created_at",
+            (ctx.owner_id, to_text(since)),
+        ).fetchall()
+        jobs = conn.execute(
+            "SELECT job_id, state, run_at FROM jobs WHERE owner_id = ? AND state IN (?, ?)"
+            " AND run_at >= ? ORDER BY run_at",
+            (ctx.owner_id, "succeeded", "failed", to_text(since)),
+        ).fetchall()
+    for row in actions:
+        marker, phrase = voice.ACTION_LOG.get(row["state"], (None, None))
+        if marker is not None and phrase is not None:
+            entries.append(
+                LogEntry(from_text(row["updated_at"]), "action", marker, phrase, row["action_id"])
+            )
+    for row in tasks:
+        marker, phrase = voice.TASK_LOG.get(row["state"], (Marker.DONE, "task created"))
+        entries.append(
+            LogEntry(from_text(row["created_at"]), "task", marker, phrase, row["obligation_id"])
+        )
+    for row in jobs:
+        marker, phrase = voice.JOB_LOG[row["state"]]
+        entries.append(LogEntry(from_text(row["run_at"]), "check", marker, phrase, ""))
+    return entries
+
+
+# --- onboarding sections (john onboard --non-interactive) ---------------------------------------
+
+
+class SectionLike(Protocol):
+    """D3.18's `SectionStatus`, as far as this package needs it."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def done(self) -> bool: ...
+    @property
+    def detail(self) -> str: ...
+    @property
+    def next_action(self) -> str | None: ...
+    @property
+    def required(self) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SectionRow:
+    name: str
+    title: str
+    done: bool
+    required: bool
+    detail: str
+    fix: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SectionsView:
+    rows: tuple[SectionRow, ...]
+    missing_required: int
+    first_required: str | None  # the command of the first missing required section
+
+
+_KEYBOARD = {"telegram": "  (needs you at the keyboard)", "google": "  (needs you at the keyboard)"}
+
+
+def build_sections_view(statuses: Sequence[SectionLike]) -> SectionsView:
+    rows: list[SectionRow] = []
+    for status in statuses:
+        if status.name == "next":
+            continue
+        title = voice.STEP_TITLES.get(status.name, status.name.capitalize())
+        fix: tuple[str, ...] = ()
+        if not status.done:
+            fix = (f"`john onboard {status.name}`{_KEYBOARD.get(status.name, '')}",)
+            if status.name == "model":
+                fix = (
+                    "Start the Ollama app, then run `john onboard model`"
+                    if "reach" in status.detail or "running" in status.detail
+                    else f"`john onboard {status.name}`",
+                )
+        rows.append(
+            SectionRow(
+                status.name,
+                title,
+                status.done,
+                status.required,
+                safe_text(status.detail),
+                fix,
+            )
+        )
+    missing = [r for r in rows if not r.done and r.required]
+    return SectionsView(
+        rows=tuple(rows),
+        missing_required=len(missing),
+        first_required=None if not missing else f"onboard {missing[0].name}",
+    )
+
+
+def sections_to_json(view: SectionsView) -> dict[str, object]:
+    return {
+        "schema": 1,
+        "complete": view.missing_required == 0,
+        "missing_required": view.missing_required,
+        "sections": [
+            {
+                "name": r.name,
+                "done": r.done,
+                "required": r.required,
+                "detail": r.detail,
+                "fix": [plain_fix(line).strip() for line in r.fix],
+            }
+            for r in view.rows
+        ],
+    }
+
+
+# --- helpers shared by screens -----------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Resolved:
+    """Result of resolving what the owner typed to one ID."""
+
+    full: str | None
+    candidates: tuple[str, ...] = ()
+    label: str = ""
+    reason: Literal["ok", "none", "ambiguous", "too_short"] = "ok"
+
+
+def resolve_prefix(typed: str, ids: Sequence[str]) -> Resolved:
+    """A full ID, a short ID (`obl_3f2a9c`) or any unique prefix of at least four characters
+    after the type prefix resolves to one full ID. Ambiguity is reported, never guessed."""
+    typed = typed.strip()
+    if typed in ids:
+        return Resolved(typed)
+    prefix, separator, rest = typed.partition("_")
+    if not separator:
+        prefix, rest = "", typed
+    if len(rest) < MIN_PREFIX:
+        return Resolved(None, reason="too_short")
+    matches = [
+        full
+        for full in ids
+        if (not prefix or full.startswith(prefix + "_"))
+        and (full.partition("_")[2] or full).lower().startswith(rest.lower())
+    ]
+    if len(matches) == 1:
+        return Resolved(matches[0])
+    if not matches:
+        return Resolved(None, reason="none")
+    return Resolved(None, tuple(matches), reason="ambiguous")

@@ -1,0 +1,678 @@
+"""The screens: every `draw_*` takes a `Ui` and a view and prints; none reads a service.
+
+They follow `docs/delivery/john-cli-design.md` section 4. A screen leads with state, then detail,
+and ends in the next action or an explicit "nothing to do". Problem rows are followed by a fix
+line. Wording that differs from the mock-ups is listed in the slice report.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from rich.text import Text
+
+from pa.cli import voice
+from pa.cli.render import (
+    Column,
+    Marker,
+    Row,
+    Ui,
+    fmt_in,
+    fmt_when,
+    plural,
+    short_id,
+    shorten_path,
+    t,
+)
+from pa.cli.theme import ASCII, UNICODE, Role
+from pa.cli.views import (
+    BannerView,
+    DoctorView,
+    InboxView,
+    LogEntry,
+    LogsView,
+    SectionsView,
+    StatusView,
+    TasksView,
+    VRow,
+    WhyView,
+    command_of,
+    log_time,
+    task_due_text,
+)
+from pa.ops.doctor import Status
+
+_MASKED = re.escape(UNICODE.mask) + "|" + re.escape(ASCII.mask)
+_TOKEN = re.compile(rf"(@\w{{3,}}|(?:{_MASKED}){{5}}\d*)")
+_ID = re.compile(r"\b(?:obl|act|con|job|evt|ent|fct|run)_[A-Za-z0-9_]+")
+MAX_WORD = 30
+
+
+def mode_label(mode: str) -> str:
+    return "demo mode" if mode == "fixture" else f"{mode} mode"
+
+
+def with_ids(ui: Ui, text: str, taken: Sequence[str] = ()) -> Text:
+    """A sentence in which every long ID is shown short and in the `id` style."""
+    out = Text()
+    last = 0
+    for match in _ID.finditer(text):
+        out.append_text(t(text[last : match.start()]))
+        out.append_text(t((short_id(match.group(), taken), Role.ID)))
+        last = match.end()
+    out.append_text(t(text[last:]))
+    return out
+
+
+def styled_detail(text: str) -> Text:
+    """A row's detail with bot names and masked accounts in the `id` style."""
+    out = Text()
+    for index, piece in enumerate(_TOKEN.split(text)):
+        if piece:
+            out.append_text(t((piece, Role.ID)) if index % 2 else t(piece))
+    return out
+
+
+def _row_from(ui: Ui, row: VRow) -> Row:
+    compact = ui.profile.compact
+    fix = row.fix_compact if compact and row.fix_compact is not None else row.fix
+    detail = row.detail_compact if compact and row.detail_compact is not None else row.detail
+    return Row(
+        row.marker,
+        row.label,
+        styled_detail(detail),
+        tuple(ui.fix_copy(line) for line in fix),
+        row.verbose,
+    )
+
+
+def _label_cell(label: str) -> Text:
+    """Bot names, like IDs, are copyable tokens: drawn in the `id` style."""
+    return t((label, Role.ID)) if label.startswith("@") else t(label)
+
+
+# --- the session ------------------------------------------------------------------------------
+
+
+def draw_demo_block(ui: Ui, env_path: str | None) -> None:
+    ui.note(
+        Marker.ATTENTION,
+        ("Demo mode.", Role.BOLD),
+        " John AI uses synthetic data and none of your accounts.",
+    )
+    where = env_path or ".env"
+    ui.fix(ui.fix_copy(f"To use your own accounts, set `PA_MODE=personal` in {where}"), indent=2)
+
+
+def draw_banner(ui: Ui, view: BannerView, *, tab_hint: bool) -> None:
+    demo = view.mode == "fixture"
+    ui.title(
+        "John AI", (mode_label(view.mode), Role.WARN) if demo else mode_label(view.mode), view.owner
+    )
+    ui.blank()
+    width = max(len(row.text) for row in view.rows) + 2
+    for row in view.rows:
+        line = t(ui.marker(row.marker), " ", row.text)
+        if row.extra:
+            line = t(line, " " * (width - len(row.text)), _muted_copy(ui, row.extra))
+        elif row.fix:
+            line = t(line, " " * (width - len(row.text)))
+        if row.fix:
+            line = t(line, (ui.glyphs.fix, Role.MUTED), " ", ui.copy_line(row.fix))
+        ui.line(line, hang=2)
+    ui.blank()
+    hint = "Type `/help` for commands, `/quit` to leave."
+    if tab_hint:
+        hint += " Tab completes commands and IDs."
+    ui.line(ui.copy_line(hint))
+
+
+def _muted_copy(ui: Ui, text: str) -> Text:
+    """Muted facts; a backticked command inside keeps its command style."""
+    out = Text()
+    for index, piece in enumerate(ui.program(text).split("`")):
+        if piece:
+            out.append_text(t((piece, Role.CMD if index % 2 else Role.MUTED)))
+    return out
+
+
+def draw_help(ui: Ui, topic: str | None = None) -> None:
+    if topic is not None:
+        spec = voice.spec_for(topic.lstrip("/").lower())
+        if spec is None:
+            draw_unknown_command(ui, topic.lstrip("/"))
+            return
+        usage = f"/{spec.name}" + (f" {spec.arg}" if spec.arg else "")
+        ui.heading(usage)
+        ui.para(spec.summary + ".", indent=2)
+        if spec.detail:
+            ui.para(spec.detail, indent=2)
+        return
+    column = max(len(f"/{s.name}" + (f" {s.arg}" if s.arg else "")) for s in voice.COMMANDS) + 2
+    for group in voice.GROUPS:
+        ui.heading(group)
+        for spec in voice.COMMANDS:
+            if spec.group != group:
+                continue
+            name = t(("/" + spec.name, Role.CMD))
+            if spec.arg:
+                name = t(name, " ", (spec.arg, Role.MUTED))
+            pad = " " * (column - len(f"/{spec.name}" + (f" {spec.arg}" if spec.arg else "")))
+            summary = spec.short if ui.profile.compact and spec.short else spec.summary
+            ui.line(name, pad, summary, indent=2, hang=2 + column)
+
+
+def draw_unknown_command(ui: Ui, word: str, suggestion: str | None = None) -> None:
+    typed = word[:MAX_WORD]
+    if suggestion:
+        ui.note(
+            Marker.ATTENTION,
+            "Unknown command ",
+            (f"/{typed}", Role.CMD),
+            ". Did you mean ",
+            (f"/{suggestion}", Role.CMD),
+            "?",
+        )
+    else:
+        ui.note(
+            Marker.ATTENTION,
+            "Unknown command ",
+            (f"/{typed}", Role.CMD),
+            ". ",
+            ("/help", Role.CMD),
+            " lists the commands.",
+        )
+
+
+def draw_ambiguous_command(ui: Ui, word: str, options: Sequence[str]) -> None:
+    names = ", ".join(f"/{o}" for o in options)
+    ui.note(Marker.ATTENTION, f"/{word[:MAX_WORD]} could be any of: {names}. Type more letters.")
+
+
+def draw_free_text(ui: Ui) -> None:
+    ui.note(
+        Marker.SKIPPED,
+        "John AI can answer questions once Telegram is set up. Until then it runs commands: ",
+        ("/help", Role.CMD),
+        " lists them.",
+    )
+    ui.fix(ui.fix_copy("`john onboard telegram`"), indent=2)
+
+
+def draw_reply(ui: Ui, reply: voice.Reply, taken: Sequence[str] = ()) -> None:
+    """A reworded command reply: one marker line, then its fix at indent 2."""
+    ui.line(ui.marker(reply.marker), " ", with_ids(ui, reply.text, taken), hang=2)
+    if reply.fix:
+        ui.fix(ui.fix_copy(reply.fix), indent=2)
+    if ui.verbose and reply.category:
+        ui.para(f"(category: {reply.category})", indent=2, muted=True)
+
+
+def _state_cell(state: str) -> Text:
+    word = voice.TASK_STATE_WORDS.get(state, state)
+    return t((word, Role.WARN)) if state in voice.TASK_STATE_WARN else t(word)
+
+
+def draw_tasks(ui: Ui, view: TasksView) -> None:
+    now = view.now
+    ids = [task.obligation_id for task in (*view.open, *view.proposed)]
+    if not view.open and not view.proposed:
+        ui.line("No open tasks yet. John AI adds one when it notices something you need to do.")
+        return
+    shown = {full: short_id(full, ids) for full in ids}
+    title = "hidden" if view.titles_hidden else None
+    if view.open:
+        ui.heading("Your tasks", len(view.open) + view.more_open)
+        _task_list(ui, view.open, shown, now, with_state=True, hidden=title)
+        if view.more_open:
+            ui.line(
+                ui.copy_line(f"+{view.more_open} more. `john tasks --all` lists every task."),
+                indent=2,
+            )
+    else:
+        ui.line("No open tasks yet.")
+    if view.proposed:
+        ui.blank()
+        ui.heading(voice.PROPOSED_HEADING, len(view.proposed) + view.more_proposed)
+        _task_list(ui, view.proposed, shown, now, with_state=False, hidden=title)
+        if view.more_proposed:
+            ui.line(
+                ui.copy_line(f"+{view.more_proposed} more. `john tasks --all` lists every task."),
+                indent=2,
+            )
+        first = shown[view.proposed[0].obligation_id]
+        ui.blank()
+        if ui.profile.compact:
+            ui.line(
+                ui.copy_line(f"`/accept {first}` keeps it, `/dismiss {first}` drops it."), indent=2
+            )
+        else:
+            ui.line(
+                ui.copy_line(f"Keep it with `/accept {first}` or drop it with `/dismiss {first}`."),
+                indent=2,
+            )
+    if view.titles_hidden:
+        ui.blank()
+        ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
+
+
+def _task_list(
+    ui: Ui,
+    tasks: Sequence[object],
+    shown: dict[str, str],
+    now: datetime,
+    *,
+    with_state: bool,
+    hidden: str | None,
+) -> None:
+    from pa.cli.views import TaskItem
+
+    items = [task for task in tasks if isinstance(task, TaskItem)]
+    if ui.profile.compact:
+        word_width = max(
+            (len(voice.TASK_STATE_WORDS.get(i.state, i.state)) for i in items), default=0
+        )
+        for item in items:
+            head = t((shown[item.obligation_id], Role.ID))
+            if with_state:
+                word = voice.TASK_STATE_WORDS.get(item.state, item.state)
+                head = t(head, "  ", _state_cell(item.state), " " * (word_width - len(word)))
+            head = t(head, "  ", task_due_text(item, now))
+            body = t((hidden, Role.MUTED)) if hidden else t(item.title)
+            ui.stacked(head, body)
+        return
+    columns = [Column("ID")]
+    if with_state:
+        columns.append(Column("State"))
+    columns += [Column("Due"), Column("Task", flex=True)]
+    rows: list[list[Text | str]] = []
+    for item in items:
+        row: list[Text | str] = [t((shown[item.obligation_id], Role.ID))]
+        if with_state:
+            row.append(_state_cell(item.state))
+        row.append(task_due_text(item, now))
+        row.append(t((hidden, Role.MUTED)) if hidden else t(item.title))
+        rows.append(row)
+    ui.table(columns, rows)
+
+
+def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
+    ui.line(
+        t(("Task", Role.ACCENT), " ", (view.obligation_id, Role.ID), "  ", _state_cell(view.state)),
+        hang=2,
+    )
+    hidden = t(("hidden", Role.MUTED))
+    evidence = plural(view.evidence_count, "message")
+    if view.first_seen is not None:
+        evidence += f", first seen {fmt_when(view.first_seen, now)}"
+    waiting: Text = t("nothing")
+    if view.waiting_on:
+        awaiting = all(state == "awaiting_approval" for _, state in view.waiting_on)
+        parts = [
+            t((aid, Role.ID))
+            if state == "awaiting_approval"
+            else t((aid, Role.ID), f" ({voice.ACTION_PHRASES.get(state, state)})")
+            for aid, state in view.waiting_on
+        ]
+        noun = plural(len(parts), "approval" if awaiting else "action")
+        waiting = t(noun)
+        for part in parts:
+            waiting = t(waiting, ", ", part)
+    rows: list[tuple[str, Text]] = [
+        ("Title", hidden if view.titles_hidden else t(view.title)),
+        ("Due", t(view.due_text)),
+        ("Evidence", t(evidence)),
+        ("Next step", hidden if view.titles_hidden else t(view.next_step or "none")),
+        ("Waiting on", waiting),
+    ]
+    column = max(len(label) for label, _ in rows) + 1
+    for label, value in rows:
+        ui.line(t((label.ljust(column), Role.MUTED), " ", value), indent=2, hang=2 + column + 1)
+    if ui.verbose:
+        ui.para(f"(state {view.state}, revision {view.revision})", indent=2, muted=True)
+    if view.titles_hidden:
+        ui.para("Titles are hidden because minimal replies are on.", indent=2, muted=True)
+
+
+def draw_inbox(ui: Ui, view: InboxView) -> None:
+    if not view.items:
+        ui.note(Marker.SKIPPED, "No approvals are waiting for you.")
+        if view.expired:
+            ui.para(f"{view.expired} expired without an answer.", indent=2, muted=True)
+        return
+    ids = [item.action_id for item in view.items]
+    ui.heading("Waiting for your approval", len(view.items) + view.hidden)
+    for item in view.items:
+        shown = short_id(item.action_id, ids)
+        preview = t(("hidden", Role.MUTED)) if view.titles_hidden else t(item.preview)
+        until = fmt_when(item.expires_at, view.now)
+        when = f"valid until {until} ({fmt_in(item.expires_at, view.now)})"
+        if ui.profile.compact:
+            ui.stacked(t((shown, Role.ID), "  ", (when, Role.MUTED)), preview)
+            continue
+        ui.line(t((shown, Role.ID), "  ", preview), indent=2, hang=2 + len(shown) + 2)
+        ui.line(t((when, Role.MUTED)), indent=2 + len(shown) + 2)
+    if view.hidden:
+        ui.line(f"+{view.hidden} more", indent=2)
+    first = short_id(view.items[0].action_id, ids)
+    ui.blank()
+    ui.line(
+        ui.copy_line(f"Look at it with `/approve {first}`, or refuse it with `/deny {first}`."),
+        indent=2,
+    )
+    if view.expired:
+        ui.para(f"{view.expired} expired without an answer.", indent=2, muted=True)
+
+
+def draw_approve_card(
+    ui: Ui, action_id: str, valid_until: datetime, now: datetime, preview: str | None
+) -> None:
+    ui.panel(
+        [
+            t(
+                (short_id(action_id), Role.ID),
+                "  ",
+                (f"valid until {fmt_when(valid_until, now)}", Role.MUTED),
+            ),
+            t(preview)
+            if preview
+            else t(("Preview hidden because minimal replies are on.", Role.MUTED)),
+        ],
+        title="Approve this action?",
+    )
+
+
+# --- status ------------------------------------------------------------------------------------
+
+
+def _verdict_rest(ui: Ui, view: StatusView) -> tuple[str, Text | str]:
+    if view.verdict == "attention":
+        count = view.attention
+        head = f"{count} {'thing needs' if count == 1 else 'things need'} attention."
+        rest: Text | str = ""
+        if view.first_fix:
+            rest = t("Start with: ", ui.copy_line("`" + view.first_fix + "`"))
+        return head, rest
+    if view.verdict == "healthy":
+        n = len(view.decisions)
+        waiting = f"{n} {'thing is' if n == 1 else 'things are'} waiting for you"
+        command = next(
+            (c for r in view.decisions for line in r.fix if (c := command_of(line))), None
+        )
+        text = f"{waiting}: `{command}`" if command else f"{waiting}."
+        return "Healthy.", ui.copy_line(text)
+    return "All good.", "Nothing needs you."
+
+
+def draw_status(ui: Ui, view: StatusView) -> None:
+    demo = view.mode == "fixture"
+    ui.title(
+        "John AI", (mode_label(view.mode), Role.WARN) if demo else mode_label(view.mode), view.owner
+    )
+    ui.blank()
+    head, rest = _verdict_rest(ui, view)
+    ui.verdict(Marker.ATTENTION if view.verdict == "attention" else Marker.DONE, head, rest)
+    if demo:
+        ui.blank()
+        draw_demo_block(ui, view.env_path)
+    ui.blank()
+    rows = [_row_from(ui, row) for _, group in view.blocks for row in group]
+    width = ui.label_width(rows)
+    for heading, group in view.blocks:
+        ui.heading(heading)
+        for row in group:
+            built = _row_from(ui, row)
+            ui.row(
+                built.marker,
+                _label_cell(row.label),
+                built.detail,
+                fix=built.fix,
+                label_width=width,
+                verbose=built.verbose,
+            )
+    if ui.verbose:
+        ui.blank()
+        ui.heading("Details")
+        ui.para(f"Database: {view.db_path}", indent=2, muted=True)
+
+
+# --- doctor ------------------------------------------------------------------------------------
+
+
+def _doctor_detail(name: str, status: Status, detail: str, ui: Ui, ollama_url: str) -> str:
+    detail = detail.replace("fixture", "demo")
+    if name == "python":
+        return detail.split(" ", 1)[0]
+    if name == "time zone" and status is Status.OK:
+        return "Europe/Brussels, 25 Oct clock change handled"
+    if name == "sqlite" and status is Status.OK:
+        return detail.split(",", 1)[0] + " (search, WAL, foreign keys)"
+    if name == "data dir":
+        return shorten_path(detail, max(ui.width - 24, 20), ui.glyphs)
+    if name == "storage" and status is Status.FAIL:
+        return "Not verified for the data folder"
+    if name == "ollama server" and status is Status.OK:
+        return f"{detail.removeprefix('version ')} at {ollama_url} (this computer only)"
+    if name == "agent model" and status is Status.FAIL:
+        return detail.split(" not found")[0] + " is not installed"
+    return detail[:1].upper() + detail[1:] if status is Status.FAIL else detail
+
+
+_DOCTOR_MARKER = {
+    Status.OK: Marker.DONE,
+    Status.WARN: Marker.ATTENTION,
+    Status.FAIL: Marker.FAILED,
+    Status.SKIP: Marker.SKIPPED,
+}
+
+
+def draw_doctor(ui: Ui, view: DoctorView, *, ollama_url: str) -> None:
+    ui.title("John AI health check", mode_label(view.mode))
+    ui.blank()
+    all_rows = [Row(_DOCTOR_MARKER[r.status], r.label) for _, group in view.groups for r in group]
+    width = ui.label_width(all_rows)
+    for heading, group in view.groups:
+        ui.heading(heading)
+        for row in group:
+            if row.name == "ollama host" and row.status is Status.OK:
+                continue
+            detail = _doctor_detail(row.name, row.status, row.detail, ui, ollama_url)
+            lines = list(row.fix)
+            fixes: list[str] = []
+            for index, line in enumerate(lines):
+                last = index == len(lines) - 1
+                is_command = line.startswith("`") and line.endswith("`")
+                if last and row.status is Status.FAIL and not is_command:
+                    line += " Then run `john doctor`." if "`john" not in line else ""
+                fixes.append(line)
+            ui.row(
+                _DOCTOR_MARKER[row.status],
+                row.label,
+                t((detail, Role.MUTED)) if row.status is Status.SKIP else detail,
+                fix=[ui.fix_copy(line) for line in fixes],
+                label_width=width,
+                verbose=row.name,
+            )
+    ui.blank()
+    if view.problems:
+        ui.verdict(
+            Marker.FAILED,
+            plural(view.problems, "problem") + ".",
+            ui.copy_line(
+                ("Fix it" if view.problems == 1 else "Fix the first one")
+                + ", then run `john doctor` again."
+            ),
+        )
+    else:
+        ui.verdict(Marker.DONE, "Everything checks out.")
+        if not view.loaded:
+            ui.para(
+                ui.program(
+                    "The model was not loaded. `john doctor --load` tests it (about 20 s)."
+                ).replace("`", ""),
+                muted=True,
+            )
+
+
+# --- logs --------------------------------------------------------------------------------------
+
+
+LOG_AREA_WIDTH = 6  # the longest area name, "action"; fixed so follow mode lines up too
+LOG_TIME_WIDTH = 8
+
+
+@dataclass(frozen=True, slots=True)
+class LogLayout:
+    """Column widths shared by the header, every row and every line `--follow` adds."""
+
+    what: int
+
+
+def logs_layout(ui: Ui, view: LogsView) -> LogLayout:
+    glyph_cells = 2  # a marker and a space
+    widest = max((glyph_cells + len(e.phrase) for e in view.entries), default=0)
+    return LogLayout(max(widest, len("What")))
+
+
+def log_follow_line(ui: Ui, entry: LogEntry, layout: LogLayout) -> None:
+    """One entry on the shared row layout: time, area, marker and phrase, then the ID. A line
+    that does not fit puts the ID under the phrase."""
+    head = t("  ", log_time(entry), "  ", entry.area.ljust(LOG_AREA_WIDTH), "  ")
+    phrase_col = len(head.plain)
+    what = t(ui.marker(entry.marker), " ", entry.phrase)
+    ref = t((entry.ref, Role.ID)) if entry.ref else t()
+    # A compact screen has no Ref column: the ID follows the phrase.
+    pad = "" if ui.profile.compact else " " * max(layout.what - len(what.plain), 0)
+    whole = t(head, what, pad, "  ", ref) if entry.ref else t(head, what)
+    if len(whole.plain) <= ui.width:
+        ui.line(whole)
+        return
+    ui.line(
+        t(log_time(entry), "  ", entry.area.ljust(LOG_AREA_WIDTH), "  ", what),
+        indent=2,
+        hang=phrase_col + 2,
+    )
+    if entry.ref:
+        ui.line(ref, indent=phrase_col + 2)
+
+
+def draw_logs(ui: Ui, view: LogsView, *, follow: bool = False) -> LogLayout:
+    ui.title("Recent activity", "newest last", "times Europe/Brussels")
+    ui.blank()
+    layout = logs_layout(ui, view)
+    if not view.entries:
+        ui.note(Marker.SKIPPED, "No activity yet. Start John AI: ", ui.cmd("run"))
+        return layout
+    if not ui.profile.compact:
+        gap = " " * (layout.what - len("What"))
+        ui.line(
+            t(
+                "  ",
+                ("Time".ljust(LOG_TIME_WIDTH), Role.MUTED),
+                "  ",
+                ("Area".ljust(LOG_AREA_WIDTH), Role.MUTED),
+                "  ",
+                ("What", Role.MUTED),
+                gap,
+                "  ",
+                ("Ref", Role.MUTED),
+            )
+        )
+    for entry in view.entries:
+        log_follow_line(ui, entry, layout)
+    ui.blank()
+    if follow:
+        ui.line("Following new activity. Ctrl-C stops.")
+        return layout
+    count = plural(len(view.entries), "entry", "entries")
+    sentence = f"Showing the last {count}."
+    watch = ui.copy_line("Keep watching: `john logs --follow`")
+    if len(sentence) + 1 + len(watch.plain) <= ui.width:
+        ui.line(t(sentence, " ", watch))
+    else:
+        ui.line(sentence)
+        ui.line(watch)
+    return layout
+
+
+# --- onboarding without a person ----------------------------------------------------------------
+
+
+def draw_sections(ui: Ui, view: SectionsView) -> None:
+    ui.title("John AI setup", "what is left")
+    ui.blank()
+    rows = [Row(Marker.DONE, r.title) for r in view.rows]
+    width = ui.label_width(rows)
+    for r in view.rows:
+        if r.done:
+            marker = Marker.DONE
+            detail = r.detail
+        elif r.required:
+            marker, detail = Marker.TODO_REQUIRED, r.detail
+        else:
+            marker, detail = Marker.TODO_OPTIONAL, "optional: " + r.detail
+        ui.row(
+            marker, r.title, detail, fix=[ui.fix_copy(line) for line in r.fix], label_width=width
+        )
+    ui.blank()
+    if view.missing_required:
+        word = "step is" if view.missing_required == 1 else "steps are"
+        ui.note(
+            Marker.ATTENTION,
+            f"{view.missing_required} required {word} left. Next: ",
+            ui.cmd(*(view.first_required or "").split()),
+        )
+    else:
+        ui.note(Marker.DONE, "Everything is set up. Start John AI: ", ui.cmd("run"))
+
+
+def draw_not_set_up(ui: Ui, searched: Sequence[str] = ()) -> None:
+    """The first-run card. `searched` names the folders a `.env` was looked for in, so a person
+    who has one somewhere else can see why it was not used."""
+    ui.line(t(("John AI", Role.ACCENT), " isn't set up yet."))
+    ui.blank()
+    if ui.profile.compact:
+        ui.para(
+            "John AI needs an owner name, a Telegram bot and a quick check of this computer. "
+            "Setup takes about 3 minutes, and you can stop and continue.",
+            indent=2,
+        )
+    else:
+        ui.line("John AI needs an owner name, a Telegram bot and a quick check of this", indent=2)
+        ui.line("computer. Setup takes about 3 minutes, and you can stop and continue.", indent=2)
+    ui.blank()
+    ui.line(t("Run  ", ui.cmd("onboard")), indent=2)
+    if searched:
+        ui.blank()
+        where = " and ".join(searched)
+        ui.para(f"Looked for .env in {where}.", indent=2)  # the owner needs this one
+
+
+def draw_stopped(ui: Ui, done: Sequence[str], resume: str | None) -> None:
+    ui.note(Marker.SKIPPED, ("Stopped.", Role.BOLD), " Nothing is half-done.")
+    if done:
+        ui.para("Done so far: " + ", ".join(done) + ".", indent=2, muted=True)
+    if resume is not None:
+        ui.fix(ui.fix_copy(resume), indent=2)
+
+
+def draw_unexpected(ui: Ui, exc: BaseException) -> None:
+    ui.error(
+        "Something unexpected went wrong. No details are printed, to keep your data private.",
+        None,
+        ui.fix_copy("Run it again with `--verbose` for the error type and place."),
+    )
+    if ui.verbose:
+        place = type(exc).__module__
+        ui.para(f"({type(exc).__name__} in {place})", indent=2, muted=True)
+
+
+def draw_not_a_terminal(ui: Ui) -> None:
+    ui.error(
+        "This needs a yes or no from you.",
+        None,
+        ui.fix_copy("Run it in a terminal, or add `--yes`."),
+    )

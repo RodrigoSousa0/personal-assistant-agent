@@ -81,6 +81,8 @@ def test_a_fence_wraps_lines_with_a_note_that_they_are_data() -> None:
     [
         ("Hello", "greeting"),
         ("hi John!", "greeting"),
+        ("hi John AI!", "greeting"),
+        ("Thanks John AI", "thanks"),
         ("Olá", "greeting"),
         ("bom dia", "greeting"),
         ("Thanks", "thanks"),

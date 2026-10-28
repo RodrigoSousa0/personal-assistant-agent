@@ -1,25 +1,28 @@
-"""Command-line entry point (`pa`)."""
+"""Command-line entry point: `john` (John AI) and `pa`, one entry.
+
+The program name only changes the banner and the hints. `john` alone opens the session; every `pa`
+verb works under both names with the same behaviour (see `pa.cli.program`)."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import os
+import platform
+import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import anyio
 import httpx
-from pydantic_ai.models import Model
-from pydantic_ai.models.ollama import OllamaModel
 
 from pa import __version__
-from pa.agents.ask import AskService, Retriever
-from pa.agents.llm import build_agent_model
 from pa.channel.cli import CLI_VERBS, add_owner_subcommands, run_owner_cli
 from pa.channel.owner_router import (
     InMemorySeenMessages,
@@ -36,6 +39,19 @@ from pa.channel.telegram import (
     open_telegram_channel,
     run_telegram_command,
     telegram_connection_id,
+)
+from pa.cli.main import add_global_flags
+from pa.cli.parser import ProgramParser
+from pa.cli.program import (
+    SCREEN_OWNER_VERBS,
+    ProgramSeams,
+    add_john_commands,
+    detect_prog,
+    first_run_for,
+    load_settings,
+    run_bare_session,
+    run_onboard_command,
+    run_program_command,
 )
 from pa.connectors.fixture_chat import load_fixture, normalise
 from pa.connectors.neonize_bridge import whatsapp_dir
@@ -58,7 +74,6 @@ from pa.db.runs import RunRepository
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
-from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
 from pa.memory.dense import DenseIndex, Embedder, OllamaEmbedder
 from pa.memory.retrieval import EvidenceRetriever
@@ -68,16 +83,12 @@ from pa.ops.doctor import (
     REQUEST_TIMEOUT_S,
     Status,
     check_ollama_host,
-    format_report,
-    has_failures,
-    run_checks,
 )
 from pa.ops.fixture import fixture_replay_lock
+from pa.ops.logging import configure_logging
 from pa.ops.onboard import (
     add_onboard_subcommand,
-    default_run,
     earlier_next_action,
-    first_run_gate,
 )
 from pa.ops.onboarding import (
     ProductionLinker,
@@ -85,6 +96,7 @@ from pa.ops.onboarding import (
     owner_handles,
     run_onboarding_command,
 )
+from pa.ops.paths import RUN_ACTIVE_MESSAGE, database_path
 from pa.ops.probes import (
     context_compare_probe,
     context_probe,
@@ -97,17 +109,6 @@ from pa.ops.probes import (
 )
 from pa.ops.recovery import HoldScope
 from pa.ops.run_status import lock_is_held
-from pa.ops.runtime import (
-    RUN_ACTIVE_MESSAGE,
-    AskDeps,
-    PrepareDeps,
-    RuntimeParts,
-    Supervisor,
-    TriageDeps,
-    database_path,
-    install_stop_signals,
-    sync_now,
-)
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GoogleApis,
@@ -119,6 +120,58 @@ from pa.ops.sources import (
 from pa.ops.storage import StorageGuard
 from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
+if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
+    from pydantic_ai.models import Model
+    from pydantic_ai.models.ollama import OllamaModel
+
+    from pa.agents.ask import AskService, Retriever
+    from pa.agents.llm import build_agent_model
+    from pa.ingest.triage_job import process_triage_jobs
+    from pa.ops.runtime import (
+        AskDeps,
+        PrepareDeps,
+        RuntimeParts,
+        Supervisor,
+        TriageDeps,
+        install_stop_signals,
+        sync_now,
+    )
+
+# The model libraries take seconds to import, and `--version`, `--help`, `status`, `tasks` and `why`
+# never use them. Each name below is imported on first use: by the function that needs it (through
+# `_load_runtime`) or by attribute access on this module (`app.process_triage_jobs`). A value that
+# a test already put on the module is kept.
+_LAZY: dict[str, tuple[str, str]] = {
+    "Model": ("pydantic_ai.models", "Model"),
+    "OllamaModel": ("pydantic_ai.models.ollama", "OllamaModel"),
+    "AskService": ("pa.agents.ask", "AskService"),
+    "Retriever": ("pa.agents.ask", "Retriever"),
+    "build_agent_model": ("pa.agents.llm", "build_agent_model"),
+    "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
+    "AskDeps": ("pa.ops.runtime", "AskDeps"),
+    "PrepareDeps": ("pa.ops.runtime", "PrepareDeps"),
+    "RuntimeParts": ("pa.ops.runtime", "RuntimeParts"),
+    "Supervisor": ("pa.ops.runtime", "Supervisor"),
+    "TriageDeps": ("pa.ops.runtime", "TriageDeps"),
+    "install_stop_signals": ("pa.ops.runtime", "install_stop_signals"),
+    "sync_now": ("pa.ops.runtime", "sync_now"),
+}
+
+
+def _load_runtime() -> None:
+    namespace = globals()
+    for name, (module, attribute) in _LAZY.items():
+        if name not in namespace:
+            namespace[name] = getattr(importlib.import_module(module), attribute)
+
+
+def __getattr__(name: str) -> object:
+    if name in _LAZY:
+        _load_runtime()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
     " through status, enters the recovery fence; that is intended."
@@ -128,12 +181,22 @@ LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model
 WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge (D1.4)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pa", description="Personal Assistant Agent")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    commands = parser.add_subparsers(dest="command")  # bare `pa` guides, see main()
+def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
+    description = "John AI" if prog == "john" else "Personal Assistant Agent"
+    parser = ProgramParser(prog=prog, description=description)
+    version = (
+        f"John AI {__version__} (Python {platform.python_version()})"
+        if prog == "john"
+        else f"%(prog)s {__version__}"
+    )
+    parser.add_argument("--version", action="version", version=version)
+    add_global_flags(parser)
+    # Bare `pa` guides, `john` opens the session. `<command>` replaces argparse's brace list.
+    commands: argparse._SubParsersAction[argparse.ArgumentParser] = parser.add_subparsers(
+        dest="command", metavar="<command>"
+    )  # type: ignore[assignment]  # the verbs' parsers are ProgramParsers, which are ArgumentParsers
 
-    doctor = commands.add_parser("doctor", help="check the local development environment")
+    doctor = commands.add_parser("doctor", help="check this computer")
     doctor.add_argument(
         "--load",
         action="store_true",
@@ -145,20 +208,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="rebuild a drifted full-text index (refused while pa run is active)",
     )
 
-    probe = commands.add_parser("probe", help="measure the runtime or local model (gate G0)")
+    probe = commands.add_parser("probe", help="measure the runtime or the local model")
     probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE))
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
     probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
-    probe.add_argument(
-        "--minutes", type=float, default=30.0, help="duration of the workload probe (D1.3)"
-    )
+    probe.add_argument("--minutes", type=float, default=30.0, help="duration of the workload probe")
     probe.add_argument(
         "--model", help="Ollama model for the vision (default: agent) or embeddings probe"
     )
     probe.add_argument("--model-4k", help="the 4k-context model of the contexts probe")
     probe.add_argument("--model-8k", help="the 8k-context model of the contexts probe")
 
-    google = commands.add_parser("google", help="Google OAuth for the read-only probes (D1.4)")
+    google = commands.add_parser("google", help="Google sign-in for the read-only probes")
     google_commands = google.add_subparsers(dest="google_command", required=True)
     import_client = google_commands.add_parser(
         "import-client", help="store a downloaded desktop OAuth client in the keyring"
@@ -180,7 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
         "forgotten in --db (otherwise a different account is refused)",
     )
 
-    whatsapp = commands.add_parser("whatsapp", help="link the spare test number (D1.4)")
+    whatsapp = commands.add_parser("whatsapp", help="link the spare test number")
     whatsapp_commands = whatsapp.add_subparsers(dest="whatsapp_command", required=True)
     pair = whatsapp_commands.add_parser("pair", help="show the pairing QR and link this device")
     pair.add_argument("--timeout-seconds", type=float, default=240.0, help="how long to wait")
@@ -236,7 +297,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = commands.add_parser(
         "run",
-        help="run the assistant: sync, triage, reminders, owner channel, backups (D3.7)",
+        help="start John AI: sync, triage, reminders, Telegram, backups",
         description="One long-running process that holds the instance lock for its database.",
     )
     run.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR and PA_MODE)")
@@ -256,6 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_onboarding_subcommands(commands)
     add_onboard_subcommand(commands)
     add_workflow_subcommands(commands)
+    add_john_commands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -370,6 +432,7 @@ def run_fixture(
 async def _run_owned_fixture_triage(
     db_path: Path, settings: Settings, *, fixture_path: Path
 ) -> bool:
+    _load_runtime()
     model = build_agent_model(settings)
     try:
         return await run_fixture_triage(db_path, model, fixture_path=fixture_path)
@@ -386,11 +449,13 @@ async def run_fixture_triage(
     Wall time follows the fixture, while active inference spends real monotonic time.
     Completed jobs and persisted outputs make repeat runs independent of model availability.
     """
+    _load_runtime()
     with fixture_replay_lock(db_path) as locked_path:
         return await _run_fixture_triage(locked_path, model, fixture_path=fixture_path)
 
 
 async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path) -> bool:
+    _load_runtime()
     fixture = load_fixture(fixture_path)
     first = next(fixture.messages())
     clock = ModelReplayClock(first.sent_at)
@@ -528,6 +593,7 @@ def _runtime_parts(
     source factories (not ready until consent, a selection and a bridge exist); the production
     triage linker (`FactPublishingLinker` with the owner's handle on each connection); and the
     paired Telegram channel when the keyring has one. Also returns what to close at the end."""
+    _load_runtime()
     seams = seams if seams is not None else RuntimeSeams()
     clock = seams.clock if seams.clock is not None else SystemClock()
     secrets = seams.secrets if seams.secrets is not None else open_windows_secret_store()
@@ -658,10 +724,11 @@ def _runtime_parts(
     return parts, close
 
 
-def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
+def _run_runtime(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
+    _load_runtime()
     owner = args.owner or settings.run_owner
     if not owner:
-        print("pa run: set PA_RUN_OWNER or pass --owner")
+        print(f"{prog} run: set PA_RUN_OWNER or pass --owner")
         return 1
     try:
         parts, close = _runtime_parts(settings, OwnerId(owner))
@@ -672,12 +739,14 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
     async def serve() -> None:
         supervisor = Supervisor(settings, parts, owner=OwnerId(owner), db_path=args.db)
         restore = install_stop_signals(supervisor)
+        logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
         try:
-            print("pa run started; Ctrl-C or SIGTERM stops it")
+            print(f"{prog} run started; Ctrl-C or SIGTERM stops it")
             await supervisor.run()
         finally:
             restore()
             await close()
+            logging_handle.stop()
 
     try:
         anyio.run(serve)
@@ -686,14 +755,15 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
         return 1
     except KeyboardInterrupt:
         pass  # Ctrl-C cancelled the main task after the supervisor drained and released the lock
-    print("pa run stopped")
+    print(f"{prog} run stopped")
     return 0
 
 
-def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
+def _run_sync_now(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
+    _load_runtime()
     owner = args.owner or settings.run_owner
     if not owner:
-        print("pa sync: set PA_RUN_OWNER or pass --owner")
+        print(f"{prog} sync: set PA_RUN_OWNER or pass --owner")
         return 1
     # Checked before the secret store and adapters are built, so a running `pa run` gets this
     # answer on every platform; `sync_now` checks again under the lock.
@@ -729,15 +799,45 @@ def _run_is_active(args: argparse.Namespace) -> bool:
     return lock_is_held(db if db is not None else database_path(Settings()))
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def cli_ask_deps(
+    settings: Settings,
+    owner: OwnerId,
+    store: Store,
+    secrets: SecretStore | None = None,
+    seams: RuntimeSeams | None = None,
+) -> tuple[AskDeps | None, Callable[[], Awaitable[None]]]:
+    """The ask path for the `john` session: what `pa run` answers a Telegram question with, built
+    from the same wiring (the guarded local model, the configured retrieval, the paired control
+    chat's conversation memory), over the keyring the session already opened."""
+    _load_runtime()
+    if seams is None:
+        seams = RuntimeSeams(secrets=secrets)
+    parts, close = _runtime_parts(settings, owner, seams)
+    ask = parts.ask
+    return (None if ask is None else ask(store)), close
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prog: str | None = None,
+    seams: ProgramSeams | None = None,
+) -> int:
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
-    args = build_parser().parse_args(argv)
+    prog = prog or detect_prog(sys.argv[0] if argv is None else None)
+    seams = seams or ProgramSeams()
+    if seams.ask_deps is None:
+        seams.ask_deps = cli_ask_deps
+    args = build_parser(prog).parse_args(argv)
+    if args.command in SCREEN_OWNER_VERBS and args.db is None and args.owner is None:
+        # The designed screens. With an explicit database or owner the old plain text stays.
+        return run_program_command(args, load_settings(seams), prog=prog, seams=seams) or 0
     if args.command == "recovery":
         return run_recovery(args)
     if args.command == "workflow":
         return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
-        return run_owner_cli(args, print)
+        return run_owner_cli(args, print, prog=prog)
     if args.command == "fixture":
         if args.fixture_command == "d5":
             from pa.ops.d5_fixture import run_d5_demo
@@ -805,20 +905,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_google_command(args, print)
     if args.command == "onboard":
         # Reads its own settings (the `.env` it may be about to create), so it comes first.
-        return default_run(args.section, args.non_interactive)
-    settings = Settings()
-    gate = first_run_gate(args, settings, print)
+        return run_onboard_command(args, prog=prog, seams=seams)
+    settings = load_settings(seams)
+    if args.command is None and prog == "john":
+        return run_bare_session(args, settings, prog=prog, seams=seams)
+    gate = first_run_for(args, settings, prog=prog, seams=seams)
     if gate is not None:
         return gate
     if args.command is None:
-        build_parser().print_help()
+        build_parser(prog).print_help()
         return 0
+    handled = run_program_command(args, settings, prog=prog, seams=seams)
+    if handled is not None:
+        return handled
     if args.command in ("setup", "connect"):
         return run_onboarding_command(args, settings, print)
     if args.command == "run":
-        return _run_runtime(args, settings)
+        return _run_runtime(args, settings, prog)
     if args.command == "sync":
-        return _run_sync_now(args, settings)
+        return _run_sync_now(args, settings, prog)
     if args.command == "telegram":
         return run_telegram_command(
             args,
@@ -848,10 +953,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pa.ops.live_probes import run_live_probe_command
 
         return run_live_probe_command(args.name, args.out, settings.data_dir / "probes", print)
-    if args.command == "doctor":
-        checks = run_checks(settings, load=args.load, fix=args.fix)
-        print(format_report(checks))
-        return 1 if has_failures(checks) else 0
     if args.command == "probe":
         host = check_ollama_host(settings)
         if host.status is Status.FAIL:
