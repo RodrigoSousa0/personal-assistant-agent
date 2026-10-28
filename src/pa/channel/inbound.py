@@ -55,7 +55,13 @@ from enum import StrEnum
 from pa.actions.adapters import OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.agents.ask_text import MAX_QUESTION_CHARS, action_hint, detect_language, fixed, small_talk
+from pa.agents.ask_text import (
+    MAX_QUESTION_CHARS,
+    approval_hint,
+    detect_language,
+    fixed,
+    small_talk,
+)
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
@@ -98,7 +104,7 @@ REFUSAL_TEXT: dict[ErrorCategory, str] = {
     ),
     ErrorCategory.INVALID_INPUT: (
         "I did not understand that. Commands: /status, /tasks, /why, /correct, /pause, /resume, "
-        "/accept, /dismiss, /deny, /approve, /new, /forget chat, /help."
+        "/accept, /dismiss, /done, /deny, /approve, /new, /forget chat, /help."
     ),
     ErrorCategory.PERMISSION_DENIED: (
         "That message cannot be used as a command. It may be a repeat, forwarded, quoted, "
@@ -111,8 +117,9 @@ HELP_TEXT = (
     "Hi, I'm John AI. I read your selected sources and keep your tasks. Ask me about your day, "
     'for example "What time is my meeting today?". Or try: /status (how things are), /tasks '
     "(open and proposed tasks), /why <id> (the evidence), /accept <id> or /dismiss <id> "
-    "(proposed tasks), /new (start a new conversation), /forget chat (erase our conversation), "
-    "/help (this list)."
+    "(proposed tasks), /done <id> (finish a task), /new (start a new conversation), "
+    "/forget chat (erase our conversation), /help (this list). You can also just tell me: "
+    '"remind me to call the dentist Friday at 10", "accept that task", "move my 3pm to 4pm".'
 )
 DEFAULT_REFUSAL_TEXT = (
     "That command could not be completed. Send /status to see where things stand."
@@ -261,9 +268,12 @@ class OwnerChannelLoop:
         language = detect_language(text)
         if len(text.strip()) > MAX_QUESTION_CHARS:
             return self._reply(message, fixed("too_long", language), now, refused=False)
-        quick = small_talk(text) or action_hint(text)
+        quick = small_talk(text) or approval_hint(text)
         if quick is not None:
-            # Thanks, goodbye, "remind me to ...": fixed text, no model and nothing stored.
+            # Thanks, goodbye, "approve that": fixed text, no model and nothing stored. Other
+            # requests to act ("remind me to ...") are stored like questions: the ask step
+            # reads them with the intent role first (D4.12), and falls back to the fixed hint
+            # of `ask_text` when no usable classification comes back.
             return self._reply(message, quick, now, refused=False)
         if now - message.sent_at > STALE_QUESTION_AFTER:
             return self._reply(message, fixed("offline", language), now, refused=False)
