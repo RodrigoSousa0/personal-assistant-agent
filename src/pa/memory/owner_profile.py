@@ -149,6 +149,11 @@ class OwnerProfile:
         self._feedback = FeedbackService(store, clock)
         self._projection = ProjectionService(store, clock)
 
+    @property
+    def owner_entity(self) -> EntityId:
+        """The owner's own entity: the only subject a profile fact is about."""
+        return self._entity
+
     # --- writing ---------------------------------------------------------------------------
 
     def record(

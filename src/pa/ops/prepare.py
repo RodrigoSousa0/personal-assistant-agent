@@ -72,7 +72,7 @@ from pa.channel.prepared_notices import (
 )
 from pa.channel.previews import render_approval_request
 from pa.core.clock import Clock
-from pa.core.ids import ActionId, ConnectionId, RunId, new_id
+from pa.core.ids import ActionId, ConnectionId, EntityId, RunId, new_id
 from pa.core.models import (
     ActionState,
     ApprovalRule,
@@ -550,6 +550,8 @@ async def _model_phase(
         calls_before = (
             EpisodeRepository(store.db).get_or_create_keyed(ctx, key, started_at).calls_used
         )
+        from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
+
         try:
             publication = await NextStepService(
                 store,
@@ -557,6 +559,7 @@ async def _model_phase(
                 deps.model,
                 retrieval_profile=deps.retrieval_profile,
                 chunks=deps.chunks,
+                owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
             ).prepare(ctx, handoff, episode_key=key)
         except (PaError, AgentRunError, TimeoutError) as exc:
             stale = isinstance(exc, PaError) and exc.category is ErrorCategory.STALE_REVISION

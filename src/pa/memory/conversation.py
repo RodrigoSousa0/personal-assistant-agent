@@ -603,6 +603,14 @@ class ConversationLog:
                         " AND erased = 0 AND payload_json IS NOT NULL",
                         (ctx.owner_id, ident),
                     ).fetchone()
+                elif kind == "profile":
+                    # `profile:<section>` (D4.14b): alive while the section still has a fact whose
+                    # payload exists. The section name is bound as a value, never built into SQL.
+                    ok = conn.execute(
+                        "SELECT 1 FROM fact_changes WHERE owner_id = ? AND predicate = ?"
+                        " AND erased = 0 AND payload_json IS NOT NULL",
+                        (ctx.owner_id, f"preference.profile.{ident}"),
+                    ).fetchone()
                 else:
                     ok = None
                 if ok is None:

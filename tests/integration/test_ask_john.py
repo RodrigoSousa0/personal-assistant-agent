@@ -954,6 +954,7 @@ async def test_a_failing_question_gets_the_fixed_reply_after_a_second_failure_no
 async def test_the_wiring_shares_the_configured_retrieval_with_the_ask_step(
     prepared: Prepared,
 ) -> None:
+    from pa.agents.ask_memory import AskRetrieval
     from pa.db.store import open_store as open_it
     from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
     from pa.memory.dense import FakeEmbedder
@@ -985,8 +986,13 @@ async def test_the_wiring_shares_the_configured_retrieval_with_the_ask_step(
             if profile is RetrievalProfile.HYBRID:
                 assert isinstance(retriever, HybridEvidenceRetriever)
                 assert isinstance(parts.index(store), ChunkIndex)  # the same index, built once
+                # D4.14c: the hybrid profile also gives the service typed memory and messages
+                # with neighbours, from that same index.
+                retrieval = deps.service._retrieval  # pyright: ignore[reportPrivateUsage]
+                assert isinstance(retrieval, AskRetrieval)
             else:
                 assert type(retriever) is EvidenceRetriever
+                assert deps.service._retrieval is None  # pyright: ignore[reportPrivateUsage]
         await close()
 
 

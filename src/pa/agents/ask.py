@@ -75,7 +75,7 @@ from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import ASK, ASK_PROFILE
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
-from pa.core.ids import ConnectionId, EpisodeId, new_id
+from pa.core.ids import ConnectionId, EpisodeId, EventId, new_id
 from pa.core.models import (
     AnchorProvenance,
     ConnectionState,
@@ -99,6 +99,7 @@ from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.memory.agenda import AgendaEvent, AgendaReader
 from pa.memory.calendar_projection import MAX_WINDOW, local_day_start
+from pa.memory.chunk_index import anchor_source_at
 from pa.memory.evidence import entity_in
 from pa.memory.facts import FactService
 from pa.memory.temporal_resolve import ResolvedPrecision, is_date_only_deadline, resolve_time
@@ -374,6 +375,21 @@ def _hhmm(value: datetime) -> str:
     return _local(value).strftime("%H:%M")
 
 
+def message_stamp(anchor: TemporalAnchor, observed_at: datetime) -> tuple[str, str]:
+    """How a message's time reads in a source line: ("sent Tue 20 Oct 2026 19:45", the time part).
+    The time is the one the message gives for itself (its anchor); a date-only anchor says so, and
+    a message whose anchor has no usable instant falls back to when it was received."""
+    instant = anchor_source_at(anchor)
+    if instant is not None and anchor.at is not None:
+        when = f"{_day(instant)} {_hhmm(instant)}"
+        return f"sent {when}", when
+    if instant is not None:
+        when = _day(instant)
+        return f"sent {when} (date only)", when
+    when = f"{_day(observed_at)} {_hhmm(observed_at)}"
+    return f"received {when}", when
+
+
 def _when_event(event: AgendaEvent) -> str:
     if event.all_day:
         return f"all day {_day(event.start)}"
@@ -453,7 +469,7 @@ _IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
 _TLD_LIKE = re.compile(r"[a-z]{2,24}", re.IGNORECASE)
 # A reference the owner's `/why` understands; the model must not be able to write one, or it
 # could forge a "Sources" line of its own.
-_FORGED_REF = re.compile(r"(?i)\b(?:event|obligation|fact):\S")
+_FORGED_REF = re.compile(r"(?i)\b(?:event|obligation|fact|profile):\S")
 # Full stops other than U+002E that NFKC leaves alone (ideographic, dot leader and the like).
 _DOT_LIKE = str.maketrans(dict.fromkeys("\u3002\uff61\u2024\u2027\ufe52", "."))
 
@@ -818,6 +834,36 @@ def render_reply(reply: AskReply, *, minimal: bool = False) -> str:
     return "\n".join([reply.text, "", f"{heading}:", *lines])
 
 
+class RetrievedEvidence(Protocol):
+    """Evidence found by retrieval over the index (D4.14b): typed memory (`fact:`, `obligation:`,
+    `profile:` items rendered from live records) and messages with their neighbours, flags and an
+    optional day range. `agents/ask_memory.AskRetrieval` is the implementation; this protocol keeps
+    this module free of it. Every method returns finished `EvidenceItem`s, so the aliases, the
+    citation check and the prompt budget below apply unchanged."""
+
+    def memory_items(
+        self,
+        ctx: TrustedContext,
+        query: str,
+        *,
+        sent_at: datetime,
+        connection_ids: tuple[ConnectionId, ...],
+    ) -> list[EvidenceItem]: ...
+
+    def message_items(
+        self,
+        ctx: TrustedContext,
+        query: str,
+        *,
+        sent_at: datetime,
+        connection_ids: tuple[ConnectionId, ...],
+        window: DayWindow | None = None,
+        exclude: Sequence[EventId] = (),
+    ) -> list[EvidenceItem]: ...
+
+    def past_days(self, question: str, sent_at: datetime) -> DayWindow | None: ...
+
+
 # --- the service ---------------------------------------------------------------------------------
 
 
@@ -832,6 +878,7 @@ class AskService:
         model: Model,
         *,
         retriever: Retriever | None = None,
+        retrieval: RetrievedEvidence | None = None,
     ) -> None:
         if not is_guarded_model(model):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "asking requires the guarded model")
@@ -841,6 +888,7 @@ class AskService:
         self._obligations = ObligationRepository(store.db)
         self._facts = FactService(store, clock)
         self._retriever = retriever
+        self._retrieval = retrieval
         # No tools, no toolsets, no dependencies: the card allows none and the agent has none.
         self._agent: Agent[None, AskAnswer] = Agent(
             model, output_type=NativeOutput(AskAnswer), instructions=INSTRUCTIONS, retries=0
@@ -856,12 +904,15 @@ class AskService:
         related_turns: Sequence[ChatTurn] = (),
         profile_lines: Sequence[ProfileLine | str] = (),
         episode: EpisodeBudget | None = None,
+        exclude_events: Sequence[EventId] = (),
     ) -> AskReply:
         """Answer `question`, sent at `sent_at` by the owner of `ctx`.
 
         The caller supplies the earlier turns, related turns and profile lines as plain data (it
         owns the conversation store) and, to share a budget with other model work, the episode.
-        Never raises for a bad answer or an unavailable model: the reply says which.
+        `exclude_events` are source events the caller shows anyway (the question's own event); the
+        retrieval never repeats them. Never raises for a bad answer or an unavailable model: the
+        reply says which.
         """
         language = detect_language(question)
         started = self._clock.monotonic()
@@ -886,7 +937,7 @@ class AskService:
             sent_at = self._clock.now()
         recent = list(recent_turns)
         plan = plan_question(text, sent_at, recent)
-        evidence, notes = self._evidence(ctx, text, plan, sent_at)
+        evidence, notes = self._evidence(ctx, text, plan, sent_at, exclude_events)
         blocks = PromptBlocks(
             evidence=evidence,
             notes=notes,
@@ -918,7 +969,12 @@ class AskService:
     # --- evidence ------------------------------------------------------------------------------
 
     def _evidence(
-        self, ctx: TrustedContext, question: str, plan: Plan, sent_at: datetime
+        self,
+        ctx: TrustedContext,
+        question: str,
+        plan: Plan,
+        sent_at: datetime,
+        exclude: Sequence[EventId] = (),
     ) -> tuple[list[EvidenceItem], list[str]]:
         items: list[EvidenceItem] = []
         notes: list[str] = []
@@ -927,7 +983,9 @@ class AskService:
             items += self._agenda_items(ctx, window, notes)
         if plan.tasks:
             items += self._task_items(ctx, question, plan.window)
-        if not items:
+        if not items and self._retrieval is not None:
+            items += self._retrieved_items(ctx, question, plan, sent_at, exclude, notes)
+        elif not items:
             items += self._fact_items(ctx, question, sent_at)
             items += self._message_items(ctx, question, sent_at)
         if plan.window is not None and plan.window.reasons:
@@ -936,6 +994,85 @@ class AskService:
             notes.append(f"{len(items) - MAX_EVIDENCE} more items were not shown.")
             items = items[:MAX_EVIDENCE]
         return items, notes
+
+    def _retrieved_items(
+        self,
+        ctx: TrustedContext,
+        question: str,
+        plan: Plan,
+        sent_at: datetime,
+        exclude: Sequence[EventId],
+        notes: list[str],
+    ) -> list[EvidenceItem]:
+        """Typed memory and messages found by retrieval (D4.14b). A source that fails to answer
+        gives no items: a broken optional source must not stop the answer."""
+        retrieval = self._retrieval
+        connections = self._connection_ids(ctx)
+        if retrieval is None or not connections:
+            return []
+        try:
+            memory = retrieval.memory_items(
+                ctx, question, sent_at=sent_at, connection_ids=connections
+            )
+        except PaError:
+            memory = []
+        if not memory:
+            # The memory index may not be built yet; the slot-name match still reads the facts.
+            memory = self._fact_items(ctx, question, sent_at)
+        window = self._message_window(plan, question, sent_at)
+        messages = self._retrieved_messages(
+            retrieval, ctx, question, sent_at, connections, window, exclude
+        )
+        if window is not None:
+            if messages:
+                notes.append(f"Messages were looked up among those sent {window.label}.")
+                if window.reasons:
+                    notes.append("That day was ambiguous (" + ", ".join(window.reasons) + ").")
+            else:
+                notes.append(f"No message was sent {window.label}; the closest matches follow.")
+                messages = self._retrieved_messages(
+                    retrieval, ctx, question, sent_at, connections, None, exclude
+                )
+        return [*memory, *messages]
+
+    @staticmethod
+    def _retrieved_messages(
+        retrieval: RetrievedEvidence,
+        ctx: TrustedContext,
+        question: str,
+        sent_at: datetime,
+        connections: tuple[ConnectionId, ...],
+        window: DayWindow | None,
+        exclude: Sequence[EventId],
+    ) -> list[EvidenceItem]:
+        try:
+            return retrieval.message_items(
+                ctx,
+                question,
+                sent_at=sent_at,
+                connection_ids=connections,
+                window=window,
+                exclude=exclude,
+            )
+        except PaError:
+            return []
+
+    def _message_window(self, plan: Plan, question: str, sent_at: datetime) -> DayWindow | None:
+        """The days a message must have been sent on, when the question names them. A message
+        cannot have been sent in the future, so a day that has not begun ("next Friday") is a day
+        the message talks about, not one it was sent on: no restriction. A past day the plan does
+        not read ("last Tuesday") comes from the retrieval's own reader, whose trouble with a
+        hostile time is an answer of "no day", never an error."""
+        named = plan.window
+        if named is not None:
+            return named if named.resolved and named.start <= sent_at else None
+        retrieval = self._retrieval
+        if retrieval is None:
+            return None
+        try:
+            return retrieval.past_days(question, sent_at)
+        except (PaError, OverflowError, ValueError):
+            return None
 
     def _agenda_items(
         self, ctx: TrustedContext, window: DayWindow, notes: list[str]
@@ -1064,12 +1201,11 @@ class AskService:
                 event_id = excerpt.evidence.source_event_id
                 if event_id in seen:
                     continue
-                observed = excerpt.evidence.observed_at
-                when = f"{_day(observed)} {_hhmm(observed)}"
+                stamp, when = message_stamp(excerpt.anchor, excerpt.evidence.observed_at)
                 seen[event_id] = EvidenceItem(
                     f"event:{event_id}",
                     EvidenceKind.MESSAGE,
-                    f"message | received {when} | text: {quote(excerpt.text, MAX_LINE_CHARS)}",
+                    f"message | {stamp} | text: {quote(excerpt.text, MAX_LINE_CHARS)}",
                     when,
                 )
             if seen:

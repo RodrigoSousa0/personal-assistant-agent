@@ -34,6 +34,7 @@ from pa.agents.ask import (
     EvidenceItem,
     EvidenceKind,
     _task_item,  # pyright: ignore[reportPrivateUsage]  # one rendering of a task for every route
+    message_stamp,
 )
 from pa.agents.ask_text import fold, quote
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
@@ -56,6 +57,7 @@ from pa.memory.retrieval import Neighbour
 # Sent times outside these years are corrupt or hostile (a transport accepts dates up to 9999).
 PAST_DAYS_EARLIEST_YEAR = 1971
 PAST_DAYS_LATEST_YEAR = 2199
+MAX_QUERY_CHARS = 256  # the search query limit (RetrievalQuery.query)
 MAX_MEMORY_ITEMS = 5
 MAX_MESSAGE_ITEMS = 5
 MAX_NEIGHBOUR_ITEMS = 4
@@ -131,13 +133,9 @@ def _past_window(text: str, today: date) -> DayWindow | None:
     return None
 
 
-def _day(value: datetime) -> str:
-    local = value.astimezone(_BRUSSELS)
-    return f"{local:%a} {local.day} {local:%b %Y}"
-
-
-def _hhmm(value: datetime) -> str:
-    return value.astimezone(_BRUSSELS).strftime("%H:%M")
+def _one_line(text: str) -> str:
+    """A question as one line of at most the search query limit."""
+    return " ".join(text.split())[:MAX_QUERY_CHARS]
 
 
 def _within(excerpt: EvidenceExcerpt, bounds: tuple[datetime, datetime]) -> bool:
@@ -219,6 +217,11 @@ class AskRetrieval:
 
     # --- messages ---------------------------------------------------------------------------
 
+    def past_days(self, question: str, sent_at: datetime) -> DayWindow | None:
+        """The past days a question names, for a caller that has none of its own (see
+        `resolve_past_days`)."""
+        return resolve_past_days(question, sent_at)
+
     def message_items(
         self,
         ctx: TrustedContext,
@@ -244,7 +247,7 @@ class AskRetrieval:
                 RetrievalQuery(
                     connection_ids=connection_ids,
                     cutoff=max(ensure_utc(self._clock.now()), ensure_utc(sent_at)),
-                    query=query,
+                    query=_one_line(query),
                     limit=limit,
                     excerpt_chars=MAX_LINE_CHARS,
                 ),
@@ -255,7 +258,7 @@ class AskRetrieval:
             hit_flags = event_flags(
                 self._store, ctx, [e.evidence.source_event_id for e in found.result.excerpts]
             )
-        except PaError:
+        except (PaError, ValueError):
             return []
         items: dict[str, EvidenceItem] = {}
         hit_when: dict[str, str] = {}
@@ -290,17 +293,7 @@ class AskRetrieval:
     ) -> EvidenceItem:
         """A message line. The time is the one the message gives for itself (its anchor) when it
         has one, and the ingestion time otherwise."""
-        instant = anchor_source_at(excerpt.anchor)
-        if instant is not None and excerpt.anchor.at is not None:
-            when = f"{_day(instant)} {_hhmm(instant)}"
-            stamp = f"sent {when}"
-        elif instant is not None:
-            when = _day(instant)
-            stamp = f"sent {when} (date only)"
-        else:
-            observed = excerpt.evidence.observed_at
-            when = f"{_day(observed)} {_hhmm(observed)}"
-            stamp = f"received {when}"
+        stamp, when = message_stamp(excerpt.anchor, excerpt.evidence.observed_at)
         text = quote(excerpt.text, MAX_LINE_CHARS)
         line = f"{label} | {stamp} | text: {text}{_flag_note(flags)}"
         return EvidenceItem(

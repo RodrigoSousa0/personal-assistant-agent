@@ -24,6 +24,7 @@ from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
 from pa.agents.roles import ORCHESTRATOR, SPECIALIST
 from pa.core.canonical import canonical_json, payload_hash, stable_key
 from pa.core.clock import Clock
+from pa.core.ids import EntityId
 from pa.core.models import (
     BrowserStop,
     ContextCondition,
@@ -296,6 +297,7 @@ class NextStepService:
         procedures: ProcedureSource | None = None,
         retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL,
         chunks: ChunkIndex | None = None,
+        owner_entity: EntityId | None = None,
     ) -> None:
         if not is_guarded_model(model):
             raise PaError(
@@ -316,7 +318,9 @@ class NextStepService:
                 # The hybrid profile also lets the question point at fact slots (D4.14b). The
                 # memory index is filled by the supervisor's index step; until it is, no slot is
                 # added.
-                memory=None if chunks is None else MemoryIndex(store, chunks, clock),
+                memory=None
+                if chunks is None
+                else MemoryIndex(store, chunks, clock, owner_entity=owner_entity),
             )
         )
 
