@@ -62,6 +62,85 @@ changed (the role cards keep the same settings).
 - a public repository method for owner-command events instead of `_record_in`;
 - a dedicated owner-note evidence type for `/correct`.
 
+## Current standing — 28 October 2026 (integration branch, for Andrei's PR)
+
+**Rough completion: about 72% of the whole project** (orchestrator estimate, same method as
+27 October). The assistant is runnable end to end on each owner's own accounts
+([setup guide](../setup.md)); what remains is mostly owner-present live runs, the evaluation runs
+and the report.
+
+All work since 27 October is on `integration/runnable-assistant`. Each slice: implementer in its
+own worktree, then a security review and/or a blind, edge and acceptance review, targeted
+re-review of every blocking fix, merge, the full offline suite on the merged commit, push.
+
+| Slice | What it adds | Review outcome |
+|---|---|---|
+| D3.7 `bc042c9` | `pa run` supervisor, source registry, `pa sync --now` | security; fixes |
+| D3.12 `a381cec` | event flags as columns, routing by kind, author-bound retraction | security; fixes |
+| D2.9 `b6d8978` | terminal forget, wrong-account guard, chained MACed deletion manifest, signed backups | security; two fix rounds |
+| D6.6 `8b58cc6` | `pa reissue`, action target connection, fail-closed adapter binding | security; fixes |
+| D5.6b `f8de5c6` | workflow discovery, quarantined labeller, approval by hash, the ladder | security; fixes |
+| T1 `53bee59`, `041054b` | seeded simulation of sync, publication, quarantine and retraction (200 default + 5,000 slow seeds) | pinned two real bugs (fixed by D3.16) |
+| D8.5a `067398c` | 16 development families, timeline generator, per-family freeze, custodian authoring kit | three layers; fixes |
+| D4.9 `2005379` | dense lane (sqlite vectors), hybrid fusion behind `PA_RETRIEVAL_PROFILE`, poison-chunk isolation, retrieval evaluation | three layers + edge; three rounds |
+| D3.15 `9fccf88` | content-free busy/free calendar projection, account-bound slots, honest coverage, calendar tool | security; one round |
+| D3.14a `7e19218` | `pa setup`, `pa connect`, real Gmail/Calendar/WhatsApp sources behind a per-fetch account check, Telegram `/status`, [setup guide](../setup.md) | security; two rounds |
+| D4.10 `14785e8` | deterministic due dates from the source message's own time and zone; past and negated quotes refused; reminders before the due | security + three layers; two rounds |
+| D3.16 `02e8d7a` | migration 024: erase staged copies by revision identity; a message is bound by any recorded author delete | security (all 5,200 seeds) |
+| D8.6 `e8ddfb6` | C0/B0–B3 condition runner over the real pipeline, request-derived provenance audit, ready-only defaults, gold isolation | edge + acceptance; three rounds |
+| D4.1c `6f5b166` | triage prompt `triage-v1.3` (see below); D10 retrained as `train-02` | orchestrator, measured on the real model |
+| D5.6d `6e1c87c` | browser navigation that holds on a slow runner (wait for each blocked navigation to commit, one retry of an interrupted goto) | edge + acceptance; one round; Windows CI green |
+| D3.14b `6e52b50` | intake erasure, start-up retractions, `/accept` and `/dismiss`, `calendar_busy` handoff, hybrid retrieval wiring, content-free new-task notices, approval round trip | security; one round |
+
+**Verified on the merged commit `6e52b50`:** ruff 0, format 0, pyright 0 errors; unit 2,417
+passed / 1 skipped, policy 107, contract 663 / 11 skipped, recovery 243 (5,000 slow seeds
+deselected; all 5,200 ran clean in the D3.16 review), integration 2,190. Hosted CI on `6e1c87c`:
+hygiene, Windows unit/policy/contract/recovery and both Windows integration shards green;
+Ubuntu failed one test (`pa sync --now` built the secret store before checking the run lock), fixed
+in `7954d0c`.
+
+**Local model (`pa-qwen3.5-4b:8k`, 28 October):** the local-model suite passes 11 of 11 on
+`triage-v1.3`, including the Christmas replay and the dev-c02 deadline family through the
+condition runner.
+
+**Triage prompt finding.** Under C0 on the real model, `triage-v1.2` labelled almost every
+window `travel` and matched 0 of the 8 primary obligations of the 16 development families.
+`triage-v1.3` names bill, deadline and meeting after the unchanged travel clause and counts an
+announced deadline or bill as `invited`: 4 of 8 primaries, 4 false positives (2 before), the
+Christmas fixture unchanged 3 of 3. Two variants that broke the Christmas date quote were
+rejected; both are recorded in `src/pa/ingest/triage_prompt.py`. Remaining misses are mostly due
+days; this is the gap the D10 fine-tune route tests. Development data only.
+
+**Still owner-dependent:**
+- D10: export `runs/train-02` (not `train-01`) with llama.cpp and restart Ollama, then the
+  orchestrator scores stages 3 to 5 ([training report](../probes/training-roundtrip.md)).
+- Evaluation gold: promotion, pilot and final are authored outside the repository; run
+  `uv run python -m pa.evaluation validate-split --split <split> --root <custodian folder>` for
+  each, Andrei reviews the gold, then `freeze`. The pilot run (D9.2) follows.
+- WhatsApp: decide whether the text of selected chats may be stored locally (the bridge stores
+  metadata only today).
+- Live first runs on each owner's own accounts, following [setup.md](../setup.md).
+
+**Recorded follow-ups (not done):** procedure injection for B2/B3 (D7); a structured-output repair
+when the specialist cites unavailable evidence; an hourly cap on new-task notices; `pa run` does
+not yet propose or dispatch a calendar move by itself; the dense lane is not yet used by
+`NextStepService`; group-admin deletes; occasional `source_unavailable` from the model under
+heavy CPU load (to re-check on an idle machine).
+
+| Package | Est. | Main gap |
+|---|---:|---|
+| D1 | ~85% | Leho/bank/flight probes, D1.6 report |
+| D2 | ~95% | Andrei's review, personal admission |
+| D3 | ~90% | live first runs, WhatsApp text decision |
+| D4 | ~90% | due-day accuracy on the real model, dense lane in next-step search |
+| D5 | ~82% | live site admission, D5.6c honing, D5.7 |
+| D6 | ~80% | `pa run` proposing and dispatching effects itself, Andrei's policy review |
+| D7 | ~60% | procedure injection into the planner prompt |
+| D8 | ~75% | gold review and freeze of promotion, pilot and final |
+| D9 | ~35% | pilot (G4) and final runs, analysis |
+| D10 | ~55% | export, serve and score `train-02` |
+| D11 | ~50% | clean-checkout replay on Andrei's machine, report, defence |
+
 ## Current standing — 27 October 2026
 
 **Rough completion: about 55% of the whole project** (orchestrator estimate, same method as
