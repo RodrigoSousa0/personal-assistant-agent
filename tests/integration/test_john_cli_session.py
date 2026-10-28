@@ -423,3 +423,18 @@ def test_ctrl_c_while_john_is_thinking_returns_to_the_prompt(db: World, tmp_path
     assert code == 0 and "Stopped." in out and "Traceback" not in out
     prompts = [line for line in out.splitlines() if line.startswith("john ")]
     assert len(prompts) == 3  # the prompt came back, and /status ran after it
+
+
+def test_new_and_forget_say_there_is_nothing_to_do_when_no_conversation_is_kept(
+    db: World, tmp_path: Path
+) -> None:
+    """B4: without a paired chat there is no conversation. The answer says so, once, and never
+    asks "Erase it?" or claims questions cannot be answered."""
+    code, out, script = converse(
+        db, tmp_path, "/new", "/forget chat", "/forget chat confirm", "/quit"
+    )
+    assert code == 0
+    assert out.count("Nothing to reset yet.") == 1
+    assert out.count("Nothing to erase yet. John AI has no conversation with you.") == 2
+    assert "answer questions" not in out and "\nx " not in out  # no failure line either
+    assert not any("Erase it?" in prompt for prompt in script.prompts)

@@ -856,7 +856,9 @@ def test_a_loop_without_conversation_still_answers_plain_words_with_the_help_tex
 
     assert result.refused is True and w.channel.log[0].text == HELP_TEXT
     loop.process(qmsg(w, "/new"))
-    assert "can't answer questions yet" in w.channel.log[-1].text
+    assert w.channel.log[-1].text == "Nothing to reset yet."  # not "I can't answer questions"
+    loop.process(qmsg(w, "/forget chat"))
+    assert w.channel.log[-1].text.startswith("Nothing to erase yet.")
 
 
 def test_conversation_and_profile_are_given_together(w: World) -> None:

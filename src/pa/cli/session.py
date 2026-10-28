@@ -370,6 +370,8 @@ class Session:
         if result.refused:
             self.failed = True
             return
+        if result.nothing_to_do:  # nothing is stored, so there is nothing to ask about
+            return
         if not (self._assume_yes or self._interactive or self._ui.in_session):
             # A verb run without a terminal is not answered by guessing (spec 5.2).
             self.failed = True

@@ -60,6 +60,7 @@ from pa.agents.ask_text import (
     approval_hint,
     detect_language,
     fixed,
+    no_conversation,
     small_talk,
 )
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler
@@ -299,7 +300,8 @@ class OwnerChannelLoop:
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
         commands = self._conversation_commands
         if commands is None:
-            return self._reply(request.message, fixed("not_ready", "en"), now, refused=False)
+            text = no_conversation(request.action.value)
+            return self._reply(request.message, text, now, refused=False)
         try:
             reply = commands.handle(self._ctx, request.action)
         except PaError as exc:

@@ -26,7 +26,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from pa.actions.approvals import ApprovalService, ReissuedApproval
-from pa.agents.ask_text import fixed
+from pa.agents.ask_text import no_conversation
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
 from pa.channel.inbound import HELP_TEXT
 from pa.channel.owner_router import (
@@ -81,6 +81,8 @@ class LocalResult:
     text: str
     category: str | None = None
     kind: ReplyKind = ReplyKind.COMMAND
+    # The line was understood and there was nothing to act on (no conversation is kept yet).
+    nothing_to_do: bool = False
 
     @property
     def refused(self) -> bool:
@@ -149,7 +151,7 @@ class LocalOwnerChannel:
             if isinstance(routed, HelpRequest):
                 return LocalResult(HELP_TEXT, kind=ReplyKind.HELP)
             if isinstance(routed, ConversationRequest):
-                return LocalResult(self._converse(routed), kind=ReplyKind.CONVERSATION)
+                return self._converse(routed)
             if isinstance(routed, OwnerQuestion):
                 return LocalResult(self._question(routed.message.text), kind=ReplyKind.QUESTION)
             if not isinstance(routed, OwnerCommand | ObligationDecision):
@@ -158,10 +160,15 @@ class LocalOwnerChannel:
         except PaError as exc:
             return LocalResult(str(exc), exc.category.value)
 
-    def _converse(self, request: ConversationRequest) -> str:
-        if self._conversation is None:
-            return fixed("not_ready", "en")  # as the Telegram loop without a conversation
-        return self._conversation.handle(self.ctx, request.action)
+    def _converse(self, request: ConversationRequest) -> LocalResult:
+        if self._conversation is None:  # as the Telegram loop without a conversation
+            return LocalResult(
+                no_conversation(request.action.value),
+                kind=ReplyKind.CONVERSATION,
+                nothing_to_do=True,
+            )
+        text = self._conversation.handle(self.ctx, request.action)
+        return LocalResult(text, kind=ReplyKind.CONVERSATION)
 
     def _question(self, text: str) -> str:
         if self._ask is None or not self._ask.available:

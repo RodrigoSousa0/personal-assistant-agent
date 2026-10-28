@@ -18,6 +18,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from pa.agents.ask_text import no_conversation
 from pa.cli.render import Marker
 
 PROPOSED = "proposed"
@@ -428,6 +429,8 @@ def reword_reply(
     if match:
         word = "paused" if match["verb"] == "paused" else "running"
         return Reply(Marker.SKIPPED, f"{name} is already {word}. Nothing changed.")
+    if text in {no_conversation("new"), no_conversation("forget_ask")}:
+        return Reply(Marker.SKIPPED, text)
     if text.startswith("This erases everything I stored"):
         # The chat ends with the exact line to send; the session asks instead.
         head, _, _ = text.partition(" Send /forget chat confirm")

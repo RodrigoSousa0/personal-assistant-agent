@@ -311,11 +311,19 @@ _FIXED: dict[str, tuple[str, str]] = {
         "I was offline when you asked, so I did not answer. Please ask again.",
         "Estive offline quando perguntaste, por isso não respondi. Pergunta outra vez.",
     ),
-    "not_ready": (
-        "I can't answer questions yet; /status and /tasks work.",
-        "Ainda não posso responder a perguntas; /status e /tasks funcionam.",
+    # `/new` and `/forget chat` where no conversation is kept (no paired chat yet): say there is
+    # nothing to do, not that questions cannot be answered.
+    "no_chat_new": ("Nothing to reset yet.", "Ainda não há nada para repor."),
+    "no_chat_forget": (
+        "Nothing to erase yet. John AI has no conversation with you.",
+        "Ainda não há nada para apagar. O John AI não tem nenhuma conversa contigo.",
     ),
 }
+
+
+def no_conversation(action: str, language: str = "en") -> str:
+    """The reply to `/new` or `/forget chat [confirm]` when there is no conversation to act on."""
+    return fixed("no_chat_new" if action == "new" else "no_chat_forget", language)
 
 
 def fixed(key: str, language: str) -> str:
