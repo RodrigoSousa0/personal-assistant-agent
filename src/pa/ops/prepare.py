@@ -43,8 +43,9 @@ No model, network or provider call runs inside a database transaction.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Protocol
 
 import anyio
@@ -95,6 +96,7 @@ from pa.db.store import Store
 from pa.memory.chunk_index import ChunkIndex
 from pa.obligations.service import ObligationService, is_open
 from pa.ops.config import RetrievalProfile
+from pa.workflows.offload import run_in_worker
 from pa.workflows.research import (
     FlightResearch,
     ResearchSetup,
@@ -124,6 +126,10 @@ MAX_PREPARE_ATTEMPTS = 3
 # An obligation the builder cannot serve is looked at again after this long.
 UNSERVABLE_RETRY = timedelta(minutes=5)
 _RETRY_STAGE = "prepare-retry"
+_RESEARCH_STAGE = "research-retry"
+# Browser reads per obligation revision whose result did not last or could not be kept. The last
+# one is stored whatever it was, so the owner hears of it; nothing reads a fourth time.
+MAX_RESEARCH_ATTEMPTS = 3
 
 _FIND = (
     "SELECT o.obligation_id, o.revision, o.updated_at FROM obligations o"
@@ -304,15 +310,21 @@ def _record_run(
     failure: tuple[RunStatus, Failure] | None,
     *,
     retry_attempt: int | None = None,
+    research_attempt: int | None = None,
 ) -> None:
     """One `RunOutcome` per attempt, kept apart from obligation state and action receipts. A
-    `retry_attempt` marks a stale attempt that the next tick may try again."""
+    `retry_attempt` marks a stale attempt that the next tick may try again; a
+    `research_attempt` marks a flight read that did not last and is counted against the bound."""
     ended_at = max(started_at, clock.now())
     budget = EpisodeRepository(store.db).get_or_create_keyed(ctx, episode_key, ended_at)
     status, detail = (RunStatus.COMPLETED, None) if failure is None else failure
     stage = f"prepare:{obligation.obligation_id}:{obligation.revision}"
     if retry_attempt is not None:
         stage = f"{_RETRY_STAGE}:{obligation.obligation_id}:{obligation.revision}:{retry_attempt}"
+    if research_attempt is not None:
+        stage = (
+            f"{_RESEARCH_STAGE}:{obligation.obligation_id}:{obligation.revision}:{research_attempt}"
+        )
     RunRepository(store.db).record(
         ctx,
         RunOutcome(
@@ -466,17 +478,19 @@ async def prepare_next(
     phase to pin. A flight task is never prepared before its read is stored."""
     if store.recovery.is_recovering():
         return PrepareReport()
+    gave_up = 0
     if research is not None:
-        await _research_phase(ctx, store, research, clock, state, blocking)
+        gave_up = await _research_phase(ctx, store, deps, research, clock, state, blocking)
     async with model_lock:
-        outcome = await _model_phase(ctx, store, deps, clock, state, research)
+        outcome = await _model_phase(ctx, store, deps, clock, state, research, blocking)
     if isinstance(outcome, PrepareReport):
-        return outcome
+        return replace(outcome, failed=outcome.failed + gave_up)
     prepared, skipped = outcome
     finished = await blocking(lambda: _finish(ctx, store, deps, adapter, clock, prepared))
     return PrepareReport(
         prepared=finished.prepared,
         replayed=finished.replayed,
+        failed=gave_up,
         skipped=skipped,
         approvals_asked=finished.approvals_asked,
         notices_failed=finished.notices_failed,
@@ -492,16 +506,72 @@ def _stored_failure(exc: BaseException) -> tuple[RunStatus, Failure]:
     )
 
 
+def _research_attempts(store: Store, ctx: TrustedContext, obligation: Obligation) -> int:
+    """Flight reads of this revision that did not last or could not be kept: the bound's count.
+    Durable (typed runs), so a restart cannot read again without limit."""
+    prefix = f"{_RESEARCH_STAGE}:{obligation.obligation_id}:{obligation.revision}:"
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE owner_id = ? AND prompt_version = ?"
+            " AND substr(failure_stage, 1, ?) = ?",
+            (ctx.owner_id, PREPARE_PROMPT_VERSION, len(prefix), prefix),
+        ).fetchone()
+    return int(row[0])
+
+
+def _give_up(
+    store: Store, ctx: TrustedContext, deps: PrepareDeps, clock: Clock, obligation: Obligation
+) -> None:
+    """Record that this revision cannot be prepared, once: a typed terminal failure like any other
+    (the candidate query leaves it out for good, the supervisor's health line counts it), with a
+    fixed message and no task text. Blocking."""
+    key = request_key(obligation, _attempts_used(store, ctx, obligation) + 1)
+    _record_run(
+        store,
+        ctx,
+        deps.model,
+        obligation,
+        key,
+        0,
+        clock.now(),
+        clock,
+        (
+            RunStatus.FAILED,
+            Failure(
+                category=ErrorCategory.INVALID_INPUT,
+                message="the owner's task cannot be prepared",
+            ),
+        ),
+    )
+
+
+def _ensure_trigger(
+    store: Store, ctx: TrustedContext, deps: PrepareDeps, clock: Clock, obligation: Obligation
+) -> bool:
+    """Give a flight task the chain a preparation reads. False after recording that the task has
+    no usable trigger (a task made before the evidence reference matched its event, or one whose
+    message was erased): it is marked once and not retried every few minutes. Blocking."""
+    try:
+        ObligationService(store).ensure_owner_trigger(ctx, obligation.obligation_id, clock.now())
+    except PaError:
+        _give_up(store, ctx, deps, clock, obligation)
+        return False
+    return True
+
+
 def _pick_research(
     ctx: TrustedContext,
     store: Store,
+    deps: PrepareDeps,
     research: FlightResearch,
     clock: Clock,
     state: PrepareState,
-) -> tuple[Obligation, FlightSearch] | None:
-    """The first flight task, oldest first, whose current revision has a complete search to
-    read, no stored read, and no preparation or claim yet. Blocking."""
+) -> tuple[tuple[Obligation, FlightSearch, int] | None, int]:
+    """`(pick, given_up)`: the first flight task, oldest first, whose current revision has a
+    complete search to read, no stored read, and no preparation or claim yet, with the reads it
+    has used; and how many tasks were found to have no usable trigger and marked. Blocking."""
     obligations = ObligationRepository(store.db)
+    given_up = 0
     for obligation_id, revision in _candidates(ctx, store):
         retry_at = state.unservable.get((obligation_id, revision))
         if retry_at is not None and clock.now() < retry_at:
@@ -517,34 +587,76 @@ def _pick_research(
         search = research.plan(obligation, clock.now())
         if search is None or load_research(store, ctx, obligation) is not None:
             continue
-        return obligation, search
-    return None
+        if not _ensure_trigger(store, ctx, deps, clock, obligation):
+            given_up += 1
+            continue
+        return (obligation, search, _research_attempts(store, ctx, obligation)), given_up
+    return None, given_up
 
 
 async def _research_phase(
     ctx: TrustedContext,
     store: Store,
+    deps: PrepareDeps,
     research: FlightResearch,
     clock: Clock,
     state: PrepareState,
     blocking: Blocking,
-) -> None:
-    """Read flights for at most one task per pass and store the result. The read runs on the
-    event loop only for the browser; every store and embedder call goes through `blocking`. A read
-    that no workflow can serve is stored as a stopped read, so the task is prepared (as blocked)
-    instead of waiting for ever."""
-    picked = await blocking(lambda: _pick_research(ctx, store, research, clock, state))
+) -> int:
+    """Read flights for at most one task per pass and store the result; returns how many tasks
+    were given up. The read runs on the event loop only for the browser; every store call goes
+    through `blocking`, and the research holds no embedder (its workflow memory is keyword-only),
+    so it needs no GPU and no model lock.
+
+    Checked before the browser opens: the task's connection is active and none of its staged
+    events was erased, so a read that could not be kept is never made. A read whose stop may not
+    last (a browser or store fault, no workflow approved yet) is not stored; the task is looked at
+    again after `UNSERVABLE_RETRY`, at most `MAX_RESEARCH_ATTEMPTS` reads in all, and the last one
+    is stored whatever it was, so the owner hears of it (a blocked notice)."""
+    picked, given_up = await blocking(
+        lambda: _pick_research(ctx, store, deps, research, clock, state)
+    )
     if picked is None:
-        return
-    obligation, search = picked
-    result = await research.read(ctx, obligation.title, search)
+        return given_up
+    obligation, search, used = picked
+    key = (obligation.obligation_id, obligation.revision)
+    if not await blocking(lambda: research.can_stage(ctx, obligation)):
+        state.unservable[key] = clock.now() + UNSERVABLE_RETRY
+        return given_up
+    done = await research.read(ctx, obligation.title, search)
+    last = used + 1 >= MAX_RESEARCH_ATTEMPTS
+
+    def counted() -> None:
+        _record_run(
+            store, ctx, deps.model, obligation,
+            f"research-{obligation.obligation_id}-r{obligation.revision}-a{used + 1}",
+            0, clock.now(), clock,
+            (
+                RunStatus.FAILED,
+                Failure(
+                    category=ErrorCategory.SOURCE_UNAVAILABLE,
+                    message="the flight read did not last",
+                ),
+            ),
+            research_attempt=used + 1,
+        )  # fmt: skip
+
+    if done.transient and not last:
+        await blocking(counted)
+        state.unservable[key] = clock.now() + UNSERVABLE_RETRY
+        return given_up
     try:
-        await blocking(lambda: stage_research(store, ctx, obligation, search, result, clock.now()))
-    except PaError:
-        # The task's connection cannot take the events now (paused, revoked): look again later.
-        state.unservable[(obligation.obligation_id, obligation.revision)] = (
-            clock.now() + UNSERVABLE_RETRY
+        await blocking(
+            lambda: stage_research(store, ctx, obligation, search, done.result, clock.now())
         )
+    except PaError:
+        # The connection changed under the read, or an event was erased: the read is spent.
+        await blocking(counted)
+        if last:
+            await blocking(lambda: _give_up(store, ctx, deps, clock, obligation))
+            return given_up + 1
+        state.unservable[key] = clock.now() + UNSERVABLE_RETRY
+    return given_up
 
 
 async def _model_phase(
@@ -554,6 +666,7 @@ async def _model_phase(
     clock: Clock,
     state: PrepareState,
     research: FlightResearch | None = None,
+    blocking: Blocking = run_in_worker,
 ) -> PrepareReport | tuple[_Prepared, int]:
     obligations = ObligationRepository(store.db)
     builder = HandoffBuilder(store, clock, condition=deps.condition)
@@ -627,16 +740,12 @@ async def _model_phase(
         if research is not None and flight:
             # The owner's own message is the trigger: give the task the chain a preparation
             # reads (idempotent; no model, no network), then wait for its read to be stored.
-            try:
-                ObligationService(store).ensure_owner_trigger(ctx, obligation_id, clock.now())
-            except PaError:
-                state.unservable[(obligation_id, revision)] = clock.now() + UNSERVABLE_RETRY
-                skipped += 1
-                continue
-            staged = load_research(store, ctx, obligation)
+            if not await blocking(partial(_ensure_trigger, store, ctx, deps, clock, obligation)):
+                return PrepareReport(failed=1, skipped=skipped)
+            staged = await blocking(partial(load_research, store, ctx, obligation))
             if staged is None and research.plan(obligation, clock.now()) is not None:
                 continue  # its read comes first, in the research phase of this or the next pass
-        handoff = builder.build(ctx, obligation, attempt)
+        handoff = await blocking(partial(builder.build, ctx, obligation, attempt))
         if handoff is not None and flight:
             handoff = with_research(handoff, staged)
         if handoff is None:

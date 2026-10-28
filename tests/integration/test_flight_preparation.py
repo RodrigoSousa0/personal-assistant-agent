@@ -109,6 +109,7 @@ class Replay:
         self.seen: list[tuple[bool, int]] = []  # (model lock held, model calls so far) per run
         self.at: list[datetime] = []  # when each run happened
         self.on_run: Any = None
+        self.failures: list[Exception] = []  # raised by the next runs, one each
 
     def offers(self, search: FlightSearch) -> tuple[FlightOption, ...]:
         assert search.outbound_date and search.departure_airport and search.arrival_airport
@@ -144,6 +145,8 @@ class Replay:
         self.runs += 1
         if self.on_run is not None:
             self.on_run()
+        if self.failures:
+            raise self.failures.pop(0)
         now = self.clock.now()
         self.at.append(now)
         before_effect = self.stop is WorkflowStop.STOPPED_BEFORE_EFFECT
@@ -755,8 +758,8 @@ async def test_a_paused_connection_defers_the_task_without_failing_the_step(
         await flight.rig.vt.run_for(timedelta(minutes=12))
         assert not supervisor.health.failing("prepare")
     assert flight.notices() == [] and flight.model.calls == []
-    # The read is not repeated every pass: the second and later ones are the cache's.
-    assert flight.replay.runs == 1
+    # Nothing is read that could not be kept: the connection is paused (D5.6f review F3).
+    assert flight.replay.runs == 0
 
 
 async def test_staged_research_that_was_erased_is_not_written_again_or_pinned(

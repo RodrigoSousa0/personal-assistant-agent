@@ -211,7 +211,9 @@ def test_a_task_the_triage_made_or_one_that_is_not_the_owners_own_gets_nothing(
 def test_an_erased_task_event_gives_no_chain(store: Store) -> None:
     task = make_task(store)
     erase_event_body(store, worker(), task.evidence[0].source_event_id)
-    assert ObligationService(store).ensure_owner_trigger(worker(), task.obligation_id, NOW) is False
+    with pytest.raises(PaError) as caught:
+        ObligationService(store).ensure_owner_trigger(worker(), task.obligation_id, NOW)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
     assert count(store, "SELECT count(*) FROM obligation_links") == 0
 
 
@@ -225,7 +227,9 @@ def test_a_task_whose_reference_does_not_match_its_event_is_not_begun(store: Sto
             " WHERE obligation_id = ?",
             ("2026-10-28T09:00:00", "2026-10-28T08:59:57", task.obligation_id),
         )
-    assert ObligationService(store).ensure_owner_trigger(worker(), task.obligation_id, NOW) is False
+    with pytest.raises(PaError) as caught:
+        ObligationService(store).ensure_owner_trigger(worker(), task.obligation_id, NOW)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
     assert count(store, "SELECT count(*) FROM obligation_links") == 0
 
 

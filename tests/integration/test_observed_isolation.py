@@ -184,7 +184,7 @@ async def test_nothing_the_owner_or_a_model_derives_can_rest_on_observed_web_dat
                 (event["content_hash"],),
             ).fetchone()["n"]
         ref = EvidenceRef(
-            source_event_id=read_id,
+            source_event_id=EventId(read_id),
             revision=event["revision"],
             provider_id=event["provider_id"],
             span_start=0,

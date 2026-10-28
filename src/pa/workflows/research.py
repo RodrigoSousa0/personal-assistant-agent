@@ -43,6 +43,7 @@ from pa.core.models import (
     AnchorProvenance,
     BrowserReadResult,
     BrowserStop,
+    ConnectionState,
     EventKind,
     FlightOption,
     FlightSearch,
@@ -79,6 +80,7 @@ __all__ = [
     "FAMILY",
     "FLIGHT_TITLE_PREFIX",
     "FlightResearch",
+    "ResearchRead",
     "ResearchServices",
     "ResearchSetup",
     "ResearchSite",
@@ -90,6 +92,7 @@ __all__ = [
     "option_lines",
     "outbound_day",
     "stage_research",
+    "staging_possible",
     "with_research",
 ]
 
@@ -104,6 +107,8 @@ _MIN_YEAR, _MAX_YEAR = 1970, 2200  # range-check an untrusted date before any ar
 _RESEARCH_PROVIDER = OBSERVED_PROVIDER_PREFIX
 # Why a read ended without options: fixed text, never page text (it reaches `/why`).
 NO_WORKFLOW = "No approved flight workflow could read options; none was searched."
+COULD_NOT_READ = "The approved workflow could not read the site."
+NOT_VALID = "The observed options could not be validated."
 NEEDS_APPROVAL = "A new flight workflow needs your approval before options can be read."
 STOPPED_EARLY = "The workflow stopped before a step that needs your approval."
 READ_NOTE = "Typed options read by an approved workflow; availability remains uncertain."
@@ -498,12 +503,15 @@ class FlightResearch:
         """Index the owner's approved workflows again (after a forget erased the index)."""
         self._services.memory.sync(ctx)
 
-    async def read(
-        self, ctx: TrustedContext, phrase: str, search: FlightSearch
-    ) -> BrowserReadResult:
+    async def read(self, ctx: TrustedContext, phrase: str, search: FlightSearch) -> ResearchRead:
         """Serve the search through the ladder and return it as a pinned read: completed with
         typed offers, or stopped with a code-set reason. Spends no model call (discovery is off).
-        `phrase` is the owner's own words and only steers the search for a workflow."""
+        `phrase` is the owner's own words and only steers the search for a workflow.
+
+        `transient` says the stop may not last (the browser or the store failed, no workflow is
+        approved yet, a candidate awaits approval): the caller tries again a few times before it
+        stores the stop for good. A stop that cannot change (an invalid observation, a workflow
+        that stopped before an effect) is final at once."""
         now = self.clock.now()
         site = await self._services.blocking(lambda: self._site_for(ctx))
         request = LadderRequest(
@@ -517,34 +525,87 @@ class FlightResearch:
                 outcome = await self._ladder.serve(
                     ctx, request, browser=browser, site=site.responder, discovery_allowed=False
                 )
-        except (PaError, OSError, TimeoutError, PlaywrightError, ValidationError):
-            return _stopped(now, site, "The approved workflow could not read the site.")
+        except (OSError, TimeoutError, PlaywrightError):
+            return ResearchRead(_stopped(now, site, COULD_NOT_READ), transient=True)
+        except PaError as exc:
+            lasting = exc.category not in _TRANSIENT_CATEGORIES
+            return ResearchRead(_stopped(now, site, COULD_NOT_READ), transient=not lasting)
+        except ValidationError:
+            return ResearchRead(_stopped(now, site, COULD_NOT_READ), transient=False)
         if outcome.kind is LadderOutcomeKind.WAITING_FOR_OWNER:
-            return _stopped(now, site, NO_WORKFLOW)
+            return ResearchRead(_stopped(now, site, NO_WORKFLOW), transient=True)
         if outcome.kind is not LadderOutcomeKind.SERVED:
-            return _stopped(now, site, NEEDS_APPROVAL)
+            return ResearchRead(_stopped(now, site, NEEDS_APPROVAL), transient=True)
         if outcome.run is not None and outcome.run.stop is not WorkflowStop.COMPLETED:
-            return _stopped(now, site, STOPPED_EARLY)
+            return ResearchRead(_stopped(now, site, STOPPED_EARLY), transient=False)
         try:
             ranked = rank_offers(search, outcome.records)[:MAX_STAGED_OFFERS]
         except PaError:
-            return _stopped(now, site, "The observed options could not be validated.")
+            return ResearchRead(_stopped(now, site, NOT_VALID), transient=False)
         seen = min((o.observed_at for o in ranked), default=outcome.observed_at or now)
-        return BrowserReadResult(
-            workflow="flights",
-            stop=BrowserStop.COMPLETED,
-            observed_at=min(seen, now),
-            page_url=f"https://{site.target.host}/",
-            offers=ranked,
-            explanation=READ_NOTE,
+        return ResearchRead(
+            BrowserReadResult(
+                workflow="flights",
+                stop=BrowserStop.COMPLETED,
+                observed_at=min(seen, now),
+                page_url=f"https://{site.target.host}/",
+                offers=ranked,
+                explanation=READ_NOTE,
+            ),
+            transient=False,
         )
 
+    def can_stage(self, ctx: TrustedContext, obligation: Obligation) -> bool:
+        """Whether a read for this task could be stored now: its connection is active and none of
+        its staged events was erased. Checked before the browser opens, so a read that could not
+        be kept is never made. Blocking."""
+        return staging_possible(self._services.store, ctx, obligation)
+
     def _site_for(self, ctx: TrustedContext) -> ResearchSite:
-        """The first registered site that has an approved workflow, else the first site."""
+        """The first registered site that has an approved workflow, else the first site.
+
+        Also heals the workflow index: a forget (another process, or an unrelated connection)
+        erases it while the approved workflows stay in the store, so an empty index beside
+        approved workflows is indexed again here, before the nominee search."""
+        if self._services.workflows.approved_for_family(
+            ctx, FAMILY
+        ) and not self._services.memory.indexed(ctx):
+            self._services.memory.sync(ctx)
         for site in self._setup.sites:
             if self._services.workflows.approved_for_family(ctx, FAMILY, site.target.site_key):
                 return site
         return self._setup.sites[0]
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchRead:
+    result: BrowserReadResult
+    transient: bool = False
+
+
+_TRANSIENT_CATEGORIES = frozenset(
+    {ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.RATE_LIMITED, ErrorCategory.BUDGET_EXHAUSTED}
+)
+
+
+def staging_possible(store: Store, ctx: TrustedContext, obligation: Obligation) -> bool:
+    """The task's connection is active and none of its staged events was erased. Blocking."""
+    _, search_id, read_id = _ids(ctx, obligation)
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT connection_id FROM obligations WHERE owner_id = ? AND obligation_id = ?",
+            (ctx.owner_id, obligation.obligation_id),
+        ).fetchone()
+    if row is None:
+        return False
+    connection = store.connections.get_connection(ctx, ConnectionId(row["connection_id"]))
+    if connection is None or connection.state is not ConnectionState.ACTIVE:
+        return False
+    for event_id in (search_id, read_id):
+        event = store.events.get_event(ctx, event_id)
+        if event is not None and event.retention is not RetentionState.RETAINED:
+            return False
+    return True
 
 
 def _stopped(now: datetime, site: ResearchSite, why: str) -> BrowserReadResult:

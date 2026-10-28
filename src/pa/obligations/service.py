@@ -640,7 +640,9 @@ class ObligationService:
 
     def ensure_owner_trigger(self, ctx: TrustedContext, obligation_id: str, now: datetime) -> bool:
         """Give the owner's own task the chain a preparation reads (D5.6f). True when this call
-        wrote it, False when it was already there or the task has no usable trigger.
+        wrote it, False when it was already there. A task with no usable trigger (not the
+        owner's own, its message erased, or a reference that does not match its event) is
+        `invalid_input`, so the caller can stop trying instead of trying again for ever.
 
         A preparation starts from a linked conversation window, its events and a `TRIAGE_WINDOW`
         job (`HandoffBuilder`, and `NextStepService._job` re-checks the same chain). A task the
@@ -657,7 +659,7 @@ class ObligationService:
         if task is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "unknown obligation")
         if not is_owner_authored(task) or len(task.evidence) != 1:
-            return False
+            raise PaError(ErrorCategory.INVALID_INPUT, "the task is not the owner's own request")
         event_id = task.evidence[0].source_event_id
         digest = hashlib.sha256(f"{ctx.owner_id}\x1f{task.obligation_id}".encode()).hexdigest()
         window_id = f"win_ownertask_{digest[:32]}"
@@ -676,7 +678,7 @@ class ObligationService:
             if event is None or event["observed_at"] != to_text(task.evidence[0].observed_at):
                 # Erased, or a task made before the reference matched its event (the time the
                 # message was handled): a preparation would fail validating it, so none is begun.
-                return False
+                raise PaError(ErrorCategory.INVALID_INPUT, "the owner's task has no usable trigger")
             opened = min(event["observed_at"], stamp)  # text order is time order (fixed width)
             try:
                 conn.execute(

@@ -64,13 +64,15 @@ async def test_the_real_browser_reads_the_site_once_and_the_cache_serves_the_sec
     )
     research.sync_workflow_index(ctx())
 
-    first = await research.read(ctx(), "find flights to Lisbon", SEARCH)
+    first = (await research.read(ctx(), "find flights to Lisbon", SEARCH)).result
     assert first.stop is BrowserStop.COMPLETED and first.offers
     prices = [offer.price.amount_minor for offer in first.offers]
     assert prices == sorted(prices)
     assert first.page_url == f"https://{sites.SITE_A_HOST}/"
     assert len(site.served) == served_before + 1  # one page opened
 
-    second = await research.read(ctx(), "what is the cheapest plane ticket to Portugal", SEARCH)
+    second = (
+        await research.read(ctx(), "what is the cheapest plane ticket to Portugal", SEARCH)
+    ).result
     assert second.stop is BrowserStop.COMPLETED and second.offers == first.offers
     assert len(site.served) == served_before + 1  # the browser did not open another page
