@@ -953,10 +953,10 @@ def first_run_for(
     """`first_run_gate` for `john`: the John AI card instead of one line. None means go on."""
     seams = seams or ProgramSeams()
     if prog != "john":
-        return first_run_gate(args, settings, print)
+        return first_run_gate(args, settings, print, secrets=seams.secrets)
     ui = _ui(args, seams, prog)
 
     def card(_line: str) -> None:
         screens.draw_not_set_up(ui, _searched(seams))
 
-    return first_run_gate(args, settings, card)
+    return first_run_gate(args, settings, card, secrets=seams.secrets)

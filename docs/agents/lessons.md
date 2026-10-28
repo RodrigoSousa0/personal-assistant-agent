@@ -101,3 +101,7 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   specialist to `build_with_provenance`, and a test that slowed `build` kept passing only because
   the host was slow, then failed on a fast CI runner. Prove the patched behaviour matters: the
   test must fail with the patch removed (active-time test, D4.15 merge).
+- **Pass every injected seam all the way down.** The first-run check took no secret store, so on
+  a Windows runner the tests read the real (empty) Credential Manager and said "not set up",
+  while on Linux the missing keyring made the same test pass. A seam that exists must reach every
+  call that touches the real resource (D11.2 merge).

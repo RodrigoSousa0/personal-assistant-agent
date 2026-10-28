@@ -6,6 +6,7 @@ spec 3.4); if the handler's wording changes, these tests say so.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -331,9 +332,10 @@ def test_unsafe_lines_are_taken_back_out_of_the_history_before_it_is_saved(tmp_p
     editing.stop()
     assert path.read_text(encoding="utf-8").splitlines() == ["/tasks", "/why obl_3f2a9c"]
     assert fake.delims == " " and fake.bound == ["tab: complete"]
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
-    # Owner-only from the start: the file already had that mode when readline wrote into it.
-    assert oct(fake.mode_when_written) == "0o600"
+    if os.name == "posix":  # Windows has no owner/group/other permission bits to check
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+        # Owner-only from the start: the file already had that mode when readline wrote into it.
+        assert oct(fake.mode_when_written) == "0o600"
 
 
 def test_libedit_binds_tab_differently_and_a_missing_history_file_is_fine(tmp_path: Path) -> None:

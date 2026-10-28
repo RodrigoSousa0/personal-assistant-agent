@@ -137,6 +137,19 @@ _CI_READ_GOTO_MS = 30000
 _CI_ACTIVE_TIMEOUT_SECONDS = 90
 
 
+# Wall-clock bounds in tests are for a developer machine. A hosted Windows runner took 5.4 s for a
+# warm 50,000-chunk hybrid query that this Linux container answers in 2.4 s (28 Oct, run
+# 40730682927), so CI multiplies a test's own time bound by this factor. No production limit
+# uses it.
+_CI_TIME_FACTOR = 3.0
+
+
+@pytest.fixture
+def time_factor() -> float:
+    """Multiply a wall-clock assertion bound by this: 1 locally, `_CI_TIME_FACTOR` on CI."""
+    return _CI_TIME_FACTOR if os.environ.get("CI", "").lower() == "true" else 1.0
+
+
 @pytest.fixture(autouse=True)
 def _browser_limits_for_slow_ci(monkeypatch: pytest.MonkeyPatch) -> None:
     if os.environ.get("CI", "").lower() != "true":

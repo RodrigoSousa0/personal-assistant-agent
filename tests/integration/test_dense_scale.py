@@ -195,7 +195,7 @@ def small(tmp_path: Path) -> Iterator[World]:
 
 
 def test_the_oldest_of_fifty_thousand_chunks_is_a_dense_hit_without_a_cap_in_bounded_time(
-    tmp_path: Path,
+    tmp_path: Path, time_factor: float
 ) -> None:
     world = make_world(tmp_path)
     try:
@@ -214,10 +214,11 @@ def test_the_oldest_of_fifty_thousand_chunks_is_a_dense_hit_without_a_cap_in_bou
             assert DegradedReason.MISSING_VECTORS not in result.degraded_reasons
             assert result.scoped_chunks == 50_000
         assert warm.dense_chunk_ids == cold.dense_chunk_ids
-        # Generous: a laptop does the warm query in well under a second; a shared CI core in
-        # a few. Before the cache a query scanned the newest 8,192 and spent seconds in SQL.
-        assert cold_seconds < 60
-        assert warm_seconds < 5
+        # The warm hybrid query (both lanes) took 2.4 s in a Linux container and 5.4 s on a hosted
+        # Windows runner; `time_factor` widens the bound on CI only. Before the cache a query
+        # scanned only the newest 8,192 chunks and still spent seconds in SQL.
+        assert cold_seconds < 60 * time_factor
+        assert warm_seconds < 5 * time_factor
     finally:
         world.store.close()
 

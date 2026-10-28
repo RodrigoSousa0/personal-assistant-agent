@@ -126,7 +126,9 @@ def test_a_terminal_with_colour_uses_the_palette() -> None:
 
 def test_no_color_keeps_bold_drops_every_colour_and_never_dims() -> None:
     stream = FakeStream(tty=True)
-    console = build_console(detect_profile(stream, {"COLUMNS": "80", "NO_COLOR": "1"}), stream)
+    # A capable terminal on any OS: the legacy Windows console (no VT hint) never styles at all.
+    profile = detect_profile(stream, {"COLUMNS": "80", "NO_COLOR": "1"}, platform="linux")
+    console = build_console(profile, stream)
     console.print(styled(), soft_wrap=True)
     out = stream.getvalue()
     assert f"{ESC}[1m" in out
