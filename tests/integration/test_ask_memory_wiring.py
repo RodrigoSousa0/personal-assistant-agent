@@ -9,6 +9,7 @@ synonyms, and all data is synthetic.
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -436,3 +437,25 @@ def test_the_specialist_is_built_with_the_owner_entity_for_the_profile_check(w: 
 @pytest.mark.parametrize("ref", ["profile:people", "PROFILE:people", "fact:x", "event:y"])
 def test_a_model_cannot_write_a_typed_source_reference(ref: str) -> None:
     assert ask.unsafe_answer_text(f"As noted in {ref} it is so.") is not None
+
+
+class _Broken:
+    """A retrieval whose index is unreadable."""
+
+    def memory_items(self, ctx: TrustedContext, query: str, **_: object) -> list[EvidenceItem]:
+        raise sqlite3.OperationalError("database is locked")
+
+    def message_items(self, ctx: TrustedContext, query: str, **_: object) -> list[EvidenceItem]:
+        raise sqlite3.DatabaseError("malformed")
+
+    def past_days(self, question: str, sent_at: datetime) -> DayWindow | None:
+        return None
+
+
+async def test_an_unreadable_index_gives_no_evidence_not_an_error(w: MemWorld) -> None:
+    script = Script([say_first])
+    svc = AskService(w.store, w.chat.clock, script.model, retrieval=_Broken())
+
+    reply = await svc.ask(w.ctx, "who looks after my teeth?", sent_at=SENT_AT)
+
+    assert reply.outcome is AskOutcome.ABSTAINED and script.calls == 0

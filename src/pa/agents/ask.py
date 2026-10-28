@@ -1014,7 +1014,7 @@ class AskService:
             memory = retrieval.memory_items(
                 ctx, question, sent_at=sent_at, connection_ids=connections
             )
-        except PaError:
+        except (PaError, sqlite3.Error):
             memory = []
         if not memory:
             # The memory index may not be built yet; the slot-name match still reads the facts.
@@ -1054,7 +1054,7 @@ class AskService:
                 window=window,
                 exclude=exclude,
             )
-        except PaError:
+        except (PaError, sqlite3.Error, ValueError):
             return []
 
     def _message_window(self, plan: Plan, question: str, sent_at: datetime) -> DayWindow | None:
