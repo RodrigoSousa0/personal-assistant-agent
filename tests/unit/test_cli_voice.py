@@ -209,6 +209,7 @@ def test_the_command_table_is_consistent() -> None:
         "correct",
         "pause",
         "resume",
+        "skills",
         "new",
         "forget",
     }

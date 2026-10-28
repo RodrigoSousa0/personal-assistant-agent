@@ -94,6 +94,7 @@ SAMPLES: dict[str, str] = {
     "help": "/help",
     "new": "/new",
     "forget": "/forget chat",
+    "skills": "/skills enable task-list",
 }
 # How a sample is written as `john <verb> ...`: the arguments after the verb name.
 VERB_ARGS: dict[str, list[str]] = {
@@ -107,6 +108,7 @@ VERB_ARGS: dict[str, list[str]] = {
     "pause": ["conn_family_chat"],
     "resume": ["conn_family_chat"],
     "forget": ["chat"],
+    "skills": ["enable", "task-list"],
 }
 EXTRA_WORDS = {"start": "help"}  # `/start` is Telegram's name for the help request
 
@@ -130,6 +132,7 @@ def router_commands() -> set[str]:
         owner_router._GRAMMAR,
         owner_router._DECISION_GRAMMAR,
         owner_router._CONVERSATION_GRAMMAR,
+        owner_router._SKILLS_GRAMMAR,
     ):
         for _, pattern in table:
             words |= command_words(pattern)
@@ -165,7 +168,7 @@ def coverage_problems(commands: set[str]) -> list[str]:
 def test_every_router_command_is_reached_from_both_channels() -> None:
     commands = router_commands()
     assert {"status", "tasks", "why", "accept", "dismiss", "approve", "deny"} <= commands
-    assert {"correct", "pause", "resume", "help", "new", "forget"} <= commands
+    assert {"correct", "pause", "resume", "help", "new", "forget", "skills"} <= commands
     assert coverage_problems(commands) == []
 
 

@@ -37,6 +37,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
+    SkillsRequest,
 )
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
@@ -51,6 +52,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.feedback import FeedbackService
+from pa.skills.chat import ChatSkillCommands, ChatSkills
 
 _HANDLE = "cli"
 # A name no `new_id` can produce: an accidental use fails loudly instead of writing a fact.
@@ -116,6 +118,7 @@ class LocalOwnerChannel:
         )
         # Every line is a fresh message, so replay protection has nothing to protect.
         self._router = OwnerRouter(self._config, InMemorySeenMessages(), clock)
+        self._skills = ChatSkillCommands(ChatSkills(store, clock))
         self._handler = OwnerCommandHandler(
             ApprovalService(store),
             OwnerCommandServices(
@@ -152,6 +155,8 @@ class LocalOwnerChannel:
                 return LocalResult(HELP_TEXT, kind=ReplyKind.HELP)
             if isinstance(routed, ConversationRequest):
                 return self._converse(routed)
+            if isinstance(routed, SkillsRequest):
+                return LocalResult(self._skills.handle(self.ctx, routed.action, routed.name))
             if isinstance(routed, OwnerQuestion):
                 return LocalResult(self._question(routed.message.text), kind=ReplyKind.QUESTION)
             if not isinstance(routed, OwnerCommand | ObligationDecision):

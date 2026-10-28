@@ -145,6 +145,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "correct": "correct",
     "pause": "pause",
     "resume": "resume",
+    "skills": "skills",
     "help": "help",
     "new": "new",
     "forget": "forget",
@@ -156,6 +157,12 @@ def _approve_line(a: argparse.Namespace) -> str:
     """The session line for `approve`: the ID alone, or the exact three values of the request."""
     words = [a.action_id, getattr(a, "payload_hash", None), getattr(a, "nonce", None)]
     return "/approve " + " ".join(word for word in words if word)
+
+
+def _skills_line(a: argparse.Namespace) -> str:
+    """`/skills`, or `/skills enable <name>` and `/skills disable <name>`."""
+    words = [word for word in (getattr(a, "action", None), getattr(a, "name", None)) if word]
+    return "/skills" + "".join(f" {word}" for word in words)
 
 
 _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
@@ -171,6 +178,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "pause": lambda a: f"/pause {a.source}",
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
+    "skills": _skills_line,
     "new": lambda _a: "/new",
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
     "help": lambda a: "/help" + (f" {a.topic}" if a.topic else ""),
@@ -254,6 +262,11 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         sub = commands.add_parser(name, help=text)
         sub.add_argument("source", help="gmail, calendar, or a source ID")
         owner(sub)
+    skills = commands.add_parser(
+        "skills", help="what John AI can do in plain words; turn a skill on or off"
+    )
+    skills.add_argument("action", nargs="?", choices=("enable", "disable"))
+    skills.add_argument("name", nargs="?", help="the skill, for example calendar-create-event")
     new = commands.add_parser(
         "new", help="start a new conversation (John AI keeps what it learned)"
     )
@@ -265,7 +278,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     forget.add_argument("--yes", action="store_true", help="skip the question")
     help_ = commands.add_parser("help", help="the commands John AI understands")
     help_.add_argument("topic", nargs="?", help="one command, for example approve")
-    for sub in (accept, dismiss, done, correct, new, forget, help_):
+    for sub in (accept, dismiss, done, correct, skills, new, forget, help_):
         owner(sub)
 
     logs = commands.add_parser(

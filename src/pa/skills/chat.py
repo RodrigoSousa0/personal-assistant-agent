@@ -24,6 +24,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cache
 from importlib import resources
 
 from pa.agents.chat_slots import (
@@ -102,6 +103,7 @@ def builtin_from_bytes(data: bytes) -> BuiltinSkill:
     return BuiltinSkill(tool, parsed)
 
 
+@cache
 def load_builtin_skills() -> tuple[BuiltinSkill, ...]:
     """The shipped skills, one per tool of the closed list, in tool order."""
     root = resources.files("pa.skills").joinpath("builtin")
