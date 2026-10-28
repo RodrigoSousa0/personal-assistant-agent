@@ -329,6 +329,15 @@ SOURCE_AT_EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
 SOURCE_AT_LATEST = datetime(2200, 12, 31, 23, 59, 59, tzinfo=UTC)
 
 
+# The same band as `anchor_source_at`, as text for the backfill's SQL. A date-only anchor sits at
+# its zone's local midnight, up to a day away from the date, so the date bounds keep a day clear
+# of the band's ends: nothing selected can end up outside the band, and nothing is selected twice.
+_BACKFILL_AT_FROM = "1970-01-01T00:00:00"
+_BACKFILL_AT_TO = "2200-12-31T23:59:59"
+_BACKFILL_DAY_FROM = "1970-01-02"
+_BACKFILL_DAY_TO = "2200-12-31"
+
+
 def anchor_source_at(anchor: TemporalAnchor) -> datetime | None:
     """The instant a message says it was sent: the anchor's own instant, or the local midnight
     that starts the anchor's day when only a date (and its zone) is known. None when the anchor
@@ -508,6 +517,53 @@ def _personal_drafts(row: sqlite3.Row) -> list[_Draft]:
     return _drafts(text, structure, fields, extra, offset)
 
 
+_REDACTED_OBLIGATION_TITLE = "Source erased"  # what the erasure redaction of migration 010 leaves
+
+
+def _memory_ref_dead(conn: sqlite3.Connection, owner_id: str, source_ref: str) -> bool:
+    """True when the record a memory entry names is known to be gone: a fact that is erased,
+    superseded or whose support was retracted, an obligation whose title was redacted. A record
+    that does not exist is not "dead" here (a caller may index an entry ahead of its record)."""
+    kind, _, record_id = source_ref.partition(":")
+    if kind == "fact":
+        row = conn.execute(
+            "SELECT f.erased=1 OR EXISTS (SELECT 1 FROM fact_supersessions s "
+            "WHERE s.owner_id=f.owner_id AND s.target_fact_id=f.fact_id) OR EXISTS ("
+            "SELECT 1 FROM fact_supports p JOIN source_retractions r "
+            "ON r.owner_id=p.owner_id AND r.event_id=p.source_event_id "
+            "WHERE p.owner_id=f.owner_id AND p.fact_id=f.fact_id) "
+            "FROM fact_changes f WHERE f.owner_id=? AND f.fact_id=?",
+            (owner_id, record_id),
+        ).fetchone()
+        return bool(row and row[0])
+    if kind == "obligation":
+        row = conn.execute(
+            "SELECT title FROM obligations WHERE owner_id=? AND obligation_id=?",
+            (owner_id, record_id),
+        ).fetchone()
+        return bool(row and row[0] == _REDACTED_OBLIGATION_TITLE)
+    return False
+
+
+def _sweep_dead_memory(conn: sqlite3.Connection, owner_id: str) -> int:
+    """Delete the owner's memory chunks whose record is dead (see `_memory_ref_dead`); the
+    full-text copy and the vectors go with them. Returns how many records were swept."""
+    refs = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT source_ref FROM retrieval_chunks WHERE owner_id=? AND corpus='memory'",
+            (owner_id,),
+        )
+    ]
+    dead = [ref for ref in refs if _memory_ref_dead(conn, owner_id, ref)]
+    for ref in dead:
+        conn.execute(
+            "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='memory' AND source_ref=?",
+            (owner_id, ref),
+        )
+    return len(dead)
+
+
 class ChunkIndex:
     """`dense` adds the vector lane. With `embed_on_index` (the default) every indexing call ends
     by embedding the owner's chunks that lack a vector, after its write transaction has closed;
@@ -685,8 +741,13 @@ class ChunkIndex:
         indexed = unchanged = removed = 0
         with self._store.writer.transaction() as conn:
             live: set[str] = set()
+            # A record can be erased, superseded or retracted between the caller's read and this
+            # write; the triggers then found no chunk to delete. The state is read again here, in
+            # the writer's own transaction (nothing can change under it), so a dead record is not
+            # written and a dead chunk that an earlier racing write left behind is swept out.
+            removed += _sweep_dead_memory(conn, ctx.owner_id)
             for entry, drafts in prepared:
-                if not drafts:
+                if not drafts or _memory_ref_dead(conn, ctx.owner_id, entry.source_ref):
                     continue
                 live.add(entry.source_ref)
                 written = _store_source(
@@ -721,7 +782,7 @@ class ChunkIndex:
                         "WHERE owner_id=? AND corpus='memory' AND source_ref=?",
                         (ctx.owner_id, ref),
                     )
-                removed = len(stale)
+                removed += len(stale)
         if removed:
             self._store.writer.checkpoint()
         self._embed_pending(ctx)
@@ -746,11 +807,27 @@ class ChunkIndex:
                     "ON e.owner_id=c.owner_id AND e.event_id=c.event_id "
                     "WHERE c.owner_id=? AND c.corpus='personal' AND c.source_at IS NULL "
                     "AND c.seq>? "
-                    "AND (json_extract(e.anchor_json, '$.precision')='instant' "
+                    # The year band is part of the selection: a row that can never be filled
+                    # (an absurd year is outside every range) must not be selected again and
+                    # again, or enough of them would take every batch and starve the valid ones.
+                    # ISO text compares like time for four-digit years.
+                    "AND ((json_extract(e.anchor_json, '$.precision')='instant' "
+                    "AND json_extract(e.anchor_json, '$.at')>=? "
+                    "AND json_extract(e.anchor_json, '$.at')<?) "
                     "OR (json_extract(e.anchor_json, '$.precision')='date' "
-                    "AND json_extract(e.anchor_json, '$.zone') IS NOT NULL)) "
+                    "AND json_extract(e.anchor_json, '$.zone') IS NOT NULL "
+                    "AND json_extract(e.anchor_json, '$.day')>=? "
+                    "AND json_extract(e.anchor_json, '$.day')<?)) "
                     "GROUP BY c.event_id ORDER BY min(c.seq) LIMIT ?",
-                    (ctx.owner_id, after, limit - done),
+                    (
+                        ctx.owner_id,
+                        after,
+                        _BACKFILL_AT_FROM,
+                        _BACKFILL_AT_TO,
+                        _BACKFILL_DAY_FROM,
+                        _BACKFILL_DAY_TO,
+                        limit - done,
+                    ),
                 ).fetchall()
             if not rows:
                 break

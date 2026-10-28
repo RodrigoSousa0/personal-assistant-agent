@@ -53,6 +53,9 @@ from pa.memory.ingest_scan import ScanFlag
 from pa.memory.memory_index import MemoryIndex, MemoryKind, MemoryRecord
 from pa.memory.retrieval import Neighbour
 
+# Sent times outside these years are corrupt or hostile (a transport accepts dates up to 9999).
+PAST_DAYS_EARLIEST_YEAR = 1971
+PAST_DAYS_LATEST_YEAR = 2199
 MAX_MEMORY_ITEMS = 5
 MAX_MESSAGE_ITEMS = 5
 MAX_NEIGHBOUR_ITEMS = 4
@@ -99,8 +102,18 @@ def resolve_past_days(question: str, sent_at: datetime) -> DayWindow | None:
     that Tuesday is in the same calendar week as the question, the previous week's Tuesday is a
     fair reading too, so the window covers both days and carries the reason
     `last_weekday_ambiguous`."""
-    text = fold(question)
-    today = ensure_utc(sent_at).astimezone(_BRUSSELS).date()
+    try:
+        sent = ensure_utc(sent_at)
+        # A sent time is a transport's claim. Outside these years the date arithmetic below (and
+        # the day boundaries) would overflow or leave the supported range; there is no answer.
+        if not PAST_DAYS_EARLIEST_YEAR <= sent.year <= PAST_DAYS_LATEST_YEAR:
+            return None
+        return _past_window(fold(question), sent.astimezone(_BRUSSELS).date())
+    except (OverflowError, ValueError, PaError):
+        return None
+
+
+def _past_window(text: str, today: date) -> DayWindow | None:
     found = _LAST_WEEKDAY.search(text)
     if found is not None:
         weekday = _WEEKDAYS[next(g for g in found.groups() if g)]

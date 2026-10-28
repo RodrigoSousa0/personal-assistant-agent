@@ -61,6 +61,7 @@ from pa.memory.chunk_index import (
     MemorySyncReport,
 )
 from pa.memory.chunks import Corpus
+from pa.memory.conversation import CHAT_PROVIDER_PREFIX
 from pa.memory.evidence import entity_in, validate_evidence
 from pa.memory.facts import FactService
 from pa.memory.owner_profile import PROFILE_PREDICATE_PREFIX
@@ -145,7 +146,18 @@ class MemoryIndex:
     """The `memory` corpus of a chunk index, kept in step with the live records, and a search over
     it that returns re-read, re-checked records (see the module docstring)."""
 
-    def __init__(self, store: Store, chunks: ChunkIndex, clock: Clock) -> None:
+    def __init__(
+        self,
+        store: Store,
+        chunks: ChunkIndex,
+        clock: Clock,
+        *,
+        owner_entity: EntityId | None = None,
+    ) -> None:
+        """`owner_entity`, when the caller knows it, is the only subject an owner-profile line may
+        be about; without it the line is still refused unless the owner's own chat message
+        supports it."""
+        self._owner_entity = owner_entity
         self._store = store
         self._chunks = chunks
         self._clock = clock
@@ -191,6 +203,8 @@ class MemoryIndex:
                 continue
             recorded = from_text(row["recorded_at"])
             if row["predicate"].startswith(PROFILE_PREDICATE_PREFIX):
+                if not self._owner_stated(ctx, delta.authority, delta.subject_id, delta.evidence):
+                    continue
                 section = row["predicate"].removeprefix(PROFILE_PREDICATE_PREFIX)
                 texts = tuple(
                     f"{section} {label} {text}" for label, text in _profile_lines(str(delta.value))
@@ -221,6 +235,55 @@ class MemoryIndex:
                 )
             )
         return entries
+
+    def _own_chat_events(self, ctx: TrustedContext, event_ids: Sequence[EventId]) -> set[str]:
+        """The given events that are the owner's own chat messages with John: a retained event
+        with the reserved chat provider prefix (only `ConversationLog` stores that) that has an
+        owner turn. A third party's message, a source-adapter event or a reply never qualifies."""
+        wanted = tuple(dict.fromkeys(event_ids))
+        if not wanted:
+            return set()
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT e.event_id FROM source_events e JOIN conversation_turns t"  # noqa: S608 - placeholders only
+                " ON t.owner_id=e.owner_id AND t.event_id=e.event_id AND t.role='owner'"
+                " WHERE e.owner_id=? AND e.retention='retained' AND substr(e.provider_id, 1, ?)=?"
+                f" AND e.event_id IN ({','.join('?' for _ in wanted)})",
+                (ctx.owner_id, len(CHAT_PROVIDER_PREFIX), CHAT_PROVIDER_PREFIX, *wanted),
+            ).fetchall()
+        return {row[0] for row in rows}
+
+    def _owner_stated(
+        self,
+        ctx: TrustedContext,
+        authority: FactAuthority,
+        subject: EntityId,
+        refs: Sequence[EvidenceRef],
+    ) -> bool:
+        """An owner-profile fact is what the owner said: owner authority, about the owner (when
+        known), resting only on the owner's own chat messages."""
+        if authority is not FactAuthority.OWNER:
+            return False
+        if self._owner_entity is not None and subject != self._owner_entity:
+            return False
+        events = [ref.source_event_id for ref in refs]
+        return bool(events) and set(events) <= self._own_chat_events(ctx, events)
+
+    def _in_scope(
+        self, ctx: TrustedContext, refs: Sequence[EvidenceRef], connection_ids: Sequence[str]
+    ) -> bool:
+        """At least one evidence event sits on one of the given connections."""
+        events = tuple(dict.fromkeys(ref.source_event_id for ref in refs))
+        if not events or not connection_ids:
+            return False
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM source_events WHERE owner_id=?"  # noqa: S608 - placeholders only
+                f" AND event_id IN ({','.join('?' for _ in events)})"
+                f" AND connection_id IN ({','.join('?' for _ in connection_ids)}) LIMIT 1",
+                (ctx.owner_id, *events, *connection_ids),
+            ).fetchone()
+        return row is not None
 
     def _supported(
         self, ctx: TrustedContext, refs: Sequence[EvidenceRef], *, any_ref: bool = False
@@ -269,7 +332,7 @@ class MemoryIndex:
             kind, _, record_id = hit.source_ref.partition(":")
             score = 1.0 / (1 + rank)
             if kind == "obligation":
-                found = self._obligation(ctx, record_id, score)
+                found = self._obligation(ctx, record_id, score, connection_ids)
                 if found is not None:
                     records.setdefault(found.ref, found)
             elif kind == "fact":
@@ -346,7 +409,11 @@ class MemoryIndex:
     # --- reading a record from its own row ---------------------------------------------------
 
     def _obligation(
-        self, ctx: TrustedContext, obligation_id: str, score: float
+        self,
+        ctx: TrustedContext,
+        obligation_id: str,
+        score: float,
+        connection_ids: tuple[ConnectionId, ...],
     ) -> MemoryRecord | None:
         obligation = self._obligations.get_obligation(ctx, obligation_id)
         if (
@@ -354,6 +421,7 @@ class MemoryIndex:
             or obligation.owner_id != ctx.owner_id
             or obligation.title == REDACTED_TITLE
             or not self._supported(ctx, obligation.evidence, any_ref=True)
+            or not self._in_scope(ctx, obligation.evidence, connection_ids)
         ):
             return None
         return MemoryRecord(
@@ -427,7 +495,9 @@ class MemoryIndex:
         """The one stated line the hit points at, if its value is still quotable from a source
         that supports the section (the rule `OwnerProfile` applies), as `profile:<section>`."""
         lines = _profile_lines(str(assertion.value))
-        if not 0 <= hit.ordinal < len(lines):
+        if not 0 <= hit.ordinal < len(lines) or not self._owner_stated(
+            ctx, assertion.authority, assertion.subject_id, assertion.evidence
+        ):
             return None
         label, text = lines[hit.ordinal]
         quotes: dict[str, EventId] = {}

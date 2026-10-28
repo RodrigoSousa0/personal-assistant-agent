@@ -135,8 +135,18 @@ WHEN NOT EXISTS (
 BEGIN
     SELECT RAISE(ABORT, 'vector does not match its chunk and generation');
 END;
+-- Only vectors the owner trigger would accept: the same owner and chunk text, the generation's
+-- chunker version and the generation's length. A stale row (the code ignores such a row on read)
+-- is dropped here instead of aborting the whole migration.
 INSERT INTO chunk_vectors (generation_id, chunk_id, owner_id, content_hash, vector)
-    SELECT generation_id, chunk_id, owner_id, content_hash, vector FROM chunk_vectors_keep;
+    SELECT k.generation_id, k.chunk_id, k.owner_id, k.content_hash, k.vector
+    FROM chunk_vectors_keep k
+    JOIN retrieval_chunks c
+        ON c.chunk_id = k.chunk_id AND c.owner_id = k.owner_id AND c.content_hash = k.content_hash
+    JOIN vector_generations g
+        ON g.generation_id = k.generation_id AND g.owner_id = k.owner_id
+        AND g.chunker_version = c.chunker_version
+    WHERE length(k.vector) = 4 * g.dimension;
 DROP TABLE chunk_vectors_keep;
 
 -- Neighbours of a chat hit: the adjacent messages of one chat by arrival position.

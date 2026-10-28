@@ -316,3 +316,23 @@ def test_another_owners_messages_do_not_appear(w: MemWorld) -> None:
     )
 
     assert [i.ref for i in items] == [f"event:{mine}"]
+
+
+EXTREME_SENT_TIMES = [
+    datetime(9999, 12, 31, 23, 30, tzinfo=UTC),
+    datetime(1, 1, 2, tzinfo=UTC),
+    datetime(9999, 6, 1, tzinfo=UTC),
+    datetime(1970, 1, 1, tzinfo=UTC),
+    datetime(2200, 1, 1, tzinfo=UTC),
+]
+
+
+@pytest.mark.parametrize("sent", EXTREME_SENT_TIMES)
+@pytest.mark.parametrize("question", ["last Tuesday", "last week", "anteontem", "domingo passado"])
+def test_a_hostile_sent_time_gives_none_and_never_raises(sent: datetime, question: str) -> None:
+    assert resolve_past_days(question, sent) is None
+
+
+def test_the_edges_of_the_supported_years_still_resolve() -> None:
+    assert resolve_past_days("anteontem", datetime(1972, 3, 15, 12, tzinfo=UTC)) is not None
+    assert resolve_past_days("anteontem", datetime(2198, 3, 15, 12, tzinfo=UTC)) is not None

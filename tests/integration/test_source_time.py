@@ -206,6 +206,49 @@ def _query(text: str = "x", **extra: object) -> ChunkQuery:
     )
 
 
+def test_anchors_outside_the_band_cannot_starve_the_backfill_of_a_valid_one(w: World) -> None:
+    hostile = [
+        anchored(w, f"Dinner plans: far future {n}", sent(datetime(2300, 6, 1, 12, tzinfo=UTC)))
+        for n in range(300)
+    ]
+    valid = anchored(w, "Dinner plans: Italian place at eight", sent(TUESDAY_LAST))
+    for start in range(0, len(hostile), 200):
+        w.index.index_personal(ctx(), hostile[start : start + 200])
+    w.indexed(valid)
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE retrieval_chunks SET source_at=NULL")
+
+    done = w.index.backfill_source_at(ctx(), 256)
+
+    by_event = {r["event_id"]: r["source_at"] for r in w.rows(SOURCE_AT_ROWS)}
+    assert by_event[valid] == "2026-10-20T17:45:00.000000Z"
+    assert done == 1  # the 300 absurd anchors are never selected, so they never use the batch
+    assert w.index.backfill_source_at(ctx(), 256) == 0
+
+
+def test_date_only_anchors_at_the_start_of_the_band_cannot_starve_it_either(w: World) -> None:
+    edge = TemporalAnchor(
+        precision=TemporalPrecision.DATE,
+        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+        day=date(1970, 1, 1),  # local midnight in Brussels is before 1970 in UTC
+        zone=ZONE,
+    )
+    hostile = [anchored(w, f"Dinner plans: edge {n}", edge) for n in range(260)]
+    valid = anchored(w, "Dinner plans: Italian place at eight", sent(TUESDAY_LAST))
+    for start in range(0, len(hostile), 200):
+        w.index.index_personal(ctx(), hostile[start : start + 200])
+    w.indexed(valid)
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE retrieval_chunks SET source_at=NULL")
+
+    assert w.index.backfill_source_at(ctx(), 256) == 1  # only the valid one is ever selected
+    by_event = {r["event_id"]: r["source_at"] for r in w.rows(SOURCE_AT_ROWS)}
+    assert by_event[valid] == "2026-10-20T17:45:00.000000Z"
+
+
+SOURCE_AT_ROWS = "SELECT event_id, source_at FROM retrieval_chunks"
+
+
 @pytest.mark.parametrize("year", [1, 1969, 9998])
 def test_an_absurd_anchor_year_does_not_stop_the_indexing_of_later_messages(
     w: World, year: int

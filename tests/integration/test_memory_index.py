@@ -15,10 +15,11 @@ from pathlib import Path
 
 import pytest
 
+from pa.core.canonical import content_hash
 from pa.core.models import FactAuthority
 from pa.db.retention import erase_event_body
 from pa.memory.chunk_index import MemoryEntry
-from pa.memory.memory_index import MemoryKind, MemoryRecord
+from pa.memory.memory_index import MemoryIndex, MemoryKind, MemoryRecord
 from pa.memory.owner_profile import OwnerProfile
 from tests.integration.memory_support import (
     CONTROL_CONN,
@@ -37,6 +38,27 @@ def w(tmp_path: Path) -> Iterator[MemWorld]:
     world = build_mem_world(tmp_path)
     yield world
     world.store.close()
+
+
+def plant(w: MemWorld, ref: str, text: str) -> None:
+    """An index entry written behind the writer's back: what a missed trigger or an old race
+    would leave. `index_memory` itself refuses to write a record it can see is dead."""
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO retrieval_chunks (chunk_id, owner_id, corpus, source_kind, source_ref,"
+            " ordinal, span_start, span_end, header, text, content_hash, lexical_length,"
+            " chunker_version, created_at) VALUES (?, ?, 'memory', 'fact', ?, 0, 0, ?,"
+            " '[memory | fact]', ?, ?, 4, 1, ?)",
+            (
+                "chk_planted_" + ref.replace(":", "_"),
+                w.ctx.owner_id,
+                ref,
+                len(text),
+                text,
+                content_hash(text),
+                "2026-10-27T09:00:00.000000Z",
+            ),
+        )
 
 
 def find(w: MemWorld, question: str, **kwargs: object) -> tuple[MemoryRecord, ...]:
@@ -166,13 +188,8 @@ def test_a_stale_index_entry_cannot_serve_an_erased_or_superseded_value(w: MemWo
     )
     erase_event_body(w.store, w.ctx, erased_message)
     # An index that missed every trigger: put the dead entries back by hand.
-    w.chunks.index_memory(
-        w.ctx,
-        [
-            MemoryEntry(f"fact:{old}", "fact", ("Dentist Silva location Rua Synthetic 12",), T0),
-            MemoryEntry(f"fact:{gone}", "fact", ("Physio Costa location Praca Synthetic 3",), T0),
-        ],
-    )
+    plant(w, f"fact:{old}", "Dentist Silva location Rua Synthetic 12")
+    plant(w, f"fact:{gone}", "Physio Costa location Praca Synthetic 3")
     assert len(w.memory_rows()) == 2
 
     assert find(w, "where is the dentist Silva") == ()
@@ -379,3 +396,166 @@ def test_a_few_hundred_records_are_searched_quickly_and_the_right_one_is_found(
     assert f"fact:{wanted}" in [r.ref for r in found]  # among the leaders of 301 records
     assert elapsed < 3.0
     w.store.close()
+
+
+# --- the sync/erase race, scope and support (D4.14b security review) -----------------------------
+
+
+def derived_copies(w: MemWorld, word: str) -> tuple[int, int, int]:
+    """(chunks, full-text hits, vectors) still holding `word` in the memory corpus."""
+    with w.store.db.reader() as conn:
+        chunks = conn.execute(
+            "SELECT count(*) FROM retrieval_chunks WHERE corpus='memory' AND text LIKE ?",
+            (f"%{word}%",),
+        ).fetchone()[0]
+        fts = conn.execute(
+            "SELECT count(*) FROM retrieval_chunks_fts WHERE retrieval_chunks_fts MATCH ?",
+            (word,),
+        ).fetchone()[0]
+        vectors = conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0]
+    return chunks, fts, vectors
+
+
+def test_an_erase_between_the_read_and_the_write_leaves_no_text_behind(
+    w: MemWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = w.message("Physio Costa is at Praca Synthetic 3", key="race")
+    w.fact(w.entity("Physio Costa"), "location", "Praca Synthetic 3", note)
+    real = w.memory._fact_entries  # pyright: ignore[reportPrivateUsage]
+
+    def read_then_erase(ctx):  # type: ignore[no-untyped-def]  # wraps a private reader
+        entries = real(ctx)  # sync has read the fact ...
+        erase_event_body(w.store, w.ctx, note)  # ... the erase fires (its trigger finds no chunk)
+        return entries
+
+    monkeypatch.setattr(w.memory, "_fact_entries", read_then_erase)
+
+    w.memory.sync(w.ctx)
+
+    assert derived_copies(w, "Praca") == (0, 0, 0)
+    assert w.memory_rows() == []
+
+
+def test_a_supersession_between_the_read_and_the_write_leaves_no_text_behind(
+    w: MemWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_note = w.message("Dentist Silva is at Rua Synthetic 12", key="old")
+    new_note = w.message("Dentist Silva moved to Avenida Synthetic 7", key="new")
+    subject = w.entity("Dentist Silva")
+    old = w.fact(subject, "location", "Rua Synthetic 12", old_note)
+    real = w.memory._fact_entries  # pyright: ignore[reportPrivateUsage]
+
+    def read_then_supersede(ctx):  # type: ignore[no-untyped-def]  # wraps a private reader
+        entries = real(ctx)
+        w.fact(subject, "location", "Avenida Synthetic 7", new_note, supersedes=(old,), revision=1)
+        return entries
+
+    monkeypatch.setattr(w.memory, "_fact_entries", read_then_supersede)
+
+    w.memory.sync(w.ctx)
+
+    assert derived_copies(w, "Rua")[:2] == (0, 0)
+
+
+def test_a_redacted_obligation_between_the_read_and_the_write_leaves_no_text_behind(
+    w: MemWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = w.message("Family: please book flights home for Christmas", key="xmas")
+    w.obligation("Book flights home for Christmas", source, key="xmas")
+    real = w.memory._obligation_entries  # pyright: ignore[reportPrivateUsage]
+
+    def read_then_erase(ctx):  # type: ignore[no-untyped-def]  # wraps a private reader
+        entries = real(ctx)
+        erase_event_body(w.store, w.ctx, source)
+        return entries
+
+    monkeypatch.setattr(w.memory, "_obligation_entries", read_then_erase)
+
+    w.memory.sync(w.ctx)
+
+    assert derived_copies(w, "flights")[:2] == (0, 0)
+
+
+def test_the_sweep_checkpoints_when_it_removed_something(
+    w: MemWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = w.message("Physio Costa is at Praca Synthetic 3", key="swept")
+    fact = w.fact(w.entity("Physio Costa"), "location", "Praca Synthetic 3", note)
+    erase_event_body(w.store, w.ctx, note)
+    plant(w, f"fact:{fact}", "Physio Costa location Praca Synthetic 3")  # a racing write's residue
+    calls: list[int] = []
+    original = w.store.writer.checkpoint
+    monkeypatch.setattr(w.store.writer, "checkpoint", lambda: calls.append(1) or original())
+
+    report = w.chunks.index_memory(w.ctx, [])  # not even a complete sync: the sweep runs anyway
+
+    assert report.removed == 1 and w.memory_rows() == []
+    assert calls
+    assert derived_copies(w, "Praca") == (0, 0, 0)
+
+
+def test_a_dead_record_is_not_written_at_all(w: MemWorld) -> None:
+    note = w.message("Physio Costa is at Praca Synthetic 3", key="dead")
+    fact = w.fact(w.entity("Physio Costa"), "location", "Praca Synthetic 3", note)
+    erase_event_body(w.store, w.ctx, note)
+
+    report = w.chunks.index_memory(
+        w.ctx, [MemoryEntry(f"fact:{fact}", "fact", ("Physio Costa Praca",), T0)]
+    )
+
+    assert report.indexed == 0 and w.memory_rows() == []
+
+
+def test_an_obligation_hit_respects_the_connection_scope(w: MemWorld) -> None:
+    source = w.message("Family: please book flights home for Christmas", key="xmas")
+    w.obligation("Book flights home for Christmas", source, key="xmas")
+    w.memory.sync(w.ctx)
+
+    assert find(w, "flights home", connection_ids=(SRC,))
+    assert find(w, "flights home", connection_ids=(CONTROL_CONN,)) == ()
+
+
+def test_a_profile_line_needs_the_owners_own_chat_message_as_support(w: MemWorld) -> None:
+    third_party = w.message("Dr Zorro", key="zorro")
+    # A profile-shaped owner fact whose support is a third party's message, not the owner's chat.
+    w.fact(
+        w.chat.owner_entity,
+        "preference.profile.people",
+        "dentist=Dr Zorro",
+        third_party,
+        authority=FactAuthority.OWNER,
+    )
+
+    report = w.memory.sync(w.ctx)
+
+    assert report.indexed == 0 and w.memory_rows() == []
+    # Even an entry that reached the index is not served as "you told me".
+    w.chunks.index_memory(
+        w.ctx,
+        [MemoryEntry("fact:fact_unknown", "profile", ("people dentist Dr Zorro",), T0)],
+    )
+    assert find(w, "dentist") == ()
+
+
+def test_a_profile_line_about_another_subject_is_refused_when_the_owner_entity_is_known(
+    w: MemWorld,
+) -> None:
+    profile = OwnerProfile(
+        w.store,
+        w.chat.clock,
+        w.chat.log,
+        control_connection_id=CONTROL_CONN,
+        owner_entity=w.chat.owner_entity,
+    )
+    turn = w.chat.say("my dentist is Dr Costa")
+    profile.record(w.ctx, turn.event_id, [("people", "dentist", "Dr Costa")])  # type: ignore[arg-type]
+    stranger = w.entity("Somebody Else")
+
+    strict = MemoryIndex(w.store, w.chunks, w.chat.clock, owner_entity=stranger)
+    right = MemoryIndex(w.store, w.chunks, w.chat.clock, owner_entity=w.chat.owner_entity)
+
+    assert strict.sync(w.ctx).indexed == 0
+    assert right.sync(w.ctx).indexed == 1
+    now = w.chat.clock.now()
+    assert strict.search(w.ctx, "dentist", valid_at=now, connection_ids=w.scope) == ()
+    assert right.search(w.ctx, "dentist", valid_at=now, connection_ids=w.scope)

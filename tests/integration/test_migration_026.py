@@ -29,6 +29,7 @@ STAMP = "2026-10-26T08:00:00.000000Z"
 OWNER = "owner_026"
 CONN = "conn_026"
 HASH = "sha256:" + "e" * 64
+OTHER_HASH = "sha256:" + "f" * 64
 VECTOR = struct.pack("<4f", 1.0, 0.0, 0.0, 0.0)
 
 
@@ -136,6 +137,29 @@ def test_chunks_positions_and_vectors_survive_the_rebuild(tmp_path: Path) -> Non
         )
         new_seq = conn.execute("SELECT seq FROM retrieval_chunks WHERE chunk_id='chk_new'")
         assert new_seq.fetchone()[0] > high_water
+    finally:
+        conn.close()
+
+
+def test_one_stale_vector_row_does_not_abort_the_migration(tmp_path: Path) -> None:
+    conn = _at_025(tmp_path / "stale.db")
+    try:
+        _seed(conn)
+        # A vector whose chunk text changed after it was computed (the code ignores such a row),
+        # and one of the wrong length: either would trip the owner trigger on the restore.
+        conn.execute(
+            "UPDATE retrieval_chunks SET content_hash=? WHERE chunk_id='chk_a'", (OTHER_HASH,)
+        )
+        conn.execute("DROP TRIGGER chunk_vectors_same_owner")
+        conn.execute(
+            "INSERT INTO chunk_vectors VALUES (1, 'chk_b', ?, ?, ?)",
+            (OWNER, HASH, struct.pack("<8f", *([0.5] * 8))),
+        )
+
+        migrate(conn)
+
+        assert conn.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM retrieval_chunks").fetchone()[0] == 2
     finally:
         conn.close()
 

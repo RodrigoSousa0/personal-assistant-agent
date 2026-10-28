@@ -31,6 +31,12 @@ from pa.db.store import Store
 from pa.memory.conversation import CHAT_PROVIDER_PREFIX
 from pa.memory.ingest_scan import STRONG_FLAGS, ScanFlag, scan_text, strong_spans
 
+# Characters scanned either side of a candidate fact's label (longer than any single pattern).
+LABEL_SCAN_PAD = 4096
+# The flags of a source are read from at most this much of its body: a hostile body of hundreds of
+# thousands of characters costs seconds to scan, and the flags are advice, so the first 64 KB speak
+# for it.
+EVENT_SCAN_CAP = 65_536
 # One batch of event IDs per query; a caller never asks for more than a few dozen.
 _BATCH = 200
 # Carried in a specialist result's `constraints`; the owner's notice turns it into one fixed line.
@@ -50,8 +56,17 @@ def strong(flags: Collection[ScanFlag]) -> tuple[ScanFlag, ...]:
 
 
 def label_overlaps_strong(text: str, start: int, end: int) -> bool:
-    """True when a strong pattern matches inside or across the span `text[start:end]`."""
-    return any(a < end and b > start for a, b in strong_spans(text))
+    """True when a strong pattern matches inside or across the span `text[start:end]`.
+
+    Only a window of `LABEL_SCAN_PAD` characters either side of the span is scanned. A match that
+    reaches the span starts at most one pattern length before it (the longest filler is 2,048
+    characters), so the window finds every such match, and the cost no longer grows with the
+    body: scanning a whole 260,000-character hostile body took seconds, and the caller holds the
+    only writer while it asks."""
+    low = max(0, start - LABEL_SCAN_PAD)
+    window = text[low : end + LABEL_SCAN_PAD]
+    shift = low
+    return any(a + shift < end and b + shift > start for a, b in strong_spans(window))
 
 
 def event_flags(
@@ -74,7 +89,7 @@ def event_flags(
             for row in rows:
                 if is_owner_authored(row["provider_id"]):
                     continue
-                flags = scan_text(row["body"])
+                flags = scan_text(row["body"][:EVENT_SCAN_CAP])
                 if flags:
                     found[row["event_id"]] = flags
     return found

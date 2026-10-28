@@ -1505,7 +1505,8 @@ scripted console) prove it; it has not been run against Telegram.
   retraction, generation, cutoff and `since`) and reads IDs and content hashes only. The vectors of
   those chunks come from an in-process cache on the dense index (`DenseIndex.vectors`, one entry
   per owner, one generation, at most 100,000 vectors and at most `cache_bytes` of them, default
-  256 MB, about 87,000 vectors at 768 dimensions; the matrix never grows past either limit). A
+  256 MB, about 87,000 vectors at 768 dimensions; the matrix never grows past either limit; compacting after an erase briefly holds the old and the
+  new matrix, so the peak is about twice the byte cap). A
   vector is loaded from the database the first time its chunk is scored and reused while the
   chunk's text hash is unchanged; every query compares a token of the generation's stored vectors
   (count, and the sum and maximum of their chunks' positions), and when it changed the vectors
@@ -1566,11 +1567,24 @@ scripted console) prove it; it has not been run against Telegram.
   `AskService` renders: `fact:<id>`, `obligation:<id>` (the same task line as today) and
   `profile:<section>` (a statement, "you told me"). `message_items` searches the owner's messages by
   the hybrid search, restricted to the day range the question named, with up to two labelled
-  neighbours per top hit (also inside the range), the ingestion-scan flags on every line, and the
+  neighbours per top hit (also inside the range), the ingestion-scan flags on message and neighbour
+  lines (fact, obligation and profile lines carry none: they are records, not source text), and the
   trigger left out. `resolve_past_days` reads "last Tuesday", "terça passada", "last week",
   "anteontem" in Europe/Brussels; "last Tuesday" asked in the same calendar week covers both
   readings and carries the reason `last_weekday_ambiguous` (`temporal_resolve` refuses past days: it
   serves deadlines).
+- **Races and scope (security review).** `index_memory` re-reads, inside the writer's own
+  transaction, whether each record is still alive: a fact erased, superseded or whose support was
+  retracted, an obligation whose title was redacted is not written, and any such chunk an earlier
+  racing write left behind is swept out (the full-text copy and vectors go with it, and the WAL is
+  checkpointed when anything was removed). An obligation hit must have a source on one of the
+  asked-for connections. An owner-profile line is served only for owner authority, about the owner
+  (when the index knows the owner's entity) and resting on the owner's own chat messages. The
+  backfill selects only anchors inside 1970 to 2200, so absurd ones cannot starve it;
+  `resolve_past_days` answers only for sent times in 1971 to 2199. A candidate fact's label is
+  checked for instruction-like text in a 4,096-character window either side of it, and a source's
+  flags are read from its first 64 KB, so a hostile body cannot hold the writer or a worker for
+  seconds.
 - **Message time.** A personal chunk's `source_at` is its message's anchor instant (a date-only
   anchor: the local midnight of that day; no usable anchor: none, so the message is outside every
   range). `ChunkQuery.source_from` and `source_until` are a half-open range on it, and
