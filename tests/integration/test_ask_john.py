@@ -150,7 +150,7 @@ class Models:
                 for part in getattr(m, "parts", ())
                 if getattr(part, "part_kind", "") == "user-prompt"
             )
-            if system.startswith("You are John AI"):
+            if system.startswith("You are John"):
                 kind = "ask"
             elif system.startswith("You read one message"):
                 kind = "profile"

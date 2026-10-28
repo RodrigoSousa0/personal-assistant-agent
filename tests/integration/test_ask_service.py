@@ -259,7 +259,7 @@ async def test_johns_own_earlier_reply_can_never_be_cited(w: World) -> None:
     reply = await ask_it(w, script, "and who is in it?", sent_at=NOON, recent_turns=earlier)
 
     prompt = script.prompts[0]
-    assert "John AI, earlier reply (not evidence)" in prompt
+    assert "John, earlier reply (not evidence)" in prompt
     assert "evt_chat_2" not in prompt  # the reply's own ID is not even offered
     assert reply.outcome is AskOutcome.UNRELIABLE and reply.cited_refs == ()
 
