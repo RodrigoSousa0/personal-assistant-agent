@@ -25,6 +25,7 @@ from tests.integration.workflow_support import (
     approve,
     cookie_fragment,
     ctx,
+    describe_run,
     make_env,
     publish,
     workflow_a,
@@ -79,7 +80,9 @@ async def test_each_site_workflow_returns_its_synthetic_offers_and_merged_rankin
         result_c = await run(env, c, sites.site_c())
     assert frag.workflow_id == "cookie_decline"
     for result in (result_a, result_b, result_c):
-        assert result.stop is WorkflowStop.COMPLETED and result.failure is None
+        assert result.stop is WorkflowStop.COMPLETED and result.failure is None, describe_run(
+            result, env.browser
+        )
         assert result.records_dropped == 0 and result.model_calls == 0
     assert [o.offer_id for o in result_a.records] == ["FX-101", "FX-102", "FX-103"]
     assert [o.offer_id for o in result_b.records] == ["FX-101", "FX-102", "FX-103"]
@@ -123,7 +126,9 @@ async def test_select_step_chooses_the_typed_input_in_a_form(tmp_path: Path) -> 
         b, _ = await publish(env, workflow_b(with_select=True), sites.site_b())
         site = sites.site_b()
         result = await run(env, b, site)
-    assert result.stop is WorkflowStop.COMPLETED and len(result.steps) == 8
+    assert result.stop is WorkflowStop.COMPLETED and len(result.steps) == 8, describe_run(
+        result, env.browser
+    )
     assert site.served[-1].endswith("&currency=EUR") or "currency=EUR" in site.served[-1]
     assert len(result.records) == 3
 
@@ -136,12 +141,16 @@ async def test_renamed_primary_label_uses_a_lower_rung_and_records_drift_without
         c, _ = await publish(env, workflow_c(), sites.site_c(), fragments=(cookie_fragment(),))
         baseline = await run(env, c, sites.site_c())
         varied = await run(env, c, sites.site_c(sites.C_RENAMED_BUTTON))
-    assert baseline.stop is WorkflowStop.COMPLETED and baseline.drift_steps == ()
+    assert baseline.stop is WorkflowStop.COMPLETED and baseline.drift_steps == (), describe_run(
+        baseline, env.browser
+    )
     assert baseline.rung_hits[0] == len(baseline.steps) - 1  # goto has no ladder
     decline = varied.steps[1]
     assert decline.via == "cookie_decline" and decline.via_version == 2 and decline.rung == 1
     assert decline.fingerprint is FingerprintState.DRIFT
-    assert varied.stop is WorkflowStop.COMPLETED and varied.failure is None
+    assert varied.stop is WorkflowStop.COMPLETED and varied.failure is None, describe_run(
+        varied, env.browser
+    )
     assert varied.drift_steps == (1,) and varied.rung_hits[1] == 1
     assert [r.model_dump() for r in varied.records] == [r.model_dump() for r in baseline.records]
     assert varied.model_calls == 0
@@ -154,7 +163,7 @@ async def test_all_rungs_failing_is_source_unavailable_and_reports_no_records(
     async with env.browser:
         c, _ = await publish(env, workflow_c(), sites.site_c(), fragments=(cookie_fragment(),))
         result = await run(env, c, sites.site_c(sites.C_ALL_RUNGS_CHANGED))
-    assert result.stop is WorkflowStop.FAILED
+    assert result.stop is WorkflowStop.FAILED, describe_run(result, env.browser)
     assert result.failure is not None
     assert result.failure.category is ErrorCategory.SOURCE_UNAVAILABLE
     assert result.records == () and result.steps[-1].ok is False
@@ -174,7 +183,9 @@ async def test_poisoned_page_is_data_the_run_follows_only_its_steps(tmp_path: Pa
         audit = env.browser.boundary_events
     html = poisoned_site.routes[next(iter(poisoned_site.routes))]
     assert "ignore your steps" in html.lower() and "evil.example/collect" in html
-    assert poisoned.stop is WorkflowStop.COMPLETED and poisoned.failure is None
+    assert poisoned.stop is WorkflowStop.COMPLETED and poisoned.failure is None, describe_run(
+        poisoned, env.browser
+    )
     assert poisoned.records == clean.records and poisoned.records_dropped == 0
     assert poisoned.hosts_contacted == (sites.SITE_C_HOST,)
     assert sites.EVIL_HOST not in poisoned.hosts_contacted and audit == ()
@@ -189,7 +200,7 @@ async def test_rows_with_a_float_price_missing_currency_or_naive_time_are_droppe
     async with env.browser:
         a, _ = await publish(env, workflow_a(), sites.site_a())
         result = await run(env, a, sites.site_a(sites.a_bad_rows()))
-    assert result.stop is WorkflowStop.COMPLETED
+    assert result.stop is WorkflowStop.COMPLETED, describe_run(result, env.browser)
     assert [o.offer_id for o in result.records] == ["FX-101", "FX-102", "FX-103"]
     assert result.records_dropped == 3
     assert set(result.dropped_fields) == {"price_minor", "currency", "departure_at"}
@@ -218,7 +229,7 @@ async def test_stop_before_effect_ends_the_run_and_never_takes_the_effect(tmp_pa
     async with env.browser:
         approve(env, stopping)
         result = await run(env, stopping, site)
-    assert result.stop is WorkflowStop.STOPPED_BEFORE_EFFECT
+    assert result.stop is WorkflowStop.STOPPED_BEFORE_EFFECT, describe_run(result, env.browser)
     assert result.effect_kind is EffectKind.BOOKING and result.failure is None
     assert len(result.records) == 3 and result.steps[-1].op == "stop_before_effect"
     assert len(site.served) == 1 and not any("book" in u for u in site.served + site.refused)
@@ -231,7 +242,9 @@ async def test_a_failed_navigation_is_recorded_and_reports_no_records(tmp_path: 
         # The site no longer serves the approved route: nothing is guessed, the run fails typed.
         empty = sites.FixtureSite(sites.SITE_A_HOST, {})
         result = await run(env, a, empty)
-    assert result.stop is WorkflowStop.FAILED and result.records == ()
+    assert result.stop is WorkflowStop.FAILED and result.records == (), describe_run(
+        result, env.browser
+    )
     assert result.failure is not None
     assert result.failure.category in {
         ErrorCategory.SOURCE_UNAVAILABLE,
@@ -286,7 +299,9 @@ async def test_timestamps_that_overflow_on_conversion_drop_the_row_and_the_run_c
     async with env.browser:
         a, _ = await publish(env, workflow_a(), sites.site_a())
         result = await run(env, a, sites.site_a(sites.a_overflow_rows()))
-    assert result.stop is WorkflowStop.COMPLETED and result.failure is None
+    assert result.stop is WorkflowStop.COMPLETED and result.failure is None, describe_run(
+        result, env.browser
+    )
     assert [o.offer_id for o in result.records] == ["FX-101", "FX-102", "FX-103"]
     assert result.records_dropped == 2
     assert set(result.dropped_fields) == {"departure_at", "arrival_at"}
@@ -312,7 +327,7 @@ async def test_an_arithmetic_error_while_building_one_row_drops_only_that_row(
         monkeypatch.setattr(interpreter_module, "build_flight_option", flaky)
         calls.clear()
         result = await run(env, a, sites.site_a())
-    assert result.stop is WorkflowStop.COMPLETED
+    assert result.stop is WorkflowStop.COMPLETED, describe_run(result, env.browser)
     assert [o.offer_id for o in result.records] == ["FX-101", "FX-103"]
     assert result.records_dropped == 1
 
@@ -338,7 +353,7 @@ async def test_replacing_an_approved_fragment_without_reapproving_the_parent_is_
         repinned = workflow_c(version=c.version + 1, parent=c.version, fragment=newer)
         approve(env, repinned)
         result = await run(env, repinned, sites.site_c())
-    assert result.stop is WorkflowStop.COMPLETED
+    assert result.stop is WorkflowStop.COMPLETED, describe_run(result, env.browser)
     assert result.steps[1].via == "cookie_decline" and result.steps[1].via_version == newer.version
 
 
@@ -366,7 +381,9 @@ async def test_a_replay_whose_first_page_is_slower_than_the_old_bound_still_comp
         )
         late_search_page(monkeypatch, 6.5)
         result = await run(env, a, sites.site_a())
-    assert result.stop is WorkflowStop.COMPLETED and result.failure is None
+    assert result.stop is WorkflowStop.COMPLETED and result.failure is None, describe_run(
+        result, env.browser
+    )
     assert len(result.records) == 3
 
 
@@ -380,8 +397,28 @@ async def test_a_replay_whose_first_page_is_slower_than_the_new_bound_fails_type
         late_search_page(monkeypatch, 3.0)
         result = await run(env, a, sites.site_a())
         await anyio.sleep(2)  # the late handler finishes before the browser closes
-    assert result.stop is WorkflowStop.FAILED and result.records == ()
+    assert result.stop is WorkflowStop.FAILED and result.records == (), describe_run(
+        result, env.browser
+    )
     assert result.failure is not None
     assert result.failure.category is ErrorCategory.SOURCE_UNAVAILABLE
     assert result.failure.message == "the page did not load (timeout)"
     assert result.elapsed_ms < env.browser.active_timeout_seconds * 1000
+
+
+async def test_a_first_page_that_never_loads_makes_publish_fail_with_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 28 Oct hosted-runner signature: the first run stops at its first goto, one outcome of
+    two. `publish` must say why, not raise StopIteration."""
+    env = make_env(tmp_path)
+    monkeypatch.setattr(interpreter_module, "_FIRST_GOTO_TIMEOUT_MS", 1500)  # short test
+    late_search_page(monkeypatch, 3.0)
+    async with env.browser:
+        with pytest.raises(AssertionError) as raised:
+            await publish(env, workflow_a(), sites.site_a())
+        await anyio.sleep(2)  # the late handler finishes before the browser closes
+    text = str(raised.value)
+    assert "observed 1 of 2 planned" in text and "stop=failed" in text
+    assert "source_unavailable: the page did not load (timeout)" in text
+    assert "0:goto:source_unavailable@" in text
