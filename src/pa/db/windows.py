@@ -351,15 +351,19 @@ class WindowRepository:
         self, ctx: TrustedContext, window: ConversationWindow
     ) -> ConversationWindow | None:
         """The same chat's closed window that opened last before `window` (triage's lead-in), or
-        None. The same answer as the last of `list_windows(CLOSED)` filtered by chat and
-        `opened_at`, found in SQL so only that one window's members are read.
+        None. The same answer as the window before this one in `list_windows`' order
+        (`opened_at`, then rowid), found in SQL so only that one window's members are read. The
+        rowid breaks a tie, because windows split from one burst can share `opened_at` (a virtual
+        clock, a bulk import) and each must still see the one before it.
 
         There is no index on (connection, resource, opened_at), so the query still scans the
         owner's window rows; reading just one window's members is what removes the cost."""
         with self._db.reader() as conn:
             row = conn.execute(
                 "SELECT * FROM conversation_windows WHERE owner_id = ? AND connection_id = ?"
-                " AND resource_id = ? AND state = ? AND opened_at < ?"
+                " AND resource_id = ? AND state = ? AND (opened_at < ? OR (opened_at = ?"
+                " AND rowid < (SELECT rowid FROM conversation_windows"
+                " WHERE owner_id = ? AND window_id = ?)))"
                 " ORDER BY opened_at DESC, rowid DESC LIMIT 1",
                 (
                     ctx.owner_id,
@@ -367,6 +371,9 @@ class WindowRepository:
                     window.resource_id,
                     WindowState.CLOSED.value,
                     to_text(window.opened_at),
+                    to_text(window.opened_at),
+                    ctx.owner_id,
+                    window.window_id,
                 ),
             ).fetchone()
             return None if row is None else _window_from_row(conn, row)

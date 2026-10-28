@@ -6,6 +6,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -622,3 +623,18 @@ def test_triage_window_lookups_match_the_full_listing_and_do_not_scan_every_wind
         assert repo.previous_closed_window(ctx(), everything[0]) is None
         assert repo.closed_window_ending_with(ctx(), everything[0].event_ids[0]) is None
         assert repo.closed_window_ending_with(ctx(OTHER), everything[0].event_ids[-1]) is None
+
+
+def test_windows_split_from_one_instant_each_see_the_window_before_as_their_lead_in(
+    store: Store, windows: WindowRepository
+) -> None:
+    """A virtual clock gives a whole burst one `observed_at`; the split windows share `opened_at`
+    and only the arrival order (rowid) tells which came first."""
+    for n in range(30):
+        windows.admit_event(ctx(), record(store, n, T0, text=f"{n:02d} " + "a" * 137).event_id)
+    windows.close_due_windows(ctx(), T0 + timedelta(minutes=10))
+    closed = windows.list_windows(ctx(), WindowState.CLOSED)
+    assert len(closed) >= 3 and len({w.opened_at for w in closed}) == 1
+    assert windows.previous_closed_window(ctx(), closed[0]) is None
+    for before, after in pairwise(closed):
+        assert windows.previous_closed_window(ctx(), after) == before
