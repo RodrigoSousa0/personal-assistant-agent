@@ -1608,7 +1608,7 @@ opens the session; every other verb is the `pa` verb of the same name.
 - **Activity log.** `john run` writes `logs/john.log` under the data directory through a queue
   (rotating, content-free by construction, token-shaped strings masked as a backstop); the
   supervisor adds start, stop, sync results by source, job results by ID and a stopped Telegram
-  channel, and rewrites the status file every minute so `john status` can say "last tick". `john
+  channel, and rewrites the status file every two minutes so `john status` can say "last tick". `john
   logs` reads that file and the action, task and job states of the last week; `--json` and
   `--follow` exist; none shows a message, a title or a token.
 - **Pairing.** While no owner is bound (or for ten minutes after `john pairing list --replace`) the

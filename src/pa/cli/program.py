@@ -25,12 +25,11 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 import httpx
 
 from pa.channel.commands import ConversationCommands
-from pa.channel.nl_actions import NlActions
 from pa.channel.telegram import (
     TOKEN_KEY,
     TOKEN_SHAPE,
@@ -47,8 +46,8 @@ from pa.channel.telegram import (
     telegram_connection_id,
 )
 from pa.cli import screens
-from pa.cli.ask import CliAsk, LazyCliAsk
 from pa.cli.console import RichConsole
+from pa.cli.lazy_ask import LazyCliAsk
 from pa.cli.local_channel import NO_ENTITY, LocalOwnerChannel
 from pa.cli.main import (
     add_global_flags,
@@ -110,11 +109,14 @@ from pa.ops.onboard import (
     stdin_is_terminal,
 )
 from pa.ops.onboarding import find_owner_entity
-from pa.ops.paths import default_env_path, env_search_paths
+from pa.ops.paths import database_path, default_env_path, env_search_paths
 from pa.ops.run_status import lock_is_held, read_run_status, read_run_view
-from pa.ops.runtime import AskDeps, database_path
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.storage import StorageGuard
+
+if TYPE_CHECKING:  # annotations only: these modules pull in the model libraries
+    from pa.cli.ask import CliAsk
+    from pa.ops.runtime import AskDeps
 
 __all__ = [
     "OWNER_COMMAND_VERBS",
@@ -430,6 +432,10 @@ def _ask_builder(
         factory = seams.ask_deps
         if factory is None or control is None:
             return None
+        # Imported here: both pull in the model libraries, which only a question needs.
+        from pa.channel.nl_actions import NlActions
+        from pa.cli.ask import CliAsk
+
         deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
             return None

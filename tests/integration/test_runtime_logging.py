@@ -203,7 +203,7 @@ async def test_every_logged_line_parses_as_a_known_shape(
         )
 
 
-async def test_the_status_file_is_rewritten_every_minute_with_nothing_else_changing(
+async def test_the_status_file_is_rewritten_every_two_minutes_with_nothing_else_changing(
     tmp_path: Path,
 ) -> None:
     """Heartbeat: `updated_at` is the last tick, so a quiet but alive supervisor never reads as
@@ -223,4 +223,6 @@ async def test_the_status_file_is_rewritten_every_minute_with_nothing_else_chang
     advanced = datetime.fromisoformat(str(second["updated_at"])) - datetime.fromisoformat(
         str(first["updated_at"])
     )
-    assert advanced >= timedelta(minutes=9)  # ticked about once a minute although nothing changed
+    assert advanced >= timedelta(
+        minutes=9
+    )  # ticked about every two minutes although nothing changed

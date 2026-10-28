@@ -52,9 +52,10 @@ from pa.agents.ask_text import (
     looks_like_question,
     small_talk,
 )
-from pa.channel.inbound import ASK_WINDOW, HELP_TEXT
+from pa.channel.inbound import ASK_WINDOW
 from pa.channel.nl_actions import NlActions
 from pa.channel.plain_action import plain_action
+from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EpisodeId, new_id
 from pa.core.models import EpisodeBudget, TrustedContext
@@ -73,11 +74,6 @@ from pa.ops.runtime import (
 )
 
 __all__ = ["CLI_CHAT_ID", "RUNNING_LINE", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
-
-# Shown instead of an answer while `pa run` is up: the model is that process's.
-RUNNING_LINE = "John AI is running, so ask on Telegram, or stop `john run` to ask here."
-SESSION_BUSY_LINE = "Another John AI session is thinking right now. Ask again in a moment."
-MODEL_LOCK_NAME = "john-model"  # `<data dir>/john-model.instance.lock`
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,40 +327,3 @@ class CliAsk:
         except PaError:
             return False
         return bool(update.facts)
-
-
-class LazyCliAsk:
-    """The ask path built on the first question, so a session that never asks never builds a model
-    client. `available` says whether there is anything to ask against (a paired control
-    connection); without it a question gets the help text, as in the Telegram loop without a
-    conversation. While `pa run` is up it answers with `RUNNING_LINE` without building anything."""
-
-    def __init__(
-        self,
-        build: Callable[[], CliAsk | None],
-        *,
-        available: bool,
-        db_path: Path | None = None,
-    ) -> None:
-        self._build = build
-        self._available = available
-        self._db = db_path
-        self._real: CliAsk | None = None
-
-    @property
-    def available(self) -> bool:
-        return self._available
-
-    def answer(self, text: str) -> str:
-        if self._db is not None and lock_is_held(self._db):
-            quick = small_talk(text) or approval_hint(text)
-            return quick if quick is not None else RUNNING_LINE
-        if self._real is None:
-            self._real = self._build()
-        if self._real is None:
-            return HELP_TEXT
-        return self._real.answer(text)
-
-    def close(self) -> None:
-        if self._real is not None:
-            self._real.close()

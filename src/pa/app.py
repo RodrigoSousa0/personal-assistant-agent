@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import os
 import platform
@@ -16,15 +17,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import anyio
 import httpx
-from pydantic_ai.models import Model
-from pydantic_ai.models.ollama import OllamaModel
 
 from pa import __version__
-from pa.agents.ask import AskService, Retriever
-from pa.agents.llm import build_agent_model
 from pa.channel.cli import CLI_VERBS, add_owner_subcommands, run_owner_cli
 from pa.channel.owner_router import (
     InMemorySeenMessages,
@@ -76,7 +74,6 @@ from pa.db.runs import RunRepository
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
-from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
 from pa.memory.dense import DenseIndex, Embedder, OllamaEmbedder
 from pa.memory.retrieval import EvidenceRetriever
@@ -99,6 +96,7 @@ from pa.ops.onboarding import (
     owner_handles,
     run_onboarding_command,
 )
+from pa.ops.paths import RUN_ACTIVE_MESSAGE, database_path
 from pa.ops.probes import (
     context_compare_probe,
     context_probe,
@@ -111,17 +109,6 @@ from pa.ops.probes import (
 )
 from pa.ops.recovery import HoldScope
 from pa.ops.run_status import lock_is_held
-from pa.ops.runtime import (
-    RUN_ACTIVE_MESSAGE,
-    AskDeps,
-    PrepareDeps,
-    RuntimeParts,
-    Supervisor,
-    TriageDeps,
-    database_path,
-    install_stop_signals,
-    sync_now,
-)
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GoogleApis,
@@ -132,6 +119,58 @@ from pa.ops.sources import (
 )
 from pa.ops.storage import StorageGuard
 from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
+
+if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
+    from pydantic_ai.models import Model
+    from pydantic_ai.models.ollama import OllamaModel
+
+    from pa.agents.ask import AskService, Retriever
+    from pa.agents.llm import build_agent_model
+    from pa.ingest.triage_job import process_triage_jobs
+    from pa.ops.runtime import (
+        AskDeps,
+        PrepareDeps,
+        RuntimeParts,
+        Supervisor,
+        TriageDeps,
+        install_stop_signals,
+        sync_now,
+    )
+
+# The model libraries take seconds to import, and `--version`, `--help`, `status`, `tasks` and `why`
+# never use them. Each name below is imported on first use: by the function that needs it (through
+# `_load_runtime`) or by attribute access on this module (`app.process_triage_jobs`). A value that
+# a test already put on the module is kept.
+_LAZY: dict[str, tuple[str, str]] = {
+    "Model": ("pydantic_ai.models", "Model"),
+    "OllamaModel": ("pydantic_ai.models.ollama", "OllamaModel"),
+    "AskService": ("pa.agents.ask", "AskService"),
+    "Retriever": ("pa.agents.ask", "Retriever"),
+    "build_agent_model": ("pa.agents.llm", "build_agent_model"),
+    "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
+    "AskDeps": ("pa.ops.runtime", "AskDeps"),
+    "PrepareDeps": ("pa.ops.runtime", "PrepareDeps"),
+    "RuntimeParts": ("pa.ops.runtime", "RuntimeParts"),
+    "Supervisor": ("pa.ops.runtime", "Supervisor"),
+    "TriageDeps": ("pa.ops.runtime", "TriageDeps"),
+    "install_stop_signals": ("pa.ops.runtime", "install_stop_signals"),
+    "sync_now": ("pa.ops.runtime", "sync_now"),
+}
+
+
+def _load_runtime() -> None:
+    namespace = globals()
+    for name, (module, attribute) in _LAZY.items():
+        if name not in namespace:
+            namespace[name] = getattr(importlib.import_module(module), attribute)
+
+
+def __getattr__(name: str) -> object:
+    if name in _LAZY:
+        _load_runtime()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
@@ -393,6 +432,7 @@ def run_fixture(
 async def _run_owned_fixture_triage(
     db_path: Path, settings: Settings, *, fixture_path: Path
 ) -> bool:
+    _load_runtime()
     model = build_agent_model(settings)
     try:
         return await run_fixture_triage(db_path, model, fixture_path=fixture_path)
@@ -409,11 +449,13 @@ async def run_fixture_triage(
     Wall time follows the fixture, while active inference spends real monotonic time.
     Completed jobs and persisted outputs make repeat runs independent of model availability.
     """
+    _load_runtime()
     with fixture_replay_lock(db_path) as locked_path:
         return await _run_fixture_triage(locked_path, model, fixture_path=fixture_path)
 
 
 async def _run_fixture_triage(db_path: Path, model: Model, *, fixture_path: Path) -> bool:
+    _load_runtime()
     fixture = load_fixture(fixture_path)
     first = next(fixture.messages())
     clock = ModelReplayClock(first.sent_at)
@@ -551,6 +593,7 @@ def _runtime_parts(
     source factories (not ready until consent, a selection and a bridge exist); the production
     triage linker (`FactPublishingLinker` with the owner's handle on each connection); and the
     paired Telegram channel when the keyring has one. Also returns what to close at the end."""
+    _load_runtime()
     seams = seams if seams is not None else RuntimeSeams()
     clock = seams.clock if seams.clock is not None else SystemClock()
     secrets = seams.secrets if seams.secrets is not None else open_windows_secret_store()
@@ -682,6 +725,7 @@ def _runtime_parts(
 
 
 def _run_runtime(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
+    _load_runtime()
     owner = args.owner or settings.run_owner
     if not owner:
         print(f"{prog} run: set PA_RUN_OWNER or pass --owner")
@@ -716,6 +760,7 @@ def _run_runtime(args: argparse.Namespace, settings: Settings, prog: str = "pa")
 
 
 def _run_sync_now(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
+    _load_runtime()
     owner = args.owner or settings.run_owner
     if not owner:
         print(f"{prog} sync: set PA_RUN_OWNER or pass --owner")
@@ -764,6 +809,7 @@ def cli_ask_deps(
     """The ask path for the `john` session: what `pa run` answers a Telegram question with, built
     from the same wiring (the guarded local model, the configured retrieval, the paired control
     chat's conversation memory), over the keyring the session already opened."""
+    _load_runtime()
     if seams is None:
         seams = RuntimeSeams(secrets=secrets)
     parts, close = _runtime_parts(settings, owner, seams)

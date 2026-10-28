@@ -1,0 +1,63 @@
+"""The terminal's ask path, built on the first question.
+
+Kept apart from `pa.cli.ask` because that module pulls in the model libraries (seconds at start-up)
+and a session that never asks must not pay for them. `LazyCliAsk` needs only the fixed texts and
+the instance lock check; the real `CliAsk` is imported by whoever builds it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from pa.agents.ask_text import approval_hint, small_talk
+from pa.channel.inbound import HELP_TEXT
+from pa.ops.run_status import lock_is_held
+
+if TYPE_CHECKING:
+    from pa.cli.ask import CliAsk
+
+__all__ = ["MODEL_LOCK_NAME", "RUNNING_LINE", "SESSION_BUSY_LINE", "LazyCliAsk"]
+
+# Shown instead of an answer while `pa run` is up: the model is that process's.
+RUNNING_LINE = "John AI is running, so ask on Telegram, or stop `john run` to ask here."
+SESSION_BUSY_LINE = "Another John AI session is thinking right now. Ask again in a moment."
+MODEL_LOCK_NAME = "john-model"  # `<data dir>/john-model.instance.lock`
+
+
+class LazyCliAsk:
+    """The ask path built on the first question, so a session that never asks never builds a model
+    client. `available` says whether there is anything to ask against (a paired control
+    connection); without it a question gets the help text, as in the Telegram loop without a
+    conversation. While `pa run` is up it answers with `RUNNING_LINE` without building anything."""
+
+    def __init__(
+        self,
+        build: Callable[[], CliAsk | None],
+        *,
+        available: bool,
+        db_path: Path | None = None,
+    ) -> None:
+        self._build = build
+        self._available = available
+        self._db = db_path
+        self._real: CliAsk | None = None
+
+    @property
+    def available(self) -> bool:
+        return self._available
+
+    def answer(self, text: str) -> str:
+        if self._db is not None and lock_is_held(self._db):
+            quick = small_talk(text) or approval_hint(text)
+            return quick if quick is not None else RUNNING_LINE
+        if self._real is None:
+            self._real = self._build()
+        if self._real is None:
+            return HELP_TEXT
+        return self._real.answer(text)
+
+    def close(self) -> None:
+        if self._real is not None:
+            self._real.close()

@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
@@ -80,13 +80,7 @@ from pa.memory.identity import IdentityService
 from pa.obligations.service import ObligationService
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.config import Settings
-from pa.ops.runtime import (
-    RUN_ACTIVE_MESSAGE,
-    InstanceBusy,
-    RuntimeParts,
-    database_path,
-    open_runtime_store,
-)
+from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GOOGLE_SECRETS,
@@ -97,6 +91,9 @@ from pa.ops.sources import (
     record_connected_credential,
 )
 from pa.ops.storage import StorageGuard, ensure_private_directory
+
+if TYPE_CHECKING:  # annotations only: the runtime pulls in the model libraries
+    from pa.ops.runtime import RuntimeParts
 
 __all__ = [
     "CONNECT_PROVIDERS",
@@ -339,6 +336,8 @@ def run_setup(
     now = parts.clock.now()
     ctx = issue_trusted_context(owner, TrustedChannel.CLI, settings.mode)
     with ExitStack() as stack:
+        from pa.ops.runtime import open_runtime_store  # the runtime pulls in the model libraries
+
         store, _, _ = open_runtime_store(settings, parts, target, stack, now)
         entity = find_owner_entity(store, ctx)
         created = entity is None
@@ -801,6 +800,8 @@ def run_onboarding_command(
     owner = OwnerId(owner_text)
     try:
         secrets = seams.secrets if seams.secrets is not None else open_windows_secret_store()
+        from pa.ops.runtime import RuntimeParts  # the runtime pulls in the model libraries
+
         parts = RuntimeParts(
             registry=SourceRegistry(settings), secrets=secrets, guard=seams.guard, clock=clock
         )
@@ -866,6 +867,8 @@ def _run_connect(
 
     async def connect() -> ConnectResult:
         try:
+            from pa.ops.runtime import open_runtime_store
+
             with ExitStack() as stack:
                 store, _, _ = open_runtime_store(settings, parts, target, stack, clock.now())
                 return await connect_provider(

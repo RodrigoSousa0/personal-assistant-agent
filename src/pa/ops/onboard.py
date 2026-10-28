@@ -60,7 +60,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import httpx
 from pydantic import ValidationError
@@ -132,17 +132,14 @@ from pa.ops.onboarding import (
     run_onboarding_command,
     run_setup,
 )
+from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.run_status import lock_is_held
-from pa.ops.runtime import (
-    RUN_ACTIVE_MESSAGE,
-    InstanceBusy,
-    RuntimeParts,
-    database_path,
-    open_runtime_store,
-)
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+
+if TYPE_CHECKING:  # annotations only: the runtime pulls in the model libraries
+    from pa.ops.runtime import RuntimeParts
 
 __all__ = [
     "FIXTURE_TELEGRAM_NOTE",
@@ -503,6 +500,8 @@ class OnboardContext:
         )
 
     def parts(self) -> RuntimeParts:
+        from pa.ops.runtime import RuntimeParts  # the runtime pulls in the model libraries
+
         return RuntimeParts(
             registry=SourceRegistry(self.settings),
             secrets=self.secret_store(),
@@ -1057,6 +1056,8 @@ def _step_connect(ctx: OnboardContext, binding: TelegramBinding) -> None:
     if connection_state(ctx.db, connection_id) == "active":
         console.step("telegram: connection", StepState.ALREADY, "Telegram is connected")
         return
+    from pa.ops.runtime import open_runtime_store  # the runtime pulls in the model libraries
+
     with ExitStack() as stack:
         store, _, _ = open_runtime_store(ctx.settings, ctx.parts(), ctx.db, stack, ctx.clock.now())
         asyncio.run(
@@ -1093,6 +1094,8 @@ def _step_setup_message(
             ctx.owner, target=adapter.chat_id, text=SETUP_TEXT, template=SETUP_TEMPLATE
         )
         with ExitStack() as stack:
+            from pa.ops.runtime import open_runtime_store
+
             store, _, _ = open_runtime_store(
                 ctx.settings, ctx.parts(), ctx.db, stack, ctx.clock.now()
             )

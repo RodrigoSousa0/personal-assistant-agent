@@ -11,11 +11,14 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from pa.core.models import RuntimeMode
+from pa.core.results import PaError
 from pa.ops.config import Settings, default_data_dir
 
 __all__ = [
     "DB_FILE_NAME",
     "ENV_FILE_NAME",
+    "RUN_ACTIVE_MESSAGE",
+    "InstanceBusy",
     "data_dir_in_effect",
     "database_path",
     "default_env_path",
@@ -24,6 +27,11 @@ __all__ = [
 
 DB_FILE_NAME = "pa.db"
 ENV_FILE_NAME = ".env"
+RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
+
+
+class InstanceBusy(PaError):
+    """Another process holds the instance lock (a running `pa run`, or a restore)."""
 
 
 def database_path(settings: Settings) -> Path:

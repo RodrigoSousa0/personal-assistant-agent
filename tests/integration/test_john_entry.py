@@ -541,6 +541,15 @@ def test_the_first_run_card_names_the_folders_it_looked_in(
     assert "Looked for .env" not in out.getvalue()
 
 
+@pytest.mark.parametrize("argv", [["status"], ["tasks"], ["why", "obl_seed_9"], ["inbox"]])
+def test_reading_commands_do_not_import_the_model_libraries(rig: Rig, argv: list[str]) -> None:
+    """P1: with a real database, the screens that only read it still skip the model stack."""
+    from tests.unit.test_cli_startup import HEAVY, imported_after
+
+    env = {"PA_DATA_DIR": str(rig.db.parent), "PA_MODE": "personal", "PA_RUN_OWNER": OWNER}
+    assert imported_after(argv, env) == {name: False for name in HEAVY}
+
+
 def test_logs_show_activity_with_ids_and_no_content(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

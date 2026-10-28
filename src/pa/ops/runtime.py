@@ -120,6 +120,7 @@ from pa.ops.deletion_manifest import (
 )
 from pa.ops.doctor import Status, check_admission
 from pa.ops.logging import log_activity
+from pa.ops.paths import DB_FILE_NAME, RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.prepare import (
     PrepareDeps,
     PrepareState,
@@ -155,8 +156,6 @@ __all__ = [
 
 _LOG = logging.getLogger(__name__)
 
-DB_FILE_NAME = "pa.db"
-RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
 
 # Providers that are never a sync source. The Telegram connection is the control channel:
 # its messages are commands, so they must never be staged as source events.
@@ -188,7 +187,8 @@ _WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is 
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
-HEARTBEAT_S = 60.0  # how often the status file is rewritten, so "last tick" is true
+HEARTBEAT_S = 120.0  # how often the status file is rewritten, so "last tick" is true (the quiet
+# warning comes after 3 minutes; D4.12's idle-wake budget leaves room for only a slow extra step)
 IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, never beyond
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
@@ -322,10 +322,6 @@ class StartupReport:
     retractions_reapplied: int = 0
 
 
-class InstanceBusy(PaError):
-    """Another process holds the instance lock (a running `pa run`, or a restore)."""
-
-
 # --- health -----------------------------------------------------------------------------------
 
 
@@ -425,11 +421,6 @@ def _age(now: datetime, item: _Component) -> str:
 
 
 # --- start-up ---------------------------------------------------------------------------------
-
-
-def database_path(settings: Settings) -> Path:
-    base = settings.fixture_dir if settings.mode is RuntimeMode.FIXTURE else settings.data_dir
-    return base / DB_FILE_NAME
 
 
 def _require_database_under_data_dir(settings: Settings, db_path: Path) -> None:
