@@ -873,3 +873,100 @@ def test_the_command_line_and_chat_share_the_same_service_and_the_same_validatio
     http_cli = SitesCaller(ctx(channel=TrustedChannel.CLI), "local", allow_http=True)
     assert w.sites.add(http_cli, "http://plain.example.org/").text.count("Plain http") == 1
     assert w.sites.handle(chat, "add http://plain.example.org/").kind is ReplyKind.REFUSED
+
+
+# --- review fixes: who may call, forget_all, remove-and-re-add during a crawl -------------------
+
+
+def test_only_the_owner_at_chat_or_command_line_can_call_the_service(w: World) -> None:
+    with pytest.raises(PaError) as worker:
+        SitesCaller(ctx(channel=TrustedChannel.WORKER), "chat_1")
+    assert worker.value.category is ErrorCategory.PERMISSION_DENIED
+    personal_fixture = issue_trusted_context(OWNER, TrustedChannel.FIXTURE, RuntimeMode.PERSONAL)
+    with pytest.raises(PaError) as outside_fixture_mode:
+        SitesCaller(personal_fixture, "chat_1")
+    assert outside_fixture_mode.value.category is ErrorCategory.PERMISSION_DENIED
+
+    SitesCaller(ctx(channel=TrustedChannel.OWNER_CHAT), "chat_1")
+    SitesCaller(ctx(channel=TrustedChannel.CLI), "local")
+    SitesCaller(ctx(channel=TrustedChannel.FIXTURE), "fixture")  # fixture mode only
+
+
+async def test_forget_all_also_erases_reference_text_no_site_accounts_for(w: World) -> None:
+    serve_docs(w.web)
+    w.register()
+    await w.refresh()
+    w.chunks.index_texts(
+        ctx(),
+        Corpus.REFERENCE,
+        [
+            TextItem(
+                source_kind="web", source_ref="gone.example/x", text="orphan text", label="g", at=T0
+            )
+        ],
+    )
+    assert any(r["source_ref"] == "gone.example/x" for r in w.reference_chunks())
+    w.chunks.index_texts(
+        ctx(),
+        Corpus.WORKFLOW,
+        [TextItem(source_kind="workflow", source_ref="wf_1", text="keep workflow", at=T0)],
+    )
+
+    report = w.reference.forget_all(ctx())
+
+    assert report.chunks >= 4
+    assert w.reference_chunks() == []
+    assert w.count("chunk_vectors") == 1  # only the workflow chunk's vector is left
+    assert w.search("keep workflow", corpora=(Corpus.WORKFLOW,)).hits
+
+
+async def test_a_site_removed_and_registered_again_during_a_crawl_is_not_written_to(
+    w: World,
+) -> None:
+    serve_docs(w.web)
+    host = w.register()
+    original = w.web.fetch
+    changed = {"done": False}
+
+    async def swap_during_crawl(url: str, *, max_bytes: int, timeout_s: float):  # type: ignore[no-untyped-def]  # test shim
+        if url.endswith("/docs/tea") and not changed["done"]:
+            changed["done"] = True
+            w.registry.remove(ctx(), host)
+            w.clock.advance(timedelta(seconds=5))
+            wider = parse_site_url(f"{BASE}/docs", paths=["/blog"])
+            w.registry.add(ctx(), wider, refresh_hours=24, now=w.clock.now(), max_sites=20)
+        return await original(url, max_bytes=max_bytes, timeout_s=timeout_s)
+
+    w.web.fetch = swap_during_crawl  # type: ignore[method-assign]  # test shim
+
+    with pytest.raises(PaError) as caught:
+        await w.refresh()
+
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert w.reference_chunks() == [] and w.count("web_site_pages") == 0
+    site = w.registry.get(ctx(), host)
+    assert site is not None and site.prefixes == ("/docs", "/blog") and site.last_refresh_at is None
+
+
+async def test_chunks_written_by_a_refresh_that_lost_a_race_with_re_registration_are_erased(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve_docs(w.web)
+    host = w.register()
+    real = w.chunks.index_texts
+
+    def swap_then_index(c, corpus, items):  # type: ignore[no-untyped-def]  # test shim
+        w.registry.remove(ctx(), host)  # lands after the pre-index check, before the write
+        w.clock.advance(timedelta(seconds=5))
+        again = parse_site_url(f"{BASE}/docs")
+        w.registry.add(ctx(), again, refresh_hours=24, now=w.clock.now(), max_sites=20)
+        return real(c, corpus, items)
+
+    monkeypatch.setattr(w.chunks, "index_texts", swap_then_index)
+
+    with pytest.raises(PaError) as caught:
+        await w.refresh()
+
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert w.reference_chunks() == []  # the new registration never approved this crawl's output
+    assert w.count("chunk_vectors") == 0

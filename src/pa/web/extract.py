@@ -11,10 +11,12 @@ which is also where hidden prompt injection lives:
 * soft skip (text only, links still followed): `nav`, `footer`, `aside`, `form`, `button`, `select`,
   `textarea`, `dialog`. A site's navigation is how its pages are found, but it is not content.
 
-Comments are never text. A skipped element that is never closed hides the rest of the page: the
-page loses text rather than letting unclosed markup smuggle hidden text in. Headings become
-Markdown headings so the chunker cuts at them. A page with `<main>` or `<article>` is read from
-those regions when they hold enough text.
+Comments are never text. The characters dropped from hidden elements and comments are counted
+(`Extracted.hidden_chars`), so a page that hides a lot of text shows up in the crawl stats. A
+skipped element that is never closed hides the rest of the page: the page loses text rather than
+letting unclosed markup smuggle hidden text in. Headings become Markdown headings so the chunker
+cuts at them. A page with `<main>` or `<article>` is read from those regions when they hold
+enough text.
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ class Extracted:
     links: tuple[str, ...]
     noindex: bool = False
     nofollow: bool = False
+    hidden_chars: int = 0
 
 
 class _Skip:
@@ -70,14 +73,15 @@ class _Skip:
     def __init__(self) -> None:
         self.tag: str | None = None
         self.depth = 0
+        self.counted = False  # text inside is counted as hidden text, not just dropped
 
     @property
     def active(self) -> bool:
         return self.tag is not None
 
-    def start(self, tag: str) -> None:
+    def start(self, tag: str, *, counted: bool = False) -> None:
         if self.tag is None:
-            self.tag, self.depth = tag, 1
+            self.tag, self.depth, self.counted = tag, 1, counted
         elif tag == self.tag:
             self.depth += 1
 
@@ -117,6 +121,7 @@ class _Reader(HTMLParser):
         self.links: list[str] = []
         self.noindex = False
         self.nofollow = False
+        self.hidden_chars = 0
 
     # --- output ---
 
@@ -150,7 +155,7 @@ class _Reader(HTMLParser):
             return
         if tag in _HARD or _is_hidden(values):
             self.flush()
-            self.hard.start(tag)
+            self.hard.start(tag, counted=tag not in _HARD)
             return
         if tag == "title":
             self.in_title = True
@@ -222,7 +227,11 @@ class _Reader(HTMLParser):
         if self.in_title:
             self.title_parts.append(data)
             return
-        if self.in_head or self.hard.active or self.soft.active:
+        if self.hard.active:
+            if self.hard.counted:
+                self.hidden_chars += len(data.strip())
+            return
+        if self.in_head or self.soft.active:
             return
         if self.pre:
             lines = data.split("\n")
@@ -232,6 +241,9 @@ class _Reader(HTMLParser):
                     self.flush()
             return
         self.buffer.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        self.hidden_chars += len(data.strip())
 
     def close(self) -> None:
         super().close()
@@ -276,6 +288,7 @@ def extract_html(markup: str, *, max_chars: int) -> Extracted:
         links=tuple(reader.links),
         noindex=reader.noindex,
         nofollow=reader.nofollow,
+        hidden_chars=reader.hidden_chars,
     )
 
 

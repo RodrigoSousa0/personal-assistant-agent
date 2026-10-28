@@ -80,6 +80,7 @@ class RefreshReport:
     requests: int = 0
     stopped: str | None = None
     skipped: dict[str, int] = field(default_factory=dict)
+    hidden_chars: int = 0
 
 
 def _status(result: CrawlResult) -> RefreshStatus:
@@ -148,10 +149,14 @@ class ReferenceIndex:
                 )
             )
 
-        # The owner may have removed the site while the crawl ran: write nothing then.
-        if self._registry.get(ctx, host) is None:
+        # The owner may have removed the site (or removed it and registered it again with other
+        # paths) while the crawl ran: write nothing then.
+        current = self._registry.get(ctx, host)
+        if current is None:
             self._registry.erase_stray_chunks(ctx, host)
             raise PaError(ErrorCategory.STALE_REVISION, "The site was removed during the refresh.")
+        if current.added_at != site.added_at or current.prefixes != site.prefixes:
+            raise PaError(ErrorCategory.STALE_REVISION, "The site changed during the refresh.")
 
         indexed = unchanged = 0
         skipped_refs: set[str] = set()
@@ -173,11 +178,18 @@ class ReferenceIndex:
             if page.ref not in skipped_refs
         ]
         applied = self._registry.apply_refresh(
-            ctx, host, upserts=upserts, removed=result.removed, now=now, status=_status(result)
+            ctx,
+            host,
+            upserts=upserts,
+            removed=result.removed,
+            now=now,
+            status=_status(result),
+            expected_added_at=site.added_at,
         )
-        if not applied:  # removed between the check above and now
+        if not applied:  # removed, or removed and registered again, since the check above
             self._registry.erase_stray_chunks(ctx, host)
-            raise PaError(ErrorCategory.STALE_REVISION, "The site was removed during the refresh.")
+            self._registry.erase_unrecorded_chunks(ctx, host, [item.source_ref for item in items])
+            raise PaError(ErrorCategory.STALE_REVISION, "The site changed during the refresh.")
         capped = self._registry.enforce_caps(
             ctx,
             host=host,
@@ -189,13 +201,14 @@ class ReferenceIndex:
             await anyio.to_thread.run_sync(self._registry.checkpoint)
         _LOG.info(
             "reference refresh: fetched=%d indexed=%d unchanged=%d removed=%d capped=%d "
-            "requests=%d stopped=%s",
+            "requests=%d hidden_chars=%d stopped=%s",
             len(result.pages),
             indexed,
             unchanged,
             len(result.removed),
             capped,
             result.requests,
+            result.hidden_chars,
             result.stopped.value if result.stopped else "none",
         )
         return RefreshReport(
@@ -209,6 +222,7 @@ class ReferenceIndex:
             requests=result.requests,
             stopped=result.stopped.value if result.stopped else None,
             skipped=dict(result.skipped),
+            hidden_chars=result.hidden_chars,
         )
 
     def remove_site(self, ctx: TrustedContext, host: str) -> RemovalReport:
@@ -222,4 +236,6 @@ class ReferenceIndex:
             report = self._registry.remove(ctx, stats.site.host)
             pages += report.pages
             chunks += report.chunks
+        # Whatever remains was written by a refresh that raced a removal, or by an older version.
+        chunks += self._registry.erase_all_reference(ctx)
         return RemovalReport(pages=pages, chunks=chunks)

@@ -35,7 +35,7 @@ from enum import StrEnum
 
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock, to_owner_local
-from pa.core.models import TrustedChannel, TrustedContext
+from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.web.confirm import CODE_TTL, Binding, ConfirmationBook, new_code
 from pa.web.crawl import CrawlLimits
@@ -65,7 +65,17 @@ class SitesCaller:
     def __post_init__(self) -> None:
         if not self.chat_ref:
             raise PaError(ErrorCategory.INVALID_INPUT, "a chat reference is required")
-        if self.allow_http and self.ctx.channel is not TrustedChannel.CLI:
+        channel = self.ctx.channel
+        trusted = channel in (TrustedChannel.OWNER_CHAT, TrustedChannel.CLI) or (
+            channel is TrustedChannel.FIXTURE and self.ctx.mode is RuntimeMode.FIXTURE
+        )
+        if not trusted:
+            # A worker, or a fixture context outside fixture mode, is not the owner at a keyboard.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "Trusted sites can be changed only by the owner, in chat or on the command line.",
+            )
+        if self.allow_http and channel is not TrustedChannel.CLI:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED,
                 "Plain http can be allowed only from the command line.",

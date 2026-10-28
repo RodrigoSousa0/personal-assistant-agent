@@ -34,6 +34,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 
 import anyio
 
@@ -123,6 +124,8 @@ class CrawlResult:
     skipped: dict[str, int] = field(default_factory=dict)
     requests: int = 0
     stopped: StopReason | None = None
+    # Characters dropped from hidden elements and comments (counts only, never the text).
+    hidden_chars: int = 0
 
     @property
     def complete(self) -> bool:
@@ -195,6 +198,7 @@ class _Run:
         self.errors = 0
         self.skipped: dict[str, int] = {}
         self.stopped: StopReason | None = None
+        self.hidden_chars = 0
 
     # --- bookkeeping ---
 
@@ -214,7 +218,7 @@ class _Run:
     def out_of_time(self) -> bool:
         return self.clock.monotonic() - self.started > self.limits.total_timeout_s
 
-    async def get(self, url: str) -> FetchResult:
+    async def get(self, url: str, *, max_bytes: int | None = None) -> FetchResult:
         """One paced request. Raises `FetchError`."""
         if self.last_request is not None:
             wait = self.last_request + self.interval - self.clock.monotonic()
@@ -223,7 +227,9 @@ class _Run:
         self.last_request = self.clock.monotonic()
         self.requests += 1
         return await self.fetcher.fetch(
-            url, max_bytes=self.limits.max_bytes, timeout_s=self.limits.page_timeout_s
+            url,
+            max_bytes=self.limits.max_bytes if max_bytes is None else max_bytes,
+            timeout_s=self.limits.page_timeout_s,
         )
 
     # --- robots.txt ---
@@ -233,7 +239,7 @@ class _Run:
         url = f"{self.scope.scheme}://{self.scope.host}/robots.txt"
         for _ in range(self.limits.max_redirects + 1):
             try:
-                result = await self.get(url)
+                result = await self.get(url, max_bytes=self.limits.robots_max_bytes)
             except FetchError:
                 return self._robots_unavailable()
             if result.is_redirect:
@@ -243,12 +249,22 @@ class _Run:
                     if here is not None and result.location is not None
                     else None
                 )
-                if nxt is None or nxt.host != self.scope.host:
+                # Same host and same scheme: a robots.txt may not send us to plain http.
+                if (
+                    here is None
+                    or nxt is None
+                    or nxt.host != self.scope.host
+                    or nxt.scheme != here.scheme
+                ):
                     return self._robots_unavailable()
                 url = nxt.url
                 continue
             if result.status == 200:
-                text = decode_body(result.body[: self.limits.robots_max_bytes], result.content_type)
+                if result.truncated:
+                    # Over the cap: the rules past it are unknown, and an empty prefix would
+                    # read as "no rules". Fail closed.
+                    return self._robots_unavailable()
+                text = decode_body(result.body, result.content_type)
                 self.robots = parse_robots(text)
                 delay = self.robots.crawl_delay_s
                 if delay is not None:
@@ -351,7 +367,7 @@ class _Run:
                         first = False
                         continue
                     seen.add(final.ref)
-                loaded = self.read(final, result, depth)
+                loaded = await self.read(final, result, depth)
                 if loaded is None:
                     if result.status in (404, 410):
                         removed.add(final.ref)
@@ -395,7 +411,7 @@ class _Run:
                 seen.add(link.ref)
                 queue.append((link, depth + 1))
 
-    def read(
+    async def read(
         self, page: PageUrl, result: FetchResult, depth: int
     ) -> tuple[FetchedPage, Extracted] | None:
         """The page's text, or None (with the reason counted) when it is not indexable."""
@@ -409,11 +425,11 @@ class _Run:
         if result.truncated:
             self.skip(Skip.TOO_LARGE)
             return None
-        text = decode_body(result.body, result.content_type)
-        if media in _HTML_TYPES:
-            extracted = extract_html(text, max_chars=self.limits.max_text_chars)
-        else:
-            extracted = extract_plain(text, max_chars=self.limits.max_text_chars)
+        # Decoding and parsing up to 2 MB is CPU work: keep it off the event loop.
+        extracted = await anyio.to_thread.run_sync(
+            partial(self._extract, media, result.body, result.content_type)
+        )
+        self.hidden_chars += extracted.hidden_chars
         directives = (result.x_robots_tag or "").lower()
         if directives:
             extracted = replace(
@@ -437,6 +453,12 @@ class _Run:
             extracted,
         )
 
+    def _extract(self, media: str, body: bytes, content_type: str | None) -> Extracted:
+        text = decode_body(body, content_type)
+        if media in _HTML_TYPES:
+            return extract_html(text, max_chars=self.limits.max_text_chars)
+        return extract_plain(text, max_chars=self.limits.max_text_chars)
+
     def result(self, pages: list[FetchedPage], removed: set[str]) -> CrawlResult:
         return CrawlResult(
             pages=tuple(pages),
@@ -444,4 +466,5 @@ class _Run:
             skipped=dict(self.skipped),
             requests=self.requests,
             stopped=self.stopped,
+            hidden_chars=self.hidden_chars,
         )

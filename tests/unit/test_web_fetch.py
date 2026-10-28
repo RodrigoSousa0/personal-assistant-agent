@@ -18,6 +18,27 @@ from pa.web.fetch import FetchError, FetchFailure, HttpxFetcher, is_public_addre
 
 pytestmark = pytest.mark.anyio
 
+
+class _Raw(httpx.AsyncByteStream):
+    """A response body that is still unread when the fetcher gets it, like a real socket (an
+    `httpx.Response(content=bytes)` is read at construction and could not be streamed)."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    async def __aiter__(self):  # type: ignore[no-untyped-def]  # test stream
+        for start in range(0, len(self._data), 1000):
+            yield self._data[start : start + 1000]
+
+
+def response(
+    status: int, *, headers: dict[str, str] | None = None, content: object = b""
+) -> httpx.Response:
+    if isinstance(content, bytes):
+        return httpx.Response(status, headers=headers, stream=_Raw(content))
+    return httpx.Response(status, headers=headers, content=content)  # type: ignore[arg-type]  # a generator
+
+
 PUBLIC_V4 = "93.184.216.34"
 PUBLIC_V6 = "2606:2800:220:1:248:1893:25c8:1946"
 
@@ -56,6 +77,13 @@ def fetcher(handler, *addresses: str) -> HttpxFetcher:  # type: ignore[no-untype
         "255.255.255.255",
         "::1",
         "::",
+        "::127.0.0.1",  # IPv4-compatible
+        "::2",
+        "::ffff:0:7f00:1",  # IPv4-translated
+        "fec0::1",  # deprecated site-local
+        "5f00::1",  # unassigned space
+        "2001:20::1",  # ORCHIDv2
+        "2001:db8::1",  # documentation
         "fe80::1",
         "fc00::1",
         "fd12:3456::1",
@@ -83,7 +111,7 @@ async def test_the_request_goes_to_the_checked_address_with_the_name_as_host_and
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<p>hi</p>")
+        return response(200, headers={"content-type": "text/html"}, content=b"<p>hi</p>")
 
     result = await fetcher(handler).fetch(
         "https://docs.example.org/docs/a?x=1", max_bytes=1000, timeout_s=5
@@ -109,7 +137,7 @@ async def test_an_ipv6_answer_is_pinned_in_brackets() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, content=b"x")
+        return response(200, content=b"x")
 
     await fetcher(handler, PUBLIC_V6).fetch("https://docs.example.org/", max_bytes=10, timeout_s=5)
 
@@ -136,7 +164,7 @@ async def test_a_host_that_resolves_to_a_private_address_is_never_contacted(
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
-        return httpx.Response(200, content=b"secret")
+        return response(200, content=b"secret")
 
     with pytest.raises(FetchError) as caught:
         await fetcher(handler, *answers).fetch(
@@ -176,7 +204,7 @@ async def test_a_non_http_url_is_refused_before_any_lookup() -> None:
         return [PUBLIC_V4]
 
     client = HttpxFetcher.create(
-        resolver=resolve, transport=httpx.MockTransport(lambda request: httpx.Response(200))
+        resolver=resolve, transport=httpx.MockTransport(lambda request: response(200))
     )
     for url in ("file:///etc/passwd", "ftp://docs.example.org/", "javascript:1", "https:///x"):
         with pytest.raises(FetchError):
@@ -192,7 +220,7 @@ async def test_a_redirect_is_returned_not_followed() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
-        return httpx.Response(302, headers={"location": "https://evil.example/x"})
+        return response(302, headers={"location": "https://evil.example/x"})
 
     result = await fetcher(handler).fetch("https://docs.example.org/a", max_bytes=100, timeout_s=5)
 
@@ -210,7 +238,7 @@ async def test_the_body_is_cut_at_the_byte_limit_while_it_streams() -> None:
             yield b"x" * 1000
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=stream())
+        return response(200, content=stream())
 
     result = await fetcher(handler).fetch("https://docs.example.org/", max_bytes=2500, timeout_s=5)
 
@@ -220,31 +248,78 @@ async def test_the_body_is_cut_at_the_byte_limit_while_it_streams() -> None:
 
 async def test_a_declared_length_over_the_limit_reads_nothing() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"content-length": "999999"}, content=b"x" * 999_999)
+        return response(200, headers={"content-length": "999999"}, content=b"x" * 999_999)
 
     result = await fetcher(handler).fetch("https://docs.example.org/", max_bytes=1000, timeout_s=5)
 
     assert result.truncated and result.body == b""
 
 
-async def test_the_limit_applies_to_decoded_bytes_so_a_compressed_bomb_is_stopped() -> None:
-    bomb = gzip.compress(b"A" * 5_000_000)
-    assert len(bomb) < 10_000
+async def test_any_content_coding_is_a_failure_so_a_compressed_bomb_is_never_decoded() -> None:
+    inner = gzip.compress(b"A" * 5_000_000)
+    stacked = gzip.compress(gzip.compress(inner))  # httpx would decode every layer per chunk
+    assert len(stacked) < 10_000
+    seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"content-encoding": "gzip"}, content=bomb)
+        seen.append(request)
+        return response(200, headers={"content-encoding": "gzip, gzip, gzip"}, content=stacked)
 
-    result = await fetcher(handler).fetch(
-        "https://docs.example.org/", max_bytes=20_000, timeout_s=5
+    with pytest.raises(FetchError) as caught:
+        await fetcher(handler).fetch("https://docs.example.org/", max_bytes=20_000, timeout_s=5)
+
+    assert caught.value.reason is FetchFailure.ENCODING
+    assert seen[0].headers["accept-encoding"] == "identity"  # we never ask for a coding
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate", "br", "zstd", "compress", "GZIP"])
+async def test_every_non_identity_coding_is_refused_even_on_an_error_status(coding: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return response(404, headers={"content-encoding": coding}, content=b"x")
+
+    with pytest.raises(FetchError) as caught:
+        await fetcher(handler).fetch("https://docs.example.org/", max_bytes=100, timeout_s=5)
+    assert caught.value.reason is FetchFailure.ENCODING
+
+
+async def test_identity_and_no_coding_are_read_raw_up_to_the_limit() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return response(200, headers={"content-encoding": "identity"}, content=b"x" * 5000)
+
+    result = await fetcher(handler).fetch("https://docs.example.org/", max_bytes=2000, timeout_s=5)
+
+    assert result.truncated and len(result.body) == 2000
+
+
+async def test_no_connection_is_kept_alive_so_a_second_host_cannot_ride_a_checked_one() -> None:
+    # A kept-alive TLS connection is reused for any host that resolves to the same address,
+    # without a new certificate check for that host's name.
+    client = HttpxFetcher.create(resolver=resolver_for(PUBLIC_V4))
+    pool = client._client._transport._pool  # type: ignore[attr-defined]  # asserting pool settings
+    try:
+        assert pool._max_keepalive_connections == 0
+    finally:
+        await client.aclose()
+
+
+async def test_the_dns_lookup_spends_the_request_time_budget() -> None:
+    async def hang(host: str) -> list[str]:
+        await anyio.sleep(5)
+        return [PUBLIC_V4]
+
+    client = HttpxFetcher.create(
+        resolver=hang, transport=httpx.MockTransport(lambda request: response(200))
     )
+    with pytest.raises(FetchError) as caught:
+        await client.fetch("https://docs.example.org/", max_bytes=100, timeout_s=0.05)
 
-    assert result.truncated and len(result.body) == 20_000
+    assert caught.value.reason is FetchFailure.TIMEOUT
 
 
 async def test_a_slow_response_times_out_with_a_typed_failure() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         await anyio.sleep(5)
-        return httpx.Response(200, content=b"late")
+        return response(200, content=b"late")
 
     with pytest.raises(FetchError) as caught:
         await fetcher(handler).fetch("https://docs.example.org/", max_bytes=100, timeout_s=0.05)
@@ -271,7 +346,7 @@ async def test_cookies_set_by_a_site_are_not_sent_back() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request.headers.get("cookie"))
-        return httpx.Response(200, headers={"set-cookie": "session=abc; Path=/"}, content=b"x")
+        return response(200, headers={"set-cookie": "session=abc; Path=/"}, content=b"x")
 
     client = fetcher(handler)
     await client.fetch("https://docs.example.org/", max_bytes=10, timeout_s=5)
@@ -282,7 +357,7 @@ async def test_cookies_set_by_a_site_are_not_sent_back() -> None:
 
 async def test_response_metadata_is_passed_on() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+        return response(
             429,
             headers={
                 "content-type": "text/plain",

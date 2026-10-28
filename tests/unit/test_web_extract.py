@@ -4,6 +4,8 @@ contract as what it keeps. Synthetic pages only."""
 
 from __future__ import annotations
 
+import time
+
 from pa.web.crawl import decode_body
 from pa.web.extract import extract_html, extract_plain
 from pa.web.robots import ALLOW_ALL, DISALLOW_ALL, parse_robots
@@ -255,3 +257,42 @@ def test_percent_encoding_is_compared_in_normal_form() -> None:
 
     assert not rules.allowed("/caf%C3%A9/menu")
     assert not rules.allowed("/a%2Fb")
+
+
+def test_a_pattern_with_many_wildcards_cannot_stall_the_crawler() -> None:
+    # As a regular expression this took 110 s at six wildcards and froze the event loop.
+    rules = parse_robots("User-agent: *\nDisallow: /a*a*a*a*a*a*b\nDisallow: /x*x*x*x*x*x*x*x$")
+    path = "/" + "a" * 200
+
+    started = time.perf_counter()
+    for _ in range(20):
+        assert rules.allowed(path)
+        assert not rules.allowed("/" + "x" * 5000)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.1
+    assert not rules.allowed("/aaaaaaab")  # and the rule still works when it does match
+
+
+def test_the_glob_matcher_agrees_with_the_rfc_on_edge_shapes() -> None:
+    rules = parse_robots(
+        "User-agent: *\nDisallow: /a*b*c\nDisallow: /e*$\nDisallow: /f$\nDisallow: /g*h$"
+    )
+
+    assert not rules.allowed("/axxbyyc") and not rules.allowed("/abc/more")
+    assert rules.allowed("/acb") and rules.allowed("/ab")
+    assert not rules.allowed("/e") and not rules.allowed("/eanything")
+    assert not rules.allowed("/f") and rules.allowed("/f/")
+    assert not rules.allowed("/gxh") and rules.allowed("/gxhx")
+    assert rules.allowed("/h" + "x" * 5000)
+
+
+def test_hidden_text_is_counted_but_script_and_visible_text_are_not() -> None:
+    page = extract_html(
+        "<body><p>shown</p><div hidden>12345<span>678</span></div><!-- ab -->"
+        "<script>var ignored = 1;</script><p>shown too</p></body>",
+        max_chars=1000,
+    )
+
+    assert page.hidden_chars == len("12345") + len("678") + len("ab")
+    assert extract_html("<p>all visible</p>", max_chars=1000).hidden_chars == 0

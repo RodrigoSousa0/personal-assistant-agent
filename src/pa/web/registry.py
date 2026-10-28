@@ -274,6 +274,37 @@ class SiteRegistry:
             self._store.writer.checkpoint()
         return erased
 
+    def erase_all_reference(self, ctx: TrustedContext) -> int:
+        """Delete every reference chunk of the owner, registered or not (`pa forget`)."""
+        with self._store.writer.transaction() as conn:
+            erased = conn.execute(
+                "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='reference'",
+                (ctx.owner_id,),
+            ).rowcount
+        if erased:
+            self._store.writer.checkpoint()
+        return erased
+
+    def erase_unrecorded_chunks(self, ctx: TrustedContext, host: str, refs: Sequence[str]) -> int:
+        """Delete reference chunks of `refs` that no page row of `host` accounts for: what a
+        refresh wrote for a site that was removed and registered again while it ran."""
+        erased = 0
+        with self._store.writer.transaction() as conn:
+            for ref in refs:
+                if conn.execute(
+                    "SELECT 1 FROM web_site_pages WHERE owner_id=? AND host=? AND ref=?",
+                    (ctx.owner_id, host, ref),
+                ).fetchone():
+                    continue
+                erased += conn.execute(
+                    "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='reference' "
+                    "AND source_ref=?",
+                    (ctx.owner_id, ref),
+                ).rowcount
+        if erased:
+            self._store.writer.checkpoint()
+        return erased
+
     # --- refresh bookkeeping ---
 
     def apply_refresh(
@@ -285,12 +316,15 @@ class SiteRegistry:
         removed: Sequence[str],
         now: datetime,
         status: RefreshStatus,
+        expected_added_at: datetime,
     ) -> bool:
         """Record one refresh: page states, forgotten pages (their chunks go too) and the site's
-        status, in one transaction. False when the site was removed in the meantime."""
+        status, in one transaction. False when the site was removed in the meantime, or removed
+        and registered again (a different `added_at`: other paths, other consent)."""
         with self._store.writer.transaction() as conn:
             if not conn.execute(
-                "SELECT 1 FROM web_sites WHERE owner_id=? AND host=?", (ctx.owner_id, host)
+                "SELECT 1 FROM web_sites WHERE owner_id=? AND host=? AND added_at=?",
+                (ctx.owner_id, host, to_text(expected_added_at)),
             ).fetchone():
                 return False
             for ref in removed:

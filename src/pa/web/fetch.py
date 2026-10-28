@@ -10,8 +10,14 @@
   transition ranges that embed an IPv4 address). The request then goes to that address, with the
   name as `Host` header and TLS server name, so a DNS answer that changes between the check and
   the connection (rebinding) cannot send the request elsewhere;
-* a hard limit on decoded body bytes (a compressed bomb is stopped at the limit, not after it),
-  and one time limit for the whole request.
+* no content coding at all: `Accept-Encoding: identity` is sent, a response that carries any
+  other `Content-Encoding` is a failure (`ENCODING`), and the body is read raw with `aiter_raw`.
+  httpx decodes a whole network chunk before any byte count could see it, and stacked gzip turns
+  a few hundred wire bytes into hundreds of megabytes, so the only safe decoder is none;
+* a hard limit on body bytes, and one time limit for the whole request, DNS lookup included;
+* no pooled connection survives a request (`max_keepalive_connections=0`): a kept-alive TLS
+  connection to an address is reused for any host that resolves to it without a new certificate
+  check, so a second registered site on the same address would skip verification.
 
 A page is never trusted for its address: nothing here reads a `Location` or a link; the crawler
 does, and only after validating it.
@@ -38,8 +44,11 @@ _EMBEDDED_V4 = (
     ipaddress.ip_network("64:ff9b::/96"),  # NAT64
     ipaddress.ip_network("64:ff9b:1::/48"),  # local-use NAT64
     ipaddress.ip_network("2002::/16"),  # 6to4
-    ipaddress.ip_network("2001::/32"),  # Teredo
+    ipaddress.ip_network("2001::/23"),  # IETF protocol assignments, Teredo and ORCHIDv2 included
 )
+# Only global unicast is ever fetched; `::`, `::1`, IPv4-compatible `::a.b.c.d`, mapped, unique
+# local, link-local, site-local and the unassigned space all lie outside it.
+_GLOBAL_UNICAST_V6 = ipaddress.ip_network("2000::/3")
 
 
 class FetchFailure(StrEnum):
@@ -48,6 +57,7 @@ class FetchFailure(StrEnum):
     TIMEOUT = "timeout"
     NETWORK = "network"
     TLS = "tls"
+    ENCODING = "encoding"
 
 
 class FetchError(PaError):
@@ -104,7 +114,9 @@ def is_public_address(address: str) -> bool:
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and (
-        ip.ipv4_mapped is not None or any(ip in network for network in _EMBEDDED_V4)
+        ip not in _GLOBAL_UNICAST_V6
+        or ip.ipv4_mapped is not None
+        or any(ip in network for network in _EMBEDDED_V4)
     ):
         return False
     return ip.is_global and not ip.is_multicast
@@ -138,8 +150,8 @@ class HttpxFetcher:
             transport=transport,
             follow_redirects=False,
             trust_env=False,
-            headers={"User-Agent": USER_AGENT, "Accept": ACCEPT},
-            limits=httpx.Limits(max_connections=2, max_keepalive_connections=1),
+            headers={"User-Agent": USER_AGENT, "Accept": ACCEPT, "Accept-Encoding": "identity"},
+            limits=httpx.Limits(max_connections=2, max_keepalive_connections=0),
         )
         return cls(client, resolver)
 
@@ -150,10 +162,10 @@ class HttpxFetcher:
         parts = httpx.URL(url)
         if parts.scheme not in ("http", "https") or not parts.host:
             raise FetchError(FetchFailure.NETWORK)
-        pinned = await self._pin(parts.host)
-        target = parts.copy_with(host=pinned)
         try:
             with anyio.fail_after(timeout_s):
+                pinned = await self._pin(parts.host)  # the lookup spends the same time budget
+                target = parts.copy_with(host=pinned)
                 return await self._get(url, target, parts.host, max_bytes)
         except TimeoutError:
             raise FetchError(FetchFailure.TIMEOUT) from None
@@ -188,13 +200,16 @@ class HttpxFetcher:
         )
         response = await self._client.send(request, stream=True)
         try:
+            coding = response.headers.get("content-encoding", "identity").strip().lower()
+            if coding not in ("", "identity"):
+                raise FetchError(FetchFailure.ENCODING)
             body = bytearray()
             truncated = False
             declared = response.headers.get("content-length", "")
             if declared.isdigit() and int(declared) > max_bytes:
                 truncated = True
             else:
-                async for chunk in response.aiter_bytes():
+                async for chunk in response.aiter_raw():
                     body.extend(chunk)
                     if len(body) > max_bytes:
                         del body[max_bytes:]
