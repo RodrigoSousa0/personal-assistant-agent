@@ -253,8 +253,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec(
         "skills",
-        "[enable|disable <skill>]",
-        "What John AI can do in plain words; turn one on or off",
+        "",
+        "Skills John AI can use; turn one on or off",
         GROUPS[2],
         mutating=True,
         optional_arg=True,

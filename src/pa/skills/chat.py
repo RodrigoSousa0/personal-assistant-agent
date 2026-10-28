@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
-from importlib import resources
+from pathlib import Path
 
 from pa.agents.chat_slots import (
     CHAT_SKILL_FAMILY,
@@ -103,13 +103,17 @@ def builtin_from_bytes(data: bytes) -> BuiltinSkill:
     return BuiltinSkill(tool, parsed)
 
 
+# The shipped files sit beside this module; read as bytes and parsed by the strict SKILL.md reader.
+_BUILTIN_DIR = Path(__file__).resolve().parent / "builtin"
+
+
 @cache
 def load_builtin_skills() -> tuple[BuiltinSkill, ...]:
     """The shipped skills, one per tool of the closed list, in tool order."""
-    root = resources.files("pa.skills").joinpath("builtin")
+    root = _BUILTIN_DIR
     found: list[BuiltinSkill] = []
     for name in CHAT_TOOLS:
-        data = root.joinpath(name).joinpath("SKILL.md").read_bytes()
+        data = (root / name / "SKILL.md").read_bytes()
         skill = builtin_from_bytes(data)
         if skill.name != name:
             raise PaError(ErrorCategory.INVALID_INPUT, "chat skill refused: file and name differ")
