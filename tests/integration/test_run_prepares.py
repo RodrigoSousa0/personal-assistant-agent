@@ -895,8 +895,11 @@ async def test_three_invalidated_preparations_end_the_revision_and_the_model_is_
         return False
 
     monkeypatch.setattr(prepare_module, "_notify", notify_after_the_context_moved)
+    terminal = f"prepare:{oid}:1"
     async with running(rig.supervisor(OWNER)):
-        await settle(rig, lambda: len(prepare_runs(rig.db)) >= 3)
+        # Each attempt records a completed run and then its stale retry, so wait for the terminal
+        # row itself rather than a run count.
+        await settle(rig, lambda: any(r[2] == terminal for r in prepare_runs(rig.db)))
         calls_at_end = len(scripted.calls)
         await rig.vt.run_for(timedelta(minutes=10))
         assert len(scripted.calls) == calls_at_end  # no fourth model run
