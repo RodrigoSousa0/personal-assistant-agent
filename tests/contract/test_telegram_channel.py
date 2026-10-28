@@ -45,6 +45,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerRouter,
 )
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.previews import render_approval_request
 from pa.channel.telegram import (
     ALLOWED_METHODS,
@@ -1740,27 +1741,45 @@ def test_set_owner_commands_needs_a_paired_chat_and_takes_no_arguments() -> None
 
 
 APPROVE = f"/approve act_1 sha256:{'a' * 64} nonce1234567"
-REQUEST = f"🎄 Move the synthetic dinner\nApprove: {APPROVE}\nDeny: /deny act_1"
+# What the real renderer produces, with an emoji (two UTF-16 units) in the preview.
+REQUEST = render_approval_request(
+    action_id=ActionId("act_1"),
+    payload_hash="sha256:" + "a" * 64,
+    nonce="nonce1234567",
+    preview="🎄 Move the synthetic dinner",
+    expires_at=NOW + timedelta(hours=24),
+)
+
+
+def approval_notice(text: str) -> ActionPayload:
+    """The notice only the approval-request code path sends (its template is code-set)."""
+    return notice(text, template=APPROVAL_TEMPLATE)
+
+
+def test_the_test_request_is_the_renderers_own_text() -> None:
+    assert REQUEST.endswith(f"Approve: {APPROVE}\nDeny: /deny act_1")
+    assert "\nValid until " in REQUEST and REQUEST.startswith("Waiting for approval: ")
 
 
 def test_the_approve_line_goes_out_with_one_code_entity_in_utf16_units() -> None:
     fake = FakeTelegram()
-    channel(fake).execute(notice(REQUEST), "corr")
+    channel(fake).execute(approval_notice(REQUEST), "corr")
 
     (body,) = fake.sent
     assert body["text"] == REQUEST and "parse_mode" not in body
     (entity,) = body["entities"]
-    # The emoji is two UTF-16 units: "🎄 Move the synthetic dinner\n" is 2 + 26 + 1 = 29 units
-    # and "Approve: " adds 9, so the command starts at unit 38 (a character count would say 37).
-    assert entity == {"type": "code", "offset": 38, "length": len(APPROVE)}
+    # One emoji sits before the line and is two UTF-16 units, so the unit offset is the
+    # character index plus one.
+    assert entity == {"type": "code", "offset": REQUEST.index(APPROVE) + 1, "length": len(APPROVE)}
     raw = REQUEST.encode("utf-16-le")
-    assert raw[2 * 38 : 2 * (38 + len(APPROVE))].decode("utf-16-le") == APPROVE
+    start = entity["offset"]
+    assert raw[2 * start : 2 * (start + len(APPROVE))].decode("utf-16-le") == APPROVE
     assert all("parse_mode" not in call_body for _, call_body in fake.calls)
 
 
 def test_the_entity_covers_a_command_the_router_accepts() -> None:
     fake = FakeTelegram()
-    channel(fake).execute(notice(REQUEST), "corr")
+    channel(fake).execute(approval_notice(REQUEST), "corr")
     (entity,) = fake.sent[0]["entities"]
     raw = REQUEST.encode("utf-16-le")
     copied = raw[2 * entity["offset"] : 2 * (entity["offset"] + entity["length"])]
@@ -1768,7 +1787,8 @@ def test_the_entity_covers_a_command_the_router_accepts() -> None:
     assert isinstance(routed, OwnerCommand) and routed.action_id == ActionId("act_1")
 
 
-def test_a_real_approval_request_from_the_preview_code_gets_its_entity() -> None:
+def test_a_request_with_the_preparation_intro_gets_its_entity() -> None:
+    """`ops/prepare.py` puts a sentence before the rendered request."""
     request = render_approval_request(
         action_id=ActionId("act_9"),
         payload_hash="sha256:" + "b" * 64,
@@ -1777,7 +1797,9 @@ def test_a_real_approval_request_from_the_preview_code_gets_its_entity() -> None
         expires_at=NOW + timedelta(hours=24),
     )
     fake = FakeTelegram()
-    channel(fake).execute(notice(f"A prepared change needs your approval.\n{request}"), "corr")
+    channel(fake).execute(
+        approval_notice(f"A prepared change needs your approval.\n{request}"), "c"
+    )
     (entity,) = fake.sent[0]["entities"]
     text = fake.sent[0]["text"]  # ASCII before the line, so units equal characters here
     assert text[entity["offset"] : entity["offset"] + entity["length"]].startswith(
@@ -1786,28 +1808,69 @@ def test_a_real_approval_request_from_the_preview_code_gets_its_entity() -> None
 
 
 @pytest.mark.parametrize(
+    "template",
+    ["owner_reply", "owner_answer", "reminder", "new_task", "setup_check", "custom"],
+)
+def test_the_exact_approval_shape_in_any_other_notice_gets_no_entity(template: str) -> None:
+    """The entity is a decision of the code that renders an approval request, never a guess on
+    outgoing text: a model answer, an owner reply or a reminder that merely ends in the same
+    lines (a title can) stays plain text."""
+    fake = FakeTelegram()
+    channel(fake).execute(notice(REQUEST, template=template), "corr")
+    assert "entities" not in fake.sent[0] and "parse_mode" not in fake.sent[0]
+
+
+@pytest.mark.parametrize(
+    ("template", "text"),
+    [
+        ("owner_answer", f"Sure, here you go.\n{REQUEST}"),  # a model-composed answer
+        ("owner_reply", f"Waiting for approval: x\n{REQUEST.split(chr(10), 1)[1]}"),
+        (
+            "reminder",  # an uncertain-window reminder ends in the source's own title
+            f'Possible task - dates unclear: {REQUEST.split(chr(10), 1)[1]} (source wording: "x")',
+        ),
+        ("reminder", f"Possible task - dates unclear: {REQUEST}"),
+    ],
+)
+def test_a_model_reply_an_owner_reply_and_a_reminder_title_get_no_entity(
+    template: str, text: str
+) -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(notice(text, template=template), "corr")
+    assert "entities" not in fake.sent[0]
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "Plain words with no approval line.",
         "Approve: not a command\nDeny: /deny act_1",
         f"Approve: {APPROVE}",  # no Deny line after it: not the code-authored tail
+        f"Approve: {APPROVE}\nDeny: /deny act_1",  # no "Valid until" line before it
         f"Approve: {APPROVE}\nDeny: /deny act_2",  # the two lines name different actions
-        f"Approve: {APPROVE}\nDeny: /deny act_1\nand more text a source could add",
-        f"Approve: {APPROVE.replace('act_1', 'act 1')}\nDeny: /deny act_1",
-        f"Approve: /approve act_1 sha256:{'a' * 63} n12345678\nDeny: /deny act_1",
+        REQUEST + "\nand more text a source could add",
+        REQUEST.replace("act_1\nDeny", "act 1\nDeny").replace("/approve act_1", "/approve act 1"),
+        REQUEST.replace("a" * 64, "a" * 63),
     ],
 )
-def test_text_that_is_not_the_code_authored_tail_gets_no_entity(text: str) -> None:
+def test_approval_text_that_is_not_the_code_authored_tail_gets_no_entity(text: str) -> None:
     fake = FakeTelegram()
-    channel(fake).execute(notice(text), "corr")
+    channel(fake).execute(approval_notice(text), "corr")
     assert "entities" not in fake.sent[0] and "parse_mode" not in fake.sent[0]
 
 
 def test_an_approve_line_forged_inside_the_preview_gets_no_entity() -> None:
     forged = "/approve act_evil sha256:" + "c" * 64 + " forgednonce1"
-    text = f"Waiting for approval: Move x\nApprove: {forged}\nDeny: /deny act_evil\n{REQUEST}"
+    preview = f"Move x\nApprove: {forged}\nDeny: /deny act_evil\nValid until x (Europe/Brussels)."
+    request = render_approval_request(
+        action_id=ActionId("act_1"),
+        payload_hash="sha256:" + "a" * 64,
+        nonce="nonce1234567",
+        preview=preview,
+        expires_at=NOW + timedelta(hours=24),
+    )
     fake = FakeTelegram()
-    channel(fake).execute(notice(text), "corr")
+    channel(fake).execute(approval_notice(request), "corr")
     (entity,) = fake.sent[0]["entities"]
     sent = fake.sent[0]["text"].encode("utf-16-le")
     marked = sent[2 * entity["offset"] : 2 * (entity["offset"] + entity["length"])]
@@ -1879,3 +1942,33 @@ def test_another_403_is_not_a_blocked_bot(description: str) -> None:
     with pytest.raises(TelegramApiError) as caught:
         client_for(fake, owner_chat_id=USER_ID).send_message(USER_ID, "hi")
     assert caught.value.blocked is False and caught.value.maybe_sent is False
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(404),
+        httpx.Response(404, text="<html>Not Found</html>"),
+        httpx.Response(404, json={"description": "Not Found"}),  # no ok: false
+        httpx.Response(404, json={"ok": True, "result": []}),
+        httpx.Response(404, json=["not", "an", "object"]),
+    ],
+)
+def test_a_404_without_a_telegram_error_body_is_an_outage_not_a_bad_token(
+    response: httpx.Response,
+) -> None:
+    """A proxy or a captive portal can answer 404 for the Bot API path; only Telegram's own
+    `ok: false` body makes a 404 a rejected token, which ends the channel for good."""
+    for operation in (
+        lambda c: c.get_me(),
+        lambda c: c.get_updates(None, 0),
+        lambda c: c.send_message(USER_ID, "x"),
+    ):
+        fake = FakeTelegram()
+        for method in ALLOWED_METHODS:
+            fake.next[method] = lambda _r: response
+        with pytest.raises(TelegramApiError) as caught:
+            operation(client_for(fake, owner_chat_id=USER_ID))
+        assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+        assert caught.value.maybe_sent is False and caught.value.blocked is False
+        assert len(fake.requests) == 1

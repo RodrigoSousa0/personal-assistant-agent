@@ -27,6 +27,7 @@ from typing import Protocol
 
 from pa.actions.approvals import ApprovalService, ReissuedApproval
 from pa.agents.ask_text import no_conversation
+from pa.channel.bare_commands import bare_command_reply
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
 from pa.channel.inbound import HELP_TEXT
 from pa.channel.owner_router import (
@@ -158,6 +159,12 @@ class LocalOwnerChannel:
                 raise PaError(ErrorCategory.INVALID_INPUT, "not an owner command")
             return LocalResult(self._handler.handle(self.ctx, routed, now).reply)
         except PaError as exc:
+            if exc.category is ErrorCategory.INVALID_INPUT:
+                # A command typed without its argument: the same guidance Telegram sends when the
+                # owner taps a menu entry (`pa.channel.bare_commands`).
+                usage = bare_command_reply(text, self.ctx, self._store, now)
+                if usage is not None:
+                    return LocalResult(usage)
             return LocalResult(str(exc), exc.category.value)
 
     def _converse(self, request: ConversationRequest) -> LocalResult:

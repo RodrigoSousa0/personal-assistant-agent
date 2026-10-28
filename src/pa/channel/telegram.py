@@ -106,6 +106,7 @@ from pa.channel.owner_router import (
     DurableSeenMessages,
     OwnerChannelConfig,
     OwnerRouter,
+    SeenMessageStore,
     StoredSentMessages,
 )
 from pa.channel.pairing_requests import (
@@ -116,6 +117,7 @@ from pa.channel.pairing_requests import (
     RegisterOutcome,
     request_reply,
 )
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
@@ -215,9 +217,6 @@ def _silence_url_logs() -> None:
 
 
 # --- errors ------------------------------------------------------------------------------------
-
-
-_TOKEN_REJECTED = (401, 404)
 
 
 class TelegramApiError(PaError):
@@ -334,20 +333,27 @@ def _utf16_units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-# The code-authored tail of an approval request (`previews.render_approval_request`): the two
-# lines are the last thing in the text and name the same action. Anchored at the end so a line
-# a preview or a source could carry earlier in the text is never marked, and built from the same
-# character classes as the router's `/approve` grammar so a marked span is a command it accepts.
+# The code-authored tail of an approval request (`previews.render_approval_request`): the expiry
+# line, the approve line and the deny line, last in the text, naming the same action. Anchored at
+# the end so a line a preview or a source could carry earlier in the text is never marked, and
+# built from the same character classes as the router's `/approve` grammar so a marked span is a
+# command it accepts.
 _APPROVAL_TAIL = re.compile(
-    r"(?m)^Approve: (?P<command>/approve (?P<id>[A-Za-z0-9_.-]{1,128}) "
+    r"(?m)^Valid until [^\n]{1,64} \(Europe/Brussels\)\.\n"
+    r"Approve: (?P<command>/approve (?P<id>[A-Za-z0-9_.-]{1,128}) "
     r"sha256:[0-9a-f]{64} [A-Za-z0-9_-]{8,128})\nDeny: /deny (?P=id)\Z"
 )
 
 
 def approval_entities(text: str) -> list[dict[str, object]] | None:
     """One `code` entity over the `/approve ...` command of the approval line, so the owner can
-    tap it to copy exactly what the router needs. Computed by code from text code rendered; None
-    when the text does not end with that exact two-line shape."""
+    tap it to copy exactly what the router needs; None when the text does not end with that
+    exact three-line shape.
+
+    The shape is only a check on text the CALLER already knows is an approval request: any text
+    can end in these lines (a model answer, a reminder that ends in a source's title), so the
+    decision to mark them belongs to the code path that rendered the request. `execute` calls
+    this only for a notice whose template is `APPROVAL_TEMPLATE`, which only that code sets."""
     found = _APPROVAL_TAIL.search(text)
     if found is None:
         return None
@@ -454,11 +460,22 @@ class TelegramClient:
         effective = code if _is_int(code) else status
         if status == 200 and body is not None and body.get("ok") is True and "result" in body:
             return body["result"]
-        if status in _TOKEN_REJECTED or effective in _TOKEN_REJECTED:
-            # 404 is what a revoked or malformed token path answers (OpenClaw network-errors.ts,
-            # isTelegramAuthenticationError); no method of ours is addressed by anything else.
+        # 404 is what a revoked or malformed token path answers (OpenClaw network-errors.ts,
+        # isTelegramAuthenticationError), and no method of ours is addressed by anything else.
+        # It ends the channel for good, so it counts only when Telegram's own error body says so
+        # (`ok: false`): a proxy, a captive portal or a CDN answering 404 is an outage.
+        telegram_404 = (status == 404 or effective == 404) and (
+            body is not None and body.get("ok") is False
+        )
+        if status == 401 or effective == 401 or telegram_404:
             raise TelegramApiError(
                 ErrorCategory.PERMISSION_DENIED, f"telegram rejected the bot token ({method})"
+            )
+        if status == 404 or effective == 404:
+            # Not Telegram's error body: something in between answered. Nothing was processed.
+            raise TelegramApiError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                f"something other than Telegram answered HTTP 404 ({method})",
             )
         if status == 403 or effective == 403:
             description = body.get("description") if body is not None else None
@@ -1267,6 +1284,30 @@ class TelegramPairingBackend:
         self._files.close_replace_window()
 
 
+# --- a fresh owner message ends a blocked-bot hold ---------------------------------------------
+
+
+class ReachableSeenMessages:
+    """The router's replay store, noting each message it sees for the first time.
+
+    The router reaches the store only for a message from the paired owner in the control chat
+    that is not forwarded, quoted or edited, and only then asks whether it was seen. A message
+    that is new there is proof the owner can write to the bot, so `on_new` ends a blocked-bot
+    hold (`TelegramOwnerChannel.owner_is_reachable`) before the reply is sent. A message Telegram
+    hands over again is not new, so a redelivery proves nothing about the chat."""
+
+    def __init__(self, inner: SeenMessageStore, on_new: Callable[[], object]) -> None:
+        self._inner = inner
+        self._on_new = on_new
+
+    def add_if_new(self, key: str) -> bool:
+        fresh = self._inner.add_if_new(key)
+        if fresh:
+            with contextlib.suppress(Exception):  # a flag reset must not cost the message
+                self._on_new()
+        return fresh
+
+
 # --- outbound adapter --------------------------------------------------------------------------
 
 _TASK_LINE = re.compile(r"(?P<id>\S+) \[(?P<state>[a-z_]+)\] .* - due (?P<due>.+)")
@@ -1405,10 +1446,14 @@ class TelegramOwnerChannel:
         outgoing = fit_message(outgoing)
         if not outgoing.strip():
             raise KnownNotSent("the notice has no text to send")
+        # Marked only when the code that built this notice said it is an approval request.
+        entities = (
+            approval_entities(outgoing)
+            if payload.arguments.get("template") == APPROVAL_TEMPLATE
+            else None
+        )
         try:
-            sent = self._client.send_message(
-                self._binding.chat_id, outgoing, entities=approval_entities(outgoing)
-            )
+            sent = self._client.send_message(self._binding.chat_id, outgoing, entities=entities)
         except TelegramApiError as exc:
             if not exc.maybe_sent:
                 self._note_refusal(exc)
@@ -1509,7 +1554,6 @@ class TelegramPoller:
         files: TelegramFiles,
         clock: Clock,
         intake: PairingIntake | None = None,
-        on_owner_message: Callable[[], object] | None = None,
     ) -> None:
         self._client = client
         self._binding = binding
@@ -1518,9 +1562,6 @@ class TelegramPoller:
         self._files = files
         self._clock = clock
         self._intake = intake
-        # Called when a message from the paired owner arrives: proof that the chat is reachable
-        # (the owner unblocked the bot), so a dead-target hold on the adapter can end.
-        self._on_owner_message = on_owner_message
         self.stats = PollStats()
         # The last results only: a long run must not grow without bound.
         self.results: deque[LoopResult] = deque(maxlen=MAX_KEPT_RESULTS)
@@ -1541,6 +1582,12 @@ class TelegramPoller:
             highest = max(highest, update_id)
             try:
                 self._handle(update)
+            except sqlite3.OperationalError:
+                # The database is locked or busy: the message was neither handled nor lost yet.
+                # Raised BEFORE the offset is written, so Telegram hands the batch over again
+                # (messages already handled in it are refused by the seen-store, never answered
+                # twice). Every other failure is contained below.
+                raise
             except Exception as exc:  # one update must never stall the channel (any library error)
                 # Counted and logged by class (and category) only: an exception message can hold
                 # the message text or the request URL, which carries the token. The update is
@@ -1562,9 +1609,6 @@ class TelegramPoller:
                 # opened the replace window does this record a request; it never reads text.
                 self._intake.offer(update)
             return
-        if self._on_owner_message is not None:
-            with contextlib.suppress(Exception):  # a flag reset must not cost the message
-                self._on_owner_message()
         self.results.append(self._loop.process(mapped))
         self.stats.delivered += 1
 
@@ -1599,6 +1643,12 @@ class TelegramPoller:
                     wait = delay
                     delay = min(delay * 2, MAX_BACKOFF_S)
                 sleep(wait * (1.0 + BACKOFF_JITTER * max(0.0, min(1.0, draw()))))
+                continue
+            except sqlite3.OperationalError:
+                # A locked database is retried from the same offset after the normal backoff.
+                _LOG.warning("owner channel: the database was busy; the poll is retried")
+                sleep(delay * (1.0 + BACKOFF_JITTER * max(0.0, min(1.0, draw()))))
+                delay = min(delay * 2, MAX_BACKOFF_S)
                 continue
             delay = 1.0
 
@@ -1735,9 +1785,15 @@ def build_telegram_channel(
         control_connection_id=connection_id,
         channel=TrustedChannel.OWNER_CHAT,
     )
+    adapter = TelegramOwnerChannel(
+        client, binding, connection_id, env.clock, minimal_replies=minimal_replies
+    )
     router = OwnerRouter(
         config,
-        DurableSeenMessages(store, owner, env.clock),
+        # A new owner message (not a redelivery) ends a blocked-bot hold, before its reply.
+        ReachableSeenMessages(
+            DurableSeenMessages(store, owner, env.clock), adapter.owner_is_reachable
+        ),
         env.clock,
         sent=StoredSentMessages(store, owner),
     )
@@ -1751,9 +1807,6 @@ def build_telegram_channel(
             # fails loudly instead of writing a fact about an invented subject.
             owner_entity=_owner_entity(store, ctx),
         ),
-    )
-    adapter = TelegramOwnerChannel(
-        client, binding, connection_id, env.clock, minimal_replies=minimal_replies
     )
     conversation: ConversationLog | None = None
     profile: OwnerProfile | None = None
@@ -1783,7 +1836,6 @@ def build_telegram_channel(
         files=files,
         clock=env.clock,
         intake=build_pairing_intake(files, env.clock, client, env.secret_store()),
-        on_owner_message=adapter.owner_is_reachable,
     )
     return TelegramChannel(
         client=client, binding=binding, poller=poller, adapter=adapter, loop=loop, typing=typing

@@ -18,6 +18,7 @@ Entity and menu contract tests are in `tests/contract/test_telegram_channel.py`.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -30,6 +31,8 @@ from pa.actions.adapters import KnownNotSent
 from pa.channel.inbound import LoopOutcome
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import ReminderReport, deliver_due_reminders, notify_owner_payload
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
+from pa.channel.previews import render_approval_request
 from pa.channel.telegram import (
     BLOCKED_NOTE,
     COOLDOWN_CAP_S,
@@ -61,12 +64,16 @@ from tests.integration.d6_support import (
 )
 from tests.integration.telegram_support import (
     BOT_ID,
+    OTHER_USER_ID,
     TOKEN,
     USER_ID,
     FakeTelegram,
     failure,
+    message,
     ok,
     raise_error,
+    update,
+    user,
 )
 from tests.integration.test_run_supervisor import running, world_rig
 from tests.integration.test_telegram_loop import Rig, build_rig, run_command_world
@@ -98,9 +105,12 @@ def telegram_adapter(w: World, fake: FakeTelegram) -> TelegramOwnerChannel:
 
 
 def propose_notice(
-    w: World, adapter: TelegramOwnerChannel, text: str = "Synthetic notice"
+    w: World,
+    adapter: TelegramOwnerChannel,
+    text: str = "Synthetic notice",
+    template: str = "custom",
 ) -> ActionId:
-    payload = notify_owner_payload(OWNER, target=adapter.chat_id, text=text, template="custom")
+    payload = notify_owner_payload(OWNER, target=adapter.chat_id, text=text, template=template)
     proposed = w.actions.propose(
         w.ctx, payload, intent_key=f"notice:{text}", now=w.clock.now(),
         target_connection_id=CONTROL_CONN,
@@ -342,16 +352,42 @@ def test_the_approval_request_leaves_through_the_outbox_with_its_entity(w: World
     fake = FakeTelegram()
     adapter = telegram_adapter(w, fake)
     approve = f"/approve act_1 sha256:{'a' * 64} nonce1234567"
-    text = f"🎄 Prepared change\nApprove: {approve}\nDeny: /deny act_1"
-    action_id = propose_notice(w, adapter, text)
+    request = render_approval_request(
+        action_id=ActionId("act_1"),
+        payload_hash="sha256:" + "a" * 64,
+        nonce="nonce1234567",
+        preview="🎄 Prepared change",
+        expires_at=w.clock.now() + timedelta(hours=24),
+    )
+    action_id = propose_notice(w, adapter, request, template=APPROVAL_TEMPLATE)
 
     result = w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now())
 
     assert result.outcome is DispatchOutcome.CONFIRMED  # the receipt still matches the text
     (body,) = fake.sent
-    assert body["text"] == text
-    assert body["entities"] == [{"type": "code", "offset": 28, "length": len(approve)}]
+    assert body["text"] == request
+    assert body["entities"] == [
+        {"type": "code", "offset": request.index(approve) + 1, "length": len(approve)}
+    ]
     assert all("parse_mode" not in call for _, call in fake.calls)
+
+
+def test_the_same_lines_in_a_reply_or_a_reminder_leave_without_an_entity(w: World) -> None:
+    fake = FakeTelegram()
+    adapter = telegram_adapter(w, fake)
+    request = render_approval_request(
+        action_id=ActionId("act_1"),
+        payload_hash="sha256:" + "a" * 64,
+        nonce="nonce1234567",
+        preview="Prepared change",
+        expires_at=w.clock.now() + timedelta(hours=24),
+    )
+    for template in ("owner_reply", "owner_answer", "reminder"):
+        action_id = propose_notice(w, adapter, f"{template}: {request}", template=template)
+        assert w.outbox.dispatch(w.ctx, action_id, adapter, w.clock.now()).outcome is (
+            DispatchOutcome.CONFIRMED
+        )
+    assert len(fake.sent) == 3 and all("entities" not in body for body in fake.sent)
 
 
 # --- 4. the command menu at start ----------------------------------------------------------------
@@ -635,3 +671,156 @@ async def test_a_404_from_the_bot_api_stops_the_poller_like_a_401_with_one_healt
 
     assert channel.polls == 1  # never polled again with a token Telegram does not know
     assert len(lines) == 1 and "stopped" in lines[0] and "permission_denied" in lines[0]
+
+
+# --- review fixes: a 404 is terminal only from Telegram, a locked database is retried, ----------
+# --- and only a fresh owner message ends a blocked-bot hold --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda _r: httpx.Response(404),
+        lambda _r: httpx.Response(404, text="<html>Not Found</html>"),
+        lambda _r: httpx.Response(404, json={"description": "Not Found"}),
+        lambda _r: httpx.Response(404, json={"ok": True, "result": []}),
+        lambda _r: httpx.Response(404, json=["not", "an", "object"]),
+    ],
+)
+def test_a_404_that_is_not_a_telegram_error_backs_off_and_does_not_stop_the_poller(
+    rig: Rig, answer: Any
+) -> None:
+    """A proxy, a captive portal or a CDN can answer 404 for the Bot API path. Only Telegram's
+    own error body (`ok: false`) says the token is unknown; anything else is an outage."""
+    rig.fake.script["getUpdates"] = [answer]
+    sleeps: list[float] = []
+    rig.say(1, "/status")
+    rig.poller.run(
+        lambda: len(rig.fake.sent) == 1,
+        sleep=sleeps.append,
+        timeout_s=0,
+        jitter=lambda: 0.0,
+    )
+    assert sleeps == [1.0]  # the normal backoff, then the next poll worked
+    assert len(rig.fake.sent) == 1
+
+
+def say_blocked(rig: Rig) -> None:
+    """The bot is blocked: the first reply is refused with 403."""
+    rig.say(1, "/status")
+    rig.fake.next["sendMessage"] = lambda _r: failure(403, BLOCKED)
+    rig.poller.poll_once(0)
+    assert rig.adapter.blocked_note() == BLOCKED_NOTE
+
+
+def test_a_redelivered_old_message_does_not_end_a_blocked_bot_hold(rig: Rig) -> None:
+    say_blocked(rig)
+    (rig.files._dir / "offset").unlink()  # pyright: ignore[reportPrivateUsage] - lose the offset
+    rig.fake.pending = [update(1, message(1001, "/status", date=rig.date))]
+
+    rig.poller.poll_once(0)  # Telegram hands the same message over again
+
+    assert rig.poller.results[-1].outcome is LoopOutcome.DUPLICATE
+    assert rig.adapter.blocked_note() == BLOCKED_NOTE  # still held: nothing proves a change
+
+
+def test_a_forwarded_or_edited_owner_message_does_not_end_the_hold_but_a_fresh_one_does(
+    rig: Rig,
+) -> None:
+    say_blocked(rig)
+    rig.say(2, "/status", forward_origin={"type": "user", "sender_user": user(OTHER_USER_ID)})
+    rig.fake.pending.append(
+        update(3, message(3003, "/status", date=rig.date, edit_date=rig.date + 5), edited=True)
+    )
+    rig.poller.poll_once(0)
+    assert rig.adapter.blocked_note() == BLOCKED_NOTE
+
+    rig.say(4, "/status")
+    rig.poller.poll_once(0)
+    assert rig.adapter.blocked_note() is None
+
+
+def test_a_stranger_does_not_end_the_hold(rig: Rig) -> None:
+    say_blocked(rig)
+    rig.fake.pending.append(
+        update(
+            5,
+            message(
+                5005, "/status", date=rig.date, sender=user(OTHER_USER_ID), chat_id=OTHER_USER_ID
+            ),
+        )
+    )
+    rig.poller.poll_once(0)
+    assert rig.adapter.blocked_note() == BLOCKED_NOTE
+
+
+def locked(rig: Rig, monkeypatch: pytest.MonkeyPatch, *, on: str) -> list[str]:
+    """Make `process` raise `database is locked` for the message whose text is `on`, once."""
+    original = rig.poller._loop.process  # pyright: ignore[reportPrivateUsage] - patch point
+    seen: list[str] = []
+
+    def process(msg: Any) -> Any:
+        seen.append(msg.text)
+        if msg.text == on and seen.count(on) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return original(msg)
+
+    monkeypatch.setattr(rig.poller._loop, "process", process)  # pyright: ignore[reportPrivateUsage]
+    return seen
+
+
+def test_a_locked_database_retries_the_poll_instead_of_losing_the_message(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.say(1, "/status")
+    locked(rig, monkeypatch, on="/status")
+
+    with pytest.raises(sqlite3.OperationalError):
+        rig.poller.poll_once(0)
+    assert rig.files.read_offset() == 0 and rig.fake.sent == []  # nothing was confirmed
+
+    rig.poller.poll_once(0)  # Telegram hands the update over again
+    assert len(rig.fake.sent) == 1 and rig.files.read_offset() == 1
+
+
+def test_a_locked_database_mid_batch_does_not_answer_the_first_message_twice(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.say(1, "/status")
+    rig.say(2, "/tasks")
+    locked(rig, monkeypatch, on="/tasks")
+
+    with pytest.raises(sqlite3.OperationalError):
+        rig.poller.poll_once(0)
+    assert rig.files.read_offset() == 0 and len(rig.fake.sent) == 1  # /status was answered
+
+    rig.poller.poll_once(0)  # the whole batch again: the seen-store refuses /status
+    assert len(rig.fake.sent) == 2 and rig.files.read_offset() == 2
+    assert [b["text"].startswith("Open tasks") for b in rig.fake.sent] == [False, True]
+
+
+def test_the_run_loop_backs_off_on_a_locked_database_and_goes_on(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.say(1, "/status")
+    locked(rig, monkeypatch, on="/status")
+    sleeps: list[float] = []
+
+    rig.poller.run(
+        lambda: len(rig.fake.sent) == 1, sleep=sleeps.append, timeout_s=0, jitter=lambda: 0.0
+    )
+
+    assert sleeps == [1.0] and len(rig.fake.sent) == 1
+
+
+def test_any_other_exception_is_still_contained_and_the_update_is_confirmed(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.say(1, "/status")
+
+    def process(_msg: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(rig.poller._loop, "process", process)  # pyright: ignore[reportPrivateUsage]
+    rig.poller.poll_once(0)
+    assert rig.poller.stats.loop_errors == 1 and rig.files.read_offset() == 1

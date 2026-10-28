@@ -28,6 +28,7 @@ from pa.channel.telegram import (
     MAX_KEPT_RESULTS,
     TOKEN_KEY,
     DropReason,
+    ReachableSeenMessages,
     TelegramApiError,
     TelegramBinding,
     TelegramClient,
@@ -146,7 +147,9 @@ def build_rig(tmp_path: Path, *, minimal: bool = False) -> Rig:
         config=config,
         router=OwnerRouter(
             config,
-            DurableSeenMessages(w.store, OWNER, w.clock),
+            ReachableSeenMessages(
+                DurableSeenMessages(w.store, OWNER, w.clock), adapter.owner_is_reachable
+            ),
             w.clock,
             sent=StoredSentMessages(w.store, OWNER),
         ),
@@ -163,7 +166,6 @@ def build_rig(tmp_path: Path, *, minimal: bool = False) -> Rig:
         loop=loop,
         files=files,
         clock=w.clock,
-        on_owner_message=adapter.owner_is_reachable,
     )
     return Rig(w, fake, poller, files, adapter, client, handler)
 
