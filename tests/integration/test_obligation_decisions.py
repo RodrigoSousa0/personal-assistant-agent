@@ -9,7 +9,7 @@ message never reaches either command. Synthetic data only; the world is the D6 o
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import from_text
 from pa.obligations.service import ObligationService
 from tests.integration.d6_support import OTHER, OWNER, T0, World, build_world, count, rows
 from tests.integration.test_owner_commands import (
@@ -357,8 +358,9 @@ def test_only_the_exact_command_shape_is_a_decision(w: World, s: Session, text: 
         s.router.route(msg(text))
 
 
-def test_the_clock_for_the_reminder_is_after_the_acceptance(w: World, s: Session) -> None:
-    obligation_id = invited(w)
+def test_the_reminder_of_an_accepted_task_is_at_its_due_day_digest(w: World, s: Session) -> None:
+    """D4.10: a certain due day moves the reminder to that morning's 08:00 digest (Brussels)."""
+    obligation_id = invited(w)  # due 2026-10-30, certain
     s.run(f"/accept {obligation_id}")
 
     (reminder,) = rows(
@@ -367,7 +369,4 @@ def test_the_clock_for_the_reminder_is_after_the_acceptance(w: World, s: Session
         obligation_id,
         JobKind.OBLIGATION_REMINDER.value,
     )
-    from pa.db.codec import from_text
-
-    assert from_text(reminder["run_at"]) >= T0
-    assert from_text(reminder["run_at"]) - T0 < timedelta(days=2)
+    assert from_text(reminder["run_at"]) == datetime(2026, 10, 30, 7, 0, tzinfo=UTC)

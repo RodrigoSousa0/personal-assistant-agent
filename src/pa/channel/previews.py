@@ -8,7 +8,8 @@ callers decide where the text goes.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
@@ -85,6 +86,10 @@ def _describe_window(window: TimeWindow) -> str | None:
     """Dates of a window as the owner reads them, or None when it carries none."""
     begin = window.start or window.start_day
     finish = window.end or window.end_day
+    if window.start is None and window.start_day is not None and window.end_day is not None:
+        # A day window's end is exclusive: 30 to 31 October is the 30th alone.
+        begin = window.start_day
+        finish = max(begin, window.end_day - timedelta(days=1))
 
     def show(value: date) -> str:
         return _local(value) if isinstance(value, datetime) else value.isoformat()
@@ -96,17 +101,21 @@ def _describe_window(window: TimeWindow) -> str | None:
 
 
 def _due_day(window: TimeWindow) -> str | None:
-    """The day an obligation is due as an ISO date, or None when it is not resolved. An
-    uncertain window is never turned into a date: the notice says the date is unclear."""
+    """The day an obligation is due as an ISO date, or None when it is not resolved.
+
+    Follows the reminder's own rule (`reminder_time`, D4.10): only a certain window with a date
+    names a day; an uncertain or label-only one is never turned into a date, so the notice says
+    the date is unclear. An instant is read in the window's zone (else the owner's), and a day
+    window's first day is the due day (its end is exclusive)."""
     if window.uncertain:
         return None
-    for instant in (window.end, window.start):
-        if instant is not None:
-            return to_owner_local(instant).date().isoformat()
-    for day in (window.end_day, window.start_day):
-        if day is not None:
-            return day.isoformat()
-    return None
+    point = window.start or window.end
+    if point is not None:
+        if window.zone:
+            return ensure_utc(point).astimezone(ZoneInfo(window.zone)).date().isoformat()
+        return to_owner_local(point).date().isoformat()
+    named = window.start_day or window.end_day
+    return None if named is None else named.isoformat()
 
 
 def render_new_task_notice(obligation: Obligation) -> str:

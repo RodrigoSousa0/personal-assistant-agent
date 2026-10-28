@@ -49,7 +49,7 @@ from pa.db.obligations import (
     StoredLink,
 )
 from pa.db.store import Store
-from pa.obligations.reminders import next_digest_time
+from pa.obligations.reminders import reminder_time
 
 _CLOSED_STATES = frozenset({ObligationState.CLOSED, ObligationState.CANCELLED})
 
@@ -361,7 +361,7 @@ class ObligationService:
             conn, obligation.owner_id, obligation.obligation_id, obligation.revision
         ):
             return
-        run_at = next_digest_time(requested_at, zoneinfo.ZoneInfo(OWNER_TIMEZONE))
+        run_at = reminder_time(requested_at, obligation.due, zoneinfo.ZoneInfo(OWNER_TIMEZONE))
         JobRepository.insert_job(
             conn,
             Job(

@@ -142,6 +142,18 @@ def test_a_resolved_due_day_is_shown_as_a_day_and_an_unclear_one_never_as_a_date
         }
     )
     assert "due 2027-01-22." in render_new_task_notice(instant)
+    # D4.10 resolves "Friday" to a one-day window whose end is exclusive: the due day is the first.
+    friday = resolved.model_copy(
+        update={
+            "due": TimeWindow(
+                start_day=date(2026, 10, 30),
+                end_day=date(2026, 10, 31),
+                zone="Europe/Brussels",
+                uncertain=False,
+            )
+        }
+    )
+    assert "due 2026-10-30." in render_new_task_notice(friday)
     unclear = resolved.model_copy(
         update={"due": TimeWindow(start_day=date(2026, 12, 24), label="Natal", uncertain=True)}
     )

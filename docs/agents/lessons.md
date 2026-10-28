@@ -67,3 +67,26 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   calendar. Live-probe reports stay in the owner's data directory; `docs/probes/results.md`
   records capability facts only (works or fails, which API behaviour was observed). Docs use
   placeholders so a second developer can fill in their own accounts.
+- **Range-check every untrusted date before arithmetic.** Provider timestamps, invite dates and
+  model-extracted quotes reached `astimezone`, `timedelta` and `date.replace` at year 1 or 9999
+  and raised `OverflowError`, which no typed handler caught, so one message wedged a queue
+  (D3.15 calendar, D4.10 resolver). Reject outside a sane band (1900 or 1970 to 2200) before any
+  arithmetic, then backstop with `except (OverflowError, ValueError)`.
+- **When authority depends on the sender, the sender is part of the identity.** A delete binds a
+  message only if the delete's author is the message's author; a delete with no author binds
+  only where the provider guarantees it (Gmail). Head-only checks let a stranger's delete
+  displace the author's (D3.16).
+- **A check made once at start-up goes stale.** A Google adapter built while the credential was
+  account A kept reading after the keyring changed to account B; check before every fetch
+  (D3.14a).
+- **Ignored words must not make a guess confident.** The due-date resolver silently skipped
+  "last", "passada" and "not" and returned a certain future date. Unknown modifiers make the
+  result unresolved or uncertain; refusing is cheap, a wrong reminder is not (D4.10).
+- **A cap that evicts is not a cap.** A bounded skip list that dropped its oldest entry let 200+
+  poison chunks be retried first forever; walk past known-bad rows by position instead (D4.9).
+- **The default command path is what people run.** An evaluation that includes not-yet-ready
+  conditions by default will be scored by someone; default to the ready set and require an
+  explicit opt-in (D8.6).
+- **Browser tests are timing-sensitive under load.** A cold Edge or a navigation right after a
+  blocked one fails within 5 s on a busy runner; diagnose the failure kind before raising
+  timeouts, and never mark the test flaky (D5.6c).

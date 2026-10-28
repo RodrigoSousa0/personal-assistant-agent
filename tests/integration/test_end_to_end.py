@@ -341,13 +341,15 @@ async def test_an_email_becomes_a_task_with_a_dated_fact_a_reminder_and_a_why(
         assert run_at > vt.clock.now()
         before = len(world.fake.sent)
         await vt.run_for(run_at - vt.clock.now() - timedelta(minutes=1))
-        assert [t for t in world.replies()[before:] if t.startswith("Possible task")] == []
+        assert [t for t in world.replies()[before:] if t.startswith("Reminder:")] == []
         await vt.run_for(timedelta(minutes=3))
-        reminders = [t for t in world.replies()[before:] if t.startswith("Possible task")]
-        assert len(reminders) == 1 and TITLE in reminders[0]
+        # "by Friday" from a Monday email resolves (D4.10) to a dated reminder, not the
+        # "Possible task - dates unclear" copy an unresolved quote gets.
+        reminders = [t for t in world.replies()[before:] if t.startswith("Reminder:")]
+        assert len(reminders) == 1 and TITLE in reminders[0] and "2026-10-30" in reminders[0]
         (notice,) = world.query(
             "SELECT state FROM actions WHERE capability = 'notify_owner' AND state = 'confirmed'"
-            " AND payload_json LIKE '%Possible task%'"
+            " AND payload_json LIKE '%Reminder:%'"
         )
         assert notice[0] == "confirmed"
 

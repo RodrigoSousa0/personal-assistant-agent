@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import timedelta
+from itertools import permutations
 from pathlib import Path
 from typing import Any
 
@@ -1284,3 +1285,77 @@ def test_a_text_bearing_delete_in_a_batch_is_quarantined_and_stores_no_text(
         )
         assert receipt.quarantined_count == 1
         assert count(store, "source_bodies", "body LIKE '%quokkaword%'") == 0
+
+
+# --- D3.16: a stranger's delete cannot undo the author's, in any delivery order ------------
+
+
+def _crossed(w: World, order: tuple[str, ...]) -> dict[str, SourceEvent]:
+    items = {
+        "author": source_event("msg_c", "author-del", EventKind.DELETE, minute=1, author=ALICE),
+        "stranger": source_event(
+            "msg_c", "stranger-del", EventKind.DELETE, minute=2, author=MALLORY
+        ),
+        "message": source_event("msg_c", "1", minute=3, author=ALICE, body="synthetic plan"),
+    }
+    for name in order:
+        assert record(w, items[name]) is True
+    return {name: item[0] for name, item in items.items()}
+
+
+@pytest.mark.parametrize("order", list(permutations(("author", "stranger", "message"))))
+def test_the_authors_delete_binds_the_message_in_every_delivery_order(
+    w: World, order: tuple[str, ...]
+) -> None:
+    events = _crossed(w, order)
+
+    assert w.store.events.is_retracted(w.ctx, events["message"].event_id)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_c")
+    assert head is not None and head.event_kind is EventKind.DELETE
+    # The text and the history are kept; the author's delete is what retracted it.
+    assert w.store.events.get_body(w.ctx, events["message"].event_id) == "synthetic plan"
+    result = w.store.events.retraction_for(w.ctx, events["author"].event_id)
+    assert result is not None and events["message"].event_id in result.retracted_event_ids
+    stranger = w.store.events.retraction_for(w.ctx, events["stranger"].event_id)
+    assert stranger is not None and stranger.retracted_event_ids == ()
+
+
+@pytest.mark.parametrize("order", list(permutations(("stranger", "message"))))
+def test_a_strangers_delete_alone_never_removes_the_authors_message(
+    w: World, order: tuple[str, ...]
+) -> None:
+    items = {
+        "stranger": source_event(
+            "msg_s", "stranger-del", EventKind.DELETE, minute=2, author=MALLORY
+        ),
+        "message": source_event("msg_s", "1", minute=3, author=ALICE),
+    }
+    for name in order:
+        record(w, items[name])
+
+    assert not w.store.events.is_retracted(w.ctx, items["message"][0].event_id)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_s")
+    assert head is not None and head.event_id == items["message"][0].event_id
+
+
+def test_an_edit_after_the_authors_delete_is_retracted_even_when_a_strangers_delete_is_the_head(
+    w: World,
+) -> None:
+    _crossed(w, ("author", "stranger"))
+    edit = source_event("msg_c", "2", minute=4, author=ALICE, body="synthetic edited plan")
+    record(w, edit)
+
+    assert w.store.events.is_retracted(w.ctx, edit[0].event_id)
+
+
+def test_another_authors_message_is_not_bound_by_two_deletes_that_are_not_theirs(w: World) -> None:
+    """[alice's delete, mallory's delete, message by carol]: a delete binds only a message by its
+    own sender, so neither delete retracts carol's message."""
+    record(w, source_event("msg_d", "del-a", EventKind.DELETE, minute=1, author=ALICE))
+    record(w, source_event("msg_d", "del-b", EventKind.DELETE, minute=2, author=MALLORY))
+    theirs = source_event("msg_d", "1", minute=3, author="carol_handle")
+    record(w, theirs)
+
+    assert not w.store.events.is_retracted(w.ctx, theirs[0].event_id)
+    head = w.store.events.get_head(w.ctx, SOURCE_CONN, "msg_d")
+    assert head is not None and head.event_id == theirs[0].event_id

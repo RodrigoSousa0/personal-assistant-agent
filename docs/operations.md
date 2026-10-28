@@ -1133,3 +1133,58 @@ B slice" are superseded by this one.
 - **Still not wired in `pa run`:** proposing a calendar move and dispatching an approved action.
   The approval round trip is proven end to end in `tests/integration/test_end_to_end.py`, with the
   test acting as the planner and the dispatcher.
+
+## Due dates (D4.10)
+
+- **What it does.** When triage finds a time quote ("até sexta", "Friday 20 November", "amanhã às
+  9h", "next week", "before Christmas"), code resolves it against the **message's own sent time
+  and zone**, never the processing time, so a message handled three days late gets the same due.
+  English and Portuguese, with or without accents; no model is involved. The obligation then
+  carries a date or window instead of only the words, and its reminder is scheduled from it.
+- **What the due looks like.** A deadline (a "by" or "até" word, or an obligation of kind
+  `deadline` or `bill`) on a date ends at **23:59:59 local time that day** in the sender's zone
+  (a date-only deadline). Other kinds keep a plain date as a whole-day window, a time as an
+  instant, and "next week", "this weekend" or "before Christmas" as a window. The source's words
+  stay as the label. Display is Brussels time.
+- **What it will not guess.** A quote with two readings is either left unresolved (no due date, the
+  label-only behaviour as before; the reason is in the log as `due quote left unresolved: <reason>`)
+  or resolved to the likelier reading and marked **uncertain**, which shows as "Possible task -
+  dates unclear" and does not move the reminder. Examples: "Friday or Saturday", "not Friday",
+  "every Friday", "before Friday", a bare "Natal", a year more than two from the message's year.
+  Uncertain: "next Friday" sent before Friday in the same week (the Friday of the following week
+  is chosen), "Friday" sent on a Friday (a week on), "9:30" or "at 9" with no am/pm, "03/04", a
+  date in the past, 02:30 on 25 Oct 2026 (the first 02:30, summer time), 02:30 on 29 Mar 2026
+  (moved forward to 03:30).
+- **Reminders.** An active obligation with a certain dated due is reminded at 08:00 Brussels time
+  on its due day (an hour before an earlier due time); anything else keeps the next 08:00 digest.
+- **Limits.** The quote is capped at 120 characters (a longer one is refused, not cut). Only the
+  sender's zone is used for the day; a message with no zone is read in Brussels time and marked
+  uncertain. Recurring quotes ("every Friday") are not due dates. Two messages with the same words
+  on different days are different obligations (the creation key carries the resolved day).
+- **Review changes.** A quote that points back in time ("last Monday", "sexta passada", "2 days
+  ago") is never resolved to a future date. A negation anywhere in the quote ("can't do Friday")
+  leaves it unresolved. A number the grammar did not read ("Friday 20") makes the result
+  uncertain. A message whose sent time is outside 1900-2200 is left with the label-only due, and
+  a fault in the resolver does the same, so a hostile timestamp cannot stall triage. A reminder
+  for a due later today goes out before the due (an hour before it, or sooner when it is near),
+  and a one-day window is shown as one date, a longer one as its first to its last day.
+- **Keys.** Obligations stored before D4.10 keep the old creation key (the normalised quote
+  alone). Only new resolved quotes carry the day (`quote|day`, with `|` and `\` in the quote
+  escaped). This is accepted: the project holds fixture data only.
+
+## Erase and delete corner cases fixed by D3.16 (migration 024)
+
+- **Erase removes every staged copy of the revision.** When you erase a message, the staged
+  copies waiting in a sync batch go too, found by the revision's identity (connection, provider
+  object, revision) and no longer by the text. Before migration 024 a provider's conflicting
+  rewrite of the same revision (different text, same revision) stayed readable in a batch that
+  the circuit breaker had stopped. Another message with the same text, or another revision of
+  the same object, still stays in its batch. Migration 024 only recreates the trigger; it
+  changes no rows, and a database at version 23 is migrated on the next open.
+- **A stranger's delete cannot bring a deleted message back.** A chat delete binds only the
+  sender's own message. When a message arrives over a delete, the assistant now asks every
+  recorded delete of that object, not only the latest one, and retracts the message if the
+  author's delete is among them. Delivered as author's delete, stranger's delete, message, the
+  message is hidden (text kept, never retrieved or triaged) as it already was in the other five
+  orders. A stranger's delete on its own still removes nothing, and a stranger's delete that
+  arrived before the message still does not hide it.
