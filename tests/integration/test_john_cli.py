@@ -16,10 +16,16 @@ import pytest
 from pa.cli.console import RichConsole
 from pa.cli.render import Ui
 from pa.cli.theme import build_console
-from pa.ops.onboard import OnboardStop, StepState, section_names
+from pa.ops.onboard import (
+    OnboardStop,
+    Opening,
+    SetupSummary,
+    StepState,
+    numbered_sections,
+)
 from tests.cli_support import make_profile
-from tests.integration.telegram_support import TOKEN, USERNAME
-from tests.integration.test_onboard import QUESTIONS, World, make_world
+from tests.integration.telegram_support import TOKEN, USER_ID, USERNAME, failure
+from tests.integration.test_onboard import QUESTIONS, ScriptedConsole, World, make_world
 
 
 class ScriptedRich(RichConsole):
@@ -53,7 +59,7 @@ class ScriptedRich(RichConsole):
 
         super().__init__(
             ui,
-            sections=sections or section_names(),
+            sections=sections or numbered_sections(),
             read=read,
             read_secret=read_secret,
             stdin_tty=tty,
@@ -205,3 +211,176 @@ def test_the_non_interactive_list_reads_the_real_onboarding_status(tmp_path: Pat
     ui, buffer = make_ui()
     assert run_sections(ui, done_world.status()) == 0
     assert buffer.getvalue().endswith("✓ Everything is set up. Start John: john run\n")
+
+
+# --- the presentation hooks of the guided setup (copy and summary as data) -------------------
+
+
+class HookedConsole(ScriptedConsole):
+    """D3.18's scripted console with the three optional hooks recording what they are given."""
+
+    def __init__(self, **fields: object) -> None:
+        super().__init__(**fields)  # type: ignore[arg-type]
+        self.opened: list[Opening] = []
+        self.modes: list[str] = []
+        self.summaries: list[SetupSummary] = []
+
+    def opening(self, opening: Opening) -> None:
+        self.opened.append(opening)
+
+    def mode_set(self, mode: str) -> None:
+        self.modes.append(mode)
+
+    def summary(self, summary: SetupSummary) -> None:
+        self.summaries.append(summary)
+
+
+def hooked_world(tmp_path: Path, **fields: object) -> tuple[World, HookedConsole]:
+    world = make_world(tmp_path)
+    console = HookedConsole(**fields)
+    world.console = console  # type: ignore[assignment]
+    return world, console
+
+
+def test_only_the_required_sections_are_numbered_steps() -> None:
+    assert numbered_sections() == ("settings", "doctor", "instance", "telegram")
+
+
+def test_a_fresh_run_opens_without_a_mode_and_announces_it_after_settings(tmp_path: Path) -> None:
+    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    assert world.run() == 0
+    assert console.opened == [Opening(mode=None, owner=None, done=0, total=4, full=True)]
+    assert console.modes == ["personal"]
+    # With a hook the plain mode line is not printed as well.
+    assert not any("Mode:" in line for line in console.lines)
+
+
+def test_a_resumed_run_opens_with_the_mode_the_owner_and_how_many_steps_are_done(
+    tmp_path: Path,
+) -> None:
+    world, _ = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    assert world.run() == 0
+    again = HookedConsole()
+    world.console = again  # type: ignore[assignment]
+    assert world.run() == 0
+    assert again.opened == [
+        Opening(mode="personal", owner="owner_alice", done=4, total=4, full=True)
+    ]
+    assert again.modes == []
+
+
+def test_a_single_section_run_has_no_introduction(tmp_path: Path) -> None:
+    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"])
+    assert world.run("settings") == 0
+    assert console.opened[0].full is False and console.opened[0].done == 0
+
+
+def test_a_console_without_hooks_gets_the_plain_mode_line_and_summary(tmp_path: Path) -> None:
+    world = make_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    assert world.run() == 0
+    text = world.console.text
+    assert "Mode: PERSONAL" in text and "Summary" in text and "Start John AI: uv run pa run" in text
+
+
+def test_the_summary_is_data_with_real_values_and_the_account_masked(tmp_path: Path) -> None:
+    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    assert world.run() == 0
+    (summary,) = console.summaries
+    by_name = {row.name: row for row in summary.rows}
+    assert by_name["settings"].detail == "personal mode, owner_alice"
+    assert by_name["instance"].detail == "pa.db for owner_alice"
+    assert by_name["telegram"].detail.startswith(f"@{USERNAME} paired with *****")
+    assert str(USER_ID) not in by_name["telegram"].detail  # five stars and a short tail only
+    assert summary.bot == f"@{USERNAME}" and not summary.model_pending
+    blob = repr(summary)
+    assert "conn_telegram" not in blob and "Registered" not in blob
+
+
+def test_live_sections_say_they_were_checked_now_not_already_done(tmp_path: Path) -> None:
+    world, console = hooked_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
+    assert world.run() == 0
+    assert console.states("doctor") == [StepState.DONE]  # it asked the machine just now
+    assert console.states("model") == [StepState.DONE]
+    assert console.states("settings") == [StepState.START, StepState.DONE]
+
+
+def test_default_output_shows_no_connection_id_and_no_numeric_account(tmp_path: Path) -> None:
+    world, console = rich_world(tmp_path)
+    assert world.run() == 0, console.text
+    text = console.text
+    assert "conn_telegram" not in text and "numeric Telegram ID" not in text
+    assert str(USER_ID) not in text
+    assert "Paired with •••••" in text and "Only this account can control John." in text
+    assert "Mode: PERSONAL" not in text and "[done]" not in text
+    assert text.startswith("John AI setup\nTakes about 3 minutes.")
+    assert "✓ You are set up." in text and "Start John AI:  john run" in text
+    assert f"Then send /status to @{USERNAME} in Telegram." in text
+
+
+def test_a_fresh_run_says_checked_now_for_checks_and_the_model(tmp_path: Path) -> None:
+    world, console = rich_world(tmp_path)
+    assert world.run() == 0
+    lines = console.text.splitlines()
+    assert any(line.startswith("✓ 2/4 Checks ") and "already" not in line for line in lines)
+    assert any(line.startswith("✓ Model ") and "already" not in line for line in lines)
+
+
+def test_the_third_rejected_token_stops_with_the_spec_block(tmp_path: Path) -> None:
+    world = make_world(tmp_path)
+    console = ScriptedRich(answers=["owner_demo", "personal"], secrets=[TOKEN] * 3)
+    world.console = console  # type: ignore[assignment]
+    world.fake.script["getMe"] = [lambda _r: failure(401, "Unauthorized")] * 3
+    assert world.run() == 1
+    text = console.text
+    assert "Tries 1 and 2 were rejected the same way." in text
+    assert text.endswith(
+        "\n✗ Stopped at Telegram. Three tokens in a row were rejected.\n"
+        "  Settings, Checks and Your data are done and kept.\n"
+        "  → Get a fresh token from @BotFather, then run john onboard telegram\n"
+    )  # no blank line between the kept line and the one next action
+
+
+def test_ollama_down_is_said_once_and_the_summary_says_what_to_do(tmp_path: Path) -> None:
+    world = make_world(tmp_path)
+    console = ScriptedRich(answers=["owner_demo", "personal", "skip"], secrets=[TOKEN])
+    world.console = console  # type: ignore[assignment]
+    world.ollama = "down"
+    assert world.run() == 0
+    text = console.text
+    assert text.count("Ollama is not") == 1  # the question is the prompt; the row says it once
+    assert "○ Model      Ollama is not reachable\n" in text
+    assert "→ Start the Ollama app, then run john onboard model" in text
+    assert "Telegram works without the model" in text
+
+
+def test_a_missing_model_lists_the_commands_with_the_real_model_name(tmp_path: Path) -> None:
+    world = make_world(tmp_path)
+    console = ScriptedRich(answers=["owner_demo", "personal"], secrets=[TOKEN])
+    world.console = console  # type: ignore[assignment]
+    world.ollama = "no_model"
+    assert world.run() == 0
+    text = console.text
+    assert "○ Model      pa-qwen3.5-4b:8k is not installed" in text
+    assert "→ ollama pull qwen3.5:4b" in text
+    assert "→ ollama create pa-qwen3.5-4b:8k -f models/Modelfile" in text
+    assert "→ john onboard model" in text
+    assert "<" not in text and "agent model" not in text  # no placeholder, no internal check name
+
+
+def test_the_hidden_prompt_refusal_names_the_command_to_run_in_a_terminal(
+    tmp_path: Path,
+) -> None:
+    world = make_world(tmp_path)
+    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN], tty=False)
+    world.console = console  # type: ignore[assignment]
+    assert world.run() == 1
+    assert console.text.rstrip().endswith("→ Run john onboard telegram in a terminal.")
+
+
+def test_fix_lines_use_the_program_the_run_started_as(tmp_path: Path) -> None:
+    world = make_world(tmp_path)
+    console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN], tty=False)
+    console._ui.prefix, console._ui.prog = "uv run ", "pa"
+    world.console = console  # type: ignore[assignment]
+    assert world.run() == 1
+    assert console.text.rstrip().endswith("→ Run uv run pa onboard telegram in a terminal.")

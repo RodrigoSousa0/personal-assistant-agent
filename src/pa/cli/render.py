@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import sys
 import threading
 import time
 import unicodedata
@@ -450,6 +451,7 @@ class Ui:
     prefix: str = ""
     in_session: bool = False
     verbose: bool = False
+    markers: bool | None = None  # readline prompt markers; None: when readline is loaded
     # Seams for the 300 ms spinner rule: a test passes a recording scheduler and status factory.
     scheduler: Scheduler = _thread_scheduler
     status_factory: Callable[[str], SpinnerHandle] | None = None
@@ -493,11 +495,17 @@ class Ui:
         if tty:
             with self.console.capture() as captured:
                 self.console.print(prompt, end="", soft_wrap=True, no_wrap=True, overflow="ignore")
-            return read(readline_safe(captured.get()))
+            rendered = captured.get()
+            return read(readline_safe(rendered) if self._readline_loaded() else rendered)
         self.console.print(prompt, end="", soft_wrap=True, no_wrap=True, overflow="ignore")
         answer = read("")
         self.console.print(t(answer), soft_wrap=True)
         return answer
+
+    def _readline_loaded(self) -> bool:
+        """The `\\x01...\\x02` markers are for GNU readline's column counting; without readline
+        they would be printed as two stray characters."""
+        return "readline" in sys.modules if self.markers is None else self.markers
 
     def reset_spacing(self) -> None:
         """Forget what was printed, so the next screen neither starts with a blank line nor adds
@@ -542,6 +550,10 @@ class Ui:
     def program(self, text: str) -> str:
         """Name the program in copy: a backticked `john ...` becomes the program this run was
         started as, with `uv run ` in front when it is not on the PATH."""
+        if self.in_session:
+            # In the session the read-only screens are slash commands: `/tasks`, not `john tasks`.
+            text = text.replace("`john tasks --all`", "`/tasks all`")
+            text = re.sub(r"`john (tasks|why|inbox)((?: [^`]*)?)`", r"`/\1\2`", text)
         return re.sub(
             r"`john( [^`]*)?`", lambda m: f"`{self.prefix}{self.prog}{m.group(1) or ''}`", text
         )
@@ -600,7 +612,7 @@ class Ui:
         head = t(self.marker(marker), " ", (bold, Role.BOLD))
         if not rest:
             self._emit(head)
-        elif self.profile.compact or _w(head) + 1 + _w(rest) > self.width:
+        elif _w(head) + 1 + _w(rest) > self.width:
             self._emit(head)
             self.line(rest, indent=INDENT)
         else:

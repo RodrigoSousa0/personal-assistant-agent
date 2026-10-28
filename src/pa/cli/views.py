@@ -385,7 +385,7 @@ def _runtime_row(i: StatusInputs, compact: bool) -> VRow:
         return VRow(
             Marker.TODO_REQUIRED,
             "John",
-            "never started",
+            "not running, never started",
             ("`john run`",),
             area="runtime",
             code="never_started",
@@ -492,8 +492,7 @@ def _model_rows(i: StatusInputs, compact: bool) -> list[VRow]:
 _SERVICE = {"gmail": "Google", "google_calendar": "Google"}
 
 
-def _source_row(source: SourceInfo, now: datetime, compact: bool) -> VRow:
-    name = voice.source_name(source.provider)
+def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> VRow:
     service = _SERVICE.get(source.provider, name)
     verbose = f"{source.connection_id}, generation {source.generation}"
     area = f"source:{source.provider}"
@@ -640,7 +639,7 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
         rows.append(
             VRow(
                 Marker.ATTENTION,
-                "Proposed",
+                "Proposed tasks",
                 f"{i.proposed_tasks} waiting for your decision",
                 ("`john tasks`",),
                 kind="decision",
@@ -649,7 +648,7 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
             )
         )
     else:
-        rows.append(VRow(Marker.DONE, "Proposed", "none waiting", kind="info", area="tasks"))
+        rows.append(VRow(Marker.DONE, "Proposed tasks", "none waiting", kind="info", area="tasks"))
     if i.unconfirmed:
         where = (
             f"`john why {i.unconfirmed_obligation}`" if i.unconfirmed_obligation else "`john tasks`"
@@ -697,13 +696,15 @@ def build_status_view(
 ) -> StatusView:
     """The five fixed blocks (Runtime, Model, Sources, Telegram, Tasks) and the verdict. The
     blocks never reorder; a problem is found by its marker and by the verdict."""
-    sources = [_source_row(s, i.now, compact) for s in i.sources if s.provider != "telegram"]
+    shown = [s for s in i.sources if s.provider != "telegram"]
+    names = voice.number_duplicates([voice.source_name(s.provider) for s in shown])
+    sources = [_source_row(s, i.now, compact, n) for s, n in zip(shown, names, strict=True)]
     if not sources:
         sources = [
             VRow(
                 Marker.TODO_OPTIONAL,
-                "Gmail and Calendar",
-                "not connected (optional)",
+                "Google",
+                "Gmail and Google Calendar not connected (optional)",
                 ("`john onboard google`",),
                 kind="info",
                 area="sources",
@@ -721,8 +722,8 @@ def build_status_view(
     problems = tuple(r for r in rows if r.is_problem)
     decisions = tuple(r for r in rows if r.is_decision)
     fixes = [line for row in (*problems, *decisions) for line in row.fix if line.startswith("`")]
-    first = next((_command_of(line) for line in fixes), None) or next(
-        (_command_of(line) for r in problems for line in r.fix), None
+    first = next((command_of(line) for line in fixes), None) or next(
+        (command_of(line) for r in problems for line in r.fix), None
     )
     if problems:
         verdict: Literal["all_good", "healthy", "attention"] = "attention"
@@ -754,7 +755,7 @@ def build_status_view(
 _BACKTICKED = re.compile(r"`([^`]+)`")
 
 
-def _command_of(line: str) -> str | None:
+def command_of(line: str) -> str | None:
     match = _BACKTICKED.search(line)
     return match.group(1) if match else None
 

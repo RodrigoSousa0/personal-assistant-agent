@@ -156,6 +156,7 @@ OWNER_RULE = re.compile(r"[a-z][a-z0-9_]{2,39}")  # lower-case, starts with a le
 MODES = ("personal", "fixture")
 MAX_TRIES = 3
 ONBOARD = "uv run pa onboard"
+RUN_COMMAND = "uv run pa run"
 _SECRET_LOOKING = re.compile(r"TOKEN|SECRET|PASSWORD|KEY", re.IGNORECASE)
 
 # --- the console seam -------------------------------------------------------------------------
@@ -259,6 +260,101 @@ class PlainConsole:
     def countdown(self, label: str, remaining_s: int) -> None:
         minutes, seconds = divmod(max(0, remaining_s), 60)
         self._write(f"    {label}: {minutes}:{seconds:02d} left")
+
+
+@dataclass(frozen=True, slots=True)
+class Opening:
+    """What a run starts with: the mode and owner when `.env` already exists (else None), and how
+    many of the numbered steps are done (a resumed run says so)."""
+
+    mode: str | None
+    owner: str | None
+    done: int  # how many of the numbered steps are done (0 for a fresh or single-section run)
+    total: int
+    full: bool  # every section is selected; a single-section run has no introduction
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryRow:
+    name: str
+    title: str
+    done: bool
+    required: bool
+    detail: str
+    next_action: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SetupSummary:
+    """The end of a run as data, so a front end can draw a checklist. A plain console prints it
+    with `plain_summary`."""
+
+    mode: str
+    owner: str
+    env_path: str
+    data_dir: str
+    db_path: str
+    rows: tuple[SummaryRow, ...]
+    bot: str
+    model_pending: bool
+    later: tuple[tuple[str, str], ...]  # (command, what it does)
+
+
+def mask_account(user_id: int) -> str:
+    """The owner's Telegram account as the screens show it: five stars and at most the last four
+    digits (never more than 40 percent of them). A front end draws the stars in its own glyph."""
+    digits = str(user_id)
+    keep = min(4, (len(digits) * 4) // 10)
+    return "*" * 5 + (digits[-keep:] if keep else "")
+
+
+def plain_opening(say: Callable[..., None], opening: Opening) -> None:
+    if opening.mode is not None:
+        say(mode_banner(RuntimeMode(opening.mode)))
+
+
+def plain_mode(say: Callable[..., None], mode: str) -> None:
+    say(mode_banner(RuntimeMode(mode)))
+
+
+def plain_summary(say: Callable[..., None], summary: SetupSummary) -> None:
+    """The summary as lines: the checklist, then the two things to do."""
+    say("Summary")
+    say(f"    {mode_banner(RuntimeMode(summary.mode))}")
+    say(f"    Owner: {summary.owner or '-'}")
+    say(f"    Settings file: {summary.env_path}")
+    say(f"    Data folder: {summary.data_dir}")
+    say(f"    Database: {summary.db_path}")
+    for row in summary.rows:
+        label = _LABELS.get(row.name, row.name.capitalize())
+        line = f"    [{'done' if row.done else 'todo'}] {label}: {row.detail}"
+        if not row.done and row.next_action:
+            line += f"  -> {row.next_action}"
+        say(line)
+    say(f"Start John AI: {RUN_COMMAND}", kind="command")
+    say(f"Then send /status to {summary.bot}.")
+    if summary.model_pending:
+        say(
+            "The model is still to do: Telegram works without it, but John AI cannot read "
+            "your sources until it answers.",
+            kind="warn",
+        )
+    say("To change or check something later (each one is safe to run again):")
+    width = max((len(command) for command, _ in summary.later), default=0)
+    for command, what in summary.later:
+        say(f"    {command:<{width}}  {what}", kind="command")
+    say(
+        "Later: Gmail and Calendar (docs/setup.md, section 5.1) and WhatsApp (uv run pa "
+        "whatsapp pair).",
+        kind="hint",
+    )
+
+
+def _hook(console: object, name: str) -> Callable[..., object] | None:
+    """A front end may offer `opening`, `mode_set` or `summary` to draw those moments itself; a
+    console without them gets the plain lines."""
+    found = getattr(console, name, None)
+    return found if callable(found) else None
 
 
 class _SilentConsole:
@@ -414,6 +510,9 @@ class Section:
     # A section that is not required may fail without ending a full run: Telegram does not
     # depend on Ollama, so the model is reported as to do and the run goes on.
     required: bool = True
+    # A section whose check is the work itself (it asks the machine, not a stored file): a run
+    # that finds it fine says it was checked now, not that it was "already done".
+    live: bool = False
 
 
 # --- settings ---------------------------------------------------------------------------------
@@ -457,10 +556,7 @@ def _settings_check(ctx: OnboardContext) -> SectionStatus:
             f"{ONBOARD} settings",
         )
     return SectionStatus(
-        "settings",
-        True,
-        f"{env_path.name} kept: PA_MODE={ctx.settings.mode.value}, "
-        f"PA_RUN_OWNER={ctx.settings.run_owner}",
+        "settings", True, f"{_mode_word(ctx.settings.mode.value)}, {ctx.settings.run_owner}"
     )
 
 
@@ -527,6 +623,10 @@ def _settings_run(ctx: OnboardContext) -> str:
             f"{ONBOARD} settings",
         )
     owner = ctx.settings.run_owner or ""
+    if not exists:
+        console.say(
+            f"There is no {env_path.name} file yet. It will hold only your owner name and mode."
+        )
     if need_owner:
         owner = _ask_valid(
             ctx,
@@ -554,10 +654,14 @@ def _settings_run(ctx: OnboardContext) -> str:
     if not exists:
         _write_new_env(env_path, "".join(f"{line}\n" for line in added))
         ctx.reload_settings()
-        return f"wrote {env_path.name} with {' and '.join(added)}"
+        return f"wrote {env_path.name}: {_mode_word(mode)}, owner {owner}"
     _append_to_env(ctx, added)
     ctx.reload_settings()
     return f"added {' and '.join(added)} to {env_path.name}"
+
+
+def _mode_word(mode: str) -> str:
+    return "demo mode" if mode == "fixture" else f"{mode} mode"
 
 
 def _write_new_env(env_path: Path, text: str) -> None:
@@ -638,12 +742,14 @@ def _doctor_check(ctx: OnboardContext) -> SectionStatus:
         return SectionStatus("doctor", False, exc.failure.message, f"{ONBOARD} doctor")
     failed = next((c for c in checks if c.status is Status.FAIL), None)
     if failed is None:
-        return SectionStatus("doctor", True, "environment and storage checks pass")
+        return SectionStatus("doctor", True, CHECKS_FINE)
     fix = _FIXES.get(failed.name, "fix it")
     return SectionStatus(
         "doctor", False, f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor"
     )
 
+
+CHECKS_FINE = "Python, time zones, SQLite, secrets and storage are fine"
 
 _DOCTOR_STATE = {
     Status.OK: StepState.DONE,
@@ -668,7 +774,7 @@ def _doctor_run(ctx: OnboardContext) -> str:
         "The local model is checked separately: uv run pa doctor --load, before pa run.",
         kind="hint",
     )
-    return "environment and storage checks pass"
+    return CHECKS_FINE
 
 
 # --- instance ---------------------------------------------------------------------------------
@@ -698,18 +804,15 @@ def _instance_check(ctx: OnboardContext) -> SectionStatus:
     if not owner:
         return SectionStatus("instance", False, "no owner yet", f"{ONBOARD} settings")
     if _owner_entity_exists(ctx.db, owner):
-        return SectionStatus(
-            "instance", True, f"database ready for {owner} at {ctx.db} ({ctx.settings.mode.value})"
-        )
+        return SectionStatus("instance", True, f"{ctx.db.name} for {owner}")
     return SectionStatus("instance", False, "no database for this owner yet", ONBOARD_INSTANCE)
 
 
 def _instance_run(ctx: OnboardContext) -> str:
     report = run_setup(ctx.settings, ctx.parts(), ctx.owner)
     return (
-        f"database {'created' if report.database_created else 'kept'} at {report.db_path} "
-        f"({ctx.settings.mode.value} mode), "
-        f"owner entity {'created' if report.entity_created else 'kept'}"
+        f"{'created' if report.database_created else 'kept'} the database for {ctx.owner} "
+        f"at {report.db_path}"
     )
 
 
@@ -717,27 +820,26 @@ def _instance_run(ctx: OnboardContext) -> str:
 
 _PAIR_HINTS = {
     PairOutcome.WRONG_CODE: (
-        "That code does not match. Copy it exactly as shown above (capital letters and digits)."
+        "That code does not match. Copy it exactly as shown, capitals and digits."
     ),
     PairOutcome.REFUSED_NOT_PRIVATE: (
-        "That came from a group or channel. Pairing only works in your private chat with the "
-        "bot, and the code is now used up: a new one is made next time."
+        "That came from a group or channel. Pairing works only in a private chat with the bot. "
+        "The code is used up; "
+        "a new one is made next time."
     ),
-    PairOutcome.REFUSED_BOT: "That message came from a bot, not from you; it was refused.",
+    PairOutcome.REFUSED_BOT: "That message came from a bot, not from you, so it was refused.",
     PairOutcome.REFUSED_FORWARDED: (
-        "A forwarded or quoted message cannot pair. Send the code as a fresh message."
+        "A forwarded message cannot pair. Send the code as a new message."
     ),
     PairOutcome.REFUSED_EDITED: "An edited message cannot pair. Send the code as a new message.",
     PairOutcome.REFUSED_MALFORMED: "That message could not be read as a private message.",
-    PairOutcome.EXPIRED: "The code expired.",
-    PairOutcome.LOCKED: "The attempts are used up.",
+    PairOutcome.EXPIRED: "The code expired after 5 minutes and nothing was paired.",
+    PairOutcome.LOCKED: "The attempts are used up. Run the pairing again for a new code.",
     PairOutcome.START_WITHOUT_CODE: (
-        "You opened the bot without the code. Use the link above, or send /pair followed by "
-        "the code."
+        "You opened the bot without the code. Use the link above, or send /pair and the code."
     ),
     PairOutcome.IGNORED: (
-        "That message is not the pairing code. Use the link above, or send /pair followed by "
-        "the code."
+        "That message is not the pairing code. Use the link above, or send /pair and the code."
     ),
 }
 
@@ -768,7 +870,7 @@ def _step_token(ctx: OnboardContext, files: TelegramFiles) -> tuple[str, BotIden
         bot = _verify_token(ctx, stored)
         if bot is not None:
             files.write_bot_username(bot.username)
-            console.step("telegram: token", StepState.ALREADY, f"stored; @{bot.username} answers")
+            console.step("telegram: token", StepState.ALREADY, f"@{bot.username} answers")
             return stored, bot
         console.say(
             "The stored token was rejected by Telegram: it was revoked or replaced.", kind="warn"
@@ -781,10 +883,9 @@ def _step_token(ctx: OnboardContext, files: TelegramFiles) -> tuple[str, BotIden
         )
     console.step("telegram: token", StepState.START)
     console.say(
-        "In Telegram, message @BotFather, send /newbot and follow the prompts. Then paste the "
-        "token it gives you. What you type is hidden and goes only to the Windows Credential "
-        "Manager.",
-        kind="hint",
+        "Create a bot in Telegram: message @BotFather, send /newbot and follow the steps. Then "
+        "paste the token it gives you. Typing is hidden and the token is stored only in the "
+        "Windows Credential Manager."
     )
     for attempt in range(1, MAX_TRIES + 1):
         token = console.ask_secret("Bot token").strip()
@@ -805,9 +906,12 @@ def _step_token(ctx: OnboardContext, files: TelegramFiles) -> tuple[str, BotIden
             continue
         secrets.set(TOKEN_KEY, token)
         files.write_bot_username(bot.username)
-        console.step("telegram: token", StepState.DONE, f"stored for @{bot.username}")
+        console.step("telegram: token", StepState.DONE, f"saved for @{bot.username}")
         return token, bot
-    raise OnboardStop(f"{MAX_TRIES} tokens in a row did not work", ONBOARD_TELEGRAM)
+    raise OnboardStop(
+        "Three tokens in a row were rejected",
+        f"get a fresh token from @BotFather, then run {ONBOARD_TELEGRAM}",
+    )
 
 
 def _step_webhook(ctx: OnboardContext, client: TelegramClient) -> None:
@@ -842,7 +946,9 @@ def _step_webhook(ctx: OnboardContext, client: TelegramClient) -> None:
     console.step(
         "telegram: webhook",
         StepState.DONE,
-        "a webhook was set and is now removed" if was_set else "none set (cleared anyway)",
+        "removed. A webhook would have blocked John from reading your messages."
+        if was_set
+        else "none set",
     )
 
 
@@ -856,7 +962,9 @@ def _step_pairing(
         existing = None
         console.say("The stored pairing is unreadable; pairing again.", kind="warn")
     if existing is not None and existing.bot_id == bot.bot_id:
-        console.step("telegram: pairing", StepState.ALREADY, f"paired {existing.masked()}")
+        console.step(
+            "telegram: pairing", StepState.ALREADY, f"paired with {mask_account(existing.user_id)}"
+        )
         return existing
     if existing is not None:
         console.say(
@@ -868,7 +976,7 @@ def _step_pairing(
         )
     session = PairingSession(env.clock)
     console.step("telegram: pairing", StepState.START)
-    console.say("Open this link on the phone or computer where you use Telegram, then press Start:")
+    console.say("Open this link in Telegram, then press Start:")
     console.say(f"    https://t.me/{bot.username}?start={session.code}", kind="link")
     console.say(
         f"Or, in a private chat with @{bot.username}, send exactly: /pair {session.code}  "
@@ -914,7 +1022,7 @@ def _step_pairing(
     console.step(
         "telegram: pairing",
         StepState.DONE,
-        f"paired {binding.masked()} with @{bot.username} (bound to your numeric Telegram ID)",
+        f"paired with {mask_account(binding.user_id)}. Only this account can control John.",
     )
     return binding
 
@@ -923,11 +1031,11 @@ def _step_connect(ctx: OnboardContext, binding: TelegramBinding) -> None:
     console = ctx.console
     connection_id = telegram_connection_id(binding.bot_id)
     if connection_state(ctx.db, connection_id) == "active":
-        console.step("telegram: connection", StepState.ALREADY, f"{connection_id} is registered")
+        console.step("telegram: connection", StepState.ALREADY, "Telegram is connected")
         return
     with ExitStack() as stack:
         store, _, _ = open_runtime_store(ctx.settings, ctx.parts(), ctx.db, stack, ctx.clock.now())
-        result = asyncio.run(
+        asyncio.run(
             connect_provider(
                 "telegram",
                 store=store,
@@ -938,11 +1046,7 @@ def _step_connect(ctx: OnboardContext, binding: TelegramBinding) -> None:
                 secrets=ctx.secret_store(),
             )
         )
-    console.step(
-        "telegram: connection",
-        StepState.DONE,
-        f"{'registered' if result.created else 'already registered'} {result.connection_id}",
-    )
+    console.step("telegram: connection", StepState.DONE, "Telegram connected")
 
 
 def _step_setup_message(
@@ -953,7 +1057,7 @@ def _step_setup_message(
     console = ctx.console
     state = setup_message_state(ctx.db, binding)
     if state in {"confirmed", "unknown"}:
-        detail = "already sent" if state == "confirmed" else "was sent; its delivery is unknown"
+        detail = "already sent" if state == "confirmed" else "sent before; delivery unknown"
         console.step("telegram: setup message", StepState.ALREADY, detail)
         return
     ctx_trusted = issue_trusted_context(ctx.owner, TrustedChannel.CLI, ctx.settings.mode)
@@ -1008,7 +1112,7 @@ def _telegram_check(ctx: OnboardContext) -> SectionStatus:
     pieces = telegram_pieces(env, telegram_db_path(env), probe=False)
     missing = next((p for p in pieces if not p.ok), None)
     if missing is None:
-        return SectionStatus("telegram", True, "token, pairing, connection and setup message ok")
+        return SectionStatus("telegram", True, _telegram_detail(ctx))
     return SectionStatus(
         "telegram", False, f"{missing.name}: {missing.detail}", missing.next_action
     )
@@ -1069,9 +1173,7 @@ def _model_state(ctx: OnboardContext) -> tuple[SectionStatus, bool]:
         checks = check_ollama(settings, client, load=False)
     failed = next((c for c in checks if c.status is Status.FAIL), None)
     if failed is None:
-        return SectionStatus(
-            "model", True, f"Ollama answers; {settings.agent_model} is ready"
-        ), False
+        return SectionStatus("model", True, f"{settings.agent_model} is ready"), False
     if failed.name == "ollama server":
         return (
             SectionStatus(
@@ -1082,11 +1184,14 @@ def _model_state(ctx: OnboardContext) -> tuple[SectionStatus, bool]:
             ),
             True,
         )
+    missing = failed.name == "agent model"
     return (
         SectionStatus(
             "model",
             False,
-            f"{failed.name}: {failed.detail}",
+            f"{settings.agent_model} is not installed"
+            if missing
+            else f"{failed.name}: {failed.detail}",
             f"run: ollama pull qwen3.5:4b ; ollama create {settings.agent_model} -f "
             f"models/Modelfile ; then {ONBOARD} model",
         ),
@@ -1109,9 +1214,9 @@ def _model_run(ctx: OnboardContext) -> str:
             return status.detail
         if not (unreachable and ctx.interactive):
             raise OnboardStop(status.detail, status.next_action)
-        console.say(f"Ollama is not running at {ctx.settings.ollama_url}.", kind="warn")
         answer = console.ask(
-            "Start the Ollama app, then press Enter to retry (type skip to continue without it)",
+            "Ollama is not running. Start the Ollama app, then press Enter to retry (type skip to "
+            "continue without it)",
             default="",
         )
         if answer.strip().lower() == "skip":
@@ -1124,6 +1229,13 @@ def _model_run(ctx: OnboardContext) -> str:
 # --- next -------------------------------------------------------------------------------------
 
 _LABELS = {"settings": "Settings", "instance": "Instance", "telegram": "Telegram", "model": "Model"}
+_TITLES = {
+    "settings": "Settings",
+    "doctor": "Checks",
+    "instance": "Your data",
+    "telegram": "Telegram",
+    "model": "Model",
+}
 
 
 def _next_check(ctx: OnboardContext) -> SectionStatus:
@@ -1135,68 +1247,82 @@ def _bot_name(ctx: OnboardContext) -> str:
     return f"@{username}" if username else "your bot"
 
 
+def _telegram_detail(ctx: OnboardContext) -> str:
+    """The bot and the masked account ("@bot paired with *****4821"); plain words if the pairing
+    cannot be read."""
+    try:
+        binding = load_binding(ctx.secret_store())
+    except PaError:
+        binding = None
+    if binding is None:
+        return "token, pairing, connection and setup message ok"
+    return f"{_bot_name(ctx)} paired with {mask_account(binding.user_id)}"
+
+
 def _next_run(ctx: OnboardContext) -> str:
     """The checklist, then the two things to do. Real values only: the mode, the database, the
     owner and the bot's name, never a placeholder."""
     console = ctx.console
-    statuses = [s for s in _status_of(ctx) if s.name != "doctor"]
-    console.say("Summary")
-    console.say(f"    {mode_banner(ctx.settings.mode)}")
-    console.say(f"    Owner: {ctx.settings.run_owner or '-'}")
-    console.say(f"    Settings file: {ctx.seams.env_path.resolve()}")
-    console.say(f"    Data folder: {ctx.settings.data_dir}")
-    console.say(f"    Database: {ctx.db}")
-    for status in statuses:
-        label = _LABELS.get(status.name, status.name.capitalize())
-        line = f"    [{'done' if status.done else 'todo'}] {label}: {status.detail}"
-        if not status.done and status.next_action:
-            line += f"  -> {status.next_action}"
-        console.say(line)
+    statuses = _status_of(ctx)
     required_pending = next((s for s in statuses if s.required and not s.done), None)
     if required_pending is not None:
         raise OnboardStop(f"{required_pending.name} is not done", required_pending.next_action)
-    console.say("Start John AI: uv run pa run", kind="command")
-    console.say(f"Then send /status to {_bot_name(ctx)}.")
-    if any(not s.done for s in statuses):
-        console.say(
-            "The model is still to do: Telegram works without it, but John AI cannot read "
-            "your sources until it answers.",
-            kind="warn",
-        )
-    console.say("To change or check something later (each one is safe to run again):")
-    for section in _SECTIONS:
-        if section.name != "next":
-            console.say(f"    {ONBOARD} {section.name:<9} {section.title}", kind="command")
-    console.say(
-        f"    {'uv run pa telegram status':<{len(ONBOARD) + 10}} Check the bot and the pairing",
-        kind="command",
+    later = [
+        (f"{ONBOARD} {section.name}", section.title)
+        for section in _SECTIONS
+        if section.name != "next"
+    ]
+    later.append(("uv run pa telegram status", "Check the bot and the pairing"))
+    later.append(("uv run pa doctor --load", "Check the local model"))
+    summary = SetupSummary(
+        mode=ctx.settings.mode.value,
+        owner=ctx.settings.run_owner or "",
+        env_path=str(ctx.seams.env_path.resolve()),
+        data_dir=str(ctx.settings.data_dir),
+        db_path=str(ctx.db),
+        rows=tuple(
+            SummaryRow(
+                s.name,
+                _TITLES.get(s.name, s.name.capitalize()),
+                s.done,
+                s.required,
+                s.detail,
+                s.next_action,
+            )
+            for s in statuses
+        ),
+        bot=_bot_name(ctx),
+        model_pending=any(not s.done for s in statuses),
+        later=tuple(later),
     )
-    console.say(
-        f"    {'uv run pa doctor --load':<{len(ONBOARD) + 10}} Check the local model",
-        kind="command",
-    )
-    console.say(
-        "Later: Gmail and Calendar (docs/setup.md, section 5.1) and WhatsApp (uv run pa "
-        "whatsapp pair).",
-        kind="hint",
-    )
-    return "set up; start it with: uv run pa run"
+    draw = _hook(console, "summary")
+    if draw is not None:
+        draw(summary)
+    else:
+        plain_summary(console.say, summary)
+    return f"set up; start it with: {RUN_COMMAND}"
 
 
 # --- the section list -------------------------------------------------------------------------
 
 _SECTIONS: list[Section] = [
     Section("settings", "Settings file", _settings_check, _settings_run),
-    Section("doctor", "Environment checks", _doctor_check, _doctor_run),
+    Section("doctor", "Environment checks", _doctor_check, _doctor_run, live=True),
     Section("instance", "Database and owner", _instance_check, _instance_run),
     Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
-    Section("model", "Local model", _model_check, _model_run, required=False),
+    Section("model", "Local model", _model_check, _model_run, required=False, live=True),
     Section("next", "Summary and next steps", _next_check, _next_run, always=True),
 ]
 
 
 def section_names() -> tuple[str, ...]:
     return tuple(section.name for section in _SECTIONS)
+
+
+def numbered_sections() -> tuple[str, ...]:
+    """The sections a front end counts as steps ("2/4 Checks"): the required ones. The optional
+    model check is shown but not numbered."""
+    return tuple(s.name for s in _SECTIONS if s.required and s.name != "next")
 
 
 def register_section(section: Section) -> None:
@@ -1358,6 +1484,27 @@ def add_onboard_subcommand(
     )
 
 
+def _open(ctx: OnboardContext, selected: Sequence[Section], *, full: bool, announced: bool) -> None:
+    """The first lines of a run. A console with an `opening` hook draws its own title; any other
+    gets the mode line, which is what the run must state first."""
+    numbered = numbered_sections()
+    done = 0
+    if full and announced:
+        done = sum(1 for s in selected if s.name in numbered and s.check(ctx).done)
+    opening = Opening(
+        mode=ctx.settings.mode.value if announced else None,
+        owner=ctx.settings.run_owner if announced else None,
+        done=done,
+        total=len(numbered),
+        full=full,
+    )
+    draw = _hook(ctx.console, "opening")
+    if draw is not None:
+        draw(opening)
+    else:
+        plain_opening(ctx.console.say, opening)
+
+
 def run_onboard(
     section: str | None,
     *,
@@ -1380,14 +1527,15 @@ def run_onboard(
         # With no .env the mode is the fixture default, which the owner may not realise; say so
         # now, unless the settings section is about to create the file (then say it after).
         announced = ctx.seams.env_path.is_file() or all(s.name != "settings" for s in selected)
-        if announced:
-            console.say(mode_banner(ctx.settings.mode))
+        _open(ctx, selected, full=section is None, announced=announced)
         for item in selected:
             current = item.name
             if section is None and not item.always:
                 status = item.check(ctx)
                 if status.done:
-                    console.step(item.name, StepState.ALREADY, status.detail)
+                    # A live check just ran: it was checked now, not "already done".
+                    state = StepState.DONE if item.live else StepState.ALREADY
+                    console.step(item.name, state, status.detail)
                     continue
             console.step(item.name, StepState.START, item.title)
             try:
@@ -1400,7 +1548,11 @@ def run_onboard(
             console.step(item.name, StepState.DONE, detail)
             if not announced and item.name == "settings":
                 announced = True  # the file exists now, so the mode is the one just chosen
-                console.say(mode_banner(ctx.settings.mode))
+                mode_set = _hook(console, "mode_set")
+                if mode_set is not None:
+                    mode_set(ctx.settings.mode.value)
+                else:
+                    plain_mode(console.say, ctx.settings.mode.value)
     except OnboardStop as stop:
         console.step(current, StepState.FAILED, stop.message)
         if stop.next_action:

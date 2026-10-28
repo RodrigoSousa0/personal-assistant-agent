@@ -31,6 +31,7 @@ from pa.cli.views import (
     sections_to_json,
     status_to_json,
 )
+from pa.cli.voice import ERROR_COPY
 from pa.core.results import PaError
 from pa.ops.doctor import Check, checks_to_json
 
@@ -191,7 +192,7 @@ def follow_logs(
     """`john logs --follow`: the last entries, then every new one. Ctrl-C ends it silently with
     exit 0. `rounds` bounds the loop for a test."""
     view = build_logs_view(fetch(), lines)
-    screens.draw_logs(ui, view, follow=True)
+    layout = screens.draw_logs(ui, view, follow=True)
     seen = {(e.at, e.area, e.ref, e.phrase) for e in view.entries}
     try:
         count = 0
@@ -202,7 +203,7 @@ def follow_logs(
                 key = (entry.at, entry.area, entry.ref, entry.phrase)
                 if key not in seen:
                     seen.add(key)
-                    screens.log_follow_line(ui, entry)
+                    screens.log_follow_line(ui, entry, layout)
     except KeyboardInterrupt:
         return 0
     return 0
@@ -276,12 +277,8 @@ def guarded(
         on_broken_pipe()
         return 0
     except PaError as exc:
-        ui.error(
-            "John could not do that.",
-            None,
-            ui.fix_copy("`john doctor` checks this computer."),
-            category=exc.category.value,
-        )
+        what, do = ERROR_COPY.get(exc.category.value, ERROR_COPY["permission_denied"])
+        ui.error(what, None, ui.fix_copy(do), category=exc.category.value)
         return 1
     except Exception as exc:
         screens.draw_unexpected(ui, exc)

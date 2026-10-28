@@ -9,6 +9,7 @@ checked against the running server rather than assumed.
 from __future__ import annotations
 
 import ipaddress
+import re
 import sys
 from dataclasses import dataclass
 from enum import StrEnum
@@ -350,7 +351,7 @@ _FIXES: dict[str, str] = {
     "loaded model": "Start the Ollama app, then run `john doctor --load` again.",
     "loaded context": "Stop the model so it reloads with the right context: `ollama stop {model}`",
     "gpu placement": "Close other programs that use the GPU, then run `ollama stop {model}`",
-    "resident models": "Stop the other models with `ollama stop <name>`.",
+    "resident models": "{others}",
 }
 
 
@@ -360,11 +361,18 @@ def attach_fixes(checks: list[Check], settings: Settings) -> list[Check]:
     for check in checks:
         template = _FIXES.get(check.name)
         if check.status in {Status.FAIL, Status.WARN} and template is not None:
-            check = Check(
-                check.name, check.status, check.detail, template.format(model=settings.agent_model)
-            )
+            fix = template.format(model=settings.agent_model, others=_stop_lines(check.detail))
+            check = Check(check.name, check.status, check.detail, fix)
         out.append(check)
     return out
+
+
+def _stop_lines(detail: str) -> str:
+    """One `ollama stop <name>` line per model named in "also loaded: a, b; keep one ...";
+    the names come from the local Ollama and are kept only if they look like model names."""
+    listed = detail.partition("also loaded:")[2].partition(";")[0]
+    names = [n.strip() for n in listed.split(",") if re.fullmatch(r"[\w.:/-]{1,80}", n.strip())]
+    return "\n".join(f"`ollama stop {n}`" for n in names) or "`ollama ps` lists them."
 
 
 def numbered_issues(checks: list[Check]) -> list[tuple[int, Check]]:

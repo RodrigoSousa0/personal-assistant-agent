@@ -1,6 +1,5 @@
-4/5 Telegram
-  Open this link on the phone or computer where you use Telegram, then press
-  Start:
+4/4 Telegram
+  Open this link in Telegram, then press Start:
   ╭─ Pair your Telegram account ───────────────────────────────╮
   │ https://t.me/john_example_bot?start=K7Q2M9XD               │
   │ No link? Send /pair K7Q2M9XD to @john_example_bot          │

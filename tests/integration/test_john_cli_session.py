@@ -344,3 +344,23 @@ def test_status_banner_and_logs_carry_no_title_body_or_token(db: World, tmp_path
     assert "waiting for approval" in logs and "act_" in logs
     _, tasks, _ = converse(db, tmp_path, "/tasks", "/quit")
     assert "Secret library card title" in tasks  # the session's own list shows it
+
+
+def test_inside_the_session_every_pointer_is_a_slash_command(db: World, tmp_path: Path) -> None:
+    """The owner is already in John: `/status` and `/tasks` never tell them to run `john tasks`."""
+    for n in range(1, 13):
+        seed_proposed(db, n, f"Return book {n}")
+    _, out, _ = converse(db, tmp_path, "/status", "/tasks", "/quit")
+    assert "/tasks" in out
+    for outside in ("john tasks", "john why", "john inbox", "uv run pa"):
+        assert outside not in out
+
+
+def test_tasks_all_lists_every_task_and_the_pointer_names_it(db: World, tmp_path: Path) -> None:
+    for n in range(1, 13):
+        seed_proposed(db, n, f"Return book {n}")
+    _, short, _ = converse(db, tmp_path, "/tasks", "/quit")
+    assert "/tasks all lists every task." in short
+    assert sum(f"Return book {n}" in short for n in range(1, 13)) < 12
+    _, everything, _ = converse(db, tmp_path, "/tasks all", "/quit")
+    assert all(f"Return book {n}" in everything for n in range(1, 13))

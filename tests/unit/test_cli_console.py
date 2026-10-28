@@ -10,9 +10,9 @@ from tests.cli_support import assert_snapshot, make_ui
 
 from pa.cli.console import RichConsole
 from pa.cli.render import Ui
-from pa.ops.onboard import OnboardStop, StepState
+from pa.ops.onboard import OnboardStop, Opening, SetupSummary, StepState, SummaryRow
 
-SECTIONS = ("settings", "doctor", "instance", "telegram", "model", "next")
+SECTIONS = ("settings", "doctor", "instance", "telegram")
 
 
 class Terminal:
@@ -53,8 +53,8 @@ def test_a_section_with_one_result_is_one_line_and_a_resumed_one_says_already_do
     c.step("doctor", StepState.DONE, "environment and storage checks pass")
     c.step("settings", StepState.ALREADY, "personal mode, owner_demo")
     assert buffer.getvalue().splitlines() == [
-        "✓ 2/5 Checks  Python, time zones, SQLite, secrets and storage are fine",
-        "✓ 1/5 Settings  already done  personal mode, owner_demo",
+        "✓ 2/4 Checks     Python, time zones, SQLite, secrets and storage are fine",
+        "✓ 1/4 Settings   already done  personal mode, owner_demo",
     ]
 
 
@@ -65,7 +65,7 @@ def test_a_failing_check_opens_the_section_and_shows_every_row() -> None:
     c.step("doctor: storage", StepState.FAILED, "not verified")
     c.step("doctor", StepState.FAILED, "storage: not verified")
     out = buffer.getvalue()
-    assert out.startswith("2/5 Checks\n")
+    assert out.startswith("2/4 Checks\n")
     assert "  ✓ Python" in out and "  ✗ Disk encryption" in out
     assert "✗ Stopped at Checks. Storage: not verified." in out
 
@@ -82,7 +82,7 @@ def test_a_section_with_a_question_gets_a_heading_and_a_result_row() -> None:
         "settings", StepState.DONE, "Wrote .env with PA_MODE=personal and PA_RUN_OWNER=owner_demo"
     )
     assert buffer.getvalue().splitlines() == [
-        "1/5 Settings",
+        "1/4 Settings",
         "  ✓ Settings file  Wrote .env with PA_MODE=personal and PA_RUN_OWNER=owner_demo",
     ]
     assert terminal.prompts == [
@@ -133,7 +133,7 @@ def test_confirm_defaults_asks_again_on_nonsense_and_names_the_default() -> None
 
 
 BOT_TOKEN_80 = """\
-4/5 Telegram
+4/4 Telegram
   In Telegram, message @BotFather.
   ✗ Bot token      Telegram rejected that token. It was revoked or mistyped.
       → Copy it again from @BotFather (/mybots, API Token). Try 2 of 3.
@@ -142,9 +142,7 @@ BOT_TOKEN_80 = """\
 
 
 def test_a_rejected_token_is_the_spec_failure_row_with_its_fix() -> None:
-    c, buffer, _ = console(
-        "plain80", sections=("settings", "doctor", "instance", "telegram", "model")
-    )
+    c, buffer, _ = console("plain80")
     c.step("telegram", StepState.START, "Telegram control channel")
     c.step("telegram: token", StepState.START)
     c.say("In Telegram, message @BotFather.", kind="hint")
@@ -153,7 +151,7 @@ def test_a_rejected_token_is_the_spec_failure_row_with_its_fix() -> None:
         "@BotFather. Try 2 of 3.",
         kind="warn",
     )
-    c.step("telegram: token", StepState.DONE, "stored for @john_example_bot")
+    c.step("telegram: token", StepState.DONE, "saved for @john_example_bot")
     out = buffer.getvalue()
     assert out.endswith(BOT_TOKEN_80.split("\n", 1)[1])
     assert "  ✓ Bot token      Saved for @john_example_bot" in out
@@ -163,7 +161,7 @@ def test_the_pairing_link_becomes_the_card_and_the_duplicate_command_line_is_dro
     c, buffer, _ = console()
     c.step("telegram", StepState.START, "x")
     c.step("telegram: pairing", StepState.START)
-    c.say("Open this link on the phone or computer where you use Telegram, then press Start:")
+    c.say("Open this link in Telegram, then press Start:")
     c.say("    https://t.me/john_example_bot?start=K7Q2M9XD", kind="link")
     c.say(
         "Or, in a private chat with @john_example_bot, send exactly: /pair K7Q2M9XD  (valid 5 "
@@ -236,12 +234,17 @@ def test_a_failed_section_names_what_is_kept_and_the_one_next_action() -> None:
     c, buffer, _ = console()
     c.step("settings", StepState.ALREADY, "personal mode, owner_demo")
     c.step("telegram", StepState.START, "Telegram control channel")
-    c.step("telegram", StepState.FAILED, "3 tokens in a row did not work")
-    c.say("Next: uv run pa onboard telegram", kind="command")
+    c.step("telegram", StepState.FAILED, "Three tokens in a row were rejected")
+    c.say(
+        "Next: get a fresh token from @BotFather, then run uv run pa onboard telegram",
+        kind="command",
+    )
     out = buffer.getvalue()
-    assert "✗ Stopped at Telegram. 3 tokens in a row did not work." in out
-    assert "Settings are done and kept." in out
-    assert out.rstrip().endswith("→ uv run pa onboard telegram")
+    assert out.endswith(
+        "\n✗ Stopped at Telegram. Three tokens in a row were rejected.\n"
+        "  Settings is done and kept.\n"
+        "  → Get a fresh token from @BotFather, then run john onboard telegram\n"
+    )
 
 
 def test_the_interrupt_message_lists_what_is_done() -> None:
@@ -307,5 +310,140 @@ def test_a_slow_step_shows_the_spinner_and_the_result_removes_it() -> None:
     fired[0]()  # type: ignore[operator]  # the 300 ms timer fires
     c.step("instance", StepState.DONE, "Database created")
     assert log[0] == "start Creating your database" and log[-1] == "stop"
-    assert buffer.getvalue() == "✓ 3/5 Your data  Database created\n"
+    assert buffer.getvalue() == "✓ 3/4 Your data  Database created\n"
     c.close()
+
+
+# --- the title, the demo notice and the summary (the hooks of the guided setup) -------------------
+
+
+def summary_of(*, model_done: bool = True) -> SetupSummary:
+    rows = (
+        SummaryRow("settings", "Settings", True, True, "personal mode, owner_demo", None),
+        SummaryRow("doctor", "Checks", True, True, "Python, time zones ... are fine", None),
+        SummaryRow("instance", "Your data", True, True, "pa.db for owner_demo", None),
+        SummaryRow(
+            "telegram", "Telegram", True, True, "@john_example_bot paired with *****4821", None
+        ),
+        SummaryRow(
+            "model",
+            "Model",
+            model_done,
+            False,
+            "pa-qwen3.5-4b:8k is ready" if model_done else "Ollama is not reachable at http://x:1",
+            None if model_done else "start the Ollama app, then run uv run pa onboard model",
+        ),
+    )
+    return SetupSummary(
+        mode="personal",
+        owner="owner_demo",
+        env_path="/x/.env",
+        data_dir="/x/data",
+        db_path="/x/data/pa.db",
+        rows=rows,
+        bot="@john_example_bot",
+        model_pending=not model_done,
+        later=(),
+    )
+
+
+def test_a_fresh_run_opens_with_the_title_the_time_and_how_to_stop() -> None:
+    c, buffer, _ = console()
+    c.opening(Opening(mode=None, owner=None, done=0, total=4, full=True))
+    assert buffer.getvalue().splitlines() == [
+        "John AI setup",
+        "Takes about 3 minutes. Nothing leaves this computer except calls to Telegram.",
+        "Stop any time with Ctrl-C. Run john onboard again to continue where you stopped.",
+    ]
+
+
+def test_a_resumed_run_names_the_mode_the_owner_and_the_steps_that_are_done() -> None:
+    c, buffer, _ = console()
+    c.opening(Opening(mode="personal", owner="owner_demo", done=3, total=4, full=True))
+    assert buffer.getvalue().splitlines() == [
+        "John AI setup · personal mode · owner_demo",
+        "Picking up where you left off: 3 of 4 steps are done.",
+    ]
+
+
+def test_one_section_alone_has_no_introduction_and_demo_mode_is_not_hidden() -> None:
+    c, buffer, _ = console()
+    c.opening(Opening(mode="fixture", owner="owner_demo", done=0, total=4, full=False))
+    lines = buffer.getvalue().splitlines()
+    assert lines[0] == "John AI setup · demo mode · owner_demo"
+    assert "! Demo mode. John uses synthetic data and none of your accounts." in lines
+    assert not any("Takes about" in line for line in lines)
+    c2, buffer2, _ = console()
+    c2.mode_set("personal")
+    assert buffer2.getvalue() == ""  # the Settings result row already names the mode
+    c2.mode_set("fixture")
+    assert "Demo mode." in buffer2.getvalue()
+
+
+def test_the_summary_is_a_checklist_then_the_two_things_to_do() -> None:
+    c, buffer, _ = console()
+    c.summary(summary_of())
+    out = buffer.getvalue()
+    assert_snapshot("onboard_summary", out)
+    assert "Telegram   @john_example_bot paired with •••••4821" in out
+    assert "[done]" not in out and "conn_" not in out
+    assert out.rstrip().endswith("2  Then send /status to @john_example_bot in Telegram.")
+    assert "1  Start John AI:  john run" in out
+
+
+@pytest.mark.parametrize("profile", ["plain60", "ascii80"])
+def test_the_summary_fits_a_narrow_screen_and_an_ascii_terminal(profile: str) -> None:
+    c, buffer, _ = console(profile)
+    c.summary(summary_of(model_done=False))
+    out = buffer.getvalue()
+    assert_snapshot("onboard_summary_model_todo", out, profile)
+    assert all(len(line) <= make_ui(profile)[0].width for line in out.splitlines())
+    if profile == "ascii80":
+        assert out.isascii() and "paired with *****4821" in out
+    assert "→ Start the Ollama app, then run john onboard model" in out.replace("->", "→")
+    assert "Telegram works without the model" in out
+    assert "http" not in out  # a loopback address says nothing to the owner
+
+
+def test_the_masked_account_uses_the_glyph_set_and_the_program_follows_the_invocation() -> None:
+    c, buffer, _ = console()
+    c.step("telegram", StepState.START, "x")
+    c.step("telegram: pairing", StepState.DONE, "paired with *****4821. Only this account.")
+    assert "Paired with •••••4821. Only this account." in buffer.getvalue()
+    ui, ascii_buffer = make_ui("plain80")
+    ui.prefix, ui.prog = "uv run ", "pa"
+    other = RichConsole(ui, sections=SECTIONS, read=Terminal().read)
+    other.say("Next: uv run pa onboard telegram", kind="command")
+    assert ascii_buffer.getvalue().strip().endswith("→ uv run pa onboard telegram")
+
+
+def test_bot_names_and_slash_commands_are_styled_in_a_paragraph_on_a_colour_terminal() -> None:
+    ui, buffer = make_ui("color80")
+    c = RichConsole(ui, sections=SECTIONS, read=Terminal().read)
+    c.step("telegram", StepState.START, "x")
+    c.say("Create a bot: message @BotFather, send /newbot and follow the steps.")
+    out = buffer.getvalue()
+    assert "\x1b[36m@BotFather\x1b[0m" in out  # the id role
+    assert "\x1b[1m/newbot\x1b[0m" in out  # the command role
+
+
+def test_a_third_rejected_token_says_the_first_two_failed_the_same_way() -> None:
+    c, buffer, _ = console()
+    c.step("telegram", StepState.START, "x")
+    for n in (1, 2, 3):
+        c.say(
+            "Telegram rejected that token: it was revoked or mistyped. Copy it again from "
+            f"@BotFather. Try {n} of 3.",
+            kind="warn",
+        )
+    out = buffer.getvalue()
+    assert out.count("Tries 1 and 2 were rejected the same way.") == 1
+    assert out.index("Tries 1 and 2") < out.rindex("Try 3 of 3.")
+
+
+def test_a_one_line_section_wraps_under_its_result_not_under_the_marker() -> None:
+    c, buffer, _ = console("plain60")
+    c.step("doctor", StepState.DONE, "x")
+    lines = buffer.getvalue().splitlines()
+    assert lines[0].startswith("✓ 2/4 Checks     Python, time zones, SQLite, secrets and")
+    assert lines[1] == "                 storage are fine"

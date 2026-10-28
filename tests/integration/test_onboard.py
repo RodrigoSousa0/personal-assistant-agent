@@ -318,7 +318,11 @@ def test_running_again_skips_every_step_and_changes_nothing(world: World) -> Non
     assert world.run() == 0, again.text
 
     already = {name for name, state, _ in again.steps if state is StepState.ALREADY}
-    assert already == {"settings", "doctor", "instance", "telegram", "model"}
+    assert already == {"settings", "instance", "telegram"}
+    # The checks and the model ask the machine every time; a run that just asked says so instead
+    # of claiming they were "already done".
+    assert again.states("doctor") == [StepState.DONE]
+    assert again.states("model") == [StepState.DONE]
     assert not any(state is StepState.SKIPPED for _, state, _ in again.steps)
     assert again.states("next") == [StepState.START, StepState.DONE]  # the summary always shows
     assert world.env_path.read_bytes() == env_before
@@ -412,9 +416,12 @@ def test_the_third_wrong_token_ends_the_run_and_stores_nothing(tmp_path: Path) -
     assert world.run() == 1
 
     assert world.console.text.count("revoked or mistyped") == 3
-    assert "Try 3 of 3" in world.console.text and "3 tokens in a row" in world.console.text
+    assert "Try 3 of 3" in world.console.text
+    assert "Three tokens in a row were rejected" in world.console.text
     assert world.secrets.get(TOKEN_KEY) is None
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard telegram"]
+    assert next_lines(world.console.text) == [
+        "Next: get a fresh token from @BotFather, then run uv run pa onboard telegram"
+    ]
     assert world.fake.count("deleteWebhook") == 0
 
 
@@ -601,7 +608,7 @@ def test_a_set_webhook_is_removed_and_said_so(world: World) -> None:
     assert world.run() == 0, world.console.text
 
     assert world.fake.count("deleteWebhook") == 1
-    assert "a webhook was set and is now removed" in world.console.text
+    assert "A webhook would have blocked John from reading your messages" in world.console.text
 
 
 def test_another_program_polling_the_bot_stops_the_setup(world: World) -> None:
@@ -1271,8 +1278,8 @@ def test_a_stopped_ollama_is_retried_in_place_after_the_owner_starts_it(tmp_path
     assert world.run() == 0, world.console.text
 
     prompt = world.console.prompts[-1]
-    assert prompt.startswith("Start the Ollama app, then press Enter to retry")
-    assert "Ollama is not running at http://127.0.0.1:11434." in world.console.text
+    assert prompt.startswith("Ollama is not running. Start the Ollama app, then press Enter")
+    assert "Ollama is not running" not in world.console.text  # only the question says it
     assert world.console.states("model")[-1] is StepState.DONE
     assert "[done] Model" in world.console.text
     steps = [(name, state) for name, state, _ in world.console.steps]

@@ -17,6 +17,6 @@ Telegram
   + @john_example_bot  paired with *****4821, last poll 14 min ago
 Tasks
   + Open               2
-  + Proposed           none waiting
+  + Proposed tasks     none waiting
   ! Approvals          1 sent but never confirmed (John will not retry)
       -> Check the result yourself, then run john why obl_3f2a9c

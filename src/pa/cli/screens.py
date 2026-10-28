@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from rich.text import Text
@@ -26,22 +27,26 @@ from pa.cli.render import (
     shorten_path,
     t,
 )
-from pa.cli.theme import Role
+from pa.cli.theme import ASCII, UNICODE, Role
 from pa.cli.views import (
     BannerView,
     DoctorView,
     InboxView,
+    LogEntry,
     LogsView,
     SectionsView,
     StatusView,
     TasksView,
     VRow,
     WhyView,
+    command_of,
     log_time,
     task_due_text,
 )
 from pa.ops.doctor import Status
 
+_MASKED = re.escape(UNICODE.mask) + "|" + re.escape(ASCII.mask)
+_TOKEN = re.compile(rf"(@\w{{3,}}|(?:{_MASKED}){{5}}\d*)")
 _ID = re.compile(r"\b(?:obl|act|con|job|evt|ent|fct|run)_[A-Za-z0-9_]+")
 MAX_WORD = 30
 
@@ -62,6 +67,15 @@ def with_ids(ui: Ui, text: str, taken: Sequence[str] = ()) -> Text:
     return out
 
 
+def styled_detail(text: str) -> Text:
+    """A row's detail with bot names and masked accounts in the `id` style."""
+    out = Text()
+    for index, piece in enumerate(_TOKEN.split(text)):
+        if piece:
+            out.append_text(t((piece, Role.ID)) if index % 2 else t(piece))
+    return out
+
+
 def _row_from(ui: Ui, row: VRow) -> Row:
     compact = ui.profile.compact
     fix = row.fix_compact if compact and row.fix_compact is not None else row.fix
@@ -69,7 +83,7 @@ def _row_from(ui: Ui, row: VRow) -> Row:
     return Row(
         row.marker,
         row.label,
-        detail,
+        styled_detail(detail),
         tuple(ui.fix_copy(line) for line in fix),
         row.verbose,
     )
@@ -147,7 +161,8 @@ def draw_help(ui: Ui, topic: str | None = None) -> None:
             if spec.arg:
                 name = t(name, " ", (spec.arg, Role.MUTED))
             pad = " " * (column - len(f"/{spec.name}" + (f" {spec.arg}" if spec.arg else "")))
-            ui.line(name, pad, spec.summary, indent=2, hang=2 + column)
+            summary = spec.short if ui.profile.compact and spec.short else spec.summary
+            ui.line(name, pad, summary, indent=2, hang=2 + column)
 
 
 def draw_unknown_command(ui: Ui, word: str, suggestion: str | None = None) -> None:
@@ -332,10 +347,12 @@ def draw_inbox(ui: Ui, view: InboxView) -> None:
     for item in view.items:
         shown = short_id(item.action_id, ids)
         preview = t(("hidden", Role.MUTED)) if view.titles_hidden else t(item.preview)
-        pad = " " * 2
-        ui.line(t((shown, Role.ID), pad, preview), indent=2, hang=2 + len(shown) + 2)
         until = fmt_when(item.expires_at, view.now)
         when = f"valid until {until} ({fmt_in(item.expires_at, view.now)})"
+        if ui.profile.compact:
+            ui.stacked(t((shown, Role.ID), "  ", (when, Role.MUTED)), preview)
+            continue
+        ui.line(t((shown, Role.ID), "  ", preview), indent=2, hang=2 + len(shown) + 2)
         ui.line(t((when, Role.MUTED)), indent=2 + len(shown) + 2)
     if view.hidden:
         ui.line(f"+{view.hidden} more", indent=2)
@@ -380,7 +397,12 @@ def _verdict_rest(ui: Ui, view: StatusView) -> tuple[str, Text | str]:
         return head, rest
     if view.verdict == "healthy":
         n = len(view.decisions)
-        return "Healthy.", f"{n} {'thing is' if n == 1 else 'things are'} waiting for you."
+        waiting = f"{n} {'thing is' if n == 1 else 'things are'} waiting for you"
+        command = next(
+            (c for r in view.decisions for line in r.fix if (c := command_of(line))), None
+        )
+        text = f"{waiting}: `{command}`" if command else f"{waiting}."
+        return "Healthy.", ui.copy_line(text)
     return "All good.", "Nothing needs you."
 
 
@@ -494,48 +516,82 @@ def draw_doctor(ui: Ui, view: DoctorView, *, ollama_url: str) -> None:
 # --- logs --------------------------------------------------------------------------------------
 
 
-def draw_logs(ui: Ui, view: LogsView, *, follow: bool = False) -> None:
+LOG_AREA_WIDTH = 6  # the longest area name, "action"; fixed so follow mode lines up too
+LOG_TIME_WIDTH = 8
+
+
+@dataclass(frozen=True, slots=True)
+class LogLayout:
+    """Column widths shared by the header, every row and every line `--follow` adds."""
+
+    what: int
+
+
+def logs_layout(ui: Ui, view: LogsView) -> LogLayout:
+    glyph_cells = 2  # a marker and a space
+    widest = max((glyph_cells + len(e.phrase) for e in view.entries), default=0)
+    return LogLayout(max(widest, len("What")))
+
+
+def log_follow_line(ui: Ui, entry: LogEntry, layout: LogLayout) -> None:
+    """One entry on the shared row layout: time, area, marker and phrase, then the ID. A line
+    that does not fit puts the ID under the phrase."""
+    head = t("  ", log_time(entry), "  ", entry.area.ljust(LOG_AREA_WIDTH), "  ")
+    phrase_col = len(head.plain)
+    what = t(ui.marker(entry.marker), " ", entry.phrase)
+    ref = t((entry.ref, Role.ID)) if entry.ref else t()
+    # A compact screen has no Ref column: the ID follows the phrase.
+    pad = "" if ui.profile.compact else " " * max(layout.what - len(what.plain), 0)
+    whole = t(head, what, pad, "  ", ref) if entry.ref else t(head, what)
+    if len(whole.plain) <= ui.width:
+        ui.line(whole)
+        return
+    ui.line(
+        t(log_time(entry), "  ", entry.area.ljust(LOG_AREA_WIDTH), "  ", what),
+        indent=2,
+        hang=phrase_col + 2,
+    )
+    if entry.ref:
+        ui.line(ref, indent=phrase_col + 2)
+
+
+def draw_logs(ui: Ui, view: LogsView, *, follow: bool = False) -> LogLayout:
     ui.title("Recent activity", "newest last", "times Europe/Brussels")
     ui.blank()
+    layout = logs_layout(ui, view)
     if not view.entries:
         ui.note(Marker.SKIPPED, "No activity yet. Start John: ", ui.cmd("run"))
-        return
-    if ui.profile.compact:
-        for entry in view.entries:
-            what = t(ui.marker(entry.marker), " ", entry.phrase)
-            ref = t("  ", (entry.ref, Role.ID)) if entry.ref else t()
-            ui.line(t("  ", log_time(entry), "  ", entry.area.ljust(6), what, ref), hang=4)
-    else:
-        rows: list[list[Text | str]] = [
-            [
-                log_time(entry),
-                entry.area,
-                t(ui.marker(entry.marker), " ", entry.phrase),
-                t((entry.ref, Role.ID)) if entry.ref else "",
-            ]
-            for entry in view.entries
-        ]
-        ui.table([Column("Time"), Column("Area"), Column("What", flex=True), Column("Ref")], rows)
+        return layout
+    if not ui.profile.compact:
+        gap = " " * (layout.what - len("What"))
+        ui.line(
+            t(
+                "  ",
+                ("Time".ljust(LOG_TIME_WIDTH), Role.MUTED),
+                "  ",
+                ("Area".ljust(LOG_AREA_WIDTH), Role.MUTED),
+                "  ",
+                ("What", Role.MUTED),
+                gap,
+                "  ",
+                ("Ref", Role.MUTED),
+            )
+        )
+    for entry in view.entries:
+        log_follow_line(ui, entry, layout)
     ui.blank()
     if follow:
         ui.line("Following new activity. Ctrl-C stops.")
+        return layout
+    count = plural(len(view.entries), "entry", "entries")
+    sentence = f"Showing the last {count}."
+    watch = ui.copy_line("Keep watching: `john logs --follow`")
+    if len(sentence) + 1 + len(watch.plain) <= ui.width:
+        ui.line(t(sentence, " ", watch))
     else:
-        count = len(view.entries)
-        ui.line(
-            ui.copy_line(
-                f"Showing the last {plural(count, 'entry', 'entries')}. "
-                "Keep watching: `john logs --follow`"
-            )
-        )
-
-
-def log_follow_line(ui: Ui, entry: object) -> None:
-    from pa.cli.views import LogEntry
-
-    if isinstance(entry, LogEntry):
-        what = t(ui.marker(entry.marker), " ", entry.phrase)
-        ref = t("  ", (entry.ref, Role.ID)) if entry.ref else t()
-        ui.line(t("  ", log_time(entry), "  ", entry.area.ljust(6), what, ref), hang=4)
+        ui.line(sentence)
+        ui.line(watch)
+    return layout
 
 
 # --- onboarding without a person ----------------------------------------------------------------

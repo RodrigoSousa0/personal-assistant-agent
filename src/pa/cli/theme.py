@@ -272,7 +272,8 @@ def build_console(profile: Profile, file: TextIO | None = None) -> Console:
         force_terminal=True
         if emits_ansi and not profile.legacy
         else (None if profile.live else False),
-        force_interactive=False,
+        # Spinners and in-place lines need an interactive console; only a live profile has one.
+        force_interactive=profile.live,
     )
 
 

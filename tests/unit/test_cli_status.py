@@ -40,7 +40,7 @@ def render(inputs: StatusInputs, profile: str = "plain80") -> str:
 HEALTHY_80 = """\
 John AI · personal mode · owner_demo
 
-✓ Healthy. 1 thing is waiting for you.
+✓ Healthy. 1 thing is waiting for you: john tasks
 
 Runtime
   ✓ John               running, last tick 12 s ago
@@ -54,7 +54,7 @@ Telegram
   ✓ @john_example_bot  paired with •••••4821, last poll 3 s ago
 Tasks
   ✓ Open               2
-  ! Proposed           1 waiting for your decision
+  ! Proposed tasks     1 waiting for your decision
       → john tasks
   ✓ Approvals          none waiting
 """
@@ -79,7 +79,7 @@ Telegram
   ✓ @john_example_bot  paired with •••••4821, last poll 14 min ago
 Tasks
   ✓ Open               2
-  ✓ Proposed           none waiting
+  ✓ Proposed tasks     none waiting
   ! Approvals          1 sent but never confirmed (John will not retry)
       → Check the result yourself, then run john why obl_3f2a9c
 """
@@ -87,8 +87,7 @@ Tasks
 PROBLEMS_60 = """\
 John AI · personal mode · owner_demo
 
-! 3 things need attention.
-  Start with: john run
+! 3 things need attention. Start with: john run
 
 Runtime
   ○ John               not running, last seen 09:12
@@ -106,7 +105,7 @@ Telegram
       paired with •••••4821, last poll 14 min ago
 Tasks
   ✓ Open               2
-  ✓ Proposed           none waiting
+  ✓ Proposed tasks     none waiting
   ! Approvals          1 sent, never confirmed
       → Check it yourself: john why obl_3f2a9c
 """

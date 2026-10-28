@@ -170,3 +170,34 @@ def test_readline_markers_wrap_every_escape_sequence() -> None:
     wrapped = readline_safe(f"{ESC}[1;36mjohn >{ESC}[0m ")
     assert wrapped == f"\x01{ESC}[1;36m\x02john >\x01{ESC}[0m\x02 "
     assert readline_safe("plain") == "plain"
+
+
+def test_a_live_profile_builds_an_interactive_console_and_draws_spinner_frames() -> None:
+    """The spinner and the countdown line need `is_interactive`; a console that was forced to
+    be non-interactive printed nothing but a hidden cursor on a real terminal."""
+    import time
+
+    from pa.cli.render import Ui
+
+    stream = FakeStream(tty=True)
+    live = detect_profile(stream, {"COLUMNS": "80", "TERM": "xterm"})
+    assert live.live and build_console(live, stream).is_interactive
+    piped = FakeStream(tty=False)
+    assert not build_console(detect_profile(piped, {"COLUMNS": "80"}), piped).is_interactive
+
+    class Handle:
+        def cancel(self) -> None:
+            pass
+
+    def scheduler(delay, call):  # type: ignore[no-untyped-def]
+        if delay < 0.5:  # the 300 ms timer fires at once; the one-second tick never does
+            call()
+        return Handle()
+
+    ui = Ui(build_console(live, stream), live, prog="john", prefix="", scheduler=scheduler)
+    with ui.spinner("Checking this computer"):
+        for _ in range(40):  # the status thread draws a frame every 80 ms
+            if "Checking this computer" in stream.getvalue():
+                break
+            time.sleep(0.05)
+    assert "Checking this computer" in stream.getvalue()

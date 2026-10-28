@@ -8,8 +8,9 @@ or one line a minute in a pipe. A section that produces one result and nothing e
 a section with questions, notes or several results gets a heading and rows (the heading is drawn
 lazily, when the second thing arrives).
 
-What it cannot do yet without a wording change in `onboard.py` (part 2): the pairing code and the
-masked account arrive inside D3.18's detail strings, so those two rows read as D3.18 wrote them.
+Three optional hooks of the protocol are drawn here instead of printed as plain lines: `opening`
+(the title), `mode_set` (the demo-mode notice) and `summary` (the checklist and the next steps).
+The masked account arrives as five stars and is drawn in the glyph set's mask character.
 """
 
 from __future__ import annotations
@@ -21,15 +22,23 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 
+from rich.cells import cell_len
 from rich.spinner import Spinner
 from rich.text import Text
 
 from pa.cli import voice
-from pa.cli.render import LiveLine, Marker, Ui, fmt_clock, shorten_path, t
-from pa.cli.screens import draw_stopped
+from pa.cli.render import Fix, LiveLine, Marker, Ui, fmt_clock, shorten_path, t
+from pa.cli.screens import draw_demo_block, draw_stopped, mode_label, styled_detail
 from pa.cli.theme import Role, readline_safe, strip_paste_markers
 from pa.cli.views import DOCTOR_NAMES
-from pa.ops.onboard import OnboardStop, SayKind, StepState
+from pa.ops.onboard import (
+    CHECKS_FINE,
+    OnboardStop,
+    Opening,
+    SayKind,
+    SetupSummary,
+    StepState,
+)
 
 __all__ = ["RichConsole"]
 
@@ -37,6 +46,11 @@ MAX_RETRIES = 3
 REDRAW_GAP_S = 0.25  # at most four redraws a second
 _PAIR_LINK = re.compile(r"https://t\.me/(?P<bot>\w+)\?start=(?P<code>\w+)")
 _PATH = re.compile(r"(?:[A-Za-z]:\\|/)\S{16,}")
+_AT_PATH = re.compile(r"^(?P<what>.+?) at (?P<path>(?:[A-Za-z]:\\|/).+)$")
+_STARS = re.compile(r"\*{5}(\d*)")
+_UV = re.compile(r"uv run pa(?: (?!-)[a-z][\w-]*)*")
+_SLASH = re.compile(r"(?<![\w/.\\])/[a-z]{3,}(?![\w/.\\])")
+_CHECKS_SHORT = "Python, time zones, SQLite, secrets, storage"
 SUB_LABEL_WIDTH = 14  # "Test message" plus two spaces: the rows of a section line up
 _RESULT_LABEL = {"settings": "Settings file"}
 _TOKEN_REJECTED = re.compile(
@@ -57,7 +71,8 @@ class _Section:
 
 class RichConsole:
     """Implements `pa.ops.onboard.Console`. `read` and `read_secret` are the terminal inputs
-    (tests script them); `stdin_tty` says whether a person is typing."""
+    (tests script them); `stdin_tty` says whether a person is typing. `sections` are the numbered
+    steps (`pa.ops.onboard.numbered_sections()`)."""
 
     def __init__(
         self,
@@ -82,7 +97,96 @@ class RichConsole:
         self._last_minute: int | None = None
         self._spinner: AbstractContextManager[None] | None = None
         self._swallow_pair_command = False
-        self._tries: dict[str, int] = {}
+        self._stop_open = False  # the "Stopped at ..." block was just drawn
+        # One-line sections line up: the label column is as wide as the longest label.
+        labels = [self._title(name) for name in self._sections] + ["Model"]
+        self._label_w = max(cell_len(label) for label in labels)
+
+    # --- hooks the protocol leaves optional ---------------------------------------------------
+
+    def opening(self, opening: Opening) -> None:
+        """The first lines of a run: the title (with the mode and owner when `.env` exists), how
+        long it takes and how to stop, or where a resumed run picks up."""
+        ui = self._ui
+        facts: list[str | tuple[str, Role]] = []
+        if opening.mode is not None:
+            demo = opening.mode == "fixture"
+            facts.append(
+                (mode_label(opening.mode), Role.WARN) if demo else mode_label(opening.mode)
+            )
+            if opening.owner:
+                facts.append(opening.owner)
+        ui.title("John AI setup", *facts)
+        if opening.mode == "fixture":
+            draw_demo_block(ui, None)
+        done = opening.done
+        if opening.full and done > 0:
+            if done >= opening.total:
+                ui.line(f"All {opening.total} steps are done already.")
+            else:
+                ui.line(f"Picking up where you left off: {done} of {opening.total} steps are done.")
+        else:
+            if opening.full:
+                ui.line(
+                    "Takes about 3 minutes. Nothing leaves this computer except calls to Telegram."
+                )
+            ui.line(
+                ui.copy_line(
+                    "Stop any time with Ctrl-C. Run `john onboard` again to continue where you "
+                    "stopped."
+                )
+            )
+        ui.blank()
+
+    def mode_set(self, mode: str) -> None:
+        """The settings step wrote `.env`; its result row already names the mode, so only demo
+        mode needs a notice of its own."""
+        if mode == "fixture":
+            draw_demo_block(self._ui, None)
+
+    def summary(self, summary: SetupSummary) -> None:
+        """The end of the run: what is done, then the two things to do."""
+        ui = self._ui
+        self._clear_live()
+        self._stop_spinner()
+        self._current = None
+        ui.blank()
+        ui.note(Marker.DONE, ("You are set up.", Role.BOLD))
+        ui.blank()
+        width = max((cell_len(row.title) for row in summary.rows), default=0) + 1
+        for row in summary.rows:
+            detail = _CHECKS_SHORT if row.name == "doctor" and row.done else row.detail
+            detail_text = self._body(self._clean(_without_url(detail) if not row.done else detail))
+            fixes: list[Fix] = []
+            if not row.done:
+                fixes = self._next_fixes(row.next_action or "")
+            marker = (
+                Marker.DONE
+                if row.done
+                else (Marker.TODO_REQUIRED if row.required else Marker.TODO_OPTIONAL)
+            )
+            ui.row(marker, row.title, detail_text, fix=fixes, label_width=width)
+        if summary.model_pending:
+            ui.para(
+                "Telegram works without the model, but John AI cannot read your sources until "
+                "it answers.",
+                indent=2,
+                muted=True,
+            )
+        ui.blank()
+        ui.heading("Next")
+        ui.line(t("1  Start John AI:  ", ui.cmd("run")), indent=2, hang=5)
+        ui.line(
+            t(
+                "2  Then send ",
+                ui.slash("/status"),
+                " to ",
+                (summary.bot, Role.ID) if summary.bot.startswith("@") else summary.bot,
+                " in Telegram.",
+            ),
+            indent=2,
+            hang=5,
+        )
 
     # --- say ----------------------------------------------------------------------------------
 
@@ -99,7 +203,7 @@ class RichConsole:
             draw_stopped(ui, self._done, "`john onboard` continues where you stopped.")
             return
         indent = 2 if self._current is not None else 0
-        clean = self._shorten_paths(text.strip(), indent)
+        clean = self._shorten_paths(self._clean(text.strip()), indent)
         if kind == "link":
             match = _PAIR_LINK.fullmatch(clean)
             if match:
@@ -111,8 +215,10 @@ class RichConsole:
                 self._swallow_pair_command = False
                 return
             if clean.startswith("Next:"):
-                ui.blank()
-                ui.fix(ui.fix_copy(f"`{clean.removeprefix('Next:').strip()}`"), indent=2)
+                if not self._stop_open:
+                    ui.blank()
+                self._stop_open = False
+                ui.fix(*self._next_fixes(text.strip().removeprefix("Next:").strip()), indent=2)
                 return
             ui.line(t((clean, Role.CMD)), indent=indent)
         elif kind == "warn":
@@ -124,13 +230,50 @@ class RichConsole:
             ui.para(clean, indent=indent, muted=True)
         else:
             self._open_heading()
-            ui.para(clean, indent=indent)
+            ui.para(self._body(clean, slash=True), indent=indent)
 
     def _shorten_paths(self, text: str, indent: int) -> str:
         """A path too long for the line is cut in the middle; `--verbose` and the fix lines that
         need it print the whole path elsewhere."""
         room = self._ui.width - indent - 4
         return _PATH.sub(lambda m: shorten_path(m.group(), room, self._ui.glyphs), text)
+
+    def _clean(self, text: str) -> str:
+        """D3.18 writes the account as five stars and the program as `uv run pa`; the screens draw
+        the glyph set's mask and the program this run was started as."""
+        ui = self._ui
+        text = _STARS.sub(lambda m: ui.glyphs.mask * 5 + m.group(1), text)
+        return text.replace("uv run pa ", f"{ui.prefix}{ui.prog} ")
+
+    @staticmethod
+    def _body(text: str, *, slash: bool = False) -> Text:
+        """Text with bot names and masked accounts in the `id` style (and, in a paragraph, the
+        slash commands it tells the owner to send)."""
+        out = styled_detail(text)
+        if slash:
+            out.highlight_regex(_SLASH, Role.CMD.value)
+        return out
+
+    def _actions(self, text: str) -> list[str]:
+        """A next action as copy lines: `;` separates commands, `uv run pa ...` is the program."""
+        text = text.strip()
+        if not text:
+            return []
+        if "`" not in text:
+            text = _UV.sub(lambda m: "`john" + m.group()[len("uv run pa") :] + "`", text)
+        if " ; " not in text:
+            return [text[:1].upper() + text[1:]]
+        parts = [part.strip() for part in text.removeprefix("run: ").split(" ; ")]
+        parts = [part.removeprefix("then ") for part in parts]
+        return [part if "`" in part else f"`{part}`" for part in parts]
+
+    def _fix(self, copy_text: str) -> Fix:
+        fix = self._ui.fix_copy(copy_text)
+        fix.text.highlight_regex(r"@\w{3,}", Role.ID.value)
+        return fix
+
+    def _next_fixes(self, action: str) -> list[Fix]:
+        return [self._fix(line) for line in self._actions(action)]
 
     def _known_warning(self, text: str) -> bool:
         """Two warnings of the token step are drawn as the spec's failure row and its fix. The
@@ -139,14 +282,18 @@ class RichConsole:
         label = voice.STEP_LABELS["telegram: token"]
         rejected = _TOKEN_REJECTED.fullmatch(text)
         if rejected:
+            tried, of = int(rejected["n"]), int(rejected["m"])
+            if tried == of and of > 2:
+                earlier = "Tries 1 and 2" if of == 3 else f"Tries 1 to {of - 1}"
+                ui.para(f"{earlier} were rejected the same way.", indent=2, muted=True)
             ui.row(
                 Marker.FAILED,
                 label,
                 "Telegram rejected that token. It was revoked or mistyped.",
                 fix=[
-                    ui.fix_copy(
-                        "Copy it again from `@BotFather` (`/mybots`, API Token). "
-                        f"Try {rejected['n']} of {rejected['m']}."
+                    self._fix(
+                        "Copy it again from @BotFather (`/mybots`, API Token). "
+                        f"Try {tried} of {of}."
                     )
                 ],
                 label_width=SUB_LABEL_WIDTH,
@@ -179,11 +326,11 @@ class RichConsole:
         self._clear_live()
         self._stop_spinner()
         section, _, sub = name.partition(": ")
-        detail = self._shorten_paths(detail, 6)
+        detail = self._clean(detail)
         if not sub:
             self._section_step(section, state, detail)
         else:
-            self._sub_step(section, sub, name, state, detail)
+            self._sub_step(section, sub, name, state, self._shorten_paths(detail, 6))
 
     def _number(self, section: str) -> str:
         if section in self._sections:
@@ -194,6 +341,17 @@ class RichConsole:
         title = voice.STEP_TITLES.get(section, section.capitalize())
         number = self._number(section)
         return f"{number} {title}" if number else title
+
+    def _section_line(self, marker: Marker, label: str, *content: Text | str) -> None:
+        """One line per section, marker first: labels padded to one column, a long result wrapped
+        under the result column instead of under the marker."""
+        ui = self._ui
+        pad = " " * max(self._label_w - cell_len(label), 0)
+        ui.line(ui.marker(marker), " ", (label, Role.BOLD), pad, "  ", *content, hang=self._hang)
+
+    @property
+    def _hang(self) -> int:
+        return 2 + self._label_w + 2
 
     def _section_step(self, section: str, state: StepState, detail: str) -> None:
         ui = self._ui
@@ -206,17 +364,12 @@ class RichConsole:
             return
         current = self._current if self._current and self._current.name == section else None
         label = self._title(section)
+        short = self._shorten_paths(detail, self._hang)
         if state is StepState.ALREADY:
             self._done.append(title)
-            ui.line(
-                t(
-                    ui.marker(Marker.DONE),
-                    " ",
-                    (label, Role.BOLD),
-                    "  ",
-                    ("already done", Role.MUTED),
-                    "  " + self._already_detail(section, detail) if detail else "",
-                )
+            known = t(("already done", Role.MUTED))
+            self._section_line(
+                Marker.DONE, label, t(known, "  ", self._body(short)) if short else known
             )
             self._current = None
             return
@@ -227,7 +380,7 @@ class RichConsole:
                     ui.row(
                         Marker.DONE,
                         _RESULT_LABEL.get(section, title),
-                        self._done_detail(section, detail),
+                        self._done_detail(section, short),
                         label_width=len(_RESULT_LABEL.get(section, title)) + 1,
                     )
             else:
@@ -235,23 +388,18 @@ class RichConsole:
                 if any(s is StepState.FAILED for _, s, _ in held):
                     self._flush_held(current)
                 else:
-                    ui.line(
-                        t(
-                            ui.marker(Marker.DONE),
-                            " ",
-                            (label, Role.BOLD),
-                            "  ",
-                            self._done_detail(section, detail),
-                        ),
-                        hang=2,
-                    )
+                    what, path = self._split_path(detail)
+                    self._section_line(Marker.DONE, label, self._done_detail(section, what))
+                    if path:
+                        room = ui.width - self._hang
+                        ui.line(
+                            t((shorten_path(path, room, ui.glyphs), Role.MUTED)),
+                            indent=self._hang,
+                        )
             self._current = None
             return
         if state is StepState.TODO:
-            ui.line(
-                t(ui.marker(Marker.TODO_OPTIONAL), " ", (label, Role.BOLD), "  ", detail),
-                hang=2,
-            )
+            # An optional step left for later is drawn once, in the summary, with what to do.
             self._current = None
             return
         if state is StepState.FAILED:
@@ -262,13 +410,20 @@ class RichConsole:
                 Marker.FAILED,
                 (f"Stopped at {title}.", Role.BOLD),
                 " ",
-                _sentence(detail),
+                _sentence(short),
             )
             if self._done:
-                ui.para(f"{', '.join(self._done)} are done and kept.", indent=2, muted=True)
+                ui.para(_kept(self._done), indent=2, muted=True)
+            self._stop_open = True
             self._current = None
             return
-        ui.line(t(ui.marker(Marker.SKIPPED), " ", (label, Role.BOLD), "  ", detail), hang=2)
+        self._section_line(Marker.SKIPPED, label, short)
+
+    @staticmethod
+    def _split_path(detail: str) -> tuple[str, str | None]:
+        """ "created the database for x at /p/pa.db": the path goes on its own muted line."""
+        match = _AT_PATH.match(detail)
+        return (match["what"], match["path"]) if match else (detail, None)
 
     def _sub_step(self, section: str, sub: str, name: str, state: StepState, detail: str) -> None:
         current = self._current
@@ -294,15 +449,13 @@ class RichConsole:
         match state:
             case StepState.DONE:
                 self._done.append(label)
-                ui.row(Marker.DONE, label, self._sub_detail(name, detail), label_width=width)
+                ui.row(Marker.DONE, label, self._sub_detail(detail), label_width=width)
             case StepState.ALREADY:
                 self._done.append(label)
-                ui.row(
-                    Marker.DONE,
-                    label,
-                    t(("already done", Role.MUTED), "  ", self._sub_detail(name, detail, True)),
-                    label_width=width,
-                )
+                text = self._sub_detail(detail)
+                if name == "telegram: token":
+                    text = t(("already saved", Role.MUTED), "  ", text)
+                ui.row(Marker.DONE, label, text, label_width=width)
             case StepState.FAILED:
                 ui.row(Marker.FAILED, label, detail, label_width=width)
             case StepState.TODO:
@@ -334,27 +487,13 @@ class RichConsole:
 
     # --- wording that belongs to the console --------------------------------------------------
 
-    @staticmethod
-    def _already_detail(section: str, detail: str) -> str:
-        return detail
-
-    @staticmethod
-    def _done_detail(section: str, detail: str) -> str:
+    def _done_detail(self, section: str, detail: str) -> Text:
         if section == "doctor":
-            return "Python, time zones, SQLite, secrets and storage are fine"
-        return detail[:1].upper() + detail[1:] if detail else ""
+            detail = CHECKS_FINE
+        return self._body(_capital(detail))
 
-    @staticmethod
-    def _sub_detail(name: str, detail: str, already: bool = False) -> str:
-        lowered = detail
-        if name == "telegram: token":
-            lowered = re.sub(r"^stored for ", "Saved for ", detail)
-            lowered = re.sub(r"^stored; (@\S+) answers", r"\1 answers", lowered)
-        return (
-            lowered[:1].upper() + lowered[1:]
-            if lowered and not lowered.startswith("@")
-            else lowered
-        )
+    def _sub_detail(self, detail: str) -> Text:
+        return self._body(_capital(detail))
 
     # --- prompts ------------------------------------------------------------------------------
 
@@ -382,7 +521,7 @@ class RichConsole:
             # getpass would fall back to echoing on a stream that is not a terminal.
             raise OnboardStop(
                 f"The {prompt.lower()} can only be typed at a hidden prompt.",
-                f"{self._ui.prefix}{self._ui.prog} onboard telegram in a terminal",
+                "Run `john onboard telegram` in a terminal.",
             )
         line = t(
             " " * (2 if self._current is not None else 0),
@@ -469,6 +608,26 @@ class RichConsole:
         """Leave the terminal clean: no live line, no spinner."""
         self._clear_live()
         self._stop_spinner()
+
+
+def _capital(text: str) -> str:
+    """A result starts with a capital letter unless it starts with an identifier (a model name, a
+    bot name): "Saved for ...", but "pa-qwen3.5-4b:8k is ready"."""
+    first = text.split(" ", 1)[0]
+    return text[:1].upper() + text[1:] if re.fullmatch(r"[a-z]+[,.;:]?", first) else text
+
+
+def _without_url(text: str) -> str:
+    """A loopback address says nothing to the owner; "Ollama is not reachable" does."""
+    return re.sub(r" at https?://\S+", "", text)
+
+
+def _kept(done: Sequence[str]) -> str:
+    """ "Settings, Checks and Your data are done and kept." """
+    names = list(dict.fromkeys(done))
+    if len(names) == 1:
+        return f"{names[0]} is done and kept."
+    return f"{', '.join(names[:-1])} and {names[-1]} are done and kept."
 
 
 def _sentence(text: str) -> str:

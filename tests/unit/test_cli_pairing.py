@@ -156,7 +156,8 @@ Pairing requests · private chats with @john_example_bot
   K7Q2M9  •••••4821  4 min ago   in 56 min
   AB3DE9  •••••1157  12 min ago  in 48 min
 
-Approve one only if it is your own account: john pairing approve K7Q2M9
+Approve only your own request: the one you sent a moment ago (see Asked).
+Newest one: john pairing approve K7Q2M9
 Requests you do not recognise expire on their own after 1 hour.
 """
 
@@ -220,10 +221,11 @@ def test_approve_asks_with_no_as_default_names_the_account_and_binds_on_yes() ->
     assert code == 0 and backend.approved == [(1234564821, False)]
     assert out == (
         "Bind •••••4821 as the owner of @john_example_bot?\n"
+        "Only say yes if you sent this request yourself, 4 min ago.\n"
         "✓ Paired. •••••4821 can now control John from Telegram.\n"
         "  → Send /status to @john_example_bot to try it.\n"
     )
-    assert prompts == ["Only say yes if that is your own Telegram account. [y/N]: "]
+    assert prompts == ["Approve it? [y/N]: "]
 
 
 @pytest.mark.parametrize("answer", ["", "n", "no", "maybe", " "])
@@ -284,7 +286,8 @@ def test_approving_the_account_that_is_already_paired_changes_nothing() -> None:
 def test_a_storage_failure_is_a_clean_error() -> None:
     backend = FakeBackend(two_requests(), fail=True)
     code, out, _ = approve(backend, "K7Q2M9", yes=True)
-    assert code == 1 and "John could not save the pairing." in out and "no secret store" not in out
+    assert code == 1 and "The pairing was not saved. John could not reach the secret store." in out
+    assert "→ john doctor checks it." in out and "no secret store" not in out
 
 
 def test_a_third_party_cannot_approve_by_knowing_the_code_from_text() -> None:

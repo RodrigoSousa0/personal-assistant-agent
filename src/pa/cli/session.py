@@ -162,6 +162,7 @@ class Session:
     ) -> None:
         self._s = services
         self._ui = ui
+        ui.in_session = True  # hints name slash commands (`/tasks`), not shell verbs
         self._input = input_fn
         self._interactive = interactive
         self._monotonic = monotonic
@@ -268,7 +269,7 @@ class Session:
             case "status":
                 self._status()
             case "tasks":
-                self._tasks()
+                self._tasks(show_all=argument.lower() == "all")
             case "why":
                 self._why(argument)
             case "inbox":
@@ -313,9 +314,13 @@ class Session:
         )
         screens.draw_status(ui, view)
 
-    def _tasks(self) -> None:
+    def _tasks(self, *, show_all: bool = False) -> None:
         view = build_tasks_view(
-            self._s.store, self._s.channel.ctx, self._s.clock.now(), minimal=self._s.minimal
+            self._s.store,
+            self._s.channel.ctx,
+            self._s.clock.now(),
+            minimal=self._s.minimal,
+            show_all=show_all,
         )
         screens.draw_tasks(self._ui, view)
 
@@ -459,7 +464,7 @@ class Session:
     def _send(self, name: str, text: str, subject: str, *, source_label: str | None = None) -> None:
         result: LocalResult = self._s.channel.run(text)
         reply = voice.reword_reply(
-            name, result.text, category=result.category, source_label=source_label
+            name, result.text, category=result.category, source_label=source_label, subject=subject
         )
         screens.draw_reply(self._ui, reply)
         self._cache.at = -1.0  # the lists changed

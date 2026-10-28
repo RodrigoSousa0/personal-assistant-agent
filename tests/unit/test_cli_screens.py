@@ -575,3 +575,44 @@ def test_reply_screen_shortens_ids_and_adds_the_fix() -> None:
         "✗ No task with that ID.\n"
         "  → /tasks lists yours.\n"
     )
+
+
+def test_logs_never_glue_the_area_to_the_marker_and_follow_lines_use_the_table_columns() -> None:
+    for width in (80, 60, 40):
+        out = draw_logs(LOG_ENTRIES, "plain80", 20) if width == 80 else None
+        ui, buffer = make_ui("plain80", width)
+        layout = screens.draw_logs(ui, build_logs_view(LOG_ENTRIES, 20))
+        body = buffer.getvalue()
+        for line in body.splitlines():
+            assert "action!" not in line and "action✓" not in line, line
+            assert len(line) <= width or "john logs" in line, line
+        assert out is None or out == LOGS_80
+    # `--follow` at 80: a new entry sits in the same columns as the rows above it.
+    ui, buffer = make_ui("plain80")
+    layout = screens.draw_logs(ui, build_logs_view(LOG_ENTRIES, 20), follow=True)
+    reference = next(ln for ln in buffer.getvalue().splitlines() if "act_5d19e0" in ln)
+    ui2, buffer2 = make_ui("plain80")
+    screens.log_follow_line(
+        ui2,
+        LogEntry(at(14, 40, 0), "action", Marker.DONE, "approved, ready to send", "act_5d19e0"),
+        layout,
+    )
+    follow = buffer2.getvalue().splitlines()[0]
+    assert follow.index("act_5d19e0") == reference.index("act_5d19e0")
+
+
+def test_a_wrapped_log_entry_keeps_the_phrase_column_at_40() -> None:
+    ui, buffer = make_ui("plain80", 40)
+    long = LogEntry(
+        at(14, 31, 50),
+        "run",
+        Marker.ATTENTION,
+        "Google Calendar is rate limited, retrying",
+        "job_8c1f2a",
+    )
+    screens.draw_logs(ui, build_logs_view([long], 20))
+    lines = buffer.getvalue().splitlines()
+    rows = [ln for ln in lines if ln.startswith("  14:31:50")]
+    assert rows and all(len(ln) <= 40 for ln in lines)
+    continuation = lines[lines.index(rows[0]) + 1]
+    assert continuation.startswith(" " * 22) and not continuation.startswith(" " * 23)

@@ -4,5 +4,6 @@ Pairing requests · private chats with @john_example_bot
   K7Q2M9  •••••4821  4 min ago   in 56 min
   AB3DE9  •••••1157  12 min ago  in 48 min
 
-Approve one only if it is your own account: john pairing approve K7Q2M9
+Approve only your own request: the one you sent a moment ago (see Asked).
+Newest one: john pairing approve K7Q2M9
 Requests you do not recognise expire on their own after 1 hour.

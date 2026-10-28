@@ -1,7 +1,6 @@
 John AI · personal mode · owner_demo
 
-✓ Healthy.
-  1 thing is waiting for you.
+✓ Healthy. 1 thing is waiting for you: john tasks
 
 Runtime
   ✓ John               running, last tick 12 s ago
@@ -16,6 +15,6 @@ Telegram
       paired with •••••4821, last poll 3 s ago
 Tasks
   ✓ Open               2
-  ! Proposed           1 waiting for your decision
+  ! Proposed tasks     1 waiting for your decision
       → john tasks
   ✓ Approvals          none waiting

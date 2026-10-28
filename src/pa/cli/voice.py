@@ -67,11 +67,34 @@ SOURCE_NAMES = {
     "google_calendar": "Google Calendar",
     "whatsapp": "WhatsApp",
     "telegram": "Telegram",
+    # Synthetic providers of the demo mode: the word "fixture" is internal.
+    "chat_fixture": "Demo chat",
+    "calendar_fixture": "Demo calendar",
+    "fake_mail": "Demo mail",
+    "mail_fixture": "Demo mail",
 }
 
 
 def source_name(provider: str) -> str:
-    return SOURCE_NAMES.get(provider) or provider.replace("_", " ").capitalize()
+    known = SOURCE_NAMES.get(provider)
+    if known:
+        return known
+    words = provider.replace("_", " ").replace("fixture", "demo").strip()
+    return words.capitalize() or "Source"
+
+
+def number_duplicates(names: list[str]) -> list[str]:
+    """Two `Demo chat` become `Demo chat 1` and `Demo chat 2`, so sources can be told apart."""
+    totals = {name: names.count(name) for name in names}
+    seen: dict[str, int] = {}
+    out: list[str] = []
+    for name in names:
+        if totals[name] == 1:
+            out.append(name)
+            continue
+        seen[name] = seen.get(name, 0) + 1
+        out.append(f"{name} {seen[name]}")
+    return out
 
 
 # Names the owner can type for `/pause` and `/resume` besides a connection ID.
@@ -99,6 +122,7 @@ class CommandSpec:
     mutating: bool = False
     optional_arg: bool = False
     detail: str = ""
+    short: str = ""  # a shorter summary for a compact screen
 
 
 GROUPS = ("What is happening", "Decide", "Teach and control", "This session")
@@ -109,6 +133,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "",
         "How John is doing: run state, model, sources",
         GROUPS[0],
+        short="Run state, model, sources",
         detail="Shows whether John is running, the model, each source, Telegram and your tasks.",
     ),
     CommandSpec(
@@ -116,7 +141,11 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "",
         "Your open tasks and the ones John proposes",
         GROUPS[0],
-        detail="Open tasks, soonest due first, then the tasks John proposes for you to decide.",
+        short="Open and proposed tasks",
+        detail=(
+            "Open tasks, soonest due first, then the tasks John proposes for you to decide. "
+            "/tasks all lists every task."
+        ),
     ),
     CommandSpec(
         "why",
@@ -124,6 +153,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "Why a task exists: evidence and next step",
         GROUPS[0],
         "task",
+        short="Why a task exists",
         detail="Shows the evidence behind a task, its next step and what it waits on.",
     ),
     CommandSpec(
@@ -158,6 +188,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[1],
         "approval",
         mutating=True,
+        short="Approve an action",
         detail=(
             "Shows the action and asks before approving. The code is one-use and valid for 10 "
             "minutes. If it is lost, /reissue gives a new one."
@@ -179,6 +210,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[1],
         "approval",
         mutating=True,
+        short="New approval code",
         detail="Makes a new one-use code for an action that still waits for your approval.",
     ),
     CommandSpec(
@@ -197,6 +229,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
         GROUPS[2],
         "source",
         mutating=True,
+        short="Stop reading a source",
         detail="John stops reading the source and drops its queued work.",
     ),
     CommandSpec(
@@ -280,7 +313,12 @@ _ID = r"[A-Za-z0-9_.-]+"
 
 
 def reword_reply(
-    command: str, text: str, *, category: str | None = None, source_label: str | None = None
+    command: str,
+    text: str,
+    *,
+    category: str | None = None,
+    source_label: str | None = None,
+    subject: str | None = None,
 ) -> Reply:
     """Rewrite what `OwnerCommandHandler` replied, or its typed refusal (`category`), for the
     session.
@@ -289,7 +327,7 @@ def reword_reply(
     friendly name of the connection a pause or resume named, resolved by the caller.
     """
     if category is not None:
-        return _reword_refusal(command, category, text, source_label)
+        return _reword_refusal(command, category, text, source_label, subject)
     patterns: tuple[tuple[str, Marker, str, str | None], ...] = (
         (
             rf"^Accepted (?P<id>{_ID}); it is now an open task\.$",
@@ -362,7 +400,11 @@ def command_argument_hint(source_label: str | None) -> str:
 
 
 def _reword_refusal(
-    command: str, category: str | None, message: str, source_label: str | None
+    command: str,
+    category: str | None,
+    message: str,
+    source_label: str | None,
+    subject: str | None = None,
 ) -> Reply:
     if category == "stale_revision":
         if "connection" in message:
@@ -397,7 +439,9 @@ def _reword_refusal(
         return Reply(
             Marker.FAILED,
             "That approval ran out of time (10 minutes).",
-            "`/reissue <approval>` gives a new code.",
+            f"`/reissue {subject}` gives a new code."
+            if subject
+            else "`/inbox` lists your approvals.",
             category,
         )
     if category == "invalid_input" and command in {"pause", "resume"}:

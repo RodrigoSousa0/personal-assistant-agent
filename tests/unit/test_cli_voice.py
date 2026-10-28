@@ -141,7 +141,7 @@ def test_connection_replies_use_the_friendly_source_name() -> None:
             "approval_expired",
             "the approval window has passed",
             "That approval ran out of time (10 minutes).",
-            "`/reissue <approval>` gives a new code.",
+            "`/inbox` lists your approvals.",
         ),
         (
             "pause",
@@ -354,3 +354,20 @@ def test_without_readline_nothing_happens() -> None:
     editing.after_line("/approve a")
     editing.stop()
     assert editing.available is False
+
+
+def test_a_refusal_names_the_real_approval_in_its_fix() -> None:
+    reply = voice.reword_reply("approve", "x", category="approval_expired", subject="act_5d19e0")
+    assert reply.fix == "`/reissue act_5d19e0` gives a new code."
+    assert "<" not in reply.fix  # no placeholder in any fix line
+
+
+def test_demo_providers_are_never_called_fixture_and_duplicates_are_numbered() -> None:
+    assert voice.source_name("chat_fixture") == "Demo chat"
+    assert voice.source_name("calendar_fixture") == "Demo calendar"
+    assert "fixture" not in voice.source_name("something_fixture").lower()
+    assert voice.number_duplicates(["Gmail", "Demo chat", "Demo chat"]) == [
+        "Gmail",
+        "Demo chat 1",
+        "Demo chat 2",
+    ]

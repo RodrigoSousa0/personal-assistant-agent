@@ -33,6 +33,7 @@ from rich.text import Text
 from pa.cli import screens
 from pa.cli.render import Column, Marker, Ui, fmt_ago, fmt_in, mask_id, t
 from pa.cli.theme import Role
+from pa.cli.voice import ERROR_COPY
 from pa.core.results import PaError
 
 __all__ = [
@@ -229,11 +230,9 @@ def pairing_list(
     ]
     ui.table([Column("Code"), Column("Telegram"), Column("Asked"), Column("Expires")], table)
     ui.blank()
-    ui.line(
-        ui.copy_line(
-            f"Approve one only if it is your own account: `john pairing approve {requests[0].code}`"
-        )
-    )
+    ui.para("Approve only your own request: the one you sent a moment ago (see Asked).")
+    lead = "Newest one:" if len(requests) > 1 else "To approve it:"
+    ui.line(ui.copy_line(f"{lead} `john pairing approve {requests[0].code}`"))
     ui.para("Requests you do not recognise expire on their own after 1 hour.", muted=True)
     return 0, rows
 
@@ -282,23 +281,22 @@ def pairing_approve(
             screens.draw_not_a_terminal(ui)
             return 1
         ui.line(t("Bind ", (masked, Role.ID), " as the owner of ", _bot(backend), "?"))
-        answer = ui.read_line(
-            read,
-            t("Only say yes if that is your own Telegram account. ", ("[y/N]", Role.MUTED), ": "),
-            tty=tty,
+        ui.para(
+            f"Only say yes if you sent this request yourself, {fmt_ago(request.asked_at, now)}."
         )
+        answer = ui.read_line(read, t("Approve it? ", ("[y/N]", Role.MUTED), ": "), tty=tty)
         if answer.strip().lower() not in {"y", "yes"}:
             ui.note(Marker.SKIPPED, "Nothing was paired.")
             return 1
     try:
         backend.approve(request, replace=replace, now=now)
     except PaError as exc:
-        ui.error(
-            "John could not save the pairing.",
-            None,
-            ui.fix_copy("`john doctor` checks the secret store."),
-            category=exc.category.value,
-        )
+        category = exc.category.value
+        if category == "source_unavailable":
+            what, do = "John could not reach the secret store.", "`john doctor` checks it."
+        else:
+            what, do = ERROR_COPY.get(category, ERROR_COPY["permission_denied"])
+        ui.error(f"The pairing was not saved. {what}", None, ui.fix_copy(do), category=category)
         return 1
     ui.note(Marker.DONE, "Paired. ", (masked, Role.ID), " can now control John from Telegram.")
     ui.fix(ui.fix_copy(f"Send `/status` to {_bot(backend).plain} to try it."), indent=2)
