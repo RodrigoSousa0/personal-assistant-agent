@@ -24,6 +24,16 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import event_from_row, from_text, to_text
 
+# Events the application stores about what a site showed (D5.6f): a staged search and read. They
+# are observed web data: never the owner's words, never support for a fact, an alias or an
+# obligation, and never a search hit; only the preparation that pinned them reads them.
+OBSERVED_PROVIDER_PREFIX = "pa_research:"
+OBSERVED_LABEL = "observed web data"
+
+
+def is_observed(provider_id: str) -> bool:
+    return provider_id.startswith(OBSERVED_PROVIDER_PREFIX)
+
 
 def require_owner_channel(ctx: TrustedContext) -> None:
     if ctx.channel in (TrustedChannel.CLI, TrustedChannel.OWNER_CHAT):
@@ -56,11 +66,16 @@ def validate_evidence(
     *,
     publishing: bool = True,
     connection_ids: tuple[ConnectionId, ...] | None = None,
+    observed_ok: bool = False,
 ) -> tuple[SourceEvent, bool]:
     """Return the retained event and freshness; failures never include source content.
 
     Historical reads may retain paused/old-generation evidence as uncertain. Revoked and
     forgotten connections cannot hydrate a payload even for historical queries.
+
+    Observed web data (`pa_research:`) is refused unless the caller says `observed_ok`: only the
+    specialist run and the preparation that pins it do. A fact, an alias or an obligation can
+    never rest on it.
     """
     if connection_ids is not None:
         # Context reads must reject unavailable/unbounded support before it crosses into
@@ -108,6 +123,10 @@ def validate_evidence(
     ).fetchone()
     if row is None or row["retention"] != RetentionState.RETAINED.value or row["body"] is None:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "evidence is not retained for this owner")
+    if not observed_ok and is_observed(row["provider_id"]):
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "observed web data is not the owner's evidence"
+        )
     if (
         row["revision"] != ref.revision
         or row["provider_id"] != ref.provider_id

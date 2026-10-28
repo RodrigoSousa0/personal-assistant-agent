@@ -14,6 +14,7 @@ from pa.core.canonical import canonical_json
 from pa.core.models import ContextSelection, ScheduleRepairResult
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.calendar_projection import BusyReport
+from pa.memory.evidence import OBSERVED_LABEL, is_observed
 
 SERVER_NAME = "pa-context-v1"
 DESCRIPTIONS = {
@@ -64,6 +65,7 @@ def specialist_payload(
     flagged = source_flags or {}
     sources = [
         {"id": e.evidence.source_event_id, "text": e.text}
+        | ({"origin": OBSERVED_LABEL} if is_observed(e.evidence.provider_id) else {})
         | (
             {"flags": list(flagged[e.evidence.source_event_id])}
             if e.evidence.source_event_id in flagged

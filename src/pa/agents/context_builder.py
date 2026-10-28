@@ -311,7 +311,7 @@ class ContextBuilder:
                     raise PaError(
                         ErrorCategory.SOURCE_UNAVAILABLE, "selected evidence is unavailable"
                     )
-                event, _ = validate_evidence(conn, ctx, excerpt.evidence)
+                event, _ = validate_evidence(conn, ctx, excerpt.evidence, observed_ok=True)
                 body = conn.execute(
                     "SELECT body FROM source_bodies WHERE owner_id=? AND content_hash=?",
                     (ctx.owner_id, event.content_hash),

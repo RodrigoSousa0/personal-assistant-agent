@@ -64,6 +64,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
 from pa.db.store import Store
+from pa.memory.evidence import OBSERVED_PROVIDER_PREFIX
 from pa.memory.stopwords import fold
 from pa.obligations.service import is_owner_authored
 from pa.workflows.interpreter import WorkflowInterpreter
@@ -100,7 +101,7 @@ FLIGHT_TITLE_PREFIX = "Find flights to "
 MAX_STAGED_OFFERS = 5  # what the specialist's prompt can carry beside the rest of its context
 MAX_SHOWN_OFFERS = 3  # what the one notice lists
 _MIN_YEAR, _MAX_YEAR = 1970, 2200  # range-check an untrusted date before any arithmetic on it
-_RESEARCH_PROVIDER = "pa_research:"
+_RESEARCH_PROVIDER = OBSERVED_PROVIDER_PREFIX
 # Why a read ended without options: fixed text, never page text (it reaches `/why`).
 NO_WORKFLOW = "No approved flight workflow could read options; none was searched."
 NEEDS_APPROVAL = "A new flight workflow needs your approval before options can be read."
@@ -224,7 +225,6 @@ def _event(
         event_kind=EventKind.MESSAGE,
         provider_principal=principal,
         resource_id=resource,
-        author_handle=principal,
         anchor=TemporalAnchor(
             precision=TemporalPrecision.INSTANT,
             provenance=AnchorProvenance.CONVENTION,

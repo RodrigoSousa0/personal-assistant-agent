@@ -98,6 +98,7 @@ from pa.memory.dense import (
     generation_id_for,
     order_by_score,
 )
+from pa.memory.evidence import OBSERVED_LABEL, OBSERVED_PROVIDER_PREFIX, is_observed
 from pa.memory.fusion import Fused, rrf
 from pa.memory.ingest_scan import ScanFlag, overlong_line_spans, scan_text
 from pa.memory.retrieval import (
@@ -439,6 +440,8 @@ def _chat_label(event: SourceEvent) -> str:
 def _role(event: SourceEvent) -> AuthorRole:
     """From trusted fields only: the adapter's `from_me` column, then the author handle against
     the connection's principal. Text never decides it."""
+    if is_observed(event.provider_id):
+        return AuthorRole.UNKNOWN  # what a page showed is never the owner's
     if event.from_me:
         return AuthorRole.OWNER
     if event.author_handle is None:
@@ -502,6 +505,8 @@ def _personal_drafts(row: sqlite3.Row) -> list[_Draft]:
         extra = scan_text(subject)
     elif event.event_kind is EventKind.CALENDAR_CHANGE:
         kind, structure = "calendar", Structure.MESSAGE
+    elif is_observed(event.provider_id):
+        kind, structure = OBSERVED_LABEL, Structure.MESSAGE
     else:
         kind, structure = provider, Structure.MESSAGE
         label = _chat_label(event)
@@ -963,7 +968,7 @@ class ChunkIndex:
         if _is_personal_only(query):
             every_term = content_words(every_term)
         terms = every_term[:MAX_QUERY_TERMS]
-        scope, params = _scope_sql(ctx, query)
+        scope, params = _scope_sql(ctx, query, pinned=tuple(exact_ids))
         reasons: set[DegradedReason] = set()
         if len(every_term) > MAX_QUERY_TERMS:
             reasons.add(DegradedReason.LEXICAL_QUERY_TRUNCATED)
@@ -1075,6 +1080,8 @@ def _diversify(
 
 
 def _kind_of(row: sqlite3.Row) -> str:
+    if is_observed(row["provider_id"]):
+        return OBSERVED_LABEL
     if row["event_kind"] == EventKind.EMAIL.value:
         return "email"
     if row["event_kind"] == EventKind.CALENDAR_CHANGE.value:
@@ -1082,7 +1089,9 @@ def _kind_of(row: sqlite3.Row) -> str:
     return clean_field(row["provider"], cap=32) or "unknown"
 
 
-def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
+def _scope_sql(
+    ctx: TrustedContext, query: ChunkQuery, *, pinned: Collection[str] = ()
+) -> tuple[str, list[Any]]:
     """The WHERE clause every statement of one search shares, so the counts, the document
     frequencies and the candidates all describe the same owner-scoped set.
 
@@ -1091,7 +1100,11 @@ def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
     can answer them as a range (D4.14b). They say what the event-level checks inside the personal
     group already say: a personal chunk's `created_at` is its event's `observed_at`
     (`_store_source`), and every other corpus used `created_at` for the cutoff before. The group
-    keeps its own `observed_at` checks."""
+    keeps its own `observed_at` checks.
+
+    Observed web data (`pa_research:`) is in no search: only an event the caller names in
+    `pinned` (the specialist's own exact IDs) is in scope, so a personal search, the ask step
+    and the neighbours never return what a page showed."""
     cutoff = to_text(query.cutoff)
     clauses = ["c.owner_id=?", f"c.corpus IN ({_in(query.corpora)})"]
     params: list[Any] = [ctx.owner_id, *(corpus.value for corpus in query.corpora)]
@@ -1119,6 +1132,12 @@ def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
         "e.observed_at<=?",
     ]
     params.extend([OWNER_COMMAND_PROVIDER_PREFIX + "*", cutoff])
+    if pinned:
+        personal.append(f"(e.provider_id NOT GLOB ? OR e.event_id IN ({_in(tuple(pinned))}))")
+        params.extend([OBSERVED_PROVIDER_PREFIX + "*", *pinned])
+    else:
+        personal.append("e.provider_id NOT GLOB ?")
+        params.append(OBSERVED_PROVIDER_PREFIX + "*")
     if query.since is not None:
         personal.append("e.observed_at>=?")
         params.append(to_text(query.since))

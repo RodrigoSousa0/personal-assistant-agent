@@ -700,7 +700,9 @@ class NextStepService:
             )
         with self.store.db.reader() as conn:
             for ref in unique:
-                validate_evidence(conn, ctx, ref, connection_ids=h.context.connection_ids)
+                validate_evidence(
+                    conn, ctx, ref, connection_ids=h.context.connection_ids, observed_ok=True
+                )
                 if ref.observed_at > h.context.cutoff:
                     raise PaError(ErrorCategory.INVALID_INPUT, "specialist source exceeds cutoff")
         return unique, pins, repair, preference_not_met

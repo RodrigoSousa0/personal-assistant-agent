@@ -37,6 +37,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import event_from_row, to_text
 from pa.db.store import Store
+from pa.memory.evidence import OBSERVED_PROVIDER_PREFIX
 from pa.memory.flags import event_flags
 from pa.memory.ingest_scan import ScanFlag
 from pa.memory.stopwords import content_words
@@ -138,6 +139,11 @@ def _scope(
         # Owner command text is evidence for its own fact only, never a search hit.
         clauses.append("e.provider_id NOT GLOB ?")
         params.append(OWNER_COMMAND_PROVIDER_PREFIX + "*")
+        if event_ids is None:
+            # What a page showed (`pa_research:`) is in no search; the specialist reads it
+            # only by exact ID, which passes `event_ids`.
+            clauses.append("e.provider_id NOT GLOB ?")
+            params.append(OBSERVED_PROVIDER_PREFIX + "*")
     if since is not None:
         clauses.append("e.observed_at>=?")
         params.append(to_text(since))
