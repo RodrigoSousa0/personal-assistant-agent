@@ -246,11 +246,12 @@ async def test_a_read_page_is_judged_against_the_read_navigation_bound(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read goto's bound is the module constant (so hosted CI can widen it), not a literal:
-    the same 2.5 s answer passes under a 5 s bound and fails typed under a 1 s bound."""
+    the same 2.5 s answer passes under a 15 s bound and fails typed under a 1 s bound. The wide
+    bound leaves room for a cold Edge on a loaded Windows runner (5 s was not enough there)."""
     from pa.browser import driver
 
     _late_first_page(monkeypatch, 2.5)
-    monkeypatch.setattr(driver, "_READ_GOTO_TIMEOUT_MS", 5000)
+    monkeypatch.setattr(driver, "_READ_GOTO_TIMEOUT_MS", 15000)
     async with FixtureBrowser(tmp_path / "ok", VirtualClock(T0)) as browser:
         slow = await browser.search_flights(search())
     assert slow.stop is BrowserStop.COMPLETED, describe_read(slow)

@@ -439,11 +439,11 @@ async def test_greetings_and_small_talk_use_no_model_and_no_typing(
         (hello,) = await say_and_wait(world, "hello")
         (ola,) = await say_and_wait(world, "olá")
         (thanks,) = await say_and_wait(world, "thanks")
-        (hint,) = await say_and_wait(world, "remind me to call Ana tomorrow")
+        (hint,) = await say_and_wait(world, "approve act_123 please")
 
     assert hello == HELP_TEXT and ola == HELP_TEXT  # the D3.17 help text
     assert thanks == "You're welcome."
-    assert "/tasks" in hint and "can't do that from chat yet" in hint
+    assert "I cannot approve for you" in hint and "/approve" in hint
     assert models.calls == []
     assert world.fake.actions == []  # nothing was queued, so nothing was "typing"
     assert turns(world) == []  # and nothing was stored

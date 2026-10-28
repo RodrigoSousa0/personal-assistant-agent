@@ -75,14 +75,16 @@ from pa.agents.ask import (
     render_reply,
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
+from pa.agents.intent import IntentLabel, classify_intent, needs_intent
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
+from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.telegram import TelegramApiError
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
-from pa.core.ids import ActionId, ConnectionId, EpisodeId, OwnerId, new_id
+from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
 from pa.core.models import (
     CapabilityId,
     ConnectionState,
@@ -179,9 +181,11 @@ INDEX_IDLE_S = 30.0  # the index pass when nothing was indexed or embedded the l
 INDEX_BATCHES = 4  # chunking batches (up to MAX_INDEX_BATCH events each) in one pass
 INDEX_HEALTH = "index_missing_personal"
 TRIAGE_LEASE = timedelta(minutes=3)
+_WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is open at most this
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
+IDLE_CAP_S = 60.0  # a model-work step that finds nothing backs off to this, never beyond
 ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = STALE_QUESTION_AFTER  # an older question gets no late answer
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
@@ -504,6 +508,26 @@ class _SyncTask:
     resumes: int = 0  # staging slices in a row
 
 
+class _IdleBackoff:
+    """The sleep of a polling step that found nothing: the configured period right after work,
+    then doubling to `IDLE_CAP_S`. A step that is woken by in-process events (a sync that
+    published) does not need a fast poll for them, and an idle `pa run` should not open a
+    database connection every few seconds for days."""
+
+    def __init__(self) -> None:
+        self._idle_passes = 0
+
+    def busy(self) -> None:
+        self._idle_passes = 0
+
+    def idle(self, base: float, *, hold: bool = False) -> float:
+        """The next sleep. `hold` keeps the configured period (work is known to be due soon)."""
+        self._idle_passes += 1
+        if hold:
+            return base
+        return min(max(base, IDLE_CAP_S), base * 2 ** min(self._idle_passes - 1, 16))
+
+
 def _need[T](value: T | None) -> T:
     """A component the start-up order guarantees; None here is a programming error."""
     if value is None:
@@ -533,6 +557,10 @@ class _Composed:
     text: str
     cited: tuple[str, ...]
     plan: dict[str, object]
+    # What is sent when it differs from what the conversation keeps: an approval request carries
+    # a one-use nonce. It travels in the notify_owner payload (outbox.py redacts it once settled)
+    # and in `_undelivered` until delivered; never in the log, plan, cited set or model context.
+    send_text: str | None = None
 
 
 def _dedupe(refs: Sequence[str]) -> tuple[str, ...]:
@@ -611,7 +639,16 @@ class Supervisor:
         self._prepare: PrepareDeps | None = None
         self._prepare_state = PrepareState()
         self._prepare_failures = 0
+        self._triage_idle = _IdleBackoff()
+        self._prepare_idle = _IdleBackoff()
+        self._triage_wake = anyio.Event()
+        self._prepare_wake = anyio.Event()
+        # Until this instant a quiet triage pass keeps its configured period: a window admitted
+        # (or left open by an earlier run) closes on its own clock and the pass that closes it
+        # must not be late. Set in `_start` and after each admission.
+        self._window_hold_until: datetime | None = None
         self._ask: AskDeps | None = None
+        self._nl: NlActions | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
@@ -679,6 +716,7 @@ class Supervisor:
             retractions_reapplied=len(retractions),
         )
         self._runner = SyncRunner(store.sync, store.jobs, rng=self._parts.rng)
+        self._window_hold_until = now + _WINDOW_HOLD
         if self._parts.triage is not None:
             self._triage = self._parts.triage(store)
         if self._parts.index is not None:
@@ -960,6 +998,7 @@ class Supervisor:
         if receipt is not None:
             task.resumes = 0
             task.not_before = now + interval
+            self.wake_model_work()  # new events: triage looks now, not at its next idle look
         elif self._batch_open(connection_id, fingerprint) and task.resumes < RESUME_STREAK_LIMIT:
             # Progress: the slice ended with pages left. Resume soon, but not without bound.
             task.resumes += 1
@@ -1022,6 +1061,8 @@ class Supervisor:
         deps = _need(self._triage)
         store, ctx = self.store, self._ctx
         idle = float(self._settings.run_triage_idle_s)
+        # A fresh event before the look, so events published after the look still wake the wait.
+        wake = self._triage_wake = anyio.Event()
         await self._owner_first()
         with self._work():
             now = self._clock.now()
@@ -1031,6 +1072,8 @@ class Supervisor:
             admitted = windows.process_event_jobs(
                 ctx, store.jobs, EVENT_WORKER, now, TRIAGE_LEASE, WindowLimits()
             )
+            if admitted:
+                self._window_hold_until = now + _WINDOW_HOLD
             windows.close_due_windows(ctx, now, WindowLimits())
             # One job at a time: this call is the only triage caller and drains serially, and
             # it takes the model lock so a preparation never runs beside it.
@@ -1051,7 +1094,14 @@ class Supervisor:
             self.health.clear("owner_alias")
         else:
             self.health.note("owner_alias", remark)
-        return 0.0 if (created or admitted or done) else idle
+        if created or admitted or done:
+            self._triage_idle.busy()
+            if done:
+                self._prepare_wake.set()  # a triaged window may have made or changed a task
+            return 0.0
+        hold = self._window_hold_until is not None and self._clock.now() < self._window_hold_until
+        await self._wait_for(wake, self._triage_idle.idle(idle, hold=hold))
+        return 0.0
 
     # --- preparation ------------------------------------------------------------------------
 
@@ -1065,6 +1115,7 @@ class Supervisor:
         deps = _need(self._prepare)
         channel = _need(self._channel)
         idle = float(self._settings.run_triage_idle_s)
+        wake = self._prepare_wake = anyio.Event()
         await self._owner_first()
         with self._work():
             # Only the model run holds the lock; the notice and proposals run after it.
@@ -1091,7 +1142,13 @@ class Supervisor:
             self.health.ok("prepare")
         # A pass whose notice could not be delivered is retried on the idle schedule, so a
         # silent channel cannot make this a hot loop.
-        return 0.0 if report.worked and not report.notices_failed else idle
+        if report.worked and not report.notices_failed:
+            self._prepare_idle.busy()
+            return 0.0
+        # Nothing to prepare: wait for triage to say a task changed, with the backed-off look as
+        # the fallback (a retry that comes due on its own clock, another process's write).
+        await self._wait_for(wake, self._prepare_idle.idle(idle))
+        return 0.0
 
     # --- the owner's questions (D4.11) ------------------------------------------------------
 
@@ -1123,13 +1180,22 @@ class Supervisor:
         updates)."""
         self._ask_wake.set()
 
+    def wake_model_work(self) -> None:
+        """Events were published or an obligation changed: triage and preparation look now
+        instead of at their next idle look. Call it from the event loop's thread."""
+        self._triage_wake.set()
+        self._prepare_wake.set()
+
     async def _wait_for_question(self, wake: anyio.Event) -> None:
-        """Idle until woken or until the fallback period passes (on the injected sleep, so tests
-        keep virtual time)."""
+        await self._wait_for(wake, ASK_IDLE_S)
+
+    async def _wait_for(self, wake: anyio.Event, seconds: float) -> None:
+        """Idle until woken or until `seconds` pass (on the injected sleep, so tests keep
+        virtual time)."""
         async with anyio.create_task_group() as tg:
 
             async def timer() -> None:
-                await self._sleep(ASK_IDLE_S)
+                await self._sleep(seconds)
                 tg.cancel_scope.cancel()
 
             async def woken() -> None:
@@ -1204,7 +1270,7 @@ class Supervisor:
             # and nothing is sent.
             await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
             return
-        await self._deliver(channel, turn.provider_message_id or "", final.text)
+        await self._deliver(channel, turn.provider_message_id or "", final.send_text or final.text)
 
     async def _deliver(self, channel: OwnerChannelPort, message_id: str, text: str) -> None:
         outcome = await self._parts.blocking(
@@ -1225,6 +1291,11 @@ class Supervisor:
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
+        elif outcome is None:
+            # Nothing was sent from here (inactive control connection, a held or already settled
+            # action, a refused proposal). Not a success: a lost approval line must show in
+            # /status. It is not retried; the owner can ask again.
+            self.health.fail("ask_delivery", "an answer was not sent")
         else:
             self._undelivered.pop(message_id, None)
             self.health.clear("ask_delivery")
@@ -1254,6 +1325,11 @@ class Supervisor:
         language = detect_language(turn.text)
         episode = EpisodeBudget(episode_id=EpisodeId(new_id("episode")))
         async with self.model_lock:
+            # A request to do something ("remind me to ...", "accept that task", "move my 3pm") is
+            # classified first (D4.12); a question, or no usable classification, goes on to ask.
+            acted, episode = await self._plain_action(deps, turn, episode)
+            if acted is not None:
+                return acted
             # What the owner says about themself is kept first, so the answer to a mixed message
             # ("my dentist is Dr Silva, when is my appointment?") already knows it.
             noted = False
@@ -1291,6 +1367,65 @@ class Supervisor:
             _dedupe(reply.cited_refs),
             _plan(reply),
         )
+
+    async def _plain_action(
+        self, deps: AskDeps, turn: Turn, episode: EpisodeBudget
+    ) -> tuple[_Composed | None, EpisodeBudget]:
+        """Do what the owner's own message asked, or say what is missing (D4.12).
+
+        Only a stored question of the paired owner gets here (the loop stores nothing else), and
+        a message without an action word is never classified. The classifier sees the one
+        message, nothing else; code resolves the targets and the times. Returns None for a
+        question, or when the model gave no usable answer: the message then goes to `ask`."""
+        if not needs_intent(turn.text):
+            return None, episode
+        actions = self._nl_actions(deps)
+        if actions is None:
+            return None, episode
+        result = await classify_intent(deps.model, self._clock, turn.text, episode=episode)
+        episode = result.episode or episode
+        plan: dict[str, object] = {"model_calls": episode.calls_used}
+        if result.intent is None:
+            if result.clarify is None:
+                return None, episode
+            reply = actions.clarify(result.clarify, turn.text)
+        elif result.intent.label is IntentLabel.QUESTION:
+            return None, episode
+        else:
+            intent = result.intent
+            recent = await self._parts.blocking(lambda: self._ask_ctx_recent(deps, turn))
+            reply = await self._parts.blocking(
+                lambda: actions.execute(self._ask_ctx, turn, intent, recent)
+            )
+        plan["outcome"] = reply.outcome
+        return _Composed(reply.log_text or reply.text, reply.cited, plan, reply.text), episode
+
+    def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
+        return deps.log.recent(
+            self._ask_ctx, turn.session_id, ASK_RECENT_TURNS, before_seq=turn.seq
+        )
+
+    def _nl_actions(self, deps: AskDeps) -> NlActions | None:
+        """The plain-language actions for the paired control chat, built once from the channel's
+        trusted configuration (never from a message). None while there is no owner channel."""
+        channel = self._channel
+        if channel is None:
+            return None
+        if self._nl is None:
+            from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
+
+            adapter = channel.adapter
+            entity = find_owner_entity(self.store, self._ask_ctx)
+            self._nl = NlActions(
+                self.store,
+                self._clock,
+                owner_id=self._ask_ctx.owner_id,
+                control_connection_id=ConnectionId(adapter.connection_id),
+                control_chat_id=adapter.chat_id,
+                owner_entity=entity if entity is not None else EntityId("no_owner_entity_yet"),
+                minimal=deps.minimal_replies,
+            )
+        return self._nl
 
     def _record_facts(self, deps: AskDeps, turn: Turn, facts: Sequence[OwnerFact]) -> bool:
         if turn.event_id is None:
@@ -1458,6 +1593,7 @@ class Supervisor:
                 polled = await self._parts.blocking(lambda: channel.poll_once(timeout))
             if polled:
                 self.wake_ask()  # a question may have been stored by this batch
+                self.wake_model_work()  # a command (/accept, an edit) may have changed a task
         except PaError as exc:  # a TelegramApiError, or the wrong-bot check in `prepare`
             if exc.category is ErrorCategory.PERMISSION_DENIED:
                 # A rejected token or the wrong bot never recovers by retrying; the rest of

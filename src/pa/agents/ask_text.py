@@ -248,6 +248,18 @@ def action_hint(text: str) -> str | None:
     return None
 
 
+_APPROVAL_HINT = 2  # the entry of `_ACTION_HINTS` for approve and deny
+
+
+def approval_hint(text: str) -> str | None:
+    """The fixed refusal for "approve that" or "deny it" in plain words (D4.12): an approval is
+    the exact `/approve` line and nothing the owner types around it, so no model reads it."""
+    pattern, english, portuguese = _ACTION_HINTS[_APPROVAL_HINT]
+    if pattern.match(fold(text)):
+        return portuguese if detect_language(text) == "pt" else english
+    return None
+
+
 # --- fixed replies ------------------------------------------------------------------------------
 
 _FIXED: dict[str, tuple[str, str]] = {
