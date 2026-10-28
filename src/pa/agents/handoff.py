@@ -10,8 +10,8 @@ evaluation runner build theirs by hand; `pa run` needs the same thing from the s
 - the tool scope is `current_context` plus the read-only `calendar_busy` (D3.15, bound to the
   owner by the runtime). Personal mode admits no browser site, so there is no browser
   observation and no flight constraint source;
-- the request key names the obligation and its revision, so one revision is one request and a
-  linked correction is a different one.
+- the request key names the obligation, its revision and the attempt, so one revision is one
+  request per attempt and a linked correction is a different one.
 
 `calendar_move_planner` is the one production effect planner: it reads only the code-computed
 `ScheduleRepairResult` of a publication (never the model's prose) and proposes a calendar move
@@ -59,6 +59,7 @@ __all__ = [
     "calendar_move_planner",
     "fact_queries",
     "request_key",
+    "request_key_prefix",
 ]
 
 # The tool scope of a personal-mode handoff: the pinned context and the owner's busy time.
@@ -66,9 +67,16 @@ PERSONAL_TOOLS = ("current_context", "calendar_busy")
 _MAX_TRIGGER_EVENTS = 20  # `TriggerIds`, and the specialist's own source-job check
 
 
-def request_key(obligation: Obligation) -> str:
-    """One request per obligation revision: the key the specialist's replay rules are built on."""
-    return f"prep-{obligation.obligation_id}-r{obligation.revision}"[:100]
+def request_key(obligation: Obligation, attempt: int = 1) -> str:
+    """One request per obligation revision and attempt: the key the specialist's replay rules are
+    built on. An attempt is only consumed when the context moved under a run (`stale_revision`),
+    so an unchanged context is never asked twice. The attempt suffix is never truncated."""
+    return f"prep-{obligation.obligation_id}-r{obligation.revision}"[:90] + f"-a{attempt}"
+
+
+def request_key_prefix(obligation: Obligation) -> str:
+    """What every attempt key of this obligation revision starts with."""
+    return request_key(obligation, 0)[:-1]
 
 
 def fact_queries(
@@ -109,7 +117,9 @@ class HandoffBuilder:
         self._clock = clock
         self._condition = condition
 
-    def build(self, ctx: TrustedContext, obligation: Obligation) -> SpecialistHandoff | None:
+    def build(
+        self, ctx: TrustedContext, obligation: Obligation, attempt: int = 1
+    ) -> SpecialistHandoff | None:
         """The handoff for this obligation, or None when the store lacks what the specialist
         needs (no source window, no triage job, a paused source). None means "not now": nothing
         is guessed and no model is asked. Another owner's obligation is refused outright."""
@@ -156,7 +166,7 @@ class HandoffBuilder:
         now = self._clock.now()
         try:
             return SpecialistHandoff(
-                request_key=request_key(obligation),
+                request_key=request_key(obligation, attempt),
                 owner_id=owner,
                 job_id=JobId(job["job_id"]),
                 obligation_id=obligation.obligation_id,

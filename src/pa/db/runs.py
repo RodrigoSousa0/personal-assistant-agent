@@ -25,6 +25,11 @@ def episode_id_for_job(job_id: JobId) -> EpisodeId:
     return EpisodeId("episode_" + stable_key("triage_episode", job_id)[7:39])
 
 
+def episode_id_for_key(key: str) -> EpisodeId:
+    """The episode of one keyed attempt (D6.7): its budget is its own, not its source job's."""
+    return EpisodeId("episode_" + stable_key("keyed_episode", key)[7:39])
+
+
 def _budget(row: sqlite3.Row) -> EpisodeBudget:
     return EpisodeBudget(
         episode_id=EpisodeId(row["episode_id"]),
@@ -75,6 +80,29 @@ class EpisodeRepository:
                 "UPDATE jobs SET episode_id = ? WHERE owner_id = ? AND job_id = ?",
                 (episode_id, ctx.owner_id, job_id),
             )
+            return _budget(row)
+
+    def get_or_create_keyed(self, ctx: TrustedContext, key: str, now: datetime) -> EpisodeBudget:
+        """The episode for one request key, created on first use with the standard budget.
+
+        A preparation attempt must not share the triage job's episode: a window with two
+        obligations would otherwise exhaust one 8-call budget between them. No job row is
+        touched; the episode belongs to the owner and is found again by the same key."""
+        episode_id = episode_id_for_key(key)
+        with self._db.writer.transaction() as conn:
+            conn.execute(
+                "INSERT INTO episodes (episode_id, owner_id, max_calls, max_active_ms,"
+                " max_repairs, calls_used, active_ms_used, repairs_used, cancelled,"
+                " created_at, updated_at)"
+                " VALUES (?, ?, 8, 120000, 2, 0, 0, 0, 0, ?, ?) ON CONFLICT DO NOTHING",
+                (episode_id, ctx.owner_id, to_text(now), to_text(now)),
+            )
+            row = conn.execute(
+                "SELECT * FROM episodes WHERE owner_id = ? AND episode_id = ?",
+                (ctx.owner_id, episode_id),
+            ).fetchone()
+            if row is None:
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "episode belongs to another owner")
             return _budget(row)
 
     @staticmethod

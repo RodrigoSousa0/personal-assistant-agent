@@ -503,8 +503,9 @@ class Supervisor:
         self._prepare_state = PrepareState()
         self._prepare_failures = 0
         self._settled_effects: set[str] = set()
-        # One local model, one GPU job at a time: triage and preparation take turns.
-        self._model_lock = anyio.Lock()
+        # One local model, one GPU job at a time: triage and preparation take turns. Public so
+        # any later model step (the D4.11 ask step) takes the same `Supervisor.model_lock`.
+        self.model_lock = anyio.Lock()
         self._channel: OwnerChannelPort | None = None
         self._sync_tasks: set[ConnectionId] = set()
         # Health and log labels: `provider:<ordinal>`, never the connection ID (for the Telegram
@@ -905,7 +906,7 @@ class Supervisor:
             windows.close_due_windows(ctx, now, WindowLimits())
             # One job at a time: this call is the only triage caller and drains serially, and
             # it takes the model lock so a preparation never runs beside it.
-            async with self._model_lock:
+            async with self.model_lock:
                 done = await process_triage_jobs(
                     ctx,
                     store,
@@ -937,10 +938,17 @@ class Supervisor:
         channel = _need(self._channel)
         idle = float(self._settings.run_triage_idle_s)
         with self._work():
-            async with self._model_lock:
-                report = await prepare_next(
-                    self._ctx, self.store, deps, channel.adapter, self._clock, self._prepare_state
-                )
+            # Only the model run holds the lock; the notice and proposals run after it.
+            report = await prepare_next(
+                self._ctx,
+                self.store,
+                deps,
+                channel.adapter,
+                self._clock,
+                self._prepare_state,
+                blocking=self._parts.blocking,
+                model_lock=self.model_lock,
+            )
         if report.failed:
             # Terminal for that revision and recorded as a typed run; shown, not retried.
             self._prepare_failures += report.failed

@@ -1217,14 +1217,21 @@ B slice" are superseded by this one.
   trusted owner that has no preparation and no recorded failed attempt, builds the specialist
   handoff from the store (`pa.agents.handoff.HandoffBuilder`: the obligation's own source window
   and connection, tools `current_context` and `calendar_busy`, no browser, condition B1), runs
-  `NextStepService.prepare` under the episode budget (8 calls, 120 s, shared with the triage job
-  of that window) and takes the same model lock as triage, so one model job runs at a time.
-- **Never twice.** The request key is `prep-<obligation>-r<revision>`. A completed key is replayed
-  from its stored output; a crash or a shutdown in the middle of a call leaves a claim that
+  `NextStepService.prepare` under an episode of its own (8 calls, 120 s, keyed by the attempt's
+  request key, not the triage job's) and takes the same model lock as triage
+  (`Supervisor.model_lock`, an `anyio.Lock`; a later model step takes the same one), so one model
+  job runs at a time. Only the model run holds the lock: the proposals and the notice run
+  afterwards in a worker thread.
+- **Never twice.** The request key is `prep-<obligation>-r<revision>-a<attempt>`. A completed
+  preparation is read straight from storage and finished (proposals, notice) with no new handoff
+  and no model call; a crash or a shutdown in the middle of a call leaves a claim that
   start-up recovery invalidates, and the next pass records `budget_exhausted` without calling the
   model (the triage rule). Every attempt is a row in `runs` with `prompt_version = prepare-v1`;
   a failure carries `failure_stage = prepare:<obligation>:<revision>`, which ends preparation of
-  that revision. Health shows `prepare: N preparation(s) ended in a typed failure since start`.
+  that revision. The one exception is `stale_revision` (the owner's context moved during the
+  call, for example a sync insert): that attempt is recorded with
+  `failure_stage = prepare-retry:<obligation>:<revision>:<n>` and the next tick prepares attempt
+  n+1 from a fresh handoff; the third stale attempt is terminal. Health shows `prepare: N preparation(s) ended in a typed failure since start`.
   To look: `SELECT status, failure_category, failure_stage FROM runs WHERE prompt_version =
   'prepare-v1'`.
 - **The notice.** One `notify_owner` (template `prepared`, intent `prepared:<id>:<revision>`) to the
@@ -1236,6 +1243,15 @@ B slice" are superseded by this one.
   adapter; the outbox pass sends an approved action once, skips it when its obligation was
   cancelled, closed or revised since, and closes the obligation only on the verified receipt.
   Personal mode configures no planner and no adapter: nothing is proposed.
-- **Known limits.** A fact correction after preparation does not prepare the same revision again.
-  A preparation shares its triage job's episode, so a second revision of an obligation whose
-  newest window is the same job can end `budget_exhausted`; a new message gives a new window.
+- **Known limits.**
+  - A fact correction after preparation does not prepare the same revision again.
+  - Personal mode wires no planner and no effect adapter yet. Before one is wired, bind
+    `repair.calendar_id` to the calendars of the connection the effect is sent on.
+  - A lost approval-request notice after a proposal is not retried; the proposal expires safely.
+  - `ModelAPIError` (the local model is down) is terminal for that revision, and so is a graceful
+    shutdown in the middle of a call.
+  - There is no hourly cap on prepared and approval notices.
+  - The embedding and index pass does not take the model lock.
+  - A crash between the specialist's completed write and the `runs` row leaves no run record.
+  - An obligation the builder cannot serve (no window, paused source) is looked at again every
+    five minutes, not on every tick.

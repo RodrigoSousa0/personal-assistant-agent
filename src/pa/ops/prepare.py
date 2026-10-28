@@ -5,10 +5,12 @@ bounded and crash-safe in the shape of the triage and outbox tasks.
 
 **One preparation per obligation revision.** A candidate is an `active` obligation of the trusted
 owner whose current revision has neither a recorded failed attempt nor a delivered `prepared`
-notice. The specialist's own request key (`prep-<obligation>-r<revision>`) is the replay anchor:
-`NextStepService` serves a completed key from its stored output and refuses any other state with
-`budget_exhausted` before a model call. So an unchanged revision is never prompted twice, and
-this module adds only the durable record of *what happened*:
+notice. The specialist's request key (`prep-<obligation>-r<revision>-a<attempt>`) is the replay
+anchor. A completed preparation is read straight from storage and finished (proposals, notice)
+without building a new handoff or calling `NextStepService`: the handoff carries the clock, so a
+rebuilt one never hashes like the stored one. A key in any other state is never run again
+(`budget_exhausted`, no model call). So an unchanged revision is never prompted twice, and this
+module adds only the durable record of *what happened*:
 
 - success: the stored preparation, a `completed` run, effect proposals, then the one `prepared`
   notice (its action is the "done" marker, so a crash before it replays from the stored output
@@ -18,6 +20,14 @@ this module adds only the durable record of *what happened*:
   triage job is. A crash or a shutdown in the middle of a model call leaves the specialist claim
   to start-up recovery, which invalidates it, and the next pass records `budget_exhausted`
   without calling the model (the triage recovery rule).
+- stale context: when the owner's context moved under a run (`stale_revision`, for example a
+  sync insert during the model call) the attempt is recorded as a `prepare-retry` run and the
+  next tick tries attempt n+1 with a fresh handoff, at most three attempts per revision; the
+  third stale outcome is terminal. Only a stale outcome consumes an attempt.
+
+Each attempt has an episode of its own (8 calls, 120 s) keyed by its request key, not the triage
+job's, so a window with two obligations does not share one budget. The model runs under the
+supervisor's `model_lock`; the notice and the proposals run afterwards in a worker thread.
 
 **Model output is data.** The notice is built from code-set fields and counts, never from the
 model's prose. An effect comes only from a planner (trusted code) and only with an
@@ -32,10 +42,13 @@ No model, network or provider call runs inside a database transaction.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Protocol
 
+import anyio
+from pydantic import ValidationError
 from pydantic_ai.exceptions import AgentRunError, ModelAPIError
 from pydantic_ai.models import Model
 
@@ -43,7 +56,13 @@ from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.policy import spec_for
 from pa.actions.proposals import ActionService
-from pa.agents.handoff import EffectPlanner, HandoffBuilder, PlannedEffect, request_key
+from pa.agents.handoff import (
+    EffectPlanner,
+    HandoffBuilder,
+    PlannedEffect,
+    request_key,
+    request_key_prefix,
+)
 from pa.agents.runtime import NextStepService
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
 from pa.channel.prepared_notices import (
@@ -53,7 +72,7 @@ from pa.channel.prepared_notices import (
 )
 from pa.channel.previews import render_approval_request
 from pa.core.clock import Clock
-from pa.core.ids import ActionId, ConnectionId, JobId, RunId, new_id
+from pa.core.ids import ActionId, ConnectionId, RunId, new_id
 from pa.core.models import (
     ActionState,
     ApprovalRule,
@@ -65,7 +84,6 @@ from pa.core.models import (
     ReceiptPhase,
     RunOutcome,
     RunStatus,
-    SpecialistHandoff,
     SpecialistPublication,
     TrustedContext,
 )
@@ -76,6 +94,7 @@ from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
 
 __all__ = [
+    "MAX_PREPARE_ATTEMPTS",
     "PREPARE_PROMPT_VERSION",
     "DispatchReport",
     "PrepareDeps",
@@ -86,12 +105,18 @@ __all__ = [
 
 PREPARE_PROMPT_VERSION = "prepare-v1"
 PREPARE_WORKER = "pa_run_prepare"
-# The scan is bounded; obligations the builder cannot serve yet are skipped in memory.
-MAX_SCAN = 200
+# Candidates are read in pages by (updated_at, obligation_id), so no page size hides a later row.
+PAGE_SIZE = 200
+# Attempts per revision. Only a `stale_revision` outcome consumes one.
+MAX_PREPARE_ATTEMPTS = 3
+# An obligation the builder cannot serve is looked at again after this long.
+UNSERVABLE_RETRY = timedelta(minutes=5)
+_RETRY_STAGE = "prepare-retry"
 
 _FIND = (
-    "SELECT o.obligation_id, o.revision FROM obligations o"
+    "SELECT o.obligation_id, o.revision, o.updated_at FROM obligations o"
     " WHERE o.owner_id = ? AND o.state = ?"
+    " AND (o.updated_at, o.obligation_id) > (?, ?)"
     # An obligation whose source the owner erased is not prepared: its text is gone.
     " AND NOT EXISTS (SELECT 1 FROM obligation_redactions d WHERE d.owner_id = o.owner_id"
     " AND d.obligation_id = o.obligation_id)"
@@ -126,6 +151,7 @@ class PrepareReport:
     prepared: int = 0  # a fresh specialist run stored a preparation
     replayed: int = 0  # a stored preparation finished its proposals and notice, no model call
     failed: int = 0  # a terminal typed failure was recorded
+    retried: int = 0  # the context moved under the run: a later tick tries the next attempt
     skipped: int = 0  # the store cannot serve a handoff for this obligation yet
     approvals_asked: int = 0
     notices_failed: int = 0
@@ -133,40 +159,86 @@ class PrepareReport:
 
     @property
     def worked(self) -> bool:
-        return bool(self.prepared or self.replayed or self.failed)
+        return bool(self.prepared or self.replayed or self.failed or self.retried)
 
 
 @dataclass(slots=True)
 class PrepareState:
-    """Process-local memory of obligations the builder could not serve, so they do not hide the
-    candidates behind them. Not durable on purpose: a restart looks again."""
+    """Process-local memory of obligations the builder could not serve, with when to look again,
+    so they do not hide the candidates behind them. Not durable on purpose: a restart looks
+    again, and so does the next pass after `UNSERVABLE_RETRY`."""
 
-    unservable: set[tuple[str, int]] = field(default_factory=set)
-
-
-def _candidates(ctx: TrustedContext, store: Store, clock: Clock) -> list[tuple[str, int]]:
-    with store.db.reader() as conn:
-        rows = conn.execute(
-            _FIND,
-            (
-                ctx.owner_id,
-                ObligationState.ACTIVE.value,
-                PREPARE_PROMPT_VERSION,
-                PREPARED_TEMPLATE,
-                ActionState.READY.value,
-                ActionState.KNOWN_NOT_SENT.value,
-                MAX_ATTEMPTS,
-                MAX_SCAN,
-            ),
-        ).fetchall()
-    return [(r["obligation_id"], r["revision"]) for r in rows]
+    unservable: dict[tuple[str, int], datetime] = field(default_factory=dict)
 
 
-def _has_completed_run(store: Store, ctx: TrustedContext, key: str) -> bool:
+class Blocking(Protocol):
+    """The supervisor's `BlockingRunner`: a blocking function without stalling the event loop."""
+
+    def __call__[T](self, fn: Callable[[], T], /) -> Awaitable[T]: ...
+
+
+def _candidates(ctx: TrustedContext, store: Store) -> Iterator[tuple[str, int]]:
+    """Active obligation revisions that may need a preparation, oldest first, read page by page
+    from a position so that no number of unservable rows can hide a later one."""
+    after = ("", "")
+    while True:
+        with store.db.reader() as conn:
+            rows = conn.execute(
+                _FIND,
+                (
+                    ctx.owner_id,
+                    ObligationState.ACTIVE.value,
+                    after[0],
+                    after[1],
+                    PREPARE_PROMPT_VERSION,
+                    PREPARED_TEMPLATE,
+                    ActionState.READY.value,
+                    ActionState.KNOWN_NOT_SENT.value,
+                    MAX_ATTEMPTS,
+                    PAGE_SIZE,
+                ),
+            ).fetchall()
+        for row in rows:
+            yield row["obligation_id"], row["revision"]
+        if len(rows) < PAGE_SIZE:
+            return
+        after = (rows[-1]["updated_at"], rows[-1]["obligation_id"])
+
+
+def _stored_publication(
+    store: Store, ctx: TrustedContext, obligation: Obligation
+) -> tuple[str, str] | None:
+    """`(request_key, output_json)` of a completed preparation of exactly this revision, read
+    from storage. No handoff is built and no model is asked: the stored answer is the answer."""
+    prefix = request_key_prefix(obligation)
     with store.db.reader() as conn:
         row = conn.execute(
-            "SELECT 1 FROM specialist_runs WHERE owner_id = ? AND request_key = ?"
-            " AND state = 'completed'",
+            "SELECT request_key, output_json FROM specialist_runs WHERE owner_id = ?"
+            " AND substr(request_key, 1, ?) = ? AND state = 'completed'"
+            " AND output_json IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+            (ctx.owner_id, len(prefix), prefix),
+        ).fetchone()
+    return None if row is None else (str(row["request_key"]), str(row["output_json"]))
+
+
+def _attempts_used(store: Store, ctx: TrustedContext, obligation: Obligation) -> int:
+    """Attempts of this revision that ended stale: the only way an attempt is consumed."""
+    prefix = f"{_RETRY_STAGE}:{obligation.obligation_id}:{obligation.revision}:"
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE owner_id = ? AND prompt_version = ?"
+            " AND substr(failure_stage, 1, ?) = ?",
+            (ctx.owner_id, PREPARE_PROMPT_VERSION, len(prefix), prefix),
+        ).fetchone()
+    return int(row[0])
+
+
+def _claim_exists(store: Store, ctx: TrustedContext, key: str) -> bool:
+    """A claim for this exact attempt that is not a completed answer: the process died or the
+    run was refused. It is never run again (the triage recovery rule)."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM specialist_runs WHERE owner_id = ? AND request_key = ?",
             (ctx.owner_id, key),
         ).fetchone()
     return row is not None
@@ -199,16 +271,22 @@ def _record_run(
     ctx: TrustedContext,
     model: Model,
     obligation: Obligation,
-    job_id: JobId,
+    episode_key: str,
     calls_before: int,
     started_at: datetime,
     clock: Clock,
     failure: tuple[RunStatus, Failure] | None,
+    *,
+    retry_attempt: int | None = None,
 ) -> None:
-    """One `RunOutcome` per attempt, kept apart from obligation state and action receipts."""
+    """One `RunOutcome` per attempt, kept apart from obligation state and action receipts. A
+    `retry_attempt` marks a stale attempt that the next tick may try again."""
     ended_at = max(started_at, clock.now())
-    budget = EpisodeRepository(store.db).get_or_create(ctx, job_id, ended_at)
+    budget = EpisodeRepository(store.db).get_or_create_keyed(ctx, episode_key, ended_at)
     status, detail = (RunStatus.COMPLETED, None) if failure is None else failure
+    stage = f"prepare:{obligation.obligation_id}:{obligation.revision}"
+    if retry_attempt is not None:
+        stage = f"{_RETRY_STAGE}:{obligation.obligation_id}:{obligation.revision}:{retry_attempt}"
     RunRepository(store.db).record(
         ctx,
         RunOutcome(
@@ -222,9 +300,7 @@ def _record_run(
             started_at=started_at,
             ended_at=ended_at,
             failure=detail,
-            failure_stage=None
-            if detail is None
-            else f"prepare:{obligation.obligation_id}:{obligation.revision}",
+            failure_stage=None if detail is None else stage,
         ),
         budget,
         None,
@@ -245,7 +321,8 @@ def _notify(
     template: str,
 ) -> bool:
     """Propose one `notify_owner` to the control chat and dispatch it. True when it was
-    delivered or is already a settled record; False when it is deferred or refused."""
+    delivered or is already a settled record; False when it is deferred or refused. Blocking:
+    the dispatch is a network call."""
     now = clock.now()
     payload = notify_owner_payload(
         ctx.owner_id,
@@ -270,7 +347,7 @@ def _notify(
         if proposed.state is ActionState.KNOWN_NOT_SENT:
             result = Outbox(store).retry_known_not_sent(ctx, action_id, adapter, now)
             return result.outcome is DispatchOutcome.CONFIRMED
-    except PaError:
+    except (PaError, ValidationError, ValueError):
         return False
     return True
 
@@ -305,7 +382,7 @@ def _propose_effect(
             now=clock.now(),
             target_connection_id=planned.target_connection_id,
         )
-    except PaError:
+    except (PaError, ValidationError, ValueError):
         return False, True
     if proposed.state is not ActionState.AWAITING_APPROVAL or proposed.nonce is None:
         # Linked to an earlier proposal (the nonce is shown once) or already settled.
@@ -331,6 +408,15 @@ def _propose_effect(
     return sent, False
 
 
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    """A stored preparation waiting for its proposals and its one notice."""
+
+    obligation: Obligation
+    publication: SpecialistPublication
+    replay: bool
+
+
 async def prepare_next(
     ctx: TrustedContext,
     store: Store,
@@ -338,75 +424,136 @@ async def prepare_next(
     adapter: OwnerChannelAdapter,
     clock: Clock,
     state: PrepareState,
+    *,
+    blocking: Blocking,
+    model_lock: anyio.Lock,
 ) -> PrepareReport:
     """Prepare the next candidate obligation revision, at most one model-bound run per call.
 
-    Run it where the supervisor holds the model (one GPU job at a time). A recovery fence holds
-    everything back, like the notices and reminders."""
+    Only the model run holds `model_lock` (one GPU job at a time). The proposals and the notice
+    run afterwards in a worker thread, because delivering them is a network call. A recovery
+    fence holds everything back, like the notices and reminders."""
     if store.recovery.is_recovering():
         return PrepareReport()
+    async with model_lock:
+        outcome = await _model_phase(ctx, store, deps, clock, state)
+    if isinstance(outcome, PrepareReport):
+        return outcome
+    prepared, skipped = outcome
+    finished = await blocking(lambda: _finish(ctx, store, deps, adapter, clock, prepared))
+    return PrepareReport(
+        prepared=finished.prepared,
+        replayed=finished.replayed,
+        skipped=skipped,
+        approvals_asked=finished.approvals_asked,
+        notices_failed=finished.notices_failed,
+        effects_refused=finished.effects_refused,
+    )
+
+
+def _stored_failure(exc: BaseException) -> tuple[RunStatus, Failure]:
+    if isinstance(exc, PaError):
+        return _failure_of(exc)
+    return RunStatus.FAILED, Failure(
+        category=ErrorCategory.INVALID_INPUT, message="the stored preparation is unreadable"
+    )
+
+
+async def _model_phase(
+    ctx: TrustedContext, store: Store, deps: PrepareDeps, clock: Clock, state: PrepareState
+) -> PrepareReport | tuple[_Prepared, int]:
     obligations = ObligationRepository(store.db)
     builder = HandoffBuilder(store, clock, condition=deps.condition)
     skipped = 0
-    for obligation_id, revision in _candidates(ctx, store, clock):
-        if (obligation_id, revision) in state.unservable:
+    for obligation_id, revision in _candidates(ctx, store):
+        retry_at = state.unservable.get((obligation_id, revision))
+        if retry_at is not None and clock.now() < retry_at:
             continue
         obligation = obligations.get_obligation(ctx, obligation_id)
         if obligation is None or obligation.revision != revision:
             continue
-        handoff = builder.build(ctx, obligation)
+        stored = _stored_publication(store, ctx, obligation)
+        if stored is not None:
+            # Finish from the stored answer: a rebuilt handoff would carry a new clock and
+            # never match the one the answer was made for.
+            key, encoded = stored
+            try:
+                publication = SpecialistPublication.model_validate_json(encoded)
+                request = publication.preparation.request
+                if (
+                    publication.preparation.owner_id != ctx.owner_id
+                    or request.obligation_id != obligation.obligation_id
+                    or request.expected_obligation_revision != obligation.revision
+                ):
+                    raise PaError(ErrorCategory.INVALID_INPUT, "stored preparation mismatch")
+            except (ValidationError, PaError) as exc:
+                _record_run(
+                    store, ctx, deps.model, obligation, key, 0, clock.now(), clock,
+                    _stored_failure(exc),
+                )  # fmt: skip
+                return PrepareReport(failed=1, skipped=skipped)
+            return _Prepared(obligation, publication, replay=True), skipped
+
+        attempt = _attempts_used(store, ctx, obligation) + 1
+        key = request_key(obligation, attempt)
+        started_at = clock.now()
+        if _claim_exists(store, ctx, key):
+            # The process died in this attempt's model call, or it was refused: never again.
+            _record_run(
+                store, ctx, deps.model, obligation, key, 0, started_at, clock,
+                (
+                    RunStatus.BUDGET_EXHAUSTED,
+                    Failure(
+                        category=ErrorCategory.BUDGET_EXHAUSTED,
+                        message="the earlier preparation request has no reusable answer",
+                    ),
+                ),
+            )  # fmt: skip
+            return PrepareReport(failed=1, skipped=skipped)
+        handoff = builder.build(ctx, obligation, attempt)
         if handoff is None:
-            state.unservable.add((obligation_id, revision))
+            state.unservable[(obligation_id, revision)] = clock.now() + UNSERVABLE_RETRY
             skipped += 1
             continue
-        report = await _prepare_one(ctx, store, deps, adapter, clock, obligation, handoff)
-        return PrepareReport(
-            prepared=report.prepared,
-            replayed=report.replayed,
-            failed=report.failed,
-            skipped=skipped,
-            approvals_asked=report.approvals_asked,
-            notices_failed=report.notices_failed,
-            effects_refused=report.effects_refused,
+        state.unservable.pop((obligation_id, revision), None)
+        calls_before = (
+            EpisodeRepository(store.db).get_or_create_keyed(ctx, key, started_at).calls_used
         )
+        try:
+            publication = await NextStepService(store, clock, deps.model).prepare(
+                ctx, handoff, episode_key=key
+            )
+        except (PaError, AgentRunError, TimeoutError) as exc:
+            stale = isinstance(exc, PaError) and exc.category is ErrorCategory.STALE_REVISION
+            # Terminal for this revision unless the context merely moved under the run and
+            # attempts remain: then the next tick builds a fresh handoff for attempt n+1.
+            retry = attempt if stale and attempt < MAX_PREPARE_ATTEMPTS else None
+            _record_run(
+                store, ctx, deps.model, obligation, key, calls_before, started_at, clock,
+                _failure_of(exc), retry_attempt=retry,
+            )  # fmt: skip
+            return PrepareReport(failed=0 if retry else 1, retried=1 if retry else 0)
+        _record_run(store, ctx, deps.model, obligation, key, calls_before, started_at, clock, None)
+        return _Prepared(obligation, publication, replay=False), skipped
     return PrepareReport(skipped=skipped)
 
 
-async def _prepare_one(
+def _finish(
     ctx: TrustedContext,
     store: Store,
     deps: PrepareDeps,
     adapter: OwnerChannelAdapter,
     clock: Clock,
-    obligation: Obligation,
-    handoff: SpecialistHandoff,
+    prepared: _Prepared,
 ) -> PrepareReport:
-    key = request_key(obligation)
-    replay = _has_completed_run(store, ctx, key)
-    started_at = clock.now()
-    budget = EpisodeRepository(store.db).get_or_create(ctx, handoff.job_id, started_at)
-    calls_before = budget.calls_used
-    publication: SpecialistPublication
-    try:
-        publication = await NextStepService(store, clock, deps.model).prepare(ctx, handoff)
-    except (PaError, AgentRunError, TimeoutError) as exc:
-        # Terminal for this revision: the run is recorded and nothing asks the model again.
-        _record_run(
-            store, ctx, deps.model, obligation, handoff.job_id, calls_before, started_at, clock,
-            _failure_of(exc),
-        )  # fmt: skip
-        return PrepareReport(failed=1)
-    if not replay:
-        _record_run(
-            store, ctx, deps.model, obligation, handoff.job_id, calls_before, started_at, clock,
-            None,
-        )  # fmt: skip
-
+    """Propose the planners' effects and send the one `prepared` notice. Blocking. A planner
+    that raises is a refused effect, never a lost notice."""
+    obligation, publication = prepared.obligation, prepared.publication
     asked = refused = 0
     for planner in deps.planners:
         try:
             planned = tuple(planner(ctx, obligation, publication))
-        except PaError:
+        except (PaError, ValidationError, ValueError):
             refused += 1
             continue
         for effect in planned:
@@ -425,8 +572,8 @@ async def _prepare_one(
         template=PREPARED_TEMPLATE,
     )
     return PrepareReport(
-        prepared=0 if replay else 1,
-        replayed=1 if replay else 0,
+        prepared=0 if prepared.replay else 1,
+        replayed=1 if prepared.replay else 0,
         approvals_asked=asked,
         notices_failed=0 if delivered else 1,
         effects_refused=refused,

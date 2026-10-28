@@ -23,7 +23,7 @@ from pydantic_ai.models.ollama import OllamaModel
 
 from pa import app
 from pa.actions.adapters import FakeOwnerChannel
-from pa.agents.handoff import HandoffBuilder
+from pa.agents.handoff import HandoffBuilder, PlannedEffect, request_key
 from pa.agents.runtime import NextStepService
 from pa.core.clock import ModelReplayClock, VirtualClock
 from pa.core.ids import EventId, OwnerId
@@ -40,6 +40,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.connection import connect
+from pa.db.runs import EpisodeRepository
 from pa.db.store import open_store
 from pa.obligations.service import ObligationService
 from pa.ops.prepare import PREPARE_PROMPT_VERSION, PrepareDeps
@@ -61,8 +62,9 @@ WINDOW = {"start": "2026-10-24T00:00:00+02:00", "end": "2026-10-31T00:00:00+01:0
 class Model:
     """A scripted orchestrator and specialist. It records every call it answers."""
 
-    def __init__(self, *, forged: bool = False) -> None:
+    def __init__(self, *, forged: bool = False, on_draft: Callable[[], None] | None = None) -> None:
         self.forged = forged
+        self.on_draft = on_draft  # runs just before the specialist's draft, e.g. a fake sync insert
         self.calls: list[str] = []
         self.offered: list[set[str]] = []
         self.prompts: list[str] = []
@@ -89,6 +91,8 @@ class Model:
                 value = value.get("result", value)
             by_name[part.tool_name] = json.loads(value) if isinstance(value, str) else value
         self.prompts.append(repr(by_name["current_context"]))
+        if self.on_draft is not None:
+            self.on_draft()
         ids = (
             (EventId("evt_forged"),)
             if self.forged
@@ -164,7 +168,9 @@ async def test_an_active_obligation_is_prepared_once_and_a_tick_or_restart_adds_
         await rig.vt.run_for(timedelta(minutes=10))  # many more ticks
     assert len(scripted.calls) == CALLS_PER_EPISODE
     assert len(prepared_notices(channel)) == 1
-    assert preparation_rows(rig.db) == [(f"specialist:prep-{before[0]}-r{before[1]}", 1, "ready")]
+    assert preparation_rows(rig.db) == [
+        (f"specialist:prep-{before[0]}-r{before[1]}-a1", 1, "ready")
+    ]
     assert query(rig.db, "SELECT state FROM specialist_runs") == [("completed",)]
     # The attempt is a typed, completed run of its own, apart from the obligation's state.
     assert query(
@@ -266,7 +272,7 @@ async def test_the_handoff_offers_calendar_busy_and_no_browser_and_only_the_owne
         assert built.flight_search is None and built.schedule is None
         assert built.domain is SpecialistDomain.DEADLINE
         assert built.context.condition is ContextCondition.B1
-        assert built.request_key == f"prep-{obligation.obligation_id}-r{obligation.revision}"
+        assert built.request_key == f"prep-{obligation.obligation_id}-r{obligation.revision}-a1"
         # Only the obligation's own source: the connection of its window, nothing else.
         (conn_ids,) = {
             tuple(r) for r in query(db, "SELECT connection_id FROM conversation_windows LIMIT 1")
@@ -330,8 +336,13 @@ async def test_a_run_over_the_episode_budget_ends_budget_exhausted_and_leaves_th
 ) -> None:
     scripted = Model()
     rig, channel = await world(tmp_path, scripted.build())
-    with open_store(rig.db) as store, store.writer.transaction() as conn:
-        conn.execute(exhaust)
+    ctx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+    with open_store(rig.db) as store:
+        (obligation,) = ObligationService(store).list_obligations(ctx)
+        # The attempt's own episode exists before the run, so the exhaustion applies to it.
+        EpisodeRepository(store.db).get_or_create_keyed(ctx, request_key(obligation), NOW)
+        with store.writer.transaction() as conn:
+            conn.execute(exhaust)
     (before,) = query(rig.db, "SELECT obligation_id, revision, state, next_action FROM obligations")
 
     async with running(rig.supervisor(OWNER)):
@@ -565,3 +576,233 @@ async def test_the_christmas_travel_obligation_is_prepared_in_the_research_domai
     assert query(rig.db, "SELECT COUNT(*) FROM actions WHERE capability <> 'notify_owner'") == [
         (0,)
     ]
+
+
+# --- review fixes (security review of 90fac08) ----------------------------------------------
+
+
+def bump_epoch(db: Path) -> None:
+    """A fake sync insert: any new source row moves the owner's context epoch."""
+    with closing(connect(db)) as conn:
+        conn.execute("UPDATE context_versions SET epoch = epoch + 1")
+        conn.commit()
+
+
+def prepare_runs(db: Path) -> list[tuple[Any, ...]]:
+    return query(
+        db,
+        "SELECT status, failure_category, failure_stage FROM runs WHERE prompt_version = ?"
+        " ORDER BY started_at, rowid",
+        PREPARE_PROMPT_VERSION,
+    )
+
+
+async def test_a_stored_preparation_is_finished_after_the_clock_moved_without_the_model(
+    tmp_path: Path,
+) -> None:
+    """B1: the handoff carries the clock, so a rebuilt one never hashes like the stored one. The
+    replay reads the stored answer and finishes it; the revision is not failed."""
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    ctx = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+    clock = VirtualClock(NOW)
+    with open_store(rig.db) as store:
+        (obligation,) = ObligationService(store).list_obligations(ctx)
+        built = HandoffBuilder(store, clock).build(ctx, obligation)
+        assert built is not None
+        await NextStepService(store, clock, scripted.build()).prepare(ctx, built)
+    assert len(scripted.calls) == CALLS_PER_EPISODE
+    # The process restarts later: a handoff built now would differ from the stored one.
+    await rig.vt.run_for(timedelta(minutes=5))
+    with open_store(rig.db) as store:
+        rebuilt = HandoffBuilder(store, rig.vt.clock).build(ctx, obligation)
+        assert rebuilt is not None and rebuilt.context.cutoff != built.context.cutoff
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+        await rig.vt.run_for(timedelta(minutes=10))
+    assert len(scripted.calls) == CALLS_PER_EPISODE  # the model was not asked again
+    assert len(prepared_notices(channel)) == 1
+    assert prepare_runs(rig.db) == []  # no failure recorded for the revision
+
+
+async def test_a_context_that_moved_under_a_run_is_tried_again_once_as_the_next_attempt(
+    tmp_path: Path,
+) -> None:
+    """B2: a sync insert during the model call makes the first attempt stale. It consumes one
+    attempt only; the next tick prepares with a fresh handoff, in an episode of its own."""
+    fired = {"n": 0}
+
+    def sync_insert() -> None:
+        if fired["n"] == 0:
+            fired["n"] += 1
+            bump_epoch(rig.db)
+
+    scripted = Model(on_draft=sync_insert)
+    rig, channel = await world(tmp_path, scripted.build())
+    (obligation,) = query(rig.db, "SELECT obligation_id FROM obligations")
+    oid = str(obligation[0])
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+        await rig.vt.run_for(timedelta(minutes=10))
+
+    assert prepare_runs(rig.db) == [
+        ("failed", "stale_revision", f"prepare-retry:{oid}:1:1"),
+        ("completed", None, None),
+    ]
+    assert query(rig.db, "SELECT request_key, state FROM specialist_runs ORDER BY rowid") == [
+        (f"prep-{oid}-r1-a1", "invalidated"),
+        (f"prep-{oid}-r1-a2", "completed"),
+    ]
+    assert len(prepared_notices(channel)) == 1
+    # Each attempt has its own episode, apart from the triage job's, so neither can starve the
+    # other: both stay within 8 calls.
+    episodes = query(
+        rig.db,
+        "SELECT DISTINCT episode_id FROM runs WHERE prompt_version = ?",
+        PREPARE_PROMPT_VERSION,
+    )
+    assert len(episodes) == 2
+    assert query(rig.db, "SELECT MAX(calls_used) FROM episodes")[0][0] <= 8
+
+
+async def test_three_stale_attempts_end_the_revision_with_a_typed_failure(tmp_path: Path) -> None:
+    scripted = Model(on_draft=lambda: bump_epoch(rig.db))
+    rig, channel = await world(tmp_path, scripted.build())
+    (obligation,) = query(rig.db, "SELECT obligation_id FROM obligations")
+    oid = str(obligation[0])
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: len(prepare_runs(rig.db)) == 3)
+        calls_at_end = len(scripted.calls)
+        await rig.vt.run_for(timedelta(minutes=10))
+        assert len(scripted.calls) == calls_at_end  # no fourth attempt
+
+    assert prepare_runs(rig.db) == [
+        ("failed", "stale_revision", f"prepare-retry:{oid}:1:1"),
+        ("failed", "stale_revision", f"prepare-retry:{oid}:1:2"),
+        ("failed", "stale_revision", f"prepare:{oid}:1"),
+    ]
+    assert scripted.calls.count("orchestrator") == 3  # one model run per attempt, no more
+    assert prepared_notices(channel) == []
+    assert query(rig.db, "SELECT COUNT(*) FROM preparations WHERE state = 'ready'") == [(0,)]
+
+
+async def test_the_preparation_budget_is_its_own_not_the_triage_jobs(tmp_path: Path) -> None:
+    """B2 (i): with the triage job's episode spent, the preparation still gets 8 calls."""
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    with open_store(rig.db) as store, store.writer.transaction() as conn:
+        conn.execute("UPDATE episodes SET calls_used = 8, active_ms_used = max_active_ms")
+    triage_episodes = {r[0] for r in query(rig.db, "SELECT episode_id FROM episodes")}
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+
+    assert len(scripted.calls) == CALLS_PER_EPISODE
+    (run,) = query(
+        rig.db,
+        "SELECT episode_id, status FROM runs WHERE prompt_version = ?",
+        PREPARE_PROMPT_VERSION,
+    )
+    assert run[1] == "completed" and run[0] not in triage_episodes
+
+
+async def test_the_notice_and_proposals_run_in_a_worker_and_outside_the_model_lock(
+    tmp_path: Path,
+) -> None:
+    """P1: delivering is a network call. It goes through the blocking runner and does not hold
+    the model lock, which only the model run holds."""
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    sup = rig.supervisor(OWNER)
+    seen: list[tuple[bool, int, int]] = []
+
+    async def blocking(fn: Callable[[], Any]) -> Any:
+        before = len(prepared_notices(channel))
+        locked = sup.model_lock.locked()
+        result = fn()
+        seen.append((locked, before, len(prepared_notices(channel))))
+        return result
+
+    rig.parts.blocking = blocking  # type: ignore[assignment]  # an async stand-in for the runner
+    async with running(sup):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+    assert any(after > before and not locked for locked, before, after in seen)
+
+
+async def test_a_planner_that_raises_a_validation_error_is_refused_and_the_notice_still_goes(
+    tmp_path: Path,
+) -> None:
+    """P3: planners are trusted code, but their payloads are built from stored values; a
+    pydantic or value error is a refused effect, never a lost notice."""
+    from pa.core.models import ActionPayload
+
+    def invalid(ctx: Any, obligation: Any, publication: Any) -> list[PlannedEffect]:
+        ActionPayload.model_validate({})  # raises a pydantic ValidationError
+        return []
+
+    def malformed(ctx: Any, obligation: Any, publication: Any) -> list[PlannedEffect]:
+        raise ValueError("a datetime out of range")
+
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build(), planners=(invalid, malformed))
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+        await rig.vt.run_for(timedelta(minutes=5))
+    assert len(prepared_notices(channel)) == 1
+    assert [r[0] for r in prepare_runs(rig.db)] == ["completed"]
+    assert query(rig.db, "SELECT COUNT(*) FROM actions WHERE capability <> 'notify_owner'") == [
+        (0,)
+    ]
+
+
+async def test_more_unservable_obligations_than_the_page_do_not_hide_a_later_one(
+    tmp_path: Path,
+) -> None:
+    """P4: 205 active obligations without a source window sort before the real one. A fixed
+    scan of 200 would never reach it."""
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    with open_store(rig.db) as store, store.writer.transaction() as conn:
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 205)"
+            " INSERT INTO obligations (obligation_id, owner_id, creation_key, connection_id,"
+            " resource_id, kind, title, state, tentative, due_json, evidence_json, revision,"
+            " next_action, closure, receipt_id, created_at, updated_at)"
+            " SELECT 'obl_ghost_' || printf('%04d', i), o.owner_id,"
+            " 'sha256:' || printf('%064d', i), o.connection_id, o.resource_id, o.kind, o.title,"
+            " 'active', o.tentative, o.due_json, o.evidence_json, 1, NULL, o.closure, NULL,"
+            " '2020-01-01T00:00:00.000000Z', '2020-01-01T00:00:00.000000Z'"
+            " FROM n, obligations o WHERE o.obligation_id NOT LIKE 'obl_ghost_%'"
+        )
+    assert query(rig.db, "SELECT COUNT(*) FROM obligations WHERE state = 'active'") == [(206,)]
+
+    async with running(rig.supervisor(OWNER)):
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+    assert len(prepared_notices(channel)) == 1
+    assert len(scripted.calls) == CALLS_PER_EPISODE
+    assert query(rig.db, "SELECT COUNT(*) FROM preparations WHERE state = 'ready'") == [(1,)]
+
+
+async def test_an_obligation_the_builder_could_not_serve_is_looked_at_again_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P4: "cannot serve yet" is a pause, not a verdict that lasts until the process restarts."""
+    real_build = HandoffBuilder.build
+    asked: list[int] = []
+
+    def build(self: HandoffBuilder, ctx: Any, obligation: Any, attempt: int = 1) -> Any:
+        asked.append(attempt)
+        return None if len(asked) == 1 else real_build(self, ctx, obligation, attempt)
+
+    monkeypatch.setattr(HandoffBuilder, "build", build)
+    scripted = Model()
+    rig, channel = await world(tmp_path, scripted.build())
+    async with running(rig.supervisor(OWNER)):
+        await rig.vt.run_for(timedelta(minutes=2))
+        assert prepared_notices(channel) == [] and asked == [1]  # paused, not asked every tick
+        await settle(rig, lambda: bool(prepared_notices(channel)))
+    assert len(asked) == 2
+    assert len(prepared_notices(channel)) == 1

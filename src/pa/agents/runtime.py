@@ -534,8 +534,15 @@ class NextStepService:
                     )
 
     async def prepare(
-        self, ctx: TrustedContext, handoff: SpecialistHandoff
+        self,
+        ctx: TrustedContext,
+        handoff: SpecialistHandoff,
+        *,
+        episode_key: str | None = None,
     ) -> SpecialistPublication:
+        """Run the specialist for one pinned handoff. `episode_key` (D6.7) gives the run an
+        episode of its own, keyed by the caller's request key; without it the episode is the
+        source job's, as for the fixtures and the evaluation runner."""
         try:
             h = SpecialistHandoff.model_validate(handoff.model_dump())
         except ValidationError as exc:
@@ -551,7 +558,11 @@ class NextStepService:
             )
         self._job(ctx, h)
         episodes = EpisodeRepository(self.store.db)
-        episode = episodes.get_or_create(ctx, h.job_id, self.clock.now())
+        episode = (
+            episodes.get_or_create(ctx, h.job_id, self.clock.now())
+            if episode_key is None
+            else episodes.get_or_create_keyed(ctx, episode_key, self.clock.now())
+        )
         cached = self._claim(ctx, h, episode)
         if cached is not None:
             return cached
