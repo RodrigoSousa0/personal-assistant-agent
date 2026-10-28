@@ -90,11 +90,11 @@ from pa.memory.chunks import (
     clean_field,
 )
 from pa.memory.dense import (
+    MAX_CACHED_VECTORS,
     DenseIndex,
     QueryVector,
-    cosine_order,
-    decode_vectors,
     generation_id_for,
+    order_by_score,
 )
 from pa.memory.fusion import Fused, rrf
 from pa.memory.ingest_scan import ScanFlag, overlong_line_spans, scan_text
@@ -103,17 +103,20 @@ from pa.memory.retrieval import (
     _SOURCE_ROWS,
     CANDIDATE_LIMIT,
     EvidenceRetriever,
+    Neighbour,
     _checked,
     _scope,
     _unavailable,
     _window_start,
+    chat_neighbours,
 )
 from pa.memory.stopwords import content_words
 
 SCAN_LIMIT = 512
-# Exact cosine over this many scoped vectors is cheap (flat search is the right default below
-# about ten thousand); more than this is reported as a capped, degraded dense lane.
-DENSE_SCAN_LIMIT = 8192
+# Exact cosine over this many scoped vectors (the newest ones when the scope holds more) is a
+# matrix product over the dense index's vector cache; more than this is reported as a capped,
+# degraded dense lane. Raised from 8,192 with the cache (D4.14b).
+DENSE_SCAN_LIMIT = MAX_CACHED_VECTORS
 LANE_TOP = CANDIDATE_LIMIT
 # At most this many chunks, in total, may precede the ranked results as pins.
 MAX_PINNED = 2
@@ -698,12 +701,12 @@ class ChunkIndex:
                     else:
                         dense_ids, capped, usable = _dense_lane(
                             conn,
+                            dense,
+                            ctx.owner_id,
                             scope,
                             params,
                             generation,
-                            dense.chunker_version,
                             query_vector,
-                            dense.min_cosine,
                         )
                         if capped:
                             reasons.add(DegradedReason.DENSE_SCAN_CAPPED)
@@ -791,20 +794,22 @@ def _kind_of(row: sqlite3.Row) -> str:
 
 def _scope_sql(ctx: TrustedContext, query: ChunkQuery) -> tuple[str, list[Any]]:
     """The WHERE clause every statement of one search shares, so the counts, the document
-    frequencies and the candidates all describe the same owner-scoped set."""
-    clauses = [
-        "c.owner_id=?",
-        f"c.corpus IN ({_in(query.corpora)})",
-        "(c.expires_at IS NULL OR c.expires_at>?)",
-        "(c.corpus='personal' OR c.created_at<=?)",
-    ]
+    frequencies and the candidates all describe the same owner-scoped set.
+
+    The cutoff, and the lower bound `since` for a search of the owner's messages only, are plain
+    top-level comparisons on the chunk's `created_at`, so the (owner, corpus, created_at) index
+    can answer them as a range (D4.14b). They say what the event-level checks inside the personal
+    group already say: a personal chunk's `created_at` is its event's `observed_at`
+    (`_store_source`), and every other corpus used `created_at` for the cutoff before. The group
+    keeps its own `observed_at` checks."""
     cutoff = to_text(query.cutoff)
-    params: list[Any] = [
-        ctx.owner_id,
-        *(corpus.value for corpus in query.corpora),
-        to_text(query.now),
-        cutoff,
-    ]
+    clauses = ["c.owner_id=?", f"c.corpus IN ({_in(query.corpora)})"]
+    params: list[Any] = [ctx.owner_id, *(corpus.value for corpus in query.corpora)]
+    clauses += ["(c.expires_at IS NULL OR c.expires_at>?)", "c.created_at<=?"]
+    params += [to_text(query.now), cutoff]
+    if query.since is not None and _is_personal_only(query):
+        clauses.append("c.created_at>=?")
+        params.append(to_text(query.since))
     personal = [
         "e.retention='retained'",
         RETRACTED_EVENT,
@@ -924,31 +929,44 @@ def _thin(ordered: Sequence[str], crowding: dict[str, tuple[str, str, str]]) -> 
 
 def _dense_lane(
     conn: sqlite3.Connection,
+    dense: DenseIndex,
+    owner_id: str,
     scope: str,
     params: list[Any],
     generation: int,
-    chunker_version: int,
     query: QueryVector,
-    min_cosine: float,
 ) -> tuple[list[str], bool, int]:
     """Chunk IDs by exact cosine to the query, over the vectors of one generation that belong to
-    chunks inside the scope. Returns (order, capped, vectors usable). A vector whose hash no
-    longer matches its chunk, or that is malformed, is not in the candidate set at all."""
+    chunks inside the scope. Returns (order, capped, vectors usable).
+
+    The scope SQL runs on every query and returns IDs and hashes only (no vector blob, no sort of
+    blobs); it alone decides which chunks are candidates, so erasure, retraction and the time
+    range apply at once. The vectors of those chunks come from the dense index's cache and are
+    loaded only when new. A vector whose hash no longer matches its chunk, or that is malformed,
+    is not in the candidate set at all."""
     rows = conn.execute(
-        "SELECT c.chunk_id, c.corpus, c.source_ref, c.content_hash, v.vector "  # noqa: S608 - code-owned SQL, bound values
+        "SELECT c.chunk_id, c.corpus, c.source_ref, c.content_hash "  # noqa: S608 - code-owned SQL, bound values
         "FROM retrieval_chunks c "
-        "JOIN chunk_vectors v ON v.chunk_id=c.chunk_id AND v.generation_id=? "
+        "JOIN chunk_vectors v ON v.generation_id=? AND v.chunk_id=c.chunk_id "
         f"AND v.content_hash=c.content_hash {_JOINS} {scope} AND c.chunker_version=? "
         "ORDER BY c.seq DESC LIMIT ?",
-        [generation, *params, chunker_version, DENSE_SCAN_LIMIT + 1],
+        [generation, *params, dense.chunker_version, DENSE_SCAN_LIMIT + 1],
     ).fetchall()
     capped = len(rows) > DENSE_SCAN_LIMIT
-    matrix, kept = decode_vectors(rows[:DENSE_SCAN_LIMIT], query.identity.dimension)
-    ordered = cosine_order(query.vector, matrix, kept, min_cosine)
+    rows = rows[:DENSE_SCAN_LIMIT]
+    usable, scores = dense.vectors.score(
+        conn,
+        owner_id,
+        generation,
+        query.identity.dimension,
+        [(row["chunk_id"], row["content_hash"]) for row in rows],
+        query.vector,
+    )
+    ordered = order_by_score(usable, scores, dense.min_cosine)
     crowding = {
         row["chunk_id"]: (row["corpus"], row["source_ref"], row["content_hash"]) for row in rows
     }
-    return _thin(ordered, crowding), capped, len(kept)
+    return _thin(ordered, crowding), capped, len(usable)
 
 
 def _exact_tokens(text: str, explicit: Sequence[str]) -> tuple[str, ...]:
@@ -1166,6 +1184,8 @@ class HybridEvidence:
 
     result: EvidenceSearchResult
     search: HybridSearchResult | None
+    # The messages next to the top chat hits, labelled by relation; empty unless asked for.
+    neighbours: tuple[Neighbour, ...] = ()
 
 
 class HybridEvidenceRetriever:
@@ -1188,7 +1208,11 @@ class HybridEvidenceRetriever:
     def search(self, ctx: TrustedContext, query: RetrievalQuery) -> EvidenceSearchResult:
         return self.search_with_provenance(ctx, query).result
 
-    def search_with_provenance(self, ctx: TrustedContext, query: RetrievalQuery) -> HybridEvidence:
+    def search_with_provenance(
+        self, ctx: TrustedContext, query: RetrievalQuery, *, neighbours: bool = False
+    ) -> HybridEvidence:
+        """`neighbours` adds `chat_neighbours` of the returned excerpts, inside the excerpt budget
+        the hits left; a consumer that does not render them leaves it off and pays nothing."""
         if not query.query.strip():
             # Exact identifiers only: nothing to rank, the exact read is already the answer.
             return HybridEvidence(self._lexical.search(ctx, query), None)
@@ -1238,6 +1262,7 @@ class HybridEvidenceRetriever:
             status = IndexStatus.INCOMPLETE
         else:
             status = IndexStatus.COMPLETE
+        around = chat_neighbours(self._store, ctx, query, excerpts) if neighbours else ()
         if self.epoch(ctx) != epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "owned context changed during retrieval")
         result = EvidenceSearchResult(
@@ -1251,7 +1276,7 @@ class HybridEvidenceRetriever:
             unavailable_connection_ids=unavailable,
             truncated=(clipped or len(ordered) > query.limit or bool(rejected) or found.truncated),
         )
-        return HybridEvidence(result, found)
+        return HybridEvidence(result, found, around)
 
 
 def _event_coverage(

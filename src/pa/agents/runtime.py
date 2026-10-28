@@ -56,6 +56,7 @@ from pa.mcp_servers.context import PinnedContextToolset, make_context_server, sp
 from pa.memory.calendar_projection import CalendarProjection
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import FactService
+from pa.memory.flags import event_flags, flagged_only
 from pa.obligations.planning import repair_schedule
 from pa.obligations.preparations import PreparationService
 from pa.obligations.service import ObligationService
@@ -888,11 +889,19 @@ class NextStepService:
         if h.domain is SpecialistDomain.RESEARCH:
             self._research_scope(ctx, h, selection)
         source_ids = tuple(dict.fromkeys(ref.source_event_id for ref in refs))
+        if flagged_only(event_flags(self.store, ctx, source_ids), source_ids):
+            # Text that tries to steer a model cannot be the only thing a preparation rests on
+            # (D4.14b). Refused before any model call; the owner sees the source and decides.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "every source of this preparation is flagged as instruction-like text",
+            )
         payload = specialist_payload(
             h.domain.value,
             selection,
             report_retrieval=self.retrieval_profile is RetrievalProfile.HYBRID,
             degraded=provenance.degraded,
+            source_flags=provenance.source_flags,
         )
         fixed = (
             FRAMING_RESERVE

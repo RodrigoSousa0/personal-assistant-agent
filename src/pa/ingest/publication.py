@@ -28,6 +28,7 @@ from pa.db.codec import from_text
 from pa.db.store import Store
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import MAX_CONTEXT_FACT_BYTES, FactService
+from pa.memory.flags import is_strongly_flagged
 from pa.memory.identity import IdentityService
 from pa.obligations.service import ObligationService
 
@@ -134,6 +135,7 @@ class FactPublishingLinker:
     ) -> None:
         label = command.due.label
         refs: list[EvidenceRef] = []
+        flagged = False
         for ref in command.evidence:
             row = conn.execute(
                 "SELECT b.body FROM source_events e JOIN source_bodies b"
@@ -143,9 +145,14 @@ class FactPublishingLinker:
             ).fetchone()
             if row is not None and ref.quote(row[0]) == label:
                 refs.append(ref)
+                flagged = is_strongly_flagged(row[0])
                 break
         if not refs:
             raise PaError(ErrorCategory.INVALID_INPUT, "candidate label lacks an exact source span")
+        if flagged:
+            # The label's only support is text that tries to steer a model (D4.14b): no fact is
+            # published from it. The obligation itself is still created for the owner to see.
+            return
         predicate = f"obligation.{command.kind.value}.when"
         key = "triage-" + stable_key(command.window_id, subject, predicate).removeprefix("sha256:")
         prior = conn.execute(

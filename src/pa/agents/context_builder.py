@@ -7,7 +7,8 @@ atomically before releasing any model output or derivative.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from pa.agents.context_budget import TRIAGE_BUDGET
@@ -38,6 +39,7 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.evidence import entity_in, validate_evidence
 from pa.memory.facts import FactService
+from pa.memory.flags import event_flags, flag_labels
 from pa.ops.config import RetrievalProfile
 
 if TYPE_CHECKING:
@@ -61,6 +63,9 @@ class RetrievalProvenance:
     degraded_reasons: tuple[str, ...] = ()
     generation_id: int | None = None
     pinned_chunks: int = 0
+    # Ingestion-scan flags of the sources shown in the context (trigger and history), by event ID.
+    # Only sources with a flag appear. Content-free: labels such as `instruction_pattern`.
+    source_flags: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def degraded(self) -> bool:
@@ -226,6 +231,15 @@ class ContextBuilder:
         selection = self._fit(selection)
         if self._retriever.epoch(ctx) != epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "context changed during selection")
+        flags = event_flags(
+            self._store,
+            ctx,
+            [e.evidence.source_event_id for e in (*selection.trigger, *selection.history)],
+        )
+        if flags:
+            provenance = replace(
+                provenance, source_flags={event: flag_labels(f) for event, f in flags.items()}
+            )
         built = BuiltContext(
             selection=ContextSelection.model_validate(selection.model_dump()),
             trace=origins.model_copy(

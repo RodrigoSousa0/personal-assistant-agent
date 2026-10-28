@@ -1498,3 +1498,35 @@ scripted console) prove it; it has not been run against Telegram.
 - **Not done here** (audit items 5 to 15): the dense lane still scans only the newest 8,192
   vectors (about 2.6 s per query at 50,000 messages); source time in retrieval; calibrated token
   admission; FTS integrity in `pa doctor`; the scale evaluation.
+
+## Retrieval at scale, neighbours and scan flags (D4.14b, phase 1)
+
+- **Dense lane.** Every query runs the scope SQL (owner, corpus, connection, retention,
+  retraction, generation, cutoff and `since`) and reads IDs and content hashes only. The vectors of
+  those chunks come from an in-process cache on the dense index (`DenseIndex.vectors`, one entry
+  per owner and generation, at most 100,000 vectors, about 300 MB at 768 dimensions). A vector is
+  loaded from the database the first time its chunk is scored and reused while the chunk's text
+  hash is unchanged; when the number of stored vectors of the generation changes, vectors whose
+  rows are gone leave the cache. The cache decides no scope: a chunk the SQL did not admit is not
+  scored, so erasure, retraction and the time range apply at once. If the scope holds more than
+  100,000 chunks the newest are scored and the result says `dense_scan_capped`. Cosines are
+  rounded to six decimals before ordering, so a last-bit difference never reorders equal chunks.
+  The cutoff, and `since` for a search of messages only, are plain comparisons on
+  `retrieval_chunks.created_at` (a personal chunk's `created_at` is its event's `observed_at`), so
+  the `(owner, corpus, created_at)` index answers them as a range.
+- **Neighbours of chat hits.** `retrieval.chat_neighbours` returns up to two eligible messages
+  before and after each of the top three chat hits (by arrival position in the same chat, within
+  400 positions), as excerpts of at most 240 characters inside the excerpt budget the hits left,
+  nearest first, each labelled with its offset and the hit it sits next to. They pass the same
+  scope as hits; an erased, retracted or out-of-scope message is skipped without taking a place.
+  `HybridEvidenceRetriever.search_with_provenance(..., neighbours=True)` adds them; no consumer
+  uses them yet (Ask John, D4.14b phase 2).
+- **Scan flags.** The ingestion scan is at pattern version 2 (Hermes threat shapes, flags only).
+  `pa.memory.flags` reads a source's flags from its canonical body now, so a widened list applies
+  to old messages. The specialist payload carries `flags` on a flagged source. When every source a
+  preparation rests on is strongly flagged (`instruction_pattern`, `role_hijack`,
+  `leak_system_prompt`, `html_comment_injection`, `hidden_div`, `send_to_url`, `context_exfil`),
+  the preparation is refused with `permission_denied` before any model call; a candidate fact
+  whose label span is in a strongly flagged message is not published (the obligation is still
+  created). Weak flags (invisible characters such as an emoji's variation selector, mixed script,
+  bidi marks, long lines) are shown and decide nothing.
