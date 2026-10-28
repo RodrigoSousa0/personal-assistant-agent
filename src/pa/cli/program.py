@@ -476,7 +476,13 @@ def _ask_builder(
         chat = (
             None
             if deps.chat is None
-            else ChatTools(store, clock, actions, calendar_problem=deps.chat.calendar_problem)
+            else ChatTools(
+                store,
+                clock,
+                actions,
+                calendar_problem=deps.chat.calendar_problem,
+                calendar_provider=deps.chat.calendar_provider,
+            )
         )
         return CliAsk(
             deps,

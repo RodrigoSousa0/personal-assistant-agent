@@ -83,6 +83,7 @@ from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.plain_action import plain_action
 from pa.channel.telegram import TelegramApiError
+from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
@@ -257,6 +258,7 @@ class ChatWiring:
     Absent from `AskDeps` means no chat tools: a plain request is then answered as before."""
 
     calendar_problem: Callable[[], str | None] | None = None
+    calendar_provider: str = CALENDAR_PROVIDER
 
 
 @dataclass(frozen=True, slots=True)
@@ -1459,7 +1461,11 @@ class Supervisor:
             return None
         if self._chat is None:
             self._chat = ChatTools(
-                self.store, self._clock, actions, calendar_problem=deps.chat.calendar_problem
+                self.store,
+                self._clock,
+                actions,
+                calendar_problem=deps.chat.calendar_problem,
+                calendar_provider=deps.chat.calendar_provider,
             )
         return self._chat
 

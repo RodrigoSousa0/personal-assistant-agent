@@ -408,10 +408,11 @@ def validate_intent(
 _CLARIFICATIONS: dict[Clarify, tuple[str, str]] = {
     Clarify.UNCLEAR: (
         "I'm not sure what you want me to do. Tell me for example: remind me to call the dentist "
-        "Friday at 10:00, accept that task, or move my 3pm to 4pm. /help lists the commands.",
+        "Friday at 10:00, accept that task, or move my 3pm to 4pm. /help lists the commands, "
+        "/skills what I can do.",
         "Não tenho a certeza do que queres que eu faça. Diz-me por exemplo: lembra-me de ligar "
         "ao dentista sexta às 10:00, aceita essa tarefa, ou muda a minha reunião das 15h para "
-        "as 16h. /help lista os comandos.",
+        "as 16h. /help lista os comandos, /skills o que sei fazer.",
     ),
     Clarify.NEED_WHEN: (
         "When should I remind you? Say the day and time, for example Friday at 10:00.",
