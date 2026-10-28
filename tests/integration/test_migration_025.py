@@ -8,6 +8,7 @@ source event removes the turn, its reply and the index entries together.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -245,3 +246,122 @@ def test_a_session_is_unique_per_owner_and_the_newest_row_is_current(
         (OWNER,),
     ).fetchone()
     assert newest[0] == "sess_2"
+
+
+# --- a reply goes when a source it cited goes ------------------------------------------------
+
+
+def _cited_reply(conn: sqlite3.Connection, reply_to: int, text: str, *refs: str) -> int:
+    cursor = conn.execute(
+        "INSERT INTO conversation_turns (owner_id, session_id, role, text, reply_to_seq,"
+        " cited_json, plan_json, created_at) VALUES (?, 'sess_1', 'assistant', ?, ?, ?,"
+        ' \'{"outcome":"answered"}\', ?)',
+        (OWNER, text, reply_to, json.dumps(list(refs)), STAMP),
+    )
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+def _reply_row(conn: sqlite3.Connection, seq: int) -> tuple[str, str, str]:
+    row = conn.execute(
+        "SELECT text, cited_json, plan_json FROM conversation_turns WHERE seq = ?", (seq,)
+    ).fetchone()
+    return (row[0], row[1], row[2])
+
+
+def _erase(conn: sqlite3.Connection, kind: str, ident: str) -> None:
+    """Make the source `kind:ident` unavailable the way the real paths do."""
+    if kind == "event":
+        conn.execute(
+            "UPDATE source_events SET retention = 'erased' WHERE owner_id = ? AND event_id = ?",
+            (OWNER, ident),
+        )
+    elif kind == "retracted":
+        conn.execute(
+            "INSERT INTO source_retractions VALUES (?, ?, ?, ?)", (OWNER, ident, EVENT, STAMP)
+        )
+    elif kind == "obligation":
+        conn.execute(
+            "INSERT INTO obligation_redactions VALUES (?, ?, 1, ?, ?)", (OWNER, ident, EVENT, STAMP)
+        )
+    else:
+        conn.execute(
+            "UPDATE fact_changes SET payload_json = NULL, erased = 1 WHERE fact_id = ?", (ident,)
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "ref", "ident"),
+    [
+        ("event", "event:evt_025_src", "evt_025_src"),
+        ("retracted", "event:evt_025_src", "evt_025_src"),
+        ("obligation", "obligation:obl_025", "obl_025"),
+        ("fact", "fact:fact_025", "fact_025"),
+    ],
+)
+def test_erasing_what_a_reply_cited_erases_the_reply_text_by_identity(
+    db: sqlite3.Connection, kind: str, ref: str, ident: str
+) -> None:
+    _seed_old_event(db, "evt_025_src")
+    db.execute("PRAGMA foreign_keys = OFF")  # the obligation and fact rows are bare stand-ins
+    db.execute(
+        "INSERT INTO fact_changes (fact_id, owner_id, subject_id, predicate, revision,"
+        " mutation_key, payload_hash, operation, observed_at, recorded_at, payload_json)"
+        " VALUES ('fact_025', ?, 'ent', 'p', 1, 'mk', 'sha256:x', 'assert', ?, ?, '{}')",
+        (OWNER, STAMP, STAMP),
+    )
+    turn = _owner_turn(db)
+    cited = _cited_reply(db, turn, "the secret quote from the source", ref)
+    unrelated = _cited_reply_for_second_turn(db)
+
+    _erase(db, kind, ident)
+
+    assert _reply_row(db, cited) == ("[erased]", "[]", '{"outcome":"erased"}')
+    assert (
+        db.execute(
+            "SELECT count(*) FROM conversation_turns WHERE text LIKE '%secret quote%'"
+        ).fetchone()[0]
+        == 0
+    )
+    # The row stays, so the question is still answered and is not asked again.
+    assert (
+        db.execute(
+            "SELECT count(*) FROM conversation_turns WHERE reply_to_seq = ?", (turn,)
+        ).fetchone()[0]
+        == 1
+    )
+    # A reply that cited something else is untouched.
+    assert _reply_row(db, unrelated)[0] == "reply built from another source"
+
+
+def _cited_reply_for_second_turn(db: sqlite3.Connection) -> int:
+    _seed_old_event(db, "evt_025_other")
+    second = _owner_turn(db, event_id="evt_025_other", text="second owner words")
+    return _cited_reply(db, second, "reply built from another source", "event:evt_025_other")
+
+
+def test_another_owners_reply_citing_the_same_identifier_is_not_touched(
+    db: sqlite3.Connection,
+) -> None:
+    _seed_old_event(db, "evt_025_src")
+    _seed_old_event(db, "evt_b_own", owner="owner_b")
+    _session(db, "sess_b", owner="owner_b")
+    mine = _owner_turn(db)
+    _cited_reply(db, mine, "mine", "event:evt_025_src")
+    theirs_turn = _owner_turn(
+        db, owner_id="owner_b", session_id="sess_b", event_id="evt_b_own", text="b words"
+    )
+    theirs = db.execute(
+        "INSERT INTO conversation_turns (owner_id, session_id, role, text, reply_to_seq,"
+        " cited_json, created_at) VALUES ('owner_b', 'sess_b', 'assistant', 'theirs', ?,"
+        " '[\"event:evt_025_src\"]', ?)",
+        (theirs_turn, STAMP),
+    ).lastrowid
+    assert theirs is not None
+
+    _erase(db, "event", "evt_025_src")
+
+    assert (
+        db.execute("SELECT text FROM conversation_turns WHERE seq = ?", (theirs,)).fetchone()[0]
+        == "theirs"
+    )

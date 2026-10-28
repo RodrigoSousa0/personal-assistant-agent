@@ -222,6 +222,17 @@ Keep the window open; Ctrl-C stops it cleanly. Then, in your Telegram chat with 
    notice never repeats the message or the task title, and it comes once per task revision. A
    later message that changes the task is a new revision and is prepared again; a repeat is not.
    Preparing is not acting: nothing is booked, sent or changed.
+7. Ask John something in plain words, for example "What time is my meeting today?" or "What do I
+   still owe Ana?". The bot shows "typing..." and answers in one or two sentences with the
+   evidence it used (`event:<id>`, `obligation:<id>`; `/why <id>` shows the source). If your data
+   does not contain the answer it says so; it never guesses. Tell it something about yourself
+   ("my dentist is Dr Silva") and it remembers it as a fact you can correct or erase; `/new`
+   starts a fresh conversation (what you said before is still remembered), `/forget chat` asks and
+   `/forget chat confirm` erases the conversation, what you told it and the profile built from
+   it. A greeting such as "hello" gets the help text. John cannot book, send or change anything
+   from chat yet; it answers with the right command. At most `PA_ASK_RATE_PER_HOUR` (default 20)
+   questions an hour are answered; set `PA_TELEGRAM_MINIMAL_REPLIES=true` to receive only the
+   evidence IDs and times.
 
 When a message becomes a task the assistant sends you one short notice: the kind, the due day
 (or "due date unclear"), the task ID and `/why <id>`. It never repeats what the message said, so

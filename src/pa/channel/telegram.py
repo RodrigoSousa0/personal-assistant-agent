@@ -26,8 +26,10 @@ Rules this module keeps:
   The bot token sits in the URL path, so no error, repr or log line ever carries a request URL:
   errors name a status or an exception class, and the `httpx` logger (which logs every request
   line at INFO) is filtered.
-- Four Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `deleteWebhook`), no webhook,
-  no listening port, no inline buttons, no `parse_mode`.
+- Five Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
+  `deleteWebhook`), no webhook, no listening port, no inline buttons, no `parse_mode`.
+  `sendChatAction` carries `{chat_id, action: "typing"}` and nothing else, and only to the paired
+  chat (D4.11, integration-owner decision): the "typing..." bubble while John answers a question.
 - The token lives in the keyring and nowhere else. The pairing binding (user, chat and bot IDs)
   is a keyring entry too.
 - An update from anything but the paired user in the paired private chat is dropped before its
@@ -46,6 +48,7 @@ import logging
 import math
 import re
 import secrets
+import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Mapping
@@ -61,7 +64,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pa.actions.adapters import AdapterAck, KnownNotSent, effect_content_hash
 from pa.actions.approvals import ApprovalService
 from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
-from pa.channel.inbound import LoopResult, OwnerChannelLoop
+from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
 from pa.channel.owner_router import (
     DurableSeenMessages,
     OwnerChannelConfig,
@@ -83,13 +86,17 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store, open_store
+from pa.memory.conversation import ConversationLog
 from pa.memory.feedback import FeedbackService
+from pa.memory.owner_profile import OwnerProfile
 from pa.ops.live_probes import ensure_outside_repository
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 
 API_HOST = "api.telegram.org"
 API_BASE = f"https://{API_HOST}"
-ALLOWED_METHODS = frozenset({"getMe", "getUpdates", "sendMessage", "deleteWebhook"})
+ALLOWED_METHODS = frozenset(
+    {"getMe", "getUpdates", "sendMessage", "sendChatAction", "deleteWebhook"}
+)
 
 TOKEN_SHAPE = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")  # ASCII digits only
 _USERNAME = re.compile(r"[A-Za-z0-9_]{3,64}")
@@ -108,10 +115,13 @@ _PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # pragma: allowlist secret 
 _PAIR_TEXT = re.compile(r"/pair(?:\s|@|$)")
 _PAIR_EXACT = re.compile(r"/pair ([A-Za-z0-9]+)")
 MAX_BACKOFF_S = 60.0
+TYPING_TIMEOUT_S = 5.0  # a typing bubble is not worth a long wait
+TYPING_MAX_REJECTIONS = 3  # consecutive 4xx answers (token, block, chat) before typing stops
 MAX_KEPT_RESULTS = 100
 REPLY_TEMPLATE = "owner_reply"  # the loop's template; only these replies are minimised
 
 _SEND_NOT_STARTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_LOG = logging.getLogger(__name__)
 
 
 class _DropTokenLogs(logging.Filter):
@@ -209,7 +219,7 @@ def _object(value: object) -> dict[str, Any] | None:
 
 
 class TelegramClient:
-    """The four allowed Bot API methods. No retries: one HTTP call per operation."""
+    """The five allowed Bot API methods. No retries: one HTTP call per operation."""
 
     def __init__(
         self,
@@ -222,7 +232,7 @@ class TelegramClient:
             raise PaError(ErrorCategory.INVALID_INPUT, "that is not a Telegram bot token")
         self._token = token
         self._http = build_http_client(transport)
-        # `sendMessage` addresses this chat and no other.
+        # `sendMessage` and `sendChatAction` address this chat and no other.
         self._owner_chat_id = owner_chat_id
 
     def __repr__(self) -> str:  # never the token
@@ -382,6 +392,20 @@ class TelegramClient:
                 maybe_sent=True,
             )
         return SentMessage(int(message_id), chat_id)
+
+    def send_chat_action(self, chat_id: int) -> None:
+        """The "typing..." indicator in the paired chat. The body is `chat_id` and the action
+        `typing`, nothing else: no text and no other action can be sent. A failure raises; the
+        caller ignores it and never retries (`TypingIndicator`)."""
+        if self._owner_chat_id is None or chat_id != self._owner_chat_id:
+            raise TelegramApiError(
+                ErrorCategory.PERMISSION_DENIED, "only the paired chat can be addressed"
+            )
+        self._call(
+            "sendChatAction",
+            {"chat_id": chat_id, "action": "typing"},
+            read_timeout_s=TYPING_TIMEOUT_S,
+        )
 
 
 # --- stored state ------------------------------------------------------------------------------
@@ -824,6 +848,57 @@ class TelegramOwnerChannel:
         return ()
 
 
+class TypingIndicator:
+    """The "typing..." bubble for the paired chat (comparison item 6; OpenClaw
+    `sendchataction-401-backoff.ts` for the failure policy).
+
+    `send` is best effort: it never raises, never retries and never carries text. A network
+    error, a 5xx or a rate limit is ignored (the next call tries again). After
+    `TYPING_MAX_REJECTIONS` answers in a row that Telegram refused (token rejected, bot blocked,
+    chat gone) typing stops for the life of the process, because a bot that keeps sending
+    actions that are refused gets its token revoked. Safe to call from several threads."""
+
+    def __init__(self, client: TelegramClient, chat_id: int) -> None:
+        self._client = client
+        self._chat_id = chat_id
+        self._lock = threading.Lock()
+        self._rejections = 0
+        self.sent = 0
+        self.failed = 0
+
+    @property
+    def stopped(self) -> bool:
+        with self._lock:
+            return self._rejections >= TYPING_MAX_REJECTIONS
+
+    def send(self) -> bool:
+        """True when Telegram accepted the action."""
+        if self.stopped:
+            return False
+        try:
+            self._client.send_chat_action(self._chat_id)
+        except TelegramApiError as exc:
+            rejected = exc.category in {
+                ErrorCategory.PERMISSION_DENIED,
+                ErrorCategory.INVALID_INPUT,
+            }
+            with self._lock:
+                self.failed += 1
+                self._rejections = self._rejections + 1 if rejected else 0
+                stopped_now = self._rejections == TYPING_MAX_REJECTIONS
+            if stopped_now:
+                _LOG.warning("typing indicator stopped: telegram keeps refusing it")
+            return False
+        except Exception:  # best effort by design: nothing here may disturb the caller
+            with self._lock:
+                self.failed += 1
+            return False
+        with self._lock:
+            self.sent += 1
+            self._rejections = 0
+        return True
+
+
 # --- poll loop ---------------------------------------------------------------------------------
 
 
@@ -931,16 +1006,23 @@ class TelegramChannel:
         poller: TelegramPoller,
         adapter: TelegramOwnerChannel,
         loop: OwnerChannelLoop,
+        typing: TypingIndicator | None = None,
     ) -> None:
         self._client = client
         self._binding = binding
         self.poller = poller
         self._adapter = adapter
         self._loop = loop
+        self.typing = typing
 
     @property
     def adapter(self) -> TelegramOwnerChannel:
         return self._adapter
+
+    def send_typing(self) -> bool:
+        """One "typing..." action to the paired chat, best effort (blocking; see
+        `TypingIndicator`). The supervisor repeats it while a question is being answered."""
+        return False if self.typing is None else self.typing.send()
 
     def prepare(self) -> BotIdentity:
         """Confirm the token belongs to the paired bot and free `getUpdates` (blocking)."""
@@ -971,6 +1053,24 @@ def _owner_entity(store: Store, ctx: TrustedContext) -> EntityId:
     return found if found is not None else EntityId("telegram_has_no_owner_entity_yet")
 
 
+def conversation_services(
+    store: Store, ctx: TrustedContext, clock: Clock, connection_id: ConnectionId
+) -> tuple[ConversationLog, OwnerProfile]:
+    """The conversation memory for the paired control connection: the log of the owner's
+    messages and John's replies, and the owner's profile built from what the owner stated. Both
+    come from trusted configuration (the pairing and the owner entity `pa setup` made), never
+    from a message."""
+    log = ConversationLog(store, clock)
+    profile = OwnerProfile(
+        store,
+        clock,
+        log,
+        control_connection_id=connection_id,
+        owner_entity=_owner_entity(store, ctx),
+    )
+    return log, profile
+
+
 def build_telegram_channel(
     store: Store,
     *,
@@ -979,9 +1079,15 @@ def build_telegram_channel(
     owner: OwnerId,
     env: TelegramEnvironment,
     minimal_replies: bool,
+    ask_per_hour: int | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
-    Telegram connection must be active."""
+    Telegram connection must be active.
+
+    `ask_per_hour` switches on conversation (D4.11): free text from the owner is stored as a
+    question for `pa run` to answer, `/new` and `/forget chat` work, and a typing action is sent
+    when a question is accepted. It is the per-hour cap on such questions. None (the standalone
+    `pa telegram run`, which has no model) leaves plain words answered with the help text."""
     connection_id = telegram_connection_id(binding.bot_id)
     ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, env.mode)
     connection = store.connections.get_connection(ctx, connection_id)
@@ -1017,6 +1123,12 @@ def build_telegram_channel(
     adapter = TelegramOwnerChannel(
         client, binding, connection_id, env.clock, minimal_replies=minimal_replies
     )
+    conversation: ConversationLog | None = None
+    profile: OwnerProfile | None = None
+    typing: TypingIndicator | None = None
+    if ask_per_hour is not None:
+        conversation, profile = conversation_services(store, ctx, env.clock, connection_id)
+        typing = TypingIndicator(client, binding.chat_id)
     loop = OwnerChannelLoop(
         ctx=ctx,
         store=store,
@@ -1025,6 +1137,10 @@ def build_telegram_channel(
         handler=handler,
         adapter=adapter,
         clock=env.clock,
+        conversation=conversation,
+        profile=profile,
+        typing=None if typing is None else typing.send,
+        ask_per_hour=DEFAULT_ASK_PER_HOUR if ask_per_hour is None else ask_per_hour,
     )
     poller = TelegramPoller(
         client=client,
@@ -1035,7 +1151,7 @@ def build_telegram_channel(
         clock=env.clock,
     )
     return TelegramChannel(
-        client=client, binding=binding, poller=poller, adapter=adapter, loop=loop
+        client=client, binding=binding, poller=poller, adapter=adapter, loop=loop, typing=typing
     )
 
 
@@ -1140,12 +1256,20 @@ def _client_from_keyring(
     return TelegramClient(token, transport=env.transport, owner_chat_id=owner_chat_id)
 
 
+def minimal_replies_setting(env: TelegramEnvironment) -> bool:
+    """`PA_TELEGRAM_MINIMAL_REPLIES`, unless the environment object fixes it."""
+    if env.minimal_replies is not None:
+        return env.minimal_replies
+    return TelegramSettings().telegram_minimal_replies
+
+
 def open_telegram_channel(
-    store: Store, env: TelegramEnvironment, owner: OwnerId
+    store: Store, env: TelegramEnvironment, owner: OwnerId, *, ask_per_hour: int | None = None
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
-    here; `TelegramChannel.prepare` makes the first request."""
+    here; `TelegramChannel.prepare` makes the first request. `ask_per_hour` turns conversation
+    on (see `build_telegram_channel`); `pa run` passes it, the standalone runner does not."""
     secrets_store = env.secret_store()
     binding = load_binding(secrets_store)
     if binding is None:
@@ -1156,18 +1280,14 @@ def open_telegram_channel(
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "the pairing belongs to another bot; pair again"
             )
-        minimal = (
-            env.minimal_replies
-            if env.minimal_replies is not None
-            else TelegramSettings().telegram_minimal_replies
-        )
         return build_telegram_channel(
             store,
             client=client,
             binding=binding,
             owner=owner,
             env=env,
-            minimal_replies=minimal,
+            minimal_replies=minimal_replies_setting(env),
+            ask_per_hour=ask_per_hour,
         )
     except BaseException:
         client.close()

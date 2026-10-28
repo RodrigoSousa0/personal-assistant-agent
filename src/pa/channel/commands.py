@@ -23,8 +23,10 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.actions.approvals import ApprovalService
+from pa.agents.ask_text import fixed
 from pa.channel.owner_router import (
     MAX_CORRECTION_CHARS,
+    ConversationAction,
     ObligationDecision,
     ObligationDecisionKind,
     OwnerChannelConfig,
@@ -74,8 +76,10 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
 from pa.db.store import Store
+from pa.memory.conversation import ConversationLog
 from pa.memory.evidence import require_owner_channel
 from pa.memory.feedback import FeedbackService
+from pa.memory.owner_profile import OwnerProfile
 from pa.obligations.service import ObligationService, is_open
 from pa.ops.run_status import RuntimeView, read_run_view
 
@@ -171,6 +175,32 @@ def _due_text(window: TimeWindow) -> str:
     else:
         return "not set"
     return f"{text} (uncertain)" if window.uncertain else text
+
+
+class ConversationCommands:
+    """`/new` and `/forget chat [confirm]` (D4.11). They change the conversation memory only and
+    reply with fixed text; nothing the owner typed is echoed.
+
+    Erasing goes through `OwnerProfile.forget_chat`: every stored chat message through the
+    ordinary erasure path, which removes the turns, the facts and the profile page that rested
+    on them. Questions still waiting for an answer go with their turns, so none is answered
+    from erased text."""
+
+    def __init__(self, log: ConversationLog, profile: OwnerProfile) -> None:
+        self._log = log
+        self._profile = profile
+
+    def handle(self, ctx: TrustedContext, action: ConversationAction) -> str:
+        require_owner_channel(ctx)
+        match action:
+            case ConversationAction.NEW:
+                self._log.start_session(ctx)
+                return fixed("new", "en")
+            case ConversationAction.FORGET_ASK:
+                return fixed("forget_ask", "en")
+            case ConversationAction.FORGET_CONFIRM:
+                self._profile.forget_chat(ctx)
+                return fixed("forgot", "en")
 
 
 class OwnerCommandHandler:

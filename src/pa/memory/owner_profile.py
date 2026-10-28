@@ -99,6 +99,15 @@ class ProfileUpdate:
 
 
 @dataclass(frozen=True, slots=True)
+class ProfileEntry:
+    """One profile line for a prompt, with the owner's chat message that states it, so an answer
+    can cite it (`event:<id>`) and `/why` can show it."""
+
+    text: str
+    event_id: EventId
+
+
+@dataclass(frozen=True, slots=True)
 class _Line:
     key: str
     label: str
@@ -373,6 +382,32 @@ class OwnerProfile:
                     return tuple(out)
                 out.append(line)
                 used += len(line)
+        return tuple(out)
+
+    def entries(
+        self, ctx: TrustedContext, *, max_lines: int = 12, max_chars: int = 1200
+    ) -> tuple[ProfileEntry, ...]:
+        """Like `lines`, each with the message that supports it. A line whose support cannot be
+        found (erased, or not quotable any more) is left out rather than shown without it."""
+        require_owner_channel(ctx)
+        try:
+            page = self._page(ctx)
+        except PaError:
+            return ()
+        if page is None:
+            return ()
+        out: list[ProfileEntry] = []
+        used = 0
+        for slot in page.facts:
+            if slot.status is not FactQueryStatus.SUPPORTED or len(slot.assertions) != 1:
+                continue
+            section = slot.predicate.removeprefix(PROFILE_PREDICATE_PREFIX)
+            for line in reversed(self._lines_of(ctx, slot.assertions[0])):
+                text = f"{section}: {line.label}={line.value}"
+                if len(out) >= max_lines or used + len(text) > max_chars:
+                    return tuple(out)
+                out.append(ProfileEntry(text, line.ref.source_event_id))
+                used += len(text)
         return tuple(out)
 
     def _page(self, ctx: TrustedContext) -> MemoryPage | None:

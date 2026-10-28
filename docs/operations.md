@@ -1293,3 +1293,51 @@ B slice" are superseded by this one.
   - A crash between the specialist's completed write and the `runs` row leaves no run record.
   - An obligation the builder cannot serve (no window, paused source) is looked at again every
     five minutes, not on every tick.
+
+## Ask John: free-text questions in the control chat (D4.11)
+
+- **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands
+  are unchanged; forwarded, quoted, edited, third-party and group messages are never processed;
+  `/new`, `/forget chat` and `/forget chat confirm` are exact lines. A message that starts with
+  a slash after a space or an invisible character is a malformed command ("I did not understand
+  that"), not a question.
+- **Two halves.** The inbound loop (the poller's thread) only submits: it stores the question
+  (`ConversationLog.record_owner_message`, idempotent; a redelivered question is neither stored
+  nor answered twice), sends one `sendChatAction` `typing` and returns. Greetings, thanks and
+  requests to *do* something are answered there with fixed text, no model and nothing stored.
+  The supervisor's ask step finds stored questions without a reply (`unanswered`, at most ten
+  minutes old: a longer outage gives no late answer) and answers the oldest one.
+- **One GPU job at a time.** The ask step takes `Supervisor.model_lock`, like triage and
+  preparation. A question never runs beside them. Triage and preparation wait (re-checking every
+  half second, at most 20 s per pass) while a fresh question is unanswered, so a question is
+  served before the next background job starts. A job already holding the lock is not
+  interrupted: a long triage drain or a 120 s preparation still delays an answer (known; the
+  drain would need a per-job yield in `process_triage_jobs`).
+- **One episode per question**: at most 8 model calls and 120 s, thinking off. What the owner
+  says about themself is extracted first (only first-person, non-question sentences; a value
+  must appear verbatim in the message; stored as `preference.profile.<section>` owner facts with
+  the owner's message as support). A pure statement gets "Got it, I'll remember that" and no
+  second call; a mixed message is answered with the new fact in context.
+- **Reply path.** The reply is stored (`record_reply`, with what it cited) before it is sent, then
+  sent through the `notify_owner` effects path with the intent key of the question's transport
+  message, so a retry or restart never sends it twice. A provably unsent answer is retried on
+  the next two passes; an unknown outcome is never resent. A budget, model-unavailable or
+  unreliable outcome has a fixed reply and is stored like any other, so the question is not
+  asked again after a restart.
+- **Typing.** `sendChatAction` is the fifth Bot API method, with `{chat_id, action: "typing"}`
+  only and only to the paired chat. The supervisor repeats it every four seconds while a question
+  waits for the model. A failure is ignored and never retried; after three refused answers in a
+  row (token rejected, bot blocked) typing stops until the next start.
+- **Erasure.** `/forget chat confirm` erases every stored owner chat message through the ordinary
+  erasure path; the turns, the profile facts and the profile page go with them. When a source a
+  reply cited (a message from any connector, a calendar event, an obligation or a fact) is
+  erased or retracted, that reply's text is replaced by a placeholder (migration 025 triggers);
+  the question still counts as answered. Known: each answer was also sent as a `notify_owner`
+  action and its text stays in the action log, like every other notice.
+- **Logs** carry counts and timings only (`ask outcome=... calls=... ms=...`); never a question,
+  an answer or a title.
+- **Limits.** The hourly question cap is in memory (a restart starts a new window). With the
+  hybrid retrieval profile the query embedding runs inside the ask call and can block the event
+  loop for up to `PA_EMBED_QUERY_TIMEOUT_S`. Conversation turns are matched lexically only.
+  `/stop` (cancel a running question) is not built. The answer's time basis is the time the
+  question reached the bot, not Telegram's own message date.

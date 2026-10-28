@@ -67,6 +67,7 @@ from pa.agents.ask_text import (
     fixed,
     fold,
     quote,
+    scrub_output,
     small_talk,
 )
 from pa.agents.context_budget import PromptBudget
@@ -505,7 +506,15 @@ def _statement(turn: ChatTurn) -> EvidenceItem | None:
 
 def _turn_lines(turns: Sequence[ChatTurn], supplied: dict[str, EvidenceItem]) -> list[str]:
     lines: list[str] = []
+    shown: set[tuple[str, str]] = set()
     for turn in turns:
+        # The same words twice in one fence say nothing new (the owner repeated a question, or
+        # a recalled turn is also a recent one); the first is kept, so an alias is never spent on
+        # a repeat.
+        key = (turn.role, " ".join(turn.text.split()))
+        if key in shown:
+            continue
+        shown.add(key)
         if turn.role != "owner":
             # John's earlier replies are model output: shown for continuity, never citable.
             lines.append(f"John, earlier reply (not evidence): {quote(turn.text, 160)}")
@@ -576,7 +585,11 @@ def render_prompt(
     (E1...), so dropping a context block never renumbers it."""
     supplied: dict[str, EvidenceItem] = {}
     evidence_lines: list[str] = []
+    shown_evidence: set[tuple[str, str]] = set()
     for item in blocks.evidence:
+        if (item.ref, item.line) in shown_evidence:
+            continue  # the same item twice (found by two reads) is dropped, not renumbered
+        shown_evidence.add((item.ref, item.line))
         alias = f"E{len(supplied) + 1}"
         supplied[alias] = item
         evidence_lines.append(f"{alias} | {item.line}")
@@ -689,7 +702,7 @@ def validate_answer(answer: AskAnswer, supplied: dict[str, EvidenceItem]) -> str
     unknown = [alias for alias in cited if alias not in supplied]
     if unknown:
         return "answer cites an item that was not supplied"
-    text = clean_text(answer.text, MAX_ANSWER_CHARS)
+    text = scrub_output(answer.text, MAX_ANSWER_CHARS)
     if not text:
         return "answer is empty"
     allowed: set[tuple[int, int]] = set()
@@ -1111,18 +1124,17 @@ class AskService:
             if answer.abstained:
                 return reply(AskOutcome.ABSTAINED, "abstain", None)
             cited = tuple(dict.fromkeys(answer.evidence_ids))
+            # One line per source: the same message can be both a recalled turn and a profile
+            # line, and the owner should see it once.
+            by_ref: dict[str, CitedSource] = {}
+            for alias in cited:
+                item = rendered.supplied[alias]
+                by_ref.setdefault(item.ref, CitedSource(item.ref, item.kind, item.when))
             return AskReply(
                 AskOutcome.ANSWERED,
-                clean_text(answer.text, MAX_ANSWER_CHARS),
+                scrub_output(answer.text, MAX_ANSWER_CHARS),
                 language,
-                sources=tuple(
-                    CitedSource(
-                        rendered.supplied[a].ref,
-                        rendered.supplied[a].kind,
-                        rendered.supplied[a].when,
-                    )
-                    for a in cited
-                ),
+                sources=tuple(by_ref.values()),
                 model_calls=calls,
                 estimated_input_tokens=estimate,
                 input_tokens=input_tokens,

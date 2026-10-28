@@ -134,6 +134,13 @@ class Settings(BaseSettings):
         "line (at most one per hour).",
     )
 
+    ask_rate_per_hour: PositiveInt = Field(
+        default=20,
+        description="At most this many free-text questions to John (the model is asked) are "
+        "accepted from the owner in any rolling hour (D4.11). Over the cap the owner gets one "
+        "fixed line and the model is not called. Commands and greetings do not count.",
+    )
+
     retrieval_profile: RetrievalProfile = Field(
         default=RetrievalProfile.LEXICAL,
         description="lexical (the default and the reference) or hybrid (lexical plus the dense "

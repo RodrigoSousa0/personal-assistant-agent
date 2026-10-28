@@ -345,8 +345,10 @@ def crowded() -> PromptBlocks:
     big = "x" * 190
     return blocks(
         evidence=[item(n, f"calendar | slot {n} | title: {big}") for n in range(1, 4)],
-        recent=[ChatTurn("owner", big, at=NOW) for _ in range(6)],
-        related=[ChatTurn("owner", big, at=NOW, citable_ref=f"event:evt_r{n}") for n in range(3)],
+        recent=[ChatTurn("owner", f"{big}{n}", at=NOW) for n in range(6)],
+        related=[
+            ChatTurn("owner", f"{big}{n}", at=NOW, citable_ref=f"event:evt_r{n}") for n in range(3)
+        ],
         profile=[ProfileLine(big) for _ in range(12)],
     )
 
@@ -370,7 +372,9 @@ def test_the_first_thing_to_go_is_the_related_block_and_nothing_else_if_that_is_
     big = "y" * 238
     state = blocks(
         evidence=[item(n, f"calendar | slot {n} | title: {big}") for n in range(1, 11)],
-        related=[ChatTurn("owner", big, at=NOW, citable_ref=f"event:evt_r{n}") for n in range(3)],
+        related=[
+            ChatTurn("owner", f"{big}{n}", at=NOW, citable_ref=f"event:evt_r{n}") for n in range(3)
+        ],
         recent=[ChatTurn("owner", "short", at=NOW)],
     )
     full = render_prompt("q?", "en", NOW, state, window=None)
@@ -577,3 +581,16 @@ def test_the_role_cards_are_tool_free_one_call_each() -> None:
     for name in (RoleName.ASK, RoleName.ASK_PROFILE):
         card = ROLE_CARDS[name]
         assert card.tool_calls_limit == 0 and card.request_limit == 1 and card.thinking is False
+
+
+def test_repeated_recalled_lines_appear_once_and_do_not_use_up_an_alias() -> None:
+    twice = ChatTurn("owner", "when is the report due", at=NOW, citable_ref="event:evt_a")
+    state = blocks(
+        evidence=[item(1, "calendar | slot 1 | title: x"), item(1, "calendar | slot 1 | title: x")],
+        recent=[twice, twice],
+        related=[ChatTurn("owner", "when is the report due", at=NOW, citable_ref="event:evt_b")],
+    )
+    rendered = render_prompt("q?", "en", NOW, state, window=None)
+    assert rendered.prompt.count("slot 1") == 1
+    assert rendered.prompt.count("when is the report due") == 2  # one recent, one related
+    assert sorted(rendered.supplied) == ["E1", "E2", "E3"]  # no alias wasted on a repeat

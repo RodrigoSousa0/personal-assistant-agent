@@ -7,6 +7,8 @@ Adapted from Hermes (MIT, Copyright (c) 2025 Nous Research), NousResearch/hermes
 - `agent/memory_context.py` (`sanitize_context`, `build_memory_context_block`): recalled text is
   wrapped in a labelled fence with a system note that it is data, and the fence tags are stripped
   from anything that is put inside or comes back out;
+- `agent/memory_context.py` (`sanitize_context` on output, `_drop_repeated_recall_lines`): the
+  "[Note: ...]" scrub of the model's reply (the repeated-line rule is in `ask.py`);
 - `agent/message_sanitization.py` (`_sanitize_surrogates`): lone surrogates become U+FFFD.
 Changes: several labelled fences instead of one, tags are removed case-insensitively and
 repeatedly after the invisible characters are gone, control and invisible characters are removed,
@@ -45,6 +47,27 @@ def clean_text(text: str, limit: int) -> str:
     cleaned = "".join(kept)
     while True:
         stripped = _FENCE_TAG.sub("", cleaned)
+        if stripped == cleaned:
+            break
+        cleaned = stripped
+    cleaned = " ".join(cleaned.split())
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
+
+
+# A fence's system note, as `fence` writes it: "[Note: ...]". A model that echoes its prompt can
+# repeat one; the owner must never see it (Hermes does the same for its own context note).
+_DATA_NOTE = re.compile(r"\[\s*note\s*:[^\]]*(?:\]|$)", re.IGNORECASE)
+
+
+def scrub_output(text: str, limit: int) -> str:
+    """`clean_text` for the model's own words on their way to the owner: also removes any
+    "[Note: ...]" data note, so a reply never carries the prompt's scaffolding. Adapted from
+    Hermes's output scrub (`sanitize_context`); applied repeatedly so a note that appears only
+    after another is cut out cannot survive."""
+    cleaned = clean_text(text, len(text) + 1)
+    while True:
+        stripped = _DATA_NOTE.sub("", cleaned)
+        stripped = _FENCE_TAG.sub("", stripped)
         if stripped == cleaned:
             break
         cleaned = stripped
@@ -125,6 +148,30 @@ def fold(text: str) -> str:
     decomposed = unicodedata.normalize("NFD", text.casefold())
     plain = "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
     return " ".join(_NORMAL.sub(" ", plain).split())
+
+
+_QUESTION_WORDS = frozenset(
+    {
+        "what", "when", "where", "who", "whom", "whose", "which", "why", "how", "do", "does",
+        "did", "is", "are", "was", "were", "can", "could", "will", "would", "should", "have",
+        "has", "qual", "quais", "quando", "onde", "quem", "como", "porque", "quanto", "quantos",
+        "quantas", "que", "posso", "devo", "sera",
+    }
+)  # fmt: skip
+
+
+def looks_like_question(text: str) -> bool:
+    """A question mark, or a first word that opens a question (English or Portuguese). Used to
+    tell a statement ("my dentist is Dr Silva") from a question that mentions the owner."""
+    if "?" in text:
+        return True
+    words = fold(text).split()
+    return bool(words) and words[0] in _QUESTION_WORDS
+
+
+def is_greeting(text: str) -> bool:
+    """A pure greeting ("hello", "olá", "bom dia"): the router sends it to the help text."""
+    return fold(text) in _GREETING
 
 
 def small_talk(text: str) -> str | None:
@@ -240,6 +287,10 @@ _FIXED: dict[str, tuple[str, str]] = {
     "forgot": (
         "Done. Our conversation, what you told me about yourself and the profile are erased.",
         "Feito. A nossa conversa, o que me disseste sobre ti e o perfil foram apagados.",
+    ),
+    "noted": (
+        "Got it, I'll remember that. /forget chat erases what I keep from our chat.",
+        "Entendido, vou lembrar-me disso. /forget chat apaga o que guardo da nossa conversa.",
     ),
     "not_ready": (
         "I can't answer questions yet; /status and /tasks work.",

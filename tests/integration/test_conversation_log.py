@@ -388,6 +388,80 @@ def test_erasing_a_source_event_removes_its_turn_its_reply_and_its_index_entry(
     assert hits == 0
 
 
+def _foreign_event(w: ChatWorld, key: str, body: str) -> EventId:
+    """A message from another connector (a stand-in for a WhatsApp or Gmail message)."""
+    from pa.core.canonical import content_hash
+    from pa.core.models import (
+        AnchorProvenance,
+        EventKind,
+        RevisionAuthority,
+        SourceEvent,
+        TemporalAnchor,
+        TemporalPrecision,
+    )
+
+    event_id = EventId(f"evt_foreign_{key}")
+    w.store.events.record_source_event(
+        w.ctx,
+        SourceEvent(
+            event_id=event_id,
+            owner_id=OWNER,
+            connection_id=CONTROL_CONN,
+            connection_generation=1,
+            provider_id=f"msg_foreign_{key}",
+            revision="1",
+            revision_authority=RevisionAuthority.PROVIDER_ORDERED,
+            event_kind=EventKind.MESSAGE,
+            provider_principal="principal_control",
+            resource_id="chat_other",
+            anchor=TemporalAnchor(
+                precision=TemporalPrecision.INSTANT,
+                provenance=AnchorProvenance.CONVENTION,
+                at=T0,
+                zone="Europe/Brussels",
+            ),
+            observed_at=T0,
+            content_hash=content_hash(body),
+        ),
+        body,
+    )
+    return event_id
+
+
+def test_erasing_a_source_a_reply_cited_removes_the_reply_text_from_every_read(
+    w: ChatWorld,
+) -> None:
+    from pa.db.retention import erase_event_body
+
+    source = _foreign_event(w, "x", "the dentist moved to the narwhal clinic")
+    question = w.say("where is the dentist now?")
+    w.log.record_reply(
+        w.ctx,
+        question,
+        "The dentist moved to the narwhal clinic.",
+        cited=(f"event:{source}",),
+        plan={"outcome": "answered"},
+    )
+    session = w.log.current_session(w.ctx)
+    assert session is not None
+    assert w.log.recent(w.ctx, session, 5)[0].reply is not None
+
+    erase_event_body(w.store, w.ctx, source)
+
+    exchange = w.log.recent(w.ctx, session, 5)[0]
+    assert exchange.reply is not None and "narwhal" not in exchange.reply.text
+    assert exchange.reply.cited == () and exchange.reply.plan == {"outcome": "erased"}
+    related = w.log.related(w.ctx, "where dentist", 5)
+    assert all(e.reply is None or "narwhal" not in e.reply.text for e in related)
+    with w.store.db.reader() as conn:
+        leaked = conn.execute(
+            "SELECT count(*) FROM conversation_turns WHERE text LIKE '%narwhal%'"
+        ).fetchone()[0]
+    assert leaked == 0
+    # It was answered once; erasing the source does not make the question wait for an answer.
+    assert w.log.unanswered(w.ctx, T0) == ()
+
+
 def test_forget_all_erases_every_turn_reply_body_and_search_entry(w: ChatWorld) -> None:
     turns = [w.say(f"axolotl memo {n}") for n in range(3)]
     for turn in turns:

@@ -69,5 +69,44 @@ WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased' BEGIN
     DELETE FROM conversation_turns WHERE owner_id = NEW.owner_id AND event_id = NEW.event_id;
 END;
 
+-- John's reply is model output built from evidence. When a source it cited is erased or
+-- retracted (any connector: a WhatsApp or Gmail message, a calendar event) or an obligation or
+-- fact it cited is redacted or erased, the reply's text goes too: the sentence may quote the
+-- source. The row stays with a placeholder so the question still counts as answered (deleting it
+-- would make the question look unanswered and be asked again), and the plan loses its outcome so
+-- the reply is never shown to the model again. Keyed by identity on the reference list, never by
+-- text. Replies are not in the search index, so there is no index entry to remove.
+CREATE TRIGGER erase_cited_replies_on_event_erasure AFTER UPDATE OF retention ON source_events
+WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased' BEGIN
+    UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
+        plan_json = '{"outcome":"erased"}'
+    WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
+      AND EXISTS (SELECT 1 FROM json_each(conversation_turns.cited_json) j
+                  WHERE j.value = 'event:' || NEW.event_id);
+END;
+CREATE TRIGGER erase_cited_replies_on_retraction AFTER INSERT ON source_retractions BEGIN
+    UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
+        plan_json = '{"outcome":"erased"}'
+    WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
+      AND EXISTS (SELECT 1 FROM json_each(conversation_turns.cited_json) j
+                  WHERE j.value = 'event:' || NEW.event_id);
+END;
+CREATE TRIGGER erase_cited_replies_on_obligation_redaction AFTER INSERT ON obligation_redactions
+BEGIN
+    UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
+        plan_json = '{"outcome":"erased"}'
+    WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
+      AND EXISTS (SELECT 1 FROM json_each(conversation_turns.cited_json) j
+                  WHERE j.value = 'obligation:' || NEW.obligation_id);
+END;
+CREATE TRIGGER erase_cited_replies_on_fact_erasure AFTER UPDATE OF erased ON fact_changes
+WHEN NEW.erased = 1 AND OLD.erased = 0 BEGIN
+    UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
+        plan_json = '{"outcome":"erased"}'
+    WHERE owner_id = NEW.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
+      AND EXISTS (SELECT 1 FROM json_each(conversation_turns.cited_json) j
+                  WHERE j.value = 'fact:' || NEW.fact_id);
+END;
+
 -- A deleted turn must not stay readable in the index pages either.
 INSERT INTO conversation_turns_fts (conversation_turns_fts, rank) VALUES ('secure-delete', 1);

@@ -37,9 +37,11 @@ from pa.actions.adapters import KnownNotSent
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.telegram import (
+    ALLOWED_METHODS,
     BINDING_KEY,
     TOKEN_KEY,
     TOKEN_SHAPE,
+    TYPING_MAX_REJECTIONS,
     DropReason,
     PairingSession,
     PairOutcome,
@@ -50,6 +52,7 @@ from pa.channel.telegram import (
     TelegramFiles,
     TelegramOwnerChannel,
     TelegramSettings,
+    TypingIndicator,
     build_http_client,
     fit_message,
     map_update,
@@ -252,13 +255,14 @@ def test_a_429_reports_retry_after_and_the_client_never_sleeps_or_retries() -> N
 @pytest.mark.parametrize("status", [500, 502])
 def test_one_http_call_per_operation_even_when_it_fails(status: int) -> None:
     fake = FakeTelegram()
-    for method in ("getMe", "getUpdates", "sendMessage", "deleteWebhook"):
+    for method in ("getMe", "getUpdates", "sendMessage", "sendChatAction", "deleteWebhook"):
         fake.next[method] = lambda _r, s=status: httpx.Response(s)
     client = client_for(fake, owner_chat_id=USER_ID)
     operations = [
         lambda: client.get_me(),
         lambda: client.get_updates(None, 0),
         lambda: client.send_message(USER_ID, "hi"),
+        lambda: client.send_chat_action(USER_ID),
         lambda: client.delete_webhook(),
     ]
     for operation in operations:
@@ -268,7 +272,7 @@ def test_one_http_call_per_operation_even_when_it_fails(status: int) -> None:
         assert len(fake.requests) == before + 1
 
 
-def test_the_client_offers_only_the_four_allowed_methods() -> None:
+def test_the_client_offers_only_the_five_allowed_methods() -> None:
     fake = FakeTelegram()
     client = client_for(fake, owner_chat_id=USER_ID)
     with pytest.raises(TelegramApiError):
@@ -277,7 +281,42 @@ def test_the_client_offers_only_the_four_allowed_methods() -> None:
     client.delete_webhook()
     client.get_updates(5, 0)
     client.send_message(USER_ID, "x")
-    assert fake.methods() == {"getMe", "deleteWebhook", "getUpdates", "sendMessage"}
+    client.send_chat_action(USER_ID)
+    assert fake.methods() == {
+        "getMe",
+        "deleteWebhook",
+        "getUpdates",
+        "sendMessage",
+        "sendChatAction",
+    }
+    assert fake.methods() == ALLOWED_METHODS  # the fifth method is the typing action, no more
+
+
+def test_send_chat_action_sends_the_typing_action_and_no_content() -> None:
+    fake = FakeTelegram()
+    client_for(fake, owner_chat_id=USER_ID).send_chat_action(USER_ID)
+    assert fake.calls == [("sendChatAction", {"chat_id": USER_ID, "action": "typing"})]
+    assert fake.sent == []  # not a message
+
+
+def test_send_chat_action_refuses_any_chat_but_the_paired_one_before_sending() -> None:
+    fake = FakeTelegram()
+    for client in (client_for(fake, owner_chat_id=USER_ID), client_for(fake)):
+        with pytest.raises(TelegramApiError) as caught:
+            client.send_chat_action(GROUP_ID)
+        assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    with pytest.raises(TelegramApiError):
+        client_for(fake).send_chat_action(USER_ID)  # a client with no paired chat sends nothing
+    assert fake.requests == []
+
+
+def test_a_typing_failure_names_a_status_never_the_token_or_url() -> None:
+    fake = FakeTelegram()
+    fake.next["sendChatAction"] = lambda _r: failure(403, "Forbidden: bot was blocked by the user")
+    with pytest.raises(TelegramApiError) as caught:
+        client_for(fake, owner_chat_id=USER_ID).send_chat_action(USER_ID)
+    text = str(caught.value)
+    assert TOKEN not in text and "api.telegram.org" not in text and "blocked" not in text
 
 
 # --- 7. host allow-list, redirects, proxies ----------------------------------------------------
@@ -1183,3 +1222,69 @@ def test_the_repository_error_names_the_data_directory_not_an_out_option(
     code, out = run("import-token", env)
 
     assert code == 1 and "PA_DATA_DIR" in out[0] and "--out" not in out[0]
+
+
+# --- the typing indicator's failure policy (D4.11; comparison item 6) --------------------------
+
+
+def typing_for(fake: FakeTelegram) -> TypingIndicator:
+    return TypingIndicator(client_for(fake, owner_chat_id=USER_ID), USER_ID)
+
+
+def test_typing_sends_the_action_and_counts_it() -> None:
+    fake = FakeTelegram()
+    indicator = typing_for(fake)
+    assert indicator.send() is True and indicator.sent == 1
+    assert fake.actions == [{"chat_id": USER_ID, "action": "typing"}]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda _r: httpx.Response(500),
+        lambda _r: failure(429, retry_after=3),
+        raise_error(lambda r: httpx.ReadTimeout("x", request=r)),
+        raise_error(lambda r: httpx.ConnectError("x", request=r)),
+    ],
+)
+def test_a_transient_typing_failure_is_ignored_never_retried_and_never_stops_typing(
+    answer: Any,
+) -> None:
+    fake = FakeTelegram()
+    indicator = typing_for(fake)
+    for _ in range(TYPING_MAX_REJECTIONS + 2):
+        fake.next["sendChatAction"] = answer
+        assert indicator.send() is False  # no exception reaches the caller
+    assert fake.count("sendChatAction") == TYPING_MAX_REJECTIONS + 2  # one request per call
+    assert indicator.stopped is False
+    assert indicator.send() is True  # and it works again as soon as Telegram does
+
+
+@pytest.mark.parametrize("status", [401, 403, 400])
+def test_typing_stops_for_good_after_repeated_rejections(status: int) -> None:
+    fake = FakeTelegram()
+    fake.script["sendChatAction"] = [lambda _r: failure(status, "Forbidden")] * 20
+    indicator = typing_for(fake)
+    for _ in range(20):
+        indicator.send()
+    assert fake.count("sendChatAction") == TYPING_MAX_REJECTIONS
+    assert indicator.stopped is True and indicator.send() is False
+
+
+def test_a_success_resets_the_count_of_rejections() -> None:
+    fake = FakeTelegram()
+    indicator = typing_for(fake)
+    for _ in range(TYPING_MAX_REJECTIONS - 1):
+        fake.next["sendChatAction"] = lambda _r: failure(401, "Unauthorized")
+        indicator.send()
+    assert indicator.send() is True  # accepted: the streak is over
+    for _ in range(TYPING_MAX_REJECTIONS - 1):
+        fake.next["sendChatAction"] = lambda _r: failure(401, "Unauthorized")
+        indicator.send()
+    assert indicator.stopped is False
+
+
+def test_typing_to_a_chat_other_than_the_paired_one_is_refused_and_counts_as_rejected() -> None:
+    fake = FakeTelegram()
+    indicator = TypingIndicator(client_for(fake, owner_chat_id=USER_ID), GROUP_ID)
+    assert indicator.send() is False and fake.requests == []

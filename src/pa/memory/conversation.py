@@ -374,6 +374,20 @@ class ConversationLog:
             ).fetchall()
         return tuple(_turn(r) for r in rows)
 
+    def find_message(
+        self, ctx: TrustedContext, *, connection_id: str, provider_message_id: str
+    ) -> Turn | None:
+        """The owner turn stored for this transport message, if any: how the inbound loop tells a
+        redelivered question it already holds from a message that was never stored."""
+        digest = stable_key("owner_chat", ctx.owner_id, connection_id, provider_message_id)[:32]
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_turns WHERE owner_id = ? AND event_id = ?"
+                " AND role = 'owner'",
+                (ctx.owner_id, f"evt_ownerchat_{digest}"),
+            ).fetchone()
+        return None if row is None else _turn(row)
+
     def count(self, ctx: TrustedContext) -> int:
         with self._store.db.reader() as conn:
             return conn.execute(
