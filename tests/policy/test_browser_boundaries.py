@@ -8,6 +8,7 @@ from pathlib import Path
 import anyio
 import pytest
 from playwright.async_api import Error, Locator
+from tests.integration.workflow_support import describe_read
 
 from pa.core.clock import VirtualClock
 from pa.core.models import BrowserStop
@@ -38,7 +39,7 @@ async def test_boundary_markers_stop_instead_of_returning_data(
         pytest.skip("installed Edge required")
     async with FixtureBrowser(tmp_path / "profile", VirtualClock(T0), fixture_html=html) as browser:
         result = await browser.read_leho()
-    assert result.stop is stop and not result.items
+    assert result.stop is stop and not result.items, describe_read(result, browser)
 
 
 @pytest.mark.anyio
@@ -107,7 +108,9 @@ async def test_huge_snapshot_stops_at_the_budget_boundary(tmp_path: Path) -> Non
     html = '<main data-testid="leho-items"><p>' + "synthetic " * 2000 + "</p></main>"
     async with FixtureBrowser(tmp_path / "profile", VirtualClock(T0), fixture_html=html) as browser:
         result = await browser.read_leho()
-    assert result.stop is BrowserStop.STEP_LIMIT and not result.snapshot
+    assert result.stop is BrowserStop.STEP_LIMIT and not result.snapshot, describe_read(
+        result, browser
+    )
 
 
 def test_live_browser_smoke_reports_the_exact_blocked_operation() -> None:
@@ -134,7 +137,9 @@ async def test_accessibility_failure_uses_a_screenshot_checkpoint_then_stops(
     monkeypatch.setattr(Locator, "aria_snapshot", unavailable)
     async with FixtureBrowser(tmp_path / "profile", VirtualClock(T0)) as browser:
         result = await browser.read_leho()
-    assert result.stop is BrowserStop.LAYOUT_CHANGED and not result.items
+    assert result.stop is BrowserStop.LAYOUT_CHANGED and not result.items, describe_read(
+        result, browser
+    )
     assert "screenshot" in result.explanation.lower()
 
 

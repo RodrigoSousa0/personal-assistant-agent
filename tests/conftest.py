@@ -124,8 +124,17 @@ _CI_BROWSER_LAUNCH_MS = 60000
 # bound; the other left fewer step outcomes than steps). Stalls this long exceed production
 # bounds that are right for a laptop, so CI widens the first-navigation bound and the active
 # cap, keeping `first <= cap - 5` and `later < first`. Production values are unchanged.
-_CI_FIRST_GOTO_MS = 30000
-_CI_ACTIVE_TIMEOUT_SECONDS = 60
+#
+# Run 40672039364 (same day) showed the stall is not one slow request: the first discovery
+# probe and the entry page of a cold browser both timed out at 10 s (navigation_failures=
+# ('timeout', 'timeout'), elapsed 29,982 ms, no page ever served), and the first flights read
+# of a cold browser failed its fixed 5 s goto ("The named synthetic page did not load."; that
+# test took 21 s against 6 s for the next browser test in its file). Later tests in the same
+# jobs were normal, so the cold browser recovers within tens of seconds. The bounds below
+# therefore cover a stall of about 40 s on the first navigation, on both navigation paths.
+_CI_FIRST_GOTO_MS = 45000
+_CI_READ_GOTO_MS = 30000
+_CI_ACTIVE_TIMEOUT_SECONDS = 90
 
 
 @pytest.fixture(autouse=True)
@@ -139,4 +148,5 @@ def _browser_limits_for_slow_ci(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(driver, "_SETTLE_TIMEOUT_MS", _CI_BROWSER_SETTLE_MS)
     monkeypatch.setattr(driver, "_LAUNCH_TIMEOUT_MS", _CI_BROWSER_LAUNCH_MS)
     monkeypatch.setattr(driver, "_ACTIVE_TIMEOUT_SECONDS", _CI_ACTIVE_TIMEOUT_SECONDS)
+    monkeypatch.setattr(driver, "_READ_GOTO_TIMEOUT_MS", _CI_READ_GOTO_MS)
     monkeypatch.setattr(interpreter, "_FIRST_GOTO_TIMEOUT_MS", _CI_FIRST_GOTO_MS)

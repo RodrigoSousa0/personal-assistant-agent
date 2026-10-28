@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from pa.browser.driver import FixtureBrowser
 from pa.browser.fixtures.sites import (
@@ -383,6 +384,30 @@ def describe_run(result: WorkflowRunResult, browser: FixtureBrowser | None = Non
         f"elapsed_ms={result.elapsed_ms}",
         f"hosts={result.hosts_contacted}",
     ]
+    if browser is not None:
+        parts.append(f"boundary_events={browser.boundary_events}")
+    return "; ".join(parts)
+
+
+def describe_discovery(result: Any, browser: FixtureBrowser | None = None) -> str:
+    """The same for a `DiscoveryResult`: its failure, the closed kind of each failed `goto`, how
+    many navigations were served and how long it took. Content-free."""
+    failure = result.failure
+    parts = [
+        f"failure={None if failure is None else f'{failure.category.value}: {failure.message}'}",
+        f"navigation_failures={result.navigation_failures}",
+        f"navigation_retries={result.navigation_retries}",
+        f"navigations={result.navigations}",
+        f"elapsed_ms={result.elapsed_ms}",
+    ]
+    if browser is not None:
+        parts.append(f"boundary_events={browser.boundary_events}")
+    return "; ".join(parts)
+
+
+def describe_read(result: Any, browser: FixtureBrowser | None = None) -> str:
+    """The same for a `BrowserReadResult` of the named flights and course reads."""
+    parts = [f"stop={result.stop.value}", f"explanation={result.explanation!r}"]
     if browser is not None:
         parts.append(f"boundary_events={browser.boundary_events}")
     return "; ".join(parts)
