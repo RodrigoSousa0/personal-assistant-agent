@@ -182,7 +182,7 @@ TRIAGE_LEASE = timedelta(minutes=3)
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
 TRIAGE_WORKER = "pa_run_triage"
-ASK_IDLE_S = 1.0  # how often the ask step looks for a stored question
+ASK_IDLE_S = 30.0  # the ask step's fallback look for a stored question (the poller wakes it)
 ASK_STALE_AFTER = timedelta(minutes=10)  # an older question gets no late answer
 ASK_YIELD_S = 0.5  # background model work re-checks for a waiting question this often...
 ASK_YIELD_MAX_S = 20.0  # ...for at most this long, so a stuck ask step cannot starve triage
@@ -613,6 +613,7 @@ class Supervisor:
         self._ask: AskDeps | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
+        self._ask_wake = anyio.Event()
         self._undelivered: dict[str, tuple[str, int]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
@@ -1108,6 +1109,28 @@ class Supervisor:
             await self._sleep(ASK_YIELD_S)
             waited += ASK_YIELD_S
 
+    def wake_ask(self) -> None:
+        """A question may have been stored: the ask step looks now instead of at its next fallback
+        look. Called from the event loop's thread (the poller step does, after a poll that returned
+        updates)."""
+        self._ask_wake.set()
+
+    async def _wait_for_question(self, wake: anyio.Event) -> None:
+        """Idle until woken or until the fallback period passes (on the injected sleep, so tests
+        keep virtual time)."""
+        async with anyio.create_task_group() as tg:
+
+            async def timer() -> None:
+                await self._sleep(ASK_IDLE_S)
+                tg.cancel_scope.cancel()
+
+            async def woken() -> None:
+                await wake.wait()
+                tg.cancel_scope.cancel()
+
+            tg.start_soon(timer)
+            tg.start_soon(woken)
+
     async def _ask_step(self) -> float:
         """Answer the oldest stored question: one episode (at most 8 calls and 120 s, thinking
         off) under the model lock, then the reply through the effects path. The loop that
@@ -1116,16 +1139,19 @@ class Supervisor:
         never asked twice (the reply is stored before it is sent)."""
         deps = _need(self._ask)
         channel = _need(self._channel)
+        # A fresh event before the look, so a question stored after the look still wakes the wait.
+        wake = self._ask_wake = anyio.Event()
         if self.store.recovery.is_recovering():
             return ASK_IDLE_S  # like reminders and notices, held back during a recovery fence
         with self._work():
             await self._retry_undelivered(channel)
             pending = await self._parts.blocking(lambda: self._fresh_questions(deps, 1))
-            if not pending:
-                self.health.ok("ask")
-                return ASK_IDLE_S
-            await self._answer(deps, channel, pending[0])
+            if pending:
+                await self._answer(deps, channel, pending[0])
         self.health.ok("ask")
+        if pending:
+            return 0.0
+        await self._wait_for_question(wake)
         return 0.0
 
     async def _answer(self, deps: AskDeps, channel: OwnerChannelPort, turn: Turn) -> None:
@@ -1410,7 +1436,9 @@ class Supervisor:
                 self._prepared = True
             started = self._clock.monotonic()
             with self._work():
-                await self._parts.blocking(lambda: channel.poll_once(timeout))
+                polled = await self._parts.blocking(lambda: channel.poll_once(timeout))
+            if polled:
+                self.wake_ask()  # a question may have been stored by this batch
         except PaError as exc:  # a TelegramApiError, or the wrong-bot check in `prepare`
             if exc.category is ErrorCategory.PERMISSION_DENIED:
                 # A rejected token or the wrong bot never recovers by retrying; the rest of

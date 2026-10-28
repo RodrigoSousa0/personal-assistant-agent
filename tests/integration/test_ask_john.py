@@ -839,6 +839,7 @@ def submit(sup: Supervisor, text: str, message_id: str) -> None:
         ctx, connection_id=str(CONTROL_CONN), chat_id=CONTROL_CHAT,
         provider_message_id=message_id, text=text,
     )  # fmt: skip
+    sup.wake_ask()  # the poller step does this after a batch of updates
 
 
 async def test_a_question_waits_for_a_triage_job_holding_the_model_and_never_runs_beside_it(

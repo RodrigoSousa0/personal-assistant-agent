@@ -1367,7 +1367,8 @@ procedures on the real model and expects two different, code-computed slots.
   nor answered twice), sends one `sendChatAction` `typing` and returns. Greetings, thanks and
   requests to *do* something are answered there with fixed text, no model and nothing stored.
   The supervisor's ask step finds stored questions without a reply (`unanswered`, at most ten
-  minutes old: a longer outage gives no late answer) and answers the oldest one.
+  minutes old: a longer outage gives no late answer) and answers the oldest one. The poller step
+  wakes it after every batch of updates; otherwise it looks every 30 s.
 - **One GPU job at a time.** The ask step takes `Supervisor.model_lock`, like triage and
   preparation. A question never runs beside them. Triage and preparation wait (re-checking every
   half second, at most 20 s per pass) while a fresh question is unanswered, so a question is
