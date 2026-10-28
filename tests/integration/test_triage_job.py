@@ -339,7 +339,7 @@ async def test_repair_crossing_limit_is_rejected_before_second_request(store: St
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("invalidate", ["erase", "revoke", "lease"])
+@pytest.mark.parametrize("invalidate", ["erase", "revoke"])
 async def test_invalidated_inference_cannot_publish_or_link(store: Store, invalidate: str) -> None:
     window = add(store, "Sim Natal", handle="owner_handle")
     clock = VirtualClock(T0 + timedelta(hours=1))
@@ -347,23 +347,70 @@ async def test_invalidated_inference_cannot_publish_or_link(store: Store, invali
     def during() -> None:
         if invalidate == "erase":
             erase_event_body(store, ctx(), window.event_ids[0])
-        elif invalidate == "revoke":
+        else:
             with store.writer.transaction() as conn:
                 conn.execute(
                     "UPDATE connections SET state = 'revoked', generation = 2 WHERE owner_id = ?",
                     (OWNER,),
                 )
-        else:
-            clock.advance(timedelta(minutes=6))
 
-    if invalidate == "lease":
-        from pa.core.results import PaError
+    _, linker, _ = await run(store, [answer()], clock=clock, during=during)
+    assert not linker.commands
+    assert not any(r.outcome.status == "completed" for r in records(store))
 
-        with pytest.raises(PaError, match="lease"):
-            await run(store, [answer()], clock=clock, during=during)
-    else:
-        _, linker, _ = await run(store, [answer()], clock=clock, during=during)
-        assert not linker.commands
+
+@pytest.mark.anyio
+async def test_an_answer_that_arrives_after_the_lease_lapsed_is_kept_and_reused(
+    store: Store,
+) -> None:
+    """The slow model's answer is neither linked by the lapsed worker nor lost: the next worker
+    publishes it, and the model has been called exactly once (D3.17 item 1).
+
+    The lease lapses by a wall-clock jump (a suspend or a stalled call) while the active-time
+    budget is intact, which is how a 3-minute lease runs out under a 120 s budget."""
+    from pa.core.results import PaError
+
+    add(store, "Sim Natal", handle="owner_handle")
+    job = store.jobs.list_jobs(ctx())[0]
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    linker = Linker()
+    with pytest.raises(PaError, match="lease"):
+        await run(
+            store,
+            [answer()],
+            clock=clock,
+            linker=linker,
+            during=lambda: clock.set_wall(clock.now() + timedelta(minutes=6)),
+        )
+    assert not linker.commands  # the lapsed worker publishes nothing
+    kept = [r for r in records(store) if r.outcome.status == "completed"]
+    assert len(kept) == 1 and kept[0].output is not None
+    assert store.jobs.get_job(ctx(), job.job_id) is not None
+
+    jobs, recovered, calls = await run(store, [RuntimeError("no second request")], clock=clock)
+    assert not calls  # recovery reused the saved answer
+    assert jobs[0].state is JobState.SUCCEEDED
+    assert len(recovered.commands) == 1
+    persisted = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(job.job_id))
+    assert persisted is not None and persisted.calls_used == 1
+    assert not any(r.outcome.status == "budget_exhausted" for r in records(store))
+
+
+@pytest.mark.anyio
+async def test_a_lapsed_lease_does_not_keep_an_answer_whose_evidence_was_erased(
+    store: Store,
+) -> None:
+    from pa.core.results import PaError
+
+    window = add(store, "Sim Natal", handle="owner_handle")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+
+    def during() -> None:
+        clock.set_wall(clock.now() + timedelta(minutes=6))
+        erase_event_body(store, ctx(), window.event_ids[0])
+
+    with pytest.raises(PaError):
+        await run(store, [answer()], clock=clock, during=during)
     assert not any(r.outcome.status == "completed" for r in records(store))
 
 
