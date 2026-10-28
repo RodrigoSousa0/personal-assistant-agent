@@ -64,6 +64,7 @@ class Reason(StrEnum):
     ANCHOR_UNKNOWN = "anchor_unknown"
     ANCHOR_OUT_OF_RANGE = "anchor_out_of_range"
     PAST_REFERENCE = "past_reference"
+    SUSPICIOUS_TEXT = "suspicious_text"
     NO_TEMPORAL_EXPRESSION = "no_temporal_expression"
     RECURRING = "recurring"
     ALTERNATIVES = "alternatives"
@@ -187,15 +188,17 @@ _ALTERNATIVES = {"en": r"or|either|and/or", "pt": r"ou"}
 _NEGATIONS = {
     "en": (
         r"not|never|except|excluding|without|unable|impossible|cannot"
-        r"|(?:isn|aren|can|won|don|doesn|didn)[\u2019']?t"
+        # Any one mark (or a space, which NFKD leaves for an acute accent) may stand in
+        # for the apostrophe: straight, curly, grave, acute, modifier letter.
+        r"|(?:isn|aren|can|won|don|doesn|didn)[^\w]?t"
     ),
     "pt": r"nao|nunca|exceto|menos|sem(?!\s+falta)|nem|impossivel",
 }
 # Words that point back in time: a due date is never "last Monday", and resolving the weekday
 # alone would put it in the future.
 _PAST = {
-    "en": r"last|previous|past|ago",
-    "pt": r"passad[oa]s?|anterior(?:es)?|atras|previ[oa]|ultim[oa]s?",
+    "en": r"last|previous|past|ago|gone|prior|earlier",
+    "pt": r"passad[oa]s?|passou|anterior(?:es)?|atras|previ[oa]|preterit[oa]s?|ultim[oa]s?",
 }
 _RECURRING = {
     "en": r"every|each|weekly|daily|monthly|yearly",
@@ -494,12 +497,27 @@ def resolve_time(
         return _unresolved(Reason.QUOTE_TOO_LONG, zone_key)
     if not text.strip():
         return _unresolved(Reason.EMPTY, zone_key)
+    if _suspicious(text):
+        return _unresolved(Reason.SUSPICIOUS_TEXT, zone_key)
     if not _anchor_in_range(anchor):
         return _unresolved(Reason.ANCHOR_OUT_OF_RANGE, zone_key)
     try:
         return _resolve(text, anchor, zone_key, lang)
     except (OverflowError, ValueError):  # backstop: date arithmetic at an edge of the calendar
         return _unresolved(Reason.ANCHOR_OUT_OF_RANGE, zone_key)
+
+
+def _suspicious(text: str) -> bool:
+    """A hidden format character, or a letter that is not Latin, may be spoofing a word the
+    grammar would otherwise refuse (a Cyrillic "a" inside "last"). Accented Latin stays valid,
+    and so do modifier letters such as U+02BC, which people type as an apostrophe."""
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category == "Cf":
+            return True
+        if category[0] == "L" and category != "Lm" and "LATIN" not in unicodedata.name(ch, ""):
+            return True
+    return False
 
 
 def _anchor_in_range(anchor: TemporalAnchor) -> bool:

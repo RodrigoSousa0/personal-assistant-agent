@@ -355,6 +355,12 @@ def test_a_due_within_the_hour_is_reminded_between_now_and_the_due() -> None:
     assert NOW < when < at
 
 
+def test_a_due_one_microsecond_away_is_still_reminded_strictly_after_now() -> None:
+    at = NOW + timedelta(microseconds=1)
+    when = reminder_time(NOW, window(start=at, end=at, zone="Europe/Brussels"), BRUSSELS)
+    assert when > NOW
+
+
 def test_a_due_that_is_already_past_falls_back_to_the_next_digest() -> None:
     due = window(end=datetime(2026, 10, 24, 15, 0, tzinfo=UTC), zone="Europe/Brussels")
     assert reminder_time(NOW, due, BRUSSELS) == next_digest_time(NOW, BRUSSELS)

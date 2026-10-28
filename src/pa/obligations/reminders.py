@@ -63,4 +63,5 @@ def reminder_time(
     )
     if latest <= now:  # the due is under a minute away: split the time that is left
         latest = now + (point - now) / 2
-    return min(candidate if candidate > now else base, latest)
+    # Strictly after `requested_at` even when the split rounds to nothing (a due 1 us away).
+    return max(min(candidate if candidate > now else base, latest), now + timedelta(microseconds=1))

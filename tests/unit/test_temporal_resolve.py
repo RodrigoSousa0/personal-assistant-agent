@@ -264,6 +264,23 @@ CASES: list[tuple[str, str, str | None, str]] = [
     ("no later than Friday", "wed", None, "D 2026-11-06 +dl"),
     ("Friday 20", "wed", None, "D? 2026-11-06 [unparsed_number]"),
     ("tomorrow at 9.30", "wed", None, "D? 2026-11-05 [unparsed_number]"),
+    # --- more past vocabulary, apostrophe variants, spoofed text (second review) -----------
+    ("Friday gone", "wed", None, "X past_reference"),
+    ("the Friday just gone", "wed", None, "X past_reference"),
+    ("sexta que passou", "wed", None, "X past_reference"),
+    ("sexta pretérita", "wed", None, "X past_reference"),
+    ("Friday prior", "wed", None, "X past_reference"),
+    ("earlier Friday", "wed", None, "X past_reference"),
+    ("can\u2018t do Friday", "wed", None, "X negated"),
+    ("can\u00b4t do Friday", "wed", None, "X negated"),
+    ("can`t do Friday", "wed", None, "X negated"),
+    ("can\u02bct do Friday", "wed", None, "X negated"),
+    ("don\u2019t do Friday", "wed", None, "X negated"),
+    ("won\u2019t do Friday", "wed", None, "X negated"),
+    ("la\u200bst Friday", "wed", None, "X suspicious_text"),
+    ("l\u0430st Friday", "wed", None, "X suspicious_text"),
+    ("\u0430manh\u00e3", "wed", None, "X suspicious_text"),
+    ("amanh\u00e3 \u00e0s 9h, ok\u00e9 \u00e7", "wed", None, "I 2026-11-05T09:00+01:00"),
 ]
 
 
