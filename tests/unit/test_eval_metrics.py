@@ -447,9 +447,11 @@ def test_the_analysis_has_no_confidence_interval_or_significance_field() -> None
 def test_the_report_shows_planned_executed_valid_and_failed_per_condition() -> None:
     table = toy_table()
     table[-1] = verdict("c4", B3, status=CaseStatus.FAILED, failure_reason="RuntimeError")
-    text = render_markdown(build_report(table, ALL))
+    text = render_markdown(build_report(table, ALL, unready=()))  # the counts, all conditions
     assert "| C0 | 4 | 4 | 4 | 0 | 0 | 0 |" in text
     assert "| B3 | 4 | 4 | 3 | 1 | 0 | 0 |" in text
+    # by default B2 and B3 are shown flagged, since their treatment is not applied yet
+    assert "| B3 (UNREADY) | 4 | 4 | 3 | 1 | 0 | 0 |" in render_markdown(build_report(table, ALL))
     assert "## Limitations" in text
     assert "undefined (0/0)" in text  # e.g. closure precision with no claims
     assert "| policy_valid_success |" in text

@@ -1,4 +1,4 @@
-"""`python -m pa.evaluation validate <dir>` and `python -m pa.evaluation dev-report <workdir>`."""
+"""`python -m pa.evaluation validate <dir>`, `dev-report <workdir>` and `run <workdir>`."""
 
 from __future__ import annotations
 
@@ -6,23 +6,19 @@ import argparse
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pa.connectors.fixture_chat import load_fixture
 from pa.core.models import ContextCondition
 from pa.core.results import ErrorCategory, PaError
-from pa.evaluation.freeze import add_freeze_commands
-from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore, find_repository_root
 from pa.evaluation.harness import abstaining_runner, check_case_sources, run_matrix
-from pa.evaluation.manifest import (
-    CaseGold,
-    FrozenManifest,
-    freeze,
-    load_manifest_file,
-)
-from pa.evaluation.report import build_report, render_markdown
-from pa.evaluation.splits import validate_splits
-from pa.evaluation.timelines import add_timeline_command
-from pa.evaluation.verifiers import verify_matrix
+from pa.evaluation.manifest import FrozenManifest, freeze, load_manifest_file
+from pa.evaluation.runner import add_run_arguments, run_from_arguments
+
+# The gold store, the verifiers and the report are imported inside the commands that score. The
+# `run` command executes the assistant and must never have them in its process (plan 15.1).
+if TYPE_CHECKING:
+    from pa.evaluation.manifest import CaseGold
 
 MANIFEST_FILE = "manifests.json"
 SOURCES_DIR = "sources"
@@ -40,6 +36,8 @@ def _say(text: str) -> None:
 
 
 def _default_development_dir() -> Path:
+    from pa.evaluation.gold import find_repository_root
+
     root = find_repository_root()
     if root is None:
         raise PaError(
@@ -65,6 +63,9 @@ def validate(directory: Path) -> int:
     Counts (16/12/12/40) are not enforced here because a folder holds one split; the full
     layout check is `validate_splits` with every split loaded.
     """
+    from pa.evaluation.gold import DEVELOPMENT_EXPECTATIONS, GoldStore
+    from pa.evaluation.splits import validate_splits
+
     manifests = load_manifest_file(directory / MANIFEST_FILE)
     golds: tuple[CaseGold, ...] = ()
     if (directory / DEVELOPMENT_EXPECTATIONS).is_file():
@@ -95,6 +96,10 @@ def dev_report(
 ) -> int:
     """Run the development cases under all five conditions with the abstaining control runner
     and print the table. A real runner plugs in through `run_matrix`; this is the control."""
+    from pa.evaluation.gold import GoldStore
+    from pa.evaluation.report import build_report, render_markdown
+    from pa.evaluation.verifiers import verify_matrix
+
     directory = development_dir or _default_development_dir()
     manifests = load_manifest_file(directory / MANIFEST_FILE)
     golds = GoldStore.development(directory).all()
@@ -110,9 +115,19 @@ def dev_report(
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _build_parser(*, scoring: bool) -> argparse.ArgumentParser:
+    """The command line. The `run` command executes the assistant, so a process started with it
+    gets a parser that registers only `run`: the scoring commands live in modules that import the
+    gold store, the verifiers and the splits, and those never enter that process (plan 15.1)."""
     parser = argparse.ArgumentParser(prog="python -m pa.evaluation")
     commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser(
+        "run", help="replay development cases through the real pipeline (no gold is read)"
+    )
+    add_run_arguments(run)
+    run.set_defaults(handler=run_from_arguments)
+    if not scoring:
+        return parser
     check = commands.add_parser("validate", help="validate a manifest folder")
     check.add_argument("directory", type=Path)
     report = commands.add_parser("dev-report", help="run the development cases with the control")
@@ -124,9 +139,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="a FrozenManifest JSON file; the cases are verified against it before any run",
     )
+    from pa.evaluation.freeze import add_freeze_commands
+    from pa.evaluation.timelines import add_timeline_command
+
     add_freeze_commands(commands)  # validate-split, freeze, verify-freeze (D8.5a)
     add_timeline_command(commands)  # timeline (D8.2)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    args = _build_parser(scoring=words[:1] != ["run"]).parse_args(words)
     try:
         handler = getattr(args, "handler", None)
         if handler is not None:
