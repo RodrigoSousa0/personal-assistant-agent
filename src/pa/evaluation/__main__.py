@@ -110,7 +110,7 @@ def dev_report(
         manifests, CONDITIONS, abstaining_runner, workdir=workdir, chats=chats, frozen=frozen
     )
     verdicts = verify_matrix(manifests, golds, result.runs, CONDITIONS)
-    report = build_report(verdicts, CONDITIONS, not_admitted=result.not_admitted)
+    report = build_report(verdicts, CONDITIONS, not_admitted=result.not_admitted, runs=result.runs)
     _say(render_markdown(report))
     return 0
 

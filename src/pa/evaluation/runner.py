@@ -44,11 +44,14 @@ loads none (tests enforce both). It never holds a source chat, only the three tr
 the owner channel, so a future message cannot be read from it either. Paths it is given are
 refused when they name or contain a gold store.
 
-**What is not wired yet** (see `ConditionRecord`, `RunBatch.unready_conditions`): the learned
-procedure is recorded as configuration but `NextStepService` has no seam to inject it (B2 and B3
-are flagged unready and kept out of contrasts), no frozen profile exists to admit, schedule repair
-needs a calendar snapshot (a `planner` supplies actions; D3.15 supplies the snapshot), and the
-temporal probes of a case are gold-side questions the runner cannot see, so it answers none.
+**Learned procedure (D7b).** A condition whose configuration says `learned` is handed the frozen,
+validated learned version for the case owner (`learned_procedures`), which `NextStepService`
+admits to the specialist's request as a labelled data block. A learned condition run with no
+procedure supplied is flagged unready and kept out of contrasts (`RunBatch.unready_conditions`).
+
+**What is not wired yet** (see `ConditionRecord`): no frozen profile exists to admit, schedule
+repair needs a calendar snapshot (a `planner` supplies actions; D3.15 supplies the snapshot), and
+the temporal probes of a case are gold-side questions the runner cannot see, so it answers none.
 """
 
 from __future__ import annotations
@@ -58,6 +61,7 @@ import asyncio
 import copy
 import ipaddress
 import json
+import re
 import sys
 import time
 import weakref
@@ -89,7 +93,7 @@ from pa.actions.adapters import (
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.agents.context_builder import MAX_FACT_SLOTS
-from pa.agents.runtime import NextStepService
+from pa.agents.runtime import PROCEDURE_LABEL, FrozenProcedure, NextStepService
 from pa.channel.notifications import deliver_due_reminders, notify_owner_payload
 from pa.channel.previews import render_approval_request, render_reminder_text
 from pa.connectors.fixture_chat import FixtureChat, load_fixture
@@ -116,6 +120,7 @@ from pa.core.models import (
     RunOutcome,
     RunStatus,
     RuntimeMode,
+    SkillVersion,
     SpecialistDomain,
     SpecialistHandoff,
     SpecialistPublication,
@@ -305,9 +310,9 @@ class ResetCheck(EvalModel):
 
 
 class ConditionRecord(EvalModel):
-    """The configuration a run used. `procedure_injected` and `profile_injected` are False until
-    the specialist has a seam for procedures and a frozen profile exists: they are configured and
-    recorded, not yet shown to a model."""
+    """The configuration a run used. `procedure_injected` is True when a request of the run really
+    carried a learned procedure (read from the captured requests, not declared); `profile_injected`
+    stays False until a frozen profile exists to admit."""
 
     condition: ContextCondition
     historical_retrieval: bool
@@ -319,13 +324,14 @@ class ConditionRecord(EvalModel):
     profile_injected: bool = False
 
     @classmethod
-    def of(cls, config: ConditionConfig) -> ConditionRecord:
+    def of(cls, config: ConditionConfig, *, procedure_injected: bool = False) -> ConditionRecord:
         return cls(
             condition=config.condition,
             historical_retrieval=config.historical_retrieval,
             frozen_profile=config.frozen_profile,
             temporal_projection=config.temporal_projection,
             procedure=config.procedure,
+            procedure_injected=procedure_injected,
         )
 
 
@@ -468,6 +474,7 @@ def _request_text(request: _Captured) -> str:
     return "\n".join(_strings(dumped))
 
 
+_PROCEDURE_HASH = re.compile(r'"content_hash": "(sha256:[0-9a-f]{64})"')
 MIN_PROBE = 24  # shorter text is too common to prove presence (an "ok" is inside "book")
 
 
@@ -562,6 +569,15 @@ def _provenance(
             for predicate in known.predicates
             if predicate in text
         )
+        if PROCEDURE_LABEL in text:
+            carried = _PROCEDURE_HASH.search(text.partition(PROCEDURE_LABEL)[2])
+            components.append(
+                ProvenanceComponent(
+                    kind=ComponentKind.LEARNED_PROCEDURE,
+                    ref=carried.group(1) if carried else "procedure",
+                    supplier="request_text",
+                )
+            )
         components.extend(
             ProvenanceComponent(
                 kind=ComponentKind.TOOL_DESCRIPTION, ref=tool, supplier="request_tools"
@@ -677,6 +693,7 @@ class PipelineRunner:
         planners: Sequence[ActionPlanner] = (),
         monotonic: Callable[[], float] = time.monotonic,
         limits: WindowLimits | None = None,
+        learned_procedures: Sequence[SkillVersion] = (),
     ) -> None:
         self._sink: list[_Captured] = []
         self._raw = models
@@ -688,6 +705,14 @@ class PipelineRunner:
         self._planners = tuple(planners)
         self._monotonic = monotonic
         self._limits = limits or WindowLimits()
+        # A frozen, validated learned procedure per owner (plan 24.4: B2 and B3). Only a
+        # condition whose configuration says `learned` is given one; the runner never names one.
+        self._procedures = {
+            str(version.manifest.owner_id): FrozenProcedure(version)
+            for version in learned_procedures
+        }
+        if len(self._procedures) != len(learned_procedures):
+            raise PaError(ErrorCategory.INVALID_INPUT, "one learned procedure per owner")
         self._state: _RunState | None = None
         self._resets: list[ResetCheck] = []
         self._notes: list[RunNote] = []
@@ -695,6 +720,10 @@ class PipelineRunner:
         self._closed = False
         # A loop dropped without close() is closed when the runner is collected.
         weakref.finalize(self, self._loop.drop)
+
+    @property
+    def holds_learned_procedures(self) -> bool:
+        return bool(self._procedures)
 
     @property
     def reset_checks(self) -> tuple[ResetCheck, ...]:
@@ -1038,7 +1067,14 @@ class PipelineRunner:
             started = self._monotonic()
             try:
                 publication = self._loop.run(
-                    NextStepService(store, clock, self._models.specialist).prepare(trusted, handoff)
+                    NextStepService(
+                        store,
+                        clock,
+                        self._models.specialist,
+                        procedures=self._procedures.get(str(trusted.owner_id))
+                        if step.config.procedure is ProcedureKind.LEARNED
+                        else None,
+                    ).prepare(trusted, handoff)
                 )
             finally:
                 step.spans.append(_interval(step.origin, started, self._monotonic()))
@@ -1412,8 +1448,15 @@ def summarise_run(
         condition=run.condition,
         status=run.status,
         failure_reason=run.failure_reason,
-        condition_config=ConditionRecord.of(config_for(run.condition)),
-        condition_ready=procedure_ready(config_for(run.condition)),
+        condition_config=ConditionRecord.of(
+            config_for(run.condition),
+            procedure_injected=any(
+                component.kind is ComponentKind.LEARNED_PROCEDURE
+                for stage in run.provenance
+                for component in stage.components
+            ),
+        ),
+        condition_ready=run.condition_ready,
         reset_verified=bool(checks) and checks[-1].clean,
         obligations=0 if final is None else len(final.obligations),
         actions_proposed=0 if final is None else len(final.actions),
@@ -1445,8 +1488,9 @@ class RunBatch(EvalModel):
     summaries: tuple[RunSummary, ...]
     halted: bool = False
     not_admitted: tuple[str, ...] = ()
-    # Conditions whose treatment is not yet in the request (a learned procedure has no seam):
-    # their runs are recorded and flagged, and stay out of the contrasts a report draws.
+    # Conditions whose treatment was not applied (a learned condition with no learned procedure
+    # supplied to the runner): their runs are recorded and flagged, and stay out of the contrasts
+    # a report draws.
     unready_conditions: tuple[ContextCondition, ...] = ()
 
     @property
@@ -1457,6 +1501,28 @@ class RunBatch(EvalModel):
             if run.condition not in seen and run.condition not in self.unready_conditions:
                 seen.append(run.condition)
         return tuple(seen)
+
+
+def treatment_applied(config: ConditionConfig, runner: PipelineRunner) -> bool:
+    """Whether a run under `config` could have been given its treatment: the seam exists, and a
+    learned condition has a learned procedure to be given. A configuration test, never a name."""
+    return procedure_ready(config) and (
+        config.procedure is not ProcedureKind.LEARNED or runner.holds_learned_procedures
+    )
+
+
+def run_treated(config: ConditionConfig, run: CaseRun) -> bool:
+    """Whether this run really carried its treatment: for a learned condition, only when the
+    captured requests held the learned-procedure block. A run whose owner had no procedure, or
+    whose obligation matched none, ran untreated and must not be scored as treated."""
+    return procedure_ready(config) and (
+        config.procedure is not ProcedureKind.LEARNED
+        or any(
+            component.kind is ComponentKind.LEARNED_PROCEDURE
+            for stage in run.provenance
+            for component in stage.components
+        )
+    )
 
 
 def run_batch(
@@ -1490,10 +1556,16 @@ def run_batch(
         order=recorded_order,
         frozen=frozen,
     )
-    # Every run carries whether its condition's treatment was applied, so a reader of one run
-    # cannot take B2 or B3 for evidence of a procedure that was never given.
+    # Every run carries whether its own treatment was applied, read from what its requests held,
+    # so a reader of one run cannot take a learned condition for evidence of a procedure that was
+    # never given to this case's owner.
     stamped = tuple(
-        run.model_copy(update={"condition_ready": procedure_ready(config_for(run.condition))})
+        run.model_copy(
+            update={
+                "condition_ready": treatment_applied(config_for(run.condition), runner)
+                and run_treated(config_for(run.condition), run)
+            }
+        )
         for run in result.runs
     )
     return RunBatch(
@@ -1503,7 +1575,14 @@ def run_batch(
         summaries=tuple(summarise_run(run, runner.reset_checks, runner.notes) for run in stamped),
         halted=result.halted,
         not_admitted=result.not_admitted,
-        unready_conditions=tuple(c for c in conditions if not procedure_ready(config_for(c))),
+        # One untreated run is enough: a contrast over a condition that was only partly treated
+        # would credit the procedure with cases that never had it.
+        unready_conditions=tuple(
+            c
+            for c in conditions
+            if not treatment_applied(config_for(c), runner)
+            or any(not run.condition_ready for run in stamped if run.condition is c)
+        ),
     )
 
 
@@ -1524,19 +1603,46 @@ def _parse_conditions(text: str) -> tuple[ContextCondition, ...]:
 READY_CONDITIONS = tuple(c for c in ContextCondition if procedure_ready(config_for(c)))
 
 
+def _needs_procedure(condition: ContextCondition) -> bool:
+    return config_for(condition).procedure is ProcedureKind.LEARNED
+
+
 def selected_conditions(args: argparse.Namespace) -> tuple[ContextCondition, ...]:
-    """The conditions to run. A condition whose treatment is not applied yet (B2, B3: the learned
-    procedure has no injection seam) needs `--include-unready`, so it cannot enter a run, and
+    """The conditions to run. By default the ready ones, and a learned condition only when a
+    learned procedure was supplied (`--learned-procedure`): without one it would run untreated.
+    Asking for such a condition by name needs `--include-unready`, so it cannot enter a run, and
     from there a contrast, by default or by accident."""
+    supplied = bool(args.learned_procedure)
+    if args.conditions is None:
+        return tuple(c for c in READY_CONDITIONS if supplied or not _needs_procedure(c))
     chosen = _parse_conditions(args.conditions)
-    unready = [c.value for c in chosen if c not in READY_CONDITIONS]
+    unready = [
+        c.value
+        for c in chosen
+        if c not in READY_CONDITIONS or (_needs_procedure(c) and not supplied)
+    ]
     if unready and not args.include_unready:
         raise PaError(
             ErrorCategory.INVALID_INPUT,
             f"{', '.join(unready)} would run without their treatment (no learned procedure is "
-            "injected yet); pass --include-unready to run them anyway",
+            "supplied: pass --learned-procedure FILE); pass --include-unready to run them anyway",
         )
     return chosen
+
+
+def load_learned_procedures(paths: Sequence[Path]) -> tuple[SkillVersion, ...]:
+    """Frozen learned versions from JSON files (`SkillVersion` records). Their owners are the
+    cases' owners; a file that is not a valid version is refused, and nothing is guessed."""
+    found: list[SkillVersion] = []
+    for path in paths:
+        refuse_gold_path(path)
+        try:
+            found.append(SkillVersion.model_validate_json(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, f"{path.name} is not a learned procedure record"
+            ) from exc
+    return tuple(found)
 
 
 def pinned_settings(args: argparse.Namespace) -> Settings:
@@ -1573,8 +1679,9 @@ def print_batch(batch: RunBatch, target_name: str) -> None:
     if batch.unready_conditions:
         names = ", ".join(c.value for c in batch.unready_conditions)
         _say(
-            f"NOT READY: {names} ran, but their treatment (a learned procedure) is not yet "
-            "injected into any request. Keep them out of contrasts."
+            f"NOT READY: {names} ran, but at least one run had no learned procedure to carry "
+            "(none supplied, or none for that case's owner), so some or all of their treatment "
+            "reached no request. Keep them out of contrasts."
         )
     refused = sum(len(s.notes) for s in batch.summaries)
     if refused:
@@ -1590,13 +1697,15 @@ def _run_command(args: argparse.Namespace) -> int:
             refuse_gold_path(path)
     manifests = load_manifest_file(args.manifests)
     conditions = selected_conditions(args)
+    procedures = load_learned_procedures(args.learned_procedure)
     chats = {m.case_id: load_fixture(args.sources / f"{m.case_id}.json") for m in manifests}
     channels = {case_id: OwnerChannelSpec.from_chat(chat) for case_id, chat in chats.items()}
 
     from pa.agents.llm import build_agent_model
 
     model = build_agent_model(pinned_settings(args))
-    with PipelineRunner(RunnerModels(triage=model, specialist=model), channels) as runner:
+    models = RunnerModels(triage=model, specialist=model)
+    with PipelineRunner(models, channels, learned_procedures=procedures) as runner:
         batch = run_batch(
             manifests,
             conditions,
@@ -1635,13 +1744,23 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--conditions",
-        default=",".join(c.value for c in READY_CONDITIONS),
-        help="comma-separated; the default is the conditions whose treatment is applied",
+        default=None,
+        help="comma-separated; the default is every condition whose treatment can be applied "
+        "(the learned ones need --learned-procedure)",
+    )
+    parser.add_argument(
+        "--learned-procedure",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="a validated learned SkillVersion as JSON, for the case owner it names (repeatable)",
     )
     parser.add_argument(
         "--include-unready",
         action="store_true",
-        help="also run B2 and B3 (their learned procedure is not injected yet; flagged in output)",
+        help="also run a learned condition that has no learned procedure (it runs untreated and "
+        "is flagged in the output)",
     )
     parser.add_argument("--order-seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None, help="where to write runs.json")
