@@ -751,11 +751,17 @@ def _run_is_active(args: argparse.Namespace) -> bool:
 
 
 def cli_ask_deps(
-    settings: Settings, owner: OwnerId, store: Store, seams: RuntimeSeams | None = None
+    settings: Settings,
+    owner: OwnerId,
+    store: Store,
+    secrets: SecretStore | None = None,
+    seams: RuntimeSeams | None = None,
 ) -> tuple[AskDeps | None, Callable[[], Awaitable[None]]]:
     """The ask path for the `john` session: what `pa run` answers a Telegram question with, built
     from the same wiring (the guarded local model, the configured retrieval, the paired control
-    chat's conversation memory)."""
+    chat's conversation memory), over the keyring the session already opened."""
+    if seams is None:
+        seams = RuntimeSeams(secrets=secrets)
     parts, close = _runtime_parts(settings, owner, seams)
     ask = parts.ask
     return (None if ask is None else ask(store)), close

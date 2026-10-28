@@ -399,7 +399,13 @@ class RichConsole:
             self._current = None
             return
         if state is StepState.TODO:
-            # An optional step left for later is drawn once, in the summary, with what to do.
+            # An optional step left for later is drawn once, in the summary, with what to do. The
+            # model says why in the summary row itself; a section the owner started (Google) says
+            # why it stopped here, because the summary row only says it is not connected.
+            if section != "model" and short:
+                if current is not None:
+                    self._flush_held(current)
+                ui.note(Marker.ATTENTION, _sentence(short))
             self._current = None
             return
         if state is StepState.FAILED:

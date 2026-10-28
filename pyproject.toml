@@ -24,6 +24,7 @@ dependencies = [
 
 [project.scripts]
 pa = "pa.app:main"
+john = "pa.app:main"
 
 [project.optional-dependencies]
 whatsapp = [

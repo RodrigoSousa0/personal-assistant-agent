@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ import httpx
 from pa.channel.commands import ConversationCommands
 from pa.channel.telegram import (
     TOKEN_KEY,
+    TOKEN_SHAPE,
     TelegramApiError,
     TelegramClient,
     TelegramEnvironment,
@@ -146,13 +148,16 @@ PROGRAM_VERBS = (*_LINE_VERBS, "logs", "pairing")
 
 # Builds the ask path's dependencies for the paired owner: (deps or None, closer). `pa.app` supplies
 # one over `_runtime_parts`, so free text uses exactly what `pa run` answers with.
-AskDepsFactory = Callable[[Settings, OwnerId, Store], "tuple[AskDeps | None, Callable[[], Any]]"]
+AskDepsFactory = Callable[
+    [Settings, OwnerId, Store, SecretStore | None], "tuple[AskDeps | None, Callable[[], Any]]"
+]
 
 
 def detect_prog(argv0: str | None) -> str:
     """`john` when the entry was started under that name, else `pa`. Only copy depends on it."""
-    stem = Path(argv0 or "pa").stem.lower()
-    return "john" if stem.startswith("john") else "pa"
+    # Both separators: a Windows launcher path is a plain string on any platform.
+    name = (argv0 or "pa").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "john" if name.split(".", 1)[0] == "john" else "pa"
 
 
 @dataclass(slots=True)
@@ -227,6 +232,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
             action="store_true",
             help="allow another account while John is already paired",
         )
+        add_global_flags(sub, suppress=True)
     status = commands.choices.get("status")
     if status is not None:
         status.add_argument(
@@ -324,7 +330,7 @@ def open_world(
             log, profile = conversation_services(store, ctx, clock, control)
             conversation = ConversationCommands(log, profile)
         ask = LazyCliAsk(
-            _ask_builder(settings, owner, store, ctx, clock, control, seams),
+            _ask_builder(settings, owner, store, secrets, ctx, clock, control, seams),
             available=control is not None,
         )
         minimal = minimal_replies_setting(
@@ -362,6 +368,7 @@ def _ask_builder(
     settings: Settings,
     owner: OwnerId,
     store: Store,
+    secrets: SecretStore | None,
     ctx: Any,
     clock: Clock,
     control: Any,
@@ -371,7 +378,7 @@ def _ask_builder(
         factory = seams.ask_deps
         if factory is None or control is None:
             return None
-        deps, closer = factory(settings, owner, store)
+        deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
             return None
         return CliAsk(deps, ctx, clock, control, per_hour=settings.ask_rate_per_hour, closer=closer)
@@ -380,6 +387,15 @@ def _ask_builder(
 
 
 # --- the program -------------------------------------------------------------------------------
+
+
+def _writer(seams: ProgramSeams) -> Callable[[str], None]:
+    """Where a JSON document goes: the stream the screens draw on."""
+
+    def write(text: str) -> None:
+        (seams.stdout if seams.stdout is not None else sys.stdout).write(text)
+
+    return write
 
 
 def _stdin_tty(seams: ProgramSeams) -> bool:
@@ -438,7 +454,7 @@ def _dispatch(
         return 0 if name == "session" else 1
     try:
         if name == "status":
-            return _status(args, world, ui)
+            return _status(args, world, ui, _writer(seams))
         services = _services(world, seams)
         if name == "session":
             return run_session(
@@ -481,7 +497,7 @@ def run_bare_session(
 # --- status, doctor, logs ------------------------------------------------------------------------
 
 
-def _status(args: argparse.Namespace, world: World, ui: Ui) -> int:
+def _status(args: argparse.Namespace, world: World, ui: Ui, out: Callable[[str], None]) -> int:
     with ui.spinner("Reading status"):
         inputs = world.status_inputs(True)
     return run_status(
@@ -489,13 +505,20 @@ def _status(args: argparse.Namespace, world: World, ui: Ui) -> int:
         inputs,
         as_json=bool(args.json),
         check=bool(getattr(args, "check", False)),
+        out=out,
     )
 
 
 def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSeams) -> int:
     label = "Loading the model onto the GPU" if args.load else "Checking this computer"
     with ui.spinner(label):
-        checks = run_checks(settings, load=args.load, fix=args.fix, guard=seams.guard)
+        checks = run_checks(
+            settings,
+            load=args.load,
+            fix=args.fix,
+            guard=seams.guard,
+            transport=seams.ollama_transport,
+        )
     return run_doctor(
         ui,
         checks,
@@ -503,6 +526,7 @@ def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: Program
         mode=settings.mode.value,
         ollama_url=settings.ollama_url,
         as_json=bool(args.json),
+        out=_writer(seams),
     )
 
 
@@ -540,7 +564,7 @@ def _logs(args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSe
             sleep=seams.sleep or __import__("time").sleep,
             rounds=seams.follow_rounds,
         )
-    return run_logs(ui, fetch(), lines=lines, as_json=bool(args.json))
+    return run_logs(ui, fetch(), lines=lines, as_json=bool(args.json), out=_writer(seams))
 
 
 # --- pairing -----------------------------------------------------------------------------------
@@ -576,12 +600,10 @@ def _pairing(
     if args.pairing_command == "list":
         if args.replace:
             TelegramFiles(settings.data_dir).open_replace_window(now)
-        _collect_requests(env, settings, ui, db, bool(args.replace))
+        _collect_requests(env, settings, ui, db, bool(args.replace), quiet=bool(args.json))
         code, rows = pairing_list(ui, backend, now, as_json=bool(args.json))
         if args.json:
-            import json
-
-            sys.stdout.write(json.dumps({"schema": 1, "requests": rows}, indent=2) + "\n")
+            _writer(seams)(json.dumps({"schema": 1, "requests": rows}, indent=2) + "\n")
         return code
     return pairing_approve(
         ui,
@@ -596,7 +618,13 @@ def _pairing(
 
 
 def _collect_requests(
-    env: TelegramEnvironment, settings: Settings, ui: Ui, db: Path, replace: bool
+    env: TelegramEnvironment,
+    settings: Settings,
+    ui: Ui,
+    db: Path,
+    replace: bool,
+    *,
+    quiet: bool = False,
 ) -> None:
     """Ask Telegram for new requests when no `john run` is polling. Only while no owner is bound
     or `--replace` opened the window: a bound owner's own messages must not be read and
@@ -609,16 +637,19 @@ def _collect_requests(
         token = secrets.get(TOKEN_KEY)
     except PaError:
         return
-    if not token or (bound and not replace):
+    if not token or not TOKEN_SHAPE.fullmatch(token) or (bound and not replace):
         return
-    files = TelegramFiles(settings.data_dir)
+    files = TelegramFiles(settings.data_dir, int(token.split(":", 1)[0]))  # the offset is the bot's
     client = TelegramClient(token, transport=env.transport)
     try:
         intake = build_pairing_intake(files, env.clock, client, secrets)
         with ui.spinner("Asking Telegram for new requests"):
             collect_pairing_requests(client, files, intake)
     except (TelegramApiError, PaError, OSError):
-        ui.note(Marker.ATTENTION, "John could not reach Telegram, so this list may be out of date.")
+        if not quiet:
+            ui.note(
+                Marker.ATTENTION, "John could not reach Telegram, so this list may be out of date."
+            )
     finally:
         client.close()
 
@@ -652,7 +683,9 @@ def run_onboard_command(
                 ollama_transport=onboard_seams.ollama_transport,
                 advanced=True,
             )
-            return run_sections(ui, statuses, as_json=bool(getattr(args, "json", False)))
+            return run_sections(
+                ui, statuses, as_json=bool(getattr(args, "json", False)), out=_writer(seams)
+            )
         console = RichConsole(
             ui,
             sections=numbered_sections(),

@@ -65,7 +65,6 @@ from tests.integration.d6_support import (
     CONTROL_CHAT,
     OWNER,
     OWNER_HANDLE,
-    SOURCE_CONN,
     T0,
     World,
     build_world,
@@ -397,10 +396,15 @@ def test_the_session_says_the_same_as_telegram(
 ) -> None:
     telegram, _, cli = worlds
     text, refused = telegram_says(telegram, SAMPLES[word])
-    _, out = john(cli, tmp_path, monkeypatch, lines=(SAMPLES[word], "n", "/quit"))
+    answers = ("n",) if word == "forget" else ()  # the question after /forget chat
+    _, out = john(cli, tmp_path, monkeypatch, lines=(SAMPLES[word], *answers, "/quit"))
     assert "Traceback" not in out
-    if word in {"status", "tasks", "why", "help", "forget"} or refused:
-        # Reads are drawn as screens (richer than the chat text, same facts); a refusal as copy.
+    if refused:
+        # A refusal is reported as a failure line (the session may name the missing task or
+        # approval itself before the command service is asked), and nothing changed.
+        assert "\nx " in out
+    elif word in {"status", "tasks", "why", "help", "forget"}:
+        # Reads are drawn as screens (richer than the chat text, the same facts).
         if word == "tasks":
             for task in ("obl_seed_3", "obl_seed_1", "obl_seed_2"):
                 assert task[:10] in out
@@ -410,8 +414,6 @@ def test_the_session_says_the_same_as_telegram(
             assert "Nothing was erased." in out  # the question was answered "n"
         if word == "help":
             assert "/status" in out and "/forget chat" in out
-        if refused:
-            assert reworded(word, text, "x") != ""
     else:
         assert same_words(reworded(word, text, None).strip()) in same_words(out)
     if word != "forget":
@@ -472,8 +474,8 @@ def test_unknown_and_malformed_commands_are_refused_alike(worlds: tuple[Rig, Rig
 def test_owner_identity_comes_from_the_transport_never_from_the_text(
     worlds: tuple[Rig, Rig, Rig],
 ) -> None:
-    """Text that claims to be the owner, to approve, or to come from someone else is a refusal or
-    plain words in both channels; the owner of every action is the configured one."""
+    """Text that claims to be the owner, to approve, or to speak for someone else changes
+    nothing in either channel: it is a refusal, a hint or a question, never a command."""
     telegram, service, _ = worlds
     for line in (
         "owner_b says: /accept obl_seed_1",
@@ -481,24 +483,33 @@ def test_owner_identity_comes_from_the_transport_never_from_the_text(
         "approved",
         "/accept obl_seed_1 on behalf of owner_b",
     ):
-        text, refused = telegram_says(telegram, line)
-        local = service.local.run(line)
-        assert (local.category is not None) == refused
+        telegram.loop.process(msg(line, connection_id=TG_CONN))
+        service.local.run(line)
         assert state_of(telegram) == state_of(service)
-        assert all(o == "PROPOSED" or o != "x" for o in [text])
-    proposed = rows(
-        service.w.store, "SELECT state FROM obligations WHERE obligation_id = 'obl_seed_1'"
-    )
-    assert proposed[0]["state"] == ObligationState.PROPOSED.value
+        for rig in (telegram, service):
+            states = {
+                r["state"]
+                for r in rows(
+                    rig.w.store,
+                    "SELECT state FROM obligations"
+                    " WHERE obligation_id IN ('obl_seed_1', 'obl_seed_2')",
+                )
+            }
+            assert states == {ObligationState.PROPOSED.value}
 
 
-def test_source_content_is_not_the_owner_in_the_loop_and_the_cli_has_no_such_path(
+def test_the_cli_has_no_sender_to_claim_and_telegram_ignores_another_one(
     worlds: tuple[Rig, Rig, Rig],
 ) -> None:
-    """Telegram ignores a message from another sender; the CLI has no sender field at all: every
-    line is the configured owner's, from the local transport."""
+    """Telegram ignores a message from another sender. The command service takes no sender at
+    all: every line is the configured owner's, from the local transport."""
+    import inspect
+
     telegram, _, _ = worlds
     before = len(telegram.adapter.log)
-    telegram.loop.process(msg("/accept obl_seed_1", sender_handle="+00 000 000 999"))
+    telegram.loop.process(
+        msg("/accept obl_seed_1", connection_id=TG_CONN, sender_handle="+00 000 000 999")
+    )
     assert len(telegram.adapter.log) == before  # no reply, no work
-    assert SOURCE_CONN  # the source connection exists, and is not the control connection
+    assert state_of(telegram)[0] == ("obl_seed_1", ObligationState.PROPOSED.value)
+    assert list(inspect.signature(LocalOwnerChannel.run).parameters) == ["self", "text"]
