@@ -21,7 +21,8 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from pa.connectors.calendar_write import NO_WRITE_SCOPE_REPLY
-from pa.core.models import CapabilityId
+from pa.core.ids import OwnerId
+from pa.core.models import CapabilityId, RuntimeMode
 from pa.ops.runtime import AskDeps, ChatWiring
 from tests.integration.telegram_support import OTHER_USER_ID
 from tests.integration.test_ask_john import honest
@@ -37,6 +38,7 @@ from tests.integration.test_nl_actions import (
 from tests.integration.test_run_supervisor import running
 
 pytestmark = pytest.mark.anyio
+CHAT_OWNER = OwnerId("owner_e2e")  # the owner `prepare` sets up through `pa setup`
 
 CALENDAR_PROVIDER = "calendar_fixture"  # the provider of the synthetic calendar connection
 APPROVE = re.compile(r"Approve: (/approve (\S+) (\S+) (\S+))")
@@ -323,3 +325,71 @@ async def test_a_move_request_with_its_skill_off_says_so_and_changes_nothing(
     ]
     assert models_calls(mind, "slots") == 0
     await world.close()
+
+
+# --- the real wiring of `pa run` and the john session -------------------------------------------
+
+
+def runtime_parts(prepared: Prepared, mode: RuntimeMode) -> Any:
+    from pa.app import RuntimeSeams, _runtime_parts
+    from pa.connectors.fake_gmail import FakeGmailApi
+    from tests.integration.test_end_to_end import FakeGoogle
+
+    settings = prepared.settings.model_copy(update={"mode": mode})
+    mind = ToolMind()
+    parts, _close = _runtime_parts(
+        settings,
+        CHAT_OWNER,
+        RuntimeSeams(
+            secrets=prepared.secrets,
+            google=FakeGoogle(FakeGmailApi()),
+            model=mind.build,
+            clock=prepared.vt.clock,
+        ),
+    )
+    return parts, settings
+
+
+def test_personal_mode_registers_one_live_calendar_adapter_for_both_calendar_capabilities(
+    prepared: Prepared,
+) -> None:
+    from pa.connectors.calendar_write import LiveCalendarAdapter
+
+    parts, _ = runtime_parts(prepared, RuntimeMode.PERSONAL)
+    adapters = parts.effect_adapters
+    assert set(adapters) == {
+        CapabilityId.CALENDAR_MOVE_EVENT,
+        CapabilityId.CALENDAR_CREATE_EVENT,
+    }
+    assert isinstance(adapters[CapabilityId.CALENDAR_CREATE_EVENT], LiveCalendarAdapter)
+    assert (
+        adapters[CapabilityId.CALENDAR_CREATE_EVENT] is adapters[CapabilityId.CALENDAR_MOVE_EVENT]
+    )
+    assert parts.calendar_health is not None
+
+
+def test_fixture_mode_never_gets_a_live_calendar_writer_or_the_chat_tools(
+    prepared: Prepared,
+) -> None:
+    parts, _ = runtime_parts(prepared, RuntimeMode.FIXTURE)
+    assert dict(parts.effect_adapters) == {} and parts.calendar_health is None
+
+
+def test_the_ask_path_of_personal_mode_carries_the_chat_wiring_the_session_shares(
+    prepared: Prepared,
+) -> None:
+    from pa.db.store import open_store
+    from pa.ops.runtime import database_path
+
+    parts, settings = runtime_parts(prepared, RuntimeMode.PERSONAL)
+    store = open_store(database_path(settings))
+    try:
+        assert parts.ask is not None
+        deps = parts.ask(store)
+        assert deps is not None and deps.chat is not None
+        # The calendar problem is the adapter's own: with no Google consent stored it names the
+        # command, and the session's ChatTools gets the same callable.
+        assert deps.chat.calendar_problem is not None
+        assert deps.chat.calendar_problem() == NO_WRITE_SCOPE_REPLY
+    finally:
+        store.close()

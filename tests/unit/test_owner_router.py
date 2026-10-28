@@ -18,6 +18,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
+    SkillsRequest,
     SourceContent,
 )
 from pa.connectors.base import InboundMessage
@@ -25,6 +26,7 @@ from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
+from pa.skills.chat import SkillsAction
 
 OWNER = OwnerId("owner_fixture")
 OWNER_HANDLE = "+00 000 000 002"
@@ -576,3 +578,46 @@ def test_start_with_an_argument_or_odd_spelling_stays_unrecognised(text: str) ->
 @pytest.mark.parametrize("flags", [{"forwarded": True}, {"quoted_message_id": "pm_q"}])
 def test_a_forwarded_or_quoted_start_is_permission_denied(flags: dict[str, Any]) -> None:
     assert category_of(router(), msg("/start", **flags)) is ErrorCategory.PERMISSION_DENIED
+
+
+# --- /skills (D4.15) ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "action", "name"),
+    [
+        ("/skills", SkillsAction.LIST, None),
+        ("/skills enable calendar-create-event", SkillsAction.ENABLE, "calendar-create-event"),
+        ("/skills disable task-list", SkillsAction.DISABLE, "task-list"),
+    ],
+)
+def test_skills_commands_from_the_owner_parse_with_a_hyphenated_lowercase_name(
+    text: str, action: SkillsAction, name: str | None
+) -> None:
+    routed = router().route(msg(text))
+    assert isinstance(routed, SkillsRequest)
+    assert (routed.action, routed.name) == (action, name)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/skills enable",
+        "/skills enable Calendar-Create-Event",
+        "/skills enable calendar_create_event",
+        "/skills enable a b",
+        "/skills enable ../../x",
+        "/skills toggle task-list",
+        "/skills enable task-list now",
+        "/skills  enable task-list",
+    ],
+)
+def test_a_malformed_skills_command_is_refused_not_guessed(text: str) -> None:
+    assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
+
+
+def test_a_skills_command_from_anyone_else_is_never_a_command() -> None:
+    routed = router().route(msg("/skills enable task-list", sender_handle=CONTACT_HANDLE))
+    assert not isinstance(routed, SkillsRequest)
+    group = router().route(msg("/skills enable task-list", chat_id=FAMILY_CHAT))
+    assert not isinstance(group, SkillsRequest)
