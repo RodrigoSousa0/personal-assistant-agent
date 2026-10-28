@@ -843,7 +843,7 @@ def _require_activatable(row: sqlite3.Row, ctx: TrustedContext, *, owner_consent
         # their own channel, never by the worker, by a learning path or by anything a model said.
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            "action-bearing activation needs the owner's own consent",
+            "action-bearing activation needs owner consent from the owner's own channel",
         )
 
 
