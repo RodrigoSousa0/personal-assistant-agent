@@ -1539,6 +1539,54 @@ scripted console) prove it; it has not been run against Telegram.
   (invisible characters such as an emoji's variation selector, mixed script,
   bidi marks, long lines) are shown and decide nothing.
 
+## Typed memory as a retrieval source, and the message's own time (D4.14b, phase 2)
+
+- **Migration 026.** `retrieval_chunks` is rebuilt (SQLite cannot widen a CHECK): the `memory` corpus
+  joins the four others, `source_at` is added with a partial index `(owner, corpus, source_at)`, and
+  `source_events` gets `(owner, connection, resource, seq)` for the chat-neighbour lookup. Chunks,
+  positions and vectors survive (the migration sets the vectors aside, because the rebuild would
+  cascade-delete them, and puts them back; the position counter does not go back). Take a backup
+  first, as for every schema change; on a large index the copy takes a moment.
+- **What is indexed.** `MemoryIndex.sync(ctx)` writes one entry per current fact (source or owner
+  authority, support still retained and unretracted; an unconfirmed candidate is not indexed), per
+  obligation (not a redacted one) and per owner-profile line: the words that help find the record
+  (entity name, predicate words, value text, an obligation's kind and title), named by identity
+  (`fact:<id>`, `obligation:<id>`). Newest 3,000 facts and 1,500 obligations. John's replies and
+  conversation turns are never indexed. It is idempotent: an unchanged record keeps its rows and
+  vectors; a record that is no longer current is deleted (`complete` sync).
+- **What is served.** `MemoryIndex.search` returns identities from the index and then re-reads each
+  record: a fact must be `supported` for `valid_at` through `FactService.query` scoped to the given
+  connections (so an erased, superseded, retracted, out-of-scope or not-yet-valid value is never
+  served, whatever the index still holds), an owner-profile line must still be quotable from a
+  supporting source, an obligation must have its title and at least one retained source. A hit that
+  fails takes no place. The index is derived data: triggers (migration 026) delete the entry the
+  moment its fact is erased, superseded or loses a source to a retraction, or its obligation title is
+  redacted, and a forgotten connection reaches the same triggers through the existing erasure.
+- **Typed evidence for Ask.** `agents/ask_memory.py` (`AskRetrieval`) turns hits into the items
+  `AskService` renders: `fact:<id>`, `obligation:<id>` (the same task line as today) and
+  `profile:<section>` (a statement, "you told me"). `message_items` searches the owner's messages by
+  the hybrid search, restricted to the day range the question named, with up to two labelled
+  neighbours per top hit (also inside the range), the ingestion-scan flags on every line, and the
+  trigger left out. `resolve_past_days` reads "last Tuesday", "terça passada", "last week",
+  "anteontem" in Europe/Brussels; "last Tuesday" asked in the same calendar week covers both
+  readings and carries the reason `last_weekday_ambiguous` (`temporal_resolve` refuses past days: it
+  serves deadlines).
+- **Message time.** A personal chunk's `source_at` is its message's anchor instant (a date-only
+  anchor: the local midnight of that day; no usable anchor: none, so the message is outside every
+  range). `ChunkQuery.source_from` and `source_until` are a half-open range on it, and
+  `HybridEvidenceRetriever.search_with_provenance(..., source_range=...)` passes one. After a backfill
+  every old message shares one `observed_at`; only `source_at` tells them apart. Chunks written
+  before the migration are filled by `ChunkIndex.backfill_source_at`, which `index_missing_personal`
+  runs on every pass (time column only: no re-chunking, no lost vector).
+- **Specialist.** `ContextBuilder(..., memory=MemoryIndex(...))` adds, after the request's own fact
+  slots, the slots the question points at (at most eight slots in all), read through the same
+  `FactService` query and support checks. `NextStepService` passes it for the hybrid profile; until
+  the index step calls `sync`, nothing is added.
+- **Left to wire** (other slices own the files): `AskService` should take an `AskRetrieval` and call
+  `memory_items` and `message_items` (see the traceability entry for D4.14), `/why` and
+  `ConversationLog.live_cited` should know the `profile:` reference, and the supervisor's index step
+  should call `MemoryIndex.sync` after `index_missing_personal`.
+
 ## Ask John: free-text questions in the control chat (D4.11)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands

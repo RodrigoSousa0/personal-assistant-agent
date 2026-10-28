@@ -328,3 +328,54 @@ def test_the_fact_slots_for_the_context_builder_are_the_fact_hits(w: MemWorld) -
 
     assert [s.predicate for s in slots] == ["location"]
     assert slots[0].subject_id is not None
+
+
+def test_an_empty_memory_index_costs_no_embedding_call(w: MemWorld) -> None:
+    before = len(w.embedder.query_texts)
+
+    assert find(w, "who looks after my teeth?") == ()
+
+    assert len(w.embedder.query_texts) == before
+
+
+def test_forgetting_the_connection_removes_the_words_of_what_it_supported(w: MemWorld) -> None:
+    note = w.message("Dentist Silva is at Rua Synthetic 12", key="dent")
+    w.fact(w.entity("Dentist Silva"), "location", "Rua Synthetic 12", note)
+    flights = w.message("Family: please book flights home for Christmas", key="xmas")
+    w.obligation("Book flights home for Christmas", flights, key="xmas")
+    w.memory.sync(w.ctx)
+    assert len(w.memory_rows()) == 2
+
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE connections SET state='forgotten' WHERE owner_id=? AND connection_id=?",
+            (w.ctx.owner_id, SRC),
+        )
+
+    assert w.memory_rows() == []
+    assert find(w, "dentist") == () and find(w, "flights home") == ()
+
+
+def test_a_few_hundred_records_are_searched_quickly_and_the_right_one_is_found(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    (tmp_path / "scale").mkdir()
+    w = build_mem_world(tmp_path / "scale", dimension=2048)  # few hash collisions among fillers
+
+    note = w.message("Records for the scale check", key="scale")
+    for n in range(300):
+        w.fact(w.entity(f"Place {n}"), "location", f"Street number {n}", note, key=f"scale-{n}")
+    target = w.message("Dentist Silva is at Rua Synthetic 12", key="dent")
+    wanted = w.fact(w.entity("Dentist Silva"), "location", "Rua Synthetic 12", target)
+    report = w.memory.sync(w.ctx)
+    assert report.indexed == 301
+
+    started = time.perf_counter()
+    found = find(w, "who looks after my teeth?")
+    elapsed = time.perf_counter() - started
+
+    assert f"fact:{wanted}" in [r.ref for r in found]  # among the leaders of 301 records
+    assert elapsed < 3.0
+    w.store.close()

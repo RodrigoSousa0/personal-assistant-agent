@@ -85,8 +85,16 @@ class MemWorld:
         return (SRC, CONTROL_CONN)
 
     def message(
-        self, body: str, *, owner: OwnerId = OWNER, at: datetime = T0, key: str | None = None
+        self,
+        body: str,
+        *,
+        owner: OwnerId = OWNER,
+        at: datetime = T0,
+        key: str | None = None,
+        ingested: datetime | None = None,
     ) -> EventId:
+        """A third-party chat message sent at `at` (its anchor) and ingested at `ingested`
+        (default: the same instant)."""
         self.counter += 1
         name = key or f"m{self.counter}"
         event_id = EventId(f"evt_mem_{owner}_{name}")
@@ -110,7 +118,7 @@ class MemWorld:
                     at=at,
                     zone="Europe/Brussels",
                 ),
-                observed_at=at,
+                observed_at=ingested or at,
                 content_hash=content_hash(body),
             ),
             body,
@@ -248,7 +256,7 @@ class MemWorld:
             ]
 
 
-def build_mem_world(tmp_path: Path, *, dense: bool = True) -> MemWorld:
+def build_mem_world(tmp_path: Path, *, dense: bool = True, dimension: int = 128) -> MemWorld:
     chat = build_chat_world(tmp_path)
     for owner, conn_id in ((OWNER, SRC), (OTHER, OTHER_SRC)):
         chat.store.connections.register_connection(
@@ -263,7 +271,7 @@ def build_mem_world(tmp_path: Path, *, dense: bool = True) -> MemWorld:
             ),
             T0,
         )
-    embedder = FakeEmbedder(concepts=CONCEPTS)
+    embedder = FakeEmbedder(concepts=CONCEPTS, dimension=dimension)
     dense_index = DenseIndex(chat.store, embedder, min_cosine=0.05)
     chunks = ChunkIndex(chat.store, dense_index if dense else None)
     return MemWorld(

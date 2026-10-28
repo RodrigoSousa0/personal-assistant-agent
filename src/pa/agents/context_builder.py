@@ -42,6 +42,7 @@ from pa.ops.config import RetrievalProfile
 
 if TYPE_CHECKING:
     from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
+    from pa.memory.memory_index import MemoryIndex
     from pa.memory.retrieval import EvidenceRetriever
 
 MAX_FACT_SLOTS = 8
@@ -71,7 +72,13 @@ class ContextBuilder:
     """`retrieval_profile` picks how history evidence is selected. `lexical` (the default) is the
     whole-message projection and is unchanged. `hybrid` needs a `ChunkIndex` with a dense lane and
     selects through the fused chunk search; everything after selection (the owner-scope re-checks,
-    the byte budget, the fit) is the same code for both."""
+    the byte budget, the fit) is the same code for both.
+
+    `memory` (D4.14b) lets the question add fact slots: the facts the memory index finds for
+    `history_query` are read as extra slots after the request's own, through the same
+    `FactService` query and the same support checks as every slot, so retrieval chooses which
+    slots to read and decides nothing about what they say. Without it the slots are exactly the
+    request's."""
 
     def __init__(
         self,
@@ -81,6 +88,7 @@ class ContextBuilder:
         *,
         retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL,
         chunks: ChunkIndex | None = None,
+        memory: MemoryIndex | None = None,
     ) -> None:
         if retriever is None:
             from pa.memory.retrieval import EvidenceRetriever
@@ -90,6 +98,7 @@ class ContextBuilder:
         self._clock = clock
         self._retriever: EvidenceRetriever = retriever
         self._retrieval_profile = retrieval_profile
+        self._memory = memory
         self._hybrid: HybridEvidenceRetriever | None = None
         if retrieval_profile is RetrievalProfile.HYBRID:
             if chunks is None or chunks.dense is None:
@@ -374,6 +383,7 @@ class ContextBuilder:
     def _facts(self, ctx: TrustedContext, request: ContextRequest) -> tuple[FactContext, ...]:
         service = FactService(self._store, self._clock)
         slots = [self._fact_slot(service, ctx, request, query) for query in request.fact_queries]
+        slots.extend(self._memory_slots(service, ctx, request, slots))
         # Initial slots do not exhaust an entity's other requested predicates. Only
         # deduplicate targets here; the slot set below handles subject/predicate repeats.
         visited: set[EntityId] = set()
@@ -425,6 +435,42 @@ class ContextBuilder:
             # private control record to the frozen intermediate contract.
             slots[-1] = slots[-1].model_copy(update={"truncated": True})
         return tuple(slots)
+
+    def _memory_slots(
+        self,
+        service: FactService,
+        ctx: TrustedContext,
+        request: ContextRequest,
+        slots: list[FactContext],
+    ) -> list[FactContext]:
+        """Slots the question points at that the request did not name, read like any other slot.
+        An unavailable memory index, or a slot that cannot be read, adds nothing."""
+        if self._memory is None or not request.history_query.strip():
+            return []
+        room = MAX_FACT_SLOTS - len(slots)
+        if room <= 0:
+            return []
+        try:
+            found = self._memory.fact_slots(
+                ctx,
+                request.history_query,
+                valid_at=request.valid_at,
+                connection_ids=request.connection_ids,
+                known_at=request.cutoff,
+                limit=room,
+            )
+        except PaError:
+            return []
+        taken = {(slot.subject_id, slot.predicate) for slot in slots}
+        extra: list[FactContext] = []
+        for query in found:
+            if (query.subject_id, query.predicate) in taken:
+                continue
+            try:
+                extra.append(self._fact_slot(service, ctx, request, query))
+            except PaError:
+                continue
+        return extra
 
     def _fact_slot(
         self,

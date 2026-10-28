@@ -57,6 +57,7 @@ from pa.memory.calendar_projection import CalendarProjection
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import FactService
 from pa.memory.flags import FLAGGED_SOURCES_CONSTRAINT, event_flags, flag_labels, flagged_only
+from pa.memory.memory_index import MemoryIndex
 from pa.obligations.planning import repair_schedule
 from pa.obligations.preparations import PreparationService
 from pa.obligations.service import ObligationService
@@ -307,7 +308,16 @@ class NextStepService:
         self._builder = (
             ContextBuilder(store, clock)
             if retrieval_profile is RetrievalProfile.LEXICAL
-            else ContextBuilder(store, clock, retrieval_profile=retrieval_profile, chunks=chunks)
+            else ContextBuilder(
+                store,
+                clock,
+                retrieval_profile=retrieval_profile,
+                chunks=chunks,
+                # The hybrid profile also lets the question point at fact slots (D4.14b). The
+                # memory index is filled by the supervisor's index step; until it is, no slot is
+                # added.
+                memory=None if chunks is None else MemoryIndex(store, chunks, clock),
+            )
         )
 
     def _procedure(

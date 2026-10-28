@@ -316,6 +316,13 @@ class MemoryIndex:
         question = " ".join(text.split())[:MAX_QUERY_CHARS]
         if not _WORDS.search(question):
             return ()
+        with self._store.db.reader() as conn:
+            present = conn.execute(
+                "SELECT 1 FROM retrieval_chunks WHERE owner_id=? AND corpus='memory' LIMIT 1",
+                (ctx.owner_id,),
+            ).fetchone()
+        if present is None:
+            return ()  # nothing indexed: no embedding call, no search
         cutoff = ensure_utc(known_at or self._clock.now())
         words_only = self._chunks.dense is None
         if words_only:

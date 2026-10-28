@@ -204,3 +204,19 @@ def _query(text: str = "x", **extra: object) -> ChunkQuery:
     return ChunkQuery.model_validate(
         {"corpora": (Corpus.PERSONAL,), "query": text, "cutoff": CUTOFF, "now": CUTOFF, **extra}
     )
+
+
+@pytest.mark.parametrize("year", [1, 1969, 9998])
+def test_an_absurd_anchor_year_does_not_stop_the_indexing_of_later_messages(
+    w: World, year: int
+) -> None:
+    odd = anchored(w, "Dinner plans: far away", sent(datetime(year, 6, 1, 12, 0, tzinfo=UTC)))
+    ordinary = anchored(w, "Dinner plans: Italian place at eight", sent(TUESDAY_LAST))
+
+    report = w.index.index_personal(ctx(), [odd, ordinary])
+
+    assert report.indexed == 2 and report.skipped == ()
+    rows = w.rows("SELECT event_id, source_at FROM retrieval_chunks")
+    by_event = {r["event_id"]: r["source_at"] for r in rows}
+    assert by_event[odd] is None  # outside every range, never guessed
+    assert by_event[ordinary] == "2026-10-20T17:45:00.000000Z"

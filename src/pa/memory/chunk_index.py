@@ -325,20 +325,30 @@ class _Draft:
     flags: tuple[ScanFlag, ...]
 
 
+SOURCE_AT_EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
+SOURCE_AT_LATEST = datetime(2200, 12, 31, 23, 59, 59, tzinfo=UTC)
+
+
 def anchor_source_at(anchor: TemporalAnchor) -> datetime | None:
     """The instant a message says it was sent: the anchor's own instant, or the local midnight
     that starts the anchor's day when only a date (and its zone) is known. None when the anchor
     does not say, so the message is outside every source-time range instead of guessed into one."""
+    instant: datetime | None = None
     if anchor.precision is TemporalPrecision.INSTANT and anchor.at is not None:
-        return anchor.at
-    if anchor.precision is TemporalPrecision.DATE and anchor.day is not None and anchor.zone:
+        instant = anchor.at
+    elif anchor.precision is TemporalPrecision.DATE and anchor.day is not None and anchor.zone:
         try:
-            return datetime.combine(anchor.day, time.min, tzinfo=ZoneInfo(anchor.zone)).astimezone(
-                UTC
-            )
+            instant = datetime.combine(
+                anchor.day, time.min, tzinfo=ZoneInfo(anchor.zone)
+            ).astimezone(UTC)
         except (ValueError, OverflowError, LookupError):
             return None
-    return None
+    # The anchor is a provider's claim. A year far from now is a corrupt or hostile timestamp: it
+    # would not even format into the fixed column pattern, and one such message must not stop the
+    # indexing of every message after it. It is simply outside every range.
+    if instant is None or not SOURCE_AT_EARLIEST <= instant <= SOURCE_AT_LATEST:
+        return None
+    return instant
 
 
 # --- tokens ------------------------------------------------------------------------------------
