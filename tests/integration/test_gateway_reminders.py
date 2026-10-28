@@ -55,7 +55,10 @@ from tests.integration.d6_support import (
     rows,
 )
 
-EXPECTED_TEXT = 'Possible task — dates unclear: Travel home for Christmas (source wording: "Natal")'
+EXPECTED_TEXT = (
+    'Possible task — dates unclear: Travel home for Christmas (source wording: "Natal")\n'
+    "Done? /done <id> · Later? /snooze <id> <when>"
+)
 
 
 @pytest.fixture

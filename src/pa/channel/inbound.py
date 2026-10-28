@@ -52,6 +52,7 @@ guarded by a lock.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -71,7 +72,7 @@ from pa.agents.ask_text import (
     small_talk,
 )
 from pa.channel.bare_commands import bare_command_reply
-from pa.channel.commands import ConversationCommands, OwnerCommandHandler
+from pa.channel.commands import OWNER_SENTENCES, ConversationCommands, OwnerCommandHandler
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
@@ -84,6 +85,7 @@ from pa.channel.owner_router import (
     SourceContent,
     StoredSentMessages,
 )
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
@@ -492,8 +494,9 @@ def _refusal_text(category: ErrorCategory) -> str:
 
 def _refusal_for(exc: PaError) -> str:
     """What the owner reads for a refused command: the sentence the raising code wrote when it
-    marked it `owner_visible`, else the fixed text of the category. Never `str(exc)`."""
-    if exc.owner_visible:
+    marked it `owner_visible` and registered it in `OWNER_SENTENCES`, else the fixed text of the
+    category. The flag alone shows nothing. Never `str(exc)`."""
+    if exc.owner_visible and exc.failure.message in OWNER_SENTENCES:
         return exc.failure.message
     return _refusal_text(exc.category)
 
@@ -524,6 +527,32 @@ def clip_reply(text: str, limit: int = MAX_REPLY_CHARS, *, hint: str | None = No
     if best:
         return "\n".join(lines[:best]) + "\n" + _more_lines(total - best, hint)
     return _clip_words(text, limit)
+
+
+REQUEST_TOO_LONG = "This request was too long to show in full."
+# The expiry line `previews.render_approval_request` writes: it is the first of the request's
+# three code-authored last lines (`Valid until`, `Approve:`, `Deny:`).
+_VALID_UNTIL = re.compile(
+    r"^Valid until \d{4}-\d{2}-\d{2} (\d{2}:\d{2})(?: ([A-Z]{2,5}))? \(Europe/Brussels\)\.$",
+    re.MULTILINE,
+)
+
+
+def clip_approval_request(text: str, limit: int = MAX_REPLY_CHARS) -> str:
+    """An approval request that fits is sent whole. One that does not loses its three last lines
+    together, so no Approve line survives beside a preview the owner could not read in full, and
+    gets one fixed line saying so and when it expires: the owner then knows to ask again."""
+    if len(text) <= limit:
+        return text
+    found = list(_VALID_UNTIL.finditer(text))
+    if found:
+        clock, zone = found[-1].groups()
+        when = f"at {clock}{'' if zone is None else f' {zone}'}"
+        body = text[: found[-1].start()].rstrip("\n")
+    else:
+        when, body = "soon", text
+    note = f"{REQUEST_TOO_LONG} It expires {when}; ask again after that."
+    return f"{clip_reply(body, limit - len(note) - 1)}\n{note}"
 
 
 def _more_lines(left: int, hint: str | None) -> str:
@@ -570,7 +599,11 @@ def deliver_owner_answer(
     payload = notify_owner_payload(
         ctx.owner_id,
         target=adapter.chat_id,
-        text=clip_reply(text, MAX_REPLY_CHARS),
+        text=(
+            clip_approval_request(text, MAX_REPLY_CHARS)
+            if template == APPROVAL_TEMPLATE
+            else clip_reply(text, MAX_REPLY_CHARS)
+        ),
         template=template,
     )
     intent_key = f"owner_answer:{adapter.connection_id}:{adapter.chat_id}:{provider_message_id}"

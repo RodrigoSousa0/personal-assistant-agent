@@ -161,7 +161,22 @@ STALE_APPROVAL_TEXT = (
     "The task this approval was for has changed or is finished, so it no longer applies and "
     "nothing was sent. Ask John AI to prepare it again if you still want it."
 )
-_SNOOZE_EXAMPLE = "For example: /snooze <id> tomorrow 9am, /snooze <id> 2h or /snooze <id> friday."
+# The sentences a `PaError(..., owner_visible=True)` may carry. `pa.channel.inbound` shows a flagged
+# message only when it is one of these, so the flag alone does not put a string in the chat: a
+# future raise site must register its sentence here, next to the others, to be read.
+OWNER_SENTENCES = frozenset(
+    {
+        STALE_TASK_TEXT,
+        STALE_CONNECTION_TEXT,
+        STALE_CORRECTION_TEXT,
+        EXPIRED_APPROVE_TEXT,
+        EXPIRED_DENY_TEXT,
+        STALE_APPROVAL_TEXT,
+    }
+)
+_SNOOZE_EXAMPLE = (
+    "For example: /snooze <id> tomorrow 9am, /snooze <id> in 2 hours or /snooze <id> friday."
+)
 SNOOZE_PROBLEM_TEXT: dict[SnoozeProblem, str] = {
     SnoozeProblem.UNREADABLE: (
         f"I could not read a time from that, so nothing was changed. {_SNOOZE_EXAMPLE}"
@@ -183,11 +198,27 @@ SNOOZE_PROBLEM_TEXT: dict[SnoozeProblem, str] = {
         "Give a time of day as well, because that day is not specific enough or its morning has "
         "passed. Nothing was changed. For example /snooze <id> tomorrow 9am."
     ),
+    SnoozeProblem.HOURS_OR_CLOCK: (
+        "Do you mean a clock time or a wait in hours? Nothing was changed. Write 14:00 for the "
+        "clock or in 14 hours for the wait."
+    ),
     SnoozeProblem.PAST: "That time has already passed, so nothing was changed.",
     SnoozeProblem.TOO_FAR: (
         "That is too far away (a reminder can be moved up to a year ahead), so nothing was changed."
     ),
 }
+
+
+def snooze_problem_text(problem: SnoozeProblem, hours: int | None) -> str:
+    """The fixed sentence for a time that cannot be used. The one question that repeats a number
+    ("14h": clock or wait?) builds it from the integer the reader parsed, never from the text."""
+    if problem is SnoozeProblem.HOURS_OR_CLOCK and hours is not None:
+        return (
+            f"Do you mean {hours:02d}:00 or in {hours} hours? Nothing was changed. Send "
+            f"/snooze <id> {hours:02d}:00 for the clock time, or /snooze <id> in {hours} hours "
+            "for the wait."
+        )
+    return SNOOZE_PROBLEM_TEXT[problem]
 
 
 @dataclass(frozen=True, slots=True)
@@ -640,7 +671,7 @@ class OwnerCommandHandler:
         outcome = snooze_target(decision.when, sent_at=decision.sent_at, now=now)
         if outcome.run_at is None:
             problem = outcome.problem or SnoozeProblem.UNREADABLE
-            return CommandResult(executed=False, reply=SNOOZE_PROBLEM_TEXT[problem])
+            return CommandResult(executed=False, reply=snooze_problem_text(problem, outcome.hours))
         receipt_key = hashlib.sha256(decision.provider_message_id.encode("utf-8")).hexdigest()[:32]
         try:
             moved = snooze_reminder(

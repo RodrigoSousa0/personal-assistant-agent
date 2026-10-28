@@ -24,6 +24,8 @@ MAX_PREVIEW_CHARS = 2000
 MAX_REMINDER_CHARS = 1000
 # A digest of reminders is one notice too: 15 lines of about 105 characters and its frame.
 MAX_DIGEST_CHARS = 1800
+# The last line of every reminder: the two next moves (review of D11.3b, item 9). Fixed text.
+REMINDER_HINT = "Done? /done <id> · Later? /snooze <id> <when>"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -157,9 +159,10 @@ def render_reminder_text(obligation: Obligation, *, was_due: str | None = None) 
     """Reminder copy from plan 16. An uncertain window stays uncertain: the source's own words
     are quoted as a label, and no date is made up.
 
-    A reminder that reaches the owner long after its time ends with ` (was due 08:00)` (D11.3b):
-    `was_due` is the time as `pa.obligations.reminders.was_due_text` writes it. The label is kept
-    whole when the text has to be clipped to its limit."""
+    A reminder that reaches the owner long after its time ends its first line with
+    ` (was due 08:00)` (D11.3b): `was_due` is the time as `pa.obligations.reminders.was_due_text`
+    writes it. The text is followed by one fixed line with the two next moves, `REMINDER_HINT`.
+    The label and the hint are kept whole when the text has to be clipped to its limit."""
     title = obligation.title
     when = _describe_window(obligation.due)
     if obligation.due.uncertain or when is None:
@@ -171,7 +174,8 @@ def render_reminder_text(obligation: Obligation, *, was_due: str | None = None) 
     else:
         text = f"Reminder: {title} — {when}"
     label = "" if was_due is None else f" (was due {was_due})"
-    return _clip(text, MAX_REMINDER_CHARS - len(label)) + label
+    tail = f"\n{REMINDER_HINT}"
+    return _clip(text, MAX_REMINDER_CHARS - len(label) - len(tail)) + label + tail
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,4 +208,5 @@ def render_reminder_digest(items: Sequence[DigestItem]) -> str:
             f"reminder was set for {item.reminder_time}"
         )
     lines.append("Send /tasks for the list, or /why <id> for the evidence.")
+    lines.append(REMINDER_HINT)
     return _clip("\n".join(lines), MAX_DIGEST_CHARS)

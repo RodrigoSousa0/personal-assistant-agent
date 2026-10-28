@@ -135,7 +135,7 @@ def bare_command_reply(text: str, ctx: TrustedContext, store: Store, now: dateti
         case "snooze":
             return _with_list(
                 "To move a task's reminder, send /snooze <id> <when>, for example "
-                "/snooze <id> tomorrow 9am, /snooze <id> 2h or /snooze <id> friday.",
+                "/snooze <id> tomorrow 9am, /snooze <id> in 2 hours or /snooze <id> friday.",
                 "Tasks with a reminder you can move:",
                 _tasks(ctx, store, states=frozenset({ObligationState.ACTIVE}), cap=MAX_TASKS_SHOWN),
                 none="There is no active task to snooze. Send /tasks to see your tasks.",

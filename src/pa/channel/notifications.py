@@ -24,10 +24,25 @@ are not an undifferentiated burst:
   replays the same set finds the same digest action. A pass takes at most `MAX_PASS_JOBS` jobs,
   the number one digest lists, so a longer backlog is delivered as several digests, paced one per
   pass, and nothing is dropped to make a message fit.
+
+**Never twice (security review).** A crash between a send and `jobs.complete` leaves the job
+leased, and the next pass leases it again, perhaps beside new ones. Before it decides between
+singles and a digest, a pass therefore asks, for each job, whether its reminder already went out:
+under the job's own intent (`reminder:<key>`) or inside a digest (a per-job record in
+`owner_command_receipts`, keyed on the job and the digest's intent, written before the digest is
+proposed). A reminder that is confirmed is completed as `already_handled`, one that is `unknown`
+or in flight is completed as `unknown`, and neither is listed or sent again. A refused
+(`known_not_sent`) one is still owed, and goes into the next message.
+
+**Erasure.** A digest names tasks by ID, kind and due day, so it is its own template
+(`reminder_digest`): the outbox keeps no copy of it once it has settled, and it cites the source
+events its members rest on, so erasing one of them cancels a pending digest and strips a refused
+one (`erase_action_payloads`, migration 011). A member whose source is gone is left out.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -46,14 +61,18 @@ from pa.core.models import (
     ConnectionState,
     DispatchOutcome,
     DispatchResult,
+    EvidenceRef,
     Job,
     JobKind,
     JobState,
     Obligation,
     ObligationState,
+    RetentionState,
     TrustedContext,
+    logical_effect_key,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.obligations.reminders import is_late, was_due_forms, was_due_text
@@ -65,6 +84,10 @@ DIGEST_AFTER = 3
 # Jobs leased per pass. It is also the number of lines one digest holds (about 105 characters
 # each, inside the 2,000-character limit of a payload argument).
 MAX_PASS_JOBS = 15
+REMINDER_DIGEST_TEMPLATE = "reminder_digest"
+# Notice states that mean the reminder went out, or may have: it is never listed or sent again.
+_SENT_STATES = frozenset({ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING})
+_MEMBER = "digest_member\x1f"
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,9 +240,23 @@ def deliver_due_reminders(
                 finish(item.job, ("deferred", None))
             due = []
 
+    # What already went out (a crash left its job leased) is completed, not sent again.
+    remaining: list[_Due] = []
+    for item in due:
+        went = _went_out(store, ctx, adapter, item)
+        if went is None:
+            remaining.append(item)
+        else:
+            finish(item.job, went)
+    due = remaining
+
+    cited: list[EvidenceRef] = []
+    if len(due) > DIGEST_AFTER:
+        due, cited = _sources_of(store, ctx, due, finish)
+
     if len(due) > DIGEST_AFTER:
         try:
-            outcome = _send_digest(ctx, actions, outbox, adapter, clock, due)
+            outcome = _send_digest(ctx, store, actions, outbox, adapter, clock, due, cited)
         except PaError:
             outcome = ("failed", JobState.FAILED)
         for item in due:
@@ -275,13 +312,156 @@ def _send_single(
     )
 
 
+def _action_state(
+    store: Store,
+    ctx: TrustedContext,
+    adapter: OwnerChannelAdapter,
+    *,
+    intent_key: str,
+    pin: Obligation | None,
+) -> ActionState | None:
+    """The state of the notice stored under `intent_key` that went out or may have, else None.
+    The effect key does not depend on the text, so the notice is found whatever it said."""
+    probe = notify_owner_payload(
+        ctx.owner_id,
+        target=adapter.chat_id,
+        text="-",
+        obligation_id=None if pin is None else pin.obligation_id,
+        obligation_revision=None if pin is None else pin.revision,
+    )
+    key = logical_effect_key(probe, intent_key)
+    with store.db.reader() as conn:
+        found = conn.execute(
+            "SELECT state FROM actions WHERE owner_id = ? AND logical_effect_key = ?"
+            " AND effect_occurrence = 1",
+            (ctx.owner_id, key),
+        ).fetchall()
+    states = {ActionState(row["state"]) for row in found}
+    for state in (ActionState.CONFIRMED, ActionState.UNKNOWN, ActionState.DISPATCHING):
+        if state in states:
+            return state
+    return None
+
+
+def _went_out(
+    store: Store, ctx: TrustedContext, adapter: OwnerChannelAdapter, item: _Due
+) -> _Outcome | None:
+    """How a reminder that already went out is closed, or None when it is still owed: not sent,
+    refused, or its notice never settled (such a notice expires on its own)."""
+    states = [
+        _action_state(
+            store,
+            ctx,
+            adapter,
+            intent_key=f"reminder:{item.job.dedupe_key}",
+            pin=item.obligation,
+        )
+    ]
+    prefix = f"{_MEMBER}{item.job.dedupe_key}\x1f"
+    with store.db.reader() as conn:
+        records = conn.execute(
+            "SELECT message_key FROM owner_command_receipts"
+            " WHERE owner_id = ? AND substr(message_key, 1, ?) = ?",
+            (ctx.owner_id, len(prefix), prefix),
+        ).fetchall()
+    for record in records:
+        digest_key = str(record["message_key"])[len(prefix) :]
+        states.append(
+            _action_state(
+                store,
+                ctx,
+                adapter,
+                intent_key=f"reminder_digest:{digest_key}",
+                pin=None,
+            )
+        )
+    sent = {state for state in states if state is not None}
+    if ActionState.CONFIRMED in sent:
+        return "already_handled", JobState.SUCCEEDED
+    if sent:
+        return "unknown", JobState.SUCCEEDED
+    return None
+
+
+def _source_gone(store: Store, ctx: TrustedContext, ref: EvidenceRef) -> bool | None:
+    """True when the source event a task rests on is erased or retracted, False when it can be
+    cited, None when it exists but is not the revision the task recorded (not citable)."""
+    with store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT retention, revision, provider_id, EXISTS (SELECT 1 FROM source_retractions r"
+            " WHERE r.owner_id = source_events.owner_id AND r.event_id = source_events.event_id)"
+            " AS retracted FROM source_events WHERE owner_id = ? AND event_id = ?",
+            (ctx.owner_id, ref.source_event_id),
+        ).fetchone()
+    if row is None or row["retention"] != RetentionState.RETAINED.value or row["retracted"]:
+        return True
+    if row["revision"] != ref.revision or row["provider_id"] != ref.provider_id:
+        return None
+    return False
+
+
+MAX_CITED = 16  # the most evidence references one proposal may carry
+
+
+def _sources_of(
+    store: Store,
+    ctx: TrustedContext,
+    due: list[_Due],
+    finish: Callable[[Job, _Outcome], None],
+) -> tuple[list[_Due], list[EvidenceRef]]:
+    """The members whose sources still exist, and the references the digest will cite.
+
+    A member whose source was erased or retracted is closed as stale and left out. Each member
+    contributes its first citable reference, then the spare room is filled with more, so erasing
+    the source of any member cancels a pending digest."""
+    kept: list[_Due] = []
+    per_member: list[list[EvidenceRef]] = []
+    for item in due:
+        usable: list[EvidenceRef] = []
+        gone = False
+        for ref in item.obligation.evidence:
+            verdict = _source_gone(store, ctx, ref)
+            if verdict:
+                gone = True
+                break
+            if verdict is False:
+                usable.append(ref)
+        if gone:
+            finish(item.job, ("suppressed_stale", JobState.SUCCEEDED))
+            continue
+        kept.append(item)
+        per_member.append(usable)
+    cited: dict[tuple[str, str], EvidenceRef] = {}
+    for depth in range(max((len(refs) for refs in per_member), default=0)):
+        for refs in per_member:
+            if depth < len(refs) and len(cited) < MAX_CITED:
+                cited.setdefault((refs[depth].source_event_id, refs[depth].revision), refs[depth])
+    return kept, list(cited.values())
+
+
+def _record_members(
+    store: Store, ctx: TrustedContext, now: datetime, ordered: list[_Due], digest_key: str
+) -> None:
+    """Write, before the digest is proposed, which digest each job is part of. A later pass reads
+    it to keep a reminder that went out in that digest from going out in another."""
+    with store.writer.transaction() as conn:
+        for item in ordered:
+            conn.execute(
+                "INSERT OR IGNORE INTO owner_command_receipts (owner_id, message_key, recorded_at)"
+                " VALUES (?, ?, ?)",
+                (ctx.owner_id, f"{_MEMBER}{item.job.dedupe_key}\x1f{digest_key}", to_text(now)),
+            )
+
+
 def _send_digest(
     ctx: TrustedContext,
+    store: Store,
     actions: ActionService,
     outbox: Outbox,
     adapter: OwnerChannelAdapter,
     clock: Clock,
     due: list[_Due],
+    cited: list[EvidenceRef],
 ) -> _Outcome:
     """The reminders that came due together, as one message.
 
@@ -293,6 +473,7 @@ def _send_digest(
         [digest_item(item.obligation, was_due_forms(item.job.run_at)[2]) for item in ordered]
     )
     key = stable_key("reminder_digest", ctx.owner_id, *(i.job.dedupe_key for i in ordered))
+    _record_members(store, ctx, clock.now(), ordered, key)
     return _send_notice(
         ctx,
         actions,
@@ -302,6 +483,8 @@ def _send_digest(
         texts=[text],
         intent_key=f"reminder_digest:{key}",
         pin=None,
+        template=REMINDER_DIGEST_TEMPLATE,
+        evidence=tuple(cited),
     )
 
 
@@ -315,6 +498,8 @@ def _send_notice(
     texts: list[str],
     intent_key: str,
     pin: Obligation | None,
+    template: str = "reminder",
+    evidence: tuple[EvidenceRef, ...] = (),
 ) -> _Outcome:
     """Propose the notice under `intent_key` and dispatch it, then say what became of it.
 
@@ -327,6 +512,7 @@ def _send_notice(
             ctx.owner_id,
             target=adapter.chat_id,
             text=text,
+            template=template,
             obligation_id=None if pin is None else pin.obligation_id,
             obligation_revision=None if pin is None else pin.revision,
         )
@@ -337,6 +523,7 @@ def _send_notice(
                 ctx,
                 payload,
                 intent_key=intent_key,
+                evidence=evidence,
                 now=now,
                 target_connection_id=ConnectionId(adapter.connection_id),
             )

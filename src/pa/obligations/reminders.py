@@ -8,6 +8,7 @@ their arguments, like everything above them.
 from __future__ import annotations
 
 import re
+import sqlite3
 import unicodedata
 import zoneinfo
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from pa.core.models import (
     Job,
     JobKind,
     JobState,
+    Obligation,
     ObligationState,
     TemporalAnchor,
     TemporalPrecision,
@@ -28,7 +30,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.codec import to_text
+from pa.db.codec import from_text, to_text
 from pa.db.jobs import JobRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
@@ -185,13 +187,16 @@ def was_due_forms(due_at: datetime) -> tuple[str, str, str]:
 
 MAX_SNOOZE = timedelta(days=366)
 _ELAPSED = re.compile(
-    r"(?:in )?(?P<count>\d{1,4}) ?(?P<unit>m|min|mins|minute|minutes|h|hr|hrs|hour|hours)"
+    r"(?P<in>in )?(?P<count>\d{1,4}) ?(?P<unit>m|min|mins|minute|minutes|h|hr|hrs|hour|hours)"
 )
+# A clock time with nothing else around it ("14:00", "9am", "9:30 pm", "9h30"). Only this is given
+# "today" or "tomorrow" in front of it; any other word makes the line unclear (review item 2).
+_BARE_CLOCK = re.compile(r"\d{1,2}(?::\d{2})?(?: ?(?:am|pm))?|\d{1,2}h\d{2}", re.IGNORECASE)
 _ZONE_WORD = re.compile(r"(?P<rest>.+?)\s+(?P<zone>CEST|CET)", re.IGNORECASE | re.DOTALL)
 # Words the resolver skips without a trace. A snooze takes the owner's whole line, so a word the
 # reader did not use ("friday maybe") is a reason to ask again, except these connectors.
 _CONNECTORS = frozenset(
-    {"at", "on", "in", "the", "um", "em", "as", "às", "no", "na", "de", "do", "a", "o"}
+    {"at", "on", "in", "the", "of", "um", "em", "as", "às", "no", "na", "de", "do", "a", "o"}
 )
 _WORDS = re.compile(r"\w+")
 
@@ -202,6 +207,7 @@ class SnoozeProblem(StrEnum):
     REPEATED_HOUR = "repeated_hour"  # the hour that happens twice when the clocks go back
     SKIPPED_HOUR = "skipped_hour"  # the hour that does not exist when the clocks go forward
     NEEDS_TIME = "needs_time"  # a week, or a morning that has already passed: give a time
+    HOURS_OR_CLOCK = "hours_or_clock"  # "14h": 14:00, or in 14 hours?
     PAST = "past"  # the moment has already passed
     TOO_FAR = "too_far"  # more than a year away
 
@@ -212,6 +218,8 @@ class SnoozeOutcome:
 
     run_at: datetime | None = None
     problem: SnoozeProblem | None = None
+    # The number the owner wrote, for the one question that repeats it (`HOURS_OR_CLOCK`).
+    hours: int | None = None
 
 
 def _refused(problem: SnoozeProblem) -> SnoozeOutcome:
@@ -228,11 +236,15 @@ def _anchor(sent: datetime) -> TemporalAnchor:
 
 
 def _all_words_used(text: str, resolved: ResolvedTime) -> bool:
-    span = resolved.span
-    if span is None:
+    """Every word of the line is one the reader used or a connector. Words before, after and
+    between the recognised parts all count: "tomorrow maybe 9am" is not a certain 9am."""
+    if not resolved.parts:
         return False
-    rest = unicodedata.normalize("NFC", text)
-    leftover = f"{rest[: span[0]]} {rest[span[1] :]}".casefold()
+    rest = list(unicodedata.normalize("NFC", text))
+    for part in resolved.parts:
+        for index in range(part.start, min(part.end, len(rest))):
+            rest[index] = " "
+    leftover = "".join(rest).casefold()
     return all(word in _CONNECTORS for word in _WORDS.findall(leftover))
 
 
@@ -277,7 +289,12 @@ def snooze_target(when: str, *, sent_at: datetime, now: datetime, hour: int = 8)
 
     elapsed = _ELAPSED.fullmatch(text.casefold())
     if elapsed is not None:
-        minutes = int(elapsed["count"]) * (60 if elapsed["unit"].startswith("h") else 1)
+        count = int(elapsed["count"])
+        if elapsed["unit"] == "h" and elapsed["in"] is None and count <= 23:
+            # "14h" is 14:00 where people write the hour that way, and a wait of 14 hours where
+            # they do not. Say which; "in 14h", "14 hours" and "48h" are waits.
+            return SnoozeOutcome(problem=SnoozeProblem.HOURS_OR_CLOCK, hours=count)
+        minutes = count * (60 if elapsed["unit"].startswith("h") else 1)
         return _checked(sent + timedelta(minutes=minutes), current)
 
     zone_word: str | None = None
@@ -287,7 +304,7 @@ def snooze_target(when: str, *, sent_at: datetime, now: datetime, hour: int = 8)
 
     resolved = resolve_time(text, _anchor(sent))
     if not resolved.resolved and Reason.TIME_WITHOUT_DATE in resolved.reasons:
-        found = _clock_only(text, sent)
+        found = _clock_only(text, sent) if _BARE_CLOCK.fullmatch(text) else None
         if found is None:
             return _refused(SnoozeProblem.UNREADABLE)
         resolved, text = found
@@ -428,3 +445,98 @@ def snooze_reminder(
             ),
         )
     return SnoozeResult(run_at, applied=True)
+
+
+# --- a snooze outlives a revision of its task (review of D11.3b, item 7) ----------------------
+# `ObligationService._derive_reminder` cancels the reminders of an older revision and derives new
+# ones. A pending snooze is the owner's own instruction, so it is carried over to the new revision
+# unless the due date moved before it, and the reminders derived for the new revision that fall
+# earlier than it are cancelled, exactly as the snooze did when it was made.
+
+_CARRIED = "~r"
+
+
+@dataclass(frozen=True, slots=True)
+class PendingSnooze:
+    dedupe_key: str
+    run_at: datetime
+
+
+def snooze_survives(run_at: datetime, due: TimeWindow, now: datetime) -> bool:
+    """Does a snooze to `run_at` still make sense for a task now due as `due`? Not when the time
+    has passed, and not when a certain due now ends before it (a reminder after the due is no
+    reminder). A due that is uncertain or has no date says nothing against it."""
+    moment = ensure_utc(run_at)
+    if moment <= ensure_utc(now):
+        return False
+    zone = zoneinfo.ZoneInfo(OWNER_TIMEZONE)
+    anchor = _due_anchor(due, zone)
+    if anchor is None:
+        return True
+    day, point = anchor
+    end = point or datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
+    return moment < end
+
+
+def pending_snoozes(conn: sqlite3.Connection, obligation: Obligation) -> tuple[PendingSnooze, ...]:
+    """The task's pending snoozes that belong to an older revision than `obligation`'s."""
+    prefix = f"{SNOOZE_KEY_PREFIX}{obligation.obligation_id}:"
+    found = conn.execute(
+        "SELECT dedupe_key, run_at FROM jobs WHERE owner_id = ? AND obligation_id = ?"
+        " AND kind = ? AND state IN (?, ?) AND obligation_revision <> ?"
+        " AND substr(dedupe_key, 1, ?) = ?",
+        (
+            obligation.owner_id,
+            obligation.obligation_id,
+            JobKind.OBLIGATION_REMINDER.value,
+            JobState.PENDING.value,
+            JobState.LEASED.value,
+            obligation.revision,
+            len(prefix),
+            prefix,
+        ),
+    ).fetchall()
+    return tuple(PendingSnooze(row["dedupe_key"], from_text(row["run_at"])) for row in found)
+
+
+def carry_snoozes(
+    conn: sqlite3.Connection,
+    obligation: Obligation,
+    carried: tuple[PendingSnooze, ...],
+    now: datetime,
+) -> None:
+    """Re-create the snoozes that still make sense for the new revision, and cancel this
+    revision's own reminders that would fire before them."""
+    for snooze in carried:
+        if not snooze_survives(snooze.run_at, obligation.due, now):
+            continue
+        key = f"{snooze.dedupe_key.split(_CARRIED)[0]}{_CARRIED}{obligation.revision}"
+        JobRepository.insert_job(
+            conn,
+            Job(
+                job_id=JobId(new_id("job")),
+                owner_id=obligation.owner_id,
+                kind=JobKind.OBLIGATION_REMINDER,
+                dedupe_key=key,
+                run_at=snooze.run_at,
+                state=JobState.PENDING,
+                obligation_id=obligation.obligation_id,
+                obligation_revision=obligation.revision,
+                created_at=ensure_utc(now),
+            ),
+        )
+        conn.execute(
+            "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL"
+            " WHERE owner_id = ? AND obligation_id = ? AND kind = ? AND obligation_revision = ?"
+            " AND state = ? AND dedupe_key <> ? AND run_at < ?",
+            (
+                JobState.CANCELLED.value,
+                obligation.owner_id,
+                obligation.obligation_id,
+                JobKind.OBLIGATION_REMINDER.value,
+                obligation.revision,
+                JobState.PENDING.value,
+                key,
+                to_text(snooze.run_at),
+            ),
+        )

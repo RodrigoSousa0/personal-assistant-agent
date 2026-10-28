@@ -99,6 +99,98 @@ def test_the_check_would_catch_a_message_built_from_a_variable() -> None:
     assert sorted(verdicts) == [False, False, False, True]
 
 
+def _bypasses(tree: ast.Module) -> list[str]:
+    """Ways to reach `owner_visible` that the call-site check above cannot see: an assignment to
+    the attribute, an aliased import of `PaError`, a subclass, and a call that passes keyword or
+    positional arguments through `**` or `*`."""
+    found: list[str] = []
+    for node in ast.walk(tree):
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AugAssign | ast.AnnAssign):
+            targets = [node.target]
+        for target in targets:
+            if isinstance(target, ast.Attribute) and target.attr == "owner_visible":
+                found.append(f"{getattr(node, 'lineno', 0)}: assigns .owner_visible")
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "PaError" and alias.asname is not None:
+                    found.append(f"{node.lineno}: imports PaError under another name")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.endswith("core.results") and alias.asname is not None:
+                    found.append(f"{node.lineno}: imports the results module under another name")
+        if isinstance(node, ast.ClassDef):
+            # Other errors derive from PaError legitimately; one that touches the flag does not.
+            for base in node.bases:
+                base_name = base.id if isinstance(base, ast.Name) else getattr(base, "attr", "")
+                touches = any(
+                    "owner_visible" in (getattr(inner, "id", ""), getattr(inner, "attr", ""))
+                    or getattr(inner, "arg", None) == "owner_visible"
+                    for inner in ast.walk(node)
+                )
+                if base_name == "PaError" and touches:
+                    found.append(f"{node.lineno}: a subclass of PaError uses owner_visible")
+        if isinstance(node, ast.Call):
+            callee = node.func
+            name = callee.id if isinstance(callee, ast.Name) else getattr(callee, "attr", "")
+            if name != "PaError" and any(kw.arg == "owner_visible" for kw in node.keywords):
+                found.append(f"{node.lineno}: {name or 'a call'}(..., owner_visible=...)")
+            if name == "PaError" and (
+                any(kw.arg is None for kw in node.keywords)
+                or any(isinstance(arg, ast.Starred) for arg in node.args)
+            ):
+                found.append(f"{node.lineno}: PaError(...) with ** or * arguments")
+    return found
+
+
+def test_nothing_in_src_reaches_the_flag_by_another_road() -> None:
+    allowed = SRC / "core" / "results.py"  # the constructor sets its own attribute
+    problems: dict[str, list[str]] = {}
+    for path in sorted(SRC.rglob("*.py")):
+        if path == allowed:
+            continue
+        found = _bypasses(ast.parse(path.read_text(encoding="utf-8")))
+        if found:
+            problems[path.name] = found
+    assert problems == {}
+
+
+def test_the_bypass_check_sees_each_road() -> None:
+    code = (
+        "from pa.core.results import PaError as Oops\n"
+        "import pa.core.results as res\n"
+        "class Mine(PaError):\n    def __init__(self):\n"
+        "        super().__init__(c, m, owner_visible=True)\n"
+        "class Harmless(PaError):\n    pass\n"
+        "error.owner_visible = True\n"
+        "PaError(category, text, **flags)\n"
+        "PaError(*pair)\n"
+    )
+    found = _bypasses(ast.parse(code))
+    assert len(found) == 7, found
+    assert not any("Harmless" in line for line in found)
+
+
+def test_every_flagged_literal_is_a_registered_sentence() -> None:
+    """The runtime boundary and the syntax check agree: each message that a raise site marks
+    visible is in `OWNER_SENTENCES`, which is all `_refusal_for` will show."""
+    from pa.channel import commands
+
+    registered = commands.OWNER_SENTENCES
+    for path, call, strings in _owner_visible_calls():
+        message = _message_of(call)
+        text = (
+            message.value
+            if isinstance(message, ast.Constant)
+            else strings.get(getattr(message, "id", ""), None)
+        )
+        if text is None:  # a constant defined in another module: look it up there
+            text = getattr(commands, getattr(message, "id", ""), None)
+        assert text in registered, f"{path.name}:{call.lineno}: not in OWNER_SENTENCES"
+
+
 def test_the_flag_defaults_off_and_is_not_part_of_the_stored_failure() -> None:
     plain = PaError(ErrorCategory.STALE_REVISION, "the task changed")
     marked = PaError(ErrorCategory.STALE_REVISION, "the task changed", owner_visible=True)

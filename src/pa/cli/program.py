@@ -261,7 +261,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     snooze = commands.add_parser("snooze", help="move the reminder of one of your tasks")
     snooze.add_argument("task", help="the task ID, or the first characters of it")
     snooze.add_argument(
-        "when", nargs="+", help="when to remind you, for example tomorrow 9am, 2h or friday"
+        "when", nargs="+", help="when to remind you, for example tomorrow 9am, in 2 hours or friday"
     )
     correct = commands.add_parser("correct", help="tell John AI something it got wrong")
     correct.add_argument("text", nargs="+", help="what John AI should know")

@@ -9,6 +9,8 @@ proves it did not.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -21,6 +23,7 @@ from pa.actions.adapters import FakeOwnerChannel
 from pa.channel.commands import (
     EXPIRED_APPROVE_TEXT,
     EXPIRED_DENY_TEXT,
+    OWNER_SENTENCES,
     STALE_APPROVAL_TEXT,
     STALE_CONNECTION_TEXT,
     STALE_TASK_TEXT,
@@ -36,15 +39,22 @@ from pa.channel.inbound import (
     deliver_owner_answer,
 )
 from pa.channel.notifications import ReminderReport, deliver_due_reminders
-from pa.core.ids import JobId, ObligationId
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
+from pa.channel.previews import REMINDER_HINT, render_approval_request
+from pa.core.ids import ActionId, JobId, ObligationId
 from pa.core.models import (
     Job,
     JobKind,
     JobState,
+    LinkIntent,
+    ObligationKind,
+    ObligationLinkCommand,
     ObligationState,
     OwnerCommand,
     OwnerCommandKind,
+    TimeWindow,
     TrustedChannel,
+    normalise_when,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
@@ -52,11 +62,14 @@ from pa.db.jobs import JobRepository
 from pa.obligations.service import ObligationService
 from tests.integration.d6_support import (
     DUE,
+    FAMILY,
     OTHER,
     OTHER_CONN,
     OWNER,
+    SOURCE_CONN,
     T0,
     World,
+    _evidence,
     build_world,
     count,
     propose_move,
@@ -216,20 +229,31 @@ def test_an_error_not_marked_visible_never_shows_its_message(
     assert MARKER not in (rows(w.store, "SELECT payload_json FROM actions")[0][0] or "")
 
 
-def test_a_message_marked_visible_is_shown_exactly_as_written(w: World) -> None:
+def test_a_registered_sentence_marked_visible_is_shown_exactly_as_written(w: World) -> None:
+    class Failing(OwnerCommandHandler):
+        def handle(self, ctx: Any, command: Any, now: Any) -> Any:
+            raise PaError(ErrorCategory.STALE_REVISION, STALE_TASK_TEXT, owner_visible=True)
+
+    make_loop(w, handler=Failing(w.approvals)).process(msg("/status"))
+
+    assert last_reply(w) == STALE_TASK_TEXT
+
+
+def test_the_flag_alone_shows_nothing_a_sentence_must_be_registered(w: World) -> None:
+    """A `PaError(owner_visible=True)` whose message is not one of `OWNER_SENTENCES` shows the
+    fixed text of its category instead, so the flag is not the boundary by itself."""
+
     class Failing(OwnerCommandHandler):
         def handle(self, ctx: Any, command: Any, now: Any) -> Any:
             raise PaError(
-                ErrorCategory.RATE_LIMITED,
-                "A sentence written in code. Try again.",
-                owner_visible=True,
+                ErrorCategory.RATE_LIMITED, f"Your words came back {MARKER}", owner_visible=True
             )
 
-    loop = make_loop(w, handler=Failing(w.approvals))
+    make_loop(w, handler=Failing(w.approvals)).process(msg("/status"))
 
-    loop.process(msg("/status"))
-
-    assert last_reply(w) == "A sentence written in code. Try again."
+    assert last_reply(w) == REFUSAL_TEXT[ErrorCategory.RATE_LIMITED]
+    assert MARKER not in last_reply(w)
+    assert STALE_TASK_TEXT in OWNER_SENTENCES and len(OWNER_SENTENCES) == 6
 
 
 def test_an_exception_from_a_library_is_never_shown_to_the_owner(rig: Rig) -> None:
@@ -380,7 +404,7 @@ def add_due(w: World, n: int, *, run_at: datetime, base: int = 100) -> list[str]
     ids: list[str] = []
     for i in range(n):
         oid = seed_obligation(
-            w, base + i, f"Secret title {MARKER} {i}", day(date(2026, 11, 20 + i % 5))
+            w, base + i, f"Secret title {MARKER} {base + i}", day(date(2026, 11, 20 + i % 5))
         )
         ids.append(oid)
         with w.store.writer.transaction() as conn:
@@ -391,7 +415,7 @@ def add_due(w: World, n: int, *, run_at: datetime, base: int = 100) -> list[str]
                     owner_id=OWNER,
                     kind=JobKind.OBLIGATION_REMINDER,
                     dedupe_key=f"reminder_seed_{base + i}",
-                    run_at=run_at + timedelta(minutes=i),
+                    run_at=run_at,
                     state=JobState.PENDING,
                     obligation_id=ObligationId(oid),
                     obligation_revision=1,
@@ -416,8 +440,9 @@ def test_a_reminder_delivered_late_after_an_outage_says_when_it_was_due(w: World
     report = deliver(w)
 
     assert report == ReminderReport(delivered=1, late=1)
-    assert last_reply(w).endswith("(was due 08:00)")
-    assert last_reply(w).startswith("Possible task")  # the ordinary text comes first, unchanged
+    first, hint = last_reply(w).split("\n")  # the text, then the fixed line of next moves
+    assert first.endswith("(was due 08:00)") and first.startswith("Possible task")
+    assert hint == REMINDER_HINT
 
 
 def test_a_reminder_a_day_late_names_the_day(w: World) -> None:
@@ -425,7 +450,7 @@ def test_a_reminder_a_day_late_names_the_day(w: World) -> None:
 
     deliver(w)
 
-    assert last_reply(w).endswith("(was due Sun 08:00)")
+    assert last_reply(w).split("\n")[0].endswith("(was due Sun 08:00)")
 
 
 def test_the_repeated_hour_of_the_autumn_change_is_told_apart(w: World) -> None:
@@ -443,7 +468,8 @@ def test_the_repeated_hour_of_the_autumn_change_is_told_apart(w: World) -> None:
 
     assert report == ReminderReport(delivered=2, late=2)
     texts = [r.text for r in w.channel.log]
-    assert texts[0].endswith("(was due 02:30 CEST)") and texts[1].endswith("(was due 02:30 CET)")
+    firsts = [text.split("\n")[0] for text in texts]
+    assert firsts[0].endswith("(was due 02:30 CEST)") and firsts[1].endswith("(was due 02:30 CET)")
 
 
 def test_five_reminders_after_a_three_day_outage_are_one_digest_and_none_is_dropped(
@@ -599,7 +625,7 @@ def test_a_late_reminder_retried_after_midnight_finds_the_notice_it_sent_before(
     report = deliver(w)
 
     assert report == ReminderReport(delivered=1, late=1)
-    assert last_reply(w).endswith("(was due 08:00)")  # the notice proposed the first time
+    assert last_reply(w).split("\n")[0].endswith("(was due 08:00)")  # the first notice
     assert count(w.store, "actions") == 1 and len(w.channel.log) == 1
     assert reminder_states(w) == [JobState.SUCCEEDED]
 
@@ -691,7 +717,7 @@ def test_the_snoozed_reminder_arrives_at_the_new_time_once(w: World) -> None:
     assert deliver(w) == ReminderReport()  # the old job was moved, so nothing is due
     w.clock.set_wall(datetime(2026, 10, 25, 8, 0, tzinfo=UTC))
     assert deliver(w) == ReminderReport(delivered=1)
-    assert "was due" not in last_reply(w).split("\n")[-1]
+    assert "was due" not in last_reply(w)
     assert deliver(w) == ReminderReport()
     assert len([r for r in w.channel.log if r.text.startswith("Possible task")]) == 1
 
@@ -734,6 +760,9 @@ def test_words_are_read_against_the_message_time_not_the_processing_time(w: Worl
         ("by friday", "more than one way"),
         ("today 9:30", "more than one way"),
         ("next week", "time of day"),
+        ("14h", "Do you mean 14:00 or in 14 hours?"),
+        ("in two weeks 14:00", "could not read"),
+        ("maybe 14:00", "could not read"),
         ("1 December 2027", "too far"),
     ],
 )
@@ -842,3 +871,386 @@ def test_the_same_phrase_sent_twice_still_leaves_one_pending_reminder(w: World) 
 
     assert len(pending(w)) == 1
     assert [r["state"] for r in jobs_of(w)].count("cancelled") == 2
+
+
+# =============================================================================================
+# Security review of D11.3b (28 October): fixes 1, 3, 4, 5, 6, 7, 8 and 9
+# =============================================================================================
+
+
+# --- 1. a reminder is never sent twice after a crash --------------------------------------------
+
+
+@contextlib.contextmanager
+def jobs_never_completed(w: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The process dies after the sends of a pass and before any job is completed: the notices
+    are settled, the jobs stay leased."""
+    with monkeypatch.context() as patch:
+        patch.setattr(type(w.store.jobs), "complete", lambda self, *args, **kwargs: None)
+        yield
+
+
+def sent_texts(w: World) -> list[str]:
+    return [record.text for record in w.channel.log]
+
+
+def test_three_sent_singles_are_not_listed_again_when_two_more_fall_due(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_due(w, 2, run_at=DUE)  # three in all: sent one by one
+    with jobs_never_completed(w, monkeypatch):
+        assert deliver(w) == ReminderReport(delivered=3)
+    assert len(w.channel.log) == 3
+
+    add_due(w, 2, run_at=DUE, base=300)  # two more fall due; five jobs are now leasable
+    w.clock.advance(timedelta(minutes=6))  # the dead worker's leases run out
+    report = deliver(w)
+
+    assert report == ReminderReport(delivered=2, already_handled=3)
+    texts = sent_texts(w)
+    assert len(texts) == 5 and not any("came due together" in text for text in texts)
+    titles = [f"Secret title {MARKER} {n}" for n in (100, 101, 300, 301)]
+    for title in titles:
+        assert sum(title in text for text in texts) == 1
+    assert sum("Travel home" in text for text in texts) == 1
+    assert reminder_states(w) == [JobState.SUCCEEDED] * 5
+    assert count(w.store, "actions") == 5
+
+
+def test_a_later_digest_lists_only_the_reminders_that_were_not_sent(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = add_due(w, 2, run_at=DUE)
+    with jobs_never_completed(w, monkeypatch):
+        assert deliver(w) == ReminderReport(delivered=3)
+    new = add_due(w, 4, run_at=DUE, base=300)
+    w.clock.advance(timedelta(minutes=6))
+
+    report = deliver(w)
+
+    assert report == ReminderReport(delivered=4, already_handled=3, digests=1)
+    digest = last_reply(w)
+    assert digest.startswith("4 reminders came due together")
+    assert all(oid in digest for oid in new)
+    assert not any(oid in digest for oid in (*old, str(w.obligation_id)))
+    assert len(w.channel.log) == 4  # three singles, one digest
+
+
+def test_an_unknown_single_is_never_listed_in_a_digest_or_sent_again(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w.channel.timeout_next()  # the world's own reminder: no answer, outcome unknown
+    with jobs_never_completed(w, monkeypatch):
+        assert deliver(w) == ReminderReport(unknown=1)
+    assert w.channel.log == []
+    new = add_due(w, 4, run_at=DUE, base=400)
+    w.clock.advance(timedelta(minutes=6))
+
+    report = deliver(w)
+
+    assert report == ReminderReport(unknown=1, delivered=4, digests=1)
+    assert len(w.channel.log) == 1  # the digest of the four; the unknown one was not resent
+    assert all(oid in last_reply(w) for oid in new)
+    assert str(w.obligation_id) not in last_reply(w)
+    assert rows(w.store, "SELECT state FROM actions ORDER BY rowid")[0][0] == "unknown"
+    assert reminder_states(w) == [JobState.SUCCEEDED] * 5
+
+
+def test_a_digest_that_went_out_before_a_crash_is_not_repeated_when_the_set_grows(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_due(w, 3, run_at=DUE)  # four: one digest
+    with jobs_never_completed(w, monkeypatch):
+        assert deliver(w) == ReminderReport(delivered=4, digests=1)
+    first = len(w.channel.log)
+    (extra,) = add_due(w, 1, run_at=DUE, base=500)
+    w.clock.advance(timedelta(minutes=6))
+
+    report = deliver(w)
+
+    assert report == ReminderReport(already_handled=4, delivered=1)
+    assert len(w.channel.log) == first + 1  # only the new reminder, on its own
+    assert "came due together" not in last_reply(w) and "Secret title" in last_reply(w)
+    assert extra not in sent_texts(w)[0]  # and the first digest never held it
+    assert reminder_states(w) == [JobState.SUCCEEDED] * 5
+
+
+def test_a_digest_that_was_refused_is_rebuilt_with_the_new_member_and_sent_once(
+    w: World,
+) -> None:
+    add_due(w, 3, run_at=DUE)
+    w.channel.refuse_next()
+    assert deliver(w) == ReminderReport(known_not_sent=4)
+    (extra,) = add_due(w, 1, run_at=DUE, base=500)
+    w.clock.advance(timedelta(minutes=6))
+
+    report = deliver(w)
+
+    assert report == ReminderReport(delivered=5, digests=1)
+    assert len(w.channel.log) == 1 and extra in last_reply(w)
+    assert deliver(w) == ReminderReport()
+    assert len(w.channel.log) == 1
+
+
+# --- 3. a digest does not outlive the sources it came from ---------------------------------------
+
+
+def cite(w: World, oids: list[str], event: int) -> None:
+    """Make these tasks rest on source event `event` alone."""
+    refs = json.dumps([json.loads(_evidence(event).model_dump_json())])
+    with w.store.writer.transaction() as conn:
+        for oid in oids:
+            conn.execute(
+                "UPDATE obligations SET evidence_json = ? WHERE obligation_id = ?", (refs, oid)
+            )
+
+
+def erase(w: World, event: int) -> None:
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE source_events SET retention = 'erased' WHERE owner_id = ? AND event_id = ?",
+            (OWNER, f"evt_{event}"),
+        )
+
+
+def digest_rows(w: World) -> list[sqlite3.Row]:
+    return rows(
+        w.store,
+        "SELECT state, redacted, payload_json, preview, evidence_json FROM actions"
+        " WHERE json_extract(payload_json, '$.arguments.template') = 'reminder_digest'"
+        " OR (redacted = 1 AND obligation_id IS NULL AND capability = 'notify_owner')"
+        " ORDER BY rowid",
+    )
+
+
+def test_a_settled_digest_keeps_no_copy_of_its_text(w: World) -> None:
+    ids = add_due(w, 3, run_at=DUE)
+    w.clock.advance(timedelta(hours=1))
+    assert deliver(w) == ReminderReport(delivered=4, late=4, digests=1)
+
+    (stored,) = digest_rows(w)
+
+    assert stored["state"] == "confirmed" and stored["redacted"] == 1
+    assert stored["payload_json"] is None and stored["preview"] is None
+    assert not any(oid in str(tuple(stored)) for oid in ids)
+    assert deliver(w) == ReminderReport()  # and the redacted row still stops a second send
+    assert len(w.channel.log) == 1
+
+
+def test_a_pending_digest_cites_its_members_sources(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = add_due(w, 3, run_at=DUE)
+    cite(w, ids[:2], 2)
+    cite(w, ids[2:], 3)
+    from pa.actions.outbox import Outbox
+
+    class Died(BaseException):
+        pass
+
+    def die(*args: Any, **kwargs: Any) -> Any:
+        raise Died
+
+    monkeypatch.setattr(Outbox, "dispatch", die)
+    with pytest.raises(Died):
+        deliver(w)
+
+    (pending,) = digest_rows(w)
+    cited = {ref["source_event_id"] for ref in json.loads(pending["evidence_json"])}
+    assert pending["state"] == "ready" and cited == {"evt_1", "evt_2", "evt_3"}
+
+
+def test_erasing_a_members_source_cancels_a_pending_digest_and_strips_it(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = add_due(w, 3, run_at=DUE)
+    cite(w, ids[:1], 2)
+    from pa.actions.outbox import Outbox
+
+    class Died(BaseException):
+        pass
+
+    def die(*args: Any, **kwargs: Any) -> Any:
+        raise Died
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Outbox, "dispatch", die)
+        with pytest.raises(Died):
+            deliver(w)
+    assert digest_rows(w)[0]["state"] == "ready"
+
+    erase(w, 2)
+
+    (gone,) = digest_rows(w)
+    assert gone["state"] == "cancelled" and gone["redacted"] == 1
+    assert gone["payload_json"] is None and gone["preview"] is None
+
+
+def test_erasing_a_source_strips_a_refused_digest_and_the_next_one_leaves_that_task_out(
+    w: World,
+) -> None:
+    ids = add_due(w, 5, run_at=DUE)  # six in all
+    cite(w, ids[:2], 2)
+    cite(w, ids[2:], 3)
+    w.channel.refuse_next()
+    assert deliver(w) == ReminderReport(known_not_sent=6)
+
+    erase(w, 2)
+
+    (stripped,) = digest_rows(w)
+    assert stripped["state"] == "known_not_sent" and stripped["redacted"] == 1
+    assert stripped["payload_json"] is None
+    w.clock.advance(timedelta(minutes=6))
+    report = deliver(w)
+
+    assert report == ReminderReport(suppressed_stale=2, delivered=4, digests=1)
+    assert all(oid in last_reply(w) for oid in ids[2:])
+    assert not any(oid in last_reply(w) for oid in ids[:2])
+    assert reminder_states(w) == [JobState.SUCCEEDED] * 6
+
+
+# --- 5. a request too long to show is said to be, with when it expires ----------------------
+
+
+def approval_request(preview: str) -> str:
+    return render_approval_request(
+        action_id=ActionId("act_clip"),
+        payload_hash="sha256:" + "a" * 64,
+        nonce="n" * 16,
+        preview=preview,
+        expires_at=datetime(2026, 10, 25, 7, 10, tzinfo=UTC),
+    )
+
+
+def test_a_clipped_approval_request_says_so_and_offers_no_approve_line(w: World) -> None:
+    long = approval_request("\n".join(f"Detail line {n} " + "p" * 60 for n in range(40)))
+    assert len(long) > MAX_REPLY_CHARS
+
+    outcome = deliver_owner_answer(
+        w.ctx,
+        w.store,
+        w.channel,
+        w.clock,
+        provider_message_id="pm_long",
+        text=long,
+        template=APPROVAL_TEMPLATE,
+    )
+
+    assert outcome is not None and len(w.channel.log) == 1
+    sent = last_reply(w)
+    assert len(sent) <= MAX_REPLY_CHARS
+    assert sent.endswith(
+        "This request was too long to show in full. It expires at 08:10 CET; ask again after that."
+    )
+    assert "/approve" not in sent and "Approve:" not in sent and "Deny:" not in sent
+    assert "more lines" in sent  # and the clip itself is marked
+
+
+def test_an_approval_request_that_fits_is_sent_whole(w: World) -> None:
+    short = approval_request("Move the dinner to Saturday.")
+
+    deliver_owner_answer(
+        w.ctx,
+        w.store,
+        w.channel,
+        w.clock,
+        provider_message_id="pm_short",
+        text=short,
+        template=APPROVAL_TEMPLATE,
+    )
+
+    assert last_reply(w) == short and "too long" not in short
+
+
+# --- 6. minimal-replies mode keeps the footer ---------------------------------------------------
+
+
+def test_minimal_replies_mode_keeps_the_footer_of_a_clipped_tasks_list(tmp_path: Path) -> None:
+    rig = build_rig(tmp_path, minimal=True)
+    try:
+        many_tasks(rig.w)
+
+        text = telegram_says(rig, 1, "/tasks")
+
+        assert text.splitlines()[-1].endswith("more lines, send /tasks")
+        assert text.startswith("Open tasks (13):") and "Synthetic long task" not in text
+        assert count(rig.w.store, "action_receipts") == 1
+    finally:
+        rig.client.close()
+        rig.w.store.close()
+
+
+# --- 7. a snooze outlives a revision of its task -------------------------------------------------
+
+
+def revise(w: World, at: datetime) -> int:
+    """A second window links to the task: the real service makes revision 2 and re-derives."""
+    with w.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO conversation_windows (window_id, owner_id, connection_id, resource_id,"
+            " state, opened_at, last_event_at, total_bytes, closed_at, close_reason)"
+            " VALUES ('win_rev', ?, ?, ?, 'closed', ?, ?, 10, ?, 'quiet')",
+            (OWNER, SOURCE_CONN, FAMILY, to_text(T0), to_text(T0), to_text(T0)),
+        )
+    result = w.obligations.create_or_link(
+        w.ctx,
+        ObligationLinkCommand(
+            owner_id=OWNER,
+            connection_id=SOURCE_CONN,
+            resource_id=FAMILY,
+            window_id="win_rev",
+            intent=LinkIntent.UPSERT,
+            kind=ObligationKind.TRAVEL,
+            state=ObligationState.ACTIVE,
+            tentative=True,
+            title="Travel home for Christmas",
+            due=TimeWindow(label="Natal", uncertain=True),
+            when_key=normalise_when("natal"),
+            evidence=(_evidence(1), _evidence(2)),
+            requested_at=at,
+        ),
+    )
+    assert result.revision == 2
+    return result.revision
+
+
+def test_a_snooze_survives_a_new_revision_of_its_task(w: World) -> None:
+    w.clock.set_wall(T0)
+    snooze(w, "2026-11-03 14:00")
+    revise(w, T0 + timedelta(hours=1))
+
+    current = [r for r in jobs_of(w) if r["state"] == "pending"]
+    assert [datetime.fromisoformat(r["run_at"]) for r in current] == [
+        datetime(2026, 11, 3, 13, 0, tzinfo=UTC)
+    ]  # the default reminder of revision 2 would have come first, so it was cancelled
+    (carried,) = current
+    revision = rows(
+        w.store, "SELECT obligation_revision FROM jobs WHERE job_id = ?", carried["job_id"]
+    )
+    assert revision[0][0] == 2 and carried["dedupe_key"].startswith(f"snooze:{w.obligation_id}:")
+
+    w.clock.set_wall(DUE + timedelta(hours=1))
+    assert deliver(w) == ReminderReport()  # nothing before the snooze
+    w.clock.set_wall(datetime(2026, 11, 3, 13, 0, tzinfo=UTC))
+    assert deliver(w).delivered == 1
+    assert deliver(w) == ReminderReport()
+
+
+def test_a_new_snooze_after_a_revision_supersedes_the_carried_one(w: World) -> None:
+    w.clock.set_wall(T0)
+    snooze(w, "2026-11-03 14:00")
+    revise(w, T0 + timedelta(hours=1))
+
+    snooze(w, "2026-11-05 14:00")
+
+    states = [(r["state"], r["run_at"][:10]) for r in jobs_of(w) if "snooze" in r["dedupe_key"]]
+    assert [s for s in states if s[0] == "pending"] == [("pending", "2026-11-05")]
+
+
+def test_a_snooze_that_has_already_passed_is_not_carried(w: World) -> None:
+    w.clock.set_wall(T0)
+    snooze(w, "in 30m")
+    revise(w, T0 + timedelta(hours=2))  # the snoozed time (T0 + 30 minutes) is behind us
+
+    pending_now = [r for r in jobs_of(w) if r["state"] == "pending"]
+    assert [r["dedupe_key"].startswith("snooze:") for r in pending_now] == [False]

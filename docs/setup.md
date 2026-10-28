@@ -417,7 +417,30 @@ by another account or found inside an email do nothing, and neither does a repea
 the assistant already handled. A task with your own words ("I will ...") is active at once and gets
 a reminder.
 
-Other commands in the chat: `/done <task-id>` (finish an active task), `/pause <connection-id>`,
+**Moving a reminder: `/snooze <task-id> <when>`.** Every reminder ends with the two next moves,
+`Done? /done <id> · Later? /snooze <id> <when>`. `<when>` is read against the time you sent the
+message (Brussels time), never the moment John AI handles it:
+
+| You write | The reminder comes |
+|---|---|
+| `tomorrow 9am`, `friday 14:00`, `2026-11-03 14:00`, `20 November 14:00` | at that time |
+| `tomorrow`, `friday`, `20 November` | at 08:00 that day |
+| `18:00`, `9pm` | the next time the clock reads that |
+| `30m`, `90 minutes`, `in 2 hours`, `in 2h`, `48h` | that long after your message |
+
+John AI asks, and changes nothing, when it cannot be sure: `14h` (is that 14:00 or in 14 hours?
+write `14:00` or `in 14 hours`), a clock time with no am or pm that it reads two ways (`10:00`; `14:00`,
+`09:00` and `10am` are clear), the hour that happens twice when the clocks go back (`25 Oct 02:30`:
+add `CEST` for the first one or `CET` for the second), the hour that does not exist when they go
+forward, a week or a day whose morning has passed, a moment that has passed, one more than a year
+away, and any line with words it did not use (`friday maybe`, `around 14:00` with no day is read as
+unclear). A second snooze replaces the first. If the task is revised later (a new message adds to it),
+your snooze stays while its time is still ahead and the due date did not move before it; the
+reminders that would have come earlier are not sent. The same works as `john snooze <task> <when>`
+and `/snooze` in the John AI session.
+
+Other commands in the chat: `/done <task-id>` (finish an active task), `/snooze <task-id> <when>`
+(move its reminder), `/pause <connection-id>`,
 `/resume <connection-id>`, `/correct <text>`, `/skills`, `/approve ...` and `/deny ...`. An action that changes something outside the
 assistant (a calendar event added or moved) is only ever sent after you approve the exact action ID, payload hash
 and one-time code that the approval request shows. Saying "yes" never approves anything.

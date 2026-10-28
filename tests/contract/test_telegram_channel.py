@@ -1267,6 +1267,21 @@ def test_minimal_mode_drops_a_line_it_cannot_parse_rather_than_sending_it() -> N
     assert minimal_reply(odd) == "Open tasks (1):"
 
 
+def test_minimal_mode_keeps_the_footer_of_a_clipped_list() -> None:
+    """D11.3b review: the line that says how much was left out must survive the reduction."""
+    text = (
+        "Open tasks (12):\n"
+        "obl_1 [active] A private title - due 2026-11-09\n"
+        "+7 more lines, send /tasks"
+    )
+    assert minimal_reply(text) == (
+        "Open tasks (12):\nobl_1 [active] due 2026-11-09\n+7 more lines, send /tasks"
+    )
+    for footer in ("+2 more", "+1 more line", "+9 more lines", "+9 more lines, send /tasks"):
+        assert minimal_reply(f"Open tasks (3):\n{footer}") == f"Open tasks (3):\n{footer}"
+    assert "elsewhere" not in minimal_reply("Open tasks (3):\n+9 more lines, send elsewhere")
+
+
 def test_minimal_mode_leaves_other_replies_alone() -> None:
     for text in (
         "Status (fixture mode)\nJobs: 0 pending",

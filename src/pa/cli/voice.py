@@ -203,9 +203,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
         short="Move a task's reminder",
         detail=(
             "Moves the reminder of one of your open tasks to the time you give, for example "
-            "/snooze <task> tomorrow 9am, /snooze <task> 2h or /snooze <task> friday. A day "
-            "without a time is 08:00. John AI asks when a time can mean two things, such as "
-            "02:30 on the day the clocks go back, and never guesses."
+            "/snooze <task> tomorrow 9am, /snooze <task> in 2 hours or /snooze <task> friday. "
+            "A day without a time is 08:00. John AI asks when a time can mean two things, such "
+            "as 14h (14:00, or in 14 hours?) or 02:30 on the day the clocks go back, and never "
+            "guesses."
         ),
     ),
     CommandSpec(

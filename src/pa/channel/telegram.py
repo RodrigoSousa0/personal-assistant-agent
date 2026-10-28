@@ -1318,6 +1318,12 @@ _TASK_HEADER = re.compile(
 )
 
 
+# The "+N more" marker `/tasks` writes, and the clip marker of `inbound.clip_reply` (D11.3b): both
+# hold a count and a command only, so they are safe to keep, and without them a clipped list
+# would end silently.
+_MORE_MARKER = re.compile(r"\+\d+ more(?: lines?)?(?:, send /tasks)?")
+
+
 def minimal_reply(text: str) -> str:
     """`/tasks` and `/why` replies reduced to IDs, states and dates: no titles, no next action.
 
@@ -1333,7 +1339,7 @@ def minimal_reply(text: str) -> str:
             task = _TASK_LINE.fullmatch(line)
             if task is not None:
                 kept.append(f"{task['id']} [{task['state']}] due {task['due']}")
-            elif re.fullmatch(r"\+\d+ more", line) or _TASK_HEADER.fullmatch(line):
+            elif _MORE_MARKER.fullmatch(line) or _TASK_HEADER.fullmatch(line):
                 kept.append(line)
         return "\n".join(kept)
     if lines[0].startswith("Obligation ") and lines[0] != "Obligation not found.":

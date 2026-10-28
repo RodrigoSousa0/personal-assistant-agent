@@ -62,7 +62,12 @@ from pa.db.obligations import (
 )
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
-from pa.obligations.reminders import heads_up_time, reminder_time
+from pa.obligations.reminders import (
+    carry_snoozes,
+    heads_up_time,
+    pending_snoozes,
+    reminder_time,
+)
 
 _CLOSED_STATES = frozenset({ObligationState.CLOSED, ObligationState.CANCELLED})
 
@@ -394,6 +399,7 @@ class ObligationService:
         requested_at: datetime,
     ) -> None:
         active = obligation.state is ObligationState.ACTIVE
+        carried = pending_snoozes(conn, obligation)  # the owner's snoozes of the older revision
         self._repo.cancel_reminders(
             conn,
             obligation.owner_id,
@@ -435,6 +441,7 @@ class ObligationService:
                     created_at=requested_at,
                 ),
             )
+        carry_snoozes(conn, obligation, carried, requested_at)
 
     # --- the owner's decision on a proposed obligation ---------------------------------------
 
