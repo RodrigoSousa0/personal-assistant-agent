@@ -45,6 +45,8 @@ class PlainOutcome:
     send_text: str
     cited: tuple[str, ...]
     plan: dict[str, object]
+    # The notice template of `send_text` when it is an approval request (see `NlReply`).
+    template: str | None = None
 
 
 async def plain_action(
@@ -101,4 +103,7 @@ async def plain_action(
         earlier = await blocking(recent)
         reply = await blocking(lambda: actions.execute(ctx, turn, intent, earlier))
     plan["outcome"] = reply.outcome
-    return PlainOutcome(reply.log_text or reply.text, reply.text, reply.cited, plan), episode
+    return (
+        PlainOutcome(reply.log_text or reply.text, reply.text, reply.cited, plan, reply.template),
+        episode,
+    )

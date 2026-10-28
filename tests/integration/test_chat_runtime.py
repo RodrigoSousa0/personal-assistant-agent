@@ -24,7 +24,7 @@ from pa.connectors.calendar_write import NO_WRITE_SCOPE_REPLY
 from pa.core.ids import OwnerId
 from pa.core.models import CapabilityId, RuntimeMode
 from pa.ops.runtime import AskDeps, ChatWiring
-from tests.integration.telegram_support import OTHER_USER_ID
+from tests.integration.telegram_support import OTHER_USER_ID, failure
 from tests.integration.test_ask_john import honest
 from tests.integration.test_end_to_end import prepare, say_as
 from tests.integration.test_nl_actions import (
@@ -34,6 +34,7 @@ from tests.integration.test_nl_actions import (
     Prepared,
     chat_world,
     say,
+    settle,
 )
 from tests.integration.test_run_supervisor import running
 
@@ -393,3 +394,91 @@ def test_the_ask_path_of_personal_mode_carries_the_chat_wiring_the_session_share
         assert deps.chat.calendar_problem() == NO_WRITE_SCOPE_REPLY
     finally:
         store.close()
+
+
+# --- the plain-language approval request is a real approval request (N1) ---------------
+
+
+def code_spans(sent: dict[str, Any]) -> list[str]:
+    """The text each `code` entity of a sent message covers (offsets are UTF-16 units)."""
+    units = sent["text"].encode("utf-16-le")
+    return [
+        units[e["offset"] * 2 : (e["offset"] + e["length"]) * 2].decode("utf-16-le")
+        for e in sent.get("entities", [])
+        if e["type"] == "code"
+    ]
+
+
+async def test_the_create_request_has_the_request_last_one_code_entity_and_no_stored_nonce(
+    prepared: Prepared,
+) -> None:
+    mind = script(ToolMind())
+    chat = tool_chat(prepared, mind)
+    world = chat.world
+    async with running(world.supervisor):
+        reply, line = await prepared_request(chat)
+        await world.vt.run_for(timedelta(minutes=2))
+    nonce = line.split()[-1]
+    # The request is the last thing in the message, and the fixed footer sits above it.
+    lines = reply.rstrip().splitlines()
+    assert lines[-3].startswith("Valid until ")
+    assert lines[-2] == f"Approve: {line}"
+    assert lines[-1].startswith("Deny: /deny ")
+    assert reply.index("send a new message") < reply.index("Valid until")
+    # Exactly one tap-to-copy span, and it is the approve command.
+    request = next(m for m in world.fake.sent if "Approve: /approve" in m["text"])
+    assert code_spans(request) == [line]
+    # The nonce was shown once: not in the conversation, the plan, any log or any model prompt.
+    assert nonce not in " ".join(r[0] for r in world.query("SELECT text FROM conversation_turns"))
+    assert nonce not in " ".join(
+        str(r[0]) for r in world.query("SELECT plan_json FROM conversation_turns")
+    )
+    assert nonce not in " ".join(p for _, p in mind.calls)
+    # And the stored notice no longer holds it once it was delivered.
+    stored = world.query("SELECT payload_json FROM actions WHERE capability = 'notify_owner'")
+    assert all(nonce not in str(row[0]) for row in stored)
+
+
+async def test_a_request_whose_first_send_was_refused_is_resent_as_the_same_marked_request(
+    prepared: Prepared,
+) -> None:
+    mind = script(ToolMind())
+    chat = tool_chat(prepared, mind)
+    world = chat.world
+    async with running(world.supervisor):
+        await say(world, "/skills enable calendar-create-event")
+        world.fake.script["sendMessage"] = [lambda _r: failure(400, "Bad Request: refused")]
+        world.say("add dentist Friday at 3pm")
+        await settle(world, lambda: any("Approve: /approve" in t for t in world.replies()), 240)
+    request = next(m for m in world.fake.sent if "Approve: /approve" in m["text"])
+    (span,) = code_spans(request)
+    assert span.startswith("/approve act_")
+    assert world.fake.violations == []
+    await world.close()
+
+
+async def test_the_move_request_is_marked_too(prepared: Prepared) -> None:
+    mind = ToolMind()
+    mind.intents["move my 3pm to 4pm"] = record(
+        intent="calendar_change", old_when_text="3pm", when_text="4pm"
+    )
+    mind.slots["move my 3pm to 4pm"] = json.dumps(
+        dict(
+            when_text="4pm",
+            old_when_text="3pm",
+            day_text=None,
+            target_text=None,
+            ambiguous=False,
+        )
+    )
+    chat = tool_chat(prepared, mind)
+    world = chat.world
+    async with running(world.supervisor):
+        await say(world, "/skills enable calendar-move-event")
+        (reply,) = await say(world, "move my 3pm to 4pm")
+    line = APPROVE.search(reply)
+    assert line is not None
+    assert reply.rstrip().splitlines()[-2] == f"Approve: {line.group(1)}"
+    request = next(m for m in world.fake.sent if "Approve: /approve" in m["text"])
+    assert code_spans(request) == [line.group(1)]
+    await world.close()

@@ -459,8 +459,12 @@ def deliver_owner_answer(
     *,
     provider_message_id: str,
     text: str,
+    template: str = ANSWER_TEMPLATE,
 ) -> DispatchOutcome | None:
     """Send John's answer to one question through the ordinary effects path (D4.11).
+
+    `template` is `ANSWER_TEMPLATE` unless code made the text an approval request (D4.15), which
+    the channel then marks for tapping; both are redacted from the stored action once settled.
 
     The supervisor's ask step calls this, off the event loop (it is a network call). The intent
     key names the question's transport message, so a retry or a restart finds the same action
@@ -474,7 +478,7 @@ def deliver_owner_answer(
         ctx.owner_id,
         target=adapter.chat_id,
         text=text[:MAX_REPLY_CHARS],
-        template=ANSWER_TEMPLATE,
+        template=template,
     )
     intent_key = f"owner_answer:{adapter.connection_id}:{adapter.chat_id}:{provider_message_id}"
     try:

@@ -63,6 +63,7 @@ from pa.channel.owner_router import (
     ObligationDecisionKind,
     OwnerChannelConfig,
 )
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.previews import render_approval_request
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, ObligationId, OwnerId
@@ -131,6 +132,10 @@ class NlReply:
     outcome: str
     cited: tuple[str, ...] = ()
     log_text: str | None = None
+    # The notice template this text is sent under when code made it an approval request (set only
+    # by `proposal_reply`): the channel then marks the approve command for tapping. None: an
+    # ordinary answer.
+    template: str | None = None
 
 
 # The conversation log holds at most this many references per reply (`MAX_CITED`).
@@ -813,9 +818,13 @@ class NlActions:
             'aprovação abaixo; "sim" não chega.\n'
         )
         middle = "".join(f"{note}\n" for note in notes)
-        tail = f"\n{footer}" if footer else ""
+        # The footer is above the request: the request's own three lines (Valid until, Approve,
+        # Deny) must end the text, because only that shape is marked as a command to copy.
+        above = f"{footer}\n" if footer else ""
         kept = f"Prepared {what} for approval: {proposed.proposal.preview} (action {action_id})."
-        return NlReply(intro + middle + request + tail, outcome, log_text=kept)
+        return NlReply(
+            intro + middle + above + request, outcome, log_text=kept, template=APPROVAL_TEMPLATE
+        )
 
     def list_tasks(self, ctx: TrustedContext, turn: Turn) -> NlReply:
         """The same list `/tasks` shows, as a reply (and remembered, so "the second one" means

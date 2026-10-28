@@ -77,7 +77,7 @@ from pa.agents.ask import (
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.chat_tools import ChatTools
-from pa.channel.inbound import STALE_QUESTION_AFTER, deliver_owner_answer
+from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
@@ -587,6 +587,8 @@ class _Composed:
     # a one-use nonce. It travels in the notify_owner payload (outbox.py redacts it once settled)
     # and in `_undelivered` until delivered; never in the log, plan, cited set or model context.
     send_text: str | None = None
+    # The notice template of `send_text` when it is an approval request (D4.15); None: an answer.
+    template: str | None = None
 
 
 def _dedupe(refs: Sequence[str]) -> tuple[str, ...]:
@@ -679,7 +681,7 @@ class Supervisor:
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
-        self._undelivered: dict[str, tuple[str, int, datetime]] = {}
+        self._undelivered: dict[str, tuple[str, int, datetime, str | None]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
         # take turns. Public so any model step takes the same `Supervisor.model_lock`.
@@ -1335,9 +1337,17 @@ class Supervisor:
             # and nothing is sent.
             await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
             return
-        await self._deliver(channel, turn.provider_message_id or "", final.send_text or final.text)
+        await self._deliver(
+            channel, turn.provider_message_id or "", final.send_text or final.text, final.template
+        )
 
-    async def _deliver(self, channel: OwnerChannelPort, message_id: str, text: str) -> None:
+    async def _deliver(
+        self,
+        channel: OwnerChannelPort,
+        message_id: str,
+        text: str,
+        template: str | None = None,
+    ) -> None:
         outcome = await self._parts.blocking(
             lambda: deliver_owner_answer(
                 self._ctx,
@@ -1346,13 +1356,14 @@ class Supervisor:
                 self._clock,
                 provider_message_id=message_id,
                 text=text,
+                template=template or ANSWER_TEMPLATE,
             )
         )
         if outcome is DispatchOutcome.KNOWN_NOT_SENT:
             # Provably not sent (the gateway retries these): keep the stored text, try again on
             # the next passes. An unknown outcome is never sent again.
             due = self._clock.now() + ASK_RETRY_DELAY
-            self._undelivered.setdefault(message_id, (text, 0, due))
+            self._undelivered.setdefault(message_id, (text, 0, due, template))
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
@@ -1367,14 +1378,19 @@ class Supervisor:
 
     async def _retry_undelivered(self, channel: OwnerChannelPort) -> None:
         now = self._clock.now()
-        for message_id, (text, tries, due) in list(self._undelivered.items()):
+        for message_id, (text, tries, due, template) in list(self._undelivered.items()):
             if due > now:
                 continue  # an outage is given time; not three tries in a row
             if tries + 1 >= ASK_DELIVERY_TRIES:
                 del self._undelivered[message_id]  # given up; the owner can ask again
                 continue
-            self._undelivered[message_id] = (text, tries + 1, now + ASK_RETRY_DELAY * (tries + 2))
-            await self._deliver(channel, message_id, text)
+            self._undelivered[message_id] = (
+                text,
+                tries + 1,
+                now + ASK_RETRY_DELAY * (tries + 2),
+                template,
+            )
+            await self._deliver(channel, message_id, text, template)
 
     async def _keep_typing(self, typing: TypingPort) -> None:
         while True:
@@ -1455,7 +1471,10 @@ class Supervisor:
         )
         if outcome is None:
             return None, episode
-        return _Composed(outcome.log_text, outcome.cited, outcome.plan, outcome.send_text), episode
+        composed = _Composed(
+            outcome.log_text, outcome.cited, outcome.plan, outcome.send_text, outcome.template
+        )
+        return composed, episode
 
     def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
         return deps.log.recent(
