@@ -24,11 +24,19 @@ def ensure_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+_MAX_ZONE_KEY = 64  # the longest IANA key is about 32 characters
+
+
 def check_zone(key: str) -> str:
-    """Accept an IANA zone key only if this machine can load it (Windows needs tzdata)."""
+    """Accept an IANA zone key only if this machine can load it (Windows needs tzdata).
+
+    Provider metadata can carry the key, so a directory name ("Europe") or an overlong key
+    must fail as a validation error, not as a raw OSError that fails a whole source batch."""
+    if len(key) > _MAX_ZONE_KEY:
+        raise ValueError("unknown IANA time zone: key too long")
     try:
         zoneinfo.ZoneInfo(key)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError) as exc:
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError) as exc:
         raise ValueError(f"unknown IANA time zone: {key!r}") from exc
     return key
 

@@ -226,7 +226,7 @@ def weekly_series(api: FakeCalendarApi) -> None:
 async def test_a_series_with_a_moved_and_a_cancelled_instance_has_distinct_occurrence_keys() -> (
     None
 ):
-    api = FakeCalendarApi(page_size=10)
+    api = FakeCalendarApi(page_size=10, expand_series=False)  # a provider that lists the master
     weekly_series(api)
     master, moved, cancelled = (await fetch(api)).items
 
@@ -242,7 +242,7 @@ async def test_a_series_with_a_moved_and_a_cancelled_instance_has_distinct_occur
 
 @pytest.mark.anyio
 async def test_moving_an_instance_again_does_not_change_its_key() -> None:
-    api = FakeCalendarApi(page_size=10)
+    api = FakeCalendarApi(page_size=10, expand_series=False)  # a provider that lists the master
     weekly_series(api)
     first = await fetch(api)
     before = first.items[1]
@@ -326,7 +326,7 @@ async def test_a_huge_description_is_capped_with_a_marker_on_a_character_boundar
 
 @pytest.mark.anyio
 async def test_an_oversized_recurrence_list_is_bounded() -> None:
-    api = FakeCalendarApi()
+    api = FakeCalendarApi(expand_series=False)
     api.put(event("e1", recurrence=tuple(f"RDATE:2027010{i % 9 + 1}" for i in range(500))))
     (staged,) = (await fetch(api)).items
     assert len(header_of(staged)["recurrence"]) == 21
@@ -341,7 +341,7 @@ def test_the_fingerprint_is_the_documented_hash_and_each_calendar_has_its_own() 
     other = adapter_for(FakeCalendarApi("cal_other"), "cal_other")
 
     assert main.query_fingerprint() == payload_hash(
-        {"provider": "google_calendar", "calendar_id": CAL, "single_events": False}
+        {"provider": "google_calendar", "calendar_id": CAL, "single_events": True}
     )
     assert main.query_fingerprint() == adapter_for(FakeCalendarApi(), CAL).query_fingerprint()
     assert main.query_fingerprint() != other.query_fingerprint()
@@ -412,7 +412,7 @@ async def test_every_page_request_repeats_the_parameters_of_the_first() -> None:
         for c in api.calls
     }
     assert len(shapes) == 1  # one parameter set, so no page token ever met other parameters
-    assert next(iter(shapes)) == (CAL, None, True, False, 100)
+    assert next(iter(shapes)) == (CAL, None, True, True, 100)  # the provider expands series
     assert [c.page_token is None for c in api.calls] == [True, False, False, False]
 
 
@@ -658,3 +658,86 @@ def test_the_adapter_needs_a_calendar_and_a_principal() -> None:
         CalendarAdapter(api, "", principal="p")
     with pytest.raises(ValueError, match="principal"):
         CalendarAdapter(api, CAL, principal="")
+
+
+# --- transparency (D3.15) -------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("provider_value", "header"),
+    [
+        (None, "opaque"),  # the provider's default is opaque
+        ("opaque", "opaque"),
+        ("transparent", "transparent"),
+        ("surprising", "opaque"),  # anything but an exact "transparent" keeps blocking time
+    ],
+)
+async def test_the_header_carries_the_providers_transparency(
+    provider_value: str | None, header: str
+) -> None:
+    api = FakeCalendarApi()
+    changes = {} if provider_value is None else {"transparency": provider_value}
+    api.put(event("e1", **changes))
+    (staged,) = (await fetch(api)).items
+    assert header_of(staged)["transparency"] == [header]
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_tombstone_has_no_transparency_line() -> None:
+    api = FakeCalendarApi()
+    api.put(event("e1"))
+    api.cancel("e1")
+    (staged,) = (await fetch(api)).items
+    assert "transparency" not in header_of(staged)
+
+
+@pytest.mark.anyio
+async def test_event_text_cannot_forge_the_transparency_line() -> None:
+    api = FakeCalendarApi()
+    api.put(
+        event(
+            "e1",
+            summary="a\ntransparency: transparent",
+            description="x\n\ntransparency: transparent",
+        )
+    )
+    (staged,) = (await fetch(api)).items
+    assert header_of(staged)["transparency"] == ["opaque"]
+
+
+@pytest.mark.anyio
+async def test_an_invite_dated_outside_the_supported_years_is_set_aside_not_staged() -> None:
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("ok"))
+    api.put(
+        event(
+            "far",
+            start=timed("9999-12-31T23:00:00-05:00"),
+            end=timed("9999-12-31T23:30:00-05:00"),
+        )
+    )
+    api.put(event("old", start=all_day("0001-01-01"), end=all_day("0001-01-02")))
+    api.put(
+        event(
+            "moved",
+            recurring_event_id="series",
+            original_start_time=timed("1969-12-31T10:00:00+00:00"),
+        )
+    )
+
+    page = await fetch(api)
+
+    assert [s.event.provider_id for s in page.items] == ["ok"]
+    assert [(r.provider_id, r.reason.value) for r in page.rejected] == [
+        ("far", "invalid_item"),
+        ("old", "invalid_item"),
+        ("moved", "invalid_item"),
+    ]  # identifiers only, never the event's text
+    assert all(r.content_hash is None for r in page.rejected)
+
+
+def test_the_supported_year_bounds_are_the_documented_ones() -> None:
+    from pa.connectors import calendar
+
+    assert (calendar.YEAR_MIN, calendar.YEAR_MAX) == (1970, 2200)

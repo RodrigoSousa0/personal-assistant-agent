@@ -10,9 +10,15 @@ Identity rules that the rest of the system relies on:
 
 - `provider_id` is the event ID and `revision` is the ETag, which is opaque and never ordered
   lexically (`PROVIDER_ORDERED`: the provider says which revision is current).
-- A recurring series is kept as its master event (RRULE text, never expanded here). An exception
-  instance is identified by the series it belongs to and the slot it replaced
-  (`originalStartTime`), so moving an instance does not change its identity.
+- The listing asks the provider to expand recurring series (`singleEvents=true`), so every
+  occurrence arrives as its own event and RRULE is never interpreted here. Google allows
+  `syncToken` with `singleEvents` as long as every request of the listing repeats the same
+  parameters (the fingerprint below covers that). An occurrence, moved or not, is identified by
+  the series it belongs to and the slot it replaced (`originalStartTime`), so moving one does not
+  change its identity. A master that does arrive (a provider that ignores the parameter) keeps
+  its RRULE text in the header.
+- `transparency` is the provider's own busy/free choice for the event (`opaque` blocks time,
+  `transparent` does not); the header always carries it for a live event.
 - A date-only value is never turned into an instant or given a zone.
 """
 
@@ -35,6 +41,8 @@ from pa.core.models import (
     CursorExpired,
     EventKind,
     ProviderPage,
+    QuarantineReason,
+    RejectedItem,
     RevisionAuthority,
     SourceEvent,
     StagedEvent,
@@ -49,6 +57,11 @@ DESCRIPTION_MAX_BYTES = 16 * 1024
 SUMMARY_MAX_BYTES = 1024
 RECURRENCE_MAX_LINES = 20
 RECURRENCE_LINE_MAX_CHARS = 512
+# Years the assistant can plan around. An invite dated outside them (year 0001 or 9999) is set
+# aside as an invalid item instead of being stored: the projection could not place it, and the
+# date arithmetic of any later reader would overflow. The same bounds as the calendar projection.
+YEAR_MIN = 1970
+YEAR_MAX = 2200
 
 
 class CalendarSyncTokenExpired(Exception):
@@ -140,6 +153,7 @@ class CalendarEvent(_Wire):
     start: CalendarTime | None = None
     end: CalendarTime | None = None
     recurrence: tuple[str, ...] = ()
+    transparency: str = "opaque"
     recurring_event_id: CalendarEventId | None = None
     original_start_time: CalendarTime | None = None
     updated: UtcDatetime | None = None
@@ -200,12 +214,13 @@ class CalendarAdapter:
         self._empty_tokens: tuple[BatchId, set[str]] | None = None
 
     def query_fingerprint(self) -> str:
-        # `single_events` is part of the query: expanded instances would be a different stream.
+        # `single_events` is part of the query: expanded instances are a different stream from
+        # masters, so a cursor from the other shape must rebuild.
         return payload_hash(
             {
                 "provider": CALENDAR_PROVIDER,
                 "calendar_id": self._calendar_id,
-                "single_events": False,
+                "single_events": True,
             }
         )
 
@@ -218,7 +233,7 @@ class CalendarAdapter:
                 sync_token=token,
                 page_token=page,
                 show_deleted=True,
-                single_events=False,
+                single_events=True,
                 max_results=SYNC_PAGE_MAX_ITEMS,
             )
         except CalendarSyncTokenExpired:
@@ -226,11 +241,25 @@ class CalendarAdapter:
         self._bound_empty_pages(batch.batch_id, page, response)
         observed_at = self._now()
         try:
-            items = tuple(self._normalize(batch, event, observed_at) for event in response.items)
+            items: list[StagedEvent] = []
+            rejected: list[RejectedItem] = []
+            for event in response.items:
+                if not _years_in_range(event):
+                    # Identifiers only: the quarantine never stores event text.
+                    rejected.append(
+                        RejectedItem(
+                            provider_id=event.id,
+                            revision=event.etag,
+                            reason=QuarantineReason.INVALID_ITEM,
+                        )
+                    )
+                    continue
+                items.append(self._normalize(batch, event, observed_at))
             return ProviderPage(
-                items=items,
+                items=tuple(items),
                 next_page=response.next_page_token,
                 final_token=response.next_sync_token,
+                rejected=tuple(rejected),
             )
         except ValidationError as exc:
             # The provider's own content is not echoed: it may carry event text.
@@ -307,6 +336,16 @@ class CalendarAdapter:
         )
 
 
+def _years_in_range(event: CalendarEvent) -> bool:
+    """Every date the event carries is within `YEAR_MIN`..`YEAR_MAX` (the text is validated, so
+    its first four characters are the year)."""
+    return all(
+        YEAR_MIN <= int(moment.as_written[:4]) <= YEAR_MAX
+        for moment in (event.start, event.end, event.original_start_time)
+        if moment is not None
+    )
+
+
 def _one_line(text: str, max_bytes: int) -> str:
     """Collapse line breaks so event text can never start a header line of its own."""
     return _cap_bytes(" ".join(text.split()), max_bytes, "summary", " ")
@@ -339,6 +378,11 @@ def render_body(event: CalendarEvent) -> str:
         header.append(f"all_day: {'true' if all_day else 'false'}")
         header.append(
             f"precision: {(TemporalPrecision.DATE if all_day else TemporalPrecision.INSTANT).value}"
+        )
+    if event.status != "cancelled":
+        # Only the provider's exact "transparent" frees the time; any other value blocks it.
+        header.append(
+            f"transparency: {'transparent' if event.transparency == 'transparent' else 'opaque'}"
         )
     for line in event.recurrence[:RECURRENCE_MAX_LINES]:
         header.append(f"recurrence: {' '.join(line.split())[:RECURRENCE_LINE_MAX_CHARS]}")

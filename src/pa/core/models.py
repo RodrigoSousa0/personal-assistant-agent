@@ -789,6 +789,8 @@ class ContextTrace(Record):
     estimated_input_tokens: NonNegativeInt = 0
     accounting: RequestAccounting | None = None
     truncated: bool = False
+    # The retrieval profile that selected the history evidence ("lexical" or "hybrid"; D4.9).
+    retrieval_profile: Annotated[str | None, Field(max_length=32)] = None
 
     @model_validator(mode="after")
     def _origins_and_admission(self) -> Self:
@@ -1547,9 +1549,9 @@ class SpecialistHandoff(Record):
     domain: SpecialistDomain
     context: ContextRequest
     expected_phase: Literal["preparation"] = "preparation"
-    allowed_tool_ids: tuple[Literal["current_context", "schedule_candidates"], ...] = (
-        "current_context",
-    )
+    allowed_tool_ids: tuple[
+        Literal["current_context", "schedule_candidates", "calendar_busy"], ...
+    ] = ("current_context",)
     schedule: ScheduleRepairRequest | None = None
     browser: BrowserReadResult | None = None
     browser_event_id: EventId | None = None

@@ -116,9 +116,9 @@ gap = "Gmail read adapter, GmailApi protocol, HttpGmailApi and FakeGmailApi done
 
 [tasks."D3.4"]
 status = "fixture_done"
-code = ["src/pa/connectors/calendar.py", "src/pa/connectors/fake_calendar.py"]
-tests = ["tests/contract/test_calendar_adapter.py", "tests/integration/test_calendar_sync.py"]
-gap = "read adapter proven against FakeCalendarApi only (sync token and 410 rebuild, pagination with fixed parameters, ETag revisions, series exceptions keyed by originalStartTime, cancellations, all-day dates, source zones, bounded empty pages); the live HTTP client and OAuth are owner-gated; free/busy availability projection is a later D4.7/D5 consumer; calendar_change events are routed past triage to a recorded no-op (event_routes reason no_calendar_projection) because no calendar projection exists yet (D3.12 gap, for D4.7); conditional writes and readback are D6.4"
+code = ["src/pa/connectors/calendar.py", "src/pa/connectors/fake_calendar.py", "src/pa/memory/calendar_projection.py", "src/pa/db/migrations/023_calendar_projection.sql"]
+tests = ["tests/contract/test_calendar_adapter.py", "tests/integration/test_calendar_sync.py", "tests/integration/test_calendar_projection.py", "tests/contract/test_calendar_tool.py", "tests/integration/test_calendar_specialist.py"]
+gap = "read adapter proven against FakeCalendarApi only (sync token and 410 rebuild, pagination with fixed parameters, ETag revisions, series exceptions keyed by originalStartTime, cancellations, all-day dates, source zones, bounded empty pages); the live HTTP client and OAuth are owner-gated; D3.15 (offline, fixtures only): calendar_change events are projected by materialize_jobs into calendar_slots (migration 023) in the same transaction as their event_routes record (reasons projected, superseded_by_head, retracted, erased, unprojectable, connection_moved_on), with no triage job and no model call; only the source head is projected, retraction and erasure remove the row by trigger, a paused/revoked/forgotten or re-generationed connection is excluded at read time, busy/free/merge arithmetic is in UTC with all-day events blocking the Brussels local day (23 h and 25 h across the 29 March and 25 October changes); D3.15 follow-up: the adapter lists with singleEvents=true (the provider expands series; Google allows syncToken with singleEvents and forbids timeMin/timeMax with a sync token; FakeCalendarApi expands FREQ=DAILY|WEEKLY with COUNT, and expand_series=False models a provider that lists masters), so the query fingerprint changed and existing cursors rebuild once; it writes the provider transparency into every live event header (opaque|transparent), which changes the body of events already stored with the same ETag (re-read into a fresh database); the projection keeps an occurrence of an expanded series only within 400 days of the event that delivered it (route reason beyond_horizon; Coverage.horizon_end and beyond_horizon), because Google does not document how far it expands an unbounded series; a connection that is active again at a newer generation is rebuilt from source_heads by materialize_jobs (same provider principal only), including heads skipped as connection_moved_on, so the slots are visible after the next sync pass; the calendar_busy tool is part of SpecialistHandoff.allowed_tool_ids and offered through NextStepService, bound to the trusted owner; D3.15 review round: out-of-range invites (years outside 1970-2200) are quarantined by the adapter and unprojectable in the projection (no overflow in materialize_jobs or the rebuild), a zero-length event is routed zero_length, a principal change deletes a connection's slots (trigger) and the read side requires the event's principal to match, the rebuild is bounded (500 heads per pass) and settles on principal_changed, horizon_end is the earliest series' limit, earliest_free_run carries the coverage and refuses an incomplete run, FakeCalendarApi keeps wall time across DST; deferred from the review: third-party invites can mark themselves transparent, per-handoff connection scoping, budget errors as a lever, a revival can briefly show a deleted event, the route reason rewrite loses the skip audit, function-local imports in jobs.py, the production handoff builder adding calendar_busy (D3.14b), a module split; deferred from D3.15: Google's expansion depth for an unbounded series is unmeasured (needs a live read), the live HttpCalendarApi was not run with singleEvents=true against Google, and a resume does not show slots until a sync or job pass runs; conditional writes and readback are D6.4"
 
 [tasks."D3.5"]
 status = "fixture_done"
@@ -155,8 +155,8 @@ tests = ["tests/integration/test_obligation_service.py", "tests/unit/test_obliga
 [tasks."D4.4"]
 status = "partial"
 code = ["src/pa/memory/retrieval.py", "src/pa/memory/evidence.py", "src/pa/agents/context_builder.py", "src/pa/agents/prompt_compiler.py", "src/pa/agents/output_gate.py"]
-tests = ["tests/integration/test_retrieval.py", "tests/unit/test_retrieval_contracts.py", "tests/integration/test_context_builder.py", "tests/unit/test_prompt_compiler.py", "tests/integration/test_output_gate.py", "tests/local/test_context_admission.py"]
-gap = "RAG upgrade (plan review section 3): chunking with contextual headers, ingestion scan, dense lane + RRF behind a profile, evaluation harness"
+tests = ["tests/integration/test_retrieval.py", "tests/unit/test_retrieval_contracts.py", "tests/integration/test_context_builder.py", "tests/unit/test_prompt_compiler.py", "tests/integration/test_output_gate.py", "tests/local/test_context_admission.py", "tests/integration/test_hybrid_context.py"]
+gap = "RAG upgrade (plan review section 3): chunking, headers, ingestion scan, dense lane, RRF and the evaluation harness are built (D4.8, D4.9); the builder takes `retrieval_profile` and `chunks`, but `agents/runtime.py` and `agents/output_gate.py` still construct it with the lexical default, so `PA_RETRIEVAL_PROFILE=hybrid` is read by Settings and acted on nowhere yet. Integration: pass the profile and a ChunkIndex with a DenseIndex there, and have the supervisor call `ChunkIndex.index_missing_personal` after each sync publication"
 
 [tasks."D4.5"]
 status = "fixture_done"
@@ -170,13 +170,14 @@ tests = ["tests/integration/test_d4_demo.py"]
 
 [tasks."D4.7"]
 status = "fixture_done"
-code = ["src/pa/obligations/planning.py"]
-tests = ["tests/unit/test_schedule_repair.py"]
+code = ["src/pa/obligations/planning.py", "src/pa/memory/calendar_projection.py"]
+tests = ["tests/unit/test_schedule_repair.py", "tests/integration/test_calendar_projection.py"]
+gap = "D3.15: planning reads availability from the calendar projection (check_travel_window classifies the owner's Brussels local days free, tentative or busy, at most 30 days, and earliest_free_run finds a run of free days; a fixture with a fake calendar proves a Christmas trip window); repair_schedule itself still takes pinned fixed appointments and does not read the projection (its FixedAppointment needs a source span the merged slots do not have); Coverage in the result says when recurring series, excluded connections or pending updates make a free day only a lower bound"
 
 [tasks."D5.1"]
 status = "fixture_done"
 code = ["src/pa/agents/runtime.py", "src/pa/agents/role_tools.py", "src/pa/mcp_servers/context.py"]
-tests = ["tests/integration/test_required_specialist_reads.py", "tests/contract/test_context_mcp.py", "tests/local/test_specialist_live.py"]
+tests = ["tests/integration/test_required_specialist_reads.py", "tests/contract/test_context_mcp.py", "tests/local/test_specialist_live.py", "tests/integration/test_calendar_specialist.py", "tests/contract/test_calendar_tool.py"]
 
 [tasks."D5.2"]
 status = "fixture_done"
@@ -203,12 +204,14 @@ decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
 status = "fixture_done"
 code = ["src/pa/db/migrations/016_retrieval_chunks.sql", "src/pa/memory/chunks.py", "src/pa/memory/ingest_scan.py", "src/pa/memory/chunk_index.py", "src/pa/memory/fusion.py"]
 tests = ["tests/unit/test_chunks.py", "tests/unit/test_ingest_scan.py", "tests/unit/test_fusion.py", "tests/integration/test_chunk_index.py", "tests/integration/test_migration_016.py"]
-gap = "not wired into the context builder and no dense lane (D4.9); integrated-commit verification pending. Carry into D4.9: treat truncated membership (scan cap) as a degraded result; give an email from-owner role no owner weight unless the connector authenticates it; when wiring, bump the context epoch and delete vectors and caches with the chunks; checkpoint after replacing reference chunks; optionally add a BEFORE INSERT guard against personal chunks of non-retained events"
+gap = "integrated-commit verification pending. Carried into D4.9 and done there: scan-cap truncation is a degraded result (hybrid), vectors are deleted with their chunks (foreign-key cascade), no owner weight exists in either lane and the header role stays trusted-field only (tested). Not done: no context-epoch bump on chunk or vector writes (they change no evidence; erasure, retraction and connection changes already bump it), no checkpoint after replacing reference chunks (D5.7), no BEFORE INSERT guard against personal chunks of non-retained events"
 
 [tasks."D4.9"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
-status = "not_started"
-gap = "dense lane (nomic-embed-text, exact cosine, index generations) and RRF fusion; ID-based retrieval evaluation with Ragas export; needs the numpy decision"
+status = "fixture_done"
+code = ["src/pa/db/migrations/022_chunk_vectors.sql", "src/pa/memory/dense.py", "src/pa/memory/chunk_index.py", "src/pa/agents/context_builder.py", "src/pa/ops/config.py", "src/pa/evaluation/retrieval_eval.py"]
+tests = ["tests/integration/test_dense_lane.py", "tests/integration/test_hybrid_context.py", "tests/unit/test_retrieval_eval.py", "tests/local/test_dense_local.py"]
+gap = "fixture-only: the dense lane, index generations, fused search, the hybrid context profile and the evaluation run offline with a deterministic fake embedder; the real nomic-embed-text recall@5 per profile is the orchestrator's `-m local_model` run of tests/local/test_dense_local.py (not run by the implementer). The runtime does not select the hybrid profile yet (see D4.4; wiring recipe in docs/operations.md). DEFER: a dense-only hit's excerpt is the first 512 characters of its chunk and cannot centre on the match; an event with unusable text (empty, over-size) is re-offered by every `index_missing_personal` call, so the supervisor must rate-limit it. DEFER (review round): calibrating `PA_DENSE_MIN_COSINE` (0.2, uncalibrated) with the real embedder; vectorising `decode_vectors` and caching the vector matrix; splitting the hybrid code into memory/hybrid.py; counting chunks of another chunker version toward MISSING_VECTORS; the embedder keep_alive against the one-resident-model rule (orchestrator decides); the model-digest check-then-embed race; the skip list of rejected chunks is in memory and a restart retries them; an embedding model that answers 400 to everything is treated as a data fault and every chunk is skipped (no breaker); per-sender crowding limits; dedup by chunk text only; the meaning of `complete` (nothing embeddable left, not all chunks embedded)"
 
 [tasks."D5.6a"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"

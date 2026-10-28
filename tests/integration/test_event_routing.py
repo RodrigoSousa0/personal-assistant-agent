@@ -501,7 +501,7 @@ def test_a_mixed_intake_makes_triage_jobs_only_for_message_edit_and_email_in_int
         mail[0].event_id: ("triage", None),
         edit[0].event_id: ("triage", None),
         delete[0].event_id: ("retraction", "retracted_at_intake"),
-        calendar[0].event_id: ("calendar", "no_calendar_projection"),
+        calendar[0].event_id: ("calendar", "unprojectable"),  # not a projectable body (D3.15)
     }
 
 

@@ -408,8 +408,8 @@ own forget or erase; the assistant just never uses them again.
   stored before this change keep their flags (the migration copies them from the old header
   line, marks them `legacy_header` and leaves the body untouched).
 - **Routing.** Only messages, edits and emails that are not hidden reach the model. Deletes and
-  calendar changes never do. A calendar change has no projection yet, so it is recorded in
-  `event_routes` as `calendar` with the reason `no_calendar_projection`.
+  calendar changes never do. A calendar change is projected (see "Calendar projection") and
+  recorded in `event_routes` as `calendar` with the outcome as the reason.
 - **After upgrading a database that already held deletes.** The migration hides the older
   revisions but cannot flag obligations or cancel actions. `reapply_retractions` does that and
   is safe to repeat. Nothing calls it yet: the `pa run` supervisor is to call it at startup
@@ -639,6 +639,216 @@ uv run pa run --owner <owner>
   obligation was linked; connection IDs from a short hash of the account (a random suffix later);
   splitting `onboarding.py`; a better home for `ProductionLinker`; a `pa forget` command; a
   text-carrying WhatsApp bridge mode.
+
+## Retrieval profile and the dense lane (D4.9, AD-26)
+
+`PA_RETRIEVAL_PROFILE` is `lexical` (the default and the reference: the whole-message lexical
+projection, unchanged) or `hybrid` (the chunk index's lexical lane plus a dense lane, fused by
+Reciprocal Rank Fusion). Anything else is refused at start-up. `ContextBuilder` takes
+`retrieval_profile` and `chunks` (a `ChunkIndex` built with a `DenseIndex`); the hybrid profile
+without them is `invalid_input`. **Nothing in the runtime passes the setting to the builder yet**
+(`agents/runtime.py`, `agents/output_gate.py`), so today the setting is read and not acted on;
+see the wiring recipe below. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
+`PA_EMBED_QUERY_TIMEOUT_S` (default 5) and `PA_DENSE_MIN_COSINE` (default 0.2, see below).
+
+- **Embedding model.** `nomic-embed-text` through the local Ollama (`ollama pull
+  nomic-embed-text`), loopback only: `OllamaEmbedder` refuses any other host at construction and
+  before every request, allows only `/api/tags` and `/api/embed`, ignores proxy variables, follows
+  no redirect and never retries. It sends `truncate=false`, so an over-long chunk is an error, not
+  a silent cut. It sits beside the agent model on the one GPU: embedding a batch of 50 is a short
+  job, and nothing else is queued behind it.
+- **Timeouts and the circuit breaker.** A search waits at most `PA_EMBED_QUERY_TIMEOUT_S` (5 s) on
+  the digest check, the dimension probe and the query vector; embedding documents at index time
+  keeps its own 30 s. After any embedder failure the embedder is not called at all for 60 seconds
+  (by a search or by indexing), so a stopped Ollama costs one timeout, not one per query, and
+  every search in that window is lexical and marked `embedder_unavailable`. The first call after
+  the window tries again. Only an unreachable embedder trips it: a malformed query vector does
+  not.
+- **A bad chunk cannot starve the rest.** If the embedder rejects data (a 400, 413 or 422, a
+  non-finite, zero or wrong-shape vector), `embed_pending` halves the failing batch until the
+  bad chunk is alone, embeds everything else and skips that chunk: it is not offered again by
+  this process while its text is unchanged, counts in `pending` and `skipped`, and does not keep
+  the generation open (`complete` means nothing embeddable is left). A whole run (all its
+  batches together) spends at most 64 rejected embedder calls isolating bad chunks, so a run
+  in which much is rejected makes progress across runs. Known-bad chunks are walked past,
+  never retried and never evicted, so more than 200 of them cannot starve the good chunks
+  behind them. No data fault opens the circuit breaker. The skip list is in memory: a
+  restart retries.
+- **Index generations.** Vectors (`chunk_vectors`, float32, L2-normalised, migration 022) belong to
+  a generation of (owner, model, **model digest**, dimension, prefix scheme, chunker version). A
+  re-pulled model has a new digest and starts a new generation: it is rebuilt lazily by
+  `DenseIndex.embed_pending`, which embeds in batches of 50 with no transaction open and writes
+  each batch in one short one; when the new generation is complete the old one is deleted. A search
+  reads exactly one generation, the one that matches the current embedder.
+- **Catching up.** `ChunkIndex.index_missing_personal(ctx)` indexes eligible events that have no
+  chunks (repeat until it reports 0) and, with the dense index, embeds them. The supervisor
+  should call it after each sync publication; it does not yet. `ChunkIndex(store, dense,
+  embed_on_index=True)` also embeds at the end of every `index_personal` and `index_texts`.
+- **Degraded, never failed.** If Ollama is stopped or the model is missing, indexing still stores
+  the chunks (their vectors stay pending) and a search returns the lexical lane's result marked
+  degraded. The reasons are `embedder_unavailable`, `no_generation` (a new model with no
+  vectors yet), `missing_vectors` (some scoped chunk has none), `lexical_scan_capped` and
+  `dense_scan_capped` (more than 512 lexical matches or 8,192 scoped vectors) and
+  `lexical_query_truncated` (more than 8 distinct words: the lexical lane gets the first 8, the
+  dense lane embeds all of it; the `lexical` profile alone still refuses such a query). Only a
+  query with no alphanumeric word, or a word over 64 characters, is an error. The history
+  evidence result is `incomplete` whenever it is degraded or an eligible event is not yet
+  chunked (and embedded, with a dense generation in use). The context builder's
+  `build_with_provenance` returns the profile and the reasons beside the built context, and
+  `ContextTrace.retrieval_profile` records the profile.
+- **Similarity floor.** The dense lane only offers chunks whose cosine to the query is at least
+  `PA_DENSE_MIN_COSINE` (default 0.2, `DEFAULT_DENSE_MIN_COSINE`; `DenseIndex` refuses a value
+  that is not a number from -1 to 1), so the nearest off-topic
+  chunks are not always fused in. **The default is uncalibrated for nomic-embed-text.**
+  `tests/local/test_dense_local.py` prints the cosines of relevant and irrelevant pairs
+  (`cosine_calibration`): pick a value between `irrelevant_p95` and `relevant_p10`.
+- **Crowding and hubs.** In each lane, and again after fusion, at most 2 chunks of one source
+  (event or source ref) are kept and a chunk text that already appeared (an identical copy in
+  another source) is dropped, before the lane is cut to its top 64 and before the result
+  limit. One long email or page cannot fill the page, and a text copied into many sources
+  counts once. A pin is exempt. (A per-connection or per-author cap was not added: with one
+  source of evidence it would cut the result to three.)
+- **Scope before ranking.** Owner, corpus, selected connections, retention, connection state and
+  generation, the cutoff and `history_since`, expiry, owner commands and retraction are one SQL
+  clause shared by the lexical lane, the dense lane, the identifier lookup and the final row
+  fetch. A chunk outside it cannot enter either lane whatever its vector is.
+- **Exact IDs.** At most two chunks in all may precede the ranked results as pins. A pin comes
+  from an ID the trusted caller passes (`exact_ids`, `history_exact_ids`: a provider ID, event
+  ID, source ref or obligation ID) or from a word of the query that has the shape of an event or
+  obligation ID this system issues (`evt_` or `obl_` and 32 hex digits). Any other word in a
+  query, a provider message ID included, pins nothing, because query words can derive from
+  source text. A pin is looked up inside the same scope clause, so it cannot reach out of scope.
+- **Erasure.** A vector is deleted with its chunk by a foreign-key cascade, so erasing a source,
+  retracting it, forgetting its connection, expiring it and re-chunking changed text all remove
+  the vectors in the same statement (`secure_delete` is on). No vector survives the text.
+- **Known limits.** A dense-only hit has no query word to centre its excerpt on, so the excerpt is
+  the first 512 characters of the matching chunk (a document chunk is about 1,024 characters and a message chunk can be 4,096). The query is embedded
+  with the same model as the documents; a model the owner swaps starts a rebuild and searches are
+  lexical and degraded until it completes. DEFER: a dense-only hit's excerpt starts at its chunk
+  and cannot centre on the match; and an event whose text cannot be indexed (empty, over-size)
+  is offered again by every `index_missing_personal` call, so the supervisor should rate-limit
+  that call.
+- **Evaluation (dev only).** `pa.evaluation.retrieval_eval.run_synthetic_evaluation` scores both
+  profiles on 84 synthetic labelled queries (paraphrase, Portuguese/English mix, exact ID,
+  temporal, distractor; personal and observation corpora) and `write_ragas_jsonl` writes the
+  Ragas ID-based export. Offline it uses the fake embedder and proves the computation only; the
+  real number is `uv run pytest -m local_model tests/local/test_dense_local.py -s` (owner's GPU
+  session, `PA_EVAL_OUT` to keep the export outside the repository).
+
+### Wiring recipe for the hybrid profile (for the D3.14 part B slice)
+
+Today `agents/runtime.py` (line `ContextBuilder(self.store, self.clock).build(...)`) and
+`agents/output_gate.py` (`ContextBuilder(self._store, self._clock)`) build the lexical default.
+To honour `PA_RETRIEVAL_PROFILE`, build one retrieval stack per process and pass it to both:
+
+```python
+from pa.memory.chunk_index import ChunkIndex
+from pa.memory.dense import DenseIndex, OllamaEmbedder
+from pa.ops.config import RetrievalProfile
+
+embedder = OllamaEmbedder(
+    settings.ollama_url,
+    settings.embedding_model,
+    query_timeout_s=settings.embed_query_timeout_s,
+)
+chunks = ChunkIndex(  # one instance: it holds the breaker and the skip list
+    store, DenseIndex(store, embedder, min_cosine=settings.dense_min_cosine)
+)
+builder = ContextBuilder(
+    store,
+    clock,
+    retrieval_profile=settings.retrieval_profile,
+    chunks=chunks if settings.retrieval_profile is RetrievalProfile.HYBRID else None,
+)
+```
+
+Pass `min_cosine=settings.dense_min_cosine` to `DenseIndex(...)` as well.
+
+- Share the one `DenseIndex` (so one circuit breaker covers search and indexing) and close the
+  embedder (`embedder.close()`) at shutdown. With the `lexical` profile build no embedder at all.
+- After each sync publication the supervisor calls `chunks.index_missing_personal(ctx)` until it
+  reports `indexed == 0`. Run it outside any write transaction and at most once per sync; it
+  embeds at the end of the call when `embed_on_index` is true.
+- Read the retrieval record from `builder.build_with_provenance(...)` where the degraded reasons
+  matter; `ContextTrace.retrieval_profile` is set by the builder, but
+  `agents/prompt_compiler.py` builds a new `ContextTrace` and does not yet copy the field
+  (`retrieval_profile=built.trace.retrieval_profile`).
+- The hybrid profile needs `ollama pull nomic-embed-text`; without it every search is lexical and
+  marked degraded, never an error.
+
+## Calendar projection (D3.15)
+
+A calendar change becomes busy and free time the assistant can check without a model call and
+without reading the event's text. `materialize_jobs` projects each `calendar_change` into
+`calendar_slots` (migration 023) in the same transaction as its `event_routes` row; there is no
+triage job.
+
+- **What a row holds.** UTC start and end, the source zone, the all-day date range, status
+  (confirmed, tentative, cancelled), transparency (busy or free), the source event ID and the
+  connection generation. There is no title or description column, and the projection reads only
+  the adapter's header lines (before the first blank line), never the author's text.
+- **Current state.** Only the head of `source_heads` is projected. An older revision published
+  late is routed `calendar/superseded_by_head`. A cancellation keeps a row without times. A
+  provider delete (retraction) and an erase (owner erase, forgetting the connection) remove the
+  row by trigger. A head that cannot be parsed removes the object's row (`unprojectable`).
+- **Queries.** `CalendarProjection.busy(ctx, start, end)` merges overlapping and touching slots
+  (busy wins over tentative); `free(ctx, start, end, min_minutes)` returns the gaps, and a
+  tentative slot blocks unless `tentative_blocks=False`. A window is at most 31 days. An all-day
+  event blocks the owner's whole Europe/Brussels day (23 h on 29 March 2026, 25 h on 25 October
+  2026). Slots of a paused, revoked, forgotten or re-generationed connection do not count.
+- **Recurring series.** The adapter lists with `singleEvents=true` (Google allows `syncToken`
+  with `singleEvents` when every request of the listing repeats the same parameters, and it
+  forbids `timeMin` and `timeMax` with a sync token), so the provider expands each series: one
+  row per occurrence, a moved occurrence replaces its slot, a cancelled one frees it, and RRULE is
+  never interpreted. The Google docs do not say how far an unbounded series is expanded, so the
+  projection keeps an occurrence only within 400 days of the event that delivered it
+  (`beyond_horizon` otherwise). The fingerprint changed, so an existing cursor rebuilds once.
+- **Transparency.** The adapter writes `transparency: opaque|transparent` into every live event's
+  header from the provider field; only an exact `transparent` frees the time. A body stored
+  before this change has no such line (it counts as busy), and the same revision re-read with the
+  new header would be refused as different content: re-read the calendar into a fresh database.
+- **A resume.** A pause or re-authorization moves the connection generation, and a rebuild of the
+  source redelivers unchanged revisions that keep the old one. `materialize_jobs` therefore
+  rebuilds an active connection's slots from `source_heads` (same provider account only; erased
+  and retracted heads stay out) and re-projects heads skipped as `connection_moved_on`, so slots
+  are visible again after the next sync pass, not before. A pass handles at most 500 heads and a
+  settled connection costs one indexed query, no projection. A head written by another account
+  than the connection's now is terminal: its route becomes `principal_changed`.
+- **Another account.** Changing a connection's provider principal deletes its slots (migration 023
+  trigger), and every read requires the slot's event to carry the connection's current principal,
+  so the old account's time is never served as the new account's.
+- **Hostile or odd dates.** The Calendar adapter sets an invite aside (quarantine, identifiers
+  only, the feed carries on) when a start, end or original start is outside the years 1970-2200;
+  rejecting it in the wire validators would have failed the whole page instead. The projection
+  repeats the check on stored bodies, so a body from an old database or another adapter becomes
+  the route reason `unprojectable` and never an exception that would stop job materialization. An
+  event whose end equals its start is `zero_length` and blocks nothing. Query windows outside
+  1970-2200 are `invalid_input`.
+- **Read the coverage.** Every report carries `coverage`: `excluded_connections`,
+  `pending_updates` (a newer head not projected yet), `recurring_series` (a master that still
+  arrives with RRULE text) and `horizon_end` / `beyond_horizon` (the window reaches past the
+  400-day series horizon of the series refreshed longest ago). `excluded_connections` ignores a
+  connection whose hidden slots are all transparent. An answer with a non-zero coverage is a lower bound on what is busy,
+  never proof that the owner is free.
+- **The specialist tool.** `calendar_busy(start, end)` on the pinned context server returns the
+  same typed slots (start, end, kind, all_day) and coverage, no titles. A handoff may add it to
+  its domain's tool set (`allowed_tool_ids`) in every condition (plan 24.4: current Calendar
+  checks); the runtime binds the lookup to the trusted owner, so the model's only inputs are the
+  two window bounds and an extra argument such as an owner is denied.
+- **Planning.** `check_travel_window` classifies each local day of a trip window (at most 30
+  days) as free, tentative or busy; `earliest_free_run` picks the first run of free days.
+  `repair_schedule` still takes pinned fixed appointments and does not read the projection.
+  `earliest_free_run` returns a `FreeRun` that carries the coverage and refuses (`ambiguous`) to
+  name a run when the coverage is incomplete, unless the caller passes `allow_incomplete=True` and
+  reads `confirmed`. These planning helpers have no production caller yet; D3.14b wires the
+  specialist handoff that offers `calendar_busy`.
+- **Not done (recorded).** Busy and free is advisory: a third-party invite can mark itself
+  transparent and so not block time. The tool is not scoped per handoff to chosen connections.
+  Budget errors can be used as a lever to learn how many slots exist (a lower tool cap than the
+  wire guard, about 80, would reduce it). A revival after a resume can briefly show an event that
+  was deleted at the provider until the next sync. The route reason rewrite after a rebuild loses
+  the original skip audit. `jobs.py` imports the projection inside functions because of a cycle.
+  The production handoff builder does not add `calendar_busy` yet (D3.14b).
 
 ## Connection lifecycle and manifest hardening (D2.9; AD-16, AD-27 item 8)
 
