@@ -52,7 +52,7 @@ import sqlite3
 import sys
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -685,6 +685,13 @@ class Supervisor:
             self._index = self._parts.index(store)
         if self._parts.prepare is not None:
             self._prepare = self._parts.prepare(store)
+            if self._index is not None:
+                # The configured profile decides; an index under the lexical profile is unused.
+                self._prepare = replace(
+                    self._prepare,
+                    retrieval_profile=self._settings.retrieval_profile,
+                    chunks=self._index,
+                )
         if self._parts.ask is not None:
             self._ask = self._parts.ask(store)
         if self._parts.owner_channel is not None:

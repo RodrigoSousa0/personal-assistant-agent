@@ -109,7 +109,7 @@ from pa.evaluation.runner import main as runner_main
 from pa.evaluation.verifiers import verify_matrix
 from pa.ingest.triage_prompt import flatten
 from pa.obligations.service import ObligationService
-from pa.ops.config import Settings
+from pa.ops.config import RetrievalProfile, Settings
 from pa.ops.d5_fixture import fixture_role_model
 from tests.integration.test_procedure_injection import frozen_version
 
@@ -2373,3 +2373,21 @@ def test_a_procedure_file_that_is_not_a_learned_version_is_refused(tmp_path: Pat
     assert refused.value.category is ErrorCategory.INVALID_INPUT
     with pytest.raises(PaError):
         load_learned_procedures([tmp_path / "missing.json"])
+
+
+def test_the_run_record_names_the_retrieval_profile_that_selected_the_history(
+    tmp_path: Path, manifests: tuple[CaseManifest, ...], chats: dict[str, FixtureChat]
+) -> None:
+    """D4.13: B0 to B3 are compared under one frozen retrieval configuration, so the record of a
+    batch says which one ran. The runner builds its specialist with the lexical profile."""
+    manifests = tuple(m for m in manifests if m.case_id == "dev-c01")
+    batch = run_batch(
+        manifests,
+        (ContextCondition.B1,),
+        runner_for(chats),
+        workdir=tmp_path / "runs",
+        chats=chats,
+    )
+
+    assert batch.retrieval_profile is RetrievalProfile.LEXICAL
+    assert json.loads(batch.model_dump_json())["retrieval_profile"] == "lexical"

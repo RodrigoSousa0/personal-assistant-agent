@@ -91,7 +91,9 @@ from pa.core.results import ErrorCategory, Failure, PaError
 from pa.db.obligations import ObligationRepository
 from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
+from pa.memory.chunk_index import ChunkIndex
 from pa.obligations.service import ObligationService, is_open
+from pa.ops.config import RetrievalProfile
 
 __all__ = [
     "MAX_PREPARE_ATTEMPTS",
@@ -142,6 +144,10 @@ class PrepareDeps:
     model: Model
     planners: tuple[EffectPlanner, ...] = ()
     condition: ContextCondition = ContextCondition.B1
+    # How the specialist's history evidence is selected (D4.13). The supervisor sets `hybrid` and
+    # its chunk index together when the application built one; the default changes nothing.
+    retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL
+    chunks: ChunkIndex | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,9 +551,13 @@ async def _model_phase(
             EpisodeRepository(store.db).get_or_create_keyed(ctx, key, started_at).calls_used
         )
         try:
-            publication = await NextStepService(store, clock, deps.model).prepare(
-                ctx, handoff, episode_key=key
-            )
+            publication = await NextStepService(
+                store,
+                clock,
+                deps.model,
+                retrieval_profile=deps.retrieval_profile,
+                chunks=deps.chunks,
+            ).prepare(ctx, handoff, episode_key=key)
         except (PaError, AgentRunError, TimeoutError) as exc:
             stale = isinstance(exc, PaError) and exc.category is ErrorCategory.STALE_REVISION
             # Terminal for this revision unless the context merely moved under the run and

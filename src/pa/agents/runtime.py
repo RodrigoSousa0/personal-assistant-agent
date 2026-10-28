@@ -6,17 +6,17 @@ import json
 import re
 import sqlite3
 import unicodedata
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
-from anyio import fail_after
+from anyio import fail_after, to_thread
 from pydantic import ValidationError
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 from pydantic_core import to_jsonable_python
 
-from pa.agents.context_builder import ContextBuilder
+from pa.agents.context_builder import ContextBuilder, RetrievalProvenance
 from pa.agents.llm import is_guarded_model
 from pa.agents.request_guard import FRAMING_RESERVE, INPUT_LIMIT
 from pa.agents.research import RESEARCH_PREDICATES, evaluate_offers
@@ -52,13 +52,14 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
-from pa.mcp_servers.context import PinnedContextToolset, make_context_server
+from pa.mcp_servers.context import PinnedContextToolset, make_context_server, specialist_payload
 from pa.memory.calendar_projection import CalendarProjection
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import FactService
 from pa.obligations.planning import repair_schedule
 from pa.obligations.preparations import PreparationService
 from pa.obligations.service import ObligationService
+from pa.ops.config import RetrievalProfile
 from pa.skills.context import PinnedSkill, SkillContext
 from pa.skills.registry import SkillRegistry
 from pa.skills.selection import (
@@ -69,6 +70,9 @@ from pa.skills.selection import (
     select_procedure,
 )
 from pa.skills.skillmd import body_problems
+
+if TYPE_CHECKING:
+    from pa.memory.chunk_index import ChunkIndex
 
 _SPECIALIST = (
     "You are the scoped preparation specialist. Call current_context before answering, "
@@ -185,6 +189,15 @@ class FrozenProcedure:
         return self.version if matches(self.version.manifest, observations(obligation)) else None
 
 
+def _retrieval_trace(provenance: RetrievalProvenance) -> tuple[str, ...]:
+    """What the publication records about how its history was found. Nothing for the lexical
+    profile, so a lexical publication is exactly what it was before the dense lane existed."""
+    if provenance.profile is not RetrievalProfile.HYBRID:
+        return ()
+    reasons = f"retrieval degraded: {', '.join(provenance.degraded_reasons)}"
+    return ("retrieval hybrid", *((reasons[:200],) if provenance.degraded else ()))
+
+
 def _procedure_trace(version: SkillVersion | None, preference_not_met: bool) -> tuple[str, ...]:
     """What the publication records about the procedure used (name, version, content hash)."""
     if version is None:
@@ -230,6 +243,12 @@ def recover_interrupted_specialist_claims(store: Store, ctx: TrustedContext) -> 
 
 
 class NextStepService:
+    """`retrieval_profile` and `chunks` choose how the specialist's history evidence is selected
+    (D4.13): `lexical` (the default) is the whole-message projection and changes nothing in any
+    request; `hybrid` needs the chunk index with its dense lane and selects through the fused
+    search, falling back to the lexical lane (and saying so in the payload) when the embedder is
+    down. Both are trusted wiring from the application, never a model or handoff field."""
+
     def __init__(
         self,
         store: Store,
@@ -237,6 +256,8 @@ class NextStepService:
         model: Model,
         *,
         procedures: ProcedureSource | None = None,
+        retrieval_profile: RetrievalProfile = RetrievalProfile.LEXICAL,
+        chunks: ChunkIndex | None = None,
     ) -> None:
         if not is_guarded_model(model):
             raise PaError(
@@ -244,6 +265,13 @@ class NextStepService:
             )
         self.store, self.clock, self.model = store, clock, model
         self.procedures = procedures
+        self.retrieval_profile = retrieval_profile
+        # Raises `invalid_input` for a hybrid profile without a dense lane, at construction.
+        self._builder = (
+            ContextBuilder(store, clock)
+            if retrieval_profile is RetrievalProfile.LEXICAL
+            else ContextBuilder(store, clock, retrieval_profile=retrieval_profile, chunks=chunks)
+        )
 
     def _procedure(
         self,
@@ -846,28 +874,26 @@ class NextStepService:
         self, ctx: TrustedContext, h: SpecialistHandoff, episode: Any, active: ActiveBudget
     ) -> SpecialistPublication:
         episodes = EpisodeRepository(self.store.db)
-        selection = ContextBuilder(self.store, self.clock).build(ctx, h.context)
+        if self.retrieval_profile is RetrievalProfile.LEXICAL:
+            built, provenance = self._builder.build_with_provenance(ctx, h.context)
+        else:
+            # The query embedding is a loopback HTTP call (up to its own timeout): keep it off
+            # the event loop that the owner channel shares.
+            built, provenance = await to_thread.run_sync(
+                self._builder.build_with_provenance, ctx, h.context
+            )
+        selection = built.selection
         procedure = self._procedure(ctx, h, episode.episode_id, selection.condition)
         refs, pins, repair, preference_not_met = self._inputs(ctx, h, selection, procedure)
         if h.domain is SpecialistDomain.RESEARCH:
             self._research_scope(ctx, h, selection)
         source_ids = tuple(dict.fromkeys(ref.source_event_id for ref in refs))
-        payload = {
-            "domain": h.domain.value,
-            "sources": [
-                {"id": e.evidence.source_event_id, "text": e.text}
-                for e in (*selection.trigger, *selection.history)
-            ],
-            "facts": [
-                {
-                    "predicate": f.predicate,
-                    "status": f.status.value,
-                    "values": [a.value for a in f.assertions],
-                    "sources": [r.source_event_id for a in f.assertions for r in a.evidence],
-                }
-                for f in selection.facts
-            ],
-        }
+        payload = specialist_payload(
+            h.domain.value,
+            selection,
+            report_retrieval=self.retrieval_profile is RetrievalProfile.HYBRID,
+            degraded=provenance.degraded,
+        )
         fixed = (
             FRAMING_RESERVE
             + _REQUEST_RESERVE
@@ -1023,7 +1049,11 @@ class NextStepService:
             next_step=draft.next_step,
             known=known[:8],
             unknown=unknown[:8],
-            constraints=("read-only preparation", *_procedure_trace(procedure, preference_not_met)),
+            constraints=(
+                "read-only preparation",
+                *_procedure_trace(procedure, preference_not_met),
+                *_retrieval_trace(provenance),
+            ),
             source_event_ids=source_ids,
             stop_reason=reason,
             repair=repair,

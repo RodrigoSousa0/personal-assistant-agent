@@ -409,9 +409,12 @@ def test_a_crafted_history_query_pins_at_most_two_chunks_and_the_builder_records
 # --- a long history query ---------------------------------------------------------------------
 
 
-def test_a_long_history_query_degrades_hybrid_and_is_still_refused_by_lexical(w: World) -> None:
+def test_a_long_history_query_degrades_hybrid_and_is_searched_by_its_first_words_in_lexical(
+    w: World,
+) -> None:
     trigger, target, _ = seed_trip(w)
-    long_query = "tenho de reservar o voo para dezembro natal em familia"  # ten distinct words
+    # ten distinct content words: more than the eight the lexical lanes search
+    long_query = "tenho reservar voo dezembro natal familia casa hotel viagem aeroporto"
 
     built, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(
         ctx(), request(trigger, long_query)
@@ -419,9 +422,21 @@ def test_a_long_history_query_degrades_hybrid_and_is_still_refused_by_lexical(w:
 
     assert built.selection.history[0].evidence.source_event_id == target
     assert provenance.degraded_reasons == ("lexical_query_truncated",)
-    with pytest.raises(PaError) as caught:
-        builder(w, RetrievalProfile.LEXICAL).build(ctx(), request(trigger, long_query))
-    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    # D4.13: the lexical profile no longer refuses a long question (that failed a whole
+    # preparation); it searches the first eight content words.
+    lexical = builder(w, RetrievalProfile.LEXICAL).build(ctx(), request(trigger, long_query))
+    assert lexical.history_index_status is not None
+
+
+def test_function_words_do_not_make_a_query_long(w: World) -> None:
+    trigger, _, _ = seed_trip(w)
+    question = "tenho de reservar o voo para dezembro natal em familia"  # four function words
+
+    _, provenance = builder(w, RetrievalProfile.HYBRID).build_with_provenance(
+        ctx(), request(trigger, question)
+    )
+
+    assert provenance.degraded_reasons == ()
 
 
 # --- the trace field ------------------------------------------------------------------------
