@@ -169,7 +169,7 @@ def test_a_program_is_resolved_to_an_absolute_path_and_never_from_the_current_fo
         tool.write_text("#!/bin/sh\n", encoding="utf-8")
         tool.chmod(0o755)
     monkeypatch.chdir(here)
-    for search in (f":{real}", f".{os.pathsep}{real}", f"relative{os.pathsep}{real}"):
+    for search in (f"{os.pathsep}{real}", f".{os.pathsep}{real}", f"relative{os.pathsep}{real}"):
         assert resolve_executable("tool", search, windows=False) == str(real / "tool")
     assert resolve_executable("tool", ".", windows=False) is None
     assert resolve_executable("tool", "", windows=False) is None
