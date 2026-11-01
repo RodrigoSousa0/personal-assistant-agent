@@ -1,0 +1,215 @@
+"""The state of one owner turn of the chat agent (AD-30, D4.17b): `TurnState`.
+
+One `TurnState` is made per owner turn, before the first tool call, and passed to every tool as the
+agent's dependency. It is the single place that knows, for this turn:
+
+- the turn's identity (`turn_id`, the transport message ID, the message's own time), minted before
+  the first tool call in every transport so a write can name its turn;
+- whether third-party text entered the turn (`tainted`, AD-30 11.1), set by code when the pack
+  renders or a tool returns such text, never by the model;
+- the short aliases (`E1`, `T2`, `N3`) the pack and the tools use for real references, and the
+  provenance rule: a model may act only on an alias that this turn or one of the last live
+  replies supplied (AD-30 11.5). There is no fuzzy matching;
+- the code-rendered result lines (`Added: ...`), kept here and not in model state, so they survive
+  a failed or budget-exhausted turn (AD-30 11.6);
+- the robustness counters: identical tool errors (three block the tool), re-asks for a tool call
+  that arrived as text;
+- the confirmations the transport must show as buttons.
+
+Nothing here reads a message or judges wording; it holds structure only.
+"""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from pa.core.results import ErrorCategory, PaError
+
+MAX_CITED = 32  # `ConversationLog` caps a reply's reference list
+CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference"})
+ALIAS_KINDS: dict[str, str] = {"E": "event", "T": "obligation", "N": "note"}
+MAX_LABEL_CHARS = 96
+IDENTICAL_ERRORS_BLOCK = 3  # three identical errors block that tool for the rest of the turn
+MAX_TEXT_CALL_REASKS = 1  # a tool call that arrives as text gets one re-ask
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmationRequest:
+    """Something the owner must confirm with one tap before it runs (AD-30 5.2).
+
+    PLACEHOLDER for the hand merge: D4.17a defines the real type and the button transport in
+    `pa.channel`. This one has the three fields the brief names; the merge replaces it by an
+    import. `token_id` is the opaque one-use token the button carries, `preview` the code-built
+    line the owner confirms. The model never sees any of the three."""
+
+    action_id: str
+    preview: str
+    token_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class AliasEntry:
+    ref: str  # `event:<id>`, `obligation:<id>` or `note:<id>`
+    label: str  # a short code-written description, shown when the alias is replayed
+
+
+@dataclass(slots=True)
+class TurnState:
+    turn_id: str
+    message_id: str
+    sent_at: datetime
+    tainted: bool = False
+    # Random per turn: the marker of the fence around untrusted text, so that text
+    # cannot close it.
+    fence: str = field(default_factory=lambda: secrets.token_hex(4))
+    taint_reasons: list[str] = field(default_factory=list)
+    aliases: dict[str, AliasEntry] = field(default_factory=dict)
+    supplied: dict[str, None] = field(default_factory=dict)  # refs the pack/tools put in front
+    effects: list[str] = field(default_factory=list)
+    # Lines shown to the owner but never stored or replayed to the model (a one-use code).
+    private: list[str] = field(default_factory=list)
+    private_template: str | None = None
+    confirmations: list[ConfirmationRequest] = field(default_factory=list)
+    errors: dict[tuple[str, str, str], int] = field(default_factory=dict)
+    blocked: set[str] = field(default_factory=set)
+    text_call_reasks: int = 0
+    counters: dict[str, int] = field(default_factory=dict)
+    tool_calls: int = 0
+    loaded_skills: set[str] = field(default_factory=set)
+    # alias -> real ref, for refs the owner's last live replies supplied (provenance of "delete it")
+    earlier: set[str] = field(default_factory=set)
+
+    # --- taint -----------------------------------------------------------------------------
+
+    def taint(self, reason: str) -> None:
+        """Third-party text entered this turn. Code calls this; a model cannot."""
+        self.tainted = True
+        if reason not in self.taint_reasons:
+            self.taint_reasons.append(reason)
+
+    # --- aliases and provenance --------------------------------------------------------------
+
+    def adopt(self, aliases: Mapping[str, AliasEntry]) -> None:
+        """Take over the aliases of the last live replies (the caller has checked they are live)."""
+        for alias, entry in aliases.items():
+            if alias not in self.aliases and _valid_alias(alias):
+                self.aliases[alias] = entry
+                self.earlier.add(alias)
+
+    def alias_for(self, ref: str, label: str) -> str:
+        """The alias of `ref`, a new one when it has none. Numbering continues after the highest
+        alias in use for its kind, including the ones adopted from earlier replies."""
+        for alias, entry in self.aliases.items():
+            if entry.ref == ref:
+                return alias
+        kind = ref.partition(":")[0]
+        letter = next((k for k, v in ALIAS_KINDS.items() if v == kind), None)
+        if letter is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "this kind of reference has no alias")
+        highest = max(
+            (int(a[1:]) for a in self.aliases if a[0] == letter and a[1:].isdigit()), default=0
+        )
+        alias = f"{letter}{highest + 1}"
+        self.aliases[alias] = AliasEntry(ref, label[:MAX_LABEL_CHARS])
+        return alias
+
+    def supply(self, ref: str) -> None:
+        """Record a reference the pack or a tool put in front of the model. Only the kinds
+        a stored reply can cite are kept (`ConversationLog.live_cited` checks these)."""
+        if ref.partition(":")[0] in CITED_KINDS:
+            self.supplied.setdefault(ref, None)
+
+    def resolve(self, alias: str, kind: str) -> str:
+        """The real reference behind an alias this turn may act on, or `invalid_input`. Exact
+        match only: `e1`, `E 1` and a hash that differs by one character are all refused."""
+        entry = self.aliases.get(alias) if isinstance(alias, str) else None
+        # Given this turn (the pack showed it or a tool returned it) or by one of the last live
+        # replies; an alias made for a section that was dropped for room was never shown.
+        shown = entry is not None and (entry.ref in self.supplied or alias in self.earlier)
+        if entry is None or not shown or entry.ref.partition(":")[0] != kind:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"{alias!r} is not a reference you were given; use one shown in the context",
+            )
+        self.supply(entry.ref)
+        return entry.ref
+
+    def label_of(self, alias: str) -> str:
+        entry = self.aliases.get(alias)
+        return "" if entry is None else entry.label
+
+    def next_seq(self, kind: str) -> int:
+        """1, 2, 3... for the n-th use of `kind` in this turn. Part of an effect's idempotency
+        key: the same message delivered again makes the same calls in the same order."""
+        self.counters[kind] = self.counters.get(kind, 0) + 1
+        return self.counters[kind]
+
+    # --- results and errors ------------------------------------------------------------------
+
+    def add_effect(self, line: str) -> None:
+        if line not in self.effects:  # the same replayed effect is one line
+            self.effects.append(line)
+
+    def note_error(self, tool: str, category: str, args_hash: str) -> bool:
+        """Count one error. True when this was the third identical one (same tool, same error
+        category and same argument hash): the tool is then blocked for the rest of the turn."""
+        key = (tool, category, args_hash)
+        self.errors[key] = self.errors.get(key, 0) + 1
+        if self.errors[key] >= IDENTICAL_ERRORS_BLOCK:
+            self.blocked.add(tool)
+            return True
+        return False
+
+    def cited(self) -> tuple[str, ...]:
+        """The references stored with the reply: everything the pack rendered and the tools
+        returned this turn, capped as the conversation log requires (aliased refs first)."""
+        aliased = [e.ref for e in self.aliases.values() if e.ref in self.supplied]
+        rest = [r for r in self.supplied if r not in aliased]
+        return tuple(dict.fromkeys([*aliased, *rest]))[:MAX_CITED]
+
+    def alias_plan(self) -> dict[str, list[str]]:
+        """The aliases to store with the reply (`[ref, label]`), only for refs it cites."""
+        cited = set(self.cited())
+        return {a: [e.ref, e.label] for a, e in self.aliases.items() if e.ref in cited}
+
+
+def _valid_alias(alias: str) -> bool:
+    return len(alias) >= 2 and alias[0] in ALIAS_KINDS and alias[1:].isdigit() and len(alias) <= 6
+
+
+def aliases_from_plan(
+    plan: Mapping[str, object] | None, cited: tuple[str, ...]
+) -> dict[str, AliasEntry]:
+    """The aliases a stored reply carried, kept only when their ref is among what the reply cited
+    (so an alias the reply did not actually supply is never revived)."""
+    raw = None if plan is None else plan.get("aliases")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, AliasEntry] = {}
+    for alias, value in raw.items():
+        if (
+            isinstance(alias, str)
+            and _valid_alias(alias)
+            and isinstance(value, list)
+            and len(value) == 2
+            and all(isinstance(v, str) for v in value)
+            and value[0] in cited
+            and value[0].partition(":")[0] == ALIAS_KINDS[alias[0]]
+        ):
+            out[alias] = AliasEntry(value[0], value[1][:MAX_LABEL_CHARS])
+    return out
+
+
+__all__ = [
+    "ALIAS_KINDS",
+    "IDENTICAL_ERRORS_BLOCK",
+    "MAX_CITED",
+    "MAX_TEXT_CALL_REASKS",
+    "AliasEntry",
+    "ConfirmationRequest",
+    "TurnState",
+    "aliases_from_plan",
+]
