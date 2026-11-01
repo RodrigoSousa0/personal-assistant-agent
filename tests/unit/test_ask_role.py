@@ -17,7 +17,6 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from pa.agents import ask
 from pa.agents.ask import (
-    ASK_BUDGET,
     AskAnswer,
     AskOutcome,
     AskReply,
@@ -40,6 +39,7 @@ from pa.agents.ask import (
     validate_answer,
     verbatim_facts,
 )
+from pa.agents.context_budget import PromptBudget
 from pa.core.clock import VirtualClock
 from pa.core.ids import EpisodeId
 from pa.core.models import EpisodeBudget
@@ -353,15 +353,32 @@ def test_the_estimate_counts_instructions_schema_and_prompt() -> None:
     bigger = render_prompt(
         "hi", "en", NOW, blocks(evidence=[item(1, "calendar | " + "x" * 800)]), window=None
     )
-    assert small.estimate > len(ask.INSTRUCTIONS)  # more than the instructions alone
-    assert bigger.estimate - small.estimate >= 700
+    assert small.estimate > len(ask.INSTRUCTIONS) // 3  # more than the instructions alone
+    assert bigger.estimate - small.estimate >= 300  # 800 characters at 2.4 per token
     accented = render_prompt(
         "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + "é" * 400)]), window=None
     )
     plain = render_prompt(
         "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + "e" * 400)]), window=None
     )
-    assert accented.estimate > plain.estimate  # non-ASCII is counted at its escaped size
+    chinese = render_prompt(
+        "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + "漢" * 400)]), window=None
+    )
+    assert accented.estimate == plain.estimate  # an accent is a letter, not extra bytes
+    assert chinese.estimate - plain.estimate >= 200  # a CJK character is a whole token
+
+
+def tight_cap(monkeypatch: pytest.MonkeyPatch, tokens: int) -> int:
+    """Narrow the ask input cap to `tokens`. Since S0a the cap counts real tokens, and the role's
+    own limits on lines and blocks keep a full prompt near 3,500 of the 6,144, so the drop order
+    is exercised against a smaller cap: the logic under test is the same."""
+    monkeypatch.setattr(
+        ask,
+        "ASK_BUDGET",
+        PromptBudget(context_window=8192, input_cap=tokens, output_tokens=384, safety_tokens=1024),
+    )
+    assert ask.ASK_BUDGET.input_limit == tokens
+    return tokens
 
 
 def crowded() -> PromptBlocks:
@@ -376,14 +393,17 @@ def crowded() -> PromptBlocks:
     )
 
 
-def test_a_prompt_over_the_cap_drops_related_turns_then_profile_then_older_turns() -> None:
+def test_a_prompt_over_the_cap_drops_related_turns_then_profile_then_older_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tight_cap(monkeypatch, 2500)
     state = crowded()
     full = render_prompt("q?", "en", NOW, state, window=None)
-    assert full.estimate > ASK_BUDGET.input_limit  # the fixture really is oversized
+    assert full.estimate > ask.ASK_BUDGET.input_limit  # the fixture really is oversized
 
     fitted = fit_prompt("q?", "en", NOW, state, window=None)
 
-    assert fitted.estimate <= ASK_BUDGET.input_limit
+    assert fitted.estimate <= ask.ASK_BUDGET.input_limit
     assert fitted.dropped[0] == "related_turns"
     order = ["related_turns", "profile_detail", "profile", "recent_turn"]
     assert [d for d in fitted.dropped if d in order] == sorted(fitted.dropped, key=order.index)
@@ -391,7 +411,10 @@ def test_a_prompt_over_the_cap_drops_related_turns_then_profile_then_older_turns
     assert "q?" in fitted.prompt  # and so does the question
 
 
-def test_the_first_thing_to_go_is_the_related_block_and_nothing_else_if_that_is_enough() -> None:
+def test_the_first_thing_to_go_is_the_related_block_and_nothing_else_if_that_is_enough(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tight_cap(monkeypatch, 2200)
     big = "y" * 238
     state = blocks(
         evidence=[item(n, f"calendar | slot {n} | title: {big}") for n in range(1, 11)],
@@ -401,7 +424,7 @@ def test_the_first_thing_to_go_is_the_related_block_and_nothing_else_if_that_is_
         recent=[ChatTurn("owner", "short", at=NOW)],
     )
     full = render_prompt("q?", "en", NOW, state, window=None)
-    assert full.estimate > ASK_BUDGET.input_limit
+    assert full.estimate > ask.ASK_BUDGET.input_limit
 
     fitted = fit_prompt("q?", "en", NOW, state, window=None)
 
@@ -409,7 +432,10 @@ def test_the_first_thing_to_go_is_the_related_block_and_nothing_else_if_that_is_
     assert "short" in fitted.prompt  # the recent turn survived
 
 
-def test_evidence_that_alone_exceeds_the_cap_is_refused_before_any_call() -> None:
+def test_evidence_that_alone_exceeds_the_cap_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tight_cap(monkeypatch, 3000)
     huge = [item(n, "calendar | " + "z" * 900) for n in range(1, 11)]
     with pytest.raises(PaError) as caught:
         fit_prompt("q?", "en", NOW, blocks(evidence=huge), window=None)
@@ -426,7 +452,7 @@ def test_five_hundred_passed_in_turns_stay_within_budget_and_keep_the_evidence()
 
     fitted = fit_prompt("q?", "en", NOW, state, window=None)
 
-    assert fitted.estimate <= ASK_BUDGET.input_limit
+    assert fitted.estimate <= ask.ASK_BUDGET.input_limit
     assert "E1" in fitted.supplied and "Design review" in fitted.prompt
     assert fitted.prompt.count("turn ") <= ask.MAX_RECENT_TURNS + 3
 

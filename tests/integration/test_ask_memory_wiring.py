@@ -273,7 +273,7 @@ async def test_an_over_budget_prompt_is_refused_before_the_call(
     w: MemWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed_dentist(w)
-    tiny = PromptBudget(context_window=8192, input_cap=1500, output_tokens=384, safety_tokens=1024)
+    tiny = PromptBudget(context_window=8192, input_cap=500, output_tokens=384, safety_tokens=1024)
     monkeypatch.setattr(ask, "ASK_BUDGET", tiny)
     script = Script([say_first])
 

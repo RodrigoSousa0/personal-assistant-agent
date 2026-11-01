@@ -34,6 +34,7 @@ from pydantic_ai.models import Model
 from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import LABELLER
+from pa.agents.tokens import estimate_chat_request
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock
 from pa.core.ids import EpisodeId, new_id
@@ -126,16 +127,16 @@ def render_prompt(kind: LabelKind, slots: Sequence[str], offers: Sequence[Elemen
     )
 
 
-def estimate_tokens(text: str) -> int:
-    """Conservative: a token per byte plus framing. Admission, not accuracy."""
-    return len(text.encode("utf-8")) + 256
-
-
 def admission_estimate(
     kind: LabelKind, slots: Sequence[str], offers: Sequence[ElementOffer]
 ) -> int:
     """The estimated input of one labelling call: instructions, schema and prompt."""
-    return estimate_tokens(INSTRUCTIONS + _SCHEMA + render_prompt(kind, slots, offers))
+    return estimate_chat_request(
+        INSTRUCTIONS,
+        render_prompt(kind, slots, offers),
+        schema=LabelAnswer.model_json_schema(),
+        name="LabelAnswer",
+    )
 
 
 def validate_labels(

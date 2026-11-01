@@ -512,9 +512,11 @@ async def test_the_pre_check_admits_nothing_the_wire_guard_would_refuse(
             low = mid
     estimates = await attempt(low)
     assert estimates is not None and max(estimates) <= INPUT_LIMIT
-    # and the pre-check is not wastefully far below the wire cap: it refuses within one
-    # reserve's worth of what the guard would still take
-    assert INPUT_LIMIT - max(estimates) <= 2 * runtime._REQUEST_RESERVE
+    # S0a: the wire guard now counts tokens, the specialist pre-check still counts bytes (it is on
+    # the evaluation path, so its selection is frozen, AD-30 section 8). The pre-check is therefore
+    # far stricter than the wire, not tight against it: what it admits fits the wire with at least
+    # a whole reserve to spare, and the tightness this test used to assert no longer applies.
+    assert INPUT_LIMIT - max(estimates) >= runtime._REQUEST_RESERVE
 
 
 async def test_newlines_count_as_the_wire_counts_them_not_as_raw_bytes(tmp_path: Path) -> None:

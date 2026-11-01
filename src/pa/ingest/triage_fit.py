@@ -29,7 +29,15 @@ _WORST_FLAGS = ("from_me", "forwarded", "quoted")
 
 
 def estimate_tokens(text: str) -> int:
-    """Conservative byte estimate plus framing; deliberately not tokenizer accuracy."""
+    """Conservative byte estimate plus framing; deliberately not tokenizer accuracy.
+
+    This is the one estimator that stays on the byte rule after S0a (AD-30 section 8): triage
+    feeds evaluation conditions B0 to B3 and C0, and what a window may hold, which lead-in is
+    dropped and which window is refused must select the same text as in the frozen experiment.
+    The admission guard and the chat roles count real tokens through `pa.agents.tokens`; the guard
+    is looser than this, so triage cannot newly fail. `tests/unit/test_triage_selection_pinned.py`
+    pins the outcome, so changing this rule is a deliberate, recorded decision.
+    """
     return len(text.encode("utf-8")) + 256
 
 

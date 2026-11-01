@@ -29,6 +29,7 @@ from pydantic_ai.models import Model
 from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import SKILL_AUTHOR
+from pa.agents.tokens import estimate_chat_request
 from pa.core.canonical import payload_hash, stable_key
 from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import EntityId, EpisodeId, EventId, FactId, OwnerId, new_id
@@ -154,9 +155,16 @@ def render_prompt(gathered: _Gathered) -> str:
     return "\n".join(lines)
 
 
-def estimate_tokens(text: str) -> int:
-    """Conservative byte estimate plus framing; deliberately not tokenizer accuracy."""
-    return len(text.encode("utf-8")) + 256
+def admission_estimate(prompt: str) -> int:
+    """Input tokens of the longest request this role may send: the prompt with the repair
+    instruction, the instructions and the output schema, by the shared estimator (AD-30
+    section 4)."""
+    return estimate_chat_request(
+        INSTRUCTIONS,
+        prompt + REPAIR_INSTRUCTION,
+        schema=SkillCandidateDraft.model_json_schema(),
+        name="SkillCandidateDraft",
+    )
 
 
 def render_body(goal: str, steps: tuple[str, ...], stops: tuple[str, ...]) -> str:
@@ -526,10 +534,7 @@ class LearningService:
             )
         prompt = render_prompt(gathered)
         # The repair request is the longest one the role may send, so it is what must fit.
-        if (
-            estimate_tokens(INSTRUCTIONS + prompt + REPAIR_INSTRUCTION + _SCHEMA)
-            > LEARNING_BUDGET.input_limit
-        ):
+        if admission_estimate(prompt) > LEARNING_BUDGET.input_limit:
             raise PaError(
                 ErrorCategory.BUDGET_EXHAUSTED, "learning input exceeds the prompt budget"
             )

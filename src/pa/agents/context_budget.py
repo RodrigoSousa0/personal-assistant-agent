@@ -58,3 +58,12 @@ class PromptBudget:
 TRIAGE_BUDGET = PromptBudget(
     context_window=8192, input_cap=6144, output_tokens=1024, safety_tokens=1024
 )
+
+
+CHAT_BUDGET = PromptBudget(
+    context_window=8192, input_cap=6144, output_tokens=1024, safety_tokens=1024
+)
+"""The chat agent's profile (AD-30): the measured 8k window, at most 6,144 input tokens, 1,024
+output and 1,024 headroom. These are real tokens, counted by `pa.agents.tokens`; they are the same
+numbers as the admission guard's `INPUT_LIMIT` and `CONTEXT_WINDOW`
+(`tests/unit/test_token_meter_chat.py` keeps them equal)."""

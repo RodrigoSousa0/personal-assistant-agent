@@ -12,7 +12,8 @@ from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.output import OutputObjectDefinition
 
 from pa.agents.llm import build_agent_model
-from pa.core.canonical import canonical_json, content_hash
+from pa.agents.tokens import MESSAGE_OVERHEAD, REQUEST_OVERHEAD, estimate_wire
+from pa.core.canonical import content_hash
 from pa.core.ids import ConnectionId, EntityId, EventId, FactId, ObligationId, OwnerId
 from pa.core.models import (
     AnchorProvenance,
@@ -181,6 +182,21 @@ def _material(
     )
 
 
+@pytest.fixture
+def tight_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 2,700-token input cap. Since S0a the cap counts real tokens and the records' own size
+    limits keep these fixtures far below 6,144, so the pruning and fail-closed logic is exercised
+    against a narrower cap: the rules under test are unchanged."""
+    from pa.agents.context_budget import PromptBudget
+
+    module = importlib.import_module("pa.agents.prompt_compiler")
+    monkeypatch.setattr(
+        module,
+        "TRIAGE_BUDGET",
+        PromptBudget(context_window=8192, input_cap=2700, output_tokens=1024, safety_tokens=1024),
+    )
+
+
 def _compile(
     built: BuiltContext,
     materials: tuple[PromptMaterial, ...] = (),
@@ -274,7 +290,7 @@ def test_procedure_condition_matrix(condition: ContextCondition, kind: PromptMat
 
 @pytest.mark.parametrize("kind", list(PromptMaterialKind))
 def test_mandatory_material_never_silently_disappears_when_oversize(
-    kind: PromptMaterialKind,
+    kind: PromptMaterialKind, tight_cap: None
 ) -> None:
     condition = (
         ContextCondition.B2 if kind is PromptMaterialKind.LEARNED_PROCEDURE else ContextCondition.B0
@@ -288,7 +304,7 @@ def test_mandatory_material_never_silently_disappears_when_oversize(
 
 @pytest.mark.parametrize("component", ["system", "schema", "trigger", "profile"])
 def test_mandatory_context_schema_and_system_oversize_fail_closed(
-    component: str, monkeypatch: pytest.MonkeyPatch
+    component: str, monkeypatch: pytest.MonkeyPatch, tight_cap: None
 ) -> None:
     module = importlib.import_module("pa.agents.prompt_compiler")
     built = _built(ContextCondition.B0)
@@ -309,7 +325,9 @@ def test_mandatory_context_schema_and_system_oversize_fail_closed(
     assert error.value.category is ErrorCategory.BUDGET_EXHAUSTED
 
 
-def test_history_prunes_tail_before_whole_fact_slots_and_preserves_origins() -> None:
+def test_history_prunes_tail_before_whole_fact_slots_and_preserves_origins(
+    tight_cap: None,
+) -> None:
     history = tuple(_excerpt(f"history_{i}", "h" * 512) for i in range(3))
     facts = (_fact("fact_a", "v" * 1100), _fact("fact_b", "w" * 1100))
     built = _built(ContextCondition.B1, history=history, facts=facts, profile=_profile())
@@ -328,7 +346,7 @@ def test_history_prunes_tail_before_whole_fact_slots_and_preserves_origins() -> 
     assert "support_fact_b" not in compiled.source_ids
 
 
-def test_history_tail_order_and_complete_profile_retained() -> None:
+def test_history_tail_order_and_complete_profile_retained(tight_cap: None) -> None:
     history = tuple(_excerpt(f"history_{i}", "h" * 512) for i in range(5))
     built = _built(ContextCondition.B0, history=history, profile=_profile("p" * 400))
     compiled = _compile(built)
@@ -340,14 +358,24 @@ def test_history_tail_order_and_complete_profile_retained() -> None:
 
 
 @pytest.mark.parametrize(
-    "text,extra_bytes", [("\\" * 40, 120), ('"' * 40, 120), ("🧭" * 40, 120), ("\n" * 40, 80)]
+    ("text", "extra_tokens"),
+    [
+        # Each is charged as the characters the model reads, after JSON escaping, against the
+        # 40 plain letters it replaces (40 / 2.4 tokens): `\\` and `\"` are two symbols each
+        # (2 / 1.5), an emoji is two tokens, `\n` is a symbol and a letter.
+        ("\\" * 40, 80 / 1.5 - 40 / 2.4),
+        ('"' * 40, 80 / 1.5 - 40 / 2.4),
+        ("🧭" * 40, 80 - 40 / 2.4),
+        ("\n" * 40, 40 / 1.5 + 40 / 2.4 - 40 / 2.4),
+    ],
 )
 def test_serialized_unicode_quotes_and_backslashes_are_fully_charged(
-    text: str, extra_bytes: int
+    text: str, extra_tokens: float
 ) -> None:
     plain = _compile(_built(trigger=(_excerpt("trigger", "a" * 40),)))
     escaped = _compile(_built(trigger=(_excerpt("trigger", text),)))
-    assert escaped.trace.estimated_input_tokens - plain.trace.estimated_input_tokens == extra_bytes
+    charged = escaped.trace.estimated_input_tokens - plain.trace.estimated_input_tokens
+    assert abs(charged - extra_tokens) <= 2
     assert sum(cost.bytes for cost in escaped.trace.costs) == escaped.trace.estimated_input_tokens
     assert len(escaped.trace.costs) <= 24
     assert escaped.trace.estimated_input_tokens <= 6144
@@ -373,13 +401,14 @@ def test_costs_include_representative_native_request_and_full_reserves() -> None
         "reasoning_effort": "none",
         "stream": False,
     }
-    assert compiled.trace.estimated_input_tokens == len(canonical_json(wire)) + 256 + 256
+    assert compiled.trace.estimated_input_tokens == estimate_wire(wire).total
     costs = {cost.component: cost.bytes for cost in compiled.trace.costs}
     assert costs["system_instructions"] > 0
     assert costs["output_schema"] > 0
     assert costs["request_envelope"] > 0
-    assert costs["framing"] == 256
-    assert costs["envelope_allowance"] == 256
+    assert costs["framing"] == REQUEST_OVERHEAD + 2 * MESSAGE_OVERHEAD
+    assert "envelope_allowance" not in costs  # the byte allowances went with the byte estimate
+    assert sum(costs.values()) == compiled.trace.estimated_input_tokens
 
 
 def test_material_provenance_adds_sources_without_claiming_admission() -> None:

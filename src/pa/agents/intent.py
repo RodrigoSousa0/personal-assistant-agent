@@ -30,7 +30,6 @@ Nothing here logs a message, a field of the model's answer or a prompt; only the
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import unicodedata
@@ -52,6 +51,7 @@ from pa.agents.chat_slots import CHAT_TOOLS, ToolCatalog
 from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import INTENT
+from pa.agents.tokens import estimate_chat_request
 from pa.core.clock import Clock
 from pa.core.ids import EpisodeId, new_id
 from pa.core.models import EpisodeBudget, Record
@@ -68,9 +68,6 @@ MAX_MESSAGE_CHARS = 600
 MAX_TITLE_CHARS = 120
 MAX_PHRASE_CHARS = 80
 MAX_SKILL_CHARS = 64
-_FRAMING_BYTES = 256
-_ENVELOPE_ALLOWANCE = 256
-_MODEL_NAME = "pa-qwen3.5-4b:8k"
 
 
 class IntentLabel(StrEnum):
@@ -465,25 +462,9 @@ def _schema() -> dict[str, object]:
 
 
 def estimate_request(prompt: str) -> int:
-    """The whole request as the wire carries it: instructions, prompt and output schema, with
-    non-ASCII text counted at its escaped size, plus the framing and envelope allowances. Like
-    the triage and ask estimates it overcounts on purpose; it is admission, not accuracy."""
-    wire = {
-        "model": _MODEL_NAME,
-        "messages": [
-            {"role": "system", "content": INSTRUCTIONS},
-            {"role": "user", "content": prompt},
-        ],
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": "OwnerIntent", "strict": True, "schema": _schema()},
-        },
-        "max_tokens": INTENT.max_output_tokens,
-        "reasoning_effort": "none",
-        "stream": False,
-    }
-    size = len(json.dumps(wire, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-    return size + _FRAMING_BYTES + _ENVELOPE_ALLOWANCE
+    """The whole request in tokens, by the shared estimator (AD-30 section 4): instructions,
+    prompt and the output schema."""
+    return estimate_chat_request(INSTRUCTIONS, prompt, schema=_schema(), name="OwnerIntent")
 
 
 def render_prompt(message: str, catalog: Sequence[str] = ()) -> str:
