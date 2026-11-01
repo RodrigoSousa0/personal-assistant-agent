@@ -350,7 +350,9 @@ def test_live_cited_follows_the_source_event(w: ChatWorld) -> None:
     assert w.log.live_cited(w.ctx, (ref,)) is True
     assert w.log.live_cited(w.ctx, (ref, "obligation:obl_missing")) is False
     assert w.log.live_cited(w.ctx, ("fact:fact_missing",)) is False
-    assert w.log.live_cited(w.ctx, ("mystery:thing",)) is False
+    # A kind this code does not know is no evidence of erasure (S0b): it never ends a reply.
+    assert w.log.live_cited(w.ctx, ("mystery:thing",)) is True
+    assert w.log.live_cited(w.ctx, ("note:note_missing",)) is False  # a known kind, gone
     assert w.log.live_cited(w.other_ctx, (ref,)) is False  # another owner's event
 
     from pa.db.retention import erase_event_body
