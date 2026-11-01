@@ -1,0 +1,15 @@
+John AI autostart · Windows sign-in
+
+! Autostart needs attention.
+
+  ✓ Task        installed
+  ! Enabled     no
+      → john service install
+  ! Program     missing, it may have moved
+      → john service install
+  – Running     not now
+  ! Last start  failed (code 0x80070005)
+      → john logs shows what happened.
+  – Next start  not while it is off
+
+See what it does: john logs. Remove it: john service uninstall.

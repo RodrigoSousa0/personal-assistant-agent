@@ -1,0 +1,5 @@
+John AI autostart · Windows sign-in
+
+! A task named John AI is there, but John AI did not create it.
+  → Rename or remove it in the Windows Task Scheduler. John AI will not touch
+    it.

@@ -1,0 +1,5 @@
+✗ Autostart is only available on Windows.
+  John AI starts at sign-in through the Windows Task Scheduler. Linux and macOS
+  are not covered.
+  → Use a systemd user service (Linux) or a launchd agent (macOS) that runs john
+    run, or keep john run open in a terminal.

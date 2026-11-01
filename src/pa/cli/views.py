@@ -1104,6 +1104,7 @@ DOCTOR_NAMES = {
     "data dir": "Data folder",
     "secret store": "Secret store",
     "storage": "Disk encryption",
+    "autostart": "Autostart",
     "ollama host": "Ollama address",
     "ollama server": "Ollama",
     "agent model": "Model",
@@ -1115,7 +1116,7 @@ DOCTOR_NAMES = {
     "resident models": "Other models",
 }
 DOCTOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("This computer", ("python", "time zone", "sqlite")),
+    ("This computer", ("python", "time zone", "sqlite", "autostart")),
     ("Storage and secrets", ("data dir", "secret store", "storage")),
     (
         "Local model",
@@ -1123,6 +1124,10 @@ DOCTOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("Model in memory", ("loaded model", "loaded context", "gpu placement", "resident models")),
 )
+# Rows that exist only where they apply (autostart is Windows only): when the check was not made
+# there is no row at all, not a "not checked" one. When it was made, a skip is shown ("not
+# installed" is an answer, not a gap).
+_WHERE_IT_APPLIES = frozenset({"autostart"})
 _NOT_CHECKED_BECAUSE = (
     ("ollama host", "the address is not local"),
     ("ollama server", "Ollama is not reachable"),
@@ -1163,6 +1168,8 @@ def build_doctor_view(checks: Sequence[Check], *, load: bool, mode: str) -> Doct
         for name in names:
             check = by_name.get(name)
             if check is None:
+                if name in _WHERE_IT_APPLIES:
+                    continue
                 if (
                     name in {"loaded model", "loaded context", "gpu placement", "resident models"}
                     and failed_early is None
@@ -1176,7 +1183,7 @@ def build_doctor_view(checks: Sequence[Check], *, load: bool, mode: str) -> Doct
                     )
                 )
                 continue
-            if check.status is Status.SKIP:
+            if check.status is Status.SKIP and name not in _WHERE_IT_APPLIES:
                 continue
             rows.append(
                 DoctorRow(

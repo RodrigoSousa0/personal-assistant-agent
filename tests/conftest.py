@@ -70,6 +70,23 @@ def _isolated_env(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureReques
             monkeypatch.delenv(name)
 
 
+@pytest.fixture(autouse=True)
+def _never_the_real_task_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every unseamed autostart call (`john doctor`, `john onboard --flow advanced`) off the
+    machine's real Task Scheduler: on a Windows runner the default host would otherwise run
+    `schtasks.exe`. A test that wants Windows behaviour passes a `ServiceHost` with a fake runner
+    (D11.3c)."""
+    from pa.ops import service
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a test reached the real schtasks wrapper; pass a fake runner")
+
+    monkeypatch.setattr(service, "current_platform", lambda: "linux")
+    # Belt and braces: even a test that pretends to be Windows cannot run `schtasks.exe` by leaving
+    # the runner out. The two tests of the real wrapper call a reference captured at import.
+    monkeypatch.setattr(service, "run_schtasks", refuse)
+
+
 @pytest.fixture
 def fixture_relation_predicates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Finite synthetic relation declarations, opted into only by legacy builder tests.

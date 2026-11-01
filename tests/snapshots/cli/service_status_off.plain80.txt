@@ -1,0 +1,4 @@
+John AI autostart · Windows sign-in
+
+○ Autostart is off. John AI starts only when you run it.
+  → john service install

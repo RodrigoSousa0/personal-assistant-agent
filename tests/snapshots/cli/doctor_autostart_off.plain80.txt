@@ -1,0 +1,8 @@
+John AI health check · personal mode
+
+This computer
+  ✓ Python     3.12.13
+  – Autostart  not installed
+
+✓ Everything checks out.
+The model was not loaded. john doctor --load tests it (about 20 s).

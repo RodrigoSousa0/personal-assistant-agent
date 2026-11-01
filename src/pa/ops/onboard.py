@@ -137,6 +137,7 @@ from pa.ops.onboarding import (
 from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.run_status import lock_is_held
 from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
 from pa.ops.sources import SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 
@@ -423,6 +424,9 @@ class OnboardSeams:
     google_opener: Callable[[str], object] | None = None
     google_principals: PrincipalSource | None = None
     synthetic: bool = False
+    # The autostart section (D11.3c): the Task Scheduler seam. A test passes a host with a fake
+    # `schtasks`; the default is the real machine, which only a Windows computer answers for.
+    service: ServiceHost | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,6 +466,9 @@ class OnboardContext:
         if not self.settings.run_owner:
             raise OnboardStop("no owner is set yet", f"{ONBOARD} settings")
         return OwnerId(self.settings.run_owner)
+
+    def service_host(self) -> ServiceHost:
+        return self.seams.service or ServiceHost()
 
     def reload_settings(self) -> None:
         factory = self.seams.settings_factory or _read_settings
@@ -535,6 +542,9 @@ class Section:
     # A section whose check is the work itself (it asks the machine, not a stored file): a run
     # that finds it fine says it was checked now, not that it was "already done".
     live: bool = False
+    # A section that applies only on some computers (autostart: Windows) says where; elsewhere a
+    # full run and the status list leave it out. Naming it still runs it, and it explains why not.
+    available: Callable[[OnboardContext], bool] | None = None
 
 
 # --- settings ---------------------------------------------------------------------------------
@@ -1463,6 +1473,67 @@ def _calendar_changes_enabled(ctx: OnboardContext) -> bool:
         return False  # no secret store here: the consent hint is the useful thing to say
 
 
+# --- autostart --------------------------------------------------------------------------------
+
+AUTOSTART_QUESTION = "Start John AI automatically when you sign in to Windows?"
+AUTOSTART_COMMAND = "john onboard autostart"  # the owner types `john`, never `uv run pa`
+
+
+def _autostart_available(ctx: OnboardContext) -> bool:
+    return ctx.service_host().supported
+
+
+def _autostart_check(ctx: OnboardContext) -> SectionStatus:
+    host, action = ctx.service_host(), AUTOSTART_COMMAND
+    if not host.supported:
+        return SectionStatus("autostart", False, "Windows only", None, required=False)
+    try:
+        found = read_status(host)
+    except ServiceError:
+        return SectionStatus(
+            "autostart", False, "the Task Scheduler could not be read", action, required=False
+        )
+    if found.installed and found.ours is not True:  # never counted as done, never replaced
+        return SectionStatus(
+            "autostart",
+            False,
+            "a task named John AI is there, but John AI did not create it",
+            None,
+            required=False,
+        )
+    if found.installed:
+        return SectionStatus("autostart", True, "John AI starts when you sign in", required=False)
+    return SectionStatus("autostart", False, "not installed (optional)", action, required=False)
+
+
+def _autostart_run(ctx: OnboardContext) -> str:
+    """Offer the per-user Scheduled Task. A yes installs the same task as `john service install`;
+    a no leaves everything as it was. Never elevated and never a password."""
+    console, host = ctx.console, ctx.service_host()
+    if not host.supported:
+        raise OnboardStop("autostart is only available on Windows", None)
+    if not _instance_check(ctx).done:
+        raise OnboardStop("the instance is not set up yet", "john onboard instance")
+    if not ctx.interactive:  # changing what starts at sign-in is the owner's decision
+        raise OnboardStop("autostart needs you at the keyboard", AUTOSTART_COMMAND)
+    console.say(
+        "John AI would start about 30 seconds after you sign in, as you: never as administrator, "
+        "and without storing a password.",
+        kind="hint",
+    )
+    if not console.confirm(AUTOSTART_QUESTION, default=False):
+        console.say("Autostart left off. john service install adds it later.", kind="hint")
+        return "not installed"
+    try:
+        install(host, str(ctx.settings.data_dir))
+    except ServiceError as exc:
+        raise OnboardStop(
+            f"autostart could not be set up: {PROBLEM_SUMMARY[exc.problem]}",
+            AUTOSTART_COMMAND,
+        ) from None
+    return "John AI starts when you sign in"
+
+
 # --- next -------------------------------------------------------------------------------------
 
 _LABELS = {
@@ -1472,6 +1543,7 @@ _LABELS = {
     "model": "Model",
     "google": "Google",
     "skills": "Skills",
+    "autostart": "Autostart",
 }
 _TITLES = {
     "settings": "Settings",
@@ -1481,6 +1553,7 @@ _TITLES = {
     "model": "Model",
     "google": "Google",
     "skills": "Skills",
+    "autostart": "Autostart",
 }
 
 
@@ -1516,7 +1589,7 @@ def _next_run(ctx: OnboardContext) -> str:
     later = [
         (f"{ONBOARD} {section.name}", section.title)
         for section in _SECTIONS
-        if section.name != "next"
+        if section.name != "next" and (section.available is None or section.available(ctx))
     ]
     later.append(("uv run pa telegram status", "Check the bot and the pairing"))
     later.append(("uv run pa doctor --load", "Check the local model"))
@@ -1559,12 +1632,20 @@ _SECTIONS: list[Section] = [
     Section("model", "Local model", _model_check, _model_run, required=False, live=True),
     Section("google", "Gmail and Google Calendar", _google_check, _google_run, required=False),
     Section("skills", "Skills John AI may use", _skills_check, _skills_run, required=False),
+    Section(
+        "autostart",
+        "Start John AI when you sign in",
+        _autostart_check,
+        _autostart_run,
+        required=False,
+        available=_autostart_available,
+    ),
     Section("next", "Summary and next steps", _next_check, _next_run, always=True),
 ]
 # Sections a full run leaves out unless `--flow advanced` asks for them: Telegram does not depend
 # on the local model check, and Google needs the owner's own Google Cloud client. Naming one
 # (`john onboard model`) always runs it.
-ADVANCED_ONLY = frozenset({"model", "google", "skills"})
+ADVANCED_ONLY = frozenset({"model", "google", "skills", "autostart"})
 FLOWS = ("quickstart", "advanced")
 NO_TERMINAL = "No terminal, so nothing was asked."
 
@@ -1603,6 +1684,8 @@ def _status_of(
             continue
         if only is None and section.name in ADVANCED_ONLY and not (advanced or ctx.advanced):
             continue  # the Google row appears only where the advanced flow asked for it
+        if only is None and section.available is not None and not section.available(ctx):
+            continue  # autostart is Windows only: no row on another computer
         statuses.append(replace(section.check(ctx), required=section.required))
     return statuses
 
@@ -1798,7 +1881,11 @@ def run_onboard(
         selected = [
             s
             for s in _SECTIONS
-            if (section is None and (flow == "advanced" or s.name not in ADVANCED_ONLY))
+            if (
+                section is None
+                and (flow == "advanced" or s.name not in ADVANCED_ONLY)
+                and (s.available is None or s.available(ctx))
+            )
             or s.name == section
         ]
         if not selected:
