@@ -416,8 +416,13 @@ class SiteRegistry:
     # --- caps ---
 
     def enforce_caps(self, ctx: TrustedContext, *, site_cap: int, total_cap: int, host: str) -> int:
-        """Drop the oldest pages (by last change) until `host` holds at most `site_cap` chunks and
-        all reference chunks at most `total_cap`. Returns how many pages were dropped."""
+        """Drop pages until `host` holds at most `site_cap` chunks and all reference chunks at most
+        `total_cap`. Returns how many pages were dropped.
+
+        Within one site the oldest page (by last change) goes first. Across sites, the total cap
+        takes from the site that holds the most pages, its oldest first, and asks again: a site
+        whose pages change often (a fresh `changed_at` on every page) cannot push another site's
+        stable pages out, because it is the one that gives them up."""
         dropped = 0
         with self._store.writer.transaction() as conn:
             dropped += self._trim(conn, ctx.owner_id, site_cap, host)
@@ -437,9 +442,19 @@ class SiteRegistry:
         ).fetchall()
         total = sum(row["n"] for row in rows)
         dropped = 0
+        # Each site's pages, oldest first. A single site's cap takes its own oldest; the total cap
+        # takes from whichever site holds the most pages (then the most chunks, then the name).
+        by_site: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
-            if total <= cap:
-                break
+            by_site.setdefault(row["host"], []).append(row)
+        while total > cap and by_site:
+            giver = max(
+                by_site,
+                key=lambda h: (len(by_site[h]), sum(r["n"] for r in by_site[h]), h),
+            )
+            row = by_site[giver].pop(0)
+            if not by_site[giver]:
+                del by_site[giver]
             conn.execute(
                 "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='reference' "
                 "AND source_ref=?",

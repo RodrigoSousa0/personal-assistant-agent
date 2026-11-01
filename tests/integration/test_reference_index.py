@@ -1012,3 +1012,53 @@ async def test_an_unreachable_robots_file_keeps_what_was_read(w: World) -> None:
     await w.refresh()
 
     assert w.count("retrieval_chunks", "corpus='reference'") == 3
+
+
+async def test_the_total_cap_takes_from_the_biggest_site_not_the_oldest_pages(
+    tmp_path: Path,
+) -> None:
+    world = build(tmp_path, limits=ReferenceLimits(site_chunk_cap=100, total_chunk_cap=4))
+    try:
+        serve_docs(world.web)  # docs.example.org: three pages
+        world.web.pages["https://b.example.org/"] = page("B", "B site text one.", "/two")
+        world.web.pages["https://b.example.org/two"] = page("B2", "B site text two.")
+        world.register("https://b.example.org/")
+        await world.refresh("b.example.org")  # B's two pages are the oldest in the index
+        world.clock.advance(timedelta(hours=2))
+        world.register()
+        report = await world.refresh()  # A's three pages are all new: five chunks, cap four
+
+        assert report.capped == 1
+        by_site = {s.site.host: s.pages for s in world.registry.stats(ctx())}
+        # The site with the most pages gave up its own oldest page; B's older, stable pages stay.
+        assert by_site == {"b.example.org": 2, HOST: 2}
+        assert len(world.reference_chunks()) == 4
+    finally:
+        world.store.close()
+
+
+async def test_a_site_that_changes_every_visit_cannot_push_out_another_sites_pages(
+    tmp_path: Path,
+) -> None:
+    world = build(tmp_path, limits=ReferenceLimits(site_chunk_cap=100, total_chunk_cap=4))
+    try:
+        serve_docs(world.web)
+        world.web.pages["https://b.example.org/"] = page("B", "B site text one.", "/two")
+        world.web.pages["https://b.example.org/two"] = page("B2", "B site text two.")
+        world.register("https://b.example.org/")
+        world.register()
+        await world.refresh("b.example.org")
+        for round_ in range(4):
+            world.clock.advance(timedelta(hours=25))
+            world.web.pages[f"{BASE}/docs"] = page(
+                "Guide", f"Changed start {round_}.", "/docs/tea", "/docs/coffee"
+            )
+            world.web.pages[f"{BASE}/docs/tea"] = page("Tea", f"Changed tea text {round_}.")
+            world.web.pages[f"{BASE}/docs/coffee"] = page("Coffee", f"Changed coffee {round_}.")
+            await world.refresh()
+
+        by_site = {s.site.host: s.pages for s in world.registry.stats(ctx())}
+        assert by_site["b.example.org"] == 2  # never evicted by the other site's churn
+        assert len(world.reference_chunks()) <= 4
+    finally:
+        world.store.close()
