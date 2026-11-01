@@ -223,9 +223,9 @@ def _shape(conn: sqlite3.Connection) -> dict[str, object]:
     shape["triggers"] = sorted(
         (r["name"], r["tbl_name"], re.sub(r"\s+", " ", r["sql"]))
         for r in conn.execute(
-            # The web-site triggers of migration 028 belong to a later migration, not to this one.
+            # Migration 028's triggers (on the web tables and one on `actions`) are a later one's.
             "SELECT name, tbl_name, sql FROM sqlite_master WHERE type='trigger'"
-            " AND tbl_name NOT GLOB 'web_*'"
+            " AND tbl_name NOT GLOB 'web_*' AND name <> 'redact_sites_proposals'"
         )
     )
     shape["views"] = sorted(
