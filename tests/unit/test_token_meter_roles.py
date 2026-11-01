@@ -41,10 +41,6 @@ def _slots_estimate() -> int:
     return tool_slots.estimate_request(prompt, _Slots)
 
 
-def _compiler_estimate() -> int:
-    return _compile(_built()).trace.estimated_input_tokens
-
-
 def _learning_estimate() -> int:
     return learning.admission_estimate("Adapt the procedure to these preferences. " * 10)
 
@@ -57,23 +53,24 @@ ROLES: dict[str, Callable[[], int]] = {
     "ask": _ask_estimate,
     "intent": _intent_estimate,
     "tool_slots": _slots_estimate,
-    "prompt_compiler": _compiler_estimate,
     "learning": _learning_estimate,
     "labeller": _distill_estimate,
 }
 
 
-def _raise_latin_and_symbol_factors() -> None:
-    sample = {"messages": [{"role": "user", "content": "a1 " * 800}]}
+def _raise_the_factors() -> None:
+    """A provider count well above the estimate for ordinary words: the Latin factor rises."""
+    sample = {"messages": [{"role": "user", "content": "synthetic quarterly meeting " * 120}]}
     estimate = tokens.estimate_wire(sample)
     tokens.calibration.observe(estimate, estimate.total * 2)
+    assert tokens.calibration.factor(tokens.Script.LATIN) > 1.0
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))
 def test_the_role_follows_the_shared_calibration(role: str) -> None:
     before = ROLES[role]()
     assert before > 0
-    _raise_latin_and_symbol_factors()
+    _raise_the_factors()
     assert ROLES[role]() > before
 
 
@@ -121,3 +118,20 @@ def test_the_ask_cap_is_the_guards_cap_in_tokens() -> None:
     from pa.agents.request_guard import INPUT_LIMIT
 
     assert ASK_BUDGET.input_limit == INPUT_LIMIT == 6144
+
+
+def test_the_prompt_compiler_packs_the_same_whatever_this_machine_has_learned() -> None:
+    """Unlike the other roles it must be deterministic: what it keeps and drops, and the numbers
+    in its trace, come from the starting weights and never from the persisted calibration."""
+    before = _compile(_built())
+    _raise_the_factors()
+    after = _compile(_built())
+    assert after.trace.estimated_input_tokens == before.trace.estimated_input_tokens
+    assert after.trace.costs == before.trace.costs
+    assert after.selection == before.selection
+    # while the real request the guard counts does follow the calibration
+    wire = {"messages": [{"role": "user", "content": after.user_prompt}]}
+    assert (
+        tokens.estimate_wire(wire).total
+        > tokens.estimate_wire(wire, calibration=tokens.BASELINE).total
+    )

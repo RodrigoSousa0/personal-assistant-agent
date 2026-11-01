@@ -16,11 +16,15 @@ is off and `max_tokens` is 1.
 
 ## What it records
 
-Per case: characters per script, the estimate (default weights, no calibration), Ollama's
+Per case: the estimated cost by class, the estimate (default weights, no calibration), Ollama's
 `prompt_tokens`, their ratio and whether the estimate was too low. The summary gives the number of
 undercounts, the largest and mean ratio and the factors that calibrating on these cases would set
 (`suggested_factors`). The report holds counts only, never the text, and the probe never changes
-the application's own persisted calibration (`token_calibration.json` in the data folder).
+the application's own persisted calibration (`token_calibration.json` in the data folder) unless
+the owner passes `--apply-calibration`, which keeps the suggested factors (clamped to 1.0 to 2.0,
+the framing to 1.5). That is the one way a calibration is written at once; a chat turn needs three
+consistent shortfalls. `john doctor` shows what is stored and `john doctor --reset-calibration`
+deletes it.
 
 ## How to read it
 

@@ -3,8 +3,11 @@
 The estimate is the shared token estimator's (AD-30 section 4) over a representative
 native-schema request. It is not Qwen tokenizer accuracy and cannot replace the final SDK request
 observer or the store-backed output gate's current-source, cutoff and retention checks. The trace
-costs are in tokens as well: `PromptCost.bytes` is a core field name and now carries tokens,
-because the trace must add up to the estimate it explains.
+costs are in tokens as well (`PromptCost.tokens`), so the trace adds up to the estimate it explains.
+
+What is packed must not depend on what this machine has learned: the estimate here uses the
+starting weights (`tokens.BASELINE`) and never the persisted calibration, so the same context
+always packs the same way. The admission guard, which counts the real request, does use it.
 """
 
 from __future__ import annotations
@@ -17,10 +20,10 @@ from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 
 from pa.agents.context_budget import TRIAGE_BUDGET
 from pa.agents.tokens import (
+    BASELINE,
     MESSAGE_OVERHEAD,
     REQUEST_OVERHEAD,
     Script,
-    calibration,
     estimate_wire,
     weighted_tokens,
 )
@@ -225,7 +228,7 @@ def _validate_inputs(
 
 def _fragment_tokens(value: object) -> int:
     # A fragment is JSON text inside the user message: it is charged as the text the model reads.
-    return int(weighted_tokens(canonical_json(value).decode("utf-8")))
+    return int(weighted_tokens(canonical_json(value).decode("utf-8"), calibration=BASELINE))
 
 
 def _render(
@@ -272,7 +275,7 @@ def _render(
         "reasoning_effort": "none",
         "stream": False,
     }
-    total = estimate_wire(wire).total
+    total = estimate_wire(wire, calibration=BASELINE).total
     components = {
         "context_header": header,
         "trigger": selection.trigger,
@@ -283,26 +286,24 @@ def _render(
         **{f"material_{kind}": items for kind, items in groups.items()},
     }
     costs = [
-        PromptCost(component=name, bytes=_fragment_tokens(value))
+        PromptCost(component=name, tokens=_fragment_tokens(value))
         for name, value in components.items()
     ]
-    framing = math.ceil(
-        (REQUEST_OVERHEAD + 2 * MESSAGE_OVERHEAD) * calibration.factor(Script.FRAMING)
-    )
+    framing = math.ceil((REQUEST_OVERHEAD + 2 * MESSAGE_OVERHEAD) * BASELINE.factor(Script.FRAMING))
     costs.extend(
         (
             PromptCost(
-                component="system_instructions", bytes=_fragment_tokens(SYSTEM_INSTRUCTIONS)
+                component="system_instructions", tokens=_fragment_tokens(SYSTEM_INSTRUCTIONS)
             ),
-            PromptCost(component="output_schema", bytes=_fragment_tokens(schema)),
-            PromptCost(component="framing", bytes=framing),
+            PromptCost(component="output_schema", tokens=_fragment_tokens(schema)),
+            PromptCost(component="framing", tokens=framing),
         )
     )
     # Fragments are floored and the whole is rounded up, so the remainder is never negative: it
     # holds the JSON keys and punctuation between the fragments.
     costs.append(
         PromptCost(
-            component="request_envelope", bytes=max(total - sum(cost.bytes for cost in costs), 0)
+            component="request_envelope", tokens=max(total - sum(cost.tokens for cost in costs), 0)
         )
     )
     return user_prompt, tuple(costs), total

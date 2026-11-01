@@ -78,8 +78,10 @@ def conversation(filler: str = "") -> list[ModelMessage]:
 
 
 def test_estimate_tokens_is_the_shared_text_estimate() -> None:
-    assert estimate_tokens("a" * 240) == 100
-    assert estimate_tokens("漢字") == 2
+    assert (
+        estimate_tokens(("the " * 100).strip()) == 100
+    )  # a common word is one token, its space free
+    assert estimate_tokens("漢字") == 6  # a short CJK string costs its bytes
     assert tokens.estimate_text is estimate_tokens
 
 
@@ -139,13 +141,12 @@ def test_the_tool_name_and_schema_are_charged() -> None:
     assert estimate_request(conversation(), [renamed]) > plain + 150
 
 
-def test_it_is_a_token_count_not_a_byte_count_and_ignores_escaping() -> None:
-    accented = [ModelRequest(parts=[UserPromptPart("é" * 2400)])]
-    plain = [ModelRequest(parts=[UserPromptPart("e" * 2400)])]
-    assert estimate_request(accented, []) == estimate_request(plain, [])
+def test_it_is_a_token_count_not_a_byte_count() -> None:
+    plain = [ModelRequest(parts=[UserPromptPart("the cat sat on the mat " * 100)])]
     chinese = [ModelRequest(parts=[UserPromptPart("漢" * 2400)])]
-    assert estimate_request(chinese, []) > estimate_request(plain, []) + 1000
-    assert estimate_request(plain, []) < 2400  # not a byte per token
+    assert estimate_request(plain, []) < 2300 // 2  # not a byte per token
+    assert estimate_request(chinese, []) > estimate_request(plain, [])
+    assert estimate_request(chinese, []) < 2400 * 3  # a long CJK run is under its bytes
 
 
 def test_non_text_content_is_refused_by_the_text_profile() -> None:

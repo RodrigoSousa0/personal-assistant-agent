@@ -260,18 +260,19 @@ def test_a_request_over_the_limit_is_refused_before_any_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Counted in tokens (S0a), the longest message the role takes (600 characters) is about 2,000
-    # tokens of the 6,144, so the refusal is exercised against a narrower cap. CJK is the dearest
-    # script: 600 characters cost 600 tokens, where 600 accented Latin letters cost 250.
+    # to 3,000 tokens of the 6,144, so the refusal is exercised against a narrower cap. CJK is
+    # dearer than ordinary Latin words: 600 characters cost about 1,300 tokens, where 600
+    # characters of English words cost about 350.
     monkeypatch.setattr(
         intent,
         "INTENT_BUDGET",
-        PromptBudget(context_window=8192, input_cap=1800, output_tokens=384, safety_tokens=1024),
+        PromptBudget(context_window=8192, input_cap=2300, output_tokens=384, safety_tokens=1024),
     )
     seen: list[tuple[str, str, int]] = []
     result = run_classify(scripted(record(), seen), "accept " + "漢" * 600)
     assert seen == [] and result.model_calls == 0
     assert result.intent is None and result.error is ErrorCategory.BUDGET_EXHAUSTED
-    latin = run_classify(scripted(record(), seen), "accept " + "é" * 600)
+    latin = run_classify(scripted(record(), seen), "accept " + "dentist " * 70)
     assert latin.error is not ErrorCategory.BUDGET_EXHAUSTED  # the same length in Latin fits
 
 

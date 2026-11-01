@@ -19,6 +19,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -773,8 +774,11 @@ class RequestAccounting(Record):
 
 
 class PromptCost(Record):
+    """What one component of a prompt costs, in estimated input tokens (S0a renamed this from
+    `bytes`; the old name is still read, so a trace stored before the rename validates)."""
+
     component: Annotated[str, Field(min_length=1, max_length=100)]
-    bytes: NonNegativeInt
+    tokens: Annotated[NonNegativeInt, Field(validation_alias=AliasChoices("tokens", "bytes"))]
 
 
 class ContextTrace(Record):

@@ -61,6 +61,35 @@ def check_python() -> Check:
     return Check("python", status, f"{major}.{minor}.{micro} (project pins 3.12)")
 
 
+def check_token_calibration(settings: Settings, *, reset: bool = False) -> Check:
+    """The token estimator's persisted factors (AD-30 section 4): 1.0 each unless the machine
+    learned that a script costs more than the starting weights say. Counts only; `reset` deletes
+    the file, which is the way back from a calibration that went too high."""
+    from pa.agents.tokens import Calibration, calibration_file
+
+    path = calibration_file(settings.data_dir)
+    stored = Calibration()
+    stored.bind(path)
+    if reset:
+        removed = stored.forget_stored()
+        return Check(
+            "token calibration",
+            Status.OK,
+            "reset to the starting weights" if removed else "already at the starting weights",
+        )
+    raised = {name: value for name, value in stored.snapshot().items() if value > 1.0}
+    if not raised:
+        return Check("token calibration", Status.OK, "starting weights (every factor 1.0)")
+    shown = ", ".join(f"{name} {value:.2f}" for name, value in sorted(raised.items()))
+    return Check(
+        "token calibration",
+        Status.WARN,
+        f"estimates raised by calibration: {shown}",
+        "Prompts estimate larger than the starting weights say.\n"
+        "`john doctor --reset-calibration` goes back to them.",
+    )
+
+
 def check_timezone() -> Check:
     tz = owner_timezone_profile()
     if not tz.available:
@@ -441,6 +470,7 @@ def run_checks(
     fix: bool = False,
     secrets: SecretStore | None = None,
     service: ServiceHost | None = None,
+    reset_calibration: bool = False,
 ) -> list[Check]:
     root = repo_root or find_repo_root()
     checks = [
@@ -462,6 +492,7 @@ def run_checks(
         checks.extend(check_fts(db_path, fix=fix))
     if secrets is not None:
         checks.append(check_calendar_changes(secrets))
+    checks.append(check_token_calibration(settings, reset=reset_calibration))
     autostart = check_autostart(service)
     if autostart is not None:
         checks.append(autostart)

@@ -227,10 +227,20 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         action="store_true",
         help="rebuild a drifted full-text index (refused while pa run is active)",
     )
+    doctor.add_argument(
+        "--reset-calibration",
+        action="store_true",
+        help="forget what the token estimator learned and go back to its starting weights",
+    )
 
     probe = commands.add_parser("probe", help="measure the runtime or the local model")
     probe.add_argument("name", choices=(*PROBES, *LIVE_PROBES, WHATSAPP_PROBE))
     probe.add_argument("--out", type=Path, help="write the JSON report into this directory")
+    probe.add_argument(
+        "--apply-calibration",
+        action="store_true",
+        help="tokens probe: keep the suggested factors as the token estimator's calibration",
+    )
     probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
     probe.add_argument("--minutes", type=float, default=30.0, help="duration of the workload probe")
     probe.add_argument(
@@ -1037,6 +1047,14 @@ def main(
             print(host.detail)
             return 1
         report = _probe(settings, args)
+        if args.name == "tokens" and getattr(args, "apply_calibration", False):
+            from pa.agents.tokens import Calibration, calibration_file
+
+            kept = Calibration()
+            kept.bind(calibration_file(settings.data_dir))
+            summary = report.get("summary")
+            suggested = summary.get("suggested_factors", {}) if isinstance(summary, dict) else {}
+            print(f"calibration adopted: {kept.adopt(suggested)}")
         if args.out is not None:
             print(f"wrote {write_report(report, args.out)}")
         else:

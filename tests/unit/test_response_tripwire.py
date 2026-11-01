@@ -39,8 +39,13 @@ LARGE_PROMPT = "synthetic question " * 600
         ),  # prompt plus output above 8,192 (a backstop: the caps allow 7,168)
         (6000, 4098, 20, True),  # the silent-cut count while the estimate was larger
         (6000, 4103, 20, True),  # near it
-        (4098, 4098, 20, False),  # same count but the estimate agrees: not a cut
-        (None, 4098, 20, False),  # no estimate to compare, only the other rules apply
+        (2095, 4098, 20, True),  # and when the estimate was far below it: the worse case (S0a)
+        (4098, 4098, 20, True),  # an estimate that agrees is no excuse: a cut prompt looks so
+        (None, 4098, 20, True),  # nor is having no estimate to compare
+        (100, 4090, 20, True),  # the edge of the tolerance, 8 below
+        (100, 4106, 20, True),  # and 8 above
+        (6000, 4107, 20, False),  # one past it
+        (6000, 4089, 20, False),
         (6000, 4000, 20, False),
     ],
 )
@@ -153,16 +158,19 @@ async def test_a_reply_without_prompt_usage_is_returned_and_counted(
 
 
 @pytest.mark.anyio
-async def test_the_cut_count_is_judged_against_this_requests_own_estimate(
+async def test_a_short_request_reported_at_the_cut_count_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A short request that really evaluated 4,098 tokens is not a cut: the estimate is lower."""
+    """S0a security review: the old rule needed the estimate to exceed 4,106, so a request
+    estimated at 2,000 tokens that Ollama reported at 4,098 (its prompt had been cut, and the reply
+    was written without the start of it) was used. The cut count is refused whatever it was."""
     model = _guarded_model(monkeypatch, {"prompt_tokens": 4098, "completion_tokens": 20})
     try:
-        response = await _ask(model, "synthetic question")
+        with pytest.raises(PaError) as caught:
+            await _ask(model, "synthetic question")
     finally:
         await model.client.close()
-    assert response.usage.input_tokens == 4098
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
 
 
 @pytest.mark.anyio

@@ -184,7 +184,7 @@ def _material(
 
 @pytest.fixture
 def tight_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 2,700-token input cap. Since S0a the cap counts real tokens and the records' own size
+    """A 4,500-token input cap. Since S0a the cap counts real tokens and the records' own size
     limits keep these fixtures far below 6,144, so the pruning and fail-closed logic is exercised
     against a narrower cap: the rules under test are unchanged."""
     from pa.agents.context_budget import PromptBudget
@@ -193,7 +193,7 @@ def tight_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         module,
         "TRIAGE_BUDGET",
-        PromptBudget(context_window=8192, input_cap=2700, output_tokens=1024, safety_tokens=1024),
+        PromptBudget(context_window=8192, input_cap=4500, output_tokens=1024, safety_tokens=1024),
     )
 
 
@@ -360,23 +360,23 @@ def test_history_tail_order_and_complete_profile_retained(tight_cap: None) -> No
 @pytest.mark.parametrize(
     ("text", "extra_tokens"),
     [
-        # Each is charged as the characters the model reads, after JSON escaping, against the
-        # 40 plain letters it replaces (40 / 2.4 tokens): `\\` and `\"` are two symbols each
-        # (2 / 1.5), an emoji is two tokens, `\n` is a symbol and a letter.
-        ("\\" * 40, 80 / 1.5 - 40 / 2.4),
-        ('"' * 40, 80 / 1.5 - 40 / 2.4),
-        ("🧭" * 40, 80 - 40 / 2.4),
-        ("\n" * 40, 40 / 1.5 + 40 / 2.4 - 40 / 2.4),
+        # Charged as the bytes the model reads after JSON escaping, against the 40 plain letters
+        # (one run of 40, so by bytes) they replace: `\\` and `\"` are two bytes each, an emoji
+        # four, and `\n` two.
+        ("\\" * 40, 40),
+        ('"' * 40, 40),
+        ("🧭" * 40, 120),
+        ("\n" * 40, 40),
     ],
 )
 def test_serialized_unicode_quotes_and_backslashes_are_fully_charged(
-    text: str, extra_tokens: float
+    text: str, extra_tokens: int
 ) -> None:
     plain = _compile(_built(trigger=(_excerpt("trigger", "a" * 40),)))
     escaped = _compile(_built(trigger=(_excerpt("trigger", text),)))
     charged = escaped.trace.estimated_input_tokens - plain.trace.estimated_input_tokens
-    assert abs(charged - extra_tokens) <= 2
-    assert sum(cost.bytes for cost in escaped.trace.costs) == escaped.trace.estimated_input_tokens
+    assert charged == extra_tokens
+    assert sum(cost.tokens for cost in escaped.trace.costs) == escaped.trace.estimated_input_tokens
     assert len(escaped.trace.costs) <= 24
     assert escaped.trace.estimated_input_tokens <= 6144
 
@@ -402,7 +402,7 @@ def test_costs_include_representative_native_request_and_full_reserves() -> None
         "stream": False,
     }
     assert compiled.trace.estimated_input_tokens == estimate_wire(wire).total
-    costs = {cost.component: cost.bytes for cost in compiled.trace.costs}
+    costs = {cost.component: cost.tokens for cost in compiled.trace.costs}
     assert costs["system_instructions"] > 0
     assert costs["output_schema"] > 0
     assert costs["request_envelope"] > 0
@@ -589,3 +589,28 @@ def test_compiler_rejects_builder_origins_that_claim_actual_admission() -> None:
     with pytest.raises(PaError) as error:
         _compile(built.model_copy(update={"trace": trace}))
     assert error.value.category is ErrorCategory.INVALID_INPUT
+
+
+def test_a_prompt_cost_is_in_tokens_and_a_trace_stored_before_the_rename_still_reads() -> None:
+    """S0a renamed `PromptCost.bytes` to `tokens` (the costs are estimated tokens now). A trace
+    saved under the old name must still validate, and what is written uses the new one."""
+    from pa.core.models import PromptCost
+
+    fresh = PromptCost(component="trigger", tokens=12)
+    assert fresh.tokens == 12 and fresh.model_dump() == {"component": "trigger", "tokens": 12}
+    old = PromptCost.model_validate({"component": "trigger", "bytes": 12})
+    assert old == fresh
+    assert not hasattr(fresh, "bytes")
+
+
+def test_the_compiled_prompt_is_the_same_whatever_calibration_this_machine_holds() -> None:
+    from pa.agents import tokens
+
+    before = _compile(_built(ContextCondition.B1, history=(_excerpt("history"),)))
+    sample = {"messages": [{"role": "user", "content": "synthetic quarterly meeting " * 120}]}
+    estimate = tokens.estimate_wire(sample)
+    tokens.calibration.observe(estimate, estimate.total * 2)
+    after = _compile(_built(ContextCondition.B1, history=(_excerpt("history"),)))
+    assert after.trace.estimated_input_tokens == before.trace.estimated_input_tokens
+    assert after.trace.costs == before.trace.costs
+    assert after.selection == before.selection
