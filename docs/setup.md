@@ -83,6 +83,7 @@ It runs these sections in order:
 | `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
 | `model` | Optional, in the advanced flow (or by name, `john onboard model`): checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
 | `google` | Optional, in the advanced flow: asks for the path of the desktop OAuth client file you downloaded (section 5.1), stores it in the keyring, opens the Google consent in your browser and connects Gmail and Google Calendar. Each step is skipped when its result already exists, so a stopped run resumes. Not available in demo mode. |
+| `autostart` | Optional, in the advanced flow, on Windows only (or by name, `john onboard autostart`): offers to start John AI when you sign in, with No as the default. A yes creates the same task as `john service install` (section 7.2). Quickstart never asks. |
 | `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`uv run pa run`), which bot to message, and one command per section to change it later. |
 
 Run one section with `uv run john onboard telegram`. `--flow quickstart` (the default) is
@@ -337,7 +338,8 @@ Stop it first.
 uv run john run --owner <your-owner-id>
 ```
 
-Keep the window open; Ctrl-C stops it cleanly. `john status` shows from another window whether it
+Keep the window open; Ctrl-C stops it cleanly (to have Windows start it for you when you sign in,
+see section 7.2). `john status` shows from another window whether it
 is running, the model, each source, Telegram and your tasks, and `john logs` (add `--follow` to
 keep watching) shows what ran: sync results, task and action states, with IDs and counts only,
 never a message or a title. Then, in your Telegram chat with the bot:
@@ -507,6 +509,67 @@ with its reply, so `john run` never answers it a second time. The hourly cap on 
 the stored conversation; the Telegram poller also keeps its own count in memory, which a restart
 resets.
 
+### 7.2 Start John AI when you sign in to Windows (optional)
+
+`john run` stays in its window. To have Windows start it for you after you sign in, create one
+Scheduled Task. `john service` is the whole interface:
+
+```powershell
+john service install     # create the task, or update it if it exists
+john service status      # installed, enabled, running, how it last ended (--json for scripts)
+john service uninstall   # remove only that task; asks first, --yes skips the question
+```
+
+It needs John AI installed as a command: run `scripts\install.ps1` once (it puts `john` on your
+PATH and records the install in `%LOCALAPPDATA%\JohnAI`). Run from a project folder without that
+install, `john service install` says "John AI is not installed as a command yet. Run
+scripts\install.ps1 once, then try again." and creates nothing, because the task has to start the
+installed `john`, not a copy that lives in a project folder.
+
+What the task is, in four lines:
+
+- It is named `John AI` and runs `john run`: the installed `john` that is running now (the
+  installer's `john.exe` in its private environment, or its `john.cmd` shim when that is what
+  Windows finds), by its full path. It starts in the folder that holds your `.env` (the folder you
+  ran `john service install` in, if it has one) or else in the data folder.
+- It starts about 30 seconds after **you** sign in (another Windows account signing in starts
+  nothing) and only while you are signed in.
+- It runs as you, with no password stored and without administrator rights: the task asks for the
+  lowest run level and an interactive token, never `SYSTEM`, and John AI never offers to elevate.
+  If Windows refuses to create it, the command says so and `john run` in a terminal still works.
+- If it stops with an error, Windows starts it again up to 5 times, two minutes apart; after that
+  it waits for the next sign-in. `john run` writes its content-free activity log as always, so
+  `john logs` shows what the task-started copy does.
+
+`john service install` is safe to run again: it replaces the one task instead of adding another.
+It needs John AI to be set up first (`john onboard`). `john service uninstall` removes only the
+task named `John AI` and asks first with No as the default; without a terminal it refuses unless
+you add `--yes`. A copy of John AI that is running when you uninstall keeps running until you
+stop it or sign out. There is no start or stop verb: sign in again, or run
+`schtasks /Run /TN "John AI"` to start it now, and stop it with Ctrl-C in its window.
+
+Windows opens a console window for `john run` when the task starts it. Minimise it; closing it
+stops John AI (Windows then starts it again, or it waits for the next sign-in).
+
+**Check it after the first sign-in.** The task reads your Windows Credential Manager entries (the
+Telegram token, the Google credentials) the way a terminal of yours does, because it runs as you
+in your session. That is expected from how Credential Manager works, but it is on the owner's
+laptop checklist because it has not been proven on a real machine. After `john service install`:
+
+1. Sign out of Windows and sign in again, and wait a minute.
+2. `john service status` should say "Autostart is on" with "Running yes". `john doctor` should
+   show `Autostart  installed` (it is a `–` row reading "not installed" until you install) and
+   `Secret store  Windows Credential Manager works`.
+3. `john status` should show John AI running and Telegram connected, and `john logs` should show a
+   `started` line from this sign-in. If `john status` says John AI is not running, or the log
+   shows no new `started` line, the task could not start (for example, it could not read the
+   Credential Manager). `john service status` then shows how the last start ended. Start John AI
+   by hand with `john run` and report what you saw.
+
+Autostart is for Windows only. On Linux use a systemd user service, and on macOS a launchd agent,
+that runs `john run`; or keep `john run` open in a terminal. `john service` refuses on those systems and
+says so.
+
 ## 8. What works today, and what does not yet
 
 - Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to
@@ -586,7 +649,8 @@ The local model runs on this machine through Ollama on `127.0.0.1`. No hosted mo
 ## 11. Stop, back up, forget
 
 - **Stop**: Ctrl-C in the `pa run` window. In-flight work gets about ten seconds, then the lock is
-  released.
+  released. If you turned on autostart (section 7.2), `john service uninstall` stops it from
+  starting again at the next sign-in.
 - **Back up** (a snapshot also happens daily while `pa run` is running):
 
   ```powershell

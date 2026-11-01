@@ -63,6 +63,7 @@ from pa.cli.main import (
 )
 from pa.cli.pairing import pairing_approve, pairing_list
 from pa.cli.render import Marker, Ui
+from pa.cli.service import ServiceContext, run_service
 from pa.cli.session import (
     SessionServices,
     default_history_path,
@@ -104,6 +105,7 @@ from pa.ops.onboard import (
     default_run,
     first_run_gate,
     flow_line,
+    not_set_up,
     numbered_sections,
     onboarding_status,
     stdin_is_terminal,
@@ -112,6 +114,7 @@ from pa.ops.onboarding import find_owner_entity
 from pa.ops.paths import database_path, default_env_path, env_search_paths
 from pa.ops.run_status import lock_is_held, read_run_status, read_run_view
 from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.ops.service import ServiceHost
 from pa.ops.storage import StorageGuard
 
 if TYPE_CHECKING:  # annotations only: these modules pull in the model libraries
@@ -221,6 +224,7 @@ class ProgramSeams:
     history: bool = True
     sleep: Callable[[float], None] | None = None
     follow_rounds: int | None = None
+    service: ServiceHost | None = None  # the Task Scheduler seam of `john service` (D11.3c)
 
 
 # --- the parser --------------------------------------------------------------------------------
@@ -231,6 +235,7 @@ _FLAG_VERBS = (
     "logs",
     "onboard",
     "pairing",
+    "service",
     "tasks",
     "why",
     "inbox",
@@ -296,6 +301,23 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     )
     logs.add_argument("--lines", type=int, default=20, help="entries to show (1 to 200)")
     logs.add_argument("--follow", action="store_true", help="keep watching for new entries")
+
+    service = commands.add_parser(
+        "service",
+        help="start John AI when you sign in to Windows",
+        description="One per-user Scheduled Task named John AI that runs `john run` at your "
+        "sign-in. It runs only while you are signed in and never as administrator or SYSTEM, "
+        "and never stores a password. Windows only.",
+    )
+    service_commands = service.add_subparsers(dest="service_command", required=True)
+    service_commands.add_parser("install", help="create the task, or update it if it exists")
+    service_commands.add_parser("status", help="is it installed, enabled, running; how did it end")
+    uninstall = service_commands.add_parser(
+        "uninstall", help="remove the John AI task (asks first)"
+    )
+    uninstall.add_argument("--yes", action="store_true", help="skip the question")
+    for sub in service_commands.choices.values():
+        add_global_flags(sub, suppress=True)
 
     pairing = commands.add_parser("pairing", help="approve the Telegram account that asked")
     pairing_commands = pairing.add_subparsers(dest="pairing_command", required=True)
@@ -546,7 +568,7 @@ def run_program_command(
     command: str | None = args.command
     if command is None and prog == "john":
         name = "session"
-    elif command in {"status", "doctor", "logs", "pairing", *_LINE_VERBS}:
+    elif command in {"status", "doctor", "logs", "pairing", "service", *_LINE_VERBS}:
         name = str(command)
     else:
         return None
@@ -569,6 +591,8 @@ def _dispatch(
         return _logs(args, settings, ui, seams)
     if name == "pairing":
         return _pairing(args, settings, ui, seams, read)
+    if name == "service":
+        return _service(args, settings, ui, seams, read)
     world = open_world(args, settings, ui, seams)
     if world is None:
         return 0 if name == "session" else 1
@@ -695,6 +719,7 @@ def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: Program
             guard=seams.guard,
             transport=seams.ollama_transport,
             secrets=_secrets(seams),
+            service=seams.service,
         )
     return run_doctor(
         ui,
@@ -742,6 +767,43 @@ def _logs(args: argparse.Namespace, settings: Settings, ui: Ui, seams: ProgramSe
             rounds=seams.follow_rounds,
         )
     return run_logs(ui, fetch(), lines=lines, as_json=bool(args.json), out=_writer(seams))
+
+
+# --- service (Windows autostart) -----------------------------------------------------------------
+
+
+def _service(
+    args: argparse.Namespace,
+    settings: Settings,
+    ui: Ui,
+    seams: ProgramSeams,
+    read: Callable[[str], str],
+) -> int:
+    """`john service install|status|uninstall`. An admin verb of the shell: the router, the
+    session and Telegram do not know it, so it is not in `OWNER_COMMAND_VERBS` and the parity test
+    never asks for a chat twin."""
+    db = database_path(settings)
+
+    def running() -> bool:
+        return db.is_file() and lock_is_held(db)
+
+    command = str(args.service_command)
+    return run_service(
+        command,
+        ui,
+        ServiceContext(
+            host=seams.service or ServiceHost(),
+            data_dir=str(settings.data_dir),
+            # Only an install needs the answer, and the check reads the database.
+            set_up=command != "install" or not not_set_up(settings),
+            running=running,
+            read=read,
+            tty=_stdin_tty(seams),
+            out=_writer(seams),
+            as_json=bool(getattr(args, "json", False)),
+            yes=bool(getattr(args, "yes", False)),
+        ),
+    )
 
 
 # --- pairing -----------------------------------------------------------------------------------
@@ -868,7 +930,11 @@ def run_onboard_command(
     ui = _ui(args, seams, prog)
     tty = _stdin_tty(seams)
     onboard_seams = seams.onboard or OnboardSeams(
-        secrets=seams.secrets, guard=seams.guard, clock=seams.clock, env_path=_env_path(seams)
+        secrets=seams.secrets,
+        guard=seams.guard,
+        clock=seams.clock,
+        env_path=_env_path(seams),
+        service=seams.service,
     )
     section: str | None = getattr(args, "section", None)
     flow: str | None = getattr(args, "flow", None)

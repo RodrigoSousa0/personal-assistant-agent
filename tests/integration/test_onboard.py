@@ -1141,6 +1141,7 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "model",
         "google",
         "skills",
+        "autostart",
         "whatsapp",
         "next",
     )

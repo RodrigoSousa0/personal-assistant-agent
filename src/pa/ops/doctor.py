@@ -31,6 +31,7 @@ from pa.core.results import PaError
 from pa.ops.config import Settings
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
 from pa.ops.secrets import SecretStore
+from pa.ops.service import ServiceError, ServiceHost, read_status
 from pa.ops.storage import AdmissionCheckName, StorageGuard, find_repo_root
 
 LOAD_TIMEOUT_S = 180.0
@@ -232,6 +233,27 @@ def check_calendar_changes(secrets: SecretStore) -> Check:
     return Check("calendar changes", Status.WARN, "needs consent")
 
 
+def check_autostart(host: ServiceHost | None = None) -> Check | None:
+    """Is John AI set to start when you sign in (D11.3c)? Windows only: elsewhere there is nothing
+    to check, so there is no row. Not installed is a choice, not a problem, so it is a skip (never
+    a warning); only an installed task that cannot work is a warning. One read-only
+    `schtasks /Query`, no account name and no path in the detail."""
+    host = host or ServiceHost()
+    if not host.supported:
+        return None
+    try:
+        status = read_status(host)
+    except ServiceError:
+        return Check("autostart", Status.SKIP, "could not be read")
+    if not status.installed:
+        return Check("autostart", Status.SKIP, "not installed")
+    if status.enabled is False:
+        return Check("autostart", Status.WARN, "installed, but turned off")
+    if status.target_exists is False:
+        return Check("autostart", Status.WARN, "installed, but the program it starts is missing")
+    return Check("autostart", Status.OK, "installed")
+
+
 def check_mode(settings: Settings) -> Check:
     if settings.mode is RuntimeMode.FIXTURE:
         return Check(
@@ -408,6 +430,7 @@ def run_checks(
     db_path: Path | None = None,
     fix: bool = False,
     secrets: SecretStore | None = None,
+    service: ServiceHost | None = None,
 ) -> list[Check]:
     root = repo_root or find_repo_root()
     checks = [
@@ -429,6 +452,9 @@ def run_checks(
         checks.extend(check_fts(db_path, fix=fix))
     if secrets is not None:
         checks.append(check_calendar_changes(secrets))
+    autostart = check_autostart(service)
+    if autostart is not None:
+        checks.append(autostart)
     host = check_ollama_host(settings)
     checks.append(host)
     if host.status is Status.FAIL:
@@ -475,6 +501,7 @@ _FIXES: dict[str, str] = {
         "Run `john google consent` and allow calendar changes. Until then John AI can still read "
         "your calendar."
     ),
+    "autostart": "`john service install` sets it up again.",
     "ollama host": "Set PA_OLLAMA_URL to a local address such as http://127.0.0.1:11434.",
     "ollama server": "Start the Ollama app.",
     "agent model": "`ollama pull " + BASE_MODEL + "`\n" + _CREATE,

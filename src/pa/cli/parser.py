@@ -53,6 +53,7 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("doctor", "", "Check this computer"),
     ("logs", "", "Recent activity: what ran and what changed"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
+    ("service", "<action>", "Windows autostart: install, status, uninstall"),
 )
 # Session-only lines: they have no shell verb.
 SESSION_ONLY = frozenset({"clear", "quit"})
@@ -127,6 +128,10 @@ _MISSING: dict[tuple[str, str], tuple[str, str]] = {
     ("resume", "source"): ("a source", "gmail, calendar, or a connection ID."),
     ("forget", "what"): ("what to forget", "Say `john forget chat`."),
     ("pairing", "pairing_command"): ("list or approve", "john pairing list shows who asked."),
+    ("service", "service_command"): (
+        "install, status or uninstall",
+        "john service status shows where it stands.",
+    ),
 }
 _INVALID_CHOICE = re.compile(r"invalid choice: '([^']*)'")
 _REQUIRED = re.compile(r"the following arguments are required: (.+)")

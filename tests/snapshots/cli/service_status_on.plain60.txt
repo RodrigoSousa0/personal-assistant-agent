@@ -1,0 +1,13 @@
+John AI autostart · Windows sign-in
+
+✓ Autostart is on. John AI starts when you sign in.
+
+  ✓ Task        installed
+  ✓ Enabled     yes
+  ✓ Program     found
+  ✓ Running     yes
+  ✓ Last start  ended normally
+  ✓ Next start  when you next sign in
+
+See what it does: john logs. Remove it: john service
+uninstall.
