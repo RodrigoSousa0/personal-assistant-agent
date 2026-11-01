@@ -1,7 +1,6 @@
 """The owner's registered web sites (D5.7, AD-26): the only list of hosts John may read.
 
-Storage is two tables from migration 027 (`web_sites`, `web_site_pages`; the draft is
-`tests/integration/sql/027_web_sites.sql` until the integration owner lands it). The registry never
+Storage is two tables from migration 028 (`web_sites`, `web_site_pages`). The registry never
 contacts a site and never reads page text; it records what the owner approved and what was last
 seen, and it erases by identity: a site's chunks and a page's chunks go in the same transaction as
 their row, with the SQL triggers of the migration as a backstop.

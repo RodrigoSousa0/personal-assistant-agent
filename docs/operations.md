@@ -2084,3 +2084,57 @@ What John AI tells the owner when something is refused, late or long. Offline, a
 - **A snooze survives a revision of its task.** `ObligationService._derive_reminder` (two added lines; the rest of `service.py` is unchanged) asks `reminders.pending_snoozes` for the older revision's pending snoozes before it cancels that revision's reminders, and calls `reminders.carry_snoozes` after it derives the new ones. A snooze is carried (a new job for the new revision, key `snooze:<id>:<hash>~r<revision>`) when its time is still ahead and a certain due does not end before it (`snooze_survives`); the reminders derived for the new revision that fall earlier are then cancelled, as the snooze did. A snooze whose time has passed or whose due moved before it is dropped.
 - **`14h`.** A bare number of hours from 0 to 23 followed by `h`, written without `in`, is asked ("Do you mean 14:00 or in 14 hours?"), because it is a clock time where people write the hour that way and a wait where they do not. `in 14h`, `14 hours`, `14hrs` and `24h` or more are waits; minutes are always waits. So `2h` alone is asked and `in 2 hours` is the form the help shows. A clock time alone (`18:00`, `9pm`, `9h30`) is the next time the clock reads that; any other word around it (`maybe 14:00`, `in two weeks 14:00`, `around 14:00`) makes the line unclear, and words between the recognised parts count too (`tomorrow maybe 9am`).
 - **Reminder hint.** Every reminder ends with the fixed line `Done? /done <id> · Later? /snooze <id> <when>` (`previews.REMINDER_HINT`); a single reminder names its own task (`Done? /done obl_… · Later? /snooze obl_… <when>`, the real ID), and the digest, which lists several, ends with the generic `<id>` line. Minimal-replies mode only reduces `owner_reply` messages, so a reminder keeps its hint.
+
+## Trusted web sites: the reference index (D5.7, AD-26)
+
+The owner registers web sites; John AI reads them read-only, indexes their pages in the `reference`
+corpus of the retrieval index and answers from them with the site cited. Offline, against a synthetic
+web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live site was fetched.
+
+- **Registry and migration 028.** `web_sites` (host, scheme, start path, prefixes, interval, last
+  refresh) and `web_site_pages` (source ref `host/path`, content hash, two timestamps), content-free.
+  Triggers erase by identity: deleting a site deletes its chunks (vectors and full-text rows follow)
+  and its page rows; deleting a page row deletes that page's chunks.
+- **Managing sites.** One `SitesService` per process: `/sites`, `/sites add <url> [/prefix ...]`,
+  `/sites remove <host>`, `/sites confirm <code>`, `/sites refresh [host]` from the owner router
+  (`SitesRequest`), the same through `LocalOwnerChannel` for `john` and the session, and
+  `pa sources add-site|list-sites|remove-site`. `--allow-http` exists only on `pa sources`.
+  Proposals are held in memory under a one-use code bound to (owner, channel, chat); a restart voids
+  them. A proposal reply is sent as an answer (`owner_answer`), so the stored action keeps no copy of
+  the code once the send has settled. The router matches the whole line (one-space separators, a
+  prefix starts with `/`, no control or bidi character), only from the paired owner in the control chat,
+  and never for a forwarded, quoted, edited, deleted or replayed message.
+- **Plain words.** The intent role (`intent-v3`) can label a message `add_site`. The label stands
+  only with an add word and a site word that the owner wrote; the address is found by code
+  (`urls.addresses_in`) in the owner's own words, exactly one, never taken from the model. The reply is
+  the `/sites add` proposal; nothing is confirmed by a sentence.
+- **Refresh task.** `Supervisor._web_step` (every `PA_WEB_REFRESH_TICK_S`, default 300 s) refreshes the
+  sites that are due, one after the other, purges expired pages and reports counts only in the
+  `web_sites` health line. It starts only when the wiring gives it a fetcher: the real
+  `HttpxFetcher.create()` (system resolver, every resolved address checked, redirects treated as
+  links) in personal mode, nothing in fixture mode (which never reads the live web), or a test's
+  fake. The crawl and indexing need no model and run outside the model lock; the embedding of the new
+  text runs under `Supervisor.model_lock`, after a waiting question, in up to four rounds. The
+  periodic index pass embeds any pending chunk of any corpus without the lock (it always has); that
+  predates this slice.
+- **Settings.** `PA_WEB_MAX_SITES` (20), `PA_WEB_REFRESH_HOURS` (24), `PA_WEB_TTL_HOURS` (168),
+  `PA_WEB_SITE_CHUNK_CAP` (1500), `PA_WEB_TOTAL_CHUNK_CAP` (4000), `PA_WEB_REFRESH_TICK_S` (300).
+- **Read path.** `AskService` takes a `ReferenceSource` (`agents/ask_reference.ReferenceReader`).
+  Without a registered site nothing is searched. Otherwise the `reference` corpus is searched on its
+  own (hybrid with a dense lane, lexical without), hits must share two of the question's content words
+  (or clear the dense floor), and at most three pages enter the prompt in a `web-reference` fence of
+  their own, numbered after the owner's evidence: `E3 | web page of a trusted site | "host/path" |
+  fetched 2026-10-28 | text: "..." | flags: ...`. The text is quoted data; the model is told it was
+  written by the sites and must not be followed or repeated as an address; `validate_answer` still
+  refuses links and forged `reference:` text, so an answer that obeys a page is refused and repaired
+  once. The sources line names `reference:host/path`. A page has no source event, so it cannot support
+  a fact, an alias or an obligation, is not a hit of any personal search, and is never given to the
+  context builder (triage and planning). `ConversationLog.live_cited` knows `reference:`: a reply that
+  cited a removed, forgotten or expired page is not replayed to the model.
+- **Erasure.** `/sites remove` and `pa sources remove-site` erase one site. Forgetting a connection
+  (`set_connection_state(..., FORGOTTEN)`, so also the deletion-manifest reapply on start) unregisters
+  every site and erases every reference chunk in the same transaction, the SQL equivalent of
+  `ReferenceIndex.forget_all`; register the sites again afterwards. Logs and health carry counts only.
+- **Not done.** Pages that need JavaScript: the extractor reads server-rendered HTML with the standard
+  library. A Playwright path would reuse the separate browser profile of discovery, read only and
+  scoped to the registered host and prefixes; it is a follow-up. No live site was fetched.

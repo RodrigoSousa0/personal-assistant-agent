@@ -133,15 +133,16 @@ class SitesAction(StrEnum):
 
 # `/sites` and its four verbs (D5.7). Every argument is one space-free token, so a URL, a host or a
 # path prefix can neither carry a second command nor split across lines, and the whole line is
-# matched. A prefix is at most 200 characters, a URL 2,048, a host 253, as the service's own
-# limits say; what a token means (scheme, host, port, address range) is the service's to judge.
+# matched. A prefix starts with a slash (so an option such as `--allow-http` is not one) and is at
+# most 200 characters, a URL 2,048, a host 253, as the service's own limits say; what a token
+# means (scheme, host, port, address range) is the service's to judge.
 # The confirmation code is eight letters or digits, with an optional hyphen or space in the middle
 # as it is shown (`ABCD-EFGH`).
 _SITES_GRAMMAR: tuple[tuple[SitesAction, re.Pattern[str]], ...] = (
     (SitesAction.LIST, re.compile(r"/sites")),
     (
         SitesAction.ADD,
-        re.compile(r"/sites add (?P<url>\S{1,2048})(?P<prefixes>(?: \S{1,200}){0,7})"),
+        re.compile(r"/sites add (?P<url>\S{1,2048})(?P<prefixes>(?: /\S{0,199}){0,7})"),
     ),
     (SitesAction.REMOVE, re.compile(r"/sites remove (?P<host>\S{1,253})")),
     (

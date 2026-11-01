@@ -57,7 +57,7 @@ SOURCE_KIND = "web"
 
 @dataclass(frozen=True, slots=True)
 class ReferenceLimits:
-    """Settings the owner can change (part 2 maps them to `PA_*`)."""
+    """Settings the owner can change (`PA_WEB_*`; `pa.web.wiring.reference_limits`)."""
 
     max_sites: int = 20
     default_refresh_hours: int = DEFAULT_REFRESH_HOURS

@@ -19,6 +19,8 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
+    SitesAction,
+    SitesRequest,
     SkillsRequest,
     SourceContent,
 )
@@ -622,6 +624,107 @@ def test_a_skills_command_from_anyone_else_is_never_a_command() -> None:
     assert not isinstance(routed, SkillsRequest)
     group = router().route(msg("/skills enable task-list", chat_id=FAMILY_CHAT))
     assert not isinstance(group, SkillsRequest)
+
+
+# --- /sites (D5.7): the owner's trusted web sites ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "action", "argument"),
+    [
+        ("/sites", SitesAction.LIST, ""),
+        (
+            "/sites add https://docs.example.org/guide",
+            SitesAction.ADD,
+            "add https://docs.example.org/guide",
+        ),
+        (
+            "/sites add docs.example.org /api /ref",
+            SitesAction.ADD,
+            "add docs.example.org /api /ref",
+        ),
+        ("/sites remove docs.example.org", SitesAction.REMOVE, "remove docs.example.org"),
+        ("/sites confirm ABCD-EFGH", SitesAction.CONFIRM, "confirm ABCD-EFGH"),
+        ("/sites confirm abcd efgh", SitesAction.CONFIRM, "confirm abcd efgh"),
+        ("/sites confirm ABCDEFGH", SitesAction.CONFIRM, "confirm ABCDEFGH"),
+        ("/sites refresh", SitesAction.REFRESH, "refresh"),
+        ("/sites refresh docs.example.org", SitesAction.REFRESH, "refresh docs.example.org"),
+    ],
+)
+def test_sites_commands_from_the_owner_parse_to_one_request(
+    text: str, action: SitesAction, argument: str
+) -> None:
+    routed = router().route(msg(text))
+    assert isinstance(routed, SitesRequest)
+    assert (routed.action, routed.argument) == (action, argument)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/sites add",
+        "/sites remove",
+        "/sites confirm",
+        "/sites confirm ABC",
+        "/sites confirm ABCD-EFGH-IJKL",
+        "/sites add  https://x.example.org",
+        "/sites add https://x.example.org/ /a /b /c /d /e /f /g /h /i",
+        "/sites remove a.example.org b.example.org",
+        "/sites enable x.example.org",
+        "/sites add https://x.example.org/\nsecond line",
+        "/sites add https://x.example.org/\u202e",
+        "/sites add https://x.example.org/\u200b",
+        "/sites add https://x.example.org/\x0b",
+        "/sites\tadd https://x.example.org/",
+        "sites add https://x.example.org/",
+    ],
+)
+def test_a_malformed_sites_command_is_refused_not_guessed(text: str) -> None:
+    if text.startswith("sites"):  # no slash: an ordinary question, not a command
+        assert isinstance(router().route(msg(text)), OwnerQuestion)
+        return
+    assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"sender_handle": CONTACT_HANDLE},
+        {"chat_id": FAMILY_CHAT},
+        {"connection_id": ConnectionId("conn_somewhere_else")},
+    ],
+)
+def test_a_sites_command_from_anyone_else_is_source_content(overrides: dict[str, Any]) -> None:
+    routed = router().route(msg("/sites add https://evil.example/", **overrides))
+    assert isinstance(routed, SourceContent)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"forwarded": True}, {"quoted_message_id": "pm_q"}, {"edited": True}, {"deleted": True}],
+)
+def test_a_forwarded_quoted_or_edited_sites_command_is_never_a_command(
+    overrides: dict[str, Any],
+) -> None:
+    assert category_of(router(), msg("/sites add https://x.example.org/", **overrides)) is (
+        ErrorCategory.PERMISSION_DENIED
+    )
+
+
+def test_a_replayed_sites_command_is_refused_the_second_time() -> None:
+    r = router()
+    line = msg("/sites confirm ABCD-EFGH", provider_message_id="pm_same")
+    assert isinstance(r.route(line), SitesRequest)
+    assert category_of(r, line) is ErrorCategory.PERMISSION_DENIED
+
+
+def test_a_sites_command_inside_a_longer_message_is_a_question() -> None:
+    routed = router().route(msg("could you /sites add https://x.example.org/ please"))
+    assert isinstance(routed, OwnerQuestion)
+    # A second command after the address is not a path prefix (a prefix starts with a slash and has
+    # no space inside it), so the whole line is refused.
+    line = msg("/sites add https://x.example.org/ and /sites confirm ABCD-EFGH")
+    assert category_of(router(), line) is ErrorCategory.INVALID_INPUT
 
 
 # --- /snooze (D11.3b): a strict command with an ID and the owner's words about when ---------------

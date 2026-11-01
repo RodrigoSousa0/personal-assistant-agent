@@ -20,7 +20,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -397,13 +397,13 @@ class Session:
         ui = self._ui
         words = argument.lower().split()
         line = f"/sites {argument}".strip()
-        if not words or words[0] not in {"add", "remove"}:
-            self._send("sites", line, "")
-            return
         result = self._s.channel.run(line)
-        screens.draw_reply(ui, voice.reword_reply("sites", result.text, category=result.category))
+        self._draw_sites(result)
+        self._cache.at = -1.0
         if result.refused:
             self.failed = True
+            return
+        if not words or words[0] not in {"add", "remove"}:
             return
         if result.confirm_code is None:  # the line was incomplete: the guidance was the answer
             return
@@ -416,7 +416,21 @@ class Session:
         if not self._confirm(question, default=False):
             ui.note(Marker.SKIPPED, "Nothing was changed.")
             return
-        self._send("sites", f"/sites confirm {result.confirm_code}", "")
+        confirmed = self._s.channel.run(f"/sites confirm {result.confirm_code}")
+        self._draw_sites(confirmed)
+        self.failed = self.failed or confirmed.refused
+        self._cache.at = -1.0
+
+    def _draw_sites(self, result: LocalResult) -> None:
+        """A `/sites` reply: the first line as the verdict, the others (the proposal's details,
+        the list's rows) one per line under it, so a list does not run into one paragraph."""
+        reply = voice.reword_reply("sites", result.text, category=result.category)
+        head, *rest = reply.text.split("\n")
+        screens.draw_reply(self._ui, replace(reply, text=head, fix=None if rest else reply.fix))
+        for line in rest:
+            self._ui.line(line, indent=2)
+        if rest and reply.fix:
+            self._ui.fix(self._ui.fix_copy(reply.fix), indent=2)
 
     # --- reads --------------------------------------------------------------------------------
 

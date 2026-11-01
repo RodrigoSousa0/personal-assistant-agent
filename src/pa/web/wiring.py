@@ -15,7 +15,10 @@ fetches or embeds anything: it only needs the registry and the service.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+
+import anyio
 
 from pa.core.clock import Clock
 from pa.db.store import Store
@@ -63,6 +66,7 @@ def build_web_services(
     fetcher: Fetcher,
     *,
     sites: SitesService | None = None,
+    sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
 ) -> WebServices:
     """Everything the refresh task needs, over `fetcher` (the production `HttpxFetcher`, or a
     fake in a test). `sites` is the process's shared service when it has one already. The crawl
@@ -71,7 +75,7 @@ def build_web_services(
     limits = reference_limits(settings)
     registry = SiteRegistry(store)
     chunks = ChunkIndex(store)  # no dense lane: the supervisor embeds under the model lock
-    crawler = SiteCrawler(fetcher, limits=CrawlLimits(), clock=clock)
+    crawler = SiteCrawler(fetcher, limits=CrawlLimits(), clock=clock, sleep=sleep)
     return WebServices(
         sites=sites if sites is not None else SitesService(registry, clock, limits=limits),
         registry=registry,
