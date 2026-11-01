@@ -14,6 +14,11 @@ A chat skill teaches the model how to fill the slots of one tool. The tools are 
   switched on by `ChatSkills.enable`, which is the owner's `/skills enable <name>`. A newer shipped
   version is never switched on for them: they run `/skills enable <name>` again.
 
+Scope (AD-30): these shipped `chat-tools` skills stay in the `procedure` scope. They are versioned
+manifests in `skill_versions` with a catalog pointer, and the effect ones name a capability, which
+a `chat`-scope skill (a model-writable, text-only SKILL.md, `SkillRegistry.write_chat_skill`) can
+never do. Nothing in this module touches the chat scope.
+
 `/skills`, `/skills enable <name>` and `/skills disable <name>` are the same command in the
 Telegram chat and in the John AI CLI; `ChatSkillCommands.handle` is the one implementation.
 """

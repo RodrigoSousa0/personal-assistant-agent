@@ -17,6 +17,14 @@ The same code serves two places:
 
 Only hashes leave the custodian root: a freeze file holds no case text, no gold and no ID of a
 hidden case beyond the family and case identifiers the manifests already expose.
+
+A second record, the system-under-test freeze (`SutFreeze`, AD-30 section 8), freezes the other
+half of a run: the five evaluation roles' prompt texts (triage, specialist, orchestrator,
+labeller, skill author), the schemas of the tools they may call, the retrieval configuration, the
+model name and digest, and the action-policy revision. `require_sut_freeze` refuses a run whose
+live values differ from it. The chat agent is deliberately not in it: it has its own product
+evaluation, and a test (`tests/policy/test_evaluation_boundary.py`) keeps every chat module out of
+`pa.evaluation`, so the frozen conditions cannot start depending on it.
 """
 
 from __future__ import annotations
@@ -29,12 +37,12 @@ import tempfile
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictBool, StrictInt, ValidationError, model_validator
 
 from pa.connectors.fixture_chat import load_fixture
-from pa.core.canonical import payload_hash
+from pa.core.canonical import content_hash, payload_hash
 from pa.core.models import Sha256
 from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.gold import (
@@ -345,6 +353,174 @@ def verify_freeze(material: SplitMaterial, frozen: SplitFreeze) -> tuple[str, ..
     return tuple(problems)
 
 
+# --- The system under test ----------------------------------------------------------------------
+
+SUT_FREEZE_FILE = "sut_freeze.json"
+SUT_FREEZE_SCHEMA = 1
+# The roles the evaluated conditions (B0 to B3, C0) run. Exactly these: a chat role in the record
+# would tie the frozen conditions to a product that changes weekly.
+EVALUATION_ROLES = ("triage", "specialist", "orchestrator", "labeller", "skill_author")
+RetrievalValue = str | StrictInt | StrictBool | None
+
+
+def prompt_text_hash(text: str) -> str:
+    """Hash of a role's prompt text exactly as shipped: no trimming, no normalisation, so any edit
+    (a word, a space, a line ending) changes it."""
+    return content_hash(text)
+
+
+def tool_schema_hash(schema: object) -> str:
+    """Hash of one tool's JSON schema in canonical form (key order does not matter)."""
+    return _hash_or_fail("a tool schema", schema)
+
+
+class SutFreeze(EvalModel):
+    """Everything about the system under test that a run must not change silently."""
+
+    schema_version: Annotated[int, Field(ge=1)] = SUT_FREEZE_SCHEMA
+    policy_revision: Annotated[int, Field(ge=1)]
+    model_name: Annotated[str, Field(min_length=1, max_length=128)]
+    # The model's digest, filled on the laptop where the model runs. None means "not recorded
+    # yet"; `require_sut_freeze` refuses a real run against a record that has none.
+    model_digest: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    prompt_hashes: dict[Identifier, Sha256]
+    tool_schema_hashes: dict[Identifier, Sha256]
+    retrieval: dict[Identifier, RetrievalValue]
+    content_hash: Sha256
+
+    @model_validator(mode="after")
+    def _evaluation_roles_only(self) -> Self:
+        if set(self.prompt_hashes) != set(EVALUATION_ROLES):
+            raise ValueError(f"prompt hashes are for exactly {', '.join(EVALUATION_ROLES)}")
+        return self
+
+
+def _seal_sut(record: Mapping[str, Any]) -> str:
+    body = {k: v for k, v in record.items() if k != "content_hash"}
+    return _hash_or_fail("the system-under-test record", body)
+
+
+def build_sut_freeze(
+    *,
+    prompts: Mapping[str, str],
+    tool_schemas: Mapping[str, object],
+    retrieval: Mapping[str, RetrievalValue],
+    model_name: str,
+    policy_revision: int,
+    model_digest: str | None = None,
+) -> SutFreeze:
+    """Hash the live (or about-to-be-frozen) system under test into a record.
+
+    `prompts` maps each of the five evaluation roles to its prompt text; a missing or extra role
+    is refused. `tool_schemas` maps a tool name to its JSON schema. `retrieval` holds the
+    retrieval configuration as strings, integers and booleans (a float has no canonical form: write
+    it as text). The same function builds the frozen record and the live one, so the two can only
+    differ because the system did."""
+    if set(prompts) != set(EVALUATION_ROLES):
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"prompts are needed for exactly these roles: {', '.join(EVALUATION_ROLES)}",
+        )
+    fields: dict[str, Any] = {
+        "schema_version": SUT_FREEZE_SCHEMA,
+        "policy_revision": policy_revision,
+        "model_name": model_name,
+        "model_digest": model_digest,
+        "prompt_hashes": {role: prompt_text_hash(text) for role, text in prompts.items()},
+        "tool_schema_hashes": {
+            name: tool_schema_hash(schema) for name, schema in tool_schemas.items()
+        },
+        "retrieval": dict(retrieval),
+    }
+    try:
+        return SutFreeze(**fields, content_hash=_seal_sut(fields))
+    except ValidationError as exc:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"system-under-test record: {describe_validation_error(exc)}",
+        ) from exc
+
+
+def sut_problems(
+    frozen: SutFreeze, live: SutFreeze, *, require_model_digest: bool = True
+) -> tuple[str, ...]:
+    """Why a run with `live` may not go ahead against `frozen`; empty means they agree.
+
+    Names what differs (a role, a tool, a setting), never the text behind it."""
+    problems: list[str] = []
+    if _seal_sut(frozen.model_dump(mode="python")) != frozen.content_hash:
+        problems.append("the system-under-test file was edited: its own hash does not match")
+    if frozen.schema_version != live.schema_version:
+        problems.append("the system-under-test record has another schema version")
+    for role in EVALUATION_ROLES:
+        if frozen.prompt_hashes.get(role) != live.prompt_hashes.get(role):
+            problems.append(f"the prompt of the {role} role changed since the freeze")
+    problems.extend(_diff("tool schema", frozen.tool_schema_hashes, live.tool_schema_hashes))
+    problems.extend(_diff("retrieval setting", frozen.retrieval, live.retrieval))
+    if frozen.model_name != live.model_name:
+        problems.append("the model name changed since the freeze")
+    if require_model_digest and frozen.model_digest is None:
+        problems.append("the model digest is not recorded in the freeze (fill it on the laptop)")
+    elif frozen.model_digest is not None and frozen.model_digest != live.model_digest:
+        problems.append("the model digest changed since the freeze")
+    if frozen.policy_revision != live.policy_revision:
+        problems.append(
+            f"the action policy revision is {live.policy_revision}, "
+            f"frozen at {frozen.policy_revision}"
+        )
+    return tuple(problems)
+
+
+def _diff(what: str, frozen: Mapping[str, object], live: Mapping[str, object]) -> list[str]:
+    found = [
+        f"the {what} {name!r} is not in the freeze" for name in sorted(set(live) - set(frozen))
+    ]
+    found += [
+        f"the {what} {name!r} is frozen but missing now" for name in sorted(set(frozen) - set(live))
+    ]
+    found += [
+        f"the {what} {name!r} changed since the freeze"
+        for name in sorted(set(frozen) & set(live))
+        if frozen[name] != live[name]
+    ]
+    return found
+
+
+def require_sut_freeze(
+    frozen: SutFreeze, live: SutFreeze, *, require_model_digest: bool = True
+) -> None:
+    """Refuse the run (`invalid_input`) unless the live system under test is the frozen one."""
+    problems = sut_problems(frozen, live, require_model_digest=require_model_digest)
+    if problems:
+        shown = "; ".join(problems[:8])
+        more = f" (+{len(problems) - 8} more)" if len(problems) > 8 else ""
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"the system under test is not the frozen one: {shown}{more}",
+        )
+
+
+def sut_freeze_bytes(freeze: SutFreeze) -> bytes:
+    return (
+        json.dumps(freeze.model_dump(mode="json"), indent=2, sort_keys=True, ensure_ascii=False)
+        + "\n"
+    ).encode("utf-8")
+
+
+def read_sut_freeze(path: Path) -> SutFreeze:
+    data = read_json_file(path)
+    try:
+        return SutFreeze.model_validate(data)
+    except ValidationError as exc:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, f"{path.name}: {describe_validation_error(exc)}"
+        ) from exc
+
+
+def write_sut_freeze(path: Path, freeze: SutFreeze) -> None:
+    path.write_bytes(sut_freeze_bytes(freeze))
+
+
 # --- Files -------------------------------------------------------------------------------------
 
 
@@ -459,18 +635,29 @@ def add_freeze_commands(commands: Any) -> None:
 
 __all__ = [
     "DEVELOPMENT_EXPECTATIONS",
+    "EVALUATION_ROLES",
     "FREEZE_FILE",
+    "SUT_FREEZE_FILE",
     "FamilyFreeze",
     "SplitFreeze",
     "SplitMaterial",
+    "SutFreeze",
     "add_freeze_commands",
     "build_freeze",
+    "build_sut_freeze",
     "check_custodian_root",
     "check_output_root",
     "freeze_bytes",
     "load_split",
+    "prompt_text_hash",
     "read_freeze",
+    "read_sut_freeze",
+    "require_sut_freeze",
+    "sut_freeze_bytes",
+    "sut_problems",
+    "tool_schema_hash",
     "validate_material",
     "verify_freeze",
     "write_freeze",
+    "write_sut_freeze",
 ]

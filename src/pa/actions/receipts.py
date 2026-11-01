@@ -3,7 +3,8 @@
 A dispatch outcome says what the adapter reported; a receipt says a check against the provider
 agrees. The verifier named by the capability spec decides which phase the evidence supports:
 an owner notice is only `accepted` (the chat provider took it), a calendar move or create is
-`domain_completed` once a read-back shows the requested event. A receipt never closes an
+`domain_completed` once a read-back shows the requested event, a delete once a read-back
+shows it gone. A receipt never closes an
 obligation; that is a separate, later transition.
 """
 
@@ -12,8 +13,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
-from pa.actions.adapters import AdapterAck, EffectAdapter, ReadbackAdapter
-from pa.actions.calendar_events import parse_create
+from pa.actions.adapters import AdapterAck, EffectAdapter, GoneCheckAdapter, ReadbackAdapter
+from pa.actions.calendar_events import parse_create, parse_delete
 from pa.actions.policy import spec_for
 from pa.core.canonical import payload_hash as hash_payload
 from pa.core.clock import ensure_utc
@@ -87,6 +88,24 @@ def _calendar_readback_created(
     return ReceiptPhase.DOMAIN_COMPLETED
 
 
+def _calendar_readback_deleted(
+    payload: ActionPayload, ack: AdapterAck, adapter: EffectAdapter
+) -> ReceiptPhase:
+    """A delete is done only when reading the event ID back shows it gone: not found (404), gone
+    (410) or `status=cancelled`. An event that is still there, or a read that fails or cannot be
+    told apart from "absent" (an adapter without `is_gone`), is not proof."""
+    if not isinstance(adapter, GoneCheckAdapter):
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "this adapter cannot read the event back")
+    try:
+        request = parse_delete(payload)
+        gone = adapter.is_gone(request.event_key)
+    except Exception as exc:  # any failure to read it back means the delete is unverified
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "the event could not be read back") from exc
+    if gone is not True:
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "the event read back is still on the calendar")
+    return ReceiptPhase.DOMAIN_COMPLETED
+
+
 def _argument_time(payload: ActionPayload, name: str) -> datetime:
     value = payload.arguments.get(name)
     if not isinstance(value, str):
@@ -103,6 +122,7 @@ VERIFIERS: dict[str, _Verifier] = {
     "owner_channel.accepted": _owner_channel_accepted,
     "calendar.readback": _calendar_readback,
     "calendar.readback_created": _calendar_readback_created,
+    "calendar.readback_deleted": _calendar_readback_deleted,
 }
 
 

@@ -27,6 +27,7 @@ def test_there_is_no_payment_or_generic_send_capability() -> None:
         "notify_owner",
         "calendar_move_event",
         "calendar_create_event",
+        "calendar_delete_event",
     }
 
 
@@ -78,8 +79,19 @@ def test_the_calendar_create_needs_approval_and_is_never_retried_blindly() -> No
     assert spec.verifier == "calendar.readback_created"
 
 
-def test_the_policy_revision_moved_with_the_new_capability() -> None:
-    assert POLICY_REVISION == 2
+def test_the_calendar_delete_needs_approval_and_is_never_retried_blindly() -> None:
+    spec = spec_for(CapabilityId.CALENDAR_DELETE_EVENT)
+    assert spec.approval is ApprovalRule.OWNER_APPROVAL
+    assert spec.effect_class is EffectClass.PROVIDER_WRITE
+    assert spec.retry_known_not_sent is False
+    assert spec.target_required is True
+    # The event, the precondition and the two words the owner sees. No attendee, recipient or URL.
+    assert spec.arguments == frozenset({"calendar_id", "event_key", "etag", "title", "start"})
+    assert spec.verifier == "calendar.readback_deleted"
+
+
+def test_the_policy_revision_moved_with_the_delete_capability() -> None:
+    assert POLICY_REVISION == 3
 
 
 def test_the_registry_cannot_be_changed_at_runtime() -> None:

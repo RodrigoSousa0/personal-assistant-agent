@@ -388,7 +388,8 @@ class ConversationLog:
     ) -> Turn | None:
         """Store John's reply to `owner_turn` (clipped to the turn cap); None when that turn
         already has a reply or is not this owner's. `cited` names what the reply was built from
-        (`event:`, `obligation:`, `fact:` references) so `live_cited` can drop it later."""
+        (`event:`, `obligation:`, `fact:`, `note:`, `reference:` references) so `live_cited`
+        can drop it later."""
         if not text.strip() or "\x00" in text:
             raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
         if len(cited) > MAX_CITED or any(not c or len(c) > MAX_CITED_CHARS for c in cited):
@@ -579,7 +580,9 @@ class ConversationLog:
 
     def live_cited(self, ctx: TrustedContext, refs: tuple[str, ...]) -> bool:
         """True while everything a reply was built from still exists. A reply that cited an
-        erased or retracted source is not replayed to the model."""
+        erased or retracted source, or a note that was forgotten or erased, is not replayed to the
+        model. A reference of a kind this code does not know is not evidence of erasure: it counts
+        as live, so a newer writer's reference never wipes a reply on an older reader."""
         with self._store.db.reader() as conn:
             for ref in refs:
                 kind, _, ident = ref.partition(":")
@@ -610,6 +613,11 @@ class ConversationLog:
                         " AND s.target_fact_id = f.fact_id)",
                         (ctx.owner_id, ident),
                     ).fetchone()
+                elif kind == "note":
+                    ok = conn.execute(
+                        "SELECT 1 FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+                        (ctx.owner_id, ident),
+                    ).fetchone()
                 elif kind == "reference":
                     # A page of a trusted web site (D5.7): the reply is replayable while the page
                     # is still indexed and has not expired. Removing the site, a forget or the
@@ -621,7 +629,7 @@ class ConversationLog:
                         (ctx.owner_id, ident, to_text(self._clock.now())),
                     ).fetchone()
                 else:
-                    ok = None
+                    ok = (1,)
                 if ok is None:
                     return False
         return True

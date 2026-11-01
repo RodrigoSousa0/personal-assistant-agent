@@ -11,6 +11,16 @@ report, activate, rollback, disable). Without a `development` policy (paused or 
 and rollback are denied, and `disable` is allowed to an owner channel only because it removes
 behaviour.
 
+Chat scope (AD-30 5.1, migration 029). Skills have two scopes. `procedure` is everything above:
+versioned manifests, a catalog head, episode pins, intake selection. `chat` is a text-only
+SKILL.md the chat agent may write for itself: a name, a one-line "use when" description and a
+body of at most about 800 tokens. A chat skill declares no capability and the validator refuses a
+file that tries to (`permission_denied`); it grants no tool, and the owner's `OwnerConsent` is
+never involved. It lives in its own tables (`chat_skills`, `chat_skill_history`), so it is not in
+`skill_versions`, `skill_pointers`, `skill_catalog_heads` or an episode pin: intake selection,
+`catalog_revision`, `catalog_lines` and `active` cannot see it, and writing one changes none of
+them. The registry API below is the only way to write one; every write is a history row.
+
 Known limitation (follow-up, needs a schema change): an episode that pinned no skill leaves no
 `episode_skill_pins` row, so "pinned once" is remembered for it only inside this process. After a
 restart such an episode would read the catalog again. A pin-marker table or column would fix it.
@@ -19,7 +29,10 @@ restart such an episode would read the catalog again. A pin-marker table or colu
 from __future__ import annotations
 
 import hashlib
+import math
+import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -46,6 +59,7 @@ from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 from pa.skills.context import MAX_BODY_BYTES, MAX_CATALOG_ITEMS, PinnedSkill, SkillContext
+from pa.skills.skillmd import body_problems
 
 MAX_MANIFEST_BYTES = 16_384
 MAX_REPORT_BYTES = 65_536
@@ -58,6 +72,151 @@ _CONSENTING_CHANNELS = frozenset({TrustedChannel.OWNER_CHAT, TrustedChannel.CLI}
 
 
 _CONSENT_SEAL = object()
+
+
+# --- chat scope ----------------------------------------------------------------------------------
+
+
+class SkillScope(StrEnum):
+    PROCEDURE = "procedure"  # the study: versioned, validated, pinned per episode
+    CHAT = "chat"  # text-only, model-writable, never selected at intake
+
+
+MAX_CHAT_SKILL_TOKENS = 800
+MAX_CHAT_SKILL_DESCRIPTION = 200
+MAX_CHAT_SKILLS = 24
+_CHAT_SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
+_FRONTMATTER_LINE = re.compile(r"([^:\s]+):[ \t]*(.*)")
+_CHAT_KEYS = ("name", "description")
+
+
+def estimate_tokens(text: str) -> int:
+    """A conservative token estimate for a chat skill: one token per three UTF-8 bytes, rounded
+    up. It is a cap check, not a meter; the shared meter replaces it when passed in."""
+    return math.ceil(len(text.encode("utf-8")) / 3)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedChatSkill:
+    name: str
+    description: str
+    body: str
+
+
+def parse_chat_skill_md(
+    text: str, *, count_tokens: Callable[[str], int] = estimate_tokens
+) -> ParsedChatSkill:
+    """Read and validate a chat SKILL.md, or raise a typed `PaError`.
+
+    The file is `---`, two single-line keys (`name`, `description`), `---` and a plain-prose body.
+    A key that grants anything (a capability, a tool, a permission) is `permission_denied`: a chat
+    skill has no way to hold one. Any other key, a malformed block, a body with code, HTML, links
+    or control characters, or one over about 800 tokens is `invalid_input`. This reads keys and
+    sizes only; it never judges what the prose says."""
+    if "\r" in text:
+        raise PaError(ErrorCategory.INVALID_INPUT, "use LF line endings in a skill file")
+    lines = text.split("\n")
+    if lines[0] != "---" or "---" not in lines[1:]:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a skill file starts with a --- block")
+    end = lines.index("---", 1)
+    values: dict[str, str] = {}
+    for line in lines[1:end]:
+        match = _FRONTMATTER_LINE.fullmatch(line)
+        if match is None:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "skill keys are single-line key: value pairs"
+            )
+        key, value = match.group(1), match.group(2).strip()
+        folded = key.lower().replace("_", "-")
+        if any(part in folded for part in ("capab", "tool", "permission", "grant", "allow")):
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "a chat skill cannot declare a capability or a tool",
+            )
+        if key not in _CHAT_KEYS:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "a chat skill has a name and a description only"
+            )
+        if key in values:
+            raise PaError(ErrorCategory.INVALID_INPUT, "each skill key appears once")
+        values[key] = value
+    if set(values) != set(_CHAT_KEYS):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a chat skill needs a name and a description")
+    name, description = values["name"], values["description"]
+    if _CHAT_SKILL_NAME.fullmatch(name) is None:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "a skill name is 1-48 lowercase letters, digits or dashes"
+        )
+    if not 1 <= len(description) <= MAX_CHAT_SKILL_DESCRIPTION or body_problems(description):
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"the description is one plain line of at most {MAX_CHAT_SKILL_DESCRIPTION} characters",
+        )
+    body = "\n".join(lines[end + 1 :]).strip()
+    if not body:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a skill needs a body")
+    if body_problems(body):
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "a chat skill is plain text: no code, HTML or links"
+        )
+    if count_tokens(body) > MAX_CHAT_SKILL_TOKENS:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"a chat skill body is at most {MAX_CHAT_SKILL_TOKENS} tokens",
+        )
+    return ParsedChatSkill(name, description, body)
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSkill:
+    name: str
+    description: str
+    body: str
+    version: int
+    content_hash: str
+    turn_id: str
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def scope(self) -> SkillScope:
+        return SkillScope.CHAT
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSkillWrite:
+    skill: ChatSkill
+    created: bool
+    unchanged: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSkillHistoryRow:
+    seq: int
+    name: str
+    op: str
+    version: int
+    before_hash: str | None
+    after_hash: str | None
+    before_description: str | None
+    before_body: str | None
+    after_description: str | None
+    after_body: str | None
+    at: datetime
+    turn_id: str
+
+
+def _chat_skill(row: sqlite3.Row) -> ChatSkill:
+    return ChatSkill(
+        name=row["name"],
+        description=row["description"],
+        body=row["body"],
+        version=row["version"],
+        content_hash=row["content_hash"],
+        turn_id=row["turn_id"],
+        created_at=from_text(row["created_at"]),
+        updated_at=from_text(row["updated_at"]),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,6 +862,208 @@ class SkillRegistry:
             reason=reason,
             recorded_at=stamp,
         )
+
+    # --- chat scope ----------------------------------------------------------------------------
+
+    def write_chat_skill(
+        self,
+        ctx: TrustedContext,
+        skill_md: str,
+        *,
+        turn_id: str,
+        count_tokens: Callable[[str], int] = estimate_tokens,
+    ) -> ChatSkillWrite:
+        """Create a chat skill, or update the one of that name, from a SKILL.md text.
+
+        Owner channel only (the chat agent runs as the owner's turn). The text is validated by
+        `parse_chat_skill_md`: no capability, no tool, plain prose, about 800 tokens at most. A
+        name used by a `procedure` skill is refused, so the two scopes never share a name. The
+        same text again changes nothing. An update is the next version with a history row holding
+        the text before and after. Never touches the procedure catalog."""
+        require_owner_channel(ctx)
+        if not 1 <= len(turn_id) <= 128:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a turn id of 1-128 characters is needed")
+        parsed = parse_chat_skill_md(skill_md, count_tokens=count_tokens)
+        digest = payload_hash(
+            {"name": parsed.name, "description": parsed.description, "body": parsed.body}
+        )
+        stamp = ensure_utc(self.clock.now())
+        with self.store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO owners (owner_id, created_at) VALUES (?, ?)",
+                (ctx.owner_id, to_text(stamp)),
+            )
+            if conn.execute(
+                "SELECT 1 FROM skill_versions WHERE owner_id = ? AND name = ?"
+                " UNION SELECT 1 FROM skill_pointers WHERE owner_id = ? AND name = ?",
+                (ctx.owner_id, parsed.name, ctx.owner_id, parsed.name),
+            ).fetchone():
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "a procedure skill already has that name"
+                )
+            held = conn.execute(
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?",
+                (ctx.owner_id, parsed.name),
+            ).fetchone()
+            if held is not None and held["content_hash"] == digest:
+                return ChatSkillWrite(_chat_skill(held), created=False, unchanged=True)
+            if held is None:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM chat_skills WHERE owner_id = ?", (ctx.owner_id,)
+                ).fetchone()[0]
+                if total >= MAX_CHAT_SKILLS:
+                    raise PaError(
+                        ErrorCategory.BUDGET_EXHAUSTED,
+                        "at most 24 chat skills; remove one first",
+                    )
+                version = 1
+                conn.execute(
+                    "INSERT INTO chat_skills (owner_id, name, description, body, version,"
+                    " content_hash, turn_id, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        ctx.owner_id,
+                        parsed.name,
+                        parsed.description,
+                        parsed.body,
+                        version,
+                        digest,
+                        turn_id,
+                        to_text(stamp),
+                        to_text(stamp),
+                    ),
+                )
+            else:
+                version = held["version"] + 1
+                conn.execute(
+                    "UPDATE chat_skills SET description = ?, body = ?, version = ?,"
+                    " content_hash = ?, turn_id = ?, updated_at = ?"
+                    " WHERE owner_id = ? AND name = ?",
+                    (
+                        parsed.description,
+                        parsed.body,
+                        version,
+                        digest,
+                        turn_id,
+                        to_text(stamp),
+                        ctx.owner_id,
+                        parsed.name,
+                    ),
+                )
+            conn.execute(
+                "INSERT INTO chat_skill_history (owner_id, name, op, version, before_hash,"
+                " after_hash, before_description, before_body, after_description, after_body,"
+                " at, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    parsed.name,
+                    "create" if held is None else "update",
+                    version,
+                    None if held is None else held["content_hash"],
+                    digest,
+                    None if held is None else held["description"],
+                    None if held is None else held["body"],
+                    parsed.description,
+                    parsed.body,
+                    to_text(stamp),
+                    turn_id,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?",
+                (ctx.owner_id, parsed.name),
+            ).fetchone()
+        return ChatSkillWrite(_chat_skill(row), created=held is None)
+
+    def remove_chat_skill(self, ctx: TrustedContext, name: str, *, turn_id: str) -> ChatSkill:
+        """Remove a chat skill on the owner's say-so. The history keeps the text it had."""
+        require_owner_channel(ctx)
+        stamp = ensure_utc(self.clock.now())
+        with self.store.writer.transaction() as conn:
+            held = conn.execute(
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+            ).fetchone()
+            if held is None:
+                raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
+            conn.execute(
+                "DELETE FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+            )
+            conn.execute(
+                "INSERT INTO chat_skill_history (owner_id, name, op, version, before_hash,"
+                " before_description, before_body, at, turn_id)"
+                " VALUES (?, ?, 'remove', ?, ?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    name,
+                    held["version"],
+                    held["content_hash"],
+                    held["description"],
+                    held["body"],
+                    to_text(stamp),
+                    turn_id,
+                ),
+            )
+        return _chat_skill(held)
+
+    def chat_skills(self, ctx: TrustedContext) -> tuple[ChatSkill, ...]:
+        """The owner's chat skills, by name. The prompt carries `name: description` for each and
+        loads a body only when it applies."""
+        require_trusted(ctx)
+        with self.store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_skills WHERE owner_id = ? ORDER BY name", (ctx.owner_id,)
+            ).fetchall()
+        return tuple(_chat_skill(row) for row in rows)
+
+    def get_chat_skill(self, ctx: TrustedContext, name: str) -> ChatSkill | None:
+        require_trusted(ctx)
+        with self.store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+            ).fetchone()
+        return None if row is None else _chat_skill(row)
+
+    def chat_skill_history(
+        self, ctx: TrustedContext, name: str | None = None
+    ) -> tuple[ChatSkillHistoryRow, ...]:
+        require_trusted(ctx)
+        with self.store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chat_skill_history WHERE owner_id = ? AND (? IS NULL OR name = ?)"
+                " ORDER BY seq",
+                (ctx.owner_id, name, name),
+            ).fetchall()
+        return tuple(
+            ChatSkillHistoryRow(
+                seq=row["seq"],
+                name=row["name"],
+                op=row["op"],
+                version=row["version"],
+                before_hash=row["before_hash"],
+                after_hash=row["after_hash"],
+                before_description=row["before_description"],
+                before_body=row["before_body"],
+                after_description=row["after_description"],
+                after_body=row["after_body"],
+                at=from_text(row["at"]),
+                turn_id=row["turn_id"],
+            )
+            for row in rows
+        )
+
+    def scope_of(self, ctx: TrustedContext, name: str) -> SkillScope | None:
+        """Which scope a skill name lives in for this owner, or None."""
+        require_trusted(ctx)
+        with self.store.db.reader() as conn:
+            if conn.execute(
+                "SELECT 1 FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+            ).fetchone():
+                return SkillScope.CHAT
+            if conn.execute(
+                "SELECT 1 FROM skill_versions WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
+            ).fetchone():
+                return SkillScope.PROCEDURE
+        return None
 
     # --- episode pinning ---------------------------------------------------------------------
 
