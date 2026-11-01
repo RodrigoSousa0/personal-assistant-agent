@@ -51,6 +51,9 @@ from pa.web.reference import ReferenceLimits
 from pa.web.registry import MAX_REFRESH_HOURS, SiteRegistry, SiteStats
 from pa.web.urls import SiteTarget, parse_host_argument, parse_site_url
 
+# The notice template of a reply that carries a confirmation code. Migration 028 redacts such an
+# action's text on every outcome but "still waiting to be sent".
+SITES_PROPOSAL_TEMPLATE = "sites_proposal"
 MAX_ARGUMENT_TOKENS = 12
 MAX_ARGUMENT_CHARS = 4096
 # A site read less than this long ago is not queued again: `/sites refresh` is a request, and

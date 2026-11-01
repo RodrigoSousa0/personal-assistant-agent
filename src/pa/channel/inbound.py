@@ -97,7 +97,7 @@ from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
 from pa.memory.owner_profile import OwnerProfile
 from pa.skills.chat import ChatSkillCommands, ChatSkills
-from pa.web.commands import ReplyKind, SitesCaller, SitesService
+from pa.web.commands import SITES_PROPOSAL_TEMPLATE, ReplyKind, SitesCaller, SitesService
 from pa.web.registry import SiteRegistry
 
 RECEIPT_RETENTION = timedelta(days=30)
@@ -379,14 +379,14 @@ class OwnerChannelLoop:
             reply = self._sites.handle(caller, request.argument)
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
-        # A proposal carries a one-use code. Sent as an answer, the stored action keeps no copy of
-        # the text once the send has settled (`actions.outbox`), like an approval request.
+        # A proposal carries a one-use code: its own template, whose stored text migration 028
+        # redacts on every outcome (confirmed, unknown, refused, expired, cancelled).
         return self._reply(
             request.message,
             reply.text,
             now,
             refused=reply.kind is ReplyKind.REFUSED,
-            template=ANSWER_TEMPLATE if reply.code else REPLY_TEMPLATE,
+            template=SITES_PROPOSAL_TEMPLATE if reply.code else REPLY_TEMPLATE,
         )
 
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:

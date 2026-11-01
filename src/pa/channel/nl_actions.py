@@ -104,7 +104,7 @@ from pa.memory.temporal_resolve import (
     resolve_time,
 )
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService
-from pa.web.commands import SitesCaller, SitesService
+from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
 from pa.web.urls import addresses_in
 
 MAX_CANDIDATES_SHOWN = 5
@@ -491,7 +491,12 @@ class NlActions:
         text = _t("site_proposal", language, proposal=proposal.text)
         # The conversation keeps the proposal without the line that holds the code.
         kept = proposal.text.partition("\nConfirm within")[0]
-        return NlReply(text, "site_proposed", log_text=_t("site_proposal", language, proposal=kept))
+        return NlReply(
+            text,
+            "site_proposed",
+            log_text=_t("site_proposal", language, proposal=kept),
+            template=SITES_PROPOSAL_TEMPLATE,
+        )
 
     # --- accept, dismiss, done ------------------------------------------------------------
 

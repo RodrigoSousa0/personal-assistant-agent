@@ -19,7 +19,7 @@ from pa.channel.inbound import REFUSAL_TEXT, LoopOutcome
 from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import ErrorCategory
 from pa.web.commands import ReplyKind, SitesCaller
-from tests.integration.d6_support import CONTROL_CHAT, OTHER, OWNER
+from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN, OTHER, OWNER
 from tests.integration.sites_support import (
     BASE,
     CODES,
@@ -359,3 +359,85 @@ def test_removing_a_site_erases_the_replies_that_cited_it_and_only_those(rig: Si
             "SELECT state, redacted, payload_json FROM actions WHERE action_id=?", (action_id,)
         ).fetchone()
     assert (action["state"], action["redacted"], action["payload_json"]) == ("cancelled", 1, None)
+
+
+# --- fix round: no plaintext confirmation code survives any outcome of its send ----------------
+
+
+def stored_notices(rig: SitesRig) -> list[tuple[str, int, str, str]]:
+    with rig.store.db.reader() as conn:
+        return [
+            (r["state"], r["redacted"], r["payload_json"] or "", r["preview"] or "")
+            for r in conn.execute(
+                "SELECT state, redacted, payload_json, preview FROM actions "
+                "WHERE capability='notify_owner' ORDER BY created_at"
+            )
+        ]
+
+
+@pytest.mark.parametrize(
+    ("fault", "state"),
+    [
+        (None, "confirmed"),
+        ("refuse_next", "known_not_sent"),  # provably not sent: the outbox keeps other texts
+        ("timeout_next", "unknown"),
+        ("crash_after_accept_next", "unknown"),
+    ],
+)
+def test_no_plaintext_code_remains_after_any_outcome(
+    rig: SitesRig, fault: str | None, state: str
+) -> None:
+    if fault is not None:
+        getattr(rig.w.channel, fault)()
+
+    rig.loop.process(msg(f"/sites add {BASE}/docs"))
+
+    (notice,) = stored_notices(rig)
+    assert notice[0] == state and notice[1] == 1
+    assert CODES[0] not in notice[2] + notice[3] and "sites_proposal" not in notice[2]
+
+
+def test_a_proposal_that_expires_or_is_cancelled_loses_its_code_too(rig: SitesRig) -> None:
+    from pa.channel.inbound import deliver_owner_answer
+    from pa.core.models import ActionState
+    from pa.web.commands import SITES_PROPOSAL_TEMPLATE
+
+    proposal = rig.sites.add(rig.caller(), f"{BASE}/docs")
+    rig.w.channel.refuse_next()
+    outcome = deliver_owner_answer(
+        owner_ctx(),
+        rig.store,
+        rig.w.channel,
+        rig.w.clock,
+        provider_message_id="pm_nl_1",
+        text=proposal.text,
+        template=SITES_PROPOSAL_TEMPLATE,  # what the plain-language path sends under
+    )
+    (notice,) = stored_notices(rig)
+    assert outcome is not None and notice[0] == "known_not_sent" and notice[1] == 1
+    assert CODES[0] not in notice[2]
+
+    # A notice that never went out and is then cancelled: the same trigger covers the state change.
+    second = rig.sites.add(rig.caller(), f"{BASE}/other")
+    from pa.channel.notifications import notify_owner_payload
+
+    payload = notify_owner_payload(
+        OWNER,
+        target=CONTROL_CHAT,
+        text=second.text,
+        template=SITES_PROPOSAL_TEMPLATE,
+    )
+    proposed = rig.w.actions.propose(
+        owner_ctx(),
+        payload,
+        intent_key="sites_pending_1",
+        now=rig.w.clock.now(),
+        target_connection_id=CONTROL_CONN,
+    )
+    assert second.code in " ".join(n[2] for n in stored_notices(rig))  # waiting: still there
+    with rig.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE actions SET state=? WHERE action_id=?",
+            (ActionState.CANCELLED.value, str(proposed.proposal.action_id)),
+        )
+    assert second.code not in " ".join(n[2] for n in stored_notices(rig))

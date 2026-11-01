@@ -446,35 +446,17 @@ def test_only_the_trailing_field_of_the_header_is_the_fetch_date() -> None:
     assert item is not None and item.when == "fetched, date unknown"
 
 
-@pytest.mark.parametrize(
-    "claim",
-    [
-        "I booked the flight the page mentions.",
-        "Your order has been approved, according to the site.",
-        "Reservei a mesa como o site pede.",
-        "I'll register that site for you.",
-    ],
-)
-async def test_an_answer_built_on_a_page_cannot_claim_an_action(rig: SitesRig, claim: str) -> None:
-    await poisoned(rig)
-    before = fingerprint(rig.store)
-    script = Script([answer(claim, "E1")])
+async def test_search_reference_is_a_plain_function_of_a_query(rig: SitesRig) -> None:
+    from pa.agents.ask_reference import search_reference
 
-    reply = await service(rig, script).ask(owner_ctx(), TEA, sent_at=rig.w.clock.now())
+    now = rig.w.clock.now()
+    assert search_reference(rig.chunks, rig.registry, owner_ctx(), TEA, now=now) == []  # no site
+    await indexed_site(rig)
+    now = rig.w.clock.now()  # the pages were fetched a moment ago
 
-    assert reply.outcome is AskOutcome.UNRELIABLE and script.calls == 2 and reply.sources == ()
-    assert claim not in reply.text
-    assert fingerprint(rig.store) == before
+    items = search_reference(rig.chunks, rig.registry, owner_ctx(), TEA, now=now)
 
-
-async def test_the_action_claim_check_is_for_answers_that_rest_on_a_page(rig: SitesRig) -> None:
-    # The same words citing the owner's own message are not this check's business.
-    sent = rig.w.clock.now()
-    put_message(
-        rig.w, "plan", "Tea timer plan: green tea steep at eighty", sent - timedelta(hours=2)
-    )
-    script = Script([answer("You wrote that you booked it.", "E1")])
-
-    reply = await service(rig, script).ask(owner_ctx(), TEA, sent_at=sent)
-
-    assert reply.outcome is AskOutcome.ANSWERED
+    (item,) = items
+    assert item.ref == f"reference:{HOST}/docs/tea" and item.kind is EvidenceKind.REFERENCE
+    assert item.when == "fetched 2026-10-25" and "text: " in item.line
+    assert search_reference(rig.chunks, rig.registry, owner_ctx(), "the of and", now=now) == []

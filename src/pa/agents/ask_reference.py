@@ -93,12 +93,65 @@ def reference_item(hit: ChunkHit) -> EvidenceItem | None:
     return EvidenceItem(ref, EvidenceKind.REFERENCE, line, when)
 
 
-class ReferenceReader:
-    """Finds the pages of the owner's registered sites that answer a question.
+def search_reference(
+    chunks: ChunkIndex,
+    registry: SiteRegistry,
+    ctx: TrustedContext,
+    query: str,
+    *,
+    now: datetime,
+    limit: int = MAX_REFERENCE_ITEMS,
+) -> list[EvidenceItem]:
+    """The pages of the owner's registered sites that answer `query`, best first, as quoted items:
+    each has its `reference:<host>/<path>` ref, the line of quoted text and flags, and the fetch
+    date in `when`. A plain function of a query: the prompt block of `ask` uses it, and so can a
+    read tool later. Empty without a registered site, without a usable query, or when the search
+    fails; it never raises for a search problem.
 
-    `chunks` is the retrieval index. With a dense lane the search is hybrid (lexical and vectors
-    fused by RRF); without one it is the lexical lane, the reference. Both are scoped to the
-    `reference` corpus of the owner, and the index never returns an expired chunk."""
+    With a dense lane the search is hybrid (lexical and vectors fused by RRF); without one it is
+    the lexical lane, the reference. Both are scoped to the owner's `reference` corpus and to live
+    registered sites, and the index never returns an expired chunk."""
+    try:
+        if registry.count(ctx) == 0:
+            return []
+    except (PaError, sqlite3.Error):
+        return []
+    terms = question_terms(query)
+    if not terms:
+        return []
+    needed = min(2, len(terms))
+    try:
+        found = ChunkQuery(
+            corpora=(Corpus.REFERENCE,),
+            query=" ".join(terms),
+            cutoff=now,
+            now=now,
+            limit=limit * 3,
+        )
+        if chunks.dense is None:
+            hits, dense_ids = chunks.search(ctx, found).hits, frozenset[str]()
+        else:
+            fused = chunks.hybrid_search(ctx, found)
+            hits, dense_ids = fused.hits, frozenset(fused.dense_chunk_ids)
+    except (PaError, sqlite3.Error, ValueError):
+        return []
+    items: list[EvidenceItem] = []
+    for hit in hits:
+        if hit.corpus is not Corpus.REFERENCE:
+            continue  # the query named one corpus; anything else is a bug, not evidence
+        shared = len(set(terms) & _words_of(hit))
+        if shared < needed and hit.chunk_id not in dense_ids:
+            continue
+        item = reference_item(hit)
+        if item is not None and all(item.ref != other.ref for other in items):
+            items.append(item)  # one line per page: the best chunk of it
+        if len(items) >= limit:
+            break
+    return items
+
+
+class ReferenceReader:
+    """`ask`'s `ReferenceSource`: `search_reference` over one chunk index and registry."""
 
     def __init__(self, store: Store, chunks: ChunkIndex, *, limit: int = MAX_REFERENCE_ITEMS):
         self._registry = SiteRegistry(store)
@@ -114,40 +167,6 @@ class ReferenceReader:
     def reference_items(
         self, ctx: TrustedContext, question: str, *, now: datetime
     ) -> list[EvidenceItem]:
-        """Up to `limit` items, best first. Empty without a registered site, without a usable
-        question, or when the search fails."""
-        if not self.has_sites(ctx):
-            return []
-        terms = question_terms(question)
-        if not terms:
-            return []
-        needed = min(2, len(terms))
-        try:
-            query = ChunkQuery(
-                corpora=(Corpus.REFERENCE,),
-                query=" ".join(terms),
-                cutoff=now,
-                now=now,
-                limit=self._limit * 3,
-            )
-            dense = self._chunks.dense
-            if dense is None:
-                hits, dense_ids = self._chunks.search(ctx, query).hits, frozenset[str]()
-            else:
-                fused = self._chunks.hybrid_search(ctx, query)
-                hits, dense_ids = fused.hits, frozenset(fused.dense_chunk_ids)
-        except (PaError, sqlite3.Error, ValueError):
-            return []
-        items: list[EvidenceItem] = []
-        for hit in hits:
-            if hit.corpus is not Corpus.REFERENCE:
-                continue  # the query named one corpus; anything else is a bug, not evidence
-            shared = len(set(terms) & _words_of(hit))
-            if shared < needed and hit.chunk_id not in dense_ids:
-                continue
-            item = reference_item(hit)
-            if item is not None and all(item.ref != other.ref for other in items):
-                items.append(item)  # one line per page: the best chunk of it
-            if len(items) >= self._limit:
-                break
-        return items
+        return search_reference(
+            self._chunks, self._registry, ctx, question, now=now, limit=self._limit
+        )

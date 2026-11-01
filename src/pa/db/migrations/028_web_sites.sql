@@ -83,3 +83,18 @@ CREATE TRIGGER erase_web_site_replies AFTER DELETE ON web_sites BEGIN
       AND EXISTS (SELECT 1 FROM json_each(conversation_turns.cited_json) j
                   WHERE substr(j.value, 1, length(OLD.host) + 11) = 'reference:' || OLD.host || '/');
 END;
+
+-- A proposal reply carries a one-use confirmation code (template `sites_proposal`). The code is
+-- worth nothing after ten minutes, but no copy of it should outlive the send: the stored action
+-- loses its text on every outcome that is not "still waiting to be sent". That includes
+-- `known_not_sent`, which the outbox otherwise keeps for a retry (a retry of a code that old is
+-- useless: the owner asks again). Done in SQL so that no path (a confirmed send, an unknown one,
+-- a refusal, an expiry or a cancellation) can forget it.
+CREATE TRIGGER redact_sites_proposals AFTER UPDATE OF state ON actions
+WHEN NEW.redacted = 0 AND NEW.capability = 'notify_owner'
+  AND NEW.state IN ('confirmed', 'known_not_sent', 'unknown', 'denied', 'expired', 'cancelled')
+  AND json_extract(NEW.payload_json, '$.arguments.template') = 'sites_proposal'
+BEGIN
+    UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = NEW.owner_id AND action_id = NEW.action_id;
+END;
