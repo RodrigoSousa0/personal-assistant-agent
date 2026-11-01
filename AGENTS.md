@@ -56,11 +56,19 @@ uv run pa probe runtime|context|thinking --out docs/probes
   never add tools or run generated code; the worker never re-prompts the model for unchanged input.
 - Owner identity comes from trusted runtime or transport, never from a model argument or source
   text. A third party writing "approved" is source content, not approval.
-- Model output is untrusted data. Code validates it (typed output) and never executes it. No
-  model-facing capability creates jobs or schedules, edits policy, profile or instruction files,
-  or activates skills (architecture H-3).
-- External effects: typed `ActionProposal` with a canonical payload hash → exact one-use owner
-  approval (action ID + payload hash + nonce) → atomic dispatch claim → receipt check. Outcomes are
+- Model output is untrusted data. Code validates it and never executes it. No model-facing
+  capability creates jobs or schedules, edits policy, capability specs, agent templates or code,
+  or grants a capability. Within size caps and with history, the chat agent may write owner
+  notes, profile lines and text-only chat skills (AD-30, amending architecture H-3).
+- Guide the model with templates (`src/pa/agents/templates/`, `SKILL.md`), not with code. Never
+  route or check the owner's or the model's natural language with regexes, keyword lists or phrase
+  lists; code checks structure (types, ranges, ID provenance, limits, budget). The chat agent
+  answers in the owner's language; code-rendered text is language-neutral (AD-30).
+- External effects: typed `ActionProposal` with a canonical payload hash → approval → atomic
+  dispatch claim → receipt check. Approval is the exact one-use owner approval (action ID +
+  payload hash + nonce), except that a calendar create, move or delete asked for in an
+  authenticated owner chat turn runs directly; a turn that read third-party text, or a delete of
+  an event with guests, needs a one-use code-issued confirmation first (AD-30). Outcomes are
   `confirmed`, `known_not_sent` or `unknown`; `unknown` never retries automatically. Turn off
   hidden retries in model, framework, MCP and HTTP write paths. There is no payment capability.
 - A finished run is not a finished obligation. Keep `RunOutcome`, `ActionReceipt` and obligation
