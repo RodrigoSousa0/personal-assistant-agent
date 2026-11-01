@@ -1,4 +1,4 @@
-"""D4.14a: `pa doctor` checks the lexical indexes against their content; `--fix` rebuilds them."""
+"""D4.14a: `john doctor` checks the lexical indexes against their content; `--fix` rebuilds them."""
 
 from __future__ import annotations
 
@@ -123,7 +123,7 @@ def test_a_drifted_index_is_reported_with_its_fix_and_fix_restores_search(db_pat
 
     report = by_name(check_fts(db_path))["index evidence_fts"]
     assert report.status is Status.FAIL
-    assert "pa doctor --fix" in report.detail
+    assert "john doctor --fix" in report.detail
     assert hits(db_path, "dentista") == 0  # checking alone changes nothing
 
     fixed = by_name(check_fts(db_path, fix=True))["index evidence_fts"]

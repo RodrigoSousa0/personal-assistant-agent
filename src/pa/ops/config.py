@@ -82,7 +82,7 @@ class Settings(BaseSettings):
 
     run_owner: str | None = Field(
         default=None,
-        description="Owner ID `pa run` and `pa sync --now` act for (or pass --owner).",
+        description="Owner ID `john run` and `john sync --now` act for (or pass --owner).",
     )
     run_owner_handles: str = Field(
         default="",
@@ -117,7 +117,7 @@ class Settings(BaseSettings):
     )
     run_telegram_poll_timeout_s: PositiveInt = Field(
         default=5,
-        description="Long-poll length under `pa run`; short, so shutdown waits at most this "
+        description="Long-poll length under `john run`; short, so shutdown waits at most this "
         "long for a poll in flight.",
     )
     run_backup_interval_h: PositiveInt = Field(default=24, description="Scheduled backup period.")

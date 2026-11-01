@@ -1,5 +1,5 @@
 """D5.7 part 2, acceptance 11 and the parity rule: `/sites` works the same from the Telegram chat,
-the `john` session, `john sites` and (for the options only the command line has) `pa sources`.
+the `john` session, `john sites` and (for the options only the command line has) `john sources`.
 
 One command service holds the rules, so the proposal text, the refusals and the confirmation are
 compared across the channels, with the random confirmation code masked. Every site is synthetic and
@@ -200,7 +200,7 @@ def prog(
     out = io.StringIO()
     seams = ProgramSeams(
         stdout=out,
-        env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
+        env={"NO_COLOR": "1"},
         read=Script(*lines),
         stdin_tty=lambda: tty,
         secrets=rig.secrets,  # pyright: ignore[reportArgumentType] - a SecretStore
@@ -341,4 +341,4 @@ def test_no_owner_facing_text_names_pa_or_uv(
         cli.local.run("/sites").text,
     ]
     for text in seen:
-        assert "uv run" not in text and "pa sources" not in text and "`pa " not in text, text
+        assert "uv run" not in text and "john sources" not in text and "`pa " not in text, text

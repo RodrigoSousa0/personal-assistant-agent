@@ -80,6 +80,7 @@ from pa.memory.identity import IdentityService
 from pa.obligations.service import ObligationService
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.config import Settings
+from pa.ops.install import owner_command
 from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
@@ -474,7 +475,7 @@ def _require_google_consent(secrets: SecretStore) -> None:
     if any(secrets.get(name) is None for name in (*GOOGLE_SECRETS, GRANTED_SCOPES_KEY)):
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            "no Google consent is stored; run pa google import-client <path> and pa google "
+            "no Google consent is stored; run john google import-client <path> and john google "
             "consent first",
         )
 
@@ -500,7 +501,7 @@ async def _connect_google(
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
             "the stored Google credential changed while the account was being verified; "
-            "run pa connect again",
+            "run john connect again",
         )
     recorded = secrets.get(PRINCIPAL_KEY)  # the account `pa google consent` verified
     if recorded is not None:
@@ -564,7 +565,7 @@ def _open_bridge_log(data_dir: Path) -> BridgeLog:
     path = log_path(data_dir)
     if not path.is_file():
         raise PaError(
-            ErrorCategory.SOURCE_UNAVAILABLE, "no WhatsApp bridge log; run pa whatsapp pair first"
+            ErrorCategory.SOURCE_UNAVAILABLE, "no WhatsApp bridge log; run john whatsapp pair first"
         )
     return BridgeLog(path)
 
@@ -580,7 +581,7 @@ def _resolve_chats(
         if len(matches) != 1:
             raise PaError(
                 ErrorCategory.INVALID_INPUT if not matches else ErrorCategory.AMBIGUOUS,
-                f"a {flag} value does not match exactly one chat; run pa connect whatsapp --list",
+                f"a {flag} value does not match exactly one chat; run john connect whatsapp --list",
             )
         chosen.add(matches[0])
     return frozenset(chosen)
@@ -627,7 +628,7 @@ def _connect_telegram(
     if binding is None:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            "Telegram is not paired; run pa telegram import-token and pa telegram pair first",
+            "Telegram is not paired; run john telegram import-token and john telegram pair first",
         )
     connection_id = telegram_connection_id(binding.bot_id)
     found = store.connections.get_connection(ctx, connection_id)
@@ -699,8 +700,8 @@ def add_onboarding_subcommands(
     setup = commands.add_parser(
         "setup",
         help="prepare the data directory, database, manifest and the owner",
-        description="Idempotent. Refused while pa run is running. In personal mode the storage "
-        "checks of `pa doctor` run first.",
+        description="Idempotent. Refused while john run is running. In personal mode the storage "
+        "checks of `john doctor` run first.",
     )
     setup.add_argument("--owner", required=True, help="the owner ID to create (a name you choose)")
     setup.add_argument(
@@ -709,8 +710,8 @@ def add_onboarding_subcommands(
     connect = commands.add_parser(
         "connect",
         help="register a source or the control channel for the owner",
-        description="Gmail and Calendar need `pa google consent`; WhatsApp needs `pa whatsapp "
-        "pair`; Telegram needs `pa telegram pair`.",
+        description="Gmail and Calendar need `john google consent`; WhatsApp needs `john whatsapp "
+        "pair`; Telegram needs `john telegram pair`.",
     )
     connect.add_argument("provider", choices=CONNECT_PROVIDERS)
     connect.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
@@ -769,16 +770,16 @@ def _next_steps(settings: Settings, db: Path, owner: OwnerId) -> tuple[str, ...]
     lines: list[str] = []
     if settings.mode is RuntimeMode.FIXTURE:
         lines.append(
-            "next: set PA_MODE=personal in .env (or run uv run pa onboard) to use your own "
+            "next: set PA_MODE=personal in .env (or run john onboard) to use your own "
             "accounts; this database is the fixture one"
         )
     lines += [
-        "next: uv run pa onboard telegram  (token, pairing and connection in one go), or by hand: "
-        f"uv run pa telegram import-token, then uv run pa telegram pair --db {_quoted(db)} "
+        "next: john onboard telegram  (token, pairing and connection in one go), or by hand: "
+        f"john telegram import-token, then john telegram pair --db {_quoted(db)} "
         f"--owner {owner}",
-        "next: uv run pa connect gmail, pa connect google_calendar (after pa google consent; "
+        "next: john connect gmail, john connect google_calendar (after john google consent; "
         "docs/setup.md section 5.1)",
-        f"then: uv run pa run --db {_quoted(db)} --owner {owner}",
+        f"then: john run --db {_quoted(db)} --owner {owner}",
     ]
     return tuple(lines)
 
@@ -795,7 +796,7 @@ def run_onboarding_command(
     clock = seams.clock if seams.clock is not None else SystemClock()
     owner_text = args.owner or settings.run_owner
     if not owner_text:
-        emit(f"pa {args.command}: set PA_RUN_OWNER or pass --owner")
+        emit(f"{owner_command(args.command)}: set PA_RUN_OWNER or pass --owner")
         return 1
     owner = OwnerId(owner_text)
     try:
@@ -824,7 +825,7 @@ def run_onboarding_command(
         emit(f"{exc.category.value}: {exc.failure.message}")
         return 1
     except (OSError, sqlite3.Error) as exc:
-        emit(f"pa {args.command}: the file operation failed ({type(exc).__name__})")
+        emit(f"{owner_command(args.command)}: the file operation failed ({type(exc).__name__})")
         return 1
 
 
@@ -858,7 +859,7 @@ def _run_connect(
     target = args.db if args.db is not None else database_path(settings)
     require_outside_repository(settings.data_dir, target.parent)
     if not target.is_file():
-        raise PaError(ErrorCategory.INVALID_INPUT, "no database yet; run pa setup first")
+        raise PaError(ErrorCategory.INVALID_INPUT, "no database yet; run john setup first")
     principals = seams.principals
     apis: HttpGoogleApis | None = None
     if principals is None and provider in (GMAIL_PROVIDER, CALENDAR_PROVIDER):
@@ -903,6 +904,6 @@ def _run_connect(
 def _alias_note(alias: AliasState) -> str:
     notes = {
         AliasState.PENDING: " (confirmed when your first own message on it has synced)",
-        AliasState.NO_OWNER_ENTITY: " (run pa setup)",
+        AliasState.NO_OWNER_ENTITY: " (run john setup)",
     }
     return notes.get(alias, "")

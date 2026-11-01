@@ -1,0 +1,2 @@
+✓ John AI is updated (2 new changes, aaaaaaa → bbbbbbb).
+  → john doctor checks that everything works.

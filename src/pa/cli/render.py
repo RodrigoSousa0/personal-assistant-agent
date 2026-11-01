@@ -19,7 +19,6 @@ so a row aligns on a Unicode and on an ASCII console. Rich only emits the styled
 from __future__ import annotations
 
 import re
-import shutil
 import sys
 import threading
 import time
@@ -40,6 +39,7 @@ from rich.text import Text
 
 from pa.cli.theme import Glyphs, Profile, Role, readline_safe
 from pa.core.clock import OWNER_TIMEZONE
+from pa.ops.install import owner_command
 
 __all__ = [
     "Column",
@@ -49,7 +49,6 @@ __all__ = [
     "Row",
     "SpinnerHandle",
     "Ui",
-    "command_prefix",
     "copy",
     "fmt_ago",
     "fmt_clock",
@@ -346,26 +345,6 @@ _SLASH_COMMAND = re.compile(rf"`/({_OWNER_VERBS})((?: [^`]*)?)`")
 _SHELL_COMMAND = re.compile(rf"`john ({_OWNER_VERBS})((?: [^`]*)?)`")
 
 
-def command_prefix(
-    program: str, env: dict[str, str] | None = None, argv0: str | None = None
-) -> str:
-    """`uv run ` in front of a command hint only when the program was not started as an installed
-    script and is not on the PATH, so the hint can be pasted as it is. `JOHN_CMD_PREFIX` (even
-    empty) overrides, for tests and wrappers. `argv0` is how this process was started (the
-    default is `sys.argv[0]`): `bin/john` or `john.exe` is the installed script, whereas
-    `python -m pa` or `uv run` reaches it through a module."""
-    import os
-    import sys
-
-    source = os.environ if env is None else env
-    if "JOHN_CMD_PREFIX" in source:
-        return source["JOHN_CMD_PREFIX"]
-    started = (sys.argv[0] if argv0 is None else argv0).replace("\\", "/").rsplit("/", 1)[-1]
-    if started.lower().split(".", 1)[0] == program and started != "__main__.py":
-        return ""  # the owner typed `john` themselves, so it is on their PATH
-    return "" if shutil.which(program) else "uv run "
-
-
 # --- building blocks --------------------------------------------------------------------------
 
 
@@ -466,8 +445,6 @@ class Ui:
 
     console: Console
     profile: Profile
-    prog: str = "john"
-    prefix: str = ""
     in_session: bool = False
     verbose: bool = False
     markers: bool | None = None  # readline prompt markers; None: when readline is loaded
@@ -545,15 +522,10 @@ class Ui:
         for index, piece in enumerate(wrapped):
             self._emit(t(" " * (indent if index == 0 else hang), piece))
 
-    @property
-    def lead(self) -> str:
-        """What goes before a program name in a hint: nothing inside the session, where the
-        owner is already in `john`; else the `uv run ` prefix when one is needed."""
-        return "" if self.in_session else self.prefix
-
     def cmd(self, *words: str) -> Text:
-        """A command the owner can paste: `john onboard telegram`, `uv run ` first when needed."""
-        return t((self.lead + " ".join((self.prog, *words)), Role.CMD))
+        """A command the owner can paste: `john onboard telegram`. The program is always `john`,
+        whichever name this process was started under."""
+        return t((owner_command(*words), Role.CMD))
 
     def slash(self, *words: str) -> Text:
         """A session command: `/tasks`."""
@@ -573,8 +545,8 @@ class Ui:
         return Fix(t(*parts))
 
     def program(self, text: str) -> str:
-        """Name the program in copy: a backticked `john ...` becomes the program this run was
-        started as, with `uv run ` in front when it is not on the PATH."""
+        """Name the program in copy: written once as a backticked `john ...`; inside the session
+        the read-only screens are slash commands, and a verb run on its own names the shell form."""
         if self.in_session:
             # In the session the read-only screens are slash commands: `/tasks`, not `john tasks`.
             text = text.replace("`john tasks --all`", "`/tasks all`")
@@ -584,9 +556,7 @@ class Ui:
             # names the shell form here, so `/tasks lists yours` never reaches a shell prompt.
             text = text.replace("`/tasks all`", "`john tasks --all`")
             text = _SLASH_COMMAND.sub(lambda m: f"`john {m.group(1)}{m.group(2)}`", text)
-        return re.sub(
-            r"`john( [^`]*)?`", lambda m: f"`{self.lead}{self.prog}{m.group(1) or ''}`", text
-        )
+        return text
 
     def copy_line(self, text: str) -> Text:
         return copy(self.program(text))

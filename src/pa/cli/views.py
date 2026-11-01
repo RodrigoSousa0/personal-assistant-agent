@@ -835,7 +835,7 @@ def plain_fix(line: str) -> str:
     return line.replace("`", "")
 
 
-_COMMAND_WORDS = ("ollama ", "john ", "pa ", "uv ")
+_COMMAND_WORDS = ("ollama ", "john ")
 
 
 def fix_to_json(line: str) -> dict[str, str | None]:
@@ -1105,6 +1105,7 @@ DOCTOR_NAMES = {
     "secret store": "Secret store",
     "storage": "Disk encryption",
     "autostart": "Autostart",
+    "installed command": "Command",
     "ollama host": "Ollama address",
     "ollama server": "Ollama",
     "agent model": "Model",
@@ -1116,7 +1117,7 @@ DOCTOR_NAMES = {
     "resident models": "Other models",
 }
 DOCTOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("This computer", ("python", "time zone", "sqlite", "autostart")),
+    ("This computer", ("python", "time zone", "sqlite", "installed command", "autostart")),
     ("Storage and secrets", ("data dir", "secret store", "storage")),
     (
         "Local model",
@@ -1127,7 +1128,7 @@ DOCTOR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # Rows that exist only where they apply (autostart is Windows only): when the check was not made
 # there is no row at all, not a "not checked" one. When it was made, a skip is shown ("not
 # installed" is an answer, not a gap).
-_WHERE_IT_APPLIES = frozenset({"autostart"})
+_WHERE_IT_APPLIES = frozenset({"autostart", "installed command"})
 _NOT_CHECKED_BECAUSE = (
     ("ollama host", "the address is not local"),
     ("ollama server", "Ollama is not reachable"),

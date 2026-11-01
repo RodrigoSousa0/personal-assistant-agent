@@ -399,8 +399,8 @@ def test_inside_the_session_every_pointer_is_a_slash_command(db: World, tmp_path
         seed_proposed(db, n, f"Return book {n}")
     _, out, _ = converse(db, tmp_path, "/status", "/tasks", "/quit")
     assert "/tasks" in out
-    for outside in ("john tasks", "john why", "john inbox", "uv run pa"):
-        assert outside not in out
+    for outside in ("john tasks", "john why", "john inbox", "john status"):
+        assert outside not in out  # `john run` is allowed: starting it is a shell act
 
 
 def test_tasks_all_lists_every_task_and_the_pointer_names_it(db: World, tmp_path: Path) -> None:

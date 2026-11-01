@@ -9,7 +9,6 @@ import re
 from dataclasses import dataclass
 from datetime import timedelta
 
-import pytest
 from tests.cli_support import NOW, healthy_inputs, make_ui, problem_inputs
 
 from pa.cli.main import (
@@ -174,29 +173,24 @@ def test_sections_exit_one_while_a_required_step_is_missing_and_zero_when_done()
 # --- the first-run card -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("answer", "go"), [("", True), ("y", True), ("YES", True), ("n", False), ("no", False)]
-)
-def test_bare_john_at_a_terminal_asks_and_exits_zero(answer: str, go: bool) -> None:
+def test_bare_john_at_a_terminal_starts_the_setup_without_asking() -> None:
     ui, buffer = make_ui()
-    code, onboard = run_first_run(ui, bare=True, tty=True, read=lambda prompt: answer)
-    assert (code, onboard) == (0, go)
-    assert buffer.getvalue().startswith("John AI isn't set up yet.")
+    code, onboard = run_first_run(ui, bare=True, tty=True)
+    assert (code, onboard) == (0, True)
+    assert buffer.getvalue().startswith("John AI isn't set up yet. Starting the setup.")
+    assert "Set it up now?" not in buffer.getvalue() and "[Y/n]" not in buffer.getvalue()
 
 
-def test_without_a_terminal_the_card_is_shown_without_a_question() -> None:
+def test_without_a_terminal_the_card_is_shown_and_nothing_starts() -> None:
     ui, buffer = make_ui()
-    asked: list[str] = []
-    assert run_first_run(ui, bare=True, tty=False, read=lambda p: asked.append(p) or "") == (
-        0,
-        False,
-    )
-    assert asked == [] and "Set it up now?" not in buffer.getvalue()
+    assert run_first_run(ui, bare=True, tty=False) == (0, False)
+    assert "Run  john onboard" in buffer.getvalue()
 
 
-def test_any_verb_that_needs_setup_exits_one() -> None:
-    ui, _ = make_ui()
-    assert run_first_run(ui, bare=False, tty=True, read=lambda p: "y") == (1, False)
+def test_any_verb_that_needs_setup_exits_one_and_starts_nothing() -> None:
+    ui, buffer = make_ui()
+    assert run_first_run(ui, bare=False, tty=True) == (1, False)
+    assert "Starting the setup" not in buffer.getvalue()
 
 
 # --- the guard ----------------------------------------------------------------------------
@@ -259,8 +253,8 @@ def test_a_legacy_code_page_never_raises_on_output() -> None:
 
 def test_the_default_stream_choice_is_ascii_without_a_terminal_and_flags_are_read() -> None:
     stream = io.StringIO()
-    ui = build_ui(stream, {"COLUMNS": "80"}, Flags(verbose=True), prog="pa")
-    assert ui.glyphs.done == "+" and ui.verbose and ui.prog == "pa"
+    ui = build_ui(stream, {"COLUMNS": "80"}, Flags(verbose=True))
+    assert ui.glyphs.done == "+" and ui.verbose and ui.cmd("run").plain == "john run"
     parser = argparse.ArgumentParser()
     add_global_flags(parser)
     flags = flags_from_args(parser.parse_args(["-v", "--json", "--no-color", "--ascii"]))

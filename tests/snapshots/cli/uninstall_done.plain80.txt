@@ -1,0 +1,6 @@
+Remove John AI from this computer?
+  This removes the john command and John AI's private environment. Your data
+  stays where it is.
+✓ John AI is removed from this computer.
+  Your data is still in
+  /data/john.

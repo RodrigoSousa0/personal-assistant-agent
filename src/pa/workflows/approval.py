@@ -127,7 +127,7 @@ def render_candidate(stored: StoredWorkflow, origin: str | None = None) -> str:
         lines.extend(_binding_lines(step))
     if stored.state.value == "candidate":
         lines.append(
-            f"approve with: pa workflow approve {workflow.workflow_id} {workflow.version} "
+            f"approve with: john workflow approve {workflow.workflow_id} {workflow.version} "
             f"{stored.payload_hash}"
         )
     return "\n".join(lines)

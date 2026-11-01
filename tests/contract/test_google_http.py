@@ -889,7 +889,7 @@ async def test_run_live_probe_turns_a_revoked_consent_into_an_error_entry() -> N
         "gmail", consented_store(), transport=httpx.MockTransport(route), clock=VirtualClock(NOW)
     )
     assert report["error"] == "permission_denied"
-    assert "pa google consent" in str(report["detail"])
+    assert "john google consent" in str(report["detail"])
     assert set(report) == {"probe", "recorded_at", "error", "detail"}
 
 

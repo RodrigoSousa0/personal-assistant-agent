@@ -42,7 +42,7 @@ class ScriptedRich(RichConsole):
     ) -> None:
         self.buffer = io.StringIO()
         prof = make_profile(profile)
-        ui = Ui(build_console(prof, self.buffer), prof, prog="john", prefix="")
+        ui = Ui(build_console(prof, self.buffer), prof)
         self.prompts: list[str] = []
         self.answers = list(answers)
         self.hidden = list(secrets)
@@ -286,7 +286,7 @@ def test_a_console_without_hooks_gets_the_plain_mode_line_and_summary(tmp_path: 
     world = make_world(tmp_path, asks=["owner_alice", "personal"], secrets=[TOKEN])
     assert world.run() == 0
     text = world.console.text
-    assert "Mode: PERSONAL" in text and "Summary" in text and "Start John AI: uv run pa run" in text
+    assert "Mode: PERSONAL" in text and "Summary" in text and "Start John AI: john run" in text
 
 
 def test_the_summary_is_data_with_real_values_and_the_account_masked(tmp_path: Path) -> None:
@@ -386,10 +386,9 @@ def test_the_hidden_prompt_refusal_names_the_command_to_run_in_a_terminal(
     assert console.text.rstrip().endswith("→ Run john onboard telegram in a terminal.")
 
 
-def test_fix_lines_use_the_program_the_run_started_as(tmp_path: Path) -> None:
+def test_fix_lines_name_john_whichever_program_the_run_started_as(tmp_path: Path) -> None:
     world = make_world(tmp_path)
     console = ScriptedRich(answers=["owner_alice", "personal"], secrets=[TOKEN], tty=False)
-    console._ui.prefix, console._ui.prog = "uv run ", "pa"
     world.console = console  # type: ignore[assignment]
     assert world.run() == 1
-    assert console.text.rstrip().endswith("→ Run uv run pa onboard telegram in a terminal.")
+    assert console.text.rstrip().endswith("→ Run john onboard telegram in a terminal.")

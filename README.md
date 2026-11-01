@@ -16,7 +16,89 @@ For the full shared plan, requirements, architecture and D1–D11 backlog, start
 [D4 handoff](docs/delivery/D4-plan.md) and [D5 handoff](docs/delivery/D5-plan.md) let a teammate
 continue without BigBrain or this chat.
 
-## Requirements
+## Quick start
+
+You need Windows 11 (x64), [Git](https://git-scm.com/), [Ollama](https://ollama.com/) and an
+NVIDIA GPU with 8 GB of VRAM. Python 3.12 is installed for you if it is missing (the installer
+asks first). Everything John AI installs stays in your own Windows account: no administrator
+rights, nothing shared with other users.
+
+1. **Clone** the repository.
+
+   ```powershell
+   git clone <repo-url> personal-assistant-agent
+   cd personal-assistant-agent
+   ```
+
+2. **Install.** One script sets up John AI's private environment from the locked requirements,
+   puts the `john` command on your PATH and opens the setup by itself.
+
+   ```powershell
+   scripts\install.ps1
+   ```
+
+   If Windows refuses to run scripts, use
+   `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`.
+
+3. **From then on, type `john`.** Open a new terminal window if `john` is not found yet.
+
+   ```powershell
+   john                  # the John AI session (the setup starts by itself the first time)
+   john doctor           # check this computer, each problem with its fix
+   john update           # the newest version (John AI follows the main branch)
+   john uninstall        # remove John AI; your data stays unless you ask
+   ```
+
+The local model is pulled once; `john doctor --load` then checks it runs fully on the GPU:
+
+```powershell
+ollama pull qwen3.5:4b
+ollama create pa-qwen3.5-4b:8k -f models/Modelfile
+```
+
+<!-- developer:start -->
+Developers use `uv sync --locked`; owners never need uv. See [Developer setup](#developer-setup).
+<!-- developer:end -->
+
+**Running your own assistant** (your own Google, Telegram and optional WhatsApp
+accounts, `john onboard`, `john connect`, `john run`, testing from Telegram) is a separate
+step-by-step guide: [docs/setup.md](docs/setup.md). `john onboard` is the guided,
+resumable path to a paired Telegram bot. Everything personal stays in your
+data directory and keyring; the repository holds no account values.
+
+
+## The `john` command
+
+The assistant is **John AI** and its command is `john`. Every command is `john <verb>`.
+
+```powershell
+john                  # the John AI session: /status, /tasks, /accept <id>, or ask in words
+john onboard          # guided, resumable setup (--flow advanced adds Google)
+john status           # a dashboard: run state, model, sources, Telegram, tasks
+john doctor           # the environment checks, each failure with its fix
+john logs --follow    # what ran and what changed, with IDs and counts only
+john pairing list     # accounts that asked to pair; approve one with a code
+john run              # start the assistant
+john update           # update to the newest version (--check only looks)
+john uninstall        # remove John AI from this computer (your data stays)
+```
+
+Every owner command works the same from the Telegram chat and from the `john` command line
+(`john tasks`, `john accept <id>`, `john pause gmail`, `john new`, `john forget chat`, ...),
+because both run one command router; secrets are only typed at a hidden local prompt.
+Output is plain text when piped or when `NO_COLOR` is set. `john help` and `john help <command>`
+work before anything is set up.
+
+<!-- developer:start -->
+## Developer setup
+
+Everything below is for people who change John AI. The installer (`scripts/install.ps1`,
+`scripts/install.sh`) runs from a clone and needs neither uv nor a dev environment; a
+developer works in the checkout with uv, which `uv.lock` pins. After a `uv add` or `uv lock`,
+regenerate `requirements/john.lock.txt` (the command is in its first lines); a test fails when
+it drifts from `uv.lock`.
+
+### Requirements
 
 | Tool | Version | Check |
 |---|---|---|
@@ -27,7 +109,7 @@ continue without BigBrain or this chat.
 | [Ollama](https://ollama.com/) | 0.30 or later | `ollama --version` |
 | NVIDIA GPU | 8 GB VRAM | `nvidia-smi` |
 
-## Setup
+### Setup
 
 ```powershell
 git clone <repo-url> personal-assistant-agent
@@ -59,32 +141,6 @@ tokens before every model call.
 
 Optional settings go in `.env` (copy `.env.example`). Tokens and passwords never
 go in `.env`: they go in the Windows Credential Manager through `keyring`.
-
-**Running your own assistant** (your own Google, Telegram and optional WhatsApp
-accounts, `john onboard`, `pa connect`, `john run`, testing from Telegram) is a separate
-step-by-step guide: [docs/setup.md](docs/setup.md). `uv run john onboard` is the guided,
-resumable path to a paired Telegram bot. Everything personal stays in your
-data directory and keyring; the repository holds no account values.
-
-## The `john` command
-
-The assistant is **John AI** and its command is `john`; `pa` is the same program under its
-older name, so every `pa` verb also works as `john <verb>`.
-
-```powershell
-uv run john                  # the John AI session: /status, /tasks, /accept <id>, or ask in words
-uv run john onboard          # guided, resumable setup (--flow advanced adds Google)
-uv run john status           # a dashboard: run state, model, sources, Telegram, tasks
-uv run john doctor           # the environment checks, each failure with its fix
-uv run john logs --follow    # what ran and what changed, with IDs and counts only
-uv run john pairing list     # accounts that asked to pair; approve one with a code
-uv run john run              # start the assistant
-```
-
-Every owner command works the same from the Telegram chat and from the `john` command line
-(`john tasks`, `john accept <id>`, `john pause gmail`, `john new`, `john forget chat`, ...),
-because both run one command router; secrets are only typed at a hidden local prompt.
-Output is plain text when piped or when `NO_COLOR` is set.
 
 ## Daily commands
 
@@ -233,3 +289,4 @@ upgrading an older database), [demonstration and clean-checkout replay](docs/dem
 
 No licence has been chosen yet; all rights reserved by the authors.
 Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+<!-- developer:end -->

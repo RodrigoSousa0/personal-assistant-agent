@@ -1,6 +1,6 @@
 """D11.2 acceptance 7: the guides name only `john` commands that exist.
 
-Every `uv run john ...` line in a code block of the README and the setup guide must parse with the
+Every `john ...` line in a code block of the README and the setup guide must parse with the
 real parser, and every `john <verb>` named in running text must be a verb. A command removed or
 renamed in the code fails here until the guide follows.
 """
@@ -34,9 +34,9 @@ def code_blocks(path: Path) -> list[str]:
 def john_commands(path: Path) -> list[list[str]]:
     found: list[list[str]] = []
     for line in code_blocks(path):
-        if "uv run john" not in line:
+        if "john" not in line:
             continue
-        tail = line.split("uv run john", 1)[1].split("#", 1)[0]
+        tail = line.split("john", 1)[1].split("#", 1)[0]
         tail = re.sub(r"<[^>]+>", "placeholder", tail)
         found.append(shlex.split(tail))
     return found
@@ -63,7 +63,7 @@ def test_every_john_command_in_a_guide_parses(guide: Path) -> None:
 def test_the_setup_guide_names_the_main_entry_points() -> None:
     text = (ROOT / "docs" / "setup.md").read_text(encoding="utf-8")
     for needle in (
-        "uv run john onboard",
+        "john onboard",
         "--non-interactive",
         "--flow advanced",
         "john onboard google",
@@ -71,7 +71,7 @@ def test_the_setup_guide_names_the_main_entry_points() -> None:
         "john pairing approve",
         "john status",
         "john logs",
-        "uv run john",
+        "john",
     ):
         assert needle in text, needle
 

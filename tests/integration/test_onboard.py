@@ -1,4 +1,4 @@
-"""D3.18 acceptance: `pa onboard`, the guided and resumable setup, against a fake Bot API, an
+"""D3.18 acceptance: `john onboard`, the guided and resumable setup, against a fake Bot API, an
 in-memory keyring and a scripted console. Everything is synthetic; no test reaches a network, the
 Credential Manager or the owner's data directory.
 """
@@ -401,7 +401,7 @@ def test_an_expired_code_stops_with_one_next_action_and_the_next_run_resumes(wor
 
     text = world.console.text
     assert "expired" in text and "not a different bot" in text
-    assert next_lines(text) == ["Next: uv run pa onboard telegram"]
+    assert next_lines(text) == ["Next: john onboard telegram"]
     assert world.secrets.get(BINDING_KEY) is None
     world.fake.on_poll = world._on_poll
     # six minutes later: the owner's message is dated now, not at the first session's time
@@ -436,7 +436,7 @@ def test_the_third_wrong_token_ends_the_run_and_stores_nothing(tmp_path: Path) -
     assert "Three tokens in a row were rejected" in world.console.text
     assert world.secrets.get(TOKEN_KEY) is None
     assert next_lines(world.console.text) == [
-        "Next: get a fresh token from @BotFather, then run uv run pa onboard telegram"
+        "Next: get a fresh token from @BotFather, then run john onboard telegram"
     ]
     assert world.fake.count("deleteWebhook") == 0
 
@@ -548,7 +548,7 @@ def test_declining_the_replacement_keeps_the_stored_token_and_names_the_one_acti
 
     assert world.run("telegram") == 1
 
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard telegram"]
+    assert next_lines(world.console.text) == ["Next: john onboard telegram"]
     assert backend.writes == [] and world.secrets.get(TOKEN_KEY) == TOKEN  # nothing deleted
     assert world.fake.count("deleteWebhook") == 0 and world.fake.count("sendMessage") == 0
 
@@ -560,7 +560,7 @@ def test_a_rejected_stored_token_never_prompts_when_non_interactive(tmp_path: Pa
     assert world.run("telegram", non_interactive=True) == 1
 
     assert world.console.prompts == [] and backend.writes == []
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard telegram"]
+    assert next_lines(world.console.text) == ["Next: john onboard telegram"]
 
 
 def test_a_malformed_stored_value_is_treated_as_rejected_without_a_network_call(
@@ -659,7 +659,7 @@ def test_a_group_chat_start_does_not_pair_and_says_why(world: World) -> None:
 
     assert world.secrets.get(BINDING_KEY) is None
     assert "group or channel" in world.console.text
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard telegram"]
+    assert next_lines(world.console.text) == ["Next: john onboard telegram"]
 
 
 def test_another_account_guessing_does_not_pair_and_the_owner_still_can(world: World) -> None:
@@ -784,7 +784,7 @@ def test_a_utf16_dotenv_is_reported_with_one_fix_instead_of_a_traceback(tmp_path
 
     assert "not UTF-8 text" in world.console.text
     assert next_lines(world.console.text) == [
-        "Next: rename it to .env.old, then run uv run pa onboard settings"
+        "Next: rename it to .env.old, then run john onboard settings"
     ]
     assert world.env_path.read_bytes() == original and world.console.prompts == []
 
@@ -858,12 +858,12 @@ def test_the_first_failing_storage_check_stops_the_run_with_its_fix(tmp_path: Pa
 
     text = world.console.text
     assert "volume_encryption" in text and "BitLocker" in text
-    assert next_lines(text) and "pa onboard doctor" in next_lines(text)[0]
+    assert next_lines(text) and "john onboard doctor" in next_lines(text)[0]
     assert not world.db.exists() and world.secrets.get(TOKEN_KEY) is None
     assert world.console.states("instance") == []  # never reached
 
 
-# --- 10. refuses while pa run holds the lock --------------------------------------------------
+# --- 10. refuses while john run holds the lock --------------------------------------------------
 
 
 def test_it_refuses_while_pa_run_holds_the_instance_lock(world: World) -> None:
@@ -873,8 +873,8 @@ def test_it_refuses_while_pa_run_holds_the_instance_lock(world: World) -> None:
     with instance_lock(world.db):
         code = world.run()
 
-    assert code == 1 and "pa run is active" in again.text
-    assert next_lines(again.text) and "stop pa run" in next_lines(again.text)[0]
+    assert code == 1 and "john run is active" in again.text
+    assert next_lines(again.text) and "stop john run" in next_lines(again.text)[0]
 
 
 # --- 11. non-interactive ----------------------------------------------------------------------
@@ -885,7 +885,7 @@ def test_non_interactive_without_settings_names_the_one_next_action(tmp_path: Pa
 
     assert world.run(non_interactive=True) == 1
 
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard settings"]
+    assert next_lines(world.console.text) == ["Next: john onboard settings"]
     assert world.console.prompts == [] and not world.env_path.exists()
 
 
@@ -896,7 +896,7 @@ def test_non_interactive_without_a_token_never_asks_for_one(tmp_path: Path) -> N
 
     assert world.run(non_interactive=True) == 1
 
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard telegram"]
+    assert next_lines(world.console.text) == ["Next: john onboard telegram"]
     assert world.console.prompts == []
     assert world.secrets.get(TOKEN_KEY) is None
 
@@ -943,14 +943,14 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
         "skills",
         "next",
     ]
-    assert before["settings"].next_action == "uv run pa onboard settings"
-    assert not before["next"].done and before["next"].next_action == "uv run pa onboard settings"
+    assert before["settings"].next_action == "john onboard settings"
+    assert not before["next"].done and before["next"].next_action == "john onboard settings"
 
     assert world.run() == 0
     calls = len(world.fake.calls)
     after = world.status()
 
-    assert all(s.done for s in after) and after[-1].next_action == "uv run pa run"
+    assert all(s.done for s in after) and after[-1].next_action == "john run"
     assert len(world.fake.calls) == calls  # the query is offline
 
 
@@ -961,10 +961,10 @@ def test_status_names_the_telegram_piece_that_is_missing(world: World) -> None:
     telegram = {s.name: s for s in world.status()}["telegram"]
 
     assert not telegram.done and telegram.detail.startswith("binding")
-    assert telegram.next_action == "uv run pa onboard telegram"
+    assert telegram.next_action == "john onboard telegram"
 
 
-# --- 13. `pa telegram status` -----------------------------------------------------------------
+# --- 13. `john telegram status` -----------------------------------------------------------------
 
 
 def telegram_status(world: World) -> tuple[int, list[str]]:
@@ -1008,13 +1008,13 @@ def drop_db(w: World) -> None:
 
 
 STATUS_CASES: list[tuple[str, Callable[[World], None], str, str]] = [
-    ("token", drop_token, "token: absent", "uv run pa onboard telegram"),
-    ("binding", drop_binding, "binding: absent", "uv run pa onboard telegram"),
-    ("other bot", other_bot, "binding: belongs to another bot", "uv run pa onboard telegram"),
-    ("revoked", revoke, "bot: @synthetic_pa_bot (Telegram rejected", "uv run pa onboard telegram"),
-    ("webhook", webhook, "webhook: a webhook is set", "uv run pa onboard telegram"),
-    ("database", drop_db, "connection: no database yet", "uv run pa onboard instance"),
-    ("nothing missing", lambda _w: None, "webhook: none set", "uv run pa run"),
+    ("token", drop_token, "token: absent", "john onboard telegram"),
+    ("binding", drop_binding, "binding: absent", "john onboard telegram"),
+    ("other bot", other_bot, "binding: belongs to another bot", "john onboard telegram"),
+    ("revoked", revoke, "bot: @synthetic_pa_bot (Telegram rejected", "john onboard telegram"),
+    ("webhook", webhook, "webhook: a webhook is set", "john onboard telegram"),
+    ("database", drop_db, "connection: no database yet", "john onboard instance"),
+    ("nothing missing", lambda _w: None, "webhook: none set", "john run"),
 ]
 
 
@@ -1067,9 +1067,7 @@ def test_telegram_status_connection_not_registered_has_one_action(world: World) 
     _, out = telegram_status(world)
 
     assert "connection: registered but paused" in out
-    assert [line for line in out if line.startswith("next:")] == [
-        "next: uv run pa onboard telegram"
-    ]
+    assert [line for line in out if line.startswith("next:")] == ["next: john onboard telegram"]
 
 
 # --- 14. the command line, the console and the hooks ------------------------------------------
@@ -1126,9 +1124,7 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         Section(
             "whatsapp",
             "WhatsApp",
-            lambda _ctx: SectionStatus(
-                "whatsapp", False, "not connected", "uv run pa onboard whatsapp"
-            ),
+            lambda _ctx: SectionStatus("whatsapp", False, "not connected", "john onboard whatsapp"),
             lambda _ctx: ran.append("whatsapp") or "connected",
         )
     )
@@ -1154,7 +1150,7 @@ def test_a_registered_section_runs_in_order_before_the_summary(
 def test_the_setup_guide_names_the_onboard_command() -> None:
     text = (Path(__file__).resolve().parents[2] / "docs" / "setup.md").read_text(encoding="utf-8")
 
-    assert "uv run pa onboard" in text and "--non-interactive" in text
+    assert "john onboard" in text and "--non-interactive" in text
     assert "t.me/" in text  # the deep link is explained
 
 
@@ -1187,9 +1183,9 @@ def test_one_command_from_a_fresh_clone_asks_only_three_questions_and_ends_ready
         first_run_gate(build_parser().parse_args(argv), settings, [].append, secrets=world.secrets)
         for argv in (["run"], ["telegram", "pair"], ["connect", "telegram"], [])
     ]
-    assert gates == [None, None, None, None]  # `pa run` is ready to start
+    assert gates == [None, None, None, None]  # `john run` is ready to start
     text = world.console.text
-    assert "Start John AI: uv run pa run" in text
+    assert "Start John AI: john run" in text
     assert f"Then send /status to @{USERNAME}." in text
     assert "<" not in text and "placeholder" not in text  # real values only
     assert str(world.db) in text and "owner_aliceexample" in text
@@ -1227,7 +1223,7 @@ def test_declining_the_added_line_leaves_the_file_untouched(tmp_path: Path) -> N
     # pragma: allowlist nextline secret
     assert world.env_path.read_bytes() == b"PA_RUN_OWNER=owner_hand"
     assert next_lines(world.console.text) == [
-        "Next: add PA_MODE=personal to .env yourself, or run uv run pa onboard settings"
+        "Next: add PA_MODE=personal to .env yourself, or run john onboard settings"
     ]
 
 
@@ -1292,7 +1288,7 @@ def test_non_interactive_never_edits_a_dotenv_and_names_the_gap(
     assert world.run("settings", non_interactive=True) == 1
 
     assert f"is missing {missing}" in world.console.text
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard settings"]
+    assert next_lines(world.console.text) == ["Next: john onboard settings"]
     assert world.env_path.read_bytes() == content and world.console.prompts == []
 
 
@@ -1306,7 +1302,7 @@ def test_status_flags_a_dotenv_that_never_chose_a_mode(
     settings = {s.name: s for s in world.status()}["settings"]
 
     assert not settings.done and "does not set PA_MODE" in settings.detail
-    assert settings.next_action == "uv run pa onboard settings"
+    assert settings.next_action == "john onboard settings"
 
 
 # --- 17. Ollama: retry in place, never block Telegram ------------------------------------------
@@ -1343,8 +1339,8 @@ def test_skipping_ollama_finishes_with_the_model_as_to_do_and_telegram_ready(
     text = world.console.text
     assert world.console.states("model")[-1] is StepState.TODO
     assert "[todo] Model: Ollama is not reachable" in text
-    assert "-> start the Ollama app, then run uv run pa onboard model" in text
-    assert "Start John AI: uv run pa run" in text and f"/status to @{USERNAME}" in text
+    assert "-> start the Ollama app, then run john onboard model" in text
+    assert "Start John AI: john run" in text and f"/status to @{USERNAME}" in text
     assert TelegramBinding.from_json(world.secrets.get(BINDING_KEY) or "") == BINDING
     assert sent_texts(world.fake) == [SETUP_LINE]
     statuses = {s.name: s for s in world.status(advanced=True)}
@@ -1371,7 +1367,7 @@ def test_naming_the_model_section_with_ollama_down_is_a_hard_failure(tmp_path: P
     assert world.run("model", non_interactive=True) == 1
 
     assert next_lines(world.console.text) == [
-        "Next: start the Ollama app, then run uv run pa onboard model"
+        "Next: start the Ollama app, then run john onboard model"
     ]
 
 
@@ -1409,7 +1405,7 @@ def test_a_fresh_state_gets_one_line_and_no_error_stack(tmp_path: Path, argv: li
 
     code, lines = gate(world, *argv)
 
-    assert code == 1 and lines == ["John AI isn't set up yet. Run: uv run pa onboard"]
+    assert code == 1 and lines == ["John AI isn't set up yet. Run: john onboard"]
     assert lines == [NOT_SET_UP]
 
 
@@ -1445,7 +1441,7 @@ def test_a_missing_pairing_only_gates_the_commands_that_need_it(world: World) ->
     assert world.run() == 0
     world.secrets.delete(BINDING_KEY)
 
-    assert gate(world, "run") == (None, [])  # pa run works without Telegram
+    assert gate(world, "run") == (None, [])  # john run works without Telegram
     assert gate(world, "telegram", "pair") == (None, [])  # pairing is how it is created
     assert gate(world, "telegram", "run") == (1, [NOT_SET_UP])
     assert gate(world) == (0, [NOT_SET_UP])  # a bare pa points at onboarding
@@ -1468,7 +1464,7 @@ def test_main_prints_the_one_line_for_run_and_a_bare_pa(
     assert not (tmp_path / "data").exists()  # nothing was created by asking
 
 
-# --- 19. `pa telegram status` and `onboarding_status` agree on what comes first ----------------
+# --- 19. `john telegram status` and `onboarding_status` agree on what comes first ----------------
 
 
 def status_with_earlier(world: World) -> list[str]:
@@ -1493,9 +1489,7 @@ def test_telegram_status_points_at_settings_before_telegram_when_there_is_no_dot
 ) -> None:
     out = status_with_earlier(world)
 
-    assert [line for line in out if line.startswith("next:")] == [
-        "next: uv run pa onboard settings"
-    ]
+    assert [line for line in out if line.startswith("next:")] == ["next: john onboard settings"]
 
 
 def test_telegram_status_points_at_the_instance_before_the_token_when_the_database_is_missing(
@@ -1506,9 +1500,7 @@ def test_telegram_status_points_at_the_instance_before_the_token_when_the_databa
     out = status_with_earlier(world)
 
     assert "token: absent" in out
-    assert [line for line in out if line.startswith("next:")] == [
-        "next: uv run pa onboard instance"
-    ]
+    assert [line for line in out if line.startswith("next:")] == ["next: john onboard instance"]
 
 
 def test_telegram_status_keeps_the_telegram_action_once_settings_and_instance_are_done(
@@ -1519,9 +1511,7 @@ def test_telegram_status_keeps_the_telegram_action_once_settings_and_instance_ar
 
     out = status_with_earlier(world)
 
-    assert [line for line in out if line.startswith("next:")] == [
-        "next: uv run pa onboard telegram"
-    ]
+    assert [line for line in out if line.startswith("next:")] == ["next: john onboard telegram"]
 
 
 def test_earlier_next_action_is_none_when_settings_and_instance_are_done(world: World) -> None:
@@ -1553,9 +1543,7 @@ def test_main_wires_telegram_status_to_the_onboarding_state(
     assert main(["telegram", "status"]) == 0
 
     out = capsys.readouterr().out.splitlines()
-    assert [line for line in out if line.startswith("next:")] == [
-        "next: uv run pa onboard settings"
-    ]
+    assert [line for line in out if line.startswith("next:")] == ["next: john onboard settings"]
 
 
 # --- 20. the summary says where everything lives and how to change it (real values) ------------
@@ -1573,8 +1561,8 @@ def test_the_summary_lists_the_real_files_and_one_change_command_per_section(
     assert f"Data folder: {world.data_dir}" in text
     assert f"Database: {world.db}" in text
     for section in ("settings", "doctor", "instance", "telegram", "model"):
-        assert f"uv run pa onboard {section}" in text
-    assert "uv run pa telegram status" in text and "uv run pa doctor --load" in text
+        assert f"john onboard {section}" in text
+    assert "john telegram status" in text and "john doctor --load" in text
     assert "<" not in text  # no placeholder
 
 
@@ -1625,7 +1613,7 @@ def test_without_a_terminal_the_command_prints_the_next_action_instead_of_prompt
 
     assert code == 1 and world.console.prompts == []
     assert world.console.text.count("No terminal, so nothing was asked.") == 1
-    assert next_lines(world.console.text) == ["Next: uv run pa onboard settings"]
+    assert next_lines(world.console.text) == ["Next: john onboard settings"]
     assert not world.env_path.exists()
 
 
@@ -1650,7 +1638,7 @@ def test_lines_carry_a_kind_so_a_front_end_can_style_them(world: World) -> None:
     link = [text for kind, text in kinds if kind == "link"]
     assert link == [f"    https://t.me/{USERNAME}?start={world.console.code()}"]
     assert any(kind == "command" and "/pair " in text for kind, text in kinds)
-    assert ("command", "Start John AI: uv run pa run") in kinds
+    assert ("command", "Start John AI: john run") in kinds
     assert all(kind in {"text", "hint", "link", "command", "warn"} for kind, _ in kinds)
 
 
@@ -1683,7 +1671,7 @@ def test_next_actions_are_commands(tmp_path: Path) -> None:
 
     assert world.run(non_interactive=True) == 1
 
-    assert ("command", "Next: uv run pa onboard settings") in world.console.kinds
+    assert ("command", "Next: john onboard settings") in world.console.kinds
 
 
 def test_the_doctor_checks_are_steps_not_preformatted_lines(world: World) -> None:
@@ -1749,7 +1737,7 @@ def test_step_names_are_a_section_or_a_section_and_a_step(world: World) -> None:
 
 def test_an_existing_dotenv_cannot_be_replaced_even_by_a_late_write(tmp_path: Path) -> None:
     """The create is exclusive, so a file that appears between the check and the write (another
-    editor, a second `pa onboard`) is kept as it is."""
+    editor, a second `john onboard`) is kept as it is."""
     path = tmp_path / ".env"
     path.write_bytes(b"PA_RUN_OWNER=owner_hand\n")
 
@@ -1806,8 +1794,8 @@ def test_the_exhausted_attempts_message_names_the_onboard_command(world: World) 
     assert world.run() == 1
 
     assert "attempts were used" in world.console.text
-    assert "run uv run pa onboard telegram again" in world.console.text
-    assert "pa telegram pair again" not in world.console.text
+    assert "run john onboard telegram again" in world.console.text
+    assert "john telegram pair again" not in world.console.text
 
 
 def test_demo_mode_says_the_telegram_step_uses_a_real_bot(tmp_path: Path) -> None:

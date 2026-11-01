@@ -1,7 +1,7 @@
 """Test support for the John AI command line: profiles, a recording `Ui` and snapshots.
 
 Every snapshot test fixes the clock (28 October 2026, 14:32 Brussels), the width, the profile, the
-IDs and `JOHN_CMD_PREFIX=""`, and uses synthetic data only (design spec section 6.3). A snapshot
+IDs, and uses synthetic data only (design spec section 6.3). A snapshot
 lives in `tests/snapshots/cli/<name>.<profile>.txt`; `UPDATE_SNAPSHOTS=1` rewrites it.
 """
 
@@ -59,8 +59,6 @@ def make_ui(
     ui = Ui(
         build_console(profile, buffer),
         profile,
-        prog="john",
-        prefix="",
         in_session=in_session,
         verbose=verbose,
     )

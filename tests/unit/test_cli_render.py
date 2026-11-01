@@ -16,7 +16,6 @@ from pa.cli.render import (
     Fix,
     Marker,
     Row,
-    command_prefix,
     fmt_ago,
     fmt_clock,
     fmt_in,
@@ -285,15 +284,13 @@ def test_the_error_pattern_is_the_spec_three_parts() -> None:
     )
 
 
-def test_commands_name_the_program_and_add_uv_run_when_needed() -> None:
+def test_commands_name_john_and_never_add_a_runner_in_front() -> None:
     ui, _ = make_ui()
     assert ui.cmd("onboard", "telegram").plain == "john onboard telegram"
-    ui.prefix = "uv run "
-    ui.prog = "pa"
-    assert ui.cmd("run").plain == "uv run pa run"
+    assert ui.cmd("run").plain == "john run"
     assert (
         ui.fix_copy("Run `john doctor` again  (it is quick)").plain
-        == "Run uv run pa doctor again  (it is quick)"
+        == "Run john doctor again  (it is quick)"
     )
     assert ui.fix_copy("Nothing to do: John AI retries.").nothing
 
@@ -396,39 +393,19 @@ def test_without_a_live_terminal_nothing_animates() -> None:
     assert buffer.getvalue() == ""
 
 
-# --- the hint prefix (P7) -----------------------------------------------------------------
+# --- the program name in a hint (D11.5) ---------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("program", "argv0"),
-    [
-        ("john", "/venv/bin/john"),  # started as the installed script
-        ("john", r"C:\Users\me\project\.venv\Scripts\john.exe"),
-        ("pa", "/venv/bin/pa"),
-    ],
-)
-def test_an_installed_script_needs_no_uv_run_in_front_of_its_hints(
-    program: str, argv0: str
-) -> None:
-    assert command_prefix(program, {}, argv0) == ""
-
-
-def test_a_module_start_names_uv_run_unless_the_program_is_on_the_path(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import shutil
-
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
-    assert command_prefix("john", {}, "/x/pa/__main__.py") == "uv run "
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
-    assert command_prefix("john", {}, "/x/pa/__main__.py") == ""
-    assert command_prefix("john", {"JOHN_CMD_PREFIX": "uvx "}, "/venv/bin/john") == "uvx "
-
-
-def test_inside_the_session_a_hint_never_starts_with_uv_run() -> None:
+def test_a_hint_names_john_however_this_process_was_started() -> None:
+    """The `uv run ` inference is gone: whatever started this process, the owner types `john`."""
     ui, _ = make_ui()
-    ui.prefix = "uv run "
-    assert ui.program("`john run`") == "`uv run john run`"
+    assert ui.program("Run `john run` first") == "Run `john run` first"
+    assert not hasattr(ui, "prefix") and not hasattr(ui, "lead")
+
+
+def test_inside_the_session_a_read_only_hint_is_a_slash_command() -> None:
+    ui, _ = make_ui()
+    assert ui.program("`john run`") == "`john run`"
     ui.in_session = True
     assert ui.program("`john run`") == "`john run`"
     assert ui.program("`john tasks`") == "`/tasks`"

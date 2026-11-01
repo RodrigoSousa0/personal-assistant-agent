@@ -48,7 +48,7 @@ _PAIR_LINK = re.compile(r"https://t\.me/(?P<bot>\w+)\?start=(?P<code>\w+)")
 _PATH = re.compile(r"(?:[A-Za-z]:\\|/)\S{16,}")
 _AT_PATH = re.compile(r"^(?P<what>.+?) at (?P<path>(?:[A-Za-z]:\\|/).+)$")
 _STARS = re.compile(r"\*{5}(\d*)")
-_UV = re.compile(r"uv run pa(?: (?!-)[a-z][\w-]*)*")
+_JOHN = re.compile(r"(?<![\w`/.-])john(?: (?!-)[a-z][\w-]*)+")
 _SLASH = re.compile(r"(?<![\w/.\\])/[a-z]{3,}(?![\w/.\\])")
 _CHECKS_SHORT = "Python, time zones, SQLite, secrets, storage"
 SUB_LABEL_WIDTH = 14  # "Test message" plus two spaces: the rows of a section line up
@@ -239,11 +239,9 @@ class RichConsole:
         return _PATH.sub(lambda m: shorten_path(m.group(), room, self._ui.glyphs), text)
 
     def _clean(self, text: str) -> str:
-        """D3.18 writes the account as five stars and the program as `uv run pa`; the screens draw
-        the glyph set's mask and the program this run was started as."""
+        """D3.18 writes the account as five stars; the screens draw the glyph set's mask."""
         ui = self._ui
-        text = _STARS.sub(lambda m: ui.glyphs.mask * 5 + m.group(1), text)
-        return text.replace("uv run pa ", f"{ui.lead}{ui.prog} ")
+        return _STARS.sub(lambda m: ui.glyphs.mask * 5 + m.group(1), text)
 
     @staticmethod
     def _body(text: str, *, slash: bool = False) -> Text:
@@ -255,14 +253,12 @@ class RichConsole:
         return out
 
     def _actions(self, text: str) -> list[str]:
-        """A next action as copy lines: `;` separates commands, `uv run pa ...` is the program."""
+        """A next action as copy lines: `;` separates commands, `john ...` is the program."""
         text = text.strip()
         if not text:
             return []
         if "`" not in text:
-            text = _UV.sub(lambda m: "`john" + m.group()[len("uv run pa") :] + "`", text)
-            if self._ui.lead:  # "run `uv run john ...`" would say run twice
-                text = re.sub(r"\brun (`john)", r"\1", text)
+            text = _JOHN.sub(lambda m: "`" + m.group() + "`", text)
         if " ; " not in text:
             return [text[:1].upper() + text[1:]]
         parts = [part.strip() for part in text.removeprefix("run: ").split(" ; ")]

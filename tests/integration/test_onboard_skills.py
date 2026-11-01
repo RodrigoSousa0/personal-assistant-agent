@@ -93,7 +93,7 @@ def test_the_check_reads_the_database_and_is_done_only_when_every_skill_is_on(
 ) -> None:
     world = set_up(tmp_path)
     before = {s.name: s for s in world.status(advanced=True)}["skills"]
-    assert not before.done and before.next_action == "uv run pa onboard skills"
+    assert not before.done and before.next_action == "john onboard skills"
     world.new_console(confirms=[True] * len(CHAT_TOOLS))
     assert world.run("skills") == 0
     after = {s.name: s for s in world.status(advanced=True)}["skills"]

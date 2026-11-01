@@ -45,9 +45,10 @@ from pa.channel.telegram import (
     minimal_replies_setting,
     telegram_connection_id,
 )
-from pa.cli import screens
+from pa.cli import screens, voice
 from pa.cli.console import RichConsole
 from pa.cli.lazy_ask import LazyCliAsk
+from pa.cli.lifecycle import LifecycleContext, run_uninstall, run_update
 from pa.cli.local_channel import NO_ENTITY, LocalOwnerChannel
 from pa.cli.main import (
     add_global_flags,
@@ -98,6 +99,7 @@ from pa.memory.conversation import CLI_CHAT_ID
 from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
 from pa.ops.doctor import run_checks
+from pa.ops.install import InstallHost
 from pa.ops.logging import log_path, read_activity
 from pa.ops.onboard import (
     NO_TERMINAL,
@@ -247,6 +249,7 @@ class ProgramSeams:
     sleep: Callable[[float], None] | None = None
     follow_rounds: int | None = None
     service: ServiceHost | None = None  # the Task Scheduler seam of `john service` (D11.3c)
+    install: InstallHost | None = None  # the installed command: update, uninstall, doctor (D11.5)
 
 
 # --- the parser --------------------------------------------------------------------------------
@@ -258,6 +261,8 @@ _FLAG_VERBS = (
     "onboard",
     "pairing",
     "service",
+    "update",
+    "uninstall",
     "tasks",
     "why",
     "inbox",
@@ -359,6 +364,30 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     uninstall.add_argument("--yes", action="store_true", help="skip the question")
     for sub in service_commands.choices.values():
         add_global_flags(sub, suppress=True)
+
+    update = commands.add_parser(
+        "update",
+        help="update John AI to the newest version",
+        description="Pulls the newest version of the branch John AI was installed from (a "
+        "fast-forward only, and only into a folder with no changes of its own) and installs it. "
+        "It never changes your data.",
+    )
+    update.add_argument(
+        "--check", action="store_true", help="only say whether a newer version exists"
+    )
+    uninstall = commands.add_parser(
+        "uninstall",
+        help="remove John AI from this computer (your data stays)",
+        description="Removes the john command, John AI's private environment and, on Windows, "
+        "the autostart task. Your data folder is kept unless you also give --delete-data, which "
+        "asks its own question.",
+    )
+    uninstall.add_argument("--yes", action="store_true", help="skip the first question")
+    uninstall.add_argument(
+        "--delete-data",
+        action="store_true",
+        help="also delete the data folder (asks again, naming the folder)",
+    )
 
     pairing = commands.add_parser("pairing", help="approve the Telegram account that asked")
     pairing_commands = pairing.add_subparsers(dest="pairing_command", required=True)
@@ -591,9 +620,9 @@ def _stdin_tty(seams: ProgramSeams) -> bool:
     return (seams.stdin_tty or stdin_is_terminal)()
 
 
-def _ui(args: argparse.Namespace, seams: ProgramSeams, prog: str) -> Ui:
+def _ui(args: argparse.Namespace, seams: ProgramSeams) -> Ui:
     stream = seams.stdout if seams.stdout is not None else sys.stdout
-    return build_ui(stream, seams.env, flags_from_args(args), prog=prog)
+    return build_ui(stream, seams.env, flags_from_args(args))
 
 
 def _services(world: World, seams: ProgramSeams) -> SessionServices:
@@ -615,11 +644,20 @@ def run_program_command(
     command: str | None = args.command
     if command is None and prog == "john":
         name = "session"
-    elif command in {"status", "doctor", "logs", "pairing", "service", *_LINE_VERBS}:
+    elif command in {
+        "status",
+        "doctor",
+        "logs",
+        "pairing",
+        "service",
+        "update",
+        "uninstall",
+        *_LINE_VERBS,
+    }:
         name = str(command)
     else:
         return None
-    ui = _ui(args, seams, prog)
+    ui = _ui(args, seams)
     read = seams.read or input
     return guarded(lambda: _dispatch(name, args, settings, ui, seams, read), ui)
 
@@ -640,6 +678,11 @@ def _dispatch(
         return _pairing(args, settings, ui, seams, read)
     if name == "service":
         return _service(args, settings, ui, seams, read)
+    if name in {"update", "uninstall"}:
+        return _lifecycle(name, args, settings, ui, seams, read)
+    if name == "help":
+        # Help is read before anything is set up: it needs no database, only the command list.
+        return _help(args, ui)
     if name == "sites" and (getattr(args, "allow_http", False) or args.every is not None):
         return _sites_with_options(args, settings, ui, seams, read)
     world = open_world(args, settings, ui, seams)
@@ -670,6 +713,42 @@ def _dispatch(
         )
     finally:
         world.close()
+
+
+def _help(args: argparse.Namespace, ui: Ui) -> int:
+    """`john help [command]` from the shell: the same screen as the session's `/help`, drawn
+    without a database, so it can be read before John AI is set up."""
+    topic = getattr(args, "topic", None)
+    screens.draw_help(ui, topic)
+    return 1 if topic is not None and voice.spec_for(topic.lstrip("/").lower()) is None else 0
+
+
+def _lifecycle(
+    name: str,
+    args: argparse.Namespace,
+    settings: Settings,
+    ui: Ui,
+    seams: ProgramSeams,
+    read: Callable[[str], str],
+) -> int:
+    """`john update [--check]` and `john uninstall [--yes] [--delete-data]`: shell verbs of the
+    installed command, like `service`. The router, the session and Telegram do not know them."""
+    db = database_path(settings)
+    ctx = LifecycleContext(
+        host=seams.install or InstallHost(),
+        data_dir=settings.data_dir,
+        running=lambda: db.is_file() and lock_is_held(db),
+        read=read,
+        tty=_stdin_tty(seams),
+        out=_writer(seams),
+        as_json=bool(getattr(args, "json", False)),
+        yes=bool(getattr(args, "yes", False)),
+        delete_data=bool(getattr(args, "delete_data", False)),
+        service=seams.service,
+    )
+    if name == "update":
+        return run_update(ui, ctx, check=bool(args.check))
+    return run_uninstall(ui, ctx)
 
 
 def _sites_with_options(
@@ -762,7 +841,7 @@ def run_bare_session(
 ) -> int:
     """`john` alone. Not set up: the card, and at a terminal an offer to start `onboard`."""
     seams = seams or ProgramSeams()
-    ui = _ui(args, seams, prog)
+    ui = _ui(args, seams)
     read = seams.read or input
     tty = _stdin_tty(seams)
     owner = settings.run_owner
@@ -771,9 +850,7 @@ def run_bare_session(
         outcome: list[tuple[int, bool]] = []
 
         def offer() -> int:
-            outcome.append(
-                run_first_run(ui, bare=True, tty=tty, read=read, searched=_searched(seams))
-            )
+            outcome.append(run_first_run(ui, bare=True, tty=tty, searched=_searched(seams)))
             return outcome[0][0]
 
         code = guarded(offer, ui)
@@ -809,6 +886,7 @@ def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: Program
             transport=seams.ollama_transport,
             secrets=_secrets(seams),
             service=seams.service,
+            install=seams.install,
         )
     return run_doctor(
         ui,
@@ -1016,7 +1094,7 @@ def run_onboard_command(
 ) -> int:
     """`john onboard [section] [--non-interactive] [--flow ...]` with the Rich console."""
     seams = seams or ProgramSeams()
-    ui = _ui(args, seams, prog)
+    ui = _ui(args, seams)
     tty = _stdin_tty(seams)
     onboard_seams = seams.onboard or OnboardSeams(
         secrets=seams.secrets,
@@ -1116,7 +1194,7 @@ def first_run_for(
     seams = seams or ProgramSeams()
     if prog != "john":
         return first_run_gate(args, settings, print, secrets=seams.secrets)
-    ui = _ui(args, seams, prog)
+    ui = _ui(args, seams)
 
     def card(_line: str) -> None:
         screens.draw_not_set_up(ui, _searched(seams))

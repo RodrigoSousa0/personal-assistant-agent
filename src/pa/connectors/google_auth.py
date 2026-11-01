@@ -49,6 +49,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.install import owner_command
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
@@ -91,7 +92,7 @@ _REQUEST_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 _EXPIRY_MARGIN = timedelta(seconds=60)
 _CODE_MAX_CHARS = 2048
 _CREDENTIAL_MAX_CHARS = 512
-_CONSENT_HINT = "run pa google consent"
+_CONSENT_HINT = f"run {owner_command('google', 'consent')}"
 
 JSON = Mapping[str, object]
 
@@ -280,7 +281,7 @@ def client_credentials(store: SecretStore) -> tuple[str, str]:
     if not client_id or not client_secret:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            "no Google client imported; run pa google import-client <path-to-client_secret.json>",
+            "no Google client imported; run john google import-client <path-to-client_secret.json>",
         )
     return client_id, client_secret
 
@@ -776,7 +777,7 @@ def _expected_accounts(
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
             "a Google credential is already stored but its account is not on record; run "
-            "`pa google consent --db <pa.db> --owner <owner>` so it can be checked against "
+            "`john google consent --db <pa.db> --owner <owner>` so it can be checked against "
             "the connection, or delete the stored google_* entries and consent again",
         )
     replaceable = (

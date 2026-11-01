@@ -55,6 +55,8 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("logs", "", "Recent activity: what ran and what changed"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
     ("service", "<action>", "Windows autostart: install, status, uninstall"),
+    ("update", "[--check]", "Update John AI to the newest version"),
+    ("uninstall", "", "Remove John AI from this computer (your data stays)"),
 )
 # Session-only lines: they have no shell verb.
 SESSION_ONLY = frozenset({"clear", "quit"})
@@ -109,7 +111,7 @@ def john_help() -> str:
             lines.append(f"  {f'{verb} {arg}'.strip():<{column}}{summary}")
     lines += ["", "Options (before or after the command)"]
     lines.extend(f"  {flag:<14} {text}" for flag, text in _OPTIONS)
-    lines += ["", EXIT_CODES_LINE, "Developer commands are listed by `pa --help`.", ""]
+    lines += ["", EXIT_CODES_LINE, ""]
     return "\n".join(lines)
 
 

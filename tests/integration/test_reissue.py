@@ -1,7 +1,7 @@
-"""D6.6 acceptance 1: `pa reissue`, a renewable one-use approval.
+"""D6.6 acceptance 1: `john reissue`, a renewable one-use approval.
 
 The database keeps only the nonce's hash, and the approval-request notice that held the clear
-nonce is redacted once it was sent, so the owner could not recover an approve line. `pa reissue`
+nonce is redacted once it was sent, so the owner could not recover an approve line. `john reissue`
 (CLI only) replaces the nonce of an action still awaiting approval: new nonce, fresh ten-minute
 window, old nonce dead, one audit row without a clear nonce. The world is the D6 synthetic one.
 """
@@ -519,7 +519,7 @@ def test_the_inbox_points_to_pa_reissue_when_the_nonce_is_not_recoverable(
 
     out = capsys.readouterr().out
     assert "the one-use nonce is not stored" in out
-    assert f"pa reissue {action_id}" in out
+    assert f"john reissue {action_id}" in out
 
 
 def test_the_nonce_is_not_in_the_repr_of_an_owner_command_or_an_approval_decision(

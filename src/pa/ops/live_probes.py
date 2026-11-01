@@ -480,7 +480,7 @@ def run_whatsapp_probe_command(
         if not session_path(data_dir).is_file():
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE,
-                "no WhatsApp session; run: uv run pa whatsapp pair",
+                "no WhatsApp session; run: john whatsapp pair",
             )
         key = load_or_create_hash_key(open_windows_secret_store())
         client, classes = open_neonize(session_path(data_dir))

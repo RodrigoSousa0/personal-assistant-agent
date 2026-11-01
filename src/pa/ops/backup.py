@@ -234,7 +234,7 @@ def instance_lock(db_path: Path) -> Iterator[Path]:
         except OSError:
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE,
-                "another process holds the instance lock (is `pa run` running?); stop it first",
+                "another process holds the instance lock (is `john run` running?); stop it first",
             ) from None
         yield path
 
@@ -743,7 +743,7 @@ def _dispatch(
     )
     for warning in result.warnings:
         emit(f"warning: {warning}")
-    emit("review with `pa recovery status` and release holds one at a time")
+    emit("review with `john recovery status` and release holds one at a time")
     return 0
 
 

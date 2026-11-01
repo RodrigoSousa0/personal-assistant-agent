@@ -20,8 +20,8 @@ never invites anyone.
 | Need | Check |
 |---|---|
 | Windows 11 (x64) | `winver` |
-| [uv](https://docs.astral.sh/uv/) 0.11 or later | `uv --version` |
 | Git | `git --version` |
+| Python 3.12 (the installer offers to install it for you) | `py -3.12 --version` |
 | [Ollama](https://ollama.com/) 0.30 or later, running | `ollama --version` |
 | An NVIDIA GPU with at least 8 GB of VRAM | `nvidia-smi` |
 | Microsoft Edge (used by consent pages and later browser steps) | open it once |
@@ -30,9 +30,9 @@ never invites anyone.
 | (optional) a spare phone number with WhatsApp, linked as a read-only device | |
 
 GPU note: the model runs fully on the GPU with an 8192-token context. Close other GPU-heavy
-programs while `pa run` is going; the assistant runs one model job at a time.
+programs while `john run` is going; the assistant runs one model job at a time.
 
-Personal mode (the mode that stores your real data) refuses to start until `pa doctor` is happy
+Personal mode (the mode that stores your real data) refuses to start until `john doctor` is happy
 with the machine: the data folder must be on an encrypted volume (BitLocker or Windows device
 encryption reports it as on), readable by your account only, and the Windows Credential Manager
 must round-trip a secret. Section 9 covers what to do if a check fails.
@@ -42,51 +42,68 @@ must round-trip a secret. Section 9 covers what to do if a check fails.
 ```powershell
 git clone <your-fork-or-the-repository-url> personal-assistant-agent
 cd personal-assistant-agent
-uv sync --locked
+scripts\install.ps1
 ```
 
-For WhatsApp, also install the optional extra:
+If Windows refuses to run scripts, use `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`.
 
-```powershell
-uv sync --locked --extra whatsapp
-```
+The installer needs no administrator rights and downloads no script to run. It looks for Python 3.12
+(and offers, once, to install it for your user with `winget`), makes a private environment under
+`%LOCALAPPDATA%\JohnAI`, installs the libraries John AI needs (WhatsApp support included), puts the `john` command on your own PATH, and then starts `john onboard` by itself.
+Open a new terminal window afterwards if `john` is not found yet. Running the installer again is safe.
 
-Run every command in this guide from the repository folder: settings are read from a `.env` file
-there.
+**Every package the installer fetches is checked against a hash.** The libraries come from
+`requirements/john.lock.txt` and the tool that builds John AI itself from
+`requirements/john-build.lock.txt`; pip refuses any file whose hash is not listed there, resolves
+nothing on its own, and builds John AI without downloading anything else. The build tool is removed
+from John AI's environment again once John AI is installed.
+
+From then on there is one command, `john`:
+
+- `john doctor` checks this computer, each problem with its fix.
+- `john update` installs the newest version (John AI follows the `main` branch), after checking that
+  your clone has no changes of its own. `john update --check` only looks.
+- `john uninstall` removes John AI from this computer. Your data stays unless you add `--delete-data`,
+  which asks a second question naming the folder.
+
+<!-- developer:start -->
+Developers use `uv sync --locked` in the clone; owners never need uv.
+<!-- developer:end -->
+
+Settings are read from a `.env` file in your data folder first, then from the folder you run `john` in.
 
 ## 3. Guided setup: `john onboard`
 
-The assistant is called **John AI** and its command is `john`. `pa` is the same program under its
-older name: every `pa` verb works as `john <verb>` with the same arguments and the same behaviour,
-so the rest of this guide uses either. Run `uv run john` with nothing after it to open the John AI
-session (section 7.1) or, in a fresh clone, to be offered the setup.
+The assistant is called **John AI** and its command is `john`. Every command in this guide is
+`john <verb>`. Run `john` with nothing after it to open the John AI session (section 7.1); on a
+computer that is not set up yet, it starts the setup by itself.
 
 One command takes you from a fresh clone to a paired Telegram bot. It is resumable and safe to
 run again: every section looks at the real state (the `.env` file, the database, the keyring) and
 skips what is already done.
 
 ```powershell
-uv run john onboard
+john onboard
 ```
 
 In a terminal it draws a numbered step list with done, skipped and failed markers, a spinner for
 slow steps and a countdown while it waits for you in Telegram. Piped, or with `NO_COLOR` set, it
-prints the same text without colour or animation. `uv run pa onboard` runs the same code.
+prints the same text without colour or animation. `john onboard` runs the same code.
 
 It runs these sections in order:
 
 | Section | What it does |
 |---|---|
 | `settings` | Writes `.env` with `PA_MODE` and `PA_RUN_OWNER` only (UTF-8, no byte-order mark). It asks for an owner ID (default from your Windows user name) and a mode: `personal` (your own accounts, the default) or `demo` (a safe demo with synthetic data; the file keeps the name `fixture`, which is accepted too). An existing `.env` is never overwritten: it shows the key names and carries on. |
-| `doctor` | The environment and storage checks of `pa doctor`. It stops at the first failing check and says how to fix it (section 9). |
-| `instance` | `pa setup` for that owner: data folder, database, manifest key, owner entity. |
+| `doctor` | The environment and storage checks of `john doctor`. It stops at the first failing check and says how to fix it (section 9). |
+| `instance` | `john setup` for that owner: data folder, database, manifest key, owner entity. |
 | `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
 | `model` | Optional, in the advanced flow (or by name, `john onboard model`): checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
 | `google` | Optional, in the advanced flow: asks for the path of the desktop OAuth client file you downloaded (section 5.1), stores it in the keyring, opens the Google consent in your browser and connects Gmail and Google Calendar. Each step is skipped when its result already exists, so a stopped run resumes. Not available in demo mode. |
 | `autostart` | Optional, in the advanced flow, on Windows only (or by name, `john onboard autostart`): offers to start John AI when you sign in, with No as the default. A yes creates the same task as `john service install` (section 7.2). Quickstart never asks. |
-| `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`uv run pa run`), which bot to message, and one command per section to change it later. |
+| `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`john run`), which bot to message, and one command per section to change it later. |
 
-Run one section with `uv run john onboard telegram`. `--flow quickstart` (the default) is
+Run one section with `john onboard telegram`. `--flow quickstart` (the default) is
 Telegram only: settings, checks, your data and Telegram. `--flow advanced` also runs the `model`
 check and `google`. A full run says which flow it is ("Flow: quickstart (Telegram only). --flow
 advanced adds Google and the model."). Naming a section always runs it. With `--non-interactive` it
@@ -97,9 +114,9 @@ nothing was asked." once. A token pasted
 into a terminal that wraps pastes in control markers still works: the markers are removed.
 
 ```powershell
-uv run john onboard --non-interactive
-uv run john onboard --flow advanced
-uv run john onboard google
+john onboard --non-interactive
+john onboard --flow advanced
+john onboard google
 ```
 
 **The Telegram section.** First create the bot: in Telegram message `@BotFather`, send
@@ -119,12 +136,12 @@ uv run john onboard google
    /status", to your chat through the same outbox every notice uses. It sends it once, however
    often you run the command.
 
-If the token stops working later, run `uv run pa onboard telegram` again: it offers to replace it.
+If the token stops working later, run `john onboard telegram` again: it offers to replace it.
 To see what is set up and what to do next, without changing anything:
 
 ```powershell
-uv run john status
-uv run pa telegram status
+john status
+john telegram status
 ```
 
 **Pairing from the keyboard.** If typing the code in Telegram does not work, the other way round
@@ -133,16 +150,16 @@ records a pending request (at most three, each for one hour, one answer per acco
 minutes; a group gets a fixed notice and nothing is recorded). Then, on this computer:
 
 ```powershell
-uv run john pairing list
-uv run john pairing approve <code>
+john pairing list
+john pairing approve <code>
 ```
 
 `list` shows each request with the account masked; `approve` asks "Bind ... as the owner?" with
 No as the default (`--yes` skips only the question) and binds the numeric ID of that request.
 Only this local approval makes an account the owner: someone else opening the bot gets a code and
 a pending row, nothing more. While you are already paired the bot ignores other accounts; to
-replace the pairing run `uv run john pairing list --replace`, which lets the bot record requests
-for ten minutes, and `uv run john pairing approve <code> --replace`.
+replace the pairing run `john pairing list --replace`, which lets the bot record requests
+for ten minutes, and `john pairing approve <code> --replace`.
 
 **Where `.env` is read from.** The environment comes first, then the `.env` in the data folder
 (`PA_DATA_DIR`, else `%LOCALAPPDATA%\personal-assistant-agent`), then the `.env` in the current
@@ -169,17 +186,17 @@ want to run them one at a time or something fails.
 Create a `.env` file in the repository folder (it is ignored by version control; copy
 `.env.example` if you want every key). It holds locations and names only, never a token or a
 password. If you write it in PowerShell, `Set-Content -Encoding utf8` adds a byte-order mark; the
-settings loader accepts it, and `pa onboard settings` writes the file without one:
+settings loader accepts it, and `john onboard settings` writes the file without one:
 
 ```text
 PA_MODE=personal
 PA_RUN_OWNER=<your-owner-id>
 ```
 
-**`PA_MODE=personal` must be in `.env` before any `pa connect`.** Without it the assistant runs
+**`PA_MODE=personal` must be in `.env` before any `john connect`.** Without it the assistant runs
 in fixture mode, which skips the storage checks (encryption, access control) and is for
-synthetic data only: `pa connect` refuses Gmail, Calendar and WhatsApp there, and `pa run` reads
-no real provider. Everything below, `pa doctor` included, reads this file.
+synthetic data only: `john connect` refuses Gmail, Calendar and WhatsApp there, and `john run` reads
+no real provider. Everything below, `john doctor` included, reads this file.
 
 `<your-owner-id>` is any short name you choose, for example `owner_<your-first-name>`. It is only
 a label inside your own database. The data folder defaults to
@@ -197,10 +214,10 @@ With `.env` in place (section 3), the model and the machine can be checked in on
 ```powershell
 ollama pull qwen3.5:4b
 ollama create pa-qwen3.5-4b:8k -f models/Modelfile
-uv run pa doctor --load
+john doctor --load
 ```
 
-`john doctor --load` (or `pa doctor --load`) must end with "Everything checks out." It checks the Python, the time-zone data, the
+`john doctor --load` must end with "Everything checks out." It checks the Python, the time-zone data, the
 SQLite build, the data folder, that Ollama listens on this machine only, that the model exists with
 an 8192-token context and that it actually runs fully on the GPU.
 
@@ -209,7 +226,7 @@ an 8192-token context and that it actually runs fully on the GPU.
 ### 5.1 Google (Gmail and Calendar), your own OAuth client
 
 Everything here happens in **your** Google Cloud project, in Testing mode. Steps 1 to 4 are in the
-Google Cloud console. For steps 5 and 6 and the `pa connect` commands of section 6, `uv run john
+Google Cloud console. For steps 5 and 6 and the `john connect` commands of section 6, `john
 onboard google` does all three in one guided run: it asks for the path from step 4, imports the
 client, opens the consent and connects Gmail and Google Calendar; the commands below are the same
 steps one at a time. You type the **path** of the downloaded file, never its contents; the client
@@ -228,7 +245,7 @@ never pass through the terminal at all.
    printed), then delete the downloaded file:
 
    ```powershell
-   uv run pa google import-client <path-to-client_secret.json>
+   john google import-client <path-to-client_secret.json>
    ```
 
 6. Consent in the browser. A page from Google opens; sign in as `<your-gmail-address>` and accept
@@ -238,27 +255,27 @@ never pass through the terminal at all.
    stores a refresh token in the Credential Manager and prints the granted scopes:
 
    ```powershell
-   uv run pa google consent
+   john google consent
    ```
 
    In Testing status Google expires the refresh token after about seven days. When Gmail starts
-   failing with "consent expired or revoked", stop `pa run` (consent is refused while it runs) and run `pa google consent` again.
+   failing with "consent expired or revoked", stop `john run` (consent is refused while it runs) and run `john google consent` again.
 
    If you consented before calendar changes existed, run the consent again (the same account; any
    other account is refused) and accept the extra scope. Nothing else changes: reading keeps
    working in between.
 
-### 5.2 Telegram, your own bot (by hand; `pa onboard telegram` does all of this)
+### 5.2 Telegram, your own bot (by hand; `john onboard telegram` does all of this)
 
 1. In Telegram, message `@BotFather`, send `/newbot` and follow the prompts. Keep the token to
    yourself: it is a password. The bot's name is `<your-bot-username>`.
 2. Store the token (hidden input; it is checked with Telegram and kept in the Credential Manager):
 
    ```powershell
-   uv run pa telegram import-token
+   john telegram import-token
    ```
 
-Pairing comes after `pa setup`, in section 6, because it registers the chat in your database.
+Pairing comes after `john setup`, in section 6, because it registers the chat in your database.
 
 Telegram bot chats are not end-to-end encrypted. If you do not want task titles to pass through
 Telegram, add `PA_TELEGRAM_MINIMAL_REPLIES=true` to `.env` (the same file as section 3): `/tasks` and `/why` then show IDs,
@@ -271,7 +288,7 @@ WhatsApp message, read receipt or presence. The library underneath does acknowle
 sender sees "delivered").
 
 ```powershell
-uv run pa whatsapp pair
+john whatsapp pair
 ```
 
 A QR code appears in the terminal. On the phone: WhatsApp, Linked devices, Link a device, scan it.
@@ -282,23 +299,23 @@ are yours.
 
 ## 6. Prepare the instance and connect your sources (by hand)
 
-`uv run pa onboard instance` and `uv run pa onboard telegram` do the setup, the pairing and the
+`john onboard instance` and `john onboard telegram` do the setup, the pairing and the
 Telegram connection. The commands below are the same steps one at a time, and the way to connect
 Gmail, Calendar and WhatsApp.
 
 ```powershell
-uv run pa setup --owner <your-owner-id>
+john setup --owner <your-owner-id>
 ```
 
 This creates the data folder, the database, the deletion manifest (and its key in the Credential
 Manager), the instance identity and your owner entity. It is safe to run again, it refuses a data
-folder inside the repository, and in personal mode it runs `pa doctor`'s storage checks first.
+folder inside the repository, and in personal mode it runs `john doctor`'s storage checks first.
 
 Pair Telegram. The command prints a one-time code; in a **private** chat with `<your-bot-username>`
 send exactly `/pair <the-code>`:
 
 ```powershell
-uv run pa telegram pair --db <path-to-pa.db> --owner <your-owner-id>
+john telegram pair --db <path-to-pa.db> --owner <your-owner-id>
 ```
 
 `<path-to-pa.db>` is `%LOCALAPPDATA%\personal-assistant-agent\pa.db` (in fixture mode it is under
@@ -306,20 +323,20 @@ a `fixture` subfolder). Then register each source. Gmail and Calendar ask Google
 stored credential belongs to; you never type an address:
 
 ```powershell
-uv run pa connect gmail
-uv run pa connect google_calendar
-uv run pa connect telegram
+john connect gmail
+john connect google_calendar
+john connect telegram
 ```
 
 For WhatsApp, list the chats the bridge saw (hashed references, no names or numbers), then pick the
 ones to read:
 
 ```powershell
-uv run pa connect whatsapp --list
-uv run pa connect whatsapp --chat <chat-ref-from-the-list>
+john connect whatsapp --list
+john connect whatsapp --chat <chat-ref-from-the-list>
 ```
 
-Take a chat off the selection again with `uv run pa connect whatsapp --remove <chat-ref-from-the-list>`.
+Take a chat off the selection again with `john connect whatsapp --remove <chat-ref-from-the-list>`.
 This stops future reads only: messages already ingested stay in the database until you erase them, and erasure goes through the forget path (section 11), not through `--remove`.
 
 Each `connect` prints the connection ID and an **owner alias** state. The alias ties your own
@@ -329,13 +346,13 @@ an alias needs evidence: a message **you** sent that has been synced. For Gmail,
 short email (it lands in INBOX and in SENT, and the sync reads INBOX). The next time a task is
 created, the alias is confirmed on its own.
 
-`pa connect` and `pa setup` refuse to run while `pa run` is running (they need the same lock).
+`john connect` and `john setup` refuse to run while `john run` is running (they need the same lock).
 Stop it first.
 
 ## 7. Run it, and what to try first
 
 ```powershell
-uv run john run --owner <your-owner-id>
+john run --owner <your-owner-id>
 ```
 
 Keep the window open; Ctrl-C stops it cleanly (to have Windows start it for you when you sign in,
@@ -462,7 +479,7 @@ one is off until you switch it on, in the chat or in the John AI session (`john 
 `/skills disable calendar-create-event` turns it off. Switching on a skill that changes your
 calendar is your consent to that skill; every single change still needs your exact approval line.
 `john onboard --flow advanced` asks about each skill in turn. A skill works only once calendar
-changes are allowed by Google too: run `uv run pa google consent` (section 5.1, step 6) and accept
+changes are allowed by Google too: run `john google consent` (section 5.1, step 6) and accept
 the calendar scope. Until then John AI answers a calendar request with that one instruction and
 prepares nothing. `john doctor` shows the state as "calendar changes", and `john status` shows a
 line while changes are off for a connected calendar.
@@ -501,8 +518,8 @@ text. Pages that need JavaScript to show their text are not read yet.
 If the bot is down, the same views are available on the command line:
 
 ```powershell
-uv run pa status --db <path-to-pa.db> --owner <your-owner-id>
-uv run pa tasks --db <path-to-pa.db> --owner <your-owner-id>
+john status --db <path-to-pa.db> --owner <your-owner-id>
+john tasks --db <path-to-pa.db> --owner <your-owner-id>
 ```
 
 ### 7.1 The same commands from the terminal
@@ -512,14 +529,14 @@ because both run the same router and handlers. The owner is the paired owner of 
 data directory (`PA_RUN_OWNER`); typing a name or "approve" never changes who you are.
 
 ```powershell
-uv run john                       # the session: type /help, /status, /tasks, /accept <id> ...
-uv run john tasks
-uv run john accept <task-id>
-uv run john dismiss <task-id>
-uv run john pause gmail
-uv run john correct <what-john-got-wrong>
-uv run john new
-uv run john forget chat
+john                       # the session: type /help, /status, /tasks, /accept <id> ...
+john tasks
+john accept <task-id>
+john dismiss <task-id>
+john pause gmail
+john correct <what-john-got-wrong>
+john new
+john forget chat
 ```
 
 In the session, plain words go to the same "ask John AI" path as Telegram (a spinner shows while it
@@ -614,20 +631,20 @@ says so.
   end against fakes in the test-suite and are meant for your first real run.
 - Search over your history is lexical by default. `PA_RETRIEVAL_PROFILE=hybrid` adds the dense
   lane (it needs `ollama pull nomic-embed-text`; without it everything stays lexical and is shown
-  as degraded in the status lines). `pa run` builds the index in the background either way only
+  as degraded in the status lines). `john run` builds the index in the background either way only
   when the profile is `hybrid`.
-- `pa run` prepares the next step of each active task once per revision and, when a preparation
+- `john run` prepares the next step of each active task once per revision and, when a preparation
   yields a calendar move, asks you to approve that exact move; after your `/approve` it sends it
   once and closes a meeting only on the verified receipt. This is proven in the test-suite against
   a fake calendar. In personal mode the preparation step still has no planner, so a real run
   prepares and announces but proposes no move by itself; a calendar change you ask for in the
   chat (above) is sent through the live Google writer once you have consented to calendar changes.
   The prepared next-step text is stored; no command shows it yet.
-- **WhatsApp as a source is not live yet.** `pa whatsapp pair`, `pa connect whatsapp --list` and
+- **WhatsApp as a source is not live yet.** `john whatsapp pair`, `john connect whatsapp --list` and
   `--chat` work, but the bridge that exists today records only hashed IDs and flags, never message
-  text, so `pa run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a
+  text, so `john run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a
   separate decision (it stores message text on disk) and is not part of this guide.
-- A `pa forget` command does not exist yet. Section 11 lists how to remove your data by hand.
+- A `john forget` command does not exist yet. Section 11 lists how to remove your data by hand.
 
 ## 9. Troubleshooting
 
@@ -641,26 +658,26 @@ Ctrl-D. `john --help` lists them too.
 
 | You see | What it means and what to do |
 |---|---|
-| `pa doctor`: `volume_encryption` not verified | Personal mode needs the data folder's volume reported as encrypted. Turn on BitLocker or Windows device encryption, or point `PA_DATA_DIR` at an encrypted volume. Fixture mode (the default) runs none of these checks, which is why it refuses real accounts: set `PA_MODE=personal` in `.env` (section 3). |
-| `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `uv run pa doctor`, try again. |
-| `pa run is active; stop it first` | `pa setup` and `pa connect` need the instance lock that `pa run` holds. Press Ctrl-C in its window. |
+| `john doctor`: `volume_encryption` not verified | Personal mode needs the data folder's volume reported as encrypted. Turn on BitLocker or Windows device encryption, or point `PA_DATA_DIR` at an encrypted volume. Fixture mode (the default) runs none of these checks, which is why it refuses real accounts: set `PA_MODE=personal` in `.env` (section 3). |
+| `personal mode refused, failed checks: ...` | Every failed check is listed. Fix each, run `john doctor`, try again. |
+| `john run is active; stop it first` | `john setup` and `john connect` need the instance lock that `john run` holds. Press Ctrl-C in its window. |
 | `no Google consent is stored` | Run sections 5.1 steps 5 and 6 again. |
-| `consent expired or revoked` | Testing-status tokens last about seven days. Stop `pa run` first (`pa google consent` is refused while it runs), run `uv run pa google consent`, then `uv run pa connect gmail` and `uv run pa run` again. |
-| `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): a `pa forget` command is not built yet. |
-| `/status` shows `Runtime: not running (stale ...)` | Nothing is running. Start `pa run`. If it is running, check that you are talking to the right bot. |
+| `consent expired or revoked` | Testing-status tokens last about seven days. Stop `john run` first (`john google consent` is refused while it runs), run `john google consent`, then `john connect gmail` and `john run` again. |
+| `this is a different account from the one already connected` | You consented as another Google account. Connections never switch accounts. Use the original account again, or remove the old one by hand (section 11): a `john forget` command is not built yet. |
+| `/status` shows `Runtime: not running (stale ...)` | Nothing is running. Start `john run`. If it is running, check that you are talking to the right bot. |
 | `owner_channel: failing (...)` in the status lines | The Telegram poller is down. `409 conflict` means another program is polling the same bot or a webhook is set. Stop the other one. |
-| `not ready: no adapter for gmail yet` | Consent or the client is missing from the Credential Manager (repeat section 5.1), or the stored credential is no longer the one `pa connect` verified for this connection (for example after consenting again). Stop `pa run`, then run `uv run pa connect gmail` again: it asks Google whose credential it is and refuses another account. |
+| `not ready: no adapter for gmail yet` | Consent or the client is missing from the Credential Manager (repeat section 5.1), or the stored credential is no longer the one `john connect` verified for this connection (for example after consenting again). Stop `john run`, then run `john connect gmail` again: it asks Google whose credential it is and refuses another account. |
 | `index_missing_personal: degraded, lexical only ...` in the status lines | Only with `PA_RETRIEVAL_PROFILE=hybrid` (`.env`, section 3). The embedding model is not installed or Ollama is not answering, so search stays lexical and nothing fails. Run `ollama pull nomic-embed-text`; the vectors are built in the background within a minute or two and the line goes away. |
 | Sources show `sync failing (rate_limited ...)` | Google or Telegram is throttling. Nothing to do; it backs off and retries. |
 | The first task never gets a dated fact | The owner alias is still `pending`: send yourself an email (section 6) and wait for the next task. |
 | `/tasks` is empty | The sync runs every few minutes and triage runs after it. Send `/status` to see the last publication time per source. |
 
-Check one source on its own, without `pa run`:
+Check one source on its own, without `john run`:
 
 ```powershell
-uv run pa probe gmail
-uv run pa probe calendar
-uv run pa sync --now <connection-id>
+john probe gmail
+john probe calendar
+john sync --now <connection-id>
 ```
 
 ## 10. What stays on your machine
@@ -686,20 +703,20 @@ The local model runs on this machine through Ollama on `127.0.0.1`. No hosted mo
 
 ## 11. Stop, back up, forget
 
-- **Stop**: Ctrl-C in the `pa run` window. In-flight work gets about ten seconds, then the lock is
+- **Stop**: Ctrl-C in the `john run` window. In-flight work gets about ten seconds, then the lock is
   released. If you turned on autostart (section 7.2), `john service uninstall` stops it from
   starting again at the next sign-in.
-- **Back up** (a snapshot also happens daily while `pa run` is running):
+- **Back up** (a snapshot also happens daily while `john run` is running):
 
   ```powershell
-  uv run pa backup create --db <path-to-pa.db>
-  uv run pa backup verify <path-to-backup.db>
+  john backup create --db <path-to-pa.db>
+  john backup verify <path-to-backup.db>
   ```
 
   Only the newest seven are kept, because older ones still hold text you may have erased since.
   Restoring a backup puts the instance into recovery until you review it with
-  `uv run pa recovery status --db <path-to-pa.db> --owner <your-owner-id>`.
-- **Forget everything** (by hand, with `pa run` stopped): in Google's account settings remove the
+  `john recovery status --db <path-to-pa.db> --owner <your-owner-id>`.
+- **Forget everything** (by hand, with `john run` stopped): in Google's account settings remove the
   app's access; in WhatsApp on the phone remove the linked device; in Telegram revoke the bot with
   `@BotFather`; delete the Credential Manager entries listed above; delete the data folder. Nothing
   else holds your data.

@@ -1056,7 +1056,7 @@ def test_the_approval_page_shows_hosts_templates_outbound_fields_steps_and_the_h
         in page_text
     )
     assert "stop_before_effect: none" in page_text
-    assert f"approve with: pa workflow approve flights_a 1 {stored.payload_hash}" in page_text
+    assert f"approve with: john workflow approve flights_a 1 {stored.payload_hash}" in page_text
 
 
 def cli(db: Path, *argv: str) -> int:
