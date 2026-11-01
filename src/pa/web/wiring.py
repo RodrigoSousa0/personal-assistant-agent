@@ -4,12 +4,12 @@
 `WebServices` is the set a process shares: one `SitesService` (its pending confirmation codes live
 in it, so the Telegram loop, the plain-language `add_site` action and the John AI session of one
 process must all use the same instance), the registry, and the `ReferenceIndex` that the refresh
-task of `pa run` drives.
+task of `john run` drives.
 
 The chunk index given to the `ReferenceIndex` is built **without** a dense lane. Embedding is a
 GPU job, and the supervisor does it itself under the shared model lock after a refresh has
 written text (`Supervisor._web_step`); letting `index_texts` embed would run it on a worker thread
-outside that lock. A process that has no refresh task (the `john` session, `pa sources`) never
+outside that lock. A process that has no refresh task (the `john` session, `john sites`) never
 fetches or embeds anything: it only needs the registry and the service.
 """
 

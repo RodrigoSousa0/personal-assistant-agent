@@ -233,7 +233,7 @@ class Settings(BaseSettings):
     )
     web_refresh_tick_s: PositiveInt = Field(
         default=300,
-        description="How often `pa run` looks for a trusted site whose refresh is due.",
+        description="How often `john run` looks for a trusted site whose refresh is due.",
     )
 
     home_airport: str | None = Field(

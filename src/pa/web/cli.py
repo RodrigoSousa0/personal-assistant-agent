@@ -1,6 +1,8 @@
-"""`pa sources add-site | list-sites | remove-site`: the trusted web sites from the command line
-(D5.7). The same `SitesService` as the Telegram `/sites` commands and the `john sites` verb, so the
-validation, the limits and the replies are identical; only the way of confirming differs.
+"""The command-line side of the trusted web sites (D5.7): what `john sites add --every N
+--allow-http` runs, and a silent `pa sources` alias that the
+owner never sees (no help line). The same `SitesService` as the Telegram `/sites` commands and the
+`john sites` verb, so the validation, the limits and the replies are identical; only the way of
+confirming differs.
 
 A site is never added in one step. `add-site` validates the address, shows what John AI would read
 (the host, the path prefixes, the crawl limits), asks yes or no (or takes `--yes` for a script) and
@@ -32,7 +34,7 @@ from pa.web.wiring import build_sites_service
 __all__ = ["add_sources_subcommands", "run_sources_command"]
 
 NO_DATABASE = (
-    "No database or owner yet. Set PA_RUN_OWNER (or pass --owner) and run `pa onboard` first."
+    "No database or owner yet. Set PA_RUN_OWNER (or pass --owner) and run `john onboard` first."
 )
 NO_TERMINAL = (
     "There is no terminal to answer yes or no on, so nothing was changed. Add --yes to confirm "
@@ -41,9 +43,8 @@ NO_TERMINAL = (
 
 
 def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    sources = commands.add_parser(
-        "sources", help="the web sites John AI may read: add-site, list-sites, remove-site"
-    )
+    # No help text: the owner-facing command is `john sites` (every program command is `john`).
+    sources = commands.add_parser("sources", help=argparse.SUPPRESS)
     sub = sources.add_subparsers(dest="sources_command", required=True)
     add = sub.add_parser("add-site", help="register a trusted web site (asks first)")
     add.add_argument("url", help="the site's address, for example https://docs.example.org/guide")

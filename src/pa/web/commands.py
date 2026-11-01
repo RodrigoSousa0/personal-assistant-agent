@@ -8,7 +8,7 @@ Every channel calls the same methods, so validation, replies and limits are iden
 * `confirm(caller, code)` applies exactly what the proposal said, once, from the same chat.
 * `stats` lists sites (host and counts only).
 * `refresh(caller, host)` asks for a site to be read again soon. It changes no registration: it
-  only marks the site due, and the refresh task of `pa run` does the reading.
+  only marks the site due, and the refresh task of `john run` does the reading.
 * `handle(caller, "add https://... /docs")` is the chat grammar over the calls above (`/sites`,
   `/sites add`, `/sites remove`, `/sites confirm`, `/sites refresh`), returning a text reply.
 
@@ -318,7 +318,7 @@ class SitesService:
     # --- refresh ---
 
     def refresh(self, caller: SitesCaller, host_text: str | None = None) -> str:
-        """Mark one site (or every site) due, so the refresh task of `pa run` reads it again
+        """Mark one site (or every site) due, so the refresh task of `john run` reads it again
         within a few minutes. The registration is untouched. Returns the owner's reply."""
         host = None if host_text is None else parse_host_argument(host_text)
         if host is None and self._registry.count(caller.ctx) == 0:

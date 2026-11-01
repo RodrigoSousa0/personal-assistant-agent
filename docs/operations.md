@@ -2098,7 +2098,8 @@ web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live 
 - **Managing sites.** One `SitesService` per process: `/sites`, `/sites add <url> [/prefix ...]`,
   `/sites remove <host>`, `/sites confirm <code>`, `/sites refresh [host]` from the owner router
   (`SitesRequest`), the same through `LocalOwnerChannel` for `john` and the session, and
-  `pa sources add-site|list-sites|remove-site`. `--allow-http` exists only on `pa sources`.
+  `john sites add|list|remove|confirm|refresh`. `--every` and `--allow-http` exist only in the
+  shell (`john sites add <url> --every 12 --allow-http`), because chat cannot carry them.
   Proposals are held in memory under a one-use code bound to (owner, channel, chat); a restart voids
   them. A proposal reply is sent as an answer (`owner_answer`), so the stored action keeps no copy of
   the code once the send has settled. The router matches the whole line (one-space separators, a
@@ -2108,7 +2109,7 @@ web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live 
   only with an add word and a site word that the owner wrote; the address is found by code
   (`urls.addresses_in`) in the owner's own words, exactly one, never taken from the model. The reply is
   the `/sites add` proposal; nothing is confirmed by a sentence.
-- **Refresh task.** `Supervisor._web_step` (every `PA_WEB_REFRESH_TICK_S`, default 300 s) refreshes the
+- **Refresh task** (in `john run`). `Supervisor._web_step` (every `PA_WEB_REFRESH_TICK_S`, default 300 s) refreshes the
   sites that are due, one after the other, purges expired pages and reports counts only in the
   `web_sites` health line. It starts only when the wiring gives it a fetcher: the real
   `HttpxFetcher.create()` (system resolver, every resolved address checked, redirects treated as
@@ -2131,7 +2132,7 @@ web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live 
   a fact, an alias or an obligation, is not a hit of any personal search, and is never given to the
   context builder (triage and planning). `ConversationLog.live_cited` knows `reference:`: a reply that
   cited a removed, forgotten or expired page is not replayed to the model.
-- **Erasure.** `/sites remove` and `pa sources remove-site` erase one site. Forgetting a connection
+- **Erasure.** `/sites remove` and `john sites remove` erase one site. Forgetting a connection
   (`set_connection_state(..., FORGOTTEN)`, so also the deletion-manifest reapply on start) unregisters
   every site and erases every reference chunk in the same transaction, the SQL equivalent of
   `ReferenceIndex.forget_all`; register the sites again afterwards. Logs and health carry counts only.

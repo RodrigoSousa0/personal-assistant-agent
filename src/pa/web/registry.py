@@ -313,7 +313,7 @@ class SiteRegistry:
         return erased
 
     def erase_all_reference(self, ctx: TrustedContext) -> int:
-        """Delete every reference chunk of the owner, registered or not (`pa forget`)."""
+        """Delete every reference chunk of the owner, registered or not (a forget)."""
         with self._store.writer.transaction() as conn:
             erased = conn.execute(
                 "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='reference'",

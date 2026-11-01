@@ -474,14 +474,14 @@ everywhere:
 |---|---|---|---|
 | Telegram (your control chat) | `/sites add https://docs.example.org/guide` | `/sites` | `/sites remove docs.example.org` |
 | `john` session | `/sites add https://docs.example.org/guide` | `/sites` | `/sites remove docs.example.org` |
-| Shell | `john sites add https://docs.example.org/guide` | `john sites` | `john sites remove docs.example.org` |
-| Shell (`pa`) | `pa sources add-site <url> [--paths /api] [--every 12] [--allow-http]` | `pa sources list-sites` | `pa sources remove-site <host>` |
+| Shell | `john sites add https://docs.example.org/guide [--paths /api] [--every 12] [--allow-http]` | `john sites` (or `john sites list`) | `john sites remove docs.example.org` |
 
 A request never changes anything by itself. John AI replies with what it would register (the host,
 the path prefixes it may read under, the crawl limits: depth 2, 50 pages, 2 MB and 10 s per page,
 one request a second, `robots.txt` respected, read-only) and a one-use code that works for 10
 minutes. In the chat you send `/sites confirm ABCD-EFGH` from the same chat; in the session and in
-the shell John AI asks yes or no instead (`--yes` skips the question in a script). Only the paired
+the shell John AI asks yes or no instead (`--yes` skips the question in a script). `--allow-http`
+and `--every` exist in the shell only. Only the paired
 owner in the private control chat can do this. A link in a forwarded or quoted message, a group, an
 email, a web page or a calendar title never proposes a site, and neither does John AI's own answer.
 You can also say "add docs.example.org as a trusted site": John AI finds the address in your

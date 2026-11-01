@@ -230,7 +230,7 @@ class ReferenceIndex:
         return self._registry.remove(ctx, host)
 
     def forget_all(self, ctx: TrustedContext) -> RemovalReport:
-        """Unregister every site of the owner and erase all reference text (`pa forget`)."""
+        """Unregister every site of the owner and erase all reference text (a forget)."""
         pages = chunks = 0
         for stats in self._registry.stats(ctx):
             report = self._registry.remove(ctx, stats.site.host)

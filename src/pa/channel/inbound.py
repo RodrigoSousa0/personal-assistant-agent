@@ -254,7 +254,7 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._skill_commands = ChatSkillCommands(ChatSkills(store, clock))
-        # The pending confirmation codes live in the service, so `pa run` passes the one instance
+        # The pending confirmation codes live in the service, so `john run` passes the one instance
         # that the plain-language `add_site` action uses too; a loop built without one (the
         # standalone runner, a test) gets a service of its own.
         self._sites = sites if sites is not None else SitesService(SiteRegistry(store), clock)

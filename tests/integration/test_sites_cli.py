@@ -183,12 +183,13 @@ def test_a_confirmation_line_is_not_kept_in_the_session_history() -> None:
     assert not history_allowed("/sites confirm ABCD-EFGH")
 
 
-# --- pa sources ---------------------------------------------------------------------------------
+# --- john sites with options (--every, --allow-http) ---------------------------------------------
 
 
-def pa(
+def prog(
     rig: Rig,
     monkeypatch: pytest.MonkeyPatch,
+    name: str,
     *argv: str,
     lines: tuple[str, ...] = (),
     tty: bool = False,
@@ -198,6 +199,8 @@ def pa(
     monkeypatch.setenv("PA_RUN_OWNER", OWNER)
     out = io.StringIO()
     seams = ProgramSeams(
+        stdout=out,
+        env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
         read=Script(*lines),
         stdin_tty=lambda: tty,
         secrets=rig.secrets,  # pyright: ignore[reportArgumentType] - a SecretStore
@@ -205,39 +208,59 @@ def pa(
         clock=rig.w.clock,
     )
     with contextlib.redirect_stdout(out):
-        code = main(list(argv), prog="pa", seams=seams)
+        code = main(list(argv), prog=name, seams=seams)
     return code, out.getvalue()
 
 
-def test_pa_sources_add_list_and_remove_with_yes(
+def test_john_sites_add_with_options_list_and_remove(
     pair: tuple[Rig, Rig], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, cli = pair
-    code, out = pa(
-        cli, monkeypatch, "sources", "add-site", URL, "--paths", "/api", "--every", "12", "--yes"
+    code, out = prog(
+        cli,
+        monkeypatch,
+        "john",
+        "sites",
+        "add",
+        URL,
+        "--paths",
+        "/api",
+        "--every",
+        "12",
+        "--yes",
     )
     assert code == 0, out
     assert f"Registered {HOST}" in out and "Refreshed every 12 h" in out
     assert "/sites confirm" not in out
 
-    code, out = pa(cli, monkeypatch, "sources", "list-sites")
+    code, out = prog(cli, monkeypatch, "john", "sites", "list")
     assert code == 0 and f"{HOST}: 0 pages" in out and "every 12 h" in out
 
-    code, out = pa(cli, monkeypatch, "sources", "remove-site", HOST, "--yes")
+    code, out = prog(cli, monkeypatch, "john", "sites", "remove", HOST, "--yes")
     assert code == 0 and f"Removed {HOST}" in out and sites_of(cli) == []
 
 
-def test_pa_sources_asks_and_without_a_terminal_or_yes_changes_nothing(
+def test_john_sites_list_is_john_sites(
+    pair: tuple[Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, cli = pair
+    assert john(cli, tmp_path, monkeypatch, "sites", "list") == john(
+        cli, tmp_path, monkeypatch, "sites"
+    )
+
+
+def test_options_ask_and_without_a_terminal_or_yes_change_nothing(
     pair: tuple[Rig, Rig], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, cli = pair
-    code, out = pa(cli, monkeypatch, "sources", "add-site", URL)
+    code, out = prog(cli, monkeypatch, "john", "sites", "add", URL, "--every", "6")
     assert code == 1 and "no terminal" in out.lower() and sites_of(cli) == []
 
-    code, out = pa(cli, monkeypatch, "sources", "add-site", URL, lines=("n",), tty=True)
+    args = ("sites", "add", URL, "--every", "6")
+    code, out = prog(cli, monkeypatch, "john", *args, lines=("n",), tty=True)
     assert code == 0 and "Nothing was changed." in out and sites_of(cli) == []
 
-    code, out = pa(cli, monkeypatch, "sources", "add-site", URL, lines=("yes",), tty=True)
+    code, out = prog(cli, monkeypatch, "john", *args, lines=("yes",), tty=True)
     assert code == 0 and sites_of(cli) == [HOST]
 
 
@@ -245,13 +268,14 @@ def test_allow_http_exists_on_the_command_line_only(
     pair: tuple[Rig, Rig], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     chat, cli = pair
-    code, out = pa(cli, monkeypatch, "sources", "add-site", "http://docs.example.org/", "--yes")
-    assert code == 1 and "Plain http needs --allow-http on the command line" in out
+    code, out = prog(cli, monkeypatch, "john", "sites", "add", "http://docs.example.org/", "--yes")
+    assert code == 1 and "Plain http needs --allow-http on the command line" in " ".join(
+        out.split()
+    )
     assert sites_of(cli) == []
 
-    code, out = pa(
-        cli, monkeypatch, "sources", "add-site", "http://docs.example.org/", "--allow-http", "--yes"
-    )
+    args = ("sites", "add", "http://docs.example.org/", "--allow-http", "--yes")
+    code, out = prog(cli, monkeypatch, "john", *args)
     assert code == 0 and "Plain http" in out and sites_of(cli) == [HOST]
     # The chat has no such option, and a plain-http address is refused there.
     _, refused = telegram_says(chat, "/sites add http://docs.example.org/")
@@ -259,7 +283,17 @@ def test_allow_http_exists_on_the_command_line_only(
     assert count(chat.w.store, "web_sites") == 0
 
 
-def test_pa_sources_without_a_database_says_so(
+def test_the_options_belong_to_adding_a_site(
+    pair: tuple[Rig, Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, cli = pair
+    for argv in (("sites", "--every", "6"), ("sites", "remove", HOST, "--allow-http")):
+        code, out = prog(cli, monkeypatch, "john", *argv)
+        assert code == 2 and "john sites add <address> --every 12" in out
+    assert sites_of(cli) == []
+
+
+def test_without_a_database_it_says_so_in_john_words(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PA_MODE", "personal")
@@ -268,8 +302,43 @@ def test_pa_sources_without_a_database_says_so(
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = main(
-            ["sources", "list-sites"],
-            prog="pa",
+            ["sites", "add", URL, "--every", "6"],
+            prog="john",
             seams=ProgramSeams(history=False, secrets=None, stdin_tty=lambda: False),
         )
-    assert code == 1 and "No database or owner yet" in out.getvalue()
+    assert code == 1 and "run `john onboard` first" in out.getvalue()
+
+
+def test_pa_sources_is_a_silent_alias_the_owner_never_sees(
+    pair: tuple[Rig, Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, cli = pair
+    code, out = prog(cli, monkeypatch, "pa", "sources", "add-site", URL, "--yes")
+    assert code == 0 and sites_of(cli) == [HOST]
+    code, out = prog(cli, monkeypatch, "pa", "sources", "list-sites")
+    assert code == 0 and HOST in out
+    for name in ("pa", "john"):
+        with pytest.raises(SystemExit):
+            prog(cli, monkeypatch, name, "--help")
+    code, out = prog(cli, monkeypatch, "john", "sites", "remove", HOST, "--yes")
+    assert code == 0 and sites_of(cli) == []
+
+
+def test_no_owner_facing_text_names_pa_or_uv(
+    pair: tuple[Rig, Rig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rodrigo's rule: every command the owner is shown is a `john` command."""
+    _, cli = pair
+    seen = [
+        john(cli, tmp_path, monkeypatch, "sites", "add", URL, "--yes")[1],
+        john(cli, tmp_path, monkeypatch, "sites")[1],
+        john(cli, tmp_path, monkeypatch, "sites", "add", "http://x.example.org", "--yes")[1],
+        john(cli, tmp_path, monkeypatch, "sites", "refresh")[1],
+        john(cli, tmp_path, monkeypatch, "help", "sites")[1],
+        cli.local.run("/sites add").text,
+        cli.local.run("/sites remove").text,
+        cli.local.run("/sites confirm").text,
+        cli.local.run("/sites").text,
+    ]
+    for text in seen:
+        assert "uv run" not in text and "pa sources" not in text and "`pa " not in text, text

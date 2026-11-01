@@ -173,10 +173,11 @@ def _sites_line(a: argparse.Namespace) -> str:
     """`/sites`, or `/sites add <url> [prefix ...]`, `/sites remove <host>`, `/sites confirm
     <code>` and `/sites refresh [host]`. Path prefixes come as words after the URL or after
     `--paths`; the router reads the line like any chat line, so the grammar is the chat's."""
+    action = getattr(a, "action", None)
     words = [
         word
         for word in (
-            getattr(a, "action", None),
+            None if action == "list" else action,  # `john sites list` is `/sites`
             getattr(a, "target", None),
             *(getattr(a, "rest", None) or ()),
             *(getattr(a, "paths", None) or ()),
@@ -298,13 +299,19 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     sites = commands.add_parser(
         "sites", help="the web sites John AI may read: list, add, remove, refresh"
     )
-    sites.add_argument("action", nargs="?", choices=("add", "remove", "confirm", "refresh"))
+    sites.add_argument("action", nargs="?", choices=("list", "add", "remove", "confirm", "refresh"))
     sites.add_argument("target", nargs="?", help="the address to add, or the site to remove")
     sites.add_argument("rest", nargs="*", help="more path prefixes to read under (add)")
     sites.add_argument(
         "--paths", nargs="+", metavar="PREFIX", help="path prefixes to read under (add)"
     )
     sites.add_argument("--yes", action="store_true", help="skip the question")
+    sites.add_argument(
+        "--every", type=int, metavar="HOURS", help="how often to read the site again (add)"
+    )
+    sites.add_argument(
+        "--allow-http", action="store_true", help="allow a plain http address (add; never in chat)"
+    )
     new = commands.add_parser(
         "new", help="start a new conversation (John AI keeps what it learned)"
     )
@@ -491,7 +498,7 @@ def _ask_builder(
     control: Any,
     seams: ProgramSeams,
     db: Path,
-    sites: SitesService,
+    sites: SitesService | None = None,
 ) -> Callable[[], CliAsk | None]:
     def build() -> CliAsk | None:
         factory = seams.ask_deps
@@ -606,6 +613,8 @@ def _dispatch(
         return _logs(args, settings, ui, seams)
     if name == "pairing":
         return _pairing(args, settings, ui, seams, read)
+    if name == "sites" and (getattr(args, "allow_http", False) or args.every is not None):
+        return _sites_with_options(args, settings, ui, seams, read)
     world = open_world(args, settings, ui, seams)
     if world is None:
         return 0 if name == "session" else 1
@@ -634,6 +643,46 @@ def _dispatch(
         )
     finally:
         world.close()
+
+
+def _sites_with_options(
+    args: argparse.Namespace,
+    settings: Settings,
+    ui: Ui,
+    seams: ProgramSeams,
+    read: Callable[[str], str],
+) -> int:
+    """`john sites add <url> --every N` and `--allow-http`: options the chat grammar cannot carry
+    (chat can never allow plain http). Same service, same validation, same question; the command
+    line runs it with its own caller."""
+    if args.action != "add" or not args.target:
+        ui.error(
+            "--every and --allow-http belong to adding a site.",
+            None,
+            ui.fix_copy("`john sites add <address> --every 12`"),
+        )
+        return 2
+    from pa.web.cli import run_sources_command
+
+    options = argparse.Namespace(
+        sources_command="add-site",
+        url=args.target,
+        paths=[*(args.rest or ()), *(args.paths or ())],
+        every=args.every,
+        allow_http=bool(args.allow_http),
+        yes=bool(args.yes),
+        db=getattr(args, "db", None),
+        owner=getattr(args, "owner", None),
+    )
+    write = _writer(seams)
+    return run_sources_command(
+        options,
+        settings,
+        lambda text: write(text + "\n"),
+        read=read,
+        interactive=_stdin_tty(seams),
+        clock=seams.clock,
+    )
 
 
 _JSON_VERBS = ("tasks", "why", "inbox")
