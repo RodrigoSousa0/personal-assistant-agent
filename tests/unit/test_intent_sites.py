@@ -136,3 +136,29 @@ def test_addresses_in_is_bounded() -> None:
     many = " ".join(f"s{i}.example.org" for i in range(50))
     assert len(addresses_in(many)) == MAX_ADDRESSES_IN_TEXT
     assert addresses_in("x" * 5000 + ".example.org") == ()
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "a." * 26 + "#",  # the shape that took ten seconds with the dot inside the label class
+        "a." * 400 + "#",
+        "a." * 150 + "x?",
+        "a.b" * 1000,
+        "." * 3000,
+        "a" * 5000 + ".org",
+        "x." * 20 + "@",
+    ],
+)
+def test_addresses_in_is_linear_on_dotted_runs(hostile: str, time_factor: float) -> None:
+    import time
+
+    started = time.perf_counter()
+    addresses_in(f"add {hostile} as a trusted site")
+    assert time.perf_counter() - started < 0.1 * time_factor
+
+
+def test_a_bare_name_over_the_cap_is_not_an_address_but_a_scheme_led_one_is_still_found() -> None:
+    assert addresses_in("add " + "a" * 297 + ".org") == ()
+    assert addresses_in("add https://docs.example.org/" + "p" * 400) != ()
+    assert addresses_in("add docs.example.org/" + "p" * 270) != ()

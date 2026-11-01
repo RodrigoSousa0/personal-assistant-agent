@@ -457,9 +457,13 @@ def parse_host_argument(raw: str) -> str:
 
 
 _EDGE_PUNCTUATION = "\"'()<>[]{}.,;:!?"
-_ADDRESS_TOKEN = re.compile(r"[^\s/@:?#]+(?:\.[^\s/@:?#]+)+(?::\d{1,5})?(?:/[^\s]*)?")
+# A label excludes the dot, so a dotted name can be split into labels only one way. With the dot
+# in the label class (`[^\s/@:?#]+(?:\.[^\s/@:?#]+)+`) a run of dots followed by a character that
+# ends the match backtracked exponentially (26 dots and a `#` took ten seconds).
+_ADDRESS_TOKEN = re.compile(r"[^\s/@:?#.]+(?:\.[^\s/@:?#.]+)+(?::\d{1,5})?(?:/\S*)?")
 _ALPHA_TLD = re.compile(r"[^\W\d_]{2,24}")
 MAX_ADDRESSES_IN_TEXT = 4
+MAX_BARE_ADDRESS_CHARS = 300  # a bare name and path; a scheme-led address may be up to 2,048
 
 
 def addresses_in(text: str) -> tuple[str, ...]:
@@ -475,7 +479,7 @@ def addresses_in(text: str) -> tuple[str, ...]:
             continue
         if _SCHEME.match(token):
             found.setdefault(token)
-        elif _ADDRESS_TOKEN.fullmatch(token):
+        elif len(token) <= MAX_BARE_ADDRESS_CHARS and _ADDRESS_TOKEN.fullmatch(token):
             authority = re.split(r"[/?#]", token, maxsplit=1)[0].partition(":")[0]
             if _ALPHA_TLD.fullmatch(authority.rsplit(".", 1)[1]):
                 found.setdefault(token)

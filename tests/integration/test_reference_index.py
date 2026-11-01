@@ -957,3 +957,58 @@ async def test_chunks_written_by_a_refresh_that_lost_a_race_with_re_registration
     assert caught.value.category is ErrorCategory.STALE_REVISION
     assert w.reference_chunks() == []  # the new registration never approved this crawl's output
     assert w.count("chunk_vectors") == 0
+
+
+# --- fix round: a site that opts out takes its pages back now, not at the time to live ------------
+
+
+async def test_a_robots_opt_out_of_one_page_erases_that_pages_chunks_now(w: World) -> None:
+    serve_docs(w.web)
+    w.register()
+    await w.refresh()
+    assert w.count("retrieval_chunks", "corpus='reference' AND source_ref=?", f"{HOST}/docs/tea")
+
+    w.web.pages[f"{BASE}/robots.txt"] = Reply(
+        content_type="text/plain", body=b"User-agent: JohnAI-reference\nDisallow: /docs/tea\n"
+    )
+    w.clock.advance(timedelta(hours=25))
+    await w.refresh()
+
+    assert not w.count(
+        "retrieval_chunks", "corpus='reference' AND source_ref=?", f"{HOST}/docs/tea"
+    )
+    assert not w.count("web_site_pages", "ref=?", f"{HOST}/docs/tea")
+    assert w.count("retrieval_chunks", "corpus='reference' AND source_ref=?", f"{HOST}/docs/coffee")
+    assert all(h.source_ref != f"{HOST}/docs/tea" for h in w.search("green tea steeps").hits)
+
+
+async def test_a_robots_opt_out_of_the_start_erases_the_whole_site_text_but_keeps_the_site(
+    w: World,
+) -> None:
+    serve_docs(w.web)
+    w.register()
+    await w.refresh()
+    assert w.count("retrieval_chunks", "corpus='reference'") == 3
+
+    w.web.pages[f"{BASE}/robots.txt"] = Reply(
+        content_type="text/plain", body=b"User-agent: *\nDisallow: /\n"
+    )
+    w.clock.advance(timedelta(hours=25))
+    report = await w.refresh()
+
+    assert w.count("retrieval_chunks", "corpus='reference'") == 0
+    assert w.count("web_site_pages") == 0 and w.count("chunk_vectors") == 0
+    assert report.status is RefreshStatus.FAILED and report.removed == 3
+    assert [s.site.host for s in w.registry.stats(ctx())] == [HOST]  # the owner's list is theirs
+
+
+async def test_an_unreachable_robots_file_keeps_what_was_read(w: World) -> None:
+    serve_docs(w.web)
+    w.register()
+    await w.refresh()
+
+    w.web.pages[f"{BASE}/robots.txt"] = Reply(status=503, content_type="text/plain")
+    w.clock.advance(timedelta(hours=25))
+    await w.refresh()
+
+    assert w.count("retrieval_chunks", "corpus='reference'") == 3
