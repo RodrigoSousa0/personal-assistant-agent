@@ -5,12 +5,13 @@ handler wired exactly as `build_telegram_channel` wires it. Everything is synthe
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from pa.actions.adapters import FakeCalendar
+from pa.actions.adapters import EffectAdapter, FakeCalendar
 from pa.actions.calendar_events import calendar_create_payload
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
 from pa.actions.proposals import ProposedAction
@@ -162,7 +163,11 @@ class TapRig:
         self.w.store.close()
 
 
-def build_tap_rig(tmp_path: Path, *, effects: bool = True) -> TapRig:
+def build_tap_rig(
+    tmp_path: Path, *, effects: bool | Mapping[CapabilityId, EffectAdapter] = True
+) -> TapRig:
+    """`effects` True wires the fake calendar as the writer, False wires none (None), and a
+    mapping is passed as given (an empty one is what fixture mode builds)."""
     w = build_world(tmp_path)
     ensure_calendar(w.store, w.ctx, T0)
     w.store.connections.register_connection(
@@ -210,7 +215,7 @@ def build_tap_rig(tmp_path: Path, *, effects: bool = True) -> TapRig:
         handler=handler,
         adapter=adapter,
         clock=w.clock,
-        effects=adapters if effects else None,
+        effects=adapters if effects is True else (None if effects is False else effects),
     )
     log, profile = conversation_services(w.store, ctx, w.clock, CONN)
     loop = OwnerChannelLoop(

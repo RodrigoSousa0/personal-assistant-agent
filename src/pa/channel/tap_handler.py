@@ -226,7 +226,7 @@ class ButtonTapHandler:
 
     def _confirm(self, tap: ButtonTap, now: datetime) -> TapOutcome:
         effects = self._effects
-        if effects is None:
+        if not effects:
             return TapOutcome(TapAnswer.NO)  # no calendar writer here: nothing is consumed
         receipt = self._approvals.consume_confirmation(self._ctx, tap.token_id, now)
         outcome, line = dispatch_confirmed(

@@ -267,7 +267,7 @@ class CliConfirmations:
                 ConfirmationStatus.NOT_DONE,
                 f"{not_done(NEEDS_CONFIRMATION_REASON)} (run `{owner_command()}` to confirm)",
             )
-        if self._effects is None:
+        if not self._effects:
             return ConfirmationResult(
                 ConfirmationStatus.NOT_DONE, refusal_line(ErrorCategory.SOURCE_UNAVAILABLE)
             )

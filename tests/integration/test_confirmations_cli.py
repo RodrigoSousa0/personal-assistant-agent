@@ -212,3 +212,22 @@ def test_the_terminal_check_needs_a_terminal_on_input_and_output(
         monkeypatch.setattr(sys, "stdin", Stream(stdin))
         monkeypatch.setattr(sys, "stdout", Stream(stdout))
         assert stdin_is_interactive() is expected
+
+
+def test_an_empty_set_of_writers_is_no_writer(rig: TapRig) -> None:
+    """Fixture mode builds an empty adapter map: nothing may be asked or consumed with it."""
+    proposed = waiting(rig)
+    prompts: list[str] = []
+    port = CliConfirmations(
+        CLI,
+        rig.w.store,
+        rig.w.clock,
+        {},
+        prompt=lambda text: prompts.append(text) or "y",
+        interactive=True,
+    )
+
+    result = port.present(confirmation_request(proposed))
+
+    assert result.status is ConfirmationStatus.NOT_DONE and prompts == []
+    assert count(rig.w.store, "confirmation_tokens") == 0

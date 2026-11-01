@@ -612,3 +612,19 @@ def test_a_notice_stored_before_buttons_existed_is_resumed_as_it_was_stored(rig:
 
     assert report.delivered == 1 and report.failed == 0
     assert "reply_markup" not in rig.fake.sent[0] and count(rig.w.store, "actions") == 1
+
+
+def test_a_tap_handler_with_an_empty_writer_map_consumes_nothing(tmp_path: Path) -> None:
+    """Fixture mode passes an empty adapter map; a confirm tap must behave as with none."""
+    built = build_tap_rig(tmp_path, effects={})
+    try:
+        proposed = built.tainted_create()
+        built.confirmations().present(confirmation_request(proposed))
+
+        built.tap(built.buttons_on()[KIND.CONFIRM])
+        built.poll()
+
+        assert answers(built) == [NO] and calendar_creates(built) == 0
+        assert action_state(built.w.store, proposed.proposal.action_id) == "awaiting_approval"
+    finally:
+        built.close()
