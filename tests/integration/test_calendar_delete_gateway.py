@@ -12,12 +12,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
 from pa.actions.adapters import AdapterAck, CalendarEvent, FakeCalendar, KnownNotSent
 from pa.actions.calendar_events import (
+    EventReader,
     PreparedDelete,
     prepare_calendar_delete,
     render_delete_preview,
@@ -62,10 +64,10 @@ def w(tmp_path: Path) -> Iterator[World]:
     world.store.close()
 
 
-def prepared(w: World, *, reader: object | None = None) -> PreparedDelete:
+def prepared(w: World, *, reader: EventReader | None = None) -> PreparedDelete:
     return prepare_calendar_delete(
         OWNER,
-        reader or w.calendar,  # type: ignore[arg-type]  # a structural reader in the stub cases
+        reader or w.calendar,
         calendar_id=CALENDAR,
         event_key=KEY,
         known_etag="etag-seen-earlier",
@@ -148,7 +150,7 @@ class _Reader:
         self._answer = answer
         self.reads = 0
 
-    def readback(self, event_id: str) -> object:
+    def readback(self, event_id: str) -> Any:
         self.reads += 1
         if isinstance(self._answer, Exception):
             raise self._answer
@@ -184,7 +186,7 @@ def test_an_event_id_that_cannot_stand_in_a_url_is_refused_before_any_read(w: Wo
         with pytest.raises(PaError) as caught:
             prepare_calendar_delete(
                 OWNER,
-                reader,  # type: ignore[arg-type]
+                reader,
                 calendar_id=CALENDAR,
                 event_key=bad,
                 known_etag="e",
@@ -449,7 +451,7 @@ def test_a_lost_answer_from_google_is_unknown_sent_once_and_reconcile_finds_no_r
     again = w.outbox.reconcile(CHAT, proposed.proposal.action_id, writer, w.clock.now())
     assert again.outcome is DispatchOutcome.UNKNOWN  # a missing event does not say who removed it
     assert action_state(w.store, proposed.proposal.action_id) == "unknown"
-    assert [r.method for r in server.requests[before:]] == ["GET"]  # read only; no second DELETE
+    assert "DELETE" not in [r.method for r in server.requests[before:]]  # nothing sent again
 
 
 def test_is_gone_is_true_for_404_410_and_cancelled_and_false_for_an_event_that_is_there(

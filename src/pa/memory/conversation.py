@@ -388,7 +388,8 @@ class ConversationLog:
     ) -> Turn | None:
         """Store John's reply to `owner_turn` (clipped to the turn cap); None when that turn
         already has a reply or is not this owner's. `cited` names what the reply was built from
-        (`event:`, `obligation:`, `fact:` references) so `live_cited` can drop it later."""
+        (`event:`, `obligation:`, `fact:`, `note:`, `reference:` references) so `live_cited`
+        can drop it later."""
         if not text.strip() or "\x00" in text:
             raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
         if len(cited) > MAX_CITED or any(not c or len(c) > MAX_CITED_CHARS for c in cited):

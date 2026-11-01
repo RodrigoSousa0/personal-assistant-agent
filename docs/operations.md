@@ -2182,3 +2182,53 @@ web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live 
 - **Not done.** Pages that need JavaScript: the extractor reads server-rendered HTML with the standard
   library. A Playwright path would reuse the separate browser profile of discovery, read only and
   scoped to the registered host and prefixes; it is a follow-up. No live site was fetched.
+
+## Owner-chat calendar writes, notes and chat skills (S0b; policy revision 3, migration 029)
+
+Storage and rules for AD-30; the chat agent that uses them is D4.17. Nothing here is wired to
+Telegram or the CLI yet.
+
+- **How an action is approved** is stored with it (`actions.origin`, `turn_id`, `tainted`,
+  `has_other_attendees`, `approval_mode`, `task_ref`) when it is proposed and never changes (a
+  trigger refuses the update; the table's CHECKs make `direct` and `confirm_token` impossible for
+  another origin, a tainted turn, an event with guests or a non-calendar capability; the dispatch
+  claim recomputes the mode and refuses a disagreement).
+  - `direct`: the owner's own chat request to create, move or delete an event. Stored `ready`;
+    `Outbox.dispatch` needs no approval row. The claim, the adapter, the read-back receipt and the
+    "unknown is never retried" rule are the same as for an approved action.
+  - `confirm_token`: the same request after third-party text entered the turn, or for an event
+    with guests. Stored `awaiting_approval`; `ApprovalService.issue_confirmation` returns a
+    one-use token (the Yes button's `callback_data`; only its SHA-256 is stored; bound to the
+    action, payload hash, owner and channel; 10 minutes) and `consume_confirmation` /
+    `decline_confirmation` answer it. The exact `/approve` line cannot approve such an action.
+  - every other origin (`worker`, `triage`, `specialist`, `schedule_repair`, `notification`) keeps
+    the exact one-use approval, so the evaluated pipeline is unchanged.
+  - limits: 3 owner-chat calendar writes per `turn_id` and 20 per owner in a rolling 24 hours,
+    counted when the proposal is stored (`rate_limited`, nothing stored). A denied, expired,
+    cancelled or unused-and-lapsed write takes no room; a replay of a stored write is never refused.
+- **Policy revision 3** expires a pending revision-2 action on upgrade (consent never crosses a
+  policy change). Check after upgrading: `SELECT state, COUNT(*) FROM actions WHERE policy_revision
+  < 3 GROUP BY state`; nothing before `ready` can be approved or dispatched any more.
+- **`calendar_delete_event`**: `DELETE .../events/{id}?sendUpdates=none` with `If-Match: <etag>`;
+  HTTP 412 is stale, 404 and 410 are "already gone" (both `known_not_sent`), a lost answer is
+  `unknown`. The receipt check (`calendar.readback_deleted`) reads the event and expects 404, 410
+  or `status=cancelled`. Google documents `calendar.events.owned` among the scopes of
+  `events.delete` and `If-Match` for conditional deletes (Calendar API reference, Events: delete;
+  "Conditional modification"), so no new consent is needed. Reconciling a delete whose answer was
+  lost finds no record, so that action stays `unknown`: a missing event does not say who removed it.
+- **Owner notes** (`pa.memory.notes.OwnerNotes`): `profile` (cap 1,375 characters in total) and
+  `note` (2,200), one single-line statement of at most 300 characters per entry. A full list evicts
+  the least recently used `model_from_message` entries and never an `owner_stated` one (it refuses
+  with `budget_exhausted` when only those remain). Every write is an `owner_note_history` row. A
+  note written from a message names it (`event:<id>`); erasing or retracting that message deletes
+  the note and blanks its history text, and a reply that cited `note:<id>` is replaced by the
+  erased placeholder when the note goes.
+- **Chat skills** (`SkillRegistry.write_chat_skill`): a `chat`-scope SKILL.md of a name, a
+  description and a plain-text body of about 800 tokens at most. A key that names a capability or a
+  tool is refused. They live in `chat_skills` with `chat_skill_history`, outside the procedure
+  catalog, episode pins and intake selection.
+- **System-under-test freeze** (`pa.evaluation.freeze.SutFreeze`): prompt-text hashes of the five
+  evaluation roles, tool-schema hashes, the retrieval configuration, the model name and digest
+  (filled on the laptop) and the policy revision. `require_sut_freeze(frozen, live)` refuses a run
+  whose live values differ. No command writes the file yet; the orchestrator produces
+  `sut_freeze.json` beside the split freezes.

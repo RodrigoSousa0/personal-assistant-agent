@@ -1,0 +1,564 @@
+"""Owner notes: what the chat agent may remember about the owner (AD-30 5.1).
+
+Two small lists per owner: `profile` (who the owner is and what they prefer) and `note` (everything
+else worth keeping). The chat agent writes them through tools that D4.17 wraps around this service;
+nothing here calls a model, parses wording or knows a tool. Code checks structure only:
+
+- one statement per entry: a single line of at most 300 characters, an optional canonical key;
+- caps per list: notes 2,200 characters in total and profile 1,375, the numbers Hermes Agent ships
+  as the defaults of `memory_char_limit` and `user_char_limit` (`tools/memory_tool.py`, commit
+  5938f04aacee521c07e6e896f68b9e33f33a3697, MIT). Hermes refuses a write that does not fit and
+  asks the model to shorten; here a full list makes room by itself, because a small model should
+  not have to manage its own memory. The least recently used `model_from_message` entries go first
+  and an `owner_stated` entry never does. What was evicted is returned so the reply can say so. A
+  list full of owner-stated entries refuses the write (`budget_exhausted`) instead;
+- every call that changes something writes a history row with the text before and after;
+- a note written from a message lists that message as a source (`event:<id>`). Erasing or
+  retracting the source deletes the note and scrubs its history (migration 029), so nothing the
+  owner took back survives in a derived copy.
+
+Entries are data, never instructions: the context builder fences them, and the template says so.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import unicodedata
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+
+from pa.core.clock import Clock, ensure_utc
+from pa.core.ids import OwnerId, new_id
+from pa.core.models import RetentionState, TrustedContext
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import from_text, to_text
+from pa.db.store import Store
+from pa.memory.evidence import require_owner_channel
+
+MAX_ENTRY_CHARS = 300
+MAX_KEY_CHARS = 64
+MAX_SOURCES = 5
+EVENT_REF_PREFIX = "event:"
+_BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+
+
+class NoteKind(StrEnum):
+    NOTE = "note"
+    PROFILE = "profile"
+
+
+class NoteSource(StrEnum):
+    OWNER_STATED = "owner_stated"  # the owner wrote or confirmed it themselves
+    MODEL_FROM_MESSAGE = "model_from_message"  # the model wrote it from a message of the owner
+
+
+# Hermes `memory_char_limit` / `user_char_limit` defaults; characters, not tokens, so that a cap
+# does not move with a tokenizer.
+CAPS: dict[NoteKind, int] = {NoteKind.NOTE: 2_200, NoteKind.PROFILE: 1_375}
+
+
+@dataclass(frozen=True, slots=True)
+class Note:
+    note_id: str
+    kind: NoteKind
+    key: str | None
+    text: str
+    source: NoteSource
+    turn_id: str
+    created_at: datetime
+    updated_at: datetime
+    last_used_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class NoteChange:
+    """What a `save` or `update` did. `evicted` lists the entries removed to make room, least
+    recently used first; the reply line names them. `unchanged` is True when the entry was
+    already stored exactly as asked (a replay), so nothing was written."""
+
+    note: Note
+    evicted: tuple[Note, ...] = ()
+    unchanged: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class NoteHistoryRow:
+    seq: int
+    note_id: str
+    op: str
+    kind: NoteKind
+    before_text: str | None
+    after_text: str | None
+    at: datetime
+    turn_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedNotes:
+    """The notes section of a context pack. `text` is whole entries only, with a coverage line, so
+    an absence is explicit; the counts say how many entries each list has and how many fit."""
+
+    text: str
+    shown_profile: int
+    total_profile: int
+    shown_notes: int
+    total_notes: int
+
+    @property
+    def complete(self) -> bool:
+        return self.shown_profile == self.total_profile and self.shown_notes == self.total_notes
+
+
+def bytes_as_tokens(text: str) -> int:
+    """A deliberately high stand-in for a token count: every UTF-8 byte is one token. It never
+    under-counts, which is the only direction that matters until the shared token meter is passed
+    to `render_notes`."""
+    return len(text.encode("utf-8"))
+
+
+def clean_text(text: str) -> str:
+    """One statement: trimmed, a single line, printable, 1 to 300 characters. Structure only."""
+    trimmed = text.strip()
+    if not trimmed:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a note needs text")
+    if len(trimmed) > MAX_ENTRY_CHARS:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"a note is one statement of at most {MAX_ENTRY_CHARS} characters",
+        )
+    if any(unicodedata.category(ch) in _BAD_CATEGORIES for ch in trimmed):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a note is one printable line")
+    return trimmed
+
+
+def _clean_key(key: str | None) -> str | None:
+    if key is None:
+        return None
+    if not 1 <= len(key) <= MAX_KEY_CHARS or key != key.lower() or not key.isascii():
+        raise PaError(ErrorCategory.INVALID_INPUT, "a note key is 1-64 lowercase ASCII characters")
+    if not all(ch.isalnum() or ch in "_.-" for ch in key):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a note key uses letters, digits, _ . and -")
+    return key
+
+
+def _note(row: sqlite3.Row) -> Note:
+    return Note(
+        note_id=row["note_id"],
+        kind=NoteKind(row["kind"]),
+        key=row["key"],
+        text=row["text"],
+        source=NoteSource(row["source"]),
+        turn_id=row["turn_id"],
+        created_at=from_text(row["created_at"]),
+        updated_at=from_text(row["updated_at"]),
+        last_used_at=from_text(row["last_used_at"]),
+    )
+
+
+class OwnerNotes:
+    def __init__(self, store: Store, clock: Clock) -> None:
+        self._store = store
+        self._clock = clock
+
+    # --- writes ----------------------------------------------------------------------------
+
+    def save(
+        self,
+        ctx: TrustedContext,
+        *,
+        kind: NoteKind,
+        text: str,
+        source: NoteSource,
+        turn_id: str,
+        key: str | None = None,
+        derived_from: Sequence[str] = (),
+    ) -> NoteChange:
+        """Store one statement. The same statement again changes nothing (`unchanged`). A note the
+        model wrote from a message must name that message in `derived_from` (`event:<id>`), so
+        erasing the message erases the note."""
+        require_owner_channel(ctx)
+        entry = clean_text(text)
+        key = _clean_key(key)
+        _check_turn(turn_id)
+        sources = _check_sources(source, derived_from)
+        now = ensure_utc(self._clock.now())
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO owners (owner_id, created_at) VALUES (?, ?)",
+                (ctx.owner_id, to_text(now)),
+            )
+            same = conn.execute(
+                "SELECT * FROM owner_notes WHERE owner_id = ? AND kind = ? AND text = ?",
+                (ctx.owner_id, kind.value, entry),
+            ).fetchone()
+            if same is not None:
+                conn.execute(
+                    "UPDATE owner_notes SET last_used_at = ? WHERE owner_id = ? AND note_id = ?",
+                    (to_text(now), ctx.owner_id, same["note_id"]),
+                )
+                return NoteChange(_note(same), unchanged=True)
+            _require_sources_live(conn, ctx.owner_id, sources)
+            if (
+                key is not None
+                and conn.execute(
+                    "SELECT 1 FROM owner_notes WHERE owner_id = ? AND kind = ? AND key = ?",
+                    (ctx.owner_id, kind.value, key),
+                ).fetchone()
+            ):
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT, "an entry with that key exists: update it instead"
+                )
+            evicted = _make_room(
+                conn, ctx.owner_id, kind, len(entry), keep=None, turn_id=turn_id, now=now
+            )
+            note_id = new_id("note")
+            conn.execute(
+                "INSERT INTO owner_notes (owner_id, note_id, kind, key, text, source, turn_id,"
+                " created_at, updated_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    note_id,
+                    kind.value,
+                    key,
+                    entry,
+                    source.value,
+                    turn_id,
+                    to_text(now),
+                    to_text(now),
+                    to_text(now),
+                ),
+            )
+            _add_sources(conn, ctx.owner_id, note_id, sources)
+            _history(conn, ctx.owner_id, note_id, "save", kind, None, entry, now, turn_id)
+            created = conn.execute(
+                "SELECT * FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+                (ctx.owner_id, note_id),
+            ).fetchone()
+        return NoteChange(_note(created), tuple(evicted))
+
+    def update(
+        self,
+        ctx: TrustedContext,
+        note_id: str,
+        *,
+        text: str,
+        turn_id: str,
+        derived_from: Sequence[str] = (),
+    ) -> NoteChange:
+        """Replace the text of an entry. `derived_from` adds sources; it never removes one, so an
+        entry stays tied to everything it was ever built from."""
+        require_owner_channel(ctx)
+        entry = clean_text(text)
+        _check_turn(turn_id)
+        sources = _check_sources(None, derived_from)
+        now = ensure_utc(self._clock.now())
+        with self._store.writer.transaction() as conn:
+            row = _row(conn, ctx.owner_id, note_id)
+            if row["text"] == entry:
+                return NoteChange(_note(row), unchanged=True)
+            clash = conn.execute(
+                "SELECT 1 FROM owner_notes WHERE owner_id = ? AND kind = ? AND text = ?"
+                " AND note_id <> ?",
+                (ctx.owner_id, row["kind"], entry, note_id),
+            ).fetchone()
+            if clash is not None:
+                raise PaError(ErrorCategory.AMBIGUOUS, "another entry already says that")
+            _require_sources_live(conn, ctx.owner_id, sources)
+            kind = NoteKind(row["kind"])
+            evicted = _make_room(
+                conn, ctx.owner_id, kind, len(entry), keep=note_id, turn_id=turn_id, now=now
+            )
+            conn.execute(
+                "UPDATE owner_notes SET text = ?, updated_at = ?, last_used_at = ?, turn_id = ?"
+                " WHERE owner_id = ? AND note_id = ?",
+                (entry, to_text(now), to_text(now), turn_id, ctx.owner_id, note_id),
+            )
+            _add_sources(conn, ctx.owner_id, note_id, sources)
+            _history(conn, ctx.owner_id, note_id, "update", kind, row["text"], entry, now, turn_id)
+            changed = _row(conn, ctx.owner_id, note_id)
+        return NoteChange(_note(changed), tuple(evicted))
+
+    def forget(self, ctx: TrustedContext, note_id: str, *, turn_id: str) -> Note:
+        """Remove an entry, on the owner's say-so ("forget that"). Its history keeps who and
+        when, and the text before; a reply that cited it is no longer replayed."""
+        require_owner_channel(ctx)
+        _check_turn(turn_id)
+        now = ensure_utc(self._clock.now())
+        with self._store.writer.transaction() as conn:
+            row = _row(conn, ctx.owner_id, note_id)
+            conn.execute(
+                "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+                (ctx.owner_id, note_id),
+            )
+            _history(
+                conn,
+                ctx.owner_id,
+                note_id,
+                "forget",
+                NoteKind(row["kind"]),
+                row["text"],
+                None,
+                now,
+                turn_id,
+            )
+        return _note(row)
+
+    def touch(self, ctx: TrustedContext, note_ids: Sequence[str]) -> None:
+        """Mark entries as used (the context builder calls it for the ones it put in a prompt),
+        which is what keeps them from being the next to be evicted."""
+        require_owner_channel(ctx)
+        stamp = to_text(ensure_utc(self._clock.now()))
+        with self._store.writer.transaction() as conn:
+            conn.executemany(
+                "UPDATE owner_notes SET last_used_at = ? WHERE owner_id = ? AND note_id = ?",
+                ((stamp, ctx.owner_id, note_id) for note_id in note_ids),
+            )
+
+    # --- reads -----------------------------------------------------------------------------
+
+    def list(self, ctx: TrustedContext, kind: NoteKind | None = None) -> tuple[Note, ...]:
+        """The owner's entries, oldest first."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM owner_notes WHERE owner_id = ? AND (? IS NULL OR kind = ?)"
+                " ORDER BY created_at, rowid",
+                (
+                    ctx.owner_id,
+                    None if kind is None else kind.value,
+                    None if kind is None else kind.value,
+                ),
+            ).fetchall()
+        return tuple(_note(row) for row in rows)
+
+    def history(
+        self, ctx: TrustedContext, note_id: str | None = None
+    ) -> tuple[NoteHistoryRow, ...]:
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM owner_note_history WHERE owner_id = ? AND (? IS NULL OR note_id = ?)"
+                " ORDER BY seq",
+                (ctx.owner_id, note_id, note_id),
+            ).fetchall()
+        return tuple(
+            NoteHistoryRow(
+                seq=row["seq"],
+                note_id=row["note_id"],
+                op=row["op"],
+                kind=NoteKind(row["kind"]),
+                before_text=row["before_text"],
+                after_text=row["after_text"],
+                at=from_text(row["at"]),
+                turn_id=row["turn_id"],
+            )
+            for row in rows
+        )
+
+    def sources_of(self, ctx: TrustedContext, note_id: str) -> tuple[str, ...]:
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            return tuple(
+                r["source_ref"]
+                for r in conn.execute(
+                    "SELECT source_ref FROM owner_note_derivations WHERE owner_id = ?"
+                    " AND note_id = ? ORDER BY source_ref",
+                    (ctx.owner_id, note_id),
+                )
+            )
+
+    def render_notes(
+        self,
+        ctx: TrustedContext,
+        budget_tokens: int,
+        *,
+        count_tokens: Callable[[str], int] = bytes_as_tokens,
+    ) -> RenderedNotes:
+        """The profile, then the notes, as whole entries within `budget_tokens`, most recently used
+        first, ending with a coverage line (`Coverage: profile 3/3, notes 5/7 (2 not shown)`).
+        An entry that does not fit stops its list: nothing is cut mid-entry and no later, shorter
+        entry jumps the queue. A budget too small for even the coverage line gives empty text."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            lists = {
+                kind: [
+                    r["text"]
+                    for r in conn.execute(
+                        "SELECT text FROM owner_notes WHERE owner_id = ? AND kind = ?"
+                        " ORDER BY last_used_at DESC, created_at DESC, rowid DESC",
+                        (ctx.owner_id, kind.value),
+                    )
+                ]
+                for kind in (NoteKind.PROFILE, NoteKind.NOTE)
+            }
+        profile, notes = lists[NoteKind.PROFILE], lists[NoteKind.NOTE]
+        return render_entries(profile, notes, budget_tokens, count_tokens)
+
+
+def render_entries(
+    profile: Sequence[str],
+    notes: Sequence[str],
+    budget_tokens: int,
+    count_tokens: Callable[[str], int] = bytes_as_tokens,
+) -> RenderedNotes:
+    """`render_notes` on plain lists (the order given is the priority). Pure."""
+    total_p, total_n = len(profile), len(notes)
+    worst = _coverage(total_p, total_p, total_n, total_n)
+    left = budget_tokens - count_tokens(worst + "\n")
+    if left < 0:
+        return RenderedNotes("", 0, total_p, 0, total_n)
+    lines: list[str] = []
+    shown: dict[str, int] = {"profile": 0, "notes": 0}
+    for name, header, entries in (
+        ("profile", "Owner profile:", profile),
+        ("notes", "Owner notes:", notes),
+    ):
+        opened = False
+        for entry in entries:
+            line = f"- {entry}"
+            cost = count_tokens(line + "\n") + (0 if opened else count_tokens(header + "\n"))
+            if cost > left:
+                break
+            if not opened:
+                lines.append(header)
+                opened = True
+            lines.append(line)
+            left -= cost
+            shown[name] += 1
+    lines.append(_coverage(shown["profile"], total_p, shown["notes"], total_n))
+    return RenderedNotes("\n".join(lines), shown["profile"], total_p, shown["notes"], total_n)
+
+
+def _coverage(shown_p: int, total_p: int, shown_n: int, total_n: int) -> str:
+    missing = (total_p - shown_p) + (total_n - shown_n)
+    tail = f" ({missing} not shown)" if missing else ""
+    return f"Coverage: profile {shown_p}/{total_p}, notes {shown_n}/{total_n}{tail}"
+
+
+# --- helpers ---------------------------------------------------------------------------------
+
+
+def _check_turn(turn_id: str) -> None:
+    if not 1 <= len(turn_id) <= 128:
+        raise PaError(ErrorCategory.INVALID_INPUT, "a turn id of 1-128 characters is needed")
+
+
+def _check_sources(source: NoteSource | None, derived_from: Sequence[str]) -> tuple[str, ...]:
+    refs = tuple(dict.fromkeys(derived_from))
+    if len(refs) > MAX_SOURCES:
+        raise PaError(ErrorCategory.INVALID_INPUT, f"an entry names at most {MAX_SOURCES} sources")
+    for ref in refs:
+        if not ref.startswith(EVENT_REF_PREFIX) or not 1 <= len(ref) - len(EVENT_REF_PREFIX) <= 200:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a source is written event:<id>")
+    if source is NoteSource.MODEL_FROM_MESSAGE and not refs:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            "a note written from a message names that message as its source",
+        )
+    return refs
+
+
+def _require_sources_live(conn: sqlite3.Connection, owner_id: OwnerId, refs: Sequence[str]) -> None:
+    """Every source is one of this owner's retained, un-retracted events. Foreign and missing are
+    the same answer."""
+    for ref in refs:
+        event_id = ref.removeprefix(EVENT_REF_PREFIX)
+        found = conn.execute(
+            "SELECT 1 FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
+            " AND e.retention = ? AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+            " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)",
+            (owner_id, event_id, RetentionState.RETAINED.value),
+        ).fetchone()
+        if found is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "a source of this entry is unavailable")
+
+
+def _add_sources(
+    conn: sqlite3.Connection, owner_id: OwnerId, note_id: str, refs: Sequence[str]
+) -> None:
+    conn.executemany(
+        "INSERT OR IGNORE INTO owner_note_derivations (owner_id, note_id, source_ref)"
+        " VALUES (?, ?, ?)",
+        ((owner_id, note_id, ref) for ref in refs),
+    )
+
+
+def _row(conn: sqlite3.Connection, owner_id: OwnerId, note_id: str) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM owner_notes WHERE owner_id = ? AND note_id = ?", (owner_id, note_id)
+    ).fetchone()
+    if row is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "unknown note")
+    return row
+
+
+def _history(
+    conn: sqlite3.Connection,
+    owner_id: OwnerId,
+    note_id: str,
+    op: str,
+    kind: NoteKind,
+    before: str | None,
+    after: str | None,
+    at: datetime,
+    turn_id: str,
+) -> None:
+    conn.execute(
+        "INSERT INTO owner_note_history (owner_id, note_id, op, kind, before_text, after_text,"
+        " at, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (owner_id, note_id, op, kind.value, before, after, to_text(at), turn_id),
+    )
+
+
+def _make_room(
+    conn: sqlite3.Connection,
+    owner_id: OwnerId,
+    kind: NoteKind,
+    need: int,
+    *,
+    keep: str | None,
+    turn_id: str,
+    now: datetime,
+) -> list[Note]:
+    """Evict least recently used `model_from_message` entries of `kind` until `need` more
+    characters fit under the cap (an entry `keep` is not counted and never evicted). Raises
+    `budget_exhausted`, with nothing evicted, when owner-stated entries alone leave no room."""
+    used = conn.execute(
+        "SELECT COALESCE(SUM(length(text)), 0) FROM owner_notes WHERE owner_id = ? AND kind = ?"
+        " AND (? IS NULL OR note_id <> ?)",
+        (owner_id, kind.value, keep, keep),
+    ).fetchone()[0]
+    over = used + need - CAPS[kind]
+    if over <= 0:
+        return []
+    candidates = conn.execute(
+        "SELECT * FROM owner_notes WHERE owner_id = ? AND kind = ? AND source = ?"
+        " AND (? IS NULL OR note_id <> ?) ORDER BY last_used_at, created_at, rowid",
+        (owner_id, kind.value, NoteSource.MODEL_FROM_MESSAGE.value, keep, keep),
+    ).fetchall()
+    victims: list[sqlite3.Row] = []
+    freed = 0
+    for row in candidates:
+        if freed >= over:
+            break
+        victims.append(row)
+        freed += len(row["text"])
+    if freed < over:
+        if kind is NoteKind.PROFILE:
+            raise PaError(
+                ErrorCategory.BUDGET_EXHAUSTED,
+                "the profile is full of lines you stated; forget one first",
+            )
+        raise PaError(
+            ErrorCategory.BUDGET_EXHAUSTED,
+            "the notes are full of entries you stated; forget one first",
+        )
+    for row in victims:
+        conn.execute(
+            "DELETE FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+            (owner_id, row["note_id"]),
+        )
+        _history(conn, owner_id, row["note_id"], "evict", kind, row["text"], None, now, turn_id)
+    return [_note(row) for row in victims]

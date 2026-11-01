@@ -112,10 +112,86 @@ def test_selection_and_validation_involve_no_model() -> None:
 
 
 def test_only_the_registry_writes_the_catalog_tables() -> None:
-    owned = ("skill_pointers", "skill_catalog_heads", "skill_activation_audit")
+    owned = (
+        "skill_pointers",
+        "skill_catalog_heads",
+        "skill_activation_audit",
+        "chat_skills",
+        "chat_skill_history",
+    )
     for path in NEW_MODULES:
         if path.name == "registry.py":
             continue
         text = path.read_text(encoding="utf-8")
         for table in owned:
             assert f"INTO {table}" not in text and f"UPDATE {table}" not in text, path.name
+
+
+# --- AD-30: the chat scope ---------------------------------------------------------------------
+
+WRITES = ("INSERT INTO {t}", "INSERT OR IGNORE INTO {t}", "UPDATE {t}", "DELETE FROM {t}")
+
+
+def sources_writing(table: str) -> set[str]:
+    """Every module under src/pa whose text writes `table` (a literal SQL statement)."""
+    root = SKILLS.parent
+    return {
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*.py")
+        if any(w.format(t=table) in p.read_text(encoding="utf-8") for w in WRITES)
+    }
+
+
+def test_the_model_writes_chat_skills_through_the_registry_api_and_nowhere_else() -> None:
+    """AD-30 5.1: a text-only skill is the one thing in the skill system a model may write, and
+    only through `SkillRegistry.write_chat_skill` / `remove_chat_skill`. No other module holds the
+    SQL that changes the chat-scope tables, so there is no second door."""
+    for table in ("chat_skills", "chat_skill_history"):
+        assert sources_writing(table) == {"skills/registry.py"}, table
+
+
+def test_the_chat_skill_api_has_no_way_to_name_a_capability_a_tool_or_a_consent() -> None:
+    import inspect
+
+    from pa.skills.registry import SkillRegistry
+
+    for method in (SkillRegistry.write_chat_skill, SkillRegistry.remove_chat_skill):
+        names = set(inspect.signature(method).parameters)
+        assert not {n for n in names if any(w in n for w in ("capab", "tool", "consent"))}, names
+    tree = tree_of(SKILLS / "registry.py")
+    functions = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"write_chat_skill", "parse_chat_skill_md"}
+    }
+    assert set(functions) == {"write_chat_skill", "parse_chat_skill_md"}
+    for node in functions.values():
+        called = {
+            n.func.id
+            for n in ast.walk(node)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        }
+        assert not called & {"issue_owner_consent", "OwnerConsent", "is_effect_bearing", "spec_for"}
+
+
+def test_a_chat_skill_never_reaches_the_procedure_catalog_tables() -> None:
+    """The write path for a chat skill must not touch the procedure catalog: the statements that
+    write `chat_skills` sit in functions that mention none of the procedure tables."""
+    tree = tree_of(SKILLS / "registry.py")
+    procedure_tables = (
+        "skill_versions",
+        "skill_pointers",
+        "skill_catalog_heads",
+        "episode_skill_pins",
+    )
+    source = (SKILLS / "registry.py").read_text(encoding="utf-8")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in {"remove_chat_skill", "chat_skills"}:
+            text = ast.get_source_segment(source, node) or ""
+            assert not any(t in text for t in procedure_tables), node.name
+
+
+def test_the_owner_notes_tables_are_written_by_the_notes_service_only() -> None:
+    for table in ("owner_notes", "owner_note_history", "owner_note_derivations"):
+        assert sources_writing(table) == {"memory/notes.py"}, table

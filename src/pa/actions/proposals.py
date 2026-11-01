@@ -568,8 +568,9 @@ class ActionService:
         `OWNER_CHAT_WRITES_PER_DAY` per owner in any rolling 24 hours, else `rate_limited`.
 
         Counts what could still happen or did: a denied, expired or cancelled action, and one
-        whose window passed unused, made no calendar write and takes no room. Runs after the link
-        check, so a replay of a write already stored is returned as it is and never refused."""
+        whose window passed unused, made no calendar write and takes no room. The messages
+        are literals that repeat the limits (a test pins them). Runs after the link check, so a
+        replay of a write already stored is returned as it is and never refused."""
         marks = ",".join("?" for _ in OWNER_CHAT_WRITE_CAPABILITIES)
         live = (
             f"owner_id = ? AND origin = ? AND capability IN ({marks})"
@@ -585,8 +586,7 @@ class ActionService:
         if in_turn >= OWNER_CHAT_WRITES_PER_TURN:
             raise PaError(
                 ErrorCategory.RATE_LIMITED,
-                f"at most {OWNER_CHAT_WRITES_PER_TURN} calendar changes in one turn",
-                owner_visible=True,
+                "at most 3 calendar changes in one turn",
             )
         today = conn.execute(
             f"SELECT COUNT(*) FROM actions WHERE {live} AND created_at > ?",  # noqa: S608  # fixed text and one "?" per capability
@@ -595,8 +595,7 @@ class ActionService:
         if today >= OWNER_CHAT_WRITES_PER_DAY:
             raise PaError(
                 ErrorCategory.RATE_LIMITED,
-                f"at most {OWNER_CHAT_WRITES_PER_DAY} calendar changes in 24 hours",
-                owner_visible=True,
+                "at most 20 calendar changes in 24 hours",
             )
 
     @staticmethod

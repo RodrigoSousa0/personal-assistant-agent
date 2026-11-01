@@ -539,3 +539,15 @@ def test_the_foreign_key_and_integrity_checks_stay_clean(w: World) -> None:
     with w.store.db.reader() as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_a_token_action_pushed_to_ready_without_an_approval_row_is_still_not_dispatched(
+    w: World,
+) -> None:
+    """Dispatch asks for the recorded approval itself; `ready` does not imply one."""
+    action_id, _ = tainted_action(w)
+    _update(w, "UPDATE actions SET state = 'ready'")  # as if some other path skipped the token
+    with pytest.raises(PaError) as caught:
+        w.outbox.dispatch(CHAT, action_id, w.calendar, w.clock.now())
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    nothing_dispatched(w)

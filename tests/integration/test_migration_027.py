@@ -71,6 +71,19 @@ def _at_026(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_027(conn: sqlite3.Connection) -> None:
+    """Apply migration 027 alone. These tests judge what 027 does to the rows and the shape it
+    leaves; later migrations (028 and the rebuild in 029) change `actions` again and have their
+    own tests, so running them here would compare the wrong thing."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _apply(conn, next(m for m in load_migrations() if m.version == 27))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def _action(
     conn: sqlite3.Connection,
     n: int,
@@ -303,7 +316,7 @@ def test_every_row_in_every_state_survives_byte_for_byte_at_its_position(
     )  # a gap in rowids
     assert any(row[18] == 1 for row in before["actions"])  # a redacted row, no payload or preview
 
-    migrate(at_026)
+    _migrate_027(at_026)
 
     assert _dump(at_026) == before
     assert at_026.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] >= 27
@@ -321,7 +334,7 @@ def test_only_the_capability_check_changed(
 ) -> None:
     _seed(at_026)
     before = _shape(at_026)
-    migrate(at_026)
+    _migrate_027(at_026)
     after = _shape(at_026)
     # The checks are not part of `table_info`, so columns, defaults, foreign keys, indexes,
     # triggers and views are compared as they were written.
@@ -336,7 +349,7 @@ def test_only_the_capability_check_changed(
 
 def test_a_create_can_now_be_stored_next_to_the_old_rows(at_026: sqlite3.Connection) -> None:
     _seed(at_026)
-    migrate(at_026)
+    _migrate_027(at_026)
     _action(at_026, 20, "awaiting_approval", capability="calendar_create_event", target=CAL_CONN)
     at_026.execute(
         "INSERT INTO action_receipts VALUES ('rcpt_c', ?, 'act_20', ?, 'calendar_create_event',"
@@ -350,7 +363,7 @@ def test_a_create_can_now_be_stored_next_to_the_old_rows(at_026: sqlite3.Connect
 
 def test_foreign_keys_still_hold_for_every_child_table(at_026: sqlite3.Connection) -> None:
     _seed(at_026)
-    migrate(at_026)
+    _migrate_027(at_026)
     for statement in (
         "INSERT INTO approval_decisions VALUES (?, 'act_none', 'deny', 'cli', 'pm_x', NULL, ?)",
         "INSERT INTO dispatch_attempts VALUES (?, 'act_none', 1, 'claim_x', ?, NULL, NULL, NULL,"
@@ -376,7 +389,7 @@ def test_the_unique_reservation_index_and_the_row_checks_still_hold(
     at_026: sqlite3.Connection,
 ) -> None:
     _seed(at_026)
-    migrate(at_026)
+    _migrate_027(at_026)
     # Same logical key and occurrence as act_3, which is `ready`: the partial unique index.
     with pytest.raises(sqlite3.IntegrityError):
         at_026.execute(
@@ -394,7 +407,7 @@ def test_the_unique_reservation_index_and_the_row_checks_still_hold(
 
 def test_the_target_triggers_still_fire(at_026: sqlite3.Connection) -> None:
     _seed(at_026)
-    migrate(at_026)
+    _migrate_027(at_026)
     with pytest.raises(sqlite3.DatabaseError, match="together"):
         at_026.execute(
             "INSERT INTO actions (owner_id, action_id, capability, capability_version,"
@@ -414,7 +427,7 @@ def test_the_target_triggers_still_fire(at_026: sqlite3.Connection) -> None:
 
 def test_a_connection_change_still_cancels_pending_actions(at_026: sqlite3.Connection) -> None:
     _seed(at_026)
-    migrate(at_026)
+    _migrate_027(at_026)
     _action(at_026, 50, "awaiting_approval", capability="calendar_create_event", target=CAL_CONN)
     before = at_026.execute("SELECT state FROM actions WHERE action_id = 'act_50'").fetchone()[0]
     at_026.execute(
@@ -444,7 +457,7 @@ def test_erasing_a_source_still_redacts_the_actions_that_cite_it(
         " 'r1', 'provider_ordered', 'message', 'principal', 'thread', '{}', ?, ?, 'retained')",
         (OWNER, CONN, STAMP, HASH),
     )
-    migrate(at_026)
+    _migrate_027(at_026)
     at_026.execute(
         "UPDATE actions SET evidence_json = ? WHERE action_id = 'act_11'",
         ('[{"source_event_id": "evt_1"}]',),
@@ -462,7 +475,7 @@ def test_the_reissue_counter_keeps_counting_where_it_was(at_026: sqlite3.Connect
         "SELECT seq FROM sqlite_sequence WHERE name = 'approval_reissues'"
     ).fetchone()[0]
     assert seq_before == 3  # id 3 was deleted, and must not be handed out again
-    migrate(at_026)
+    _migrate_027(at_026)
     at_026.execute(
         "INSERT INTO approval_reissues (owner_id, action_id, channel, replaced_nonce_hash,"
         " new_expires_at, reissued_at) VALUES (?, 'act_2', 'cli', ?, ?, ?)",
