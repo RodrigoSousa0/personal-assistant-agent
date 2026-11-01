@@ -34,13 +34,15 @@ Set-StrictMode -Version Latest
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Helper = Join-Path $Repo 'src\pa\ops\install.py'
-$PythonFix = 'winget install -e --id Python.Python.3.12 --scope user'
+$PythonFix = 'winget install -e --id Python.Python.3.12 --scope user --source winget'
 
 function Find-Python312 {
     # The py launcher first, then python3.12 on the PATH. Returns the full path of a Python 3.12,
     # or $null. The interpreter itself reports its path, so the Microsoft Store stub (which exits
     # with an error and no version) is never taken for Python.
-    $probe = 'import sys; print(sys.executable if sys.version_info[:2] == (3, 12) else "")'
+    # No double quote inside: Windows PowerShell 5.1 drops embedded double quotes from the
+    # arguments it hands to a program. Exit code 1 (and no output) is "not Python 3.12".
+    $probe = 'import sys; print(sys.executable) if sys.version_info[:2]==(3,12) else sys.exit(1)'
     $candidates = @(
         @{ Command = 'py'; Prefix = @('-3.12') },
         @{ Command = 'python3.12'; Prefix = @() }
@@ -70,7 +72,7 @@ if (-not $Python) {
         }
         catch { $Answer = 'n' }
         if (@('', 'y', 'yes') -contains $Answer.Trim().ToLowerInvariant()) {
-            & $Winget.Source install -e --id Python.Python.3.12 --scope user
+            & $Winget.Source install -e --id Python.Python.3.12 --scope user --source winget
             $Python = Find-Python312
             if (-not $Python) {
                 # The new install is not on this window's PATH yet; it is at its usual place.

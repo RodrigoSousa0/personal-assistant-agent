@@ -80,6 +80,7 @@ from pa.memory.identity import IdentityService
 from pa.obligations.service import ObligationService
 from pa.ops.backup import ensure_outside_repository
 from pa.ops.config import Settings
+from pa.ops.install import owner_command
 from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
@@ -795,7 +796,7 @@ def run_onboarding_command(
     clock = seams.clock if seams.clock is not None else SystemClock()
     owner_text = args.owner or settings.run_owner
     if not owner_text:
-        emit(f"pa {args.command}: set PA_RUN_OWNER or pass --owner")
+        emit(f"{owner_command(args.command)}: set PA_RUN_OWNER or pass --owner")
         return 1
     owner = OwnerId(owner_text)
     try:
@@ -824,7 +825,7 @@ def run_onboarding_command(
         emit(f"{exc.category.value}: {exc.failure.message}")
         return 1
     except (OSError, sqlite3.Error) as exc:
-        emit(f"pa {args.command}: the file operation failed ({type(exc).__name__})")
+        emit(f"{owner_command(args.command)}: the file operation failed ({type(exc).__name__})")
         return 1
 
 

@@ -8,7 +8,8 @@ share, so they cannot drift:
   `~/.local/share/john-ai` elsewhere): a private virtual environment, a shim on the user PATH and
   `install.json`, the record of what was installed from where;
 - the exact commands that build it, as argument lists (Python's `venv`, then `pip install
-  --require-hashes` from `requirements/john.lock.txt`, then the project itself). No uv, no shell
+  --require-hashes` of the build tool (`requirements/john-build.lock.txt`) and the libraries
+  (`requirements/john.lock.txt`), then the project itself without build isolation). No uv, no shell
   string, no downloaded script, no administrator rights, and only the *user* PATH is written;
 - `update`: a fast-forward of the recorded checkout on the recorded branch, then the same install;
 - `remove_install`: the inverse of the install.
@@ -39,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -48,6 +50,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 __all__ = [
+    "BUILD_LOCK_FILE",
     "DEFAULT_CHANNEL",
     "LOCK_FILE",
     "PROGRAM",
@@ -84,12 +87,28 @@ __all__ = [
 PROGRAM = "john"
 DEFAULT_CHANNEL = "main"
 LOCK_FILE = Path("requirements") / "john.lock.txt"
+# The build backend that turns the checkout into the installed copy (`[build-system]` in
+# pyproject.toml), hash-pinned like everything else the installer fetches.
+BUILD_LOCK_FILE = Path("requirements") / "john-build.lock.txt"
+BUILD_BACKEND = "uv-build"
 RECORD_SCHEMA = 1
 WINDOWS_DIR = "JohnAI"
 POSIX_DIR = "john-ai"
 GIT_TIMEOUT_S = 120.0
 SUPPORTED_PYTHON = (3, 12)
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+# What may not appear in a path or address read back from install.json: it ends up in argument
+# lists, in the Task Scheduler XML and on screen.
+_UNSAFE_TEXT = re.compile(r'[\x00-\x1f\x7f"]')
+_HTTPS = re.compile(r"https://[^\s@\\]+")
+# Environment variables a child process must not inherit: they redirect Python or git to files
+# the owner did not choose.
+_PYTHON_VARIABLES = ("PYTHONPATH", "PYTHONHOME")
+_GIT_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_EXEC_PATH", "GIT_NAMESPACE",
+)  # fmt: skip
+_ALLOWED_ROOTS = (WINDOWS_DIR, POSIX_DIR)
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
@@ -182,6 +201,8 @@ class InstallRecord:
     installed_at: str
     python: str
     channel: str = DEFAULT_CHANNEL
+    # `git remote get-url origin` at install time. `john update` fetches from nowhere else.
+    remote: str | None = None
 
     def to_json(self) -> str:
         return (
@@ -193,6 +214,7 @@ class InstallRecord:
                     "installed_at": self.installed_at,
                     "python": self.python,
                     "channel": self.channel,
+                    "remote": self.remote,
                 },
                 indent=2,
                 sort_keys=True,
@@ -214,11 +236,16 @@ def read_record(path: Path) -> InstallRecord | None:
     commit, channel = data.get("commit"), data.get("channel", DEFAULT_CHANNEL)
     if not (isinstance(source, str) and source and isinstance(installed_at, str)):
         return None
+    if _UNSAFE_TEXT.search(source):
+        return None
     if not isinstance(python, str) or not isinstance(channel, str):
         return None
     if commit is not None and not (isinstance(commit, str) and _COMMIT.fullmatch(commit)):
         return None
-    return InstallRecord(source, commit, installed_at, python, channel)
+    remote = data.get("remote")
+    if remote is not None and not (isinstance(remote, str) and not _UNSAFE_TEXT.search(remote)):
+        return None
+    return InstallRecord(source, commit, installed_at, python, channel, remote)
 
 
 def _write_record(layout: Layout, record: InstallRecord) -> None:
@@ -236,27 +263,61 @@ class Step:
     name: str
     label: str
     argv: tuple[str, ...]
+    # A folder put first on PATH for this one command. The build backend finds its program
+    # (`uv-build`) on PATH, which pip's own isolated build environment would have arranged and
+    # `--no-build-isolation` does not.
+    path_first: str | None = None
 
 
-_PIP = ("-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--quiet")
+# `-I`: isolated mode, so a folder the program is started in cannot supply `pip` or `venv`, and no
+# PYTHON* variable or user site is read. `--isolated`: pip ignores PIP_* variables and config files.
+_PYTHON = ("-I", "-m")
+_PIP_OPTIONS = ("--isolated", "--disable-pip-version-check", "--no-input", "--quiet")
+_PIP = (*_PYTHON, "pip", "install", *_PIP_OPTIONS)
 
 
 def reinstall_steps(layout: Layout, repo: Path) -> tuple[Step, ...]:
-    """The locked dependencies, then the project. `--require-hashes` makes pip refuse any file
-    whose hash is not in the lock; `--no-deps` stops it resolving anything on its own. The project
-    is installed as a copy (not editable) so a moved or edited checkout cannot break the installed
-    program, and forced so the same version number is still replaced."""
+    """The build backend, the locked dependencies, then the project. Every package pip fetches is
+    named in a lock file with its hashes: `--require-hashes` makes pip refuse any file whose hash
+    is not listed, `--only-binary=:all:` means nothing is built on the owner's machine from a
+    source archive, and `--no-deps` stops it resolving anything on its own. The project is built
+    with `--no-build-isolation` against the backend installed above, so pip never fetches a build
+    requirement of its own, and installed as a copy (not editable) so a moved or edited checkout
+    cannot break the installed program; forced so the same version number is still replaced. The
+    backend is removed again afterwards: it ships a program of its own that the owner's
+    environment does not need to keep."""
     python = str(layout.python)
+    hashed = (python, *_PIP, "--require-hashes", "--only-binary=:all:", "--no-deps", "-r")
     return (
+        Step(
+            "build",
+            "Installing the build tool (checked against its hashes)",
+            (*hashed, str(repo / BUILD_LOCK_FILE)),
+        ),
         Step(
             "dependencies",
             "Installing the libraries John AI needs (checked against their hashes)",
-            (python, *_PIP, "--require-hashes", "--no-deps", "-r", str(repo / LOCK_FILE)),
+            (*hashed, str(repo / LOCK_FILE)),
         ),
         Step(
             "project",
             "Installing John AI",
-            (python, *_PIP, "--no-deps", "--force-reinstall", str(repo)),
+            (python, *_PIP, "--no-deps", "--no-build-isolation", "--force-reinstall", str(repo)),
+            str(layout.python.parent),
+        ),
+        Step(
+            "cleanup",
+            "Tidying up",
+            (
+                python,
+                *_PYTHON,
+                "pip",
+                "uninstall",
+                *_PIP_OPTIONS[:1],
+                "--yes",
+                "--quiet",
+                BUILD_BACKEND,
+            ),
         ),
     )
 
@@ -269,7 +330,7 @@ def install_steps(layout: Layout, repo: Path, python: str, *, recreate: bool) ->
         Step(
             "environment",
             "Creating John AI's private environment",
-            (python, "-m", "venv", *venv, str(layout.venv)),
+            (python, *_PYTHON, "venv", *venv, str(layout.venv)),
         ),
         *reinstall_steps(layout, repo),
         Step("check", "Checking the new command", (str(layout.program), "--version")),
@@ -287,17 +348,79 @@ class Ran:
 
 class Runner(Protocol):
     def __call__(
-        self, argv: Sequence[str], *, capture: bool = False, timeout: float | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        capture: bool = False,
+        timeout: float | None = None,
+        path_first: str | None = None,
+        cwd: Path | None = None,
     ) -> Ran: ...
 
 
-def run_process(argv: Sequence[str], *, capture: bool = False, timeout: float | None = None) -> Ran:
-    """Run an argument list (never a shell string). A program that is missing is exit code 127 and
+def child_environment(
+    base: Mapping[str, str], *, windows: bool, path_first: str | None = None
+) -> dict[str, str]:
+    """The environment a child process gets: `base` without the variables that would redirect
+    Python (`PYTHONPATH`, `PYTHONHOME`) or git (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+    `GIT_CONFIG*`, ...) to files the owner did not choose, no password prompt from git, and on
+    Windows no search of the current folder for a program (`NoDefaultCurrentDirectoryInExePath`)."""
+    environment: dict[str, str] = {}
+    for key, value in base.items():
+        upper = key.upper()
+        if upper in _PYTHON_VARIABLES or upper in _GIT_VARIABLES or upper.startswith("GIT_CONFIG"):
+            continue
+        environment[key] = value
+    environment["GIT_TERMINAL_PROMPT"] = "0"  # a fetch never waits for a password
+    if windows:
+        environment["NoDefaultCurrentDirectoryInExePath"] = "1"
+    if path_first:
+        environment["PATH"] = os.pathsep.join([path_first, environment.get("PATH", "")])
+    return environment
+
+
+def resolve_executable(name: str, search_path: str, *, windows: bool) -> str | None:
+    """The absolute path of the program `name`, looked for in the absolute folders of
+    `search_path` only. An empty entry, `.` or any relative entry means "the current folder", which
+    is where a planted program would be; it is never searched. A name that already is an absolute
+    path is used as it is."""
+    if Path(name).is_absolute():
+        return name
+    if os.sep in name or (os.altsep and os.altsep in name):
+        return None
+    suffixes = [""]
+    if windows and not Path(name).suffix:
+        suffixes = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for entry in search_path.split(os.pathsep):
+        folder = entry.strip().strip('"')
+        if not folder or not Path(folder).is_absolute():
+            continue
+        for suffix in suffixes:
+            candidate = Path(folder) / (name + suffix)
+            if candidate.is_file() and (windows or os.access(candidate, os.X_OK)):
+                return str(candidate)
+    return None
+
+
+def run_process(
+    argv: Sequence[str],
+    *,
+    capture: bool = False,
+    timeout: float | None = None,
+    path_first: str | None = None,
+    cwd: Path | None = None,
+) -> Ran:
+    """Run an argument list (never a shell string) in `cwd`, with `child_environment`, and with
+    the program resolved to an absolute path first. A program that is missing is exit code 127 and
     one that ran out of time 124, so the callers need no exception handling of their own."""
-    environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}  # a fetch never waits for a password
+    windows = sys.platform == "win32"
+    environment = child_environment(os.environ, windows=windows, path_first=path_first)
+    program = resolve_executable(argv[0], environment.get("PATH", ""), windows=windows)
+    if program is None:
+        return Ran(127)
     try:
         done = subprocess.run(  # noqa: S603 - code-built argument list, no shell
-            list(argv),
+            [program, *argv[1:]],
             check=False,
             capture_output=capture,
             text=True,
@@ -305,6 +428,7 @@ def run_process(argv: Sequence[str], *, capture: bool = False, timeout: float | 
             errors="replace",
             timeout=timeout,
             env=environment,
+            cwd=cwd,
         )
     except FileNotFoundError:
         return Ran(127)
@@ -442,25 +566,29 @@ def _normal(entry: str, environ: Mapping[str, str]) -> str:
 
 def path_with(current: str | None, directory: Path, environ: Mapping[str, str]) -> str | None:
     """`current` with `directory` added at the end, or None when it is already there (so a second
-    run writes nothing)."""
-    entries = [e for e in (current or "").split(";") if e.strip()]
+    run writes nothing). Every other entry stays exactly as it was, an empty one included: it is
+    the owner's, and dropping it would change what Windows searches."""
+    entries = [] if current is None else current.split(";")
     wanted = _normal(str(directory), environ)
-    if any(_normal(e, environ) == wanted for e in entries):
+    if any(e.strip() and _normal(e, environ) == wanted for e in entries):
         return None
     return ";".join([*entries, str(directory)])
 
 
 def path_without(current: str | None, directory: Path, environ: Mapping[str, str]) -> str | None:
-    """`current` without `directory`, or None when it was not there."""
-    entries = [e for e in (current or "").split(";") if e.strip()]
+    """`current` without `directory`, or None when it was not there. Empty entries stay."""
+    entries = [] if current is None else current.split(";")
     wanted = _normal(str(directory), environ)
-    kept = [e for e in entries if _normal(e, environ) != wanted]
+    kept = [e for e in entries if not (e.strip() and _normal(e, environ) == wanted)]
     return None if len(kept) == len(entries) else ";".join(kept)
 
 
 def add_to_path(host: InstallHost, layout: Layout) -> bool:
     """Put the shim's folder on the user PATH. True when that changed anything (the owner must
-    open a new terminal), False when it was there already."""
+    open a new terminal), False when it was there already. A folder with a `%` in its name is
+    refused: Windows would read it as the start of a variable in the expandable PATH value."""
+    if "%" in str(layout.bin_dir):
+        raise ShimError("the folder name has a % in it, which Windows reads as a variable")
     editor = host.path_editor()
     updated = path_with(editor.read(), layout.bin_dir, host.environ)
     if updated is None:
@@ -526,12 +654,70 @@ def venv_needs_recreating(layout: Layout, version: str) -> bool:
     return not layout.python.exists() or _venv_version(layout) != version
 
 
+def environment_problem(layout: Layout) -> str | None:
+    """Why the private environment folder must not be touched, or None. `venv --clear` empties a
+    folder: it must be a real folder of John AI's own, never a link (a junction or symlink would
+    send the deletion somewhere else) and never a folder that holds something else."""
+    for folder in (layout.root, layout.venv):
+        if folder.is_symlink() or os.path.isjunction(folder):
+            return f"{folder} is a link"
+    if layout.venv.exists() and not (layout.venv / "pyvenv.cfg").is_file():
+        return f"{layout.venv} exists and is not a John AI environment"
+    return None
+
+
+class Git:
+    """git for one checkout, hardened: no hook of the checkout can run (`core.hooksPath` is an
+    empty folder made for this use), no file-system monitor is started (`core.fsmonitor=false`),
+    and the child environment has no `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or
+    `GIT_CONFIG*` (see `child_environment`). Use as a context manager: the empty folder is removed
+    at the end."""
+
+    def __init__(self, host: InstallHost, source: Path) -> None:
+        self._host = host
+        self._source = source
+        self._hooks: str | None = None
+
+    def __enter__(self) -> Git:
+        self._hooks = tempfile.mkdtemp(prefix="john-hooks-")
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._hooks is not None:
+            shutil.rmtree(self._hooks, ignore_errors=True)
+
+    def argv(self, *args: str) -> tuple[str, ...]:
+        hooks = self._hooks if self._hooks is not None else os.devnull
+        return (
+            "git",
+            "-c",
+            f"core.hooksPath={hooks}",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            str(self._source),
+            *args,
+        )
+
+    def __call__(self, *args: str) -> Ran:
+        return self._host.run(
+            self.argv(*args), capture=True, timeout=GIT_TIMEOUT_S, cwd=self._source
+        )
+
+
 def _commit_of(host: InstallHost, repo: Path) -> str | None:
-    done = host.run(
-        ("git", "-C", str(repo), "rev-parse", "HEAD"), capture=True, timeout=GIT_TIMEOUT_S
-    )
+    with Git(host, repo) as git:
+        done = git("rev-parse", "HEAD")
     commit = done.out.strip()
     return commit if done.code == 0 and _COMMIT.fullmatch(commit) else None
+
+
+def _remote_of(host: InstallHost, repo: Path) -> str | None:
+    """The address of `origin`, as git reports it; None without one."""
+    with Git(host, repo) as git:
+        done = git("remote", "get-url", "origin")
+    remote = done.out.strip()
+    return remote if done.code == 0 and remote and not _UNSAFE_TEXT.search(remote) else None
 
 
 # --- is it installed, and is it the installer's john ----------------------------------------------
@@ -617,8 +803,8 @@ def run_install(
         say("That branch name is not one John AI can follow.")
         return 2
     repo = repo.resolve()
-    if not (repo / LOCK_FILE).is_file():
-        say("This folder is not a John AI checkout: requirements/john.lock.txt is missing.")
+    if not (repo / LOCK_FILE).is_file() or not (repo / BUILD_LOCK_FILE).is_file():
+        say("This folder is not a John AI checkout: the requirements files are missing.")
         say(f"Run {install_command(windows=windows)} from the folder you cloned.")
         return 1
     version = host.python_version
@@ -627,6 +813,18 @@ def run_install(
         say(f"Run {install_command(windows=windows)} again: it looks for Python 3.12 itself.")
         return 1
     layout = host.layout()
+    if windows and "%" in str(layout.bin_dir):
+        say(
+            "The folder name has a % in it, which Windows reads as a variable, "
+            "so john cannot go on your PATH."
+        )
+        say("Install John AI under a user name without a % sign.")
+        return 1
+    problem = environment_problem(layout)
+    if problem is not None:
+        say(f"John AI will not use that folder: {problem}.")
+        say("Move or delete it yourself if you are sure, then run the installer again.")
+        return 1
     recreate = venv_needs_recreating(layout, version)
     steps = install_steps(layout, repo, host.python_executable, recreate=recreate)
     if dry_run:
@@ -639,10 +837,20 @@ def run_install(
         return 0
 
     say(f"Installing John AI for your user account only, in {layout.root}.")
+    try:
+        layout.root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        say("Could not create that folder.")
+        return 1
     version_line = ""
     for step in steps:
         say(step.label + "...")
-        done = host.run(step.argv, capture=step.name == "check")
+        done = host.run(
+            step.argv,
+            capture=step.name == "check",
+            path_first=step.path_first,
+            cwd=layout.root,
+        )
         if done.code != 0:
             say(f"That step did not work ({step.name}, exit code {done.code}).")
             say(f"Run {install_command(windows=windows)} again once that is fixed.")
@@ -668,6 +876,7 @@ def run_install(
         installed_at=host.now().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         python=version,
         channel=branch,
+        remote=_remote_of(host, repo),
     )
     _write_record(layout, record)
     if version_line:
@@ -679,7 +888,7 @@ def run_install(
             "Starting setup. You can stop with Ctrl-C and continue later with: "
             + owner_command("onboard")
         )
-        finished = host.run((str(layout.program), "onboard")).code == 0
+        finished = host.run((str(layout.program), "onboard"), cwd=layout.root).code == 0
         if not finished:
             say(f"Setup is not finished. Continue with: {owner_command('onboard')}")
     say(f"Installed. From now on, type {PROGRAM}.")
@@ -703,6 +912,8 @@ class UpdateProblem(StrEnum):
     WRONG_BRANCH = "wrong_branch"
     DIRTY = "dirty"
     FETCH_FAILED = "fetch_failed"
+    REMOTE_CHANGED = "remote_changed"  # origin is not the address recorded at install time
+    REMOTE_NOT_HTTPS = "remote_not_https"  # nothing recorded, or not an https address
     NOT_FAST_FORWARD = "not_fast_forward"
     INSTALL_FAILED = "install_failed"
 
@@ -721,12 +932,29 @@ class UpdateResult:
     checked_only: bool = False
 
 
+def _dirty(status: str) -> bool:
+    """Does `git status --porcelain -z --untracked-files=all` show anything that could change what
+    is installed? Any change to a tracked file does; so does a file nobody has added under the
+    folders the installer builds from (`src/`, `requirements/`) or `pyproject.toml`, because a
+    stray file there would be installed. Other untracked files (notes, scratch) do not."""
+    for entry in status.split("\0"):
+        if not entry:
+            continue
+        flags, path = entry[:2], entry[3:]
+        if flags != "??":
+            return True
+        if path.startswith(("src/", "requirements/")) or path == "pyproject.toml":
+            return True
+    return False
+
+
 def update(host: InstallHost, *, check_only: bool = False) -> UpdateResult:
-    """Follow the recorded branch: refuse a checkout that is dirty, not git, or on another branch
+    """Follow the recorded branch of the recorded remote: refuse a checkout whose `origin` is not
+    the https address recorded at install time, that is dirty, not git, or on another branch
     (before anything is fetched, merged or installed); otherwise `git fetch origin <branch>`, a
     fast-forward-only merge of `origin/<branch>`, and the install steps again. With `check_only`
     only the fetch runs. Every command is an argument list that names the recorded branch,
-    never `HEAD`."""
+    never `HEAD`, and goes through the hardened `Git` (no hooks, no fsmonitor)."""
     layout = host.layout()
     record = read_record(layout.record)
     if record is None:
@@ -744,37 +972,45 @@ def update(host: InstallHost, *, check_only: bool = False) -> UpdateResult:
     if not (source / ".git").exists():
         return failed(UpdateProblem.NOT_GIT)
 
-    def git(*args: str) -> Ran:
-        return host.run(("git", "-C", str(source), *args), capture=True, timeout=GIT_TIMEOUT_S)
-
-    here = git("rev-parse", "HEAD")
-    if here.code == 127:
-        return failed(UpdateProblem.GIT_MISSING)
-    if here.code != 0:
-        return failed(UpdateProblem.NOT_GIT)
-    before = here.out.strip()
-    if not check_only:
-        on = git("symbolic-ref", "--short", "-q", "HEAD").out.strip()
-        if on != branch:
-            return failed(UpdateProblem.WRONG_BRANCH, before=before)
-        status = git("status", "--porcelain", "--untracked-files=no")
-        if status.code != 0 or status.out.strip():
-            return failed(UpdateProblem.DIRTY, before=before)
-    if git("fetch", "origin", branch).code != 0:
-        return failed(UpdateProblem.FETCH_FAILED, before=before)
-    counted = git("rev-list", "--count", f"HEAD..origin/{branch}")
-    behind = int(counted.out.strip()) if counted.code == 0 and counted.out.strip().isdigit() else 0
-    if check_only:
-        return UpdateResult(None, branch, record.source, before, before, behind, False, True)
-    if behind and git("merge", "--ff-only", f"origin/{branch}").code != 0:
-        return failed(UpdateProblem.NOT_FAST_FORWARD, before=before, behind=behind)
-    after = git("rev-parse", "HEAD").out.strip() or before
+    with Git(host, source) as git:
+        here = git("rev-parse", "HEAD")
+        if here.code == 127:
+            return failed(UpdateProblem.GIT_MISSING)
+        if here.code != 0:
+            return failed(UpdateProblem.NOT_GIT)
+        before = here.out.strip()
+        # The address was written at install time; a changed one (a different origin set in the
+        # checkout's config) would send the update, and the code it brings, somewhere else.
+        if record.remote is None or not _HTTPS.fullmatch(record.remote):
+            return failed(UpdateProblem.REMOTE_NOT_HTTPS, before=before)
+        now = git("remote", "get-url", "origin")
+        if now.code != 0 or now.out.strip() != record.remote:
+            return failed(UpdateProblem.REMOTE_CHANGED, before=before)
+        if not check_only:
+            on = git("symbolic-ref", "--short", "-q", "HEAD").out.strip()
+            if on != branch:
+                return failed(UpdateProblem.WRONG_BRANCH, before=before)
+            status = git("status", "--porcelain", "-z", "--untracked-files=all")
+            if status.code != 0 or _dirty(status.out):
+                return failed(UpdateProblem.DIRTY, before=before)
+        if git("fetch", "origin", branch).code != 0:
+            return failed(UpdateProblem.FETCH_FAILED, before=before)
+        counted = git("rev-list", "--count", f"HEAD..origin/{branch}")
+        behind = (
+            int(counted.out.strip()) if counted.code == 0 and counted.out.strip().isdigit() else 0
+        )
+        if check_only:
+            return UpdateResult(None, branch, record.source, before, before, behind, False, True)
+        if behind and git("merge", "--ff-only", f"origin/{branch}").code != 0:
+            return failed(UpdateProblem.NOT_FAST_FORWARD, before=before, behind=behind)
+        after = git("rev-parse", "HEAD").out.strip() or before
     reinstalled = False
     if behind or record.commit != after:
         for step in reinstall_steps(layout, source):
-            if host.run(step.argv).code != 0:
+            done = host.run(step.argv, path_first=step.path_first, cwd=layout.root)
+            if done.code != 0:
                 return failed(UpdateProblem.INSTALL_FAILED, before=before, after=after)
-        if host.run((str(layout.program), "--version"), capture=True).code != 0:
+        if host.run((str(layout.program), "--version"), capture=True, cwd=layout.root).code != 0:
             return failed(UpdateProblem.INSTALL_FAILED, before=before, after=after)
         _write_record(
             layout,
@@ -784,6 +1020,7 @@ def update(host: InstallHost, *, check_only: bool = False) -> UpdateResult:
                 host.now().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 host.python_version,
                 branch,
+                record.remote,
             ),
         )
         reinstalled = True
@@ -805,14 +1042,18 @@ class RemoveReport:
     record: bool = False
     leftover: Path | None = None
     deferred: bool = False
+    path_error: bool = False  # the user PATH could not be read or written: left as it was
 
 
 def remove_install(host: InstallHost, record: InstallRecord | None) -> RemoveReport:
     """The inverse of the install: the shim, the user PATH entry, the environment and the record.
     Never the data folder, which belongs to the owner. On Windows the environment holds the files
-    of the running `john`, so it is removed by a detached process after this one ends."""
+    of the running `john`, so it is removed by a detached process after this one ends; that
+    process runs a copy of this file made now in a folder of its own, never code from the checkout
+    or the environment that is being removed. A registry that cannot be read or written is
+    reported (`path_error`) and the rest is removed all the same."""
     layout = host.layout()
-    shim = path = venv = recorded = deferred = False
+    shim = path = venv = recorded = deferred = path_error = False
     leftover: Path | None = None
     with contextlib.suppress(OSError):
         ours = layout.windows or _points_into(layout.shim, layout.root)
@@ -820,24 +1061,21 @@ def remove_install(host: InstallHost, record: InstallRecord | None) -> RemoveRep
             layout.shim.unlink()
             shim = True
     if layout.windows:
-        editor = host.path_editor()
-        stripped = path_without(editor.read(), layout.bin_dir, host.environ)
-        if stripped is not None:
-            editor.write(stripped)
-            editor.announce()
-            path = True
+        try:
+            editor = host.path_editor()
+            stripped = path_without(editor.read(), layout.bin_dir, host.environ)
+            if stripped is not None:
+                editor.write(stripped)
+                editor.announce()
+                path = True
+        except OSError:
+            path_error = True
         with contextlib.suppress(OSError):
             layout.bin_dir.rmdir()  # only when empty
     if layout.venv.exists():
         if layout.windows:
             leftover = layout.venv
-            helper = None if record is None else Path(record.source) / _SELF
-            python = _base_python(host)
-            if helper is not None and helper.is_file() and python is not None:
-                deferred = host.spawn(
-                    (python, "-I", str(helper), "remove-later", "--pid", str(host.pid),
-                     str(layout.venv), str(layout.record))
-                )  # fmt: skip
+            deferred = _remove_after_exit(host, layout)
         else:
             shutil.rmtree(layout.venv, ignore_errors=True)
             venv = not layout.venv.exists()
@@ -848,10 +1086,29 @@ def remove_install(host: InstallHost, record: InstallRecord | None) -> RemoveRep
             recorded = True
         with contextlib.suppress(OSError):
             layout.root.rmdir()  # only when empty
-    return RemoveReport(shim, path, venv, recorded, leftover, deferred)
+    return RemoveReport(shim, path, venv, recorded, leftover, deferred, path_error)
 
 
-_SELF = Path("src") / "pa" / "ops" / "install.py"
+def _remove_after_exit(host: InstallHost, layout: Layout) -> bool:
+    """Start the detached helper that removes the environment and the record once this process
+    has ended. The helper is a copy of this file in a temporary folder of its own, run by the base
+    interpreter in isolated mode, so it works with the checkout gone and runs nothing from it."""
+    python = _base_python(host)
+    if python is None:
+        return False
+    try:
+        folder = Path(tempfile.mkdtemp(prefix=_HELPER_FOLDER))
+        helper = folder / "install.py"
+        shutil.copyfile(Path(__file__), helper)
+    except OSError:
+        return False
+    return host.spawn(
+        (python, "-I", str(helper), "remove-later", "--pid", str(host.pid),
+         str(layout.venv), str(layout.record))
+    )  # fmt: skip
+
+
+_HELPER_FOLDER = "john-remove-"
 
 
 def _base_python(host: InstallHost) -> str | None:
@@ -861,14 +1118,38 @@ def _base_python(host: InstallHost) -> str | None:
     return base if Path(base).is_file() else shutil.which("python") or host.which("python")
 
 
-def _wait_and_remove(pid: int, paths: Sequence[Path]) -> int:
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or os.path.isjunction(path)
+
+
+def removable(path: Path) -> bool:
+    """May the `remove-later` helper delete this path? Only John AI's two own things, in John AI's
+    own folder: a real `venv` folder (not a link or a junction) that holds a `pyvenv.cfg`, and the
+    `install.json` file, both directly inside a folder named `JohnAI` or `john-ai`. Anything else
+    it is asked to remove it ignores."""
+    parent = path.parent
+    if parent.name not in _ALLOWED_ROOTS or _is_link(parent) or _is_link(path):
+        return False
+    if path.name == "venv":
+        return path.is_dir() and (path / "pyvenv.cfg").is_file()
+    if path.name == "install.json":
+        return path.is_file()
+    return False
+
+
+def _wait_and_remove(pid: int, paths: Sequence[Path], *, own_folder: Path | None = None) -> int:
     """`remove-later`: wait (at most a minute) for the `john` that started this to end, then
-    delete the folders and files it could not delete while running."""
+    delete the environment and the record it could not delete while running, checking again
+    right before each deletion that it still is what it was said to be. The helper's own
+    temporary folder goes last."""
     deadline = time.monotonic() + 60.0
     while time.monotonic() < deadline and _alive(pid):
         time.sleep(0.5)
-    for path in paths:
+    wanted = [path for path in paths if removable(path)]
+    for path in wanted:
         for _ in range(20):
+            if not removable(path) and path.exists():
+                break  # swapped for something else while waiting: not ours any more
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)
             elif path.exists():
@@ -877,13 +1158,15 @@ def _wait_and_remove(pid: int, paths: Sequence[Path]) -> int:
             if not path.exists():
                 break
             time.sleep(0.5)
-    parent = paths[0].parent if paths else None
-    if parent is not None:
-        for name in ("bin",):
+    for path in wanted:
+        parent = path.parent
+        if parent.name in _ALLOWED_ROOTS and not _is_link(parent):
             with contextlib.suppress(OSError):
-                (parent / name).rmdir()
-        with contextlib.suppress(OSError):
-            parent.rmdir()
+                (parent / "bin").rmdir()
+            with contextlib.suppress(OSError):
+                parent.rmdir()
+    if own_folder is not None and own_folder.name.startswith(_HELPER_FOLDER):
+        shutil.rmtree(own_folder, ignore_errors=True)
     return 0
 
 
@@ -924,7 +1207,8 @@ def main(argv: Sequence[str] | None = None, host: InstallHost | None = None) -> 
     later.add_argument("paths", nargs="+", type=Path)
     args = parser.parse_args(argv)
     if args.command == "remove-later":
-        return _wait_and_remove(args.pid, args.paths)
+        here = Path(__file__).resolve().parent
+        return _wait_and_remove(args.pid, args.paths, own_folder=here)
     return run_install(
         host or InstallHost(),
         args.repo,

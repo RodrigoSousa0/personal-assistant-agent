@@ -29,7 +29,8 @@ SRC = ROOT / "src" / "pa"
 
 # What a person must never be told to type. A `pa <verb>` is matched against the real verbs of the
 # parser, so an English sentence that happens to contain "pa" is not a hit.
-UV = re.compile(r"\buv\b", re.IGNORECASE)
+# `uv-build` is the name of a package in a lock file and in the dry-run listing, not a command.
+UV = re.compile(r"\buv\b(?![-_]build)", re.IGNORECASE)
 PA_TOKEN = re.compile(r"`pa(?![\w.])|\bpa --|\"pa(?![\w.])|\(pa(?![\w.])")
 
 
@@ -80,6 +81,50 @@ def string_literals(path: Path) -> list[tuple[int, str]]:
         and isinstance(node.value, str)
         and id(node) not in docstrings
     ]
+
+
+# A command built in pieces: f"pa {verb}", "uv " + rest, f"run uv {x}". The pieces on their own
+# ("pa ", "run uv ") match no whole-command pattern, so a fragment that starts with `pa ` or
+# `uv `, or ends with one, is a command being started.
+FRAGMENT = re.compile(r"^\s*(?:uv|pa) |(?<![\w./`-])(?:uv|pa) $")
+
+
+def fragments(source: str) -> list[str]:
+    """String pieces of f-strings and `+` concatenations that start or end a `pa`/`uv` command.
+    A best-effort AST pass: the constants directly inside a `JoinedStr` or a `BinOp(Add)`."""
+    tree = ast.parse(source)
+    found: list[str] = []
+    for node in ast.walk(tree):
+        parts: list[ast.expr] = []
+        if isinstance(node, ast.JoinedStr):
+            parts = list(node.values)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            parts = [node.left, node.right]
+        for part in parts:
+            if (
+                isinstance(part, ast.Constant)
+                and isinstance(part.value, str)
+                and FRAGMENT.search(part.value)
+            ):
+                found.append(part.value)
+    return found
+
+
+def test_the_fragment_pass_sees_a_command_built_in_pieces() -> None:
+    assert fragments('x = f"pa {verb} now"') == ["pa "]
+    assert fragments('x = "uv " + rest') == ["uv "]
+    assert fragments('x = f"run pa {verb}"') == ["run pa "]
+    assert fragments('x = "run " + "uv " + rest') == ["uv "]
+    assert fragments('x = f"{owner_command(name)} first"') == []
+    assert fragments('x = "a pa is here " + rest') == []
+
+
+def test_no_command_is_built_in_pieces_that_starts_with_uv_or_pa() -> None:
+    hits = []
+    for path in sorted(SRC.rglob("*.py")):
+        for piece in fragments(path.read_text(encoding="utf-8")):
+            hits.append(f"src/pa/{path.relative_to(SRC).as_posix()}: {piece!r}")
+    assert not hits, "\n".join(hits)
 
 
 def test_no_string_in_the_program_tells_the_owner_to_type_uv_or_pa() -> None:

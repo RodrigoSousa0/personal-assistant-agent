@@ -22,6 +22,7 @@ from pathlib import Path
 from pa.cli import screens
 from pa.cli.render import Marker, Ui, t
 from pa.cli.theme import Role
+from pa.ops.config import default_data_dir
 from pa.ops.install import (
     InstallHost,
     UpdateProblem,
@@ -54,6 +55,7 @@ class LifecycleContext:
     yes: bool = False
     delete_data: bool = False
     service: ServiceHost | None = None  # the Task Scheduler seam (D11.3c)
+    default_data: Path | None = None  # John AI's own data folder; default `default_data_dir()`
 
 
 def _emit(ctx: LifecycleContext, document: dict[str, object]) -> None:
@@ -117,6 +119,20 @@ def _update_copy(result: UpdateResult, installer: str) -> tuple[str, str | None,
                 "John AI could not reach the place it updates from.",
                 "Nothing was changed.",
                 f"Check your connection, then run `{again}` again.",
+            )
+        case UpdateProblem.REMOTE_CHANGED:
+            return (
+                "The John AI folder fetches from a different address than the one it was "
+                "installed from, so nothing was fetched.",
+                "An update only follows the address that was recorded at install time.",
+                f"If you changed it yourself, run `{installer}` again to record the new address.",
+            )
+        case UpdateProblem.REMOTE_NOT_HTTPS:
+            return (
+                "John AI only updates from an https address, and none was recorded for this "
+                "folder.",
+                None,
+                f"Clone John AI over https and run `{installer}` there.",
             )
         case UpdateProblem.NOT_FAST_FORWARD:
             return (
@@ -199,19 +215,31 @@ def _ask(ui: Ui, ctx: LifecycleContext, question: str) -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
-def _data_dir_is_safe(path: Path, host: InstallHost) -> bool:
-    """A folder that is deleted on request must be a folder of its own: not a drive root, not the
-    home folder and not one that holds the install or the checkout it came from."""
+# Files John AI writes into its data folder. A folder is deleted on request only if it is John
+# AI's default data folder or holds one of them: never a folder that merely was named.
+DATA_MARKERS = ("pa.db", "logs/john.log")
+
+
+def _data_dir_target(ctx: LifecycleContext) -> Path | None:
+    """The folder `--delete-data` may remove, resolved, or None. It must be John AI's default data
+    folder or hold a file John AI writes (`DATA_MARKERS`); it must not be a drive root, the home
+    folder or any folder above it, nor hold the install or the checkout it came from."""
     try:
-        resolved = path.resolve()
+        resolved = ctx.data_dir.resolve()
+        home = ctx.host.home.resolve()
+        default = (ctx.default_data or default_data_dir()).resolve()
     except OSError:
-        return False
-    if resolved == resolved.parent or resolved == host.home.resolve():
-        return False
-    layout = host.layout()
+        return None
+    if resolved == resolved.parent or resolved == home or resolved in home.parents:
+        return None
+    if resolved != default and not any((resolved / m).is_file() for m in DATA_MARKERS):
+        return None
+    layout = ctx.host.layout()
     record = read_record(layout.record)
     held = [layout.root.resolve()] + ([Path(record.source).resolve()] if record else [])
-    return not any(resolved == p or resolved in p.parents or p in resolved.parents for p in held)
+    if any(resolved == p or resolved in p.parents or p in resolved.parents for p in held):
+        return None
+    return resolved
 
 
 def run_uninstall(ui: Ui, ctx: LifecycleContext) -> int:
@@ -238,10 +266,11 @@ def run_uninstall(ui: Ui, ctx: LifecycleContext) -> int:
         screens.draw_not_a_terminal(ui)
         return 1
     data_dir = ctx.data_dir
-    if ctx.delete_data and not _data_dir_is_safe(data_dir, ctx.host):
+    target = _data_dir_target(ctx) if ctx.delete_data else None
+    if ctx.delete_data and target is None:
         ui.error(
             "John AI will not delete that folder.",
-            f"{data_dir} is not a folder of its own.",
+            f"{data_dir} is not John AI's data folder (it holds no John AI database).",
             ui.fix_copy("Delete the data folder yourself if you are sure."),
         )
         return 1
@@ -258,7 +287,7 @@ def run_uninstall(ui: Ui, ctx: LifecycleContext) -> int:
             return 1
     delete_data = False
     if ctx.delete_data:
-        ui.line(t("Delete all of John AI's data in ", (str(data_dir), Role.ID), "?"))
+        ui.line(t("Delete all of John AI's data in ", (str(target or data_dir), Role.ID), "?"))
         ui.para(
             "That is your database, settings and logs. It cannot be undone.", indent=2, muted=True
         )
@@ -286,14 +315,23 @@ def run_uninstall(ui: Ui, ctx: LifecycleContext) -> int:
             ui.para(
                 "The last files go a few seconds after this window closes.", indent=2, muted=True
             )
-        elif report.leftover is not None:
+        if report.path_error:
+            ui.note(Marker.ATTENTION, "John AI could not change your user PATH.")
+            ui.fix(
+                ui.fix_copy(
+                    "Remove the JohnAI\\bin folder from your user PATH in Windows "
+                    "(Settings, Environment Variables)."
+                ),
+                indent=2,
+            )
+        if not report.deferred and report.leftover is not None:
             ui.note(
                 Marker.ATTENTION,
                 f"Some files could not be removed yet: {report.leftover}",
             )
             ui.fix(ui.fix_copy("Delete that folder yourself once John AI is closed."), indent=2)
-    if delete_data:
-        _delete_data(ui, ctx, data_dir)
+    if delete_data and target is not None:
+        _delete_data(ui, ctx, target)
     elif not ctx.as_json:
         ui.para(f"Your data is still in {data_dir}.", indent=2, muted=True)
     if ctx.host.windows and not ctx.as_json:

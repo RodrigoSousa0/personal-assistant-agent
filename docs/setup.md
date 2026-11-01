@@ -49,9 +49,14 @@ If Windows refuses to run scripts, use `powershell -ExecutionPolicy Bypass -File
 
 The installer needs no administrator rights and downloads no script to run. It looks for Python 3.12
 (and offers, once, to install it for your user with `winget`), makes a private environment under
-`%LOCALAPPDATA%\JohnAI`, installs the libraries John AI needs, checked against their hashes (WhatsApp
-support included), puts the `john` command on your own PATH, and then starts `john onboard` by itself.
+`%LOCALAPPDATA%\JohnAI`, installs the libraries John AI needs (WhatsApp support included), puts the `john` command on your own PATH, and then starts `john onboard` by itself.
 Open a new terminal window afterwards if `john` is not found yet. Running the installer again is safe.
+
+**Every package the installer fetches is checked against a hash.** The libraries come from
+`requirements/john.lock.txt` and the tool that builds John AI itself from
+`requirements/john-build.lock.txt`; pip refuses any file whose hash is not listed there, resolves
+nothing on its own, and builds John AI without downloading anything else. The build tool is removed
+from John AI's environment again once John AI is installed.
 
 From then on there is one command, `john`:
 

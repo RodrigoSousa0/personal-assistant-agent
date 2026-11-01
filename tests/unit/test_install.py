@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
@@ -36,10 +37,20 @@ from pa.ops.install import (
     update,
 )
 
+REMOTE = "https://example.org/john-ai.git"
 OLD = "a" * 40
 NEW = "b" * 40
 LOCK_TEXT = "# synthetic lock\nexample==1.0 \\\n    --hash=sha256:" + "0" * 64 + "\n"
+BUILD_TEXT = "# synthetic build lock\nuv-build==0.13.6 \\\n    --hash=sha256:" + "1" * 64 + "\n"
 VERSION = "3.12.4"
+
+
+@pytest.fixture(autouse=True)
+def _own_temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hooks folders and removal helpers made during a test go under the test's own folder."""
+    folder = tmp_path / "temp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
 
 
 class FakeRunner:
@@ -48,6 +59,8 @@ class FakeRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.rules: list[tuple[Callable[[tuple[str, ...]], bool], Ran]] = []
+        self.path_firsts: list[tuple[tuple[str, ...], str | None]] = []
+        self.cwds: list[tuple[tuple[str, ...], Path | None]] = []
         self.heads: list[str] = []  # successive answers to `rev-parse HEAD`; the last repeats
 
     def when(self, *fragment: str, ran: Ran) -> None:
@@ -60,8 +73,16 @@ class FakeRunner:
         self.rules.append((matches, ran))
 
     def __call__(
-        self, argv: Sequence[str], *, capture: bool = False, timeout: float | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        capture: bool = False,
+        timeout: float | None = None,
+        path_first: str | None = None,
+        cwd: Path | None = None,
     ) -> Ran:
+        self.path_firsts.append((tuple(argv), path_first))
+        self.cwds.append((tuple(argv), cwd))
         call = tuple(argv)
         self.calls.append(call)
         if self.heads and "rev-parse" in call and "HEAD" in call:
@@ -107,6 +128,7 @@ def make_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "checkout"
     (repo / "requirements").mkdir(parents=True)
     (repo / "requirements" / "john.lock.txt").write_text(LOCK_TEXT, encoding="utf-8")
+    (repo / "requirements" / "john-build.lock.txt").write_text(BUILD_TEXT, encoding="utf-8")
     (repo / ".git").mkdir()
     return repo
 
@@ -125,6 +147,7 @@ class Rig:
         self.lines: list[str] = []
         self.repo = make_repo(tmp_path)
         self.runner.when("rev-parse", "HEAD", ran=Ran(0, NEW + "\n"))
+        self.runner.when("remote", "get-url", ran=Ran(0, REMOTE + "\n"))
         self.runner.when("--version", ran=Ran(0, "John AI 0.1.0 (Python 3.12.4)\n"))
         environ = {"LOCALAPPDATA": str(self.local), "PATH": ""} if windows else {"PATH": ""}
         self.host = InstallHost(
@@ -147,12 +170,14 @@ class Rig:
     def layout(self) -> install.Layout:
         return self.host.layout()
 
-    def installed(self, *, commit: str | None = OLD, channel: str = "main") -> None:
+    def installed(
+        self, *, commit: str | None = OLD, channel: str = "main", remote: str | None = REMOTE
+    ) -> None:
         layout = self.layout
         layout.record.parent.mkdir(parents=True, exist_ok=True)
         layout.record.write_text(
             InstallRecord(
-                str(self.repo), commit, "2026-10-30T08:00:00Z", VERSION, channel
+                str(self.repo), commit, "2026-10-30T08:00:00Z", VERSION, channel, remote
             ).to_json(),
             encoding="utf-8",
         )
@@ -207,25 +232,71 @@ def test_the_posix_layout_is_private_under_the_users_share_folder(tmp_path: Path
 # --- the exact commands ---------------------------------------------------------------------------
 
 
-def test_the_steps_are_venv_then_hashed_pip_then_the_project_then_a_check(posix: Rig) -> None:
+def test_the_steps_are_venv_build_tool_libraries_project_cleanup_and_a_check(posix: Rig) -> None:
     layout = posix.layout
     steps = install_steps(layout, posix.repo, "/opt/python3.12", recreate=False)
     py = str(layout.python)
-    pip = ("-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--quiet")
+    options = ("--isolated", "--disable-pip-version-check", "--no-input", "--quiet")
+    pip = ("-I", "-m", "pip", "install", *options)
+    hashed = (py, *pip, "--require-hashes", "--only-binary=:all:", "--no-deps", "-r")
     assert [s.argv for s in steps] == [
-        ("/opt/python3.12", "-m", "venv", str(layout.venv)),
-        (
-            py,
-            *pip,
-            "--require-hashes",
-            "--no-deps",
-            "-r",
-            str(posix.repo / "requirements/john.lock.txt"),
-        ),
-        (py, *pip, "--no-deps", "--force-reinstall", str(posix.repo)),
+        ("/opt/python3.12", "-I", "-m", "venv", str(layout.venv)),
+        (*hashed, str(posix.repo / "requirements/john-build.lock.txt")),
+        (*hashed, str(posix.repo / "requirements/john.lock.txt")),
+        (py, *pip, "--no-deps", "--no-build-isolation", "--force-reinstall", str(posix.repo)),
+        (py, "-I", "-m", "pip", "uninstall", "--isolated", "--yes", "--quiet", "uv-build"),
         (str(layout.program), "--version"),
     ]
-    assert "-e" not in steps[2].argv and "--editable" not in steps[2].argv
+    assert [s.name for s in steps] == [
+        "environment", "build", "dependencies", "project", "cleanup", "check",
+    ]  # fmt: skip
+    project = steps[3]
+    assert "-e" not in project.argv and "--editable" not in project.argv
+
+
+def test_the_build_tool_is_installed_before_the_project_and_the_project_never_isolates(
+    posix: Rig,
+) -> None:
+    """With `--no-build-isolation` pip fetches no build requirement of its own, so the backend
+    must already be in the environment (from the hashed file) when the project is built."""
+    steps = {s.name: s for s in install_steps(posix.layout, posix.repo, "x", recreate=False)}
+    names = [s.name for s in install_steps(posix.layout, posix.repo, "x", recreate=False)]
+    assert names.index("build") < names.index("project")
+    assert "--no-build-isolation" in steps["project"].argv
+    assert steps["build"].argv[-1].endswith("john-build.lock.txt")
+
+
+def test_the_project_is_built_with_the_environments_scripts_folder_first_on_path(
+    posix: Rig,
+) -> None:
+    """The backend finds its program on PATH; pip's isolated build environment used to arrange
+    that and `--no-build-isolation` does not, so exactly that one step gets the folder."""
+    run_install(posix.host, posix.repo, onboard=False)
+    isolated = [first for argv, first in posix.runner.path_firsts if "--no-build-isolation" in argv]
+    others = [
+        first for argv, first in posix.runner.path_firsts if "--no-build-isolation" not in argv
+    ]
+    assert isolated == [str(posix.layout.python.parent)]
+    assert all(first is None for first in others)
+
+
+def test_no_pip_step_installs_anything_without_a_hash_check(posix: Rig) -> None:
+    """Every `pip install` either demands hashes for what it fetches, or fetches nothing: the
+    project step has no dependencies (`--no-deps`), no isolated build environment, and installs a
+    local folder."""
+    steps = install_steps(posix.layout, posix.repo, "x", recreate=False)
+    for step in steps:
+        argv = step.argv
+        if "pip" not in argv or "install" not in argv:
+            continue
+        hashed = "--require-hashes" in argv
+        local_only = "--no-deps" in argv and "--no-build-isolation" in argv
+        assert hashed or local_only, step.name
+        assert "--no-deps" in argv, step.name  # pip never resolves anything itself
+        assert "--index-url" not in argv and "--extra-index-url" not in argv
+        assert not any(a.startswith(("http://", "https://", "git+")) for a in argv)
+        if hashed:
+            assert argv[-2] == "-r" and argv[-1].endswith(".lock.txt"), step.name
 
 
 def test_recreating_an_environment_clears_it_first(posix: Rig) -> None:
@@ -240,7 +311,10 @@ def test_no_command_the_installer_runs_mentions_uv(tmp_path: Path, windows: bool
     words = {w.lower() for call in rig.runner.calls for w in call} | {
         part.lower() for call in rig.runner.calls for w in call for part in Path(w).parts
     }
-    assert not {w for w in words if w in {"uv", "uv.exe", "uvx", "uv-build"}}
+    assert not {w for w in words if w in {"uv", "uv.exe", "uvx"}}
+    # the build backend is the one package with uv in its name: fetched with hashes, then removed
+    named = [call for call in rig.runner.calls if "uv-build" in call]
+    assert [call[call.index("pip") + 1] for call in named] == ["uninstall"]
     assert "uv" not in rig.said().lower().split()
     assert all(
         call[0] != "sh" and call[0] != "cmd" for call in rig.runner.calls
@@ -254,12 +328,14 @@ def test_install_runs_the_steps_in_order_and_ends_in_onboarding(posix: Rig) -> N
     assert run_install(posix.host, posix.repo) == 0
     layout = posix.layout
     kinds = [call for call in posix.runner.calls if call[0] != "git"]
-    assert kinds[0][:3] == ("/opt/python3.12", "-m", "venv")
-    assert "--require-hashes" in kinds[1] and "--no-deps" in kinds[1]
-    assert kinds[2][-1] == str(posix.repo)
-    assert kinds[3] == (str(layout.program), "--version")
-    assert kinds[4] == (str(layout.program), "onboard")
-    assert len(kinds) == 5
+    assert kinds[0][:4] == ("/opt/python3.12", "-I", "-m", "venv")
+    assert "--require-hashes" in kinds[1] and kinds[1][-1].endswith("john-build.lock.txt")
+    assert "--require-hashes" in kinds[2] and kinds[2][-1].endswith("john.lock.txt")
+    assert kinds[3][-1] == str(posix.repo) and "--no-build-isolation" in kinds[3]
+    assert kinds[4][-1] == "uv-build" and "uninstall" in kinds[4]
+    assert kinds[5] == (str(layout.program), "--version")
+    assert kinds[6] == (str(layout.program), "onboard")
+    assert len(kinds) == 7
     assert posix.lines[-1] == "Installed. From now on, type john."
 
 
@@ -274,7 +350,7 @@ def test_install_records_where_it_came_from_and_which_branch_update_follows(posi
     run_install(posix.host, posix.repo, branch="release", onboard=False)
     record = read_record(posix.layout.record)
     assert record == InstallRecord(
-        str(posix.repo.resolve()), NEW, "2026-11-01T09:30:00Z", VERSION, "release"
+        str(posix.repo.resolve()), NEW, "2026-11-01T09:30:00Z", VERSION, "release", REMOTE
     )
     assert json.loads(posix.layout.record.read_text(encoding="utf-8"))["channel"] == "release"
 
@@ -426,7 +502,7 @@ def test_path_edits_ignore_case_trailing_separators_and_variables() -> None:
     added = Path("C:\\Users\\demo\\AppData\\Local\\JohnAI\\bin")
     assert path_with("C:\\a;c:\\users\\demo\\appdata\\local\\johnai\\bin\\", added, env) is None
     assert path_with("C:\\a;%LOCALAPPDATA%\\JohnAI\\bin", added, env) is None
-    assert path_with("C:\\a;", added, env) == f"C:\\a;{added}"
+    assert path_with("C:\\a", added, env) == f"C:\\a;{added}"
     assert path_with(None, added, env) == str(added)
     assert path_without(f"C:\\a;{added};C:\\b", added, env) == "C:\\a;C:\\b"
     assert path_without("C:\\a;C:\\b", added, env) is None
@@ -442,11 +518,13 @@ def git_state(
     dirty: str = "",
     behind: int = 0,
     heads: Sequence[str] = (NEW,),
+    remote: str = REMOTE,
 ) -> None:
     """The checkout as it reports itself. `heads` answer successive `rev-parse HEAD` calls (before
     and after the merge); the last one repeats."""
     rig.runner.rules.clear()
     rig.runner.heads = list(heads)
+    rig.runner.when("remote", "get-url", ran=Ran(0, remote + "\n"))
     rig.runner.when("symbolic-ref", ran=Ran(0, branch + "\n"))
     rig.runner.when("status", "--porcelain", ran=Ran(0, dirty))
     rig.runner.when("rev-list", ran=Ran(0, f"{behind}\n"))
@@ -458,9 +536,14 @@ def sequence(rig: Rig) -> list[str]:
     out: list[str] = []
     for call in rig.runner.calls:
         if call[0] == "git":
-            out.append(next(w for w in call[3:] if not w.startswith("-")))
+            out.append(call[call.index("-C") + 2])
         elif "pip" in call:
-            out.append("pip-hashes" if "--require-hashes" in call else "pip-project")
+            if "uninstall" in call:
+                out.append("pip-uninstall")
+            elif "--require-hashes" in call:
+                out.append("pip-hashes")
+            else:
+                out.append("pip-project")
         else:
             out.append(call[-1])
     return out
@@ -473,8 +556,8 @@ def test_update_on_a_clean_tree_fetches_merges_and_reinstalls(posix: Rig) -> Non
     assert result.problem is None and result.reinstalled and result.behind == 2
     assert (result.before, result.after) == (OLD, NEW)
     assert sequence(posix) == [
-        "rev-parse", "symbolic-ref", "status", "fetch", "rev-list", "merge", "rev-parse",
-        "pip-hashes", "pip-project", "--version",
+        "rev-parse", "remote", "symbolic-ref", "status", "fetch", "rev-list", "merge", "rev-parse",
+        "pip-hashes", "pip-hashes", "pip-project", "pip-uninstall", "--version",
     ]  # fmt: skip
     record = read_record(posix.layout.record)
     assert record is not None and record.commit == NEW and record.channel == "main"
@@ -486,9 +569,13 @@ def test_update_names_the_recorded_branch_not_head(posix: Rig) -> None:
     git_state(posix, branch="release", behind=1)
     result = update(posix.host)
     assert result.problem is None
-    src = str(posix.repo)
-    assert ("git", "-C", src, "fetch", "origin", "release") in posix.runner.calls
-    assert ("git", "-C", src, "merge", "--ff-only", "origin/release") in posix.runner.calls
+
+    def tail(call: tuple[str, ...]) -> tuple[str, ...]:
+        return call[call.index("-C") + 2 :]  # what follows `-C <source>`
+
+    git_calls = [tail(c) for c in posix.runner.calls if c[0] == "git"]
+    assert ("fetch", "origin", "release") in git_calls
+    assert ("merge", "--ff-only", "origin/release") in git_calls
     for call in posix.runner.named("fetch") + posix.runner.named("merge"):
         assert "HEAD" not in call
 
@@ -651,9 +738,6 @@ def test_remove_on_windows_takes_the_entry_off_the_user_path_and_defers_the_envi
     run_install(windows.host, windows.repo, onboard=False)
     layout = windows.layout
     layout.venv.mkdir(parents=True, exist_ok=True)
-    helper = windows.repo / "src" / "pa" / "ops"
-    helper.mkdir(parents=True)
-    (helper / "install.py").write_text("", encoding="utf-8")
     windows.path.writes.clear()
     report = remove_install(windows.host, read_record(layout.record))
     assert windows.path.writes == ["C:\\Windows;C:\\Tools"]
@@ -661,9 +745,10 @@ def test_remove_on_windows_takes_the_entry_off_the_user_path_and_defers_the_envi
     assert not layout.shim.exists()
     assert layout.venv.exists()  # a running john holds its files: removed after it ends
     (argv,) = windows.spawner.calls
-    assert argv[1:4] == ("-I", str(helper / "install.py"), "remove-later")
+    assert argv[1] == "-I" and argv[3] == "remove-later"
     assert argv[4:6] == ("--pid", "4242") and str(layout.venv) in argv
     assert "uv" not in " ".join(argv).split()
+    shutil.rmtree(Path(argv[2]).parent, ignore_errors=True)
 
 
 # --- inspect: what `john doctor` reports ----------------------------------------------------------

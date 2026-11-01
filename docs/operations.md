@@ -2122,24 +2122,37 @@ real Windows machine here (see the limits).
   `python3.12`; on Windows it offers once, yes by default, to run `winget install -e --id
   Python.Python.3.12 --scope user`, otherwise it prints that command and stops) and hands over to
   `src/pa/ops/install.py`, which: creates a private environment (`%LOCALAPPDATA%\JohnAI\venv`, or
-  `~/.local/share/john-ai/venv`; rebuilt if it was made by another Python), installs the libraries from
-  `requirements/john.lock.txt` with `--require-hashes --no-deps`, installs John AI itself from the clone as a
-  copy, writes the shim (`%LOCALAPPDATA%\JohnAI\bin\john.cmd`, added to the *user* PATH only; a symlink in
+  `~/.local/share/john-ai/venv`; rebuilt if it was made by another Python), installs the build tool from
+  `requirements/john-build.lock.txt` and the libraries from `requirements/john.lock.txt`, both with
+  `--require-hashes --no-deps`, installs John AI itself from the clone as a copy (`--no-deps
+  --no-build-isolation`, so pip fetches nothing more), removes the build tool again, writes the shim (`%LOCALAPPDATA%\JohnAI\bin\john.cmd`, added to the *user* PATH only; a symlink in
   `~/.local/bin` elsewhere), records `install.json`, runs `john --version`, and starts `john onboard`
   (`-NoOnboard` / `--no-onboard` skips that). Running it again changes nothing that matters. `-Branch NAME` /
   `--branch NAME` sets the branch `john update` follows (default `main`).
+- **How the commands are run.** Every Python the installer starts is `python -I -m venv|pip` (isolated mode, so
+  a folder you stood in cannot supply `pip` or `venv`), every pip call has `--isolated` (no `PIP_*` variable or
+  config file), the libraries and the build tool are `--only-binary=:all:` (nothing is built on your machine
+  from a source archive except John AI itself), and the child processes get no `PYTHONPATH`, `PYTHONHOME` or
+  `GIT_*` redirect, run in John AI's own folder, and are looked up by absolute path (on Windows with
+  `NoDefaultCurrentDirectoryInExePath` set). The installer refuses a folder at the environment path that is a
+  link or holds no `pyvenv.cfg`, and a user name with a `%` in it.
 - **The record.** `install.json` in the JohnAI folder holds `source` (the clone), `commit`, `installed_at`,
-  `python` and `channel` (the branch). `john update` follows the recorded branch, never whatever branch the
-  clone is on later.
+  `python`, `channel` (the branch) and `remote` (the address of `origin` at install time). `john update`
+  follows the recorded branch, never whatever branch the clone is on later, and only the recorded address,
+  which must be https. A record whose `source` has a quote or control character is not trusted.
 - **Update.** `john update` refuses, before anything is fetched or installed, when the clone is not a git
-  checkout, has changes of its own, or is not on the recorded branch (the refusal prints the exact `git -C
-  <clone> switch <branch>`). Otherwise it fetches the recorded branch, fast-forwards to it (a merge that is not
+  checkout, `origin` is no longer the recorded https address, it has changes of its own (a file nobody added
+  under `src/`, `requirements/` or `pyproject.toml` counts), or it is not on the recorded branch (the refusal prints the exact `git -C
+  <clone> switch <branch>`). Otherwise it fetches the recorded branch (every git call runs with an empty hooks folder and
+  `core.fsmonitor=false`, so nothing in the clone's own `.git` runs), fast-forwards to it (a merge that is not
   a fast-forward is refused and changes nothing), and runs the install again. `john update --check` only
   fetches and says whether a newer version exists. A `john` that was not set up by the installer says so and
   stops.
 - **Uninstall.** `john uninstall` asks `[y/N]` (No by default; `--yes` skips that question), then removes the
   autostart task if there is one, the shim, the user PATH entry and the private environment. It never touches
-  your data folder. `--delete-data` asks its own question, naming the folder, which `--yes` does not answer.
+  your data folder. `--delete-data` asks its own question, naming the folder, which `--yes` does not answer, and
+  deletes only John AI's default data folder or a folder that holds a file John AI writes (`pa.db`, `logs/john.log`),
+  never the home folder or a folder above it.
   Passwords saved in the Windows Credential Manager stay; the screen says so.
 - **Doctor.** `john doctor` shows an *installed command* row: `john` on the PATH is the installer's shim, the
   environment runs Python 3.12, `install.json` exists, and the installed copy is the commit the clone is at.
@@ -2147,9 +2160,10 @@ real Windows machine here (see the limits).
   developer's own tools shows a warning, never a failure.
 - **First run.** A bare `john` on a computer that is not set up starts `john onboard` by itself at a terminal.
   `john help` and `john help <command>` work before anything is set up.
-- **Limits.** The libraries are installed with pip from PyPI, checked against the hashes in the lock file; the
-  build backend that installs John AI itself (`uv_build`, listed in `pyproject.toml`) is fetched by pip into a
-  throw-away build environment and is not hash-pinned by the lock file. On Windows a running `john.exe` is
+- **Limits.** Everything pip fetches is checked against the hashes in `requirements/john.lock.txt` and
+  `requirements/john-build.lock.txt`. The second pins the newest build backend that `pyproject.toml` allows
+  (a range, so a newer one is not picked up until the file is regenerated; a test fails if the pin leaves the
+  range). On Windows a running `john.exe` is
   locked, so `john update` may need the other John AI windows closed and `john uninstall` removes the
   environment a few seconds after its window closes. The `.cmd` shim shows Windows' "Terminate batch job?"
   question on Ctrl-C.

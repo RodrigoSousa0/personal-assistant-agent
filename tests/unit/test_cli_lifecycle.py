@@ -8,6 +8,7 @@ pipe gets. The Scheduled Task is removed through D11.3c's fake `schtasks`.
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -20,6 +21,14 @@ from tests.unit.test_service import ACCOUNT, DATA, FakeSchtasks, host
 from pa.cli.lifecycle import LifecycleContext, run_uninstall, run_update
 from pa.ops import install, service
 from pa.ops.install import UpdateProblem, read_record
+
+
+@pytest.fixture(autouse=True)
+def _own_temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hooks folders and removal helpers made during a test go under the test's own folder."""
+    folder = tmp_path / "temp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
 
 
 @pytest.fixture
@@ -117,6 +126,8 @@ REFUSALS = {
     "not_ff": (UpdateProblem.NOT_FAST_FORWARD, "does not follow on"),
     "install": (UpdateProblem.INSTALL_FAILED, "could not be installed"),
     "gone": (UpdateProblem.SOURCE_GONE, "is gone"),
+    "remote_changed": (UpdateProblem.REMOTE_CHANGED, "different address"),
+    "remote_none": (UpdateProblem.REMOTE_NOT_HTTPS, "only updates from an https address"),
 }
 
 
@@ -128,6 +139,11 @@ def arrange(rig: Rig, case: str) -> None:
         git_state(rig, branch="feature-x", behind=1)
     elif case == "dirty":
         git_state(rig, dirty=" M a\n", behind=1)
+    elif case == "remote_changed":
+        git_state(rig, behind=1, remote="https://elsewhere.example/x.git")
+    elif case == "remote_none":
+        rig.installed(commit=OLD, remote=None)
+        git_state(rig, behind=1)
     elif case == "not_git":
         (rig.repo / ".git").rmdir()
     elif case == "gone":
@@ -352,3 +368,67 @@ def test_the_autostart_starts_the_installers_own_john_exe(tmp_path: Path) -> Non
     spec = service.build_spec(where, DATA)
     assert PureWindowsPath(spec.command.strip('"')) == PureWindowsPath(str(layout.program))
     assert spec.arguments == "run" and ACCOUNT in spec.user
+
+
+# --- delete-data safety (security review, item 4) -------------------------------------------------
+
+
+def test_delete_data_refuses_a_folder_above_the_home_folder_and_one_with_no_john_ai_files(
+    tmp_path: Path,
+) -> None:
+    rig, _ = installed_rig(tmp_path)
+    bystander = tmp_path / "Documents"
+    bystander.mkdir()
+    (bystander / "thesis.docx").write_text("mine", encoding="utf-8")
+    for target in (rig.home.parent, bystander):
+        code, out, prompts = uninstall_screen(rig, target, "y", yes=True, delete_data=True)
+        assert code == 1 and prompts == [] and "will not delete that folder" in out
+    assert (bystander / "thesis.docx").exists() and rig.layout.venv.exists()
+
+
+def test_delete_data_accepts_the_default_data_folder_even_before_it_holds_a_database(
+    tmp_path: Path,
+) -> None:
+    rig, _ = installed_rig(tmp_path)
+    default = tmp_path / "default-data"
+    default.mkdir()
+    (default / "settings-note.txt").write_text("x", encoding="utf-8")
+    code, _, prompts = uninstall_screen(
+        rig, default, "y", yes=True, delete_data=True, default_data=default
+    )
+    assert code == 0 and len(prompts) == 1 and not default.exists()
+
+
+def test_delete_data_removes_the_resolved_folder_not_a_link_to_it(tmp_path: Path) -> None:
+    rig, data = installed_rig(tmp_path)
+    link = tmp_path / "shortcut"
+    link.symlink_to(data, target_is_directory=True)
+    code, out, _ = uninstall_screen(rig, link, "y", yes=True, delete_data=True)
+    assert code == 0 and not data.exists()
+    assert str(data) in " ".join(out.split())  # the question named the real folder
+
+
+def test_delete_data_with_a_marker_file_is_accepted_without_being_the_default(
+    tmp_path: Path,
+) -> None:
+    rig, _ = installed_rig(tmp_path)
+    other = tmp_path / "moved-data"
+    (other / "logs").mkdir(parents=True)
+    (other / "logs" / "john.log").write_text("area=run", encoding="utf-8")
+    code, _, _ = uninstall_screen(rig, other, "y", yes=True, delete_data=True)
+    assert code == 0 and not other.exists()
+
+
+def test_uninstall_says_when_the_user_path_could_not_be_changed(tmp_path: Path) -> None:
+    from tests.unit.test_install_security import BrokenRegistry
+
+    rig, data = installed_rig(tmp_path, windows=True)
+    rig.host.user_path = BrokenRegistry()
+    fake = FakeSchtasks()
+    code, out, _ = uninstall_screen(rig, data, "y", service=host(fake, tmp_path))
+    assert code == 0 and "could not change your user PATH" in out
+    assert "JohnAI\\bin" in out
+    for call in rig.spawner.calls:
+        import shutil
+
+        shutil.rmtree(Path(call[2]).parent, ignore_errors=True)

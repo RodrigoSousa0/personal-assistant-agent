@@ -176,7 +176,7 @@ def test_the_helper_runs_standalone_in_isolated_mode_and_a_dry_run_changes_nothi
     assert "would run check:" in out and '"onboard"' in out
     assert not (tmp_path / "home" / ".local").exists()  # a dry run writes nothing
     assert forbidden_calls(tmp_path) == ""
-    assert not re.search(r"\buv\b", out)
+    assert not re.search(r"\buv\b(?![-_]build)", out)
 
 
 @needs_sh
@@ -213,13 +213,45 @@ def test_install_ps1_looks_for_python_3_12_in_the_order_the_owner_was_promised()
 
 def test_install_ps1_offers_winget_once_for_the_user_only_with_the_exact_command() -> None:
     text = powershell_text()
-    command = "install -e --id Python.Python.3.12 --scope user"
+    command = "install -e --id Python.Python.3.12 --scope user --source winget"
     assert text.count(command) == 2
     assert f"& $Winget.Source {command}" in text  # the call
     assert f"$PythonFix = 'winget {command}'" in text  # the sentence for a person who declines
     assert "[Y/n]" in text  # default yes
     assert "-contains $Answer.Trim().ToLowerInvariant()" in text
     assert text.index("exit 1") > text.index("then run scripts\\install.ps1 again")
+
+
+def test_install_ps1_takes_python_only_from_the_winget_source() -> None:
+    """Security review item 12: the same package id could exist in another source."""
+    text = powershell_text()
+    assert text.count("--source winget") == 2
+
+
+def probe_line() -> str:
+    (line,) = [
+        line for line in powershell_text().splitlines() if line.strip().startswith("$probe = ")
+    ]
+    return line
+
+
+def test_the_powershell_python_probe_has_no_double_quote_for_windows_powershell_5_1() -> None:
+    """Security review item 6: PowerShell 5.1 drops embedded double quotes from the arguments it
+    passes to a program, which turned the old probe into a syntax error."""
+    assert '"' not in probe_line()
+
+
+def test_the_powershell_python_probe_is_valid_python_and_answers_by_exit_code() -> None:
+    code = probe_line().split("=", 1)[1].strip().strip("'")
+    here = subprocess.run(  # noqa: S603 - the probe from our own script, the interpreter running the test
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=False
+    )
+    assert (here.returncode, here.stdout.strip()) == (0, sys.executable)  # this is Python 3.12
+    other = code.replace("(3,12)", "(2,7)")
+    gone = subprocess.run(  # noqa: S603 - the same probe with another version
+        [sys.executable, "-I", "-c", other], capture_output=True, text=True, check=False
+    )
+    assert gone.returncode == 1 and gone.stdout == ""
 
 
 def test_install_ps1_hands_over_to_the_helper_in_isolated_mode() -> None:

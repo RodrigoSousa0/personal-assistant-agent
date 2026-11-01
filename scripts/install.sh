@@ -53,7 +53,7 @@ repo=$(cd "$here/.." && pwd)
 python=""
 if command -v python3.12 >/dev/null 2>&1; then
     python=$(command -v python3.12)
-    if ! "$python" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)' >/dev/null 2>&1; then
+    if ! "$python" -I -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)' >/dev/null 2>&1; then
         python=""
     fi
 fi
