@@ -108,6 +108,7 @@ from pa.ops.probes import (
     runtime_probe,
     thinking_probe,
     tokens_probe,
+    tools_probe,
     vision_probe,
     workload_probe,
     write_report,
@@ -214,6 +215,7 @@ PROBES = (
     "contexts",
     "embeddings",
     "tokens",
+    "tools",
 )
 LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model involved
 WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge (D1.4)
@@ -259,7 +261,9 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         action="store_true",
         help="tokens probe: keep the suggested factors as the token estimator's calibration",
     )
-    probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
+    probe.add_argument(
+        "--runs", type=int, default=3, help="runs per setting (thinking and tools probes)"
+    )
     probe.add_argument("--minutes", type=float, default=30.0, help="duration of the workload probe")
     probe.add_argument(
         "--model", help="Ollama model for the vision (default: agent) or embeddings probe"
@@ -577,6 +581,8 @@ def _probe(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
                 return embeddings_probe(client, settings, model=args.model)
             case "tokens":
                 return tokens_probe(client, settings)
+            case "tools":
+                return tools_probe(client, settings, runs=args.runs)
             case _:
                 return thinking_probe(client, settings, runs=args.runs)
 

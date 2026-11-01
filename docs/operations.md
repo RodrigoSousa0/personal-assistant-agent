@@ -2364,3 +2364,72 @@ The admission guard and the chat-role renderers count estimated **tokens**, not 
 - **The frozen paths.** `ingest/triage_fit.py`, `ingest/triage.py`, `agents/runtime.py` and `agents/context_builder.py` keep the byte rule because evaluation conditions B0 to B3 and C0 run through them (AD-30 section 8). The policy test lists them and fails for a new bytes-as-tokens estimate anywhere else; the estimator has two homes, `core/tokens.py` and `agents/tokens.py`.
 - **The prompt compiler is deterministic.** `prompt_compiler` packs with the starting weights (`tokens.BASELINE`), never the persisted calibration, so the same context always packs the same way (`test_the_prompt_compiler_packs_the_same_whatever_this_machine_has_learned`). Its trace costs are tokens: `PromptCost.bytes` was renamed `tokens`, and a trace saved under the old name still validates.
 - **Not verified.** The template overheads (8 a message, 48 a request, 160 with tools, 12 a tool call) and whether a native output schema is part of Ollama's prompt are guesses until `pa probe tokens` runs on the laptop (method: `docs/probes/tokens-method.md`). Calibration is the backstop for both.
+
+## The John AI chat agent (D4.17b; AD-30)
+
+Every free-text message of the owner, from Telegram, the `john` session and `john ask`, reaches one
+Pydantic AI agent on the local model (`src/pa/agents/chat.py`). The model is an LLM with tools: it
+decides whether to answer, read or change something. No regex, keyword list or phrase list looks at
+what the owner or the model wrote; code checks argument types and ranges, the provenance of IDs, the
+per-turn and per-day limits and the token budget. The old planner, plain-action and chat-tools
+paths are still in the tree for their own tests (`RuntimeSeams.legacy_ask`) and are unreachable from
+an owner turn in the real wiring; D4.17c removes them.
+
+### What the model is given
+
+- **The template** `src/pa/agents/templates/john.agent.md`: one persona, three principles, rules that
+  each carry their reason. Read-only package data; its content hash is its prompt version and is
+  pinned against the `CHAT` role card (`tests/unit/test_chat_template.py`). Change a word and the
+  card must change in the same commit.
+- **The context pack** (`chat_context.py`), built by code before the first call: the message's own
+  time and a 14-day table (date, weekday, offset), the owner's `john.md` (their own file in the
+  data folder, read each turn, never written by the model) and the notes John saved, each source
+  with its state, the next 7 days of the agenda, open tasks, the chat skill index, the recent chat,
+  a retrieval coverage line and what is waiting for the owner. Every section ends in what it
+  covers, so an absence is explicit. A section that does not fit is dropped whole with an
+  `[omitted for room: ...]` marker. Third-party message bodies are never rendered, only counted;
+  `search` reads them.
+- **Short aliases** `E1`, `T2`, `N3` stand for events, tasks and notes. The model may act only on an
+  alias the pack, a tool result or one of the last three live replies supplied. Anything else is
+  `invalid_input`; there is no fuzzy matching.
+
+### What the model may do
+
+Eleven core tools (`chat_tools.py`): `calendar_read`, `calendar_create`, `calendar_move`,
+`calendar_delete`, `task_create`, `task_update` (done, snooze, accept, dismiss), `search` (messages,
+memory, sites, tasks), `memory` (save, profile, update, forget), `source_set` (pause, resume),
+`skill` (view, write) and `site_add`. A calendar write by an owner turn runs directly; if the turn
+read third-party text (`search`), or a delete or move touches an event with guests, it returns
+`needs_confirmation` and the transport shows one Yes/No button. After every effect or edit code adds
+one language-neutral line under the reply (`Added: ...`, `Saved: ...`, `Not done: <reason>`,
+`Unknown: check Google Calendar · not retried`). Those lines are the record, and they survive a
+failed or budget-exhausted turn.
+
+### Budgets (S0a meter, measured offline)
+
+| Part | Budget | Measured |
+|---|---|---|
+| Template | at most 400 tokens | 390 |
+| Core tool schemas | at most 2,000 | 1,997 |
+| Context pack | at most 2,400 | 1,785 with 30 events and 12 notes |
+| Left for tool results | at least 1,000 | 1,357 with a full 2,400-token pack |
+
+`tests/unit/test_chat_budgets.py` fails when any of these grows past its limit. The meter is
+conservative; `pa probe tokens` calibrates it on the laptop.
+
+### Checking tool calling on the laptop
+
+`uv run pa probe tools --out docs/probes` (integration owner, GPU) measures, on synthetic prompts,
+how often a request that needs a tool comes back as a structured call on Ollama's `/v1` route
+compared with the native `/api/chat`, whether `reasoning_effort: "none"` turns thinking off and
+whether `parallel_tool_calls: false` is honoured. `tests/local/test_chat_local.py` is the real-model
+suite for the agent itself (reliability, six reply languages, a no-guess set, false "done" claims,
+date accuracy); run it with `uv run pytest -m local_model tests/local/test_chat_local.py`.
+
+### Known limits until D4.17a and D4.17c
+
+The Telegram buttons, the tap routing, the quoted-reply context and `language_code` capture belong
+to D4.17a: until it merges, a confirmation appears as a `Needs confirmation` line in the reply and
+the supervisor only logs that a tap is pending (`Supervisor.language_for` is the hook for the
+language). `settle_confirmation` in `chat_tools.py` is the logic both transports call when the owner
+answers.

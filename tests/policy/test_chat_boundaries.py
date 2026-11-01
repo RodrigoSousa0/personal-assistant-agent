@@ -117,13 +117,14 @@ def phrase_lists(tree: ast.Module) -> list[tuple[int, list[str]]]:
     skip = annotation_nodes(tree)
     for node in ast.walk(tree):
         # A named code vocabulary is skipped, value and all.
-        target = None
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
+            target, value = node.targets[0], node.value
         elif isinstance(node, ast.AnnAssign):
-            target = node.target
-        if isinstance(target, ast.Name) and target.id in CODE_VOCABULARY and node.value:
-            skip.update(id(child) for child in ast.walk(node.value))
+            target, value = node.target, node.value
+        else:
+            continue
+        if isinstance(target, ast.Name) and target.id in CODE_VOCABULARY and value is not None:
+            skip.update(id(child) for child in ast.walk(value))
     found: list[tuple[int, list[str]]] = []
     for node in ast.walk(tree):
         if id(node) in skip or not isinstance(node, ast.List | ast.Tuple | ast.Set):
@@ -131,7 +132,10 @@ def phrase_lists(tree: ast.Module) -> list[tuple[int, list[str]]]:
         words = [
             item.value
             for item in node.elts
-            if isinstance(item, ast.Constant) and is_plain_word(item.value) and len(item.value) > 1
+            if isinstance(item, ast.Constant)
+            and isinstance(item.value, str)
+            and is_plain_word(item.value)
+            and len(item.value) > 1
         ]
         if len(words) >= 4:
             found.append((node.lineno, words))

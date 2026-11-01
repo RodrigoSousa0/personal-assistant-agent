@@ -580,3 +580,38 @@ decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
 code = ["src/pa/core/tokens.py", "src/pa/core/token_words.py", "src/pa/agents/tokens.py", "src/pa/agents/request_guard.py", "src/pa/agents/context_budget.py", "src/pa/agents/llm.py", "src/pa/agents/ask.py", "src/pa/agents/intent.py", "src/pa/agents/tool_slots.py", "src/pa/agents/prompt_compiler.py", "src/pa/core/models.py", "src/pa/skills/learning.py", "src/pa/workflows/distill.py", "src/pa/ingest/triage_fit.py", "src/pa/ops/probes.py", "src/pa/ops/doctor.py", "src/pa/cli/program.py", "src/pa/app.py"]
 tests = ["tests/unit/test_tokens.py", "tests/unit/test_token_calibration.py", "tests/unit/test_token_meter_guard.py", "tests/unit/test_token_meter_roles.py", "tests/unit/test_token_meter_chat.py", "tests/unit/test_token_meter_policy.py", "tests/unit/test_token_doctor.py", "tests/unit/test_token_probe.py", "tests/unit/test_triage_selection_pinned.py", "tests/unit/test_request_guard.py", "tests/unit/test_response_tripwire.py", "tests/unit/test_prompt_compiler.py", "tests/integration/test_specialist_request_pin.py", "tests/integration/test_procedure_injection.py"]
 gap = "AD-30 section 4 token meter: proven offline only. The estimator charges bytes outside a safe list measured on the real Qwen3.5-4B and Qwen3-4B tokenizers (52 synthetic texts with real counts committed; every code point checked; never below the real count), but the template overheads (8 a message, 48 a request, 160 with tools, 12 a tool call) and whether a native output schema is part of Ollama's prompt are unmeasured until `pa probe tokens` runs on the laptop (integration owner, GPU). Triage, the specialist pre-check (runtime.py) and the context builder keep the byte rule on purpose (evaluation conditions B0-B3, C0); the specialist therefore still uses about a third of the window"
+
+[tasks."D4.17b"]
+status = "partial"
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+code = [
+    "src/pa/agents/chat.py",
+    "src/pa/agents/chat_state.py",
+    "src/pa/agents/chat_context.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/agents/agent_template.py",
+    "src/pa/agents/templates/john.agent.md",
+    "src/pa/agents/ask_sources.py",
+    "src/pa/agents/role_tools.py",
+    "src/pa/agents/roles.py",
+    "src/pa/ops/ask_compose.py",
+    "src/pa/ops/runtime.py",
+    "src/pa/ops/probes.py",
+    "src/pa/cli/ask.py",
+    "src/pa/cli/program.py",
+    "src/pa/app.py",
+]
+tests = [
+    "tests/integration/test_chat_agent.py",
+    "tests/integration/test_chat_context.py",
+    "tests/integration/test_chat_compose.py",
+    "tests/integration/chat_support.py",
+    "tests/unit/test_chat_budgets.py",
+    "tests/unit/test_chat_helpers.py",
+    "tests/unit/test_chat_template.py",
+    "tests/unit/test_tools_probe.py",
+    "tests/policy/test_chat_boundaries.py",
+    "tests/policy/test_owner_authority.py",
+    "tests/local/test_chat_local.py",
+]
+gap = "AD-30 agent core (D4.17 sections 1 to 6): one Pydantic AI agent per owner turn over a shipped template, a context pack with coverage lines and short aliases, eleven core tools, TurnState (taint, provenance, result lines, robustness) and one compose path for Telegram, the john session and john ask, proven offline with a scripted model only; no real model has run (tests/local/test_chat_local.py is collected, `pa probe tools` offline parts are tested, both wait for the laptop), so tool-call reliability on Ollama /v1, reply language, the no-guess set and the measured token budgets are unverified. Measured with the S0a meter: template 390 of 400, tool schemas 1,997 of 2,000 (the 21 tools of the brief were merged into 11 to fit: task_update replaces complete, snooze and decide, memory replaces save, update, forget and profile, source_set replaces pause and resume, skill replaces view, create and update, flight_search is task_create, and tasks_list is search with scope tasks), pack at most 2,400 (1,785 in a store of 30 events and 12 notes). Left for D4.17a (Telegram buttons, callback routing, quoted-reply persistence, language_code capture, the CLI y/N prompt: ConfirmationRequest is a placeholder in agents/chat_state.py and Supervisor.language_for is a hook) and D4.17c (removal of the old ask, plain-action and chat-tools paths: they stay reachable behind RuntimeSeams.legacy_ask for their own tests until then)"

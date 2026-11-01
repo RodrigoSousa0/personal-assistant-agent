@@ -88,7 +88,7 @@ JOHN_MD_CHARS = 600
 # Token shares per section. The sum is above the budget on purpose: the allocator drops whole
 # sections from the bottom of the priority list until the total fits.
 SHARES: dict[str, int] = {
-    "dates": 300,
+    "dates": 360,
     "notes": 480,
     "sources": 200,
     "agenda": 420,
@@ -524,7 +524,15 @@ class ChatContextReader:
         if status.state is not SourceState.READY:
             draft.lines.append(f"Agenda {label}: no calendar data ({status.state.value}).")
             return draft
-        shown = list(report.events)[:MAX_AGENDA_LINES]
+        # Whole lines while the section's share holds; the rest is counted, never cut.
+        used = self._count(f"Agenda {label}: 99 events; 99 more not shown, use calendar_read\n")
+        shown: list[AgendaEvent] = []
+        for event in list(report.events)[:MAX_AGENDA_LINES]:
+            cost = self._count("E99 " + " ".join(self.event_parts(event)) + "\n")
+            if used + cost > SHARES["agenda"]:
+                break
+            shown.append(event)
+            used += cost
         lines = [self.event_line(state, event) for event in shown]
         more = len(report.events) - len(shown)
         tail = f"; {more} more not shown, use calendar_read" if more > 0 else ""
@@ -536,13 +544,17 @@ class ChatContextReader:
         return draft
 
     @staticmethod
-    def event_line(state: TurnState, event: AgendaEvent) -> str:
-        """`E1 2026-11-02 09:30-10:00 "title"`, with the alias made on the spot."""
+    def event_parts(event: AgendaEvent) -> tuple[str, str]:
+        """The time and the quoted title of an event, as the pack writes them."""
         title = untrusted(event.title or "(no title)", MAX_TITLE_CHARS)
         if event.all_day and event.start_date is not None:
-            when = f"{event.start_date:%Y-%m-%d} all day"
-        else:
-            when = f"{local_text(event.start)}-{local(event.end):%H:%M}"
+            return f"{event.start_date:%Y-%m-%d} all day", title
+        return f"{local_text(event.start)}-{local(event.end):%H:%M}", title
+
+    @staticmethod
+    def event_line(state: TurnState, event: AgendaEvent) -> str:
+        """`E1 2026-11-02 09:30-10:00 "title"`, with the alias made on the spot."""
+        when, title = ChatContextReader.event_parts(event)
         alias = state.alias_for(f"event:{event.event_id}", f"{when} {title}")
         return f"{alias} {when} {title}"
 
@@ -554,7 +566,14 @@ class ChatContextReader:
             draft.lines.append("Tasks: could not check right now.")
             return draft
         found.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
-        shown = found[:MAX_TASK_LINES]
+        used = self._count("Open tasks: 99; 99 more not shown, use search (tasks)\n")
+        shown: list[Obligation] = []
+        for obligation in found[:MAX_TASK_LINES]:
+            cost = self._count("T99 " + self.task_text(obligation) + "\n")
+            if used + cost > SHARES["tasks"]:
+                break
+            shown.append(obligation)
+            used += cost
         more = len(found) - len(shown)
         tail = f"; {more} more not shown, use search (tasks)" if more > 0 else ""
         draft.lines.append(f"Open tasks: {len(found)}{tail}")
@@ -564,13 +583,17 @@ class ChatContextReader:
         return draft
 
     @staticmethod
-    def task_line(state: TurnState, obligation: Obligation) -> str:
+    def task_text(obligation: Obligation) -> str:
         title = untrusted(obligation.title, MAX_TITLE_CHARS)
         kind = "" if is_owner_authored(obligation) else ", from a message"
         proposed = (
             ", proposed (accept or dismiss)" if obligation.state is ObligationState.PROPOSED else ""
         )
-        text = f"due {due_text(obligation.due)}{proposed}{kind} {title}"
+        return f"due {due_text(obligation.due)}{proposed}{kind} {title}"
+
+    @staticmethod
+    def task_line(state: TurnState, obligation: Obligation) -> str:
+        text = ChatContextReader.task_text(obligation)
         alias = state.alias_for(f"obligation:{obligation.obligation_id}", text)
         return f"{alias} {text}"
 
@@ -710,15 +733,29 @@ class ChatContextReader:
         draft = _Draft("recent")
         if not recent:
             return draft
-        draft.lines.append("Recent chat (oldest first):")
+        blocks: list[tuple[list[str], bool]] = []
         for exchange in recent:
-            draft.lines.append(f"Owner: {untrusted(exchange.owner.text, RECENT_TEXT_CHARS)}")
+            lines = [f"Owner: {untrusted(exchange.owner.text, RECENT_TEXT_CHARS)}"]
             reply = exchange.reply
-            if reply is None:
-                continue
-            if (reply.plan or {}).get("tainted"):
+            tainted = False
+            if reply is not None:
+                tainted = bool((reply.plan or {}).get("tainted"))
+                lines.append(f"John: {untrusted(reply.text, RECENT_TEXT_CHARS)}")
+            blocks.append((lines, tainted))
+        # The newest exchanges that fit the share; an older one goes whole, never cut.
+        kept: list[tuple[list[str], bool]] = []
+        used = self._count("Recent chat (oldest first):\n")
+        for lines, tainted in reversed(blocks):
+            cost = self._count("\n".join(lines) + "\n")
+            if kept and used + cost > SHARES["recent"]:
+                break
+            kept.append((lines, tainted))
+            used += cost
+        draft.lines.append("Recent chat (oldest first):")
+        for lines, tainted in reversed(kept):
+            draft.lines.extend(lines)
+            if tainted:
                 draft.taints.append("an earlier reply from a tainted turn is replayed")
-            draft.lines.append(f"John: {untrusted(reply.text, RECENT_TEXT_CHARS)}")
         return draft
 
     def _work_section(self, ctx: TrustedContext) -> _Draft:

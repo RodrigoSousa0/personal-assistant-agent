@@ -6,6 +6,7 @@ definitions, so a longer description or a new tool fails here instead of in fron
 from __future__ import annotations
 
 import asyncio
+from typing import cast
 
 import pytest
 from pydantic_ai import Agent
@@ -32,12 +33,13 @@ def tool_definitions(*, edits: bool = True) -> list[ToolDefinition]:
         seen.append(info)
         return ModelResponse(parts=[TextPart("ok")])
 
-    agent: Agent[None, str] = Agent(
+    agent: Agent[ToolDeps, str] = Agent(
         FunctionModel(respond),
         output_type=str,
-        tools=core_tools(edits=edits),  # pyright: ignore[reportArgumentType] - deps unused here
+        deps_type=ToolDeps,
+        tools=core_tools(edits=edits),
     )
-    asyncio.run(agent.run("x"))
+    asyncio.run(agent.run("x", deps=cast("ToolDeps", None)))  # the tools are listed, not called
     return list(seen[0].function_tools)
 
 
