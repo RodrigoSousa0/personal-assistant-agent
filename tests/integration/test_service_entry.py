@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from pa.cli import program
 from pa.cli.parser import SHELL_ONLY, john_help
 from pa.core.models import OwnerCommand
 from pa.core.results import PaError
+from pa.ops import service
 from pa.ops.logging import log_path
 from tests.integration.test_command_parity import Rig, build, coverage_problems, router_commands
 from tests.integration.test_john_entry import call
@@ -27,11 +29,24 @@ from tests.unit.test_owner_router import msg, router
 from tests.unit.test_service import FakeSchtasks, host
 
 
+@pytest.fixture(autouse=True)
+def posix_folders_count_as_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These worlds keep their data folder under pytest's temporary folder, a POSIX path here.
+    The local-drive rule has its own tests (tests/unit/test_service.py); here every absolute path
+    stands in for a local one."""
+    monkeypatch.setattr(service, "_is_local", lambda _path: True)
+
+
 @pytest.fixture
 def rig(tmp_path: Path) -> Iterator[Rig]:
     made = build(tmp_path, "home")
     yield made
     made.w.store.close()
+
+
+def windows(fake: FakeSchtasks, tmp_path: Path) -> service.ServiceHost:
+    """A pretend Windows machine over `fake` on which every path that is asked about exists."""
+    return replace(host(fake, tmp_path), exists=lambda _path: True)
 
 
 def verbs(prog: str) -> set[str]:
@@ -53,9 +68,9 @@ def test_install_status_uninstall_work_under_john_and_pa(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     fake = FakeSchtasks()
-    where = host(fake, tmp_path)
+    where = windows(fake, tmp_path)
 
-    code, out = call(rig, monkeypatch, "service", "install", prog="john", service=where)
+    code, out = call(rig, monkeypatch, "service", "install", "--yes", prog="john", service=where)
     assert code == 0 and "Autostart installed." in out and list(fake.tasks) == ["John AI"]
 
     for prog in ("john", "pa"):
@@ -78,7 +93,7 @@ def test_install_registers_john_run_in_the_folder_that_holds_the_dotenv(
     configures the log file `john logs` reads, so what the task starts is what `john logs`
     shows."""
     fake = FakeSchtasks()
-    code, _ = call(rig, monkeypatch, "service", "install", service=host(fake, tmp_path))
+    code, _ = call(rig, monkeypatch, "service", "install", "--yes", service=windows(fake, tmp_path))
 
     assert code == 0
     xml = fake.tasks["John AI"]
@@ -97,19 +112,50 @@ def test_install_before_john_is_set_up_is_refused_and_asks_nothing_of_windows(
     monkeypatch.setenv("PA_DATA_DIR", str(empty))
 
     code, out = call(
-        rig, monkeypatch, "service", "install", service=host(fake, tmp_path), from_dotenv=True
+        rig,
+        monkeypatch,
+        "service",
+        "install",
+        "--yes",
+        service=windows(fake, tmp_path),
+        from_dotenv=True,
     )
 
     assert code == 1 and fake.calls == []
     assert "not set up yet" in out
 
 
+def test_install_without_a_terminal_and_without_yes_exits_1_and_creates_nothing(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeSchtasks()
+
+    code, out = call(
+        rig, monkeypatch, "service", "install", tty=False, service=windows(fake, tmp_path)
+    )
+
+    assert code == 1 and fake.calls == [] and fake.tasks == {}
+    assert "This needs a yes or no from you." in out
+
+
+def test_install_at_a_terminal_asks_and_enter_creates_it(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeSchtasks()
+    where = windows(fake, tmp_path)
+
+    code, _ = call(rig, monkeypatch, "service", "install", tty=True, lines=("n",), service=where)
+    assert code == 1 and fake.tasks == {}
+    code, _ = call(rig, monkeypatch, "service", "install", tty=True, lines=("",), service=where)
+    assert code == 0 and list(fake.tasks) == ["John AI"]
+
+
 def test_uninstall_without_a_terminal_and_without_yes_exits_1_through_the_entry(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     fake = FakeSchtasks()
-    where = host(fake, tmp_path)
-    call(rig, monkeypatch, "service", "install", service=where)
+    where = windows(fake, tmp_path)
+    call(rig, monkeypatch, "service", "install", "--yes", service=where)
 
     code, out = call(rig, monkeypatch, "service", "uninstall", tty=False, service=where)
 
@@ -121,8 +167,8 @@ def test_uninstall_at_a_terminal_asks_and_only_yes_removes(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     fake = FakeSchtasks()
-    where = host(fake, tmp_path)
-    call(rig, monkeypatch, "service", "install", service=where)
+    where = windows(fake, tmp_path)
+    call(rig, monkeypatch, "service", "install", "--yes", service=where)
 
     code, _ = call(rig, monkeypatch, "service", "uninstall", tty=True, lines=("",), service=where)
     assert code == 1 and list(fake.tasks) == ["John AI"]

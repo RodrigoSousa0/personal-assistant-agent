@@ -530,8 +530,9 @@ What the task is, in four lines:
 
 - It is named `John AI` and runs `john run`: the installed `john` that is running now (the
   installer's `john.exe` in its private environment, or its `john.cmd` shim when that is what
-  Windows finds), by its full path. It starts in the folder that holds your `.env` (the folder you
-  ran `john service install` in, if it has one) or else in the data folder.
+  Windows finds), by its full path. It starts in your data folder and reads the `.env` that is
+  there; a `.env` in the folder you ran `john service install` from is not used (the command
+  says so when it sees one: move it to the data folder, which `john doctor` shows).
 - It starts about 30 seconds after **you** sign in (another Windows account signing in starts
   nothing) and only while you are signed in.
 - It runs as you, with no password stored and without administrator rights: the task asks for the
@@ -541,10 +542,16 @@ What the task is, in four lines:
   it waits for the next sign-in. `john run` writes its content-free activity log as always, so
   `john logs` shows what the task-started copy does.
 
-`john service install` is safe to run again: it replaces the one task instead of adding another.
-It needs John AI to be set up first (`john onboard`). `john service uninstall` removes only the
-task named `John AI` and asks first with No as the default; without a terminal it refuses unless
-you add `--yes`. A copy of John AI that is running when you uninstall keeps running until you
+`john service install` asks first (Enter says yes) and is safe to run again: it replaces the one task
+instead of adding another. It needs John AI to be set up first (`john onboard`). Without a terminal
+it refuses unless you add `--yes`, and creates nothing. `john service uninstall` removes only the
+task named `John AI` and asks first with No as the default, with the same `--yes` rule. If a
+task called `John AI` already exists that John AI did not create (another description, another
+program, another account), both commands name it and leave it alone: rename or remove it in the
+Windows Task Scheduler first. `john service status` shows such a task as needing attention, never
+as autostart being on. John AI also refuses to start a `john` that sits on a network path, in a
+folder other accounts may write to (anything outside your profile and Program Files), or in a
+`.cmd` shim whose path contains `& ^ % ! ( ) | < >`. A copy of John AI that is running when you uninstall keeps running until you
 stop it or sign out. There is no start or stop verb: sign in again, or run
 `schtasks /Run /TN "John AI"` to start it now, and stop it with Ctrl-C in its window.
 

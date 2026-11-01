@@ -78,7 +78,13 @@ def _never_the_real_task_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
     (D11.3c)."""
     from pa.ops import service
 
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a test reached the real schtasks wrapper; pass a fake runner")
+
     monkeypatch.setattr(service, "current_platform", lambda: "linux")
+    # Belt and braces: even a test that pretends to be Windows cannot run `schtasks.exe` by leaving
+    # the runner out. The two tests of the real wrapper call a reference captured at import.
+    monkeypatch.setattr(service, "run_schtasks", refuse)
 
 
 @pytest.fixture

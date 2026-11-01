@@ -310,7 +310,10 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         "and never stores a password. Windows only.",
     )
     service_commands = service.add_subparsers(dest="service_command", required=True)
-    service_commands.add_parser("install", help="create the task, or update it if it exists")
+    install = service_commands.add_parser(
+        "install", help="create the task, or update it if it exists (asks first)"
+    )
+    install.add_argument("--yes", action="store_true", help="skip the question")
     service_commands.add_parser("status", help="is it installed, enabled, running; how did it end")
     uninstall = service_commands.add_parser(
         "uninstall", help="remove the John AI task (asks first)"

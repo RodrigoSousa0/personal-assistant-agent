@@ -137,7 +137,7 @@ from pa.ops.onboarding import (
 from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.run_status import lock_is_held
 from pa.ops.secrets import SecretStore, open_windows_secret_store
-from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, is_installed
+from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
 from pa.ops.sources import SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 
@@ -1488,12 +1488,20 @@ def _autostart_check(ctx: OnboardContext) -> SectionStatus:
     if not host.supported:
         return SectionStatus("autostart", False, "Windows only", None, required=False)
     try:
-        installed = is_installed(host)
+        found = read_status(host)
     except ServiceError:
         return SectionStatus(
             "autostart", False, "the Task Scheduler could not be read", action, required=False
         )
-    if installed:
+    if found.installed and found.ours is not True:  # never counted as done, never replaced
+        return SectionStatus(
+            "autostart",
+            False,
+            "a task named John AI is there, but John AI did not create it",
+            None,
+            required=False,
+        )
+    if found.installed:
         return SectionStatus("autostart", True, "John AI starts when you sign in", required=False)
     return SectionStatus("autostart", False, "not installed (optional)", action, required=False)
 

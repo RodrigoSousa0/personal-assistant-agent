@@ -247,6 +247,16 @@ def check_autostart(host: ServiceHost | None = None) -> Check | None:
         return Check("autostart", Status.SKIP, "could not be read")
     if not status.installed:
         return Check("autostart", Status.SKIP, "not installed")
+    if status.ours is not True:
+        # A task of that name that John AI did not create (or whose definition could not be
+        # recognised) is never reported as a working autostart, and is never touched.
+        return Check(
+            "autostart",
+            Status.WARN,
+            "a task named John AI is there, but John AI did not create it",
+            "Rename or remove that task in the Windows Task Scheduler. John AI will not touch it.\n"
+            "Then run `john service install`.",
+        )
     if status.enabled is False:
         return Check("autostart", Status.WARN, "installed, but turned off")
     if status.target_exists is False:
@@ -519,7 +529,11 @@ def attach_fixes(checks: list[Check], settings: Settings) -> list[Check]:
     out: list[Check] = []
     for check in checks:
         template = _FIXES.get(check.name)
-        if check.status in {Status.FAIL, Status.WARN} and template is not None:
+        if (
+            check.status in {Status.FAIL, Status.WARN}
+            and template is not None
+            and check.fix is None
+        ):
             fix = template.format(model=settings.agent_model, others=_stop_lines(check.detail))
             check = Check(check.name, check.status, check.detail, fix)
         out.append(check)

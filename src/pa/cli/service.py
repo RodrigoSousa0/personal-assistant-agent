@@ -60,6 +60,19 @@ PROBLEM_COPY: dict[ServiceProblem, tuple[str, str | None, str]] = {
         None,
         f"Run `{JOHN_INSTALL_HINT}` once, then try again.",
     ),
+    ServiceProblem.UNSAFE_LAUNCHER: (
+        "John AI will not start the john command from where it is.",
+        "It is on a network path, in a folder other accounts may write to, or its name has "
+        "characters the command shell reads as operators.",
+        f"Run `{JOHN_INSTALL_HINT}` again: it installs John AI under your own profile.",
+    ),
+    ServiceProblem.NOT_OURS: (
+        "A task named John AI is already in the Windows Task Scheduler, and John AI did not "
+        "create it.",
+        "John AI will not change or remove it.",
+        "Rename or remove that task in the Windows Task Scheduler, then run "
+        "`john service install`.",
+    ),
     ServiceProblem.NO_FOLDER: (
         "John AI could not find a settings folder to start in.",
         "It starts in the folder that holds your `.env`, or in the data folder.",
@@ -141,6 +154,19 @@ def _install(ui: Ui, ctx: ServiceContext) -> int:
             ui.fix_copy("`john onboard`"),
         )
         return 1
+    if not ctx.yes:
+        if not ctx.tty:
+            screens.draw_not_a_terminal(ui)
+            return 1
+        ui.line(t("Create the Task Scheduler task ", ("John AI", Role.ID), "?"))
+        ui.para(
+            "It starts John AI when you sign in to Windows, as you and not as administrator. "
+            "It stores no password."
+        )
+        answer = ui.read_line(ctx.read, t("Create it? ", ("[Y/n]", Role.MUTED), ": "), tty=ctx.tty)
+        if answer.strip().lower() not in {"", "y", "yes"}:
+            ui.note(Marker.SKIPPED, "Nothing was changed.")
+            return 1
     try:
         with ui.spinner("Setting up autostart"):
             result = install(ctx.host, ctx.data_dir)
@@ -155,6 +181,12 @@ def _install(ui: Ui, ctx: ServiceContext) -> int:
         indent=2,
         muted=True,
     )
+    if result.env_left_behind:
+        ui.note(
+            Marker.ATTENTION,
+            "The .env in this folder is not used by autostart. Move it to your data folder "
+            "(john doctor shows where).",
+        )
     if ui.verbose:
         ui.para(f"Program: {result.command}", indent=2, muted=True)
         ui.para(f"Folder: {result.working_dir}", indent=2, muted=True)
@@ -214,10 +246,13 @@ def status_to_json(status: TaskStatus, *, running: bool) -> dict[str, object]:
         "installed": status.installed,
         "enabled": status.enabled,
         "program_found": status.target_exists,
+        "recognised": status.ours,
         "running": running,
         "last_result": _last_word(status.last_result) if status.installed else None,
         "last_result_code": status.last_result,
-        "next_start": "sign_in" if status.installed and status.enabled is not False else None,
+        "next_start": (
+            "sign_in" if status.installed and status.ours and status.enabled is not False else None
+        ),
     }
 
 
@@ -240,6 +275,17 @@ def _status(ui: Ui, ctx: ServiceContext) -> int:
             Marker.TODO_OPTIONAL, "Autostart is off.", "John AI starts only when you run it."
         )
         ui.fix(ui.fix_copy("`john service install`"), indent=2)
+        return 0
+    if status.ours is not True:
+        ui.verdict(
+            Marker.ATTENTION, "A task named John AI is there, but John AI did not create it."
+        )
+        ui.fix(
+            ui.fix_copy(
+                "Rename or remove it in the Windows Task Scheduler. John AI will not touch it."
+            ),
+            indent=2,
+        )
         return 0
     rows = _rows(ui, status, running)
     problems = any(row.marker is Marker.ATTENTION for row in rows)
@@ -295,6 +341,8 @@ def _uninstall(ui: Ui, ctx: ServiceContext) -> int:
     if not status.installed:
         ui.note(Marker.SKIPPED, "Autostart is not installed. Nothing to remove.")
         return 0
+    if status.ours is not True:
+        return _problem(ui, ctx, ServiceError(ServiceProblem.NOT_OURS))
     if not ctx.yes:
         if not ctx.tty:
             screens.draw_not_a_terminal(ui)

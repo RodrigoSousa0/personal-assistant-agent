@@ -21,6 +21,14 @@ from tests.unit.test_service import FakeSchtasks, host
 QUESTION = onboard.AUTOSTART_QUESTION
 
 
+@pytest.fixture(autouse=True)
+def posix_folders_count_as_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These worlds keep their data folder under pytest's temporary folder, a POSIX path here.
+    The local-drive rule has its own tests (tests/unit/test_service.py); here every absolute path
+    stands in for a local one."""
+    monkeypatch.setattr(service, "_is_local", lambda _path: True)
+
+
 @dataclass
 class Recording(ScriptedConsole):
     """A scripted console that also remembers the default each yes/no question offered."""
@@ -183,6 +191,23 @@ def test_onboarding_hands_the_task_its_own_data_folder(
 
     assert world.run(flow="advanced") == 0, world.console.text
     assert seen == [str(world.data_dir)]
+
+
+def test_a_foreign_task_named_john_ai_is_not_autostart_and_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeSchtasks()
+    world = windows_world(tmp_path, fake, monkeypatch, **advanced_answers(True))
+    fake.tasks["John AI"] = "<Task><Description>Nightly backup</Description></Task>"
+    ctx = onboard.OnboardContext(world.console, world.seams(), interactive=False, advanced=True)
+
+    row = onboard._autostart_check(ctx)
+
+    assert row.done is False and "John AI did not create it" in row.detail
+    assert world.run(flow="advanced") == 0, world.console.text  # optional: the run goes on
+    assert world.console.states("autostart")[-1] is StepState.TODO
+    assert "a task named John AI exists that John AI did not create" in world.console.text
+    assert fake.only("/Create") == [] and "Nightly backup" in fake.tasks["John AI"]
 
 
 # --- off Windows ----------------------------------------------------------------------------------

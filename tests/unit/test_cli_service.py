@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from tests.cli_support import assert_snapshot, make_ui
-from tests.unit.test_service import DATA, PROJECT, FakeSchtasks, host
+from tests.unit.test_service import DATA, JOHN, PROJECT, FakeSchtasks, host
 
 from pa.cli.service import ServiceContext, run_service
 from pa.ops import service
@@ -32,7 +32,7 @@ def run(
     width: int | None = None,
     answers: tuple[str, ...] = (),
     tty: bool = True,
-    yes: bool = False,
+    yes: bool | None = None,
     as_json: bool = False,
     set_up: bool = True,
     running: bool = False,
@@ -58,7 +58,7 @@ def run(
         tty=tty,
         out=json_out.append,
         as_json=as_json,
-        yes=yes,
+        yes=(command == "install") if yes is None else yes,  # an install asks unless told not to
     )
     code = run_service(command, ui, ctx)
     return code, "".join(json_out) if as_json else buffer.getvalue(), prompts
@@ -282,6 +282,7 @@ def test_status_json_has_flags_and_numbers_and_no_content(tmp_path: Path) -> Non
         "last_result_code": LAST_RESULT_RUNNING,
         "next_start": "sign_in",
         "program_found": True,
+        "recognised": True,
         "running": True,
         "schema": 1,
         "supported": True,
@@ -485,3 +486,113 @@ def test_the_words_of_the_glossary_hold(tmp_path: Path) -> None:
         for word in forbidden:
             assert word not in text.lower(), (name, word)
         assert "\N{EM DASH}" not in text, name  # the voice has no em dash
+
+
+# --- fix round ------------------------------------------------------------------------------------
+
+
+def test_install_asks_with_yes_as_the_default_and_a_no_creates_nothing(tmp_path: Path) -> None:
+    fake = FakeSchtasks()
+
+    code, out, prompts = run("install", fake, tmp_path, yes=False, answers=("n",))
+
+    assert code == 1 and fake.calls == [] and prompts == ["Create it? [Y/n]: "]
+    assert "Create the Task Scheduler task John AI?" in out and "Nothing was changed." in out
+    code, out, _ = run("install", fake, tmp_path, yes=False, answers=("",))  # Enter is a yes
+    assert code == 0 and list(fake.tasks) == ["John AI"]
+
+
+def test_install_without_a_terminal_and_without_yes_exits_1_and_creates_nothing(
+    tmp_path: Path,
+) -> None:
+    fake = FakeSchtasks()
+
+    code, out, prompts = run("install", fake, tmp_path, yes=False, tty=False)
+
+    assert code == 1 and fake.calls == [] and prompts == [] and fake.tasks == {}
+    assert out == "✗ This needs a yes or no from you.\n  → Run it in a terminal, or add --yes.\n"
+    code, _, _ = run("install", fake, tmp_path, yes=True, tty=False)  # --yes works anywhere
+    assert code == 0 and list(fake.tasks) == ["John AI"]
+
+
+def test_install_says_when_a_dotenv_in_this_folder_will_not_be_used(tmp_path: Path) -> None:
+    fake = FakeSchtasks()
+    only_here = {JOHN, DATA, PROJECT + r"\.env"}
+
+    code, out, _ = run("install", fake, tmp_path, host_fields={"have": only_here})
+
+    words = " ".join(out.split())
+    assert code == 0
+    assert (
+        "! The .env in this folder is not used by autostart. Move it to your data folder" in words
+    )
+    quiet = run("install", FakeSchtasks(), tmp_path)[1]
+    assert ".env" not in quiet
+
+
+def foreign(tmp_path: Path) -> FakeSchtasks:
+    fake = installed(tmp_path)
+    fake.tasks["John AI"] = fake.tasks["John AI"].replace(
+        service.DESCRIPTION, "Nightly backup of my photos"
+    )
+    fake.calls.clear()
+    return fake
+
+
+def test_a_foreign_task_is_named_and_left_alone_by_install_and_uninstall(tmp_path: Path) -> None:
+    for command in ("install", "uninstall"):
+        fake = foreign(tmp_path)
+
+        code, out, _ = run(command, fake, tmp_path, yes=True)
+
+        words = " ".join(out.split())
+        assert code == 1
+        assert "A task named John AI is already in the Windows Task Scheduler" in words
+        assert "John AI did not create it" in words and "will not change or remove it" in words
+        assert fake.only("/Create") == [] and fake.only("/Delete") == []
+        assert "Nightly backup" in fake.tasks["John AI"]
+
+
+def test_status_of_a_foreign_task_is_a_warning_never_autostart_is_on(tmp_path: Path) -> None:
+    fake = foreign(tmp_path)
+
+    code, out, _ = run("status", fake, tmp_path)
+    _, document, _ = run("status", fake, tmp_path, as_json=True)
+
+    assert code == 0
+    assert_snapshot("service_status_foreign", out)
+    assert "Autostart is on" not in out
+    parsed = json.loads(document)
+    assert parsed["installed"] is True and parsed["recognised"] is False
+    assert parsed["next_start"] is None
+
+
+def test_the_unsafe_launcher_refusal_names_the_fix(tmp_path: Path) -> None:
+    odd = r"C:\Tools\john.exe"
+    fields = {"argv0": odd, "have": {odd, DATA}}
+
+    code, out, _ = run("install", FakeSchtasks(), tmp_path, host_fields=fields)
+
+    words = " ".join(out.split())
+    assert code == 1 and "will not start the john command from where it is" in words
+    assert "scripts\\install.ps1" in words
+
+
+def test_an_account_that_cannot_be_read_is_a_plain_refusal(tmp_path: Path) -> None:
+    code, out, _ = run("install", FakeSchtasks(), tmp_path, host_fields={"account": lambda: None})
+
+    assert code == 1 and "could not tell which Windows account this is" in out
+
+
+def test_a_file_error_during_install_shows_no_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: Path, *args: Any, **kwargs: Any) -> int:
+        raise OSError("C:\\Users\\secret-name\\x")
+
+    monkeypatch.setattr(Path, "write_text", broken)
+
+    code, out, _ = run("install", FakeSchtasks(), tmp_path)
+
+    assert code == 1 and "secret-name" not in out and "Traceback" not in out
+    assert "Windows could not complete that." in out
