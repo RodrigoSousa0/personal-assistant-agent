@@ -285,6 +285,22 @@ COMMANDS: tuple[CommandSpec, ...] = (
         ),
     ),
     CommandSpec(
+        "sites",
+        "",
+        "Web sites John AI may read: list, add, remove",
+        GROUPS[2],
+        mutating=True,
+        optional_arg=True,
+        short="Web sites John AI may read",
+        detail=(
+            "The web sites John AI reads for you, and nothing else on the web. /sites lists "
+            "them. /sites add <url> [path ...] shows what John AI would read and asks before "
+            "adding the site; /sites remove <site> asks before it erases what John AI read from "
+            "it; /sites refresh [site] reads a site again soon. John AI answers from a site "
+            "only by quoting it, and a page cannot tell John AI to do anything."
+        ),
+    ),
+    CommandSpec(
         "new",
         "",
         "Start a new conversation",
@@ -472,6 +488,11 @@ def reword_reply(
         return Reply(Marker.SKIPPED, f"{name} is already {word}. Nothing changed.")
     if text in {no_conversation("new"), no_conversation("forget_ask")}:
         return Reply(Marker.SKIPPED, text)
+    if command == "sites":
+        # A proposal ends with the line that tells the chat what to send; the session asks yes or
+        # no instead.
+        head, ask, _ = text.partition("\nConfirm within")
+        return Reply(Marker.ATTENTION if ask else Marker.DONE, head)
     if text.startswith("This erases everything I stored"):
         # The chat ends with the exact line to send; the session asks instead.
         head, _, _ = text.partition(" Send /forget chat confirm")
@@ -498,6 +519,14 @@ def _reword_refusal(
     source_label: str | None,
     subject: str | None = None,
 ) -> Reply:
+    if command == "sites":
+        # The service words its own refusals (a fixed sentence that never echoes the input); the
+        # router's generic ones are replaced.
+        if message and not message.startswith(("unknown or malformed", "command text has")):
+            return Reply(Marker.FAILED, message, None, category)
+        return Reply(
+            Marker.FAILED, "John AI does not understand that.", "`/help sites` shows how.", category
+        )
     if category == "stale_revision":
         if "connection" in message:
             return Reply(

@@ -2,10 +2,11 @@
 
 `urllib.robotparser` does not understand `*` and `$` inside a path, so a rule such as
 `Disallow: /private/*` would not stop it. This parser implements the RFC: a group is chosen by the
-most specific matching product token (`johnai`, else `*`), the longest matching pattern wins, and
-`Allow` wins a tie. Anything the file cannot express is not guessed at: an over-long or
-over-wildcarded `Allow` is ignored, while a `Disallow` of that kind is kept as a plain prefix up
-to its first `*` (see `_compile`), so the crawler errs on the side of not fetching.
+most specific matching product token (`johnai-reference`, else `johnai`, else `*`), the longest
+matching pattern wins, and `Allow` wins a tie. Anything the file cannot express is not guessed
+at: an over-long or over-wildcarded `Allow` is ignored, while a `Disallow` of that kind is kept as
+a plain prefix up to its first `*` (see `_compile`), so the crawler errs on the side of not
+fetching.
 
 Matching is a linear glob walk, never a regular expression: a rule such as `/a*a*a*a*b` is a
 backtracking bomb as a regex (minutes of CPU on a 200-character path, with the event loop
@@ -21,7 +22,9 @@ from dataclasses import dataclass
 from string import ascii_letters, digits
 from urllib.parse import quote
 
-PRODUCT_NAME = "johnai"
+# The crawler sends `JohnAI-reference/1.0`, whose product token is `JohnAI-reference`; a site may
+# also address the product as a whole (`JohnAI`). The longer token is the more specific one.
+PRODUCT_TOKENS = ("johnai-reference", "johnai")
 MAX_LINE_CHARS = 1000
 MAX_RULES = 1000
 MAX_WILDCARDS = 8
@@ -148,8 +151,11 @@ def parse_robots(text: str) -> RobotsRules:
                 delay = parsed
     if agents:
         groups.append((agents, rules, delay))
-    specific = [g for g in groups if PRODUCT_NAME in g[0]]
-    chosen = specific or [g for g in groups if "*" in g[0]]
+    chosen: list[tuple[set[str], list[tuple[bool, str]], float | None]] = []
+    for token in (*PRODUCT_TOKENS, "*"):
+        chosen = [g for g in groups if token in g[0]]
+        if chosen:
+            break
     compiled: list[_Rule] = []
     crawl_delay: float | None = None
     for _, group_rules, group_delay in chosen:

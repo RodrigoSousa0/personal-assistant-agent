@@ -121,6 +121,10 @@ from pa.ops.sources import (
     register_real_sources,
 )
 from pa.ops.storage import StorageGuard
+from pa.web.cli import add_sources_subcommands, run_sources_command
+from pa.web.commands import SitesService
+from pa.web.fetch import Fetcher, HttpxFetcher
+from pa.web.wiring import WebServices, build_sites_service, build_web_services
 from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
 if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
@@ -129,6 +133,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
 
     from pa.agents.ask import AskService, Retriever
     from pa.agents.ask_memory import AskRetrieval
+    from pa.agents.ask_reference import ReferenceReader
     from pa.agents.llm import build_agent_model
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.triage_job import process_triage_jobs
@@ -154,6 +159,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "AskService": ("pa.agents.ask", "AskService"),
     "Retriever": ("pa.agents.ask", "Retriever"),
     "AskRetrieval": ("pa.agents.ask_memory", "AskRetrieval"),
+    "ReferenceReader": ("pa.agents.ask_reference", "ReferenceReader"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
@@ -328,6 +334,7 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     add_onboard_subcommand(commands)
     add_workflow_subcommands(commands)
     add_john_commands(commands)
+    add_sources_subcommands(commands)
 
     fixture = commands.add_parser("fixture", help="synthetic fixtures (fixture mode only)")
     fixture_commands = fixture.add_subparsers(dest="fixture_command", required=True)
@@ -594,6 +601,9 @@ class RuntimeSeams:
     # which is the synthetic fixture sites in fixture mode and nothing in personal mode (no site
     # is admitted there, so a flight task is noted and not prepared).
     research: ResearchSetup | None = None
+    # What the trusted-site refresh reads with (D5.7). None: the real httpx fetcher in personal
+    # mode, and no refresh at all in fixture mode, which never reads the live web.
+    web_fetcher: Fetcher | None = None
 
 
 def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
@@ -696,6 +706,31 @@ def _runtime_parts(
         chunks.append(ChunkIndex(store, dense, embed_on_index=False))
         return chunks[0]
 
+    # The owner's trusted web sites (D5.7). One service for the process: its pending confirmation
+    # codes live in it, so the Telegram loop, the plain-language `add_site` action and the
+    # refresh task's registry all get this instance.
+    shared_sites: list[SitesService] = []
+    shared_web: list[WebServices] = []
+    fetchers: list[HttpxFetcher] = []
+
+    def sites(store: Store) -> SitesService:
+        if not shared_sites:
+            shared_sites.append(build_sites_service(store, clock, settings))
+        return shared_sites[0]
+
+    def web(store: Store) -> WebServices | None:
+        if shared_web:
+            return shared_web[0]
+        fetcher = seams.web_fetcher
+        if fetcher is None:
+            if not personal:
+                return None  # fixture mode never reads the live web
+            made = HttpxFetcher.create()
+            fetchers.append(made)
+            fetcher = made
+        shared_web.append(build_web_services(store, clock, settings, fetcher, sites=sites(store)))
+        return shared_web[0]
+
     # One calendar adapter for both calendar capabilities (D4.15), personal mode only: fixture mode
     # never writes a real calendar. It reads the consent and the connection when it is used, so a
     # grant made after start-up takes effect on the next request, and it fails closed without one.
@@ -742,8 +777,16 @@ def _runtime_parts(
                 memory=MemoryIndex(store, shared, clock, owner_entity=profile.owner_entity),
                 messages=hybrid,
             )
+        # The owner's trusted web sites (D5.7), searched only when one is registered, in a corpus
+        # and a prompt block of their own. With the hybrid profile the shared index (with its
+        # dense lane) answers; with the lexical profile a plain index over the same store does.
+        reference = ReferenceReader(
+            store, shared if shared is not None and shared.dense is not None else ChunkIndex(store)
+        )
         return AskDeps(
-            service=AskService(store, clock, model, retriever=retriever, retrieval=retrieval),
+            service=AskService(
+                store, clock, model, retriever=retriever, retrieval=retrieval, reference=reference
+            ),
             model=model,
             log=log,
             profile=profile,
@@ -762,6 +805,8 @@ def _runtime_parts(
                 embedder.close()
         if isinstance(google, HttpGoogleApis):
             await google.aclose()
+        for fetcher in fetchers:
+            await fetcher.aclose()
 
     def prepare(store: Store) -> PrepareDeps:
         # No planner yet: a preparation is stored and announced but proposes no effect on its
@@ -777,7 +822,7 @@ def _runtime_parts(
         triage=triage,
         prepare=prepare,
         owner_channel=lambda store: open_telegram_channel(
-            store, env, owner, ask_per_hour=settings.ask_rate_per_hour
+            store, env, owner, ask_per_hour=settings.ask_rate_per_hour, sites=sites(store)
         ),
         ask=ask,
         effect_adapters=effect_adapters,
@@ -786,6 +831,8 @@ def _runtime_parts(
         on_store=holder.set,
         announce_new_tasks=True,
         index=index,
+        sites=sites,
+        web=web,
     )
     return parts, close
 
@@ -984,6 +1031,15 @@ def main(
     handled = run_program_command(args, settings, prog=prog, seams=seams)
     if handled is not None:
         return handled
+    if args.command == "sources":
+        return run_sources_command(
+            args,
+            settings,
+            print,
+            read=seams.read or input,
+            interactive=None if seams.stdin_tty is None else seams.stdin_tty(),
+            clock=seams.clock,
+        )
     if args.command in ("setup", "connect"):
         return run_onboarding_command(args, settings, print)
     if args.command == "run":

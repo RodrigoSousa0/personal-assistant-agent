@@ -10,8 +10,10 @@ Rules:
 - Only the word decides: the text matched the whole message (`/done`, nothing else), and the loop
   asks only after the router refused it as malformed, which it does after every owner, replay,
   forward, quote and edit check. A repeat, a forward or a stranger never reaches this. The one
-  other shape is `/snooze <id>` (an ID and no time): it gets the same guidance as a bare
-  `/snooze`, and the ID is not repeated back.
+  other shapes are `/snooze <id>` (an ID and no time), which gets the same guidance as a bare
+  `/snooze` with the ID not repeated back, and `/sites add`, `/sites remove` and `/sites confirm`
+  without their argument (`/sites` alone is the list, so it is never bare). Registered hosts are
+  the owner's own, typed by the owner; they are the only sites text shown.
 - The reply is code-authored. Task lines carry the ID, the state and the due date (the `/tasks`
   line without its title), so a title or any source text never appears here and
   `PA_TELEGRAM_MINIMAL_REPLIES` loses nothing.
@@ -33,6 +35,7 @@ from pa.core.results import PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_open
+from pa.web.registry import SiteRegistry
 
 __all__ = ["BARE_COMMANDS", "bare_command_reply"]
 
@@ -44,6 +47,8 @@ BARE_COMMANDS = frozenset(
 _BARE = re.compile(r"/([a-z]+)")
 # `/snooze <id>` with no time: the ID is a charset-bound token and is never echoed.
 _SNOOZE_WITHOUT_TIME = re.compile(r"/snooze [A-Za-z0-9_.-]{1,128}")
+_SITES_WITHOUT_ARGUMENT = re.compile(r"/sites (add|remove|confirm)")
+MAX_SITES_SHOWN = 10
 MAX_ACTIONS_SHOWN = 5
 MAX_CONNECTIONS_SHOWN = 10
 
@@ -106,8 +111,45 @@ def _with_list(head: str, heading: str, lines: list[str] | None, *, none: str) -
     return "\n".join([head, heading, *lines])
 
 
+def _sites_hosts(ctx: TrustedContext, store: Store) -> list[str] | None:
+    try:
+        stats = SiteRegistry(store).stats(ctx)
+    except (PaError, sqlite3.Error):
+        return None
+    lines = [f"{item.site.host} ({item.pages} pages)" for item in stats[:MAX_SITES_SHOWN]]
+    if len(stats) > MAX_SITES_SHOWN:
+        lines.append(f"+{len(stats) - MAX_SITES_SHOWN} more, send /sites")
+    return lines
+
+
+def _sites_reply(verb: str, ctx: TrustedContext, store: Store) -> str:
+    match verb:
+        case "add":
+            return (
+                "To add a trusted web site, send /sites add <url>, for example "
+                "/sites add https://docs.example.org/guide. John AI shows what it would read and "
+                "a code; nothing is added until you send /sites confirm <code>."
+            )
+        case "remove":
+            return _with_list(
+                "To remove a trusted site and erase what John AI read from it, send "
+                "/sites remove <host>.",
+                "Trusted sites:",
+                _sites_hosts(ctx, store),
+                none="No site is registered. Send /sites to see the list.",
+            )
+        case _:
+            return (
+                "To confirm, send /sites confirm <code> with the code from John AI's last "
+                "/sites add or /sites remove message. A code works once, for ten minutes."
+            )
+
+
 def bare_command_reply(text: str, ctx: TrustedContext, store: Store, now: datetime) -> str | None:
     """The reply to a message that is exactly one of `BARE_COMMANDS`, else None."""
+    sites = _SITES_WITHOUT_ARGUMENT.fullmatch(text)
+    if sites is not None:
+        return _sites_reply(sites.group(1), ctx, store)
     found = _BARE.fullmatch(text)
     if _SNOOZE_WITHOUT_TIME.fullmatch(text):
         word = "snooze"

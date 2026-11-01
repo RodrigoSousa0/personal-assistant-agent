@@ -610,6 +610,16 @@ class ConversationLog:
                         " AND s.target_fact_id = f.fact_id)",
                         (ctx.owner_id, ident),
                     ).fetchone()
+                elif kind == "reference":
+                    # A page of a trusted web site (D5.7): the reply is replayable while the page
+                    # is still indexed and has not expired. Removing the site, a forget or the
+                    # time to live ends it; a changed page keeps its source ref, so a reply that
+                    # quoted the older text is shown only as an earlier reply, never as evidence.
+                    ok = conn.execute(
+                        "SELECT 1 FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'reference'"
+                        " AND source_ref = ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1",
+                        (ctx.owner_id, ident, to_text(self._clock.now())),
+                    ).fetchone()
                 else:
                     ok = None
                 if ok is None:

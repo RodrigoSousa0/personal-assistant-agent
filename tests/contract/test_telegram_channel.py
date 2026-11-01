@@ -44,6 +44,7 @@ from pa.channel.owner_router import (
     ObligationDecision,
     OwnerChannelConfig,
     OwnerRouter,
+    SitesRequest,
 )
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.previews import render_approval_request
@@ -1610,6 +1611,7 @@ SAMPLE_LINES = {
     "approve": f"/approve act_1 sha256:{'0' * 64} nonce12345",
     "deny": "/deny act_1",
     "correct": "/correct my dentist moved to Tuesday",
+    "sites": "/sites",
     "pause": "/pause conn_1",
     "resume": "/resume conn_1",
 }
@@ -1657,6 +1659,7 @@ def grammar_words() -> tuple[set[str], set[str]]:
         owner_router._GRAMMAR,  # pyright: ignore[reportPrivateUsage] - the grammar is what the menu follows
         owner_router._DECISION_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
         owner_router._CONVERSATION_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
+        owner_router._SITES_GRAMMAR,  # pyright: ignore[reportPrivateUsage] - same
     )
     patterns = [pattern for table in tables for _, pattern in table]
     patterns.append(owner_router._HELP)  # pyright: ignore[reportPrivateUsage] - same
@@ -1700,7 +1703,8 @@ def test_every_menu_command_is_accepted_by_the_router_and_every_bare_command_is_
         line = SAMPLE_LINES[entry.name]  # a new menu entry needs a sample line here
         routed = route(line)
         assert isinstance(
-            routed, OwnerCommand | ObligationDecision | HelpRequest | ConversationRequest
+            routed,
+            OwnerCommand | ObligationDecision | HelpRequest | ConversationRequest | SitesRequest,
         ), line
     assert {e.name for e in OWNER_MENU} == set(SAMPLE_LINES)
 

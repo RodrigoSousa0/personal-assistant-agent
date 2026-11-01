@@ -1,4 +1,4 @@
--- Migration 027 (DRAFT from slice D5.7 part 1; the integration owner numbers and lands it).
+-- Migration 028: the registered web sites and their pages (D5.7, AD-26).
 --
 -- The owner's registered web sites and what has been fetched from them (AD-26, `reference`
 -- corpus). Nothing here is page text: a host, the path prefixes the owner approved, a refresh
@@ -57,4 +57,44 @@ END;
 CREATE TRIGGER erase_web_page_chunks AFTER DELETE ON web_site_pages BEGIN
     DELETE FROM retrieval_chunks
     WHERE owner_id = OLD.owner_id AND corpus = 'reference' AND source_ref = OLD.ref;
+END;
+
+-- John's reply to a question may quote a page of the site (`reference:<host>/<path>` in its cited
+-- list). When the site goes (the owner removes it, or a forget unregisters every site) those
+-- sentences go too, by the same rule as a reply that cited an erased message (migration 025): the
+-- row stays with a placeholder so the question still counts as answered, the plan loses its
+-- outcome so the reply is never shown to the model again, and an answer that is still unsent is
+-- cancelled and redacted so nothing is sent later from erased text. Keyed by the exact prefix
+-- `reference:<host>/`, never by a pattern.
+CREATE TRIGGER erase_web_site_replies AFTER DELETE ON web_sites BEGIN
+    UPDATE actions
+    SET state = CASE WHEN state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+            THEN 'cancelled' ELSE state END,
+        payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = OLD.owner_id AND redacted = 0 AND capability = 'notify_owner'
+      AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+      AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'
+      AND EXISTS (SELECT 1 FROM conversation_turns t, json_each(t.cited_json) j
+                  WHERE t.owner_id = OLD.owner_id AND t.role = 'assistant'
+                    AND substr(j.value, 1, length(OLD.host) + 11) = 'reference:' || OLD.host || '/');
+    UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
+        plan_json = '{"outcome":"erased"}'
+    WHERE owner_id = OLD.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
+      AND EXISTS (SELECT 1 FROM json_each(conversation_turns.cited_json) j
+                  WHERE substr(j.value, 1, length(OLD.host) + 11) = 'reference:' || OLD.host || '/');
+END;
+
+-- A proposal reply carries a one-use confirmation code (template `sites_proposal`). The code is
+-- worth nothing after ten minutes, but no copy of it should outlive the send: the stored action
+-- loses its text on every outcome that is not "still waiting to be sent". That includes
+-- `known_not_sent`, which the outbox otherwise keeps for a retry (a retry of a code that old is
+-- useless: the owner asks again). Done in SQL so that no path (a confirmed send, an unknown one,
+-- a refusal, an expiry or a cancellation) can forget it.
+CREATE TRIGGER redact_sites_proposals AFTER UPDATE OF state ON actions
+WHEN NEW.redacted = 0 AND NEW.capability = 'notify_owner'
+  AND NEW.state IN ('confirmed', 'known_not_sent', 'unknown', 'denied', 'expired', 'cancelled')
+  AND json_extract(NEW.payload_json, '$.arguments.template') = 'sites_proposal'
+BEGIN
+    UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = NEW.owner_id AND action_id = NEW.action_id;
 END;

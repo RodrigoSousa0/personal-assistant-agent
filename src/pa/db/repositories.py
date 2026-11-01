@@ -263,9 +263,15 @@ class ConnectionRepository:
                 # the triggers above never reach them; they come from the owner's own requests
                 # and go with any forget of the owner's data, in this transaction (D5.6f).
                 # Vectors follow by cascade and the full-text copy by trigger.
+                # The pages of the owner's trusted web sites (D5.7) are the same kind of text,
+                # and the same rule applies: the sites are unregistered (the triggers of
+                # migration 028 erase their chunks and page rows), and any reference chunk no
+                # site accounts for goes with them. This is `ReferenceIndex.forget_all` in SQL;
+                # the repository cannot import the web package.
+                conn.execute("DELETE FROM web_sites WHERE owner_id = ?", (ctx.owner_id,))
                 conn.execute(
                     "DELETE FROM retrieval_chunks WHERE owner_id = ?"
-                    " AND corpus IN ('workflow', 'observation')",
+                    " AND corpus IN ('workflow', 'observation', 'reference')",
                     (ctx.owner_id,),
                 )
             updated = conn.execute(
