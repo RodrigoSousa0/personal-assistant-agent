@@ -9,6 +9,7 @@ import pytest
 
 from pa.core.models import ObligationKind, TrustedContext
 from pa.core.results import ErrorCategory, PaError
+from pa.core.tokens import estimate_tokens
 from pa.skills.registry import (
     CHAT_HISTORY_PER_SKILL,
     MAX_CHAT_SKILL_DESCRIPTION,
@@ -101,9 +102,12 @@ def test_malformed_or_non_text_skills_are_refused(text: str) -> None:
 
 
 def test_the_body_is_capped_at_about_800_tokens() -> None:
-    fits = "w" * (MAX_CHAT_SKILL_TOKENS * 3)
+    # Grow a body word by word with the shared meter until one more word would pass the cap.
+    fits = "word"
+    while estimate_tokens(fits + " word") <= MAX_CHAT_SKILL_TOKENS:
+        fits += " word"
     assert parse_chat_skill_md(skill_md(body=fits)).body == fits
-    refused(skill_md(body=fits + "w"), ErrorCategory.INVALID_INPUT)
+    refused(skill_md(body=fits + " word"), ErrorCategory.INVALID_INPUT)
     # The meter is injectable: a stricter count refuses the same text.
     with pytest.raises(PaError):
         parse_chat_skill_md(skill_md(), count_tokens=lambda text: 801)

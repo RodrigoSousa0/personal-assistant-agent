@@ -38,6 +38,7 @@ from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import OwnerId, new_id
 from pa.core.models import RetentionState, TrustedContext
 from pa.core.results import ErrorCategory, PaError
+from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
@@ -122,13 +123,6 @@ class RenderedNotes:
     @property
     def complete(self) -> bool:
         return self.shown_profile == self.total_profile and self.shown_notes == self.total_notes
-
-
-def bytes_as_tokens(text: str) -> int:
-    """A deliberately high stand-in for a token count: every UTF-8 byte is one token. It never
-    under-counts, which is the only direction that matters until the shared token meter is passed
-    to `render_notes`."""
-    return len(text.encode("utf-8"))
 
 
 def clean_text(text: str) -> str:
@@ -394,7 +388,7 @@ class OwnerNotes:
         ctx: TrustedContext,
         budget_tokens: int,
         *,
-        count_tokens: Callable[[str], int] = bytes_as_tokens,
+        count_tokens: Callable[[str], int] = estimate_tokens,
     ) -> RenderedNotes:
         """The profile, then the notes, as whole entries within `budget_tokens`, most recently used
         first, ending with a coverage line (`Coverage: profile 3/3, notes 5/7 (2 not shown)`).
@@ -421,7 +415,7 @@ def render_entries(
     profile: Sequence[tuple[str, NoteSource]],
     notes: Sequence[tuple[str, NoteSource]],
     budget_tokens: int,
-    count_tokens: Callable[[str], int] = bytes_as_tokens,
+    count_tokens: Callable[[str], int] = estimate_tokens,
 ) -> RenderedNotes:
     """`render_notes` on plain lists of (text, source), in priority order. Pure."""
     total_p, total_n = len(profile), len(notes)

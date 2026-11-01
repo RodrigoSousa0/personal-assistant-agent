@@ -29,7 +29,6 @@ restart such an episode would read the catalog again. A pin-marker table or colu
 from __future__ import annotations
 
 import hashlib
-import math
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -55,6 +54,7 @@ from pa.core.models import (
     ValidationReport,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
@@ -88,12 +88,6 @@ MAX_CHAT_SKILLS = 24
 _CHAT_SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 _FRONTMATTER_LINE = re.compile(r"([^:\s]+):[ \t]*(.*)")
 _CHAT_KEYS = ("name", "description")
-
-
-def estimate_tokens(text: str) -> int:
-    """A conservative token estimate for a chat skill: one token per three UTF-8 bytes, rounded
-    up. It is a cap check, not a meter; the shared meter replaces it when passed in."""
-    return math.ceil(len(text.encode("utf-8")) / 3)
 
 
 @dataclass(frozen=True, slots=True)

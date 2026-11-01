@@ -11,6 +11,7 @@ import pytest
 
 from pa.core.models import TrustedChannel
 from pa.core.results import ErrorCategory, PaError
+from pa.core.tokens import estimate_tokens
 from pa.db.codec import to_text
 from pa.memory.notes import (
     CAPS,
@@ -530,11 +531,11 @@ def test_render_drops_whole_entries_when_the_budget_is_short_and_says_how_many(
         cw.clock.advance(timedelta(seconds=1))
     full = notes.render_notes(cw.ctx, 10_000)
     assert full.shown_notes == 5
-    entry_cost = len(("- Entry number 0 " + "w" * 40 + "\n").encode())
+    entry_cost = estimate_tokens("- Entry number 0 " + "w" * 40 + "\n")
     budget = (
-        len(b"Owner notes:\n")
+        estimate_tokens("Owner notes:\n")
         + 3 * entry_cost
-        + len(b"Coverage: profile 0/0, notes 5/5 (0 not shown)\n")
+        + estimate_tokens("Coverage: profile 0/0, notes 5/5 (0 not shown)\n")
     )
     part = notes.render_notes(cw.ctx, budget)
     assert (part.shown_notes, part.total_notes) == (3, 5)
