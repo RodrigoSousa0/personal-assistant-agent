@@ -304,9 +304,11 @@ def test_a_directory_or_pipe_in_its_place_is_refused(tmp_path: Path) -> None:
     cal = Calibration()
     cal.bind(folder)
     assert cal.factor(Script.OTHER) == 1.0
-    if hasattr(os, "mkfifo"):
+    # getattr, not os.mkfifo: Windows has no mkfifo, and pyright checks this file there too.
+    mkfifo = getattr(os, "mkfifo", None)
+    if mkfifo is not None:
         pipe = tmp_path / "pipe.json"
-        os.mkfifo(pipe)
+        mkfifo(pipe)
         assert not stat.S_ISREG(pipe.lstat().st_mode)
         other = Calibration()
         other.bind(pipe)  # would block forever if it opened the pipe
