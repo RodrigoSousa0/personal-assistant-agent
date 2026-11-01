@@ -133,7 +133,7 @@ from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
 from pa.web.commands import SitesService
-from pa.web.registry import RefreshStatus
+from pa.web.registry import RefreshStatus, SiteRegistry
 from pa.web.wiring import WebServices
 from pa.workflows.memory import ObservationCache, ObservationTtls, WorkflowMemory
 from pa.workflows.research import FlightResearch, ResearchServices
@@ -736,6 +736,11 @@ class Supervisor:
         # backfilled as retractions without their effects (migration 019), and finds nothing to
         # do on every later start.
         retractions = reapply_retractions(store, self._ctx)
+        # Web text no registered site accounts for (a crash between a removal and its erasure) is
+        # never served; this erases it. One short transaction, nothing to do on a clean start.
+        stray = SiteRegistry(store).sweep_unaccounted(self._ctx)
+        if stray:
+            _LOG.info("web pages without a registered site erased: %d", stray)
         self.startup = StartupReport(
             connections_forgotten=reapplied.connections_forgotten,
             events_erased=reapplied.events_erased,

@@ -26,6 +26,7 @@ from pa.core.models import Record, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, opt_from_text, to_text
 from pa.db.store import Store
+from pa.memory.chunk_index import LIVE_REFERENCE_SITE
 from pa.web.crawl import CrawlScope
 from pa.web.urls import SiteTarget
 
@@ -308,6 +309,21 @@ class SiteRegistry:
             ).fetchone():
                 return 0
             erased = _delete_host_chunks(conn, ctx.owner_id, host)
+        if erased:
+            self._store.writer.checkpoint()
+        return erased
+
+    def sweep_unaccounted(self, ctx: TrustedContext) -> int:
+        """Delete every reference chunk of the owner that no registered site accounts for (its host
+        is not registered, or the page lies outside every registered prefix): what a crash between
+        a site's removal and its erasure, or an older version, left behind. Search already never
+        serves such a chunk; this removes the text. Returns how many chunks went."""
+        with self._store.writer.transaction() as conn:
+            erased = conn.execute(
+                "DELETE FROM retrieval_chunks AS c WHERE c.owner_id=? AND c.corpus='reference' "  # noqa: S608 - a constant clause, bound values
+                f"AND NOT {LIVE_REFERENCE_SITE}",
+                (ctx.owner_id,),
+            ).rowcount
         if erased:
             self._store.writer.checkpoint()
         return erased

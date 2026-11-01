@@ -424,3 +424,65 @@ def test_forgetting_a_connection_erases_replies_that_cited_any_site(tmp_path: Pa
         assert rig.count("SELECT COUNT(*) FROM web_sites") == 0
     finally:
         rig.store.close()
+
+
+# --- D5.7 fix round: the start-up sweep ----------------------------------------------------------
+
+
+def _stray(db: Path, ref: str) -> None:
+    with open_store(db) as store:
+        ChunkIndex(store).index_texts(
+            CLI,
+            Corpus.REFERENCE,
+            [
+                TextItem(
+                    source_kind="web",
+                    source_ref=ref,
+                    text="A stray page that no registered site accounts for.",
+                    label=ref.split("/")[0],
+                    at=START,
+                    expires_at=START + timedelta(days=7),
+                )
+            ],
+        )
+
+
+async def test_start_up_erases_reference_chunks_no_registered_site_accounts_for(
+    tmp_path: Path,
+) -> None:
+    world = build(tmp_path)
+    for ref in ("gone.example.org/docs/a", f"{HOST}/blog/outside-the-prefix", f"{HOST}/docs/ok"):
+        _stray(world.rig.db, ref)
+    assert one(world.rig.db, CHUNKS) == 3
+
+    async with running(world.supervisor()):
+        await until(world, "SELECT COUNT(*) FROM web_sites WHERE last_refresh_status='ok'", 1)
+
+        refs = {
+            r[0]
+            for r in sqlite3.connect(world.rig.db).execute(
+                "SELECT source_ref FROM retrieval_chunks WHERE corpus='reference'"
+            )
+        }
+        # The strays are gone; what the refresh wrote for the registered site is there.
+        assert "gone.example.org/docs/a" not in refs
+        assert f"{HOST}/blog/outside-the-prefix" not in refs
+        assert f"{HOST}/docs" in refs
+
+
+def test_the_sweep_keeps_the_pages_a_site_accounts_for(tmp_path: Path) -> None:
+    db = tmp_path / "pa.db"
+    seed(db, ("conn_x", "fake_mail"))
+    with open_store(db) as store:
+        registry = SiteRegistry(store)
+        registry.add(
+            CLI, parse_site_url(f"https://{HOST}/docs"), refresh_hours=24, now=START, max_sites=20
+        )
+    _stray(db, f"{HOST}/docs/kept")
+    _stray(db, "stray.example.org/x")
+    with open_store(db) as store:
+        registry = SiteRegistry(store)
+
+        assert registry.sweep_unaccounted(CLI) == 1
+        assert registry.sweep_unaccounted(CLI) == 0  # idempotent
+        assert registry.total_chunks(CLI) == 1
