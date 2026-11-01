@@ -159,3 +159,50 @@ def build_rig(tmp_path: Path, *, limits: ReferenceLimits | None = None) -> Sites
         sites=sites,
     )
     return SitesRig(w, web, registry, chunks, reference, sites, loop, entity.entity_id)
+
+
+def store_reply(rig: SitesRig, n: int, cited: tuple[str, ...]) -> None:
+    """The owner's question number `n` and John's stored reply to it, citing `cited`."""
+    from pa.memory.conversation import ConversationLog
+
+    log = ConversationLog(rig.store, rig.w.clock)
+    turn = log.record_owner_message(
+        owner_ctx(),
+        connection_id=str(CONTROL_CONN),
+        chat_id=CONTROL_CHAT,
+        provider_message_id=f"q_{n}",
+        text=f"question {n}",
+    )
+    stored = log.record_reply(
+        owner_ctx(), turn, f"answer {n} quoting a page", cited=cited, plan={"outcome": "answered"}
+    )
+    assert stored is not None
+
+
+def reply_rows(rig: SitesRig) -> list[tuple[str, str, str]]:
+    """(text, cited, plan) of every stored assistant turn, oldest first."""
+    with rig.store.db.reader() as conn:
+        return [
+            (r["text"], r["cited_json"], r["plan_json"])
+            for r in conn.execute(
+                "SELECT text, cited_json, plan_json FROM conversation_turns "
+                "WHERE role='assistant' ORDER BY seq"
+            )
+        ]
+
+
+def unsent_answer(rig: SitesRig) -> str:
+    """An `owner_answer` notice that is proposed and not sent; returns its action ID."""
+    from pa.channel.notifications import notify_owner_payload
+
+    payload = notify_owner_payload(
+        OWNER, target=CONTROL_CHAT, text="a quote of a page", template="owner_answer"
+    )
+    proposed = rig.w.actions.propose(
+        owner_ctx(),
+        payload,
+        intent_key="unsent_answer_1",
+        now=rig.w.clock.now(),
+        target_connection_id=CONTROL_CONN,
+    )
+    return str(proposed.proposal.action_id)

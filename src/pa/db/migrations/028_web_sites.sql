@@ -58,3 +58,28 @@ CREATE TRIGGER erase_web_page_chunks AFTER DELETE ON web_site_pages BEGIN
     DELETE FROM retrieval_chunks
     WHERE owner_id = OLD.owner_id AND corpus = 'reference' AND source_ref = OLD.ref;
 END;
+
+-- John's reply to a question may quote a page of the site (`reference:<host>/<path>` in its cited
+-- list). When the site goes (the owner removes it, or a forget unregisters every site) those
+-- sentences go too, by the same rule as a reply that cited an erased message (migration 025): the
+-- row stays with a placeholder so the question still counts as answered, the plan loses its
+-- outcome so the reply is never shown to the model again, and an answer that is still unsent is
+-- cancelled and redacted so nothing is sent later from erased text. Keyed by the exact prefix
+-- `reference:<host>/`, never by a pattern.
+CREATE TRIGGER erase_web_site_replies AFTER DELETE ON web_sites BEGIN
+    UPDATE actions
+    SET state = CASE WHEN state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+            THEN 'cancelled' ELSE state END,
+        payload_json = NULL, preview = NULL, redacted = 1
+    WHERE owner_id = OLD.owner_id AND redacted = 0 AND capability = 'notify_owner'
+      AND state IN ('proposed', 'awaiting_approval', 'ready', 'known_not_sent')
+      AND json_extract(payload_json, '$.arguments.template') = 'owner_answer'
+      AND EXISTS (SELECT 1 FROM conversation_turns t, json_each(t.cited_json) j
+                  WHERE t.owner_id = OLD.owner_id AND t.role = 'assistant'
+                    AND substr(j.value, 1, length(OLD.host) + 11) = 'reference:' || OLD.host || '/');
+    UPDATE conversation_turns SET text = '[erased]', cited_json = '[]',
+        plan_json = '{"outcome":"erased"}'
+    WHERE owner_id = OLD.owner_id AND role = 'assistant' AND cited_json IS NOT NULL
+      AND EXISTS (SELECT 1 FROM json_each(conversation_turns.cited_json) j
+                  WHERE substr(j.value, 1, length(OLD.host) + 11) = 'reference:' || OLD.host || '/');
+END;

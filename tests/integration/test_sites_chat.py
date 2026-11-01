@@ -328,3 +328,34 @@ def test_the_loop_serves_the_chat_with_the_chat_binding_and_nothing_from_the_tex
     # same proposal made through the service directly with that binding is the loop's.
     proposal = rig.sites.add(rig.caller(), f"{BASE}/docs")
     assert rig.say(f"/sites confirm {proposal.code}").startswith("Registered")
+
+
+# --- fix round: John's replies that quoted a removed site go with it -----------------------------
+
+
+def test_removing_a_site_erases_the_replies_that_cited_it_and_only_those(rig: SitesRig) -> None:
+    from tests.integration.sites_support import reply_rows, store_reply, unsent_answer
+
+    rig.register()
+    store_reply(rig, 1, (f"reference:{HOST}/docs/tea",))
+    store_reply(rig, 2, (f"reference:{HOST}.evil.test/docs/tea",))  # a lookalike host
+    store_reply(rig, 3, ("event:evt_x", f"reference:{HOST}/docs/coffee"))
+    store_reply(rig, 4, ("event:evt_y",))
+    action_id = unsent_answer(rig)
+
+    proposal = rig.say(f"/sites remove {HOST}")
+    rig.say(f"/sites confirm {proposal.rsplit('/sites confirm ', 1)[1]}")
+
+    rows = reply_rows(rig)
+    assert [r[0] for r in rows] == [
+        "[erased]",
+        "answer 2 quoting a page",
+        "[erased]",
+        "answer 4 quoting a page",
+    ]
+    assert rows[0][1] == "[]" and '"erased"' in rows[0][2]
+    with rig.store.db.reader() as conn:
+        action = conn.execute(
+            "SELECT state, redacted, payload_json FROM actions WHERE action_id=?", (action_id,)
+        ).fetchone()
+    assert (action["state"], action["redacted"], action["payload_json"]) == ("cancelled", 1, None)

@@ -404,3 +404,23 @@ async def test_forget_all_and_the_sql_erase_agree(tmp_path: Path) -> None:
                     )  # pyright: ignore[reportArgumentType] - three counts
                 )
     assert ends == [(0, 0, 0), (0, 0, 0)]
+
+
+def test_forgetting_a_connection_erases_replies_that_cited_any_site(tmp_path: Path) -> None:
+    from tests.integration.d6_support import SOURCE_CONN
+    from tests.integration.sites_support import build_rig, owner_ctx, reply_rows, store_reply
+
+    rig = build_rig(tmp_path)
+    try:
+        rig.register()
+        store_reply(rig, 1, (f"reference:{HOST}/docs/tea",))
+        store_reply(rig, 2, ("event:evt_y",))
+
+        rig.store.connections.set_connection_state(
+            owner_ctx(), SOURCE_CONN, ConnectionState.FORGOTTEN, START
+        )
+
+        assert reply_rows(rig)[0][0] == "[erased]"
+        assert rig.count("SELECT COUNT(*) FROM web_sites") == 0
+    finally:
+        rig.store.close()
