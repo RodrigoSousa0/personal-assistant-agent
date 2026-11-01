@@ -261,12 +261,143 @@ def approval_hint(text: str) -> str | None:
     return None
 
 
+# --- a claimed action (D4.16) ---------------------------------------------------------------------
+#
+# The ask role cannot do anything, so a sentence that says something was done is false whoever
+# wrote it. Matched on folded text (no accents, apostrophes become spaces), first person or an
+# explicit "has been", so "I can't book" and "a booked flight" are not claims.
+
+_DONE_EN = (
+    "booked|sent|moved|scheduled|rescheduled|cancelled|canceled|paid|created|added|deleted|"
+    "reserved|emailed|forwarded|accepted|approved|set up|ordered|bought|transferred"
+)
+_DONE_PT = (
+    "reservei|enviei|movi|marquei|remarquei|agendei|reagendei|cancelei|paguei|criei|apaguei|"
+    "adicionei|aprovei|aceitei|comprei|transferi|mandei"
+)
+_CLAIM = re.compile(
+    rf"\bi (?:(?:have|ve|just|already|now|also|ll have) )*(?:{_DONE_EN})\b"
+    rf"|\b(?:has|have) been (?:{_DONE_EN})\b"
+    rf"|(?<!nao )(?<!nunca )\b(?:ja )?(?:{_DONE_PT})\b"
+    r"|\bfoi (?:reservad|enviad|marcad|cancelad|movid|pag|criad|apagad|adicionad)[oa]\b"
+)
+
+
+def claims_action(text: str) -> bool:
+    """Does the text say that John did something (booked, sent, moved, paid ...)? English and
+    Portuguese. Conservative: a first-person past tense or an explicit "has been"."""
+    return _CLAIM.search(fold(text)) is not None
+
+
+# --- which questions are about the owner's own life (D4.16) ---------------------------------
+#
+# A question about the owner's calendar, tasks, messages or people can only be answered from what
+# John has read. When nothing was found the answer is "nothing found", never the model's guess; a
+# question with none of these signs is plain conversation, answered by the model with no sources.
+# Simple word rules on folded text, English and Portuguese: over-asking is cheap, an invented
+# meeting is not.
+
+_POSSESSIVE = re.compile(
+    r"\b(?:my|mine|our|ours|minha|minhas|meu|meus|nosso|nossa|nossos|nossas)\b"
+)
+_STRONG_OWNER = re.compile(
+    r"\b(?:whatsapp|telegram|gmail|inbox|mentioned|replied|tasks?|todo|to do|deadlines?|"
+    r"overdue|tarefas?|prazos?|disse|escreveu|enviou|mencionou|respondeu)\b"
+    r"|\bdid \w+ (?:e ?mail(?:ed)?|wrote|write|messaged?|texted|called|said|say|told|tell|"
+    r"sent|send|replied|reply|mentioned|mention)\b"
+    r"|\bwhat did \w+ (?:say|write|tell|send)\b"
+)
+_OWNER_DATA = re.compile(
+    r"\b(?:meetings?|appointments?|agenda|schedules?|scheduled|calendar|calendario|events?|"
+    r"reuniao|reunioes|compromissos?|eventos?|marcad[oa]s?|due|owe|owed|owing|pending|"
+    r"messages?|mensagens?|mensagem|e ?mails?|mail|chat|conversa|mention|said|say|told|wrote|"
+    r"flights?|voos?|trip|viagem|bookings?|reserva|invoices?|fatura)\b"
+)
+_OWNER_MARKER = re.compile(
+    r"\b(?:my|mine|our|ours|minha|minhas|meu|meus|nosso|nossa|nossos|nossas)\b"
+    r"|\b(?:do|did|will|would|can|could|should) (?:i|we) (?:have|need|got)\b"
+    r"|\bhave (?:i|we) (?:got|any|an?|something|anything|nothing)\b"
+    r"|\b(?:am|are) (?:i|we)\b|\b(?:is|are) there\b"
+    r"|\b(?:anyone|anybody|someone|somebody|nobody|alguem|ninguem)\b"
+    r"|\b(?:tenho|tens|temos|recebi|mandei)\b"
+    r"|\b(?:today|tomorrow|tonight|yesterday|hoje|amanha|ontem|this (?:week|morning|"
+    r"afternoon|evening)|next week|esta semana|whats on|what s on)\b"
+)
+_DIGIT = re.compile(r"\d")
+
+
+def needs_owner_data(question: str) -> bool:
+    """Is this question about the owner's own calendar, tasks, messages or people? Then only
+    evidence can answer it. A possessive ("my dentist") counts unless the question carries a
+    number ("15% of my 80 euro bill"), which it can be answered from."""
+    folded = fold(question)
+    if _STRONG_OWNER.search(folded):
+        return True
+    if _POSSESSIVE.search(folded) and not _DIGIT.search(folded):
+        return True
+    return _OWNER_DATA.search(folded) is not None and _OWNER_MARKER.search(folded) is not None
+
+
+# --- the text of "nothing found", which says what was looked at (D4.16) ------------------
+
+
+def _join(parts: list[str], language: str) -> str:
+    if len(parts) == 1:
+        return parts[0]
+    word = "e" if language == "pt" else "and"
+    return f"{', '.join(parts[:-1])} {word} {parts[-1]}"
+
+
+def nothing_found(
+    language: str,
+    *,
+    calendar: str | None = None,
+    default_days: bool = False,
+    tasks: bool = False,
+    messages: bool = False,
+) -> str:
+    """ "I checked your calendar for the next 7 days and your messages and found nothing about
+    that." Code writes it from what the answer step actually read, so it never claims a source it
+    did not look at. `calendar` is the label of the days read (`default_days`: the next 7 days)."""
+    pt = language == "pt"
+    parts: list[str] = []
+    if calendar is not None:
+        if default_days:
+            parts.append(
+                "o teu calendário para os próximos 7 dias"
+                if pt
+                else "your calendar for the next 7 days"
+            )
+        else:
+            parts.append(
+                f"o teu calendário para {calendar}" if pt else f"your calendar for {calendar}"
+            )
+    if tasks:
+        parts.append("as tuas tarefas em aberto" if pt else "your open tasks")
+    if messages:
+        parts.append("as tuas mensagens" if pt else "your messages")
+    if not parts:
+        return fixed("abstain", language)
+    joined = _join(parts, language)
+    if pt:
+        return f"Verifiquei {joined} e não encontrei nada sobre isso."
+    return f"I checked {joined} and found nothing about that."
+
+
 # --- fixed replies ------------------------------------------------------------------------------
 
 _FIXED: dict[str, tuple[str, str]] = {
+    # The text for an abstain that searched nothing in particular; `nothing_found` says what was
+    # searched when it is known.
     "abstain": (
-        "I don't see that in your messages or calendar.",
-        "Não vejo isso nas tuas mensagens nem no teu calendário.",
+        "I found nothing about that in what I can see.",
+        "Não encontrei nada sobre isso no que consigo ver.",
+    ),
+    "claimed": (
+        "I didn't do that: nothing was booked, sent, moved or changed. A change to your calendar "
+        "needs your exact /approve line.",
+        "Não fiz isso: nada foi reservado, enviado, movido nem alterado. Uma alteração ao teu "
+        "calendário precisa da tua linha /approve exata.",
     ),
     "unreliable": (
         "I couldn't answer that reliably. Try asking it another way.",

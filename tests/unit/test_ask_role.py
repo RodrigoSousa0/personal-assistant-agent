@@ -239,7 +239,8 @@ def supplied() -> dict[str, EvidenceItem]:
 
 
 def verdict(text: str, ids: list[str], *, abstained: bool = False) -> str | None:
-    return validate_answer(AskAnswer(text=text, evidence_ids=ids, abstained=abstained), supplied())
+    kind = "abstained" if abstained else "grounded"
+    return validate_answer(AskAnswer(text=text, evidence_ids=ids, kind=kind), supplied())
 
 
 def test_a_cited_answer_whose_times_the_item_shows_is_accepted() -> None:
@@ -256,7 +257,7 @@ def test_an_alias_that_was_never_supplied_is_refused() -> None:
     assert verdict("It is at 14:00.", ["E1", "E9"]) is not None
     assert verdict("It is at 14:00.", ["e1"]) is not None  # aliases are exact, not folded
     with pytest.raises(ValueError, match="at most 8"):
-        AskAnswer(text="x", evidence_ids=["event:evt_1"], abstained=False)  # a raw ID cannot pass
+        AskAnswer(text="x", evidence_ids=["event:evt_1"], kind="grounded")  # a raw ID cannot pass
 
 
 def test_a_time_that_no_cited_item_shows_is_refused() -> None:
@@ -280,7 +281,7 @@ def test_an_abstained_answer_must_cite_nothing() -> None:
 
 def test_the_answer_schema_caps_the_text() -> None:
     with pytest.raises(ValueError, match="at most 600"):
-        AskAnswer(text="x" * 601, evidence_ids=[], abstained=True)
+        AskAnswer(text="x" * 601, evidence_ids=[], kind="abstained")
 
 
 # --- the prompt and its budget

@@ -61,8 +61,10 @@ __all__ = [
     "Script",
     "World",
     "add_task",
+    "answer",
     "build_world",
     "fingerprint",
+    "general",
     "put_event",
     "put_message",
     "start_world",
@@ -296,8 +298,16 @@ def _user_text(messages: list[ModelMessage]) -> str:
     return "\n".join(out)
 
 
-def answer(text: str, *ids: str, abstained: bool = False) -> str:
-    return json.dumps({"text": text, "evidence_ids": list(ids), "abstained": abstained})
+def answer(text: str, *ids: str, abstained: bool = False, kind: str | None = None) -> str:
+    """One model reply as JSON. `kind` defaults to what the old two-state flag meant: abstained,
+    or grounded (an answer that must cite)."""
+    chosen = kind or ("abstained" if abstained else "grounded")
+    return json.dumps({"text": text, "evidence_ids": list(ids), "kind": chosen})
+
+
+def general(text: str) -> str:
+    """A general-chat reply: it cites nothing."""
+    return answer(text, kind="general")
 
 
 def aliases(prompt: str) -> list[str]:

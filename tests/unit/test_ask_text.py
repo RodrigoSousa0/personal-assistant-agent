@@ -156,8 +156,12 @@ def test_every_fixed_reply_exists_in_both_languages(key: str) -> None:
     assert english and portuguese and english != portuguese
 
 
-def test_the_abstain_text_is_the_one_the_brief_names() -> None:
-    assert fixed("abstain", "en") == "I don't see that in your messages or calendar."
+def test_the_generic_abstain_text_no_longer_claims_the_messages_and_calendar_were_searched() -> (
+    None
+):
+    # D4.16: the old text said "your messages or calendar" even when neither was connected. The
+    # specific text comes from `nothing_found`, which says what was read.
+    assert fixed("abstain", "en") == "I found nothing about that in what I can see."
 
 
 # --- the model's words on their way to the owner (comparison item 11) ------------------------

@@ -31,8 +31,11 @@ ASK_RELATED_TURNS = 3
 ASK_PROFILE_LINES = 12
 
 # A reply is shown to the model again as "John, earlier reply (not evidence)" only when it was a
-# real answer; a fixed refusal, a budget message or an acknowledgement is not worth the tokens.
-_REPLAYED_OUTCOMES = frozenset({AskOutcome.ANSWERED.value, AskOutcome.ABSTAINED.value})
+# real answer (grounded or a chat answer, which "and times 3?" follows); a fixed refusal, a budget
+# message, a notice about a missing source or an acknowledgement is not worth the tokens.
+_REPLAYED_OUTCOMES = frozenset(
+    {AskOutcome.ANSWERED.value, AskOutcome.GENERAL.value, AskOutcome.ABSTAINED.value}
+)
 
 
 class Blocking(Protocol):

@@ -406,8 +406,9 @@ async def test_forget_chat_asks_first_and_then_erases_turns_facts_and_profile(
         ) == [(0,)]
         calls_before = len(models.calls)
         (after,) = await say_and_wait(world, "who is my dentist?")
-        # Nothing is left to cite: no profile line, no earlier turn, no model call.
-        assert after == "I don't see that in your messages or calendar."
+        # Nothing is left to cite: no profile line, no earlier turn, no model call. The reply says
+        # what was looked at (D4.16).
+        assert after == "I checked your messages and found nothing about that."
         assert len(models.calls) == calls_before
     await world.close()
 

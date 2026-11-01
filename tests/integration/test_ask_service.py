@@ -194,7 +194,8 @@ async def test_nothing_relevant_abstains_without_a_model_call_and_invents_no_tim
     reply = await ask_it(w, script, "Did anyone mention Christmas?", sent_at=NOON)
 
     assert reply.outcome is AskOutcome.ABSTAINED
-    assert reply.text == "I don't see that in your messages or calendar."
+    # No retrieval is wired here, so nothing was searched and the text claims nothing.
+    assert reply.text == "I found nothing about that in what I can see."
     assert script.calls == 0 and not re.search(r"\d", reply.text) and reply.sources == ()
 
 
@@ -204,7 +205,8 @@ async def test_a_model_that_abstains_is_shown_the_fixed_text_not_its_own(w: Worl
     reply = await ask_it(w, script, "Is there anything on the calendar for lunch?", sent_at=NOON)
 
     assert reply.outcome is AskOutcome.ABSTAINED and reply.sources == ()
-    assert reply.text == "I don't see that in your messages or calendar."
+    # Code writes the text from what it read (the calendar, over the default week), not the model.
+    assert reply.text == "I checked your calendar for the next 7 days and found nothing about that."
 
 
 async def test_a_day_with_no_events_abstains_in_portuguese_when_asked_in_portuguese(
@@ -213,7 +215,10 @@ async def test_a_day_with_no_events_abstains_in_portuguese_when_asked_in_portugu
     script = Script([answer("x", abstained=True)])
     reply = await ask_it(w, script, "Que reuniões tenho na sexta?", sent_at=NOON)
     assert reply.outcome is AskOutcome.ABSTAINED
-    assert reply.text == "Não vejo isso nas tuas mensagens nem no teu calendário."
+    assert (
+        reply.text
+        == "Verifiquei o teu calendário para sex 30 out 2026 e não encontrei nada sobre isso."
+    )
     assert script.calls == 0  # no events that Friday, so nothing to cite and no call
 
 

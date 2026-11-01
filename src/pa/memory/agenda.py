@@ -20,15 +20,22 @@ nothing. The window is the projection's `check_window` (non-empty, at most 31 da
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
+from pa.core.clock import OWNER_TIMEZONE, ensure_utc
 from pa.core.ids import EventId
 from pa.core.models import TrustedContext
+from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, to_text
 from pa.db.connection import Database
-from pa.memory.calendar_projection import _VALID, check_window
+from pa.memory.calendar_projection import _VALID, YEAR_MAX, YEAR_MIN, check_window, local_day_start
 
 MAX_EVENTS = 60
+# What "do I have any meetings?" covers when no day is named: now to the end of the seventh day
+# after today, in the owner's zone (D4.16). The ask role and the agenda chat tool both use it.
+DEFAULT_AGENDA_DAYS = 7
+_BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 MAX_TITLE_CHARS = 200
 MAX_DESCRIPTION_CHARS = 2000
 
@@ -75,6 +82,23 @@ class AgendaReport:
     window_end: datetime
     events: tuple[AgendaEvent, ...]
     truncated: bool  # more than MAX_EVENTS overlapped the window; the earliest are returned
+
+
+def default_agenda_window(now: datetime) -> tuple[datetime, datetime]:
+    """The window for an agenda question that names no day: from `now` to the end of the local day
+    `DEFAULT_AGENDA_DAYS` after today (so an event on the evening of the seventh day is in, and a
+    clock change inside the week does not move the end by an hour). Aware UTC bounds.
+
+    `invalid_input` for a time outside the supported years, checked before any arithmetic: a
+    provider or transport timestamp near year 1 or 9999 must not reach `timedelta` unchecked."""
+    try:
+        now = ensure_utc(now)
+    except (ValueError, OverflowError, AttributeError):
+        raise PaError(ErrorCategory.INVALID_INPUT, "the time must be an aware datetime") from None
+    if not YEAR_MIN <= now.year <= YEAR_MAX:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the time is outside the supported range")
+    today = now.astimezone(_BRUSSELS).date()
+    return now, local_day_start(today + timedelta(days=DEFAULT_AGENDA_DAYS + 1))
 
 
 def split_text(body: str) -> tuple[str, str]:
@@ -141,4 +165,12 @@ class AgendaReader:
         )
 
 
-__all__ = ["MAX_EVENTS", "AgendaEvent", "AgendaReader", "AgendaReport", "split_text"]
+__all__ = [
+    "DEFAULT_AGENDA_DAYS",
+    "MAX_EVENTS",
+    "AgendaEvent",
+    "AgendaReader",
+    "AgendaReport",
+    "default_agenda_window",
+    "split_text",
+]

@@ -75,7 +75,10 @@ def first_line(prompt: str, alias: str = "E1") -> str:
 
 
 def say_first(prompt: str) -> str:
-    """An honest model: restates the first item's quoted value and cites it."""
+    """An honest model: restates the first item's quoted value and cites it, and abstains when it
+    was given nothing to cite (D4.16: the model is now asked even then, and decides)."""
+    if "\nE1 | " not in prompt:
+        return answer("I do not know.", kind="abstained")
     return answer("Here is what I found.", "E1")
 
 
@@ -163,7 +166,7 @@ async def test_an_erased_fact_and_a_superseded_one_never_reach_the_prompt(w: Mem
     prompts = "\n".join(script.prompts)
     assert "Avenida Synthetic 7" in prompts
     assert "Rua Synthetic 12" not in prompts and "Praca Synthetic 3" not in prompts
-    assert erased.outcome is AskOutcome.ABSTAINED  # nothing left to cite, and no call for it
+    assert erased.outcome is AskOutcome.ABSTAINED  # nothing left to cite: the model abstains
 
 
 async def test_a_stale_index_entry_for_an_erased_fact_does_not_reach_the_prompt(
@@ -186,7 +189,8 @@ async def test_a_stale_index_entry_for_an_erased_fact_does_not_reach_the_prompt(
 
     reply = await service(w, script).ask(w.ctx, "where is the physio Costa?", sent_at=SENT_AT)
 
-    assert reply.outcome is AskOutcome.ABSTAINED and script.calls == 0
+    assert reply.outcome is AskOutcome.ABSTAINED
+    assert "Praca Synthetic 3" not in script.prompts[0]  # the stale chunk was filtered out
 
 
 # --- messages by their own time ------------------------------------------------------------------

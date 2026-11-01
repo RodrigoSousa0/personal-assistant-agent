@@ -127,11 +127,11 @@ def test_the_items_run_through_the_prompt_renderer_and_the_answer_validator(w: M
 
     assert "E1 | fact | " in rendered.prompt
     good = AskAnswer(
-        text="Dentist Silva is at Rua Synthetic 12.", evidence_ids=["E1"], abstained=False
+        text="Dentist Silva is at Rua Synthetic 12.", evidence_ids=["E1"], kind="grounded"
     )
     assert validate_answer(good, rendered.supplied) is None
     invented = AskAnswer(
-        text="Dentist Silva is at Rua Synthetic 12.", evidence_ids=["E9"], abstained=False
+        text="Dentist Silva is at Rua Synthetic 12.", evidence_ids=["E9"], kind="grounded"
     )
     assert validate_answer(invented, rendered.supplied) is not None
 
