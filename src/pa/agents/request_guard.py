@@ -43,8 +43,9 @@ _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhi
 # admitted. `CONTEXT_WINDOW` is the Modelfile's `num_ctx` for the fixed 8k profile.
 CONTEXT_WINDOW = 8192
 # Measured (docs/probes/results.md): above the window Ollama answers HTTP 200 having evaluated only
-# `num_ctx / 2 + 2` tokens, the start of the prompt gone. Real usage near this count while the
-# admitted estimate was far larger is the signature of that cut.
+# `num_ctx / 2 + 2` tokens, the start of the prompt gone. Real usage near this count is the
+# signature of that cut, whatever the admitted estimate was: an estimate far below 4,098 means it
+# was far too low, which is the worse case, not an excuse.
 SILENT_CUT_PROMPT_TOKENS = CONTEXT_WINDOW // 2 + 2
 _SILENT_CUT_TOLERANCE = 8
 
@@ -164,6 +165,7 @@ def track_estimates() -> Iterator[list[TokenEstimate]]:
 
 _usage_unverified = 0
 _over_budget = 0
+_suspected_cuts = 0
 
 
 def usage_unverified_count() -> int:
@@ -182,6 +184,7 @@ def usage_health() -> dict[str, Any]:
     """Counts and factors only, for the health view: nothing here can carry text."""
     return {
         "over_budget": _over_budget,
+        "suspected_cuts": _suspected_cuts,
         "usage_unverified": _usage_unverified,
         "underestimates": calibration.underestimates,
         "max_ratio": round(calibration.max_ratio, 3),
@@ -201,25 +204,37 @@ def check_response_usage(
     compared with the estimate (`Calibration.observe` raises a per-script factor when the estimate
     was low, before anything is refused, because an over-budget reply is when it matters most),
     and must be within the input cap, within the window together with the output, and not at the
-    silent-cut count while the admitted estimate was larger (a misconfigured context such as
-    `num_ctx` 4096 cuts to about 4,098 tokens). A refused result is never used: the caller gets a
-    typed failure and no content, and `over_budget_count` records it. A genuine prompt of about
-    4,098 tokens is refused as well, which costs a retry, never a wrong answer.
+    silent-cut count (a prompt above the window is answered after evaluating only its last
+    `num_ctx / 2 + 2` = 4,098 tokens, and a smaller `num_ctx` cuts to its own half). That count is
+    refused *whatever the estimate was*: a request estimated at 2,000 tokens that was evaluated
+    at 4,098 was cut, which means the estimate was far too low, and its reply was written without
+    the start of the prompt. A refused result is never used: the caller gets a typed failure and
+    no content, and `over_budget_count` or `usage_health()["suspected_cuts"]` records it. A
+    genuine prompt of about 4,098 tokens is refused as well, which costs a retry, never a wrong
+    answer.
 
     A missing or zero prompt count is *unverified*, not refused: Ollama reports only the tokens it
     newly evaluated, so a prompt-cache hit (a repair, a repeated prompt) can legitimately report a
     small or zero count. Such a reply is accepted and counted (`usage_unverified_count`).
     """
-    global _usage_unverified, _over_budget
+    global _usage_unverified, _over_budget, _suspected_cuts
     prompt = input_tokens or 0
     if prompt <= 0:
         _usage_unverified += 1
+    cut = abs(prompt - SILENT_CUT_PROMPT_TOKENS) <= _SILENT_CUT_TOLERANCE
     if isinstance(estimated_input_tokens, TokenEstimate):
-        estimated = estimated_input_tokens.total
-        if prompt > 0:
+        if cut:
+            # Ollama evaluated only the tail of a prompt above the window, so the request cost
+            # more than the window whatever we estimated: a calibration event, whose lower bound
+            # is the first count past the window.
+            calibration.observe(estimated_input_tokens, CONTEXT_WINDOW + 1, lower_bound=True)
+        elif prompt > 0:
             calibration.observe(estimated_input_tokens, prompt)
-    else:
-        estimated = estimated_input_tokens
+    if cut:
+        _suspected_cuts += 1
+        calibration.suspected_cuts += 1
+        logger.warning("model reply shows a silently cut prompt: reported=%d", prompt)
+        raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply shows a silently cut prompt")
     if prompt > INPUT_LIMIT:
         _over_budget += 1
         logger.warning("model prompt over the input cap: actual=%d cap=%d", prompt, INPUT_LIMIT)
@@ -228,12 +243,6 @@ def check_response_usage(
         _over_budget += 1
         logger.warning("model prompt and output over the window: actual=%d", prompt)
         raise PaError(ErrorCategory.VERIFIER_FAILED, "model prompt and output exceed the window")
-    if (
-        abs(prompt - SILENT_CUT_PROMPT_TOKENS) <= _SILENT_CUT_TOLERANCE
-        and estimated is not None
-        and estimated > prompt + _SILENT_CUT_TOLERANCE
-    ):
-        raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply shows a silently cut prompt")
 
 
 def _loopback(host: str) -> bool:

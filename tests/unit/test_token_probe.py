@@ -54,10 +54,11 @@ def test_the_corpus_covers_every_language_the_brief_names() -> None:
     assert {sample.key for sample in TOKEN_SAMPLES} == LANGUAGES
     for sample in TOKEN_SAMPLES:
         assert 40 <= len(sample.text) <= 600, sample.key
-    mix = {sample.key: tokens.script_counts(sample.text) for sample in TOKEN_SAMPLES}
+    mix = {sample.key: tokens.script_units(sample.text) for sample in TOKEN_SAMPLES}
     assert Script.WIDE in mix["zh"] and Script.WIDE in mix["ja"]
     assert Script.OTHER in mix["ru"] and Script.OTHER in mix["ar"]
-    assert Script.EMOJI in mix["emoji"]
+    assert Script.LATIN in mix["en"] and Script.LATIN in mix["pt"]
+    assert mix["emoji"][Script.BYTES] > 100  # emoji are charged by their bytes
 
 
 def test_every_sample_is_measured_with_and_without_a_tool_schema() -> None:
@@ -140,3 +141,47 @@ def test_the_probe_is_wired_into_the_command() -> None:
     assert "tokens" in PROBES
     args = build_parser().parse_args(["probe", "tokens", "--out", "docs/probes"])
     assert args.name == "tokens"
+
+
+def test_the_owner_can_adopt_the_probes_suggested_factors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`pa probe tokens --apply-calibration` is the owner-run path to a stored calibration: it
+    writes the suggestion at once (clamped to the caps), where a chat turn needs three."""
+    from pa import app
+    from pa.agents.tokens import calibration_file
+    from pa.ops.doctor import Check, Status
+
+    report = {
+        "probe": "tokens",
+        "recorded_at": "2026-11-01T10:00:00+00:00",
+        "summary": {"suggested_factors": {"other": 1.4, "wide": 5.0, "latin": 1.0}},
+    }
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(app, "_probe", lambda settings, args: report)
+    monkeypatch.setattr(app, "check_ollama_host", lambda settings: Check("ollama", Status.OK, ""))
+
+    assert app.main(["probe", "tokens", "--apply-calibration", "--out", str(tmp_path / "out")]) == 0
+
+    stored = json.loads(calibration_file(tmp_path / "data").read_text(encoding="utf-8"))["factors"]
+    assert stored["other"] == 1.4 and stored["wide"] == 2.0 and stored["latin"] == 1.0
+    assert "calibration adopted" in capsys.readouterr().out
+
+
+def test_without_the_flag_the_probe_changes_no_stored_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa import app
+    from pa.agents.tokens import calibration_file
+    from pa.ops.doctor import Check, Status
+
+    report = {
+        "probe": "tokens",
+        "recorded_at": "2026-11-01T10:00:00+00:00",
+        "summary": {"suggested_factors": {"other": 1.4}},
+    }
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(app, "_probe", lambda settings, args: report)
+    monkeypatch.setattr(app, "check_ollama_host", lambda settings: Check("ollama", Status.OK, ""))
+    assert app.main(["probe", "tokens", "--out", str(tmp_path / "out")]) == 0
+    assert not calibration_file(tmp_path / "data").exists()

@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from pa.agents.tokens import Calibration, estimate_wire, script_counts
+from pa.agents.tokens import Calibration, estimate_wire, script_units
 from pa.core.results import ErrorCategory
 from pa.ops.config import Settings
 from pa.ops.doctor import parse_num_ctx
@@ -1232,7 +1232,9 @@ def tokens_probe(client: httpx.Client, settings: Settings, *, seed: int = 2026) 
                 "sample": sample.key,
                 "tools": with_tools,
                 "chars": len(sample.text),
-                "scripts": {s.value: n for s, n in script_counts(sample.text).items()},
+                "cost_by_class": {
+                    s.value: round(n, 1) for s, n in script_units(sample.text).items()
+                },
                 "estimate": estimate.total,
             }
             try:

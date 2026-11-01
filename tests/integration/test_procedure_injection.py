@@ -34,7 +34,7 @@ from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.providers.ollama import OllamaProvider
 
 import pa.agents.runtime as runtime
-from pa.agents.request_guard import INPUT_LIMIT, observe_requests, request_hook
+from pa.agents.request_guard import FRAMING_RESERVE, INPUT_LIMIT, observe_requests, request_hook
 from pa.agents.runtime import (
     PROCEDURE_LABEL,
     FrozenProcedure,
@@ -384,8 +384,9 @@ async def test_a_refused_procedure_leaves_no_half_run_that_could_be_resumed(
 # --- the reserve is checked against the wire counter, not assumed -----------------------------
 
 
-async def wire_estimates(recorder: Recorder) -> list[int]:
-    """The wire guard's own estimate (body bytes plus framing) for every call a run made.
+async def wire_estimates(recorder: Recorder, sizes: list[int] | None = None) -> list[int]:
+    """The wire guard's own estimate (tokens) for every call a run made; `sizes`, when given, also
+    receives each body's byte count, which is what the old guard charged.
 
     Each recorded call is replayed through the real OpenAI-compatible request mapping and the
     production `request_hook`, so the number is what the local model would have been charged. A
@@ -412,6 +413,8 @@ async def wire_estimates(recorder: Recorder) -> list[int]:
 
     def account(accounting: RequestAccounting, _parsed: dict[str, Any]) -> None:
         seen.append(accounting.estimated_input_tokens)
+        if sizes is not None:
+            sizes.append(accounting.input_bytes)
 
     client = AsyncOpenAI(
         api_key="synthetic",  # pragma: allowlist secret  (offline fixture, not a credential)
@@ -517,6 +520,24 @@ async def test_the_pre_check_admits_nothing_the_wire_guard_would_refuse(
     # far stricter than the wire, not tight against it: what it admits fits the wire with at least
     # a whole reserve to spare, and the tightness this test used to assert no longer applies.
     assert INPUT_LIMIT - max(estimates) >= runtime._REQUEST_RESERVE
+
+
+async def test_the_token_guard_refuses_nothing_the_byte_guard_admitted_on_the_specialist_path(
+    tmp_path: Path,
+) -> None:
+    """S0a: the evaluated specialist is gated by its own byte pre-check, and the wire guard behind
+    it now counts tokens. Every request the largest admitted run sends was admitted by the old
+    byte rule (body bytes plus 256 within 6,144), and the new count is never above that rule's."""
+    async with rig(tmp_path, SpecialistDomain.SCHEDULE) as r:
+        r.install(body=maximal_body())
+        recorder = Recorder()
+        await r.service(recorder, procedures=r.pinned()).prepare(r.ctx, r.handoff)
+        sizes: list[int] = []
+        estimates = await wire_estimates(recorder, sizes)  # raises if the new guard refuses one
+    assert len(estimates) == len(sizes) >= 2
+    for estimate, size in zip(estimates, sizes, strict=True):
+        assert size + FRAMING_RESERVE <= INPUT_LIMIT  # the old guard admitted it
+        assert estimate <= size + FRAMING_RESERVE  # and the new one charges no more
 
 
 async def test_newlines_count_as_the_wire_counts_them_not_as_raw_bytes(tmp_path: Path) -> None:

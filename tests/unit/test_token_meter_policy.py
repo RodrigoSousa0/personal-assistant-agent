@@ -1,8 +1,11 @@
 """S0a policy: no module estimates tokens as bytes (AD-30 section 4).
 
-One estimator lives in `pa.agents.tokens`. This test walks every module under `src/pa` and fails
-on a private bytes-as-tokens estimate: a function whose name says it estimates and that takes
-`len` of encoded or serialised text, or a comparison of such a length with a token limit.
+One estimator has two homes: `pa.core.tokens` (the text rules, pure, stdlib only, so skills and
+memory modules that may not import `pa.agents` can use it) and `pa.agents.tokens` (requests,
+tool schemas and calibration, on top of it). This test walks every module under `src/pa` and fails
+on a private bytes-as-tokens estimate anywhere else: a function whose name says it estimates and
+that takes `len` of encoded or serialised text, a private `estimate_tokens`, or a comparison of
+such a length with a token limit.
 
 Four modules keep the old byte rule on purpose, because evaluation conditions B0 to B3 and C0
 run through them and the frozen experiment must select the same text (AD-30 section 8). They are
@@ -26,6 +29,8 @@ FROZEN_BYTE_RULE = {
     "agents/runtime.py": "specialist procedure pre-check, run by the evaluation runner",
     "agents/context_builder.py": "context pre-fit, run by the evaluation runner",
 }
+# the only places the estimator may be written
+ESTIMATOR_HOMES = frozenset({"core/tokens.py", "agents/tokens.py"})
 # modules that must use the shared estimator, because they render or admit a model request
 RENDERERS = (
     "agents/request_guard.py",
@@ -108,7 +113,7 @@ def test_no_module_estimates_tokens_as_bytes() -> None:
     problems: dict[str, list[str]] = {}
     for path in _modules():
         relative = path.relative_to(SRC).as_posix()
-        if relative in FROZEN_BYTE_RULE or relative == "agents/tokens.py":
+        if relative in FROZEN_BYTE_RULE or relative in ESTIMATOR_HOMES:
             continue
         found = violations(path.read_text(encoding="utf-8"))
         if found:
@@ -145,3 +150,51 @@ def test_the_detector_catches_the_patterns_it_exists_for() -> None:
     # ordinary byte caps that are not token estimates are fine
     assert not violations("def f(body):\n    return len(body.encode()) <= MAX_BODY_BYTES\n")
     assert not violations("def f(x):\n    return estimate_text(x) <= TRIAGE_BUDGET.input_limit\n")
+
+
+def _imports(path: Path) -> set[str]:
+    """Every module a file imports, as written (`pa.core.token_words`, `re`, ...)."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            found.add(node.module)
+    return found
+
+
+def test_the_pure_estimator_imports_only_the_standard_library_and_its_word_table() -> None:
+    """Skills and memory modules use it; they must not be dragged into `pa.agents` or a model
+    library by doing so."""
+    import sys
+
+    imported = _imports(SRC / "core" / "tokens.py")
+    assert "pa.core.token_words" in imported
+    others = {m for m in imported - {"pa.core.token_words"} if m.split(".")[0] != "__future__"}
+    assert all(m.split(".")[0] in sys.stdlib_module_names for m in others), others
+    assert _imports(SRC / "core" / "token_words.py") <= {"__future__"}
+
+
+def test_importing_the_pure_estimator_loads_no_model_library() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, pa.core.tokens;"
+        "bad = [m for m in ('pydantic_ai', 'openai', 'pa.agents') if m in sys.modules];"
+        "print(bad)"
+    )
+    result = subprocess.run(  # noqa: S603 - our own interpreter, a constant program
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"
+
+
+def test_a_skill_or_memory_module_may_use_the_estimator_but_not_define_one() -> None:
+    """The S0b modules call `pa.core.tokens.estimate_tokens`; a copy of it in `skills` or
+    `memory` is what this policy refuses."""
+    assert violations("def estimate_tokens(text):\n    return len(text.encode()) + 256\n")
+    assert not violations(
+        "from pa.core.tokens import estimate_tokens\n"
+        "def fits(text):\n    return estimate_tokens(text) <= 800\n"
+    )

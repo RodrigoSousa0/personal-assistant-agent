@@ -484,7 +484,8 @@ async def test_the_estimate_covers_what_the_local_models_own_wire_guard_counts(
     assert reply.outcome is AskOutcome.ANSWERED
     assert len(seen) == 1
     assert seen[0] <= reply.estimated_input_tokens <= ask.ASK_BUDGET.input_limit
-    assert reply.estimated_input_tokens - seen[0] <= 8  # one rule, not two
+    # one rule, not two: the role counts the request it will make, the guard the one it got
+    assert reply.estimated_input_tokens - seen[0] <= 0.02 * seen[0]
 
 
 # --- acceptance 7: the episode budget

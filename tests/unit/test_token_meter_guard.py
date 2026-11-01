@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -131,9 +132,10 @@ def test_prompt_plus_output_must_stay_inside_the_window(monkeypatch: pytest.Monk
 
 
 def test_a_script_mix_is_charged_by_its_decoded_text_not_its_escaped_size() -> None:
-    escaped = json.dumps(body("é" * 4000), ensure_ascii=True).encode("ascii")
-    loose = wire(body("é" * 4000))
-    assert len(escaped) > 5 * 4000 and len(loose) < 3 * 4000
+    text = "réunion " * 600
+    escaped = json.dumps(body(text), ensure_ascii=True).encode("ascii")
+    loose = wire(body(text))
+    assert len(escaped) > len(loose) + 600
     assert (
         account_request(escaped).estimated_input_tokens
         == account_request(loose).estimated_input_tokens
@@ -213,13 +215,13 @@ async def test_a_count_above_the_estimate_raises_the_factor_for_the_next_request
     text = "Привет, это проверка. " * 30
     before = tokens.calibration.factor(Script.OTHER)
     assert before == 1.0
-    model = _model(monkeypatch, lambda estimate: estimate + 700)
+    model = _model(monkeypatch, lambda estimate: estimate + 200)
     try:
         first_estimate = estimate_wire(body(text)).total
         await _call(model, text)
         assert tokens.calibration.factor(Script.OTHER) > before
         later = estimate_wire(body(text)).total
-        assert later >= first_estimate + 700
+        assert later >= first_estimate + 200
     finally:
         await model.client.close()
 
@@ -242,15 +244,17 @@ async def test_the_raised_factor_applies_to_the_guard_itself(
 ) -> None:
     """After a reply showed a script costs more than estimated, the same prompt is charged more
     by the admission guard, and a prompt that now estimates above the cap is refused."""
-    text = "漢字" * 1500  # 3,000 tokens by default
-    model = _model(monkeypatch, lambda estimate: estimate * 2 - 100)
+    small = "漢字" * 600  # about 2,700 tokens at the starting weights
+    large = "漢字" * 1150  # about 5,100: admitted at the starting weights
+    assert account_request(wire(body(large))).estimated_input_tokens < INPUT_LIMIT
+    model = _model(monkeypatch, lambda estimate: estimate + 700)
     try:
-        await _call(model, text)
+        await _call(model, small)
     finally:
         await model.client.close()
-    assert estimate_wire(body(text)).total > INPUT_LIMIT - 200
+    assert tokens.calibration.factor(Script.WIDE) > 1.2
     with pytest.raises(PaError) as caught:
-        account_request(wire(body(text + "漢" * 500)))
+        account_request(wire(body(large)))
     assert caught.value.category is ErrorCategory.BUDGET_EXHAUSTED
 
 
@@ -288,7 +292,13 @@ async def test_a_reply_inside_the_budget_is_not_flagged(monkeypatch: pytest.Monk
 
 def test_health_reports_counts_and_factors_only() -> None:
     health = usage_health()
-    assert set(health) >= {"over_budget", "usage_unverified", "underestimates", "factors"}
+    assert set(health) >= {
+        "over_budget",
+        "suspected_cuts",
+        "usage_unverified",
+        "underestimates",
+        "factors",
+    }
     assert json.dumps(health)  # plain data, no text
 
 
@@ -321,3 +331,161 @@ async def test_the_agent_runs_through_a_guarded_model_end_to_end(
 
 
 REAL_BIND = llm.bind_calibration
+
+
+# --- the silent-cut tripwire (S0a security review, blocker 2) -----------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_small_request_reported_at_the_cut_count_is_refused_and_recalibrates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Estimated at about 2,100 tokens and reported at 4,098: its prompt was cut to its last half
+    window, so it really cost more than 8,192. The reply is refused, the event is counted, and the
+    estimate for that text rises in memory (it is not written to disk by one event)."""
+    text = "Привет, это проверка. " * 100
+    estimate = estimate_wire(body(text))
+    assert 1500 < estimate.total < 4098
+    model = _model(monkeypatch, lambda _estimate: 4098)
+    before = usage_health()["suspected_cuts"]
+    try:
+        with pytest.raises(PaError) as caught:
+            await _call(model, text)
+    finally:
+        await model.client.close()
+    assert caught.value.category is ErrorCategory.VERIFIER_FAILED
+    assert usage_health()["suspected_cuts"] == before + 1
+    assert estimate_wire(body(text)).total > estimate.total  # a calibration event
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reported", [4090, 4098, 4106])
+async def test_every_count_within_eight_of_the_cut_is_refused_whatever_the_estimate(
+    monkeypatch: pytest.MonkeyPatch, reported: int
+) -> None:
+    model = _model(monkeypatch, lambda _estimate: reported)
+    try:
+        with pytest.raises(PaError):
+            await _call(model, "a short question")
+    finally:
+        await model.client.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reported", [4089, 4107])
+async def test_counts_just_outside_the_tolerance_are_not_taken_for_a_cut(
+    monkeypatch: pytest.MonkeyPatch, reported: int
+) -> None:
+    model = _model(monkeypatch, lambda _estimate: reported)
+    try:
+        assert await _call(model, "a short question " * 300) == reported
+    finally:
+        await model.client.close()
+
+
+# --- the new guard against the old one (S0a security review, N6) ---------------------------------
+
+OLD_FRAMING = 256  # the old guard charged body bytes plus this, against the same 6,144
+
+
+def old_admits(raw: bytes) -> bool:
+    return len(raw) + OLD_FRAMING <= INPUT_LIMIT
+
+
+def fitted_prompt(fit: Any, triage: Any) -> str | None:
+    try:
+        return fit(triage)[1]
+    except PaError:
+        return None
+
+
+def test_the_token_guard_never_refuses_a_triage_request_the_byte_guard_admitted() -> None:
+    """Triage selects by the old byte rule (the frozen evaluation). Whatever it fits, in whatever
+    script, the wire guard must still admit, and charge no more than the old guard did."""
+    import json as json_module
+
+    from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
+    from tests.unit.test_triage_context import context, message
+
+    from pa.core.models import TriageExtraction
+    from pa.ingest.triage import fit_context
+    from pa.ingest.triage_prompt import SYSTEM_PROMPT
+
+    schema = OpenAIJsonSchemaTransformer(TriageExtraction.model_json_schema()).walk()
+    bodies = [
+        "Sim",
+        "a" * 2400,
+        "é" * 1300,
+        "明" * 700,
+        "😀🎄✈️" * 300,
+        "Привет, как дела? Напомни мне про билеты. " * 20,
+        "x1y2z3 " * 400,
+        "\n" * 1500,
+        '{"id":"evt_01","n":12},' * 80,
+    ]
+    admitted = 0
+    for text in bodies:
+        triage = context((message(text, owner=True),))
+        prompt = fitted_prompt(fit_context, triage)
+        if prompt is None:  # too big for the byte rule: the old guard refused it too
+            continue
+        wire_body = {
+            "model": "pa-qwen3.5-4b:8k",
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "TriageExtraction", "strict": True, "schema": schema},
+            },
+            "max_tokens": 1024,
+            "reasoning_effort": "none",
+            "stream": False,
+        }
+        raw = json_module.dumps(wire_body, ensure_ascii=False, separators=(",", ":")).encode()
+        if not old_admits(raw):
+            continue
+        admitted += 1
+        accounting = account_request(raw)  # must not raise
+        assert accounting.estimated_input_tokens <= len(raw) + OLD_FRAMING, text[:20]
+    assert admitted >= 4  # the comparison really ran on several scripts
+
+
+def test_the_token_guard_never_refuses_what_the_byte_guard_admitted_across_the_table() -> None:
+    """The same property on every text of the real-count table, alone and with a tool schema."""
+    from pathlib import Path
+
+    table = json.loads(
+        (Path(__file__).parent / "token_fixtures" / "qwen_token_counts.json").read_text("ascii")
+    )["rows"]
+    tool = {
+        "type": "function",
+        "function": {"name": "lookup", "description": "Look something up.", "parameters": {}},
+    }
+    checked = 0
+    for row in table:
+        for tools in (None, [tool]):
+            value = body(row["text"])
+            if tools:
+                value["tools"] = tools
+            raw = wire(value)
+            if not old_admits(raw):
+                continue
+            checked += 1
+            estimate = account_request(raw).estimated_input_tokens  # must not raise
+            assert estimate <= INPUT_LIMIT
+            if len(unicodedata.normalize("NFC", row["text"]).encode()) <= len(row["text"].encode()):
+                assert estimate <= len(raw) + OLD_FRAMING, row["name"]
+            # (a text that grows when the tokenizer normalises it is charged for the longer form,
+            # so it may cost more than its bytes plus framing, and is admitted all the same)
+    assert checked >= 40
+
+
+def test_a_text_the_byte_guard_refused_can_now_pass() -> None:
+    """Documented in docs/operations.md: a non-ASCII window the old rule refused (three bytes
+    for a character that is one token) now passes where it is within the token cap."""
+    text = "漢字" * 1100  # 6,600 bytes: refused by the byte guard, about 5,000 tokens
+    raw = wire(body(text))
+    assert not old_admits(raw)
+    assert account_request(raw).estimated_input_tokens < INPUT_LIMIT

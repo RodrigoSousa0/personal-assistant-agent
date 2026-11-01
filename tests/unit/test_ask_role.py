@@ -354,18 +354,23 @@ def test_the_estimate_counts_instructions_schema_and_prompt() -> None:
         "hi", "en", NOW, blocks(evidence=[item(1, "calendar | " + "x" * 800)]), window=None
     )
     assert small.estimate > len(ask.INSTRUCTIONS) // 3  # more than the instructions alone
-    assert bigger.estimate - small.estimate >= 300  # 800 characters at 2.4 per token
-    accented = render_prompt(
-        "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + "é" * 400)]), window=None
-    )
+    assert bigger.estimate - small.estimate >= 700  # 800 letters in one run are charged by bytes
+    words = "meeting room " * 30
     plain = render_prompt(
-        "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + "e" * 400)]), window=None
+        "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + words)]), window=None
+    )
+    accented = render_prompt(
+        "hi",
+        "pt",
+        NOW,
+        blocks(evidence=[item(1, "calendar | " + words.replace("e", "é"))]),
+        window=None,
     )
     chinese = render_prompt(
-        "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + "漢" * 400)]), window=None
+        "hi", "pt", NOW, blocks(evidence=[item(1, "calendar | " + "漢" * len(words))]), window=None
     )
-    assert accented.estimate == plain.estimate  # an accent is a letter, not extra bytes
-    assert chinese.estimate - plain.estimate >= 200  # a CJK character is a whole token
+    assert accented.estimate > plain.estimate  # an accented letter costs its two bytes
+    assert chinese.estimate > plain.estimate  # and a CJK character more than a Latin letter
 
 
 def tight_cap(monkeypatch: pytest.MonkeyPatch, tokens: int) -> int:
@@ -396,7 +401,7 @@ def crowded() -> PromptBlocks:
 def test_a_prompt_over_the_cap_drops_related_turns_then_profile_then_older_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tight_cap(monkeypatch, 2500)
+    tight_cap(monkeypatch, 3000)
     state = crowded()
     full = render_prompt("q?", "en", NOW, state, window=None)
     assert full.estimate > ask.ASK_BUDGET.input_limit  # the fixture really is oversized

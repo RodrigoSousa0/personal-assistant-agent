@@ -882,6 +882,7 @@ def _doctor(args: argparse.Namespace, settings: Settings, ui: Ui, seams: Program
             settings,
             load=args.load,
             fix=args.fix,
+            reset_calibration=bool(getattr(args, "reset_calibration", False)),
             guard=seams.guard,
             transport=seams.ollama_transport,
             secrets=_secrets(seams),
