@@ -516,3 +516,65 @@ def test_the_hourly_cap_counts_the_questions_asked_in_telegram_too(
         )
     assert cli.say(QUESTION) == fixed("rate", "en")
     assert models.calls == []
+
+
+# --- D4.16: John AI works as a chat, the same in both channels ----------------------------------
+
+GENERAL_ANSWER = {"text": "1 + 1 is 2.", "evidence_ids": [], "kind": "general"}
+CALENDAR_MISSING = (
+    "Your Google Calendar isn't connected yet. Run `john onboard --flow advanced` to connect it."
+)
+
+
+@pytest.mark.anyio
+async def test_a_general_question_gets_the_same_chat_answer_in_both_channels(
+    prepared: Prepared,  # noqa: F811
+) -> None:
+    models = Models(ask=lambda prompt: GENERAL_ANSWER)
+    world = ask_world(prepared, models)
+    async with running(world.supervisor):
+        (telegram_reply,) = await say_and_wait(world, "whats 1+1?")
+    cli = Cli(world)
+    try:
+        cli_reply = await anyio.to_thread.run_sync(cli.say, "whats 1+1?")
+    finally:
+        await anyio.to_thread.run_sync(cli.close)  # its own loop runs in a thread
+    assert cli_reply == telegram_reply == "1 + 1 is 2."  # no "Sources:" for a chat answer
+    assert models.kinds().count("ask") == 2  # one model call in each channel
+    await world.close()
+
+
+@pytest.mark.anyio
+async def test_a_meeting_question_with_no_day_gets_the_same_week_answer_in_both_channels(
+    prepared: Prepared,  # noqa: F811
+) -> None:
+    models = Models()
+    world = ask_world(prepared, models)
+    async with running(world.supervisor):
+        (telegram_reply,) = await say_and_wait(world, "Do I have any meetings?")
+    cli = Cli(world)
+    try:
+        cli_reply = await anyio.to_thread.run_sync(cli.say, "Do I have any meetings?")
+    finally:
+        await anyio.to_thread.run_sync(cli.close)
+    assert cli_reply == telegram_reply
+    assert "Sources:" in cli_reply and "event:evt_cal_owner_e2e_review_1" in cli_reply
+    await world.close()
+
+
+@pytest.mark.anyio
+async def test_a_missing_calendar_is_named_the_same_way_in_both_channels_with_no_model_call(
+    prepared: Prepared,  # noqa: F811
+) -> None:
+    models = Models()
+    world = ask_world(prepared, models, seed_events=False)
+    async with running(world.supervisor):
+        (telegram_reply,) = await say_and_wait(world, "Do I have any meetings?")
+    cli = Cli(world)
+    try:
+        cli_reply = await anyio.to_thread.run_sync(cli.say, "Do I have any meetings?")
+    finally:
+        await anyio.to_thread.run_sync(cli.close)
+    assert cli_reply == telegram_reply == CALENDAR_MISSING
+    assert models.kinds().count("ask") == 0
+    await world.close()

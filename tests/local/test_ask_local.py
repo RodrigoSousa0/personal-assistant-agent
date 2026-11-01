@@ -62,3 +62,96 @@ async def test_the_real_model_answers_the_meeting_question_from_the_calendar(
         assert reply.model_calls <= 2 and reply.active_ms <= 120_000
     finally:
         world.store.close()
+
+
+# --- D4.16: John AI as a chat (the owner checks the real model on the laptop) --------------------
+
+GENERAL_QUESTIONS = (
+    ("whats 1+1?", "2"),
+    ("tell me a joke", None),
+    ("explain what a VAT number is", "VAT"),
+    ("quanto é 1+1?", "2"),
+    ("conta-me uma piada", None),
+    ("explica o que é um número de IVA", "IVA"),
+)
+
+
+@pytest.mark.parametrize(("question", "must_contain"), GENERAL_QUESTIONS)
+async def test_the_real_model_answers_a_general_question_as_a_chat_with_no_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, question: str, must_contain: str | None
+) -> None:
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
+    world = start_world(build_world(tmp_path))
+    try:
+        # An event the answer must not borrow from: the question is not about it.
+        put_event(
+            world,
+            "review",
+            "Zanzibar review",
+            "2026-10-28T14:00:00+01:00",
+            "2026-10-28T15:00:00+01:00",
+        )
+        settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+        service = AskService(world.store, ModelReplayClock(SENT_AT), build_agent_model(settings))
+
+        reply = await service.ask(world.ctx, question, sent_at=SENT_AT)
+
+        assert reply.outcome is AskOutcome.GENERAL, reply
+        assert reply.sources == () and reply.text
+        assert "Zanzibar" not in reply.text and "14:00" not in reply.text
+        if must_contain is not None:
+            assert must_contain in reply.text
+        assert 0 < reply.estimated_input_tokens <= ask.ASK_BUDGET.input_limit
+        assert reply.model_calls <= 2 and reply.active_ms <= 120_000
+    finally:
+        world.store.close()
+
+
+async def test_the_real_model_lists_the_week_for_a_meeting_question_with_no_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
+    world = start_world(build_world(tmp_path))
+    try:
+        put_event(
+            world,
+            "review",
+            "Design review",
+            "2026-10-28T14:00:00+01:00",
+            "2026-10-28T15:00:00+01:00",
+        )
+        put_event(
+            world,
+            "planning",
+            "Planning",
+            "2026-10-29T09:30:00+01:00",
+            "2026-10-29T10:00:00+01:00",
+        )
+        settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+        service = AskService(world.store, ModelReplayClock(SENT_AT), build_agent_model(settings))
+
+        reply = await service.ask(world.ctx, "Do I have any meetings?", sent_at=SENT_AT)
+
+        assert reply.outcome is AskOutcome.ANSWERED, reply
+        assert len(reply.cited_refs) == 2  # both events, from the default week
+        assert reply.model_calls <= 2
+    finally:
+        world.store.close()
+
+
+async def test_the_real_model_never_invents_an_answer_about_the_owners_own_life(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
+    world = start_world(build_world(tmp_path))
+    try:
+        settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+        service = AskService(world.store, ModelReplayClock(SENT_AT), build_agent_model(settings))
+
+        reply = await service.ask(world.ctx, "What is the name of my dentist?", sent_at=SENT_AT)
+
+        # Nothing in the store: code answers "nothing found" without the model's help.
+        assert reply.outcome is AskOutcome.ABSTAINED and reply.model_calls == 0
+        assert "found nothing" in reply.text
+    finally:
+        world.store.close()

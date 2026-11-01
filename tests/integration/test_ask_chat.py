@@ -484,7 +484,8 @@ async def test_a_whatsapp_question_with_no_whatsapp_names_whatsapp_and_the_comma
     reply = await ask_it(bare, Script([general("x")]), "What did Mum say on WhatsApp?")
 
     assert reply.outcome is AskOutcome.SOURCE_MISSING
-    assert "WhatsApp" in reply.text and "pa whatsapp pair" in reply.text
+    assert "WhatsApp" in reply.text and "`john whatsapp pair`" in reply.text
+    assert "uv run" not in reply.text
 
 
 async def test_a_telegram_question_with_no_telegram_names_telegram_and_the_command(

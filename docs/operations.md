@@ -1726,6 +1726,50 @@ scripted console) prove it; it has not been run against Telegram.
   silently; `plan_json` does not record the model version; the owner CLI needs its own
   connection for `OwnerProfile`.
 
+### John AI works as a chat (D4.16)
+
+- **Three kinds of answer.** The ask role (`ask-v2`) returns `{text, evidence_ids, kind}`. `grounded`
+  relies on cited evidence and is checked as before (every alias supplied, a time only if a cited
+  item shows it). `general` is a normal chat answer (small talk, arithmetic, explanations, jokes):
+  one local-model call, thinking off, the prompt counted before the call, the episode budget
+  shared. It cites nothing and is sent without a "Sources:" block, in minimal-reply mode too,
+  because it may hold nothing from the owner's data. `abstained` is replaced by text that code
+  writes.
+- **What a general answer may not say.** Code refuses it (one repair, then "I couldn't answer
+  that reliably") when it cites anything, states a clock time that the question and the "Now" line
+  did not give, repeats a date, amount or name that only the evidence, the owner's profile or a
+  recalled turn holds, contains a link, or answers a question about the owner's own data
+  (calendar, tasks, messages, people: plain word rules in `ask_text.needs_owner_data`). An answer
+  that says an action was done ("I booked it", "Já reservei", "has been sent") is replaced at once
+  by a fixed refusal, whatever its kind. Event titles and message text stay quoted data; the
+  owner's question is the only instruction.
+- **Nothing found says what was looked at.** A question about the owner's own data with nothing
+  to cite abstains without a model call: "I checked your calendar for the next 7 days and your
+  messages and found nothing about that." The text lists only what the step actually read
+  (calendar window, open tasks, messages), in English or Portuguese by the question.
+- **Agenda with no day.** "Do I have any meetings?", "what's on my calendar?", "tenho reuniões?"
+  read from now to the end of the seventh day after today, in Europe/Brussels
+  (`memory/agenda.default_agenda_window`); today, tomorrow and named days keep their windows. The
+  agenda chat tool uses the same window and prints each line with its date.
+- **Which source is missing.** Code reads the connection rows (`agents/ask_sources.py`): a question
+  that needs the calendar, Gmail, WhatsApp, Telegram or any message source, and finds it not
+  connected, paused, or connected but not yet synced, gets a fixed reply that names it and the
+  exact next step, with no model call, for example "Your Google Calendar isn't connected yet. Run
+  `john onboard --flow advanced` to connect it." (a paused source: `/resume <connection id>`).
+  When something else did answer, the same text is appended to the answer. A connection with no
+  published sync and no stored event is "not synced yet", never an empty calendar. Every command
+  in these texts is a `john` command.
+- **Read skills are on from the start.** `agenda-lookup` and `task-list` change nothing, so
+  `ChatTools` switches them on for the owner on the first message through
+  `ChatSkills.enable_defaults` (the shipped-skill path: no development learning policy). A skill
+  with any activation record is left alone, so one the owner turned off with `/skills disable`
+  stays off; a paused or frozen policy leaves them off. `calendar-create-event`,
+  `calendar-move-event` and `flight-search` stay the owner's own `/skills enable`. Chat tools exist
+  in personal mode only (fixture mode has none), as before.
+- **Parity.** Telegram, the `john` session and `john ask` all go through
+  `ops/ask_compose.answer_question`, so they give the same answer; a general answer is replayed to
+  the model as a "not evidence" earlier reply, a missing-source notice is not.
+
 ## The John AI command line (D11.2)
 
 `john` and `pa` are one entry (`pa.app:main`); the program name changes only the copy. `john` alone

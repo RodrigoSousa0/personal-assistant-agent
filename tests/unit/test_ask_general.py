@@ -218,6 +218,7 @@ def test_a_grounded_answer_that_claims_an_action_is_refused_with_the_claim_reaso
         "quais são as minhas tarefas?",
         "alguém mencionou o jantar?",
         "do I have an email from Ana?",
+        "what's on tomorrow?",
     ],
 )
 def test_these_questions_are_about_the_owners_data(question: str) -> None:
@@ -319,3 +320,27 @@ def test_a_time_outside_the_supported_years_is_a_typed_error_not_an_overflow(yea
     with pytest.raises(PaError) as caught:
         default_agenda_window(datetime(year, 6, 1, 12, 0, tzinfo=UTC))
     assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+# --- every command the owner is told to run is a `john` command ---------------------------------
+
+
+def test_every_notice_and_fixed_reply_names_only_john_commands() -> None:
+    import re
+
+    from pa.agents.ask_sources import SourceKind, SourceReport, SourceState, notice
+    from pa.agents.ask_text import _FIXED
+
+    texts = [t for pair in _FIXED.values() for t in pair]
+    for kind in SourceKind:
+        for state in SourceState:
+            for language in ("en", "pt"):
+                found = notice(SourceReport(kind, state, "conn_x"), language)
+                if found is not None:
+                    texts.append(found)
+    assert len(texts) > 40
+    for text in texts:
+        assert "uv run" not in text and not re.search(r"`pa ", text), text
+        # a command in backticks is always the `john` program
+        for command in re.findall(r"`([^`]+)`", text):
+            assert command.startswith("john "), text

@@ -34,7 +34,7 @@ TELEGRAM_PROVIDER = "telegram"
 
 ADVANCED_COMMAND = "`john onboard --flow advanced`"
 TELEGRAM_COMMAND = "`john onboard telegram`"
-WHATSAPP_COMMAND = "`uv run pa whatsapp pair`"
+WHATSAPP_COMMAND = "`john whatsapp pair`"
 
 
 class SourceKind(StrEnum):
@@ -187,8 +187,8 @@ _SUBJECTS = {
         "As tuas conversas do WhatsApp",
         plural=True,
         feminine=True,
-        connect_en=f"Run {WHATSAPP_COMMAND}, then `uv run pa connect whatsapp`.",
-        connect_pt=f"Corre {WHATSAPP_COMMAND}, depois `uv run pa connect whatsapp`.",
+        connect_en=f"Run {WHATSAPP_COMMAND}, then `john connect whatsapp`.",
+        connect_pt=f"Corre {WHATSAPP_COMMAND}, depois `john connect whatsapp`.",
     ),
     SourceKind.TELEGRAM: _Subject(
         "Telegram",

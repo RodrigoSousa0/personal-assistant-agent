@@ -183,8 +183,7 @@ class Rig:
         )
 
 
-@pytest.fixture
-def rig(tmp_path: Path) -> Iterator[Rig]:
+def make_rig(tmp_path: Path, **tool_options: Any) -> Iterator[Rig]:
     w = start_world(build_world(tmp_path))
     w.clock.advance(WED - w.clock.now())
     entity = IdentityService(w.store, w.clock).create_entity(owner_chat(), "Synthetic Owner")
@@ -203,9 +202,23 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
         nl,
         calendar_problem=lambda: problem[0],
         calendar_provider=CALENDAR_PROVIDER,
+        **tool_options,
     )
     yield Rig(w, nl, tools, ChatSkills(w.store, w.clock), problem)
     w.store.close()
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Iterator[Rig]:
+    """Every skill off until a test turns it on: the older tests of this file are written for
+    that. The read skills' default (D4.16) has its own fixture, `default_rig`."""
+    yield from make_rig(tmp_path, default_read_skills=False)
+
+
+@pytest.fixture
+def default_rig(tmp_path: Path) -> Iterator[Rig]:
+    """The owner as `pa run` and `john` build it: nothing switched on by hand."""
+    yield from make_rig(tmp_path)
 
 
 # --- create ------------------------------------------------------------------------------------
@@ -717,11 +730,12 @@ async def test_an_agenda_day_that_cannot_be_told_is_asked(rig: Rig) -> None:
 
 async def test_the_agenda_of_an_empty_day_says_so(rig: Rig) -> None:
     rig.on("agenda-lookup")
+    put_event(rig.w, "evt_f", "Far away", "2026-12-15T10:00:00+01:00", "2026-12-15T11:00:00+01:00")
     result, _ = await rig.say(
-        Model(tool_request("agenda-lookup"), json.dumps(dict(day_text=None, ambiguous=False))),
-        "what is on my calendar",
+        Model(tool_request("agenda-lookup"), json.dumps(dict(day_text="Friday", ambiguous=False))),
+        "what is on my calendar on Friday",
     )
-    assert result is not None and "Nothing in your calendar on 2026-10-28" in result.send_text
+    assert result is not None and "Nothing in your calendar on 2026-10-30" in result.send_text
 
 
 async def test_the_task_list_is_the_same_text_as_the_tasks_command(rig: Rig) -> None:
@@ -904,6 +918,7 @@ def after_a_repair(rig: Rig) -> Rig:
         nl,
         calendar_problem=lambda: None,
         calendar_provider=CALENDAR_PROVIDER,
+        default_read_skills=False,
     )
     return replace(rig, nl=nl, tools=tools)
 
@@ -1037,3 +1052,209 @@ async def test_the_task_list_reply_cites_each_listed_task_and_scrubs_with_the_so
     stored_reply(rig, result, "what are my tasks")
     assert erase_event_body(rig.w.store, rig.w.ctx, "evt_1") is True  # type: ignore[arg-type] # a plain id string in the test
     assert reply_texts(rig) == ["[erased]"]
+
+
+# --- D4.16: the read skills are on by default, and an agenda with no day reads a week -----------
+
+CALENDAR_MISSING = (
+    "Your Google Calendar isn't connected yet. Run `john onboard --flow advanced` to connect it."
+)
+
+
+def on_names(rig: Rig) -> set[str]:
+    return {entry.name for entry in rig.skills.entries(owner_chat()) if entry.on}
+
+
+def week_of_events(rig: Rig) -> None:
+    put_event(rig.w, "evt_d", "Dentist", "2026-10-30T15:00:00+01:00", "2026-10-30T16:00:00+01:00")
+    put_event(rig.w, "evt_r", "Retro", "2026-11-04T20:00:00+01:00", "2026-11-04T21:00:00+01:00")
+    put_event(rig.w, "evt_o", "Offsite", "2026-11-05T09:00:00+01:00", "2026-11-05T10:00:00+01:00")
+
+
+def agenda_model(day_text: str | None = None) -> Model:
+    return Model(
+        tool_request("agenda-lookup"), json.dumps(dict(day_text=day_text, ambiguous=False))
+    )
+
+
+def test_the_read_skills_are_on_for_the_owner_with_no_command_and_the_effect_skills_are_not(
+    default_rig: Rig,
+) -> None:
+    assert on_names(default_rig) == set()
+
+    cues = default_rig.tools.active_cues(owner_chat())
+
+    assert on_names(default_rig) == {"agenda-lookup", "task-list"}
+    assert "meetings" in cues  # the agenda tool's own words now make a message worth a look
+    # Anything that changes the calendar, or writes a task, stays the owner's own switch.
+    assert not on_names(default_rig) & {
+        "calendar-create-event",
+        "calendar-move-event",
+        "flight-search",
+    }
+    assert default_rig.skills.registry.learning_policy(owner_chat()) is None  # no policy needed
+
+
+def test_only_tools_that_change_nothing_are_ever_defaulted_on() -> None:
+    from pa.skills.chat import DEFAULT_ON
+
+    assert DEFAULT_ON == ("agenda-lookup", "task-list")
+    for name in DEFAULT_ON:
+        assert not CHAT_TOOLS[name].effect and CHAT_TOOLS[name].capability is None
+
+
+def test_the_defaults_are_switched_on_once_and_leave_one_audit_row_each(default_rig: Rig) -> None:
+    for _ in range(3):
+        default_rig.tools.active_cues(owner_chat())
+
+    audited = [r.name for r in default_rig.skills.registry.audit(owner_chat())]
+    assert sorted(audited) == ["agenda-lookup", "task-list"]
+
+
+def test_a_read_skill_the_owner_turned_off_stays_off_after_a_restart(default_rig: Rig) -> None:
+    default_rig.tools.active_cues(owner_chat())
+    assert default_rig.skills.disable(owner_chat(), "agenda-lookup") is True
+
+    restarted = ChatTools(
+        default_rig.w.store,
+        default_rig.w.clock,
+        default_rig.nl,
+        calendar_provider=CALENDAR_PROVIDER,
+    )
+    restarted.active_cues(owner_chat())
+
+    assert on_names(default_rig) == {"task-list"}
+
+
+def test_a_paused_skill_policy_leaves_the_defaults_off_and_raises_nothing(
+    default_rig: Rig,
+) -> None:
+    from pa.skills.registry import LearningMode
+
+    default_rig.skills.registry.set_learning_policy(
+        owner_chat(), LearningMode.PAUSED, auto_activate_non_effect=False
+    )
+
+    default_rig.tools.active_cues(owner_chat())
+
+    assert on_names(default_rig) == set()
+
+
+def test_a_context_that_is_not_an_owner_channel_switches_nothing_on(default_rig: Rig) -> None:
+    worker = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+
+    default_rig.tools.active_cues(worker)
+
+    assert on_names(default_rig) == set()
+
+
+async def test_a_meeting_question_reaches_the_agenda_tool_with_nothing_switched_on_by_hand(
+    default_rig: Rig,
+) -> None:
+    week_of_events(default_rig)
+
+    result, _ = await default_rig.say(agenda_model(), "show my meetings")
+
+    assert result is not None and result.plan["outcome"] == "agenda"
+
+
+async def test_an_agenda_with_no_day_lists_the_next_seven_days_with_their_dates(rig: Rig) -> None:
+    rig.on("agenda-lookup")
+    week_of_events(rig)
+
+    result, _ = await rig.say(agenda_model(), "what is on my calendar")
+
+    assert result is not None and result.plan["outcome"] == "agenda"
+    assert result.send_text.splitlines()[0] == "Your calendar for the next 7 days:"
+    assert "2026-10-30 15:00-16:00 Dentist" in result.send_text
+    assert "2026-11-04 20:00-21:00 Retro" in result.send_text  # the evening of the seventh day
+    assert "Offsite" not in result.send_text  # the next morning is outside
+    assert rig.actions() == []
+    assert set(result.cited) == {"event:evt_cal_owner_a_evt_d_1", "event:evt_cal_owner_a_evt_r_1"}
+    assert "Dentist" not in result.log_text  # the stored copy keeps no title
+
+
+async def test_a_named_day_still_lists_only_that_day(rig: Rig) -> None:
+    rig.on("agenda-lookup")
+    week_of_events(rig)
+
+    result, _ = await rig.say(agenda_model("Friday"), "show my agenda for Friday")
+
+    assert result is not None
+    assert result.send_text.splitlines()[0] == "Your calendar on 2026-10-30:"
+    assert "15:00-16:00 Dentist" in result.send_text and "Retro" not in result.send_text
+
+
+async def test_an_empty_week_says_it_checked_the_next_seven_days(rig: Rig) -> None:
+    rig.on("agenda-lookup")
+    put_event(rig.w, "evt_f", "Far away", "2026-12-15T10:00:00+01:00", "2026-12-15T11:00:00+01:00")
+
+    result, _ = await rig.say(agenda_model(), "what is on my calendar")
+
+    assert result is not None and result.plan["outcome"] == "agenda_empty"
+    assert result.send_text == "Nothing in your calendar for the next 7 days."
+
+
+async def test_an_empty_week_is_said_in_portuguese_to_a_portuguese_message(rig: Rig) -> None:
+    rig.on("agenda-lookup")
+    put_event(rig.w, "evt_f", "Far away", "2026-12-15T10:00:00+01:00", "2026-12-15T11:00:00+01:00")
+
+    result, _ = await rig.say(agenda_model(), "tenho reuniões marcadas?")
+
+    assert result is not None
+    assert result.send_text == "Não tens nada no calendário para os próximos 7 dias."
+
+
+async def test_the_agenda_tool_says_the_calendar_is_not_connected_instead_of_nothing_on(
+    rig: Rig,
+) -> None:
+    rig.on("agenda-lookup")
+    rig.tools = ChatTools(  # a calendar of another provider is no Google Calendar here
+        rig.w.store,
+        rig.w.clock,
+        rig.nl,
+        calendar_provider="google_calendar",
+        default_read_skills=False,
+    )
+
+    result, _ = await rig.say(agenda_model(), "what is on my calendar")
+
+    assert result is not None and result.plan["outcome"] == "source_missing"
+    assert result.send_text == CALENDAR_MISSING
+
+
+async def test_the_agenda_tool_says_a_paused_calendar_is_paused(rig: Rig) -> None:
+    from pa.core.models import ConnectionState
+
+    rig.on("agenda-lookup")
+    rig.w.store.connections.set_connection_state(
+        rig.w.ctx, CALENDAR_CONN, ConnectionState.PAUSED, WED
+    )
+
+    result, _ = await rig.say(agenda_model("Friday"), "show my agenda for Friday")
+
+    assert result is not None and result.plan["outcome"] == "source_missing"
+    assert f"/resume {CALENDAR_CONN}" in result.send_text
+
+
+async def test_the_agenda_tool_says_a_calendar_that_has_not_synced_has_not_synced(
+    rig: Rig,
+) -> None:
+    rig.on("agenda-lookup")  # the world's calendar is connected and nothing has been stored yet
+
+    result, _ = await rig.say(agenda_model(), "what is on my calendar")
+
+    assert result is not None and result.plan["outcome"] == "source_missing"
+    assert "hasn't synced yet" in result.send_text
+
+
+def test_no_production_site_turns_the_read_defaults_off() -> None:
+    """`pa run` (Telegram) and `john` build `ChatTools` with its defaults, so both offer the same
+    read skills; only the class itself names the switch."""
+    root = Path(__file__).resolve().parents[2] / "src" / "pa"
+    users = {
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if "default_read_skills" in path.read_text(encoding="utf-8")
+    }
+    assert users == {"channel/chat_tools.py"}

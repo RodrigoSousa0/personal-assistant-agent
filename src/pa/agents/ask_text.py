@@ -301,7 +301,8 @@ _POSSESSIVE = re.compile(
     r"\b(?:my|mine|our|ours|minha|minhas|meu|meus|nosso|nossa|nossos|nossas)\b"
 )
 _STRONG_OWNER = re.compile(
-    r"\b(?:whatsapp|telegram|gmail|inbox|mentioned|replied|tasks?|todo|to do|deadlines?|"
+    r"\b(?:whatsapp|telegram|gmail|inbox|mentioned|replied|tasks?|todo|to do|deadlines?|whats on|"
+    r"what s on|"
     r"overdue|tarefas?|prazos?|disse|escreveu|enviou|mencionou|respondeu)\b"
     r"|\bdid \w+ (?:e ?mail(?:ed)?|wrote|write|messaged?|texted|called|said|say|told|tell|"
     r"sent|send|replied|reply|mentioned|mention)\b"

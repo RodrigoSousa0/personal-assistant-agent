@@ -34,6 +34,7 @@ from pydantic_ai.models import Model
 
 from pa.actions.calendar_events import calendar_create_payload, check_window
 from pa.actions.proposals import ActionService
+from pa.agents.ask_sources import SourceKind, SourceStatusReader, notice
 from pa.agents.ask_text import clean_text, detect_language
 from pa.agents.chat_slots import (
     CHAT_SKILL_FAMILY,
@@ -63,7 +64,7 @@ from pa.core.models import ConnectionState, EpisodeBudget, SkillVersion, Trusted
 from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
-from pa.memory.agenda import AgendaReader
+from pa.memory.agenda import AgendaReader, default_agenda_window
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.conversation import Exchange, Turn
 from pa.memory.temporal_resolve import (
@@ -73,7 +74,7 @@ from pa.memory.temporal_resolve import (
     due_window,
     resolve_time,
 )
-from pa.skills.chat import load_builtin_skills, shipped_content_hash
+from pa.skills.chat import ChatSkills, load_builtin_skills, shipped_content_hash
 from pa.skills.context import SkillContext
 from pa.skills.registry import SkillRegistry
 
@@ -143,6 +144,15 @@ _TEXT: dict[str, tuple[str, str]] = {
         "Não tens nada no calendário em {day}.",
     ),
     "agenda_head": ("Your calendar on {day}:", "O teu calendário em {day}:"),
+    # No day named: the next seven days, each line with its own date (D4.16).
+    "agenda_empty_week": (
+        "Nothing in your calendar for the next 7 days.",
+        "Não tens nada no calendário para os próximos 7 dias.",
+    ),
+    "agenda_head_week": (
+        "Your calendar for the next 7 days:",
+        "O teu calendário para os próximos 7 dias:",
+    ),
     "agenda_more": ("+{n} more", "+{n} mais"),
     "all_day": ("all day", "dia inteiro"),
     "flight_where": (
@@ -286,6 +296,7 @@ class ChatTools:
         calendar_problem: Callable[[], str | None] | None = None,
         calendar_id: str = PRIMARY_CALENDAR,
         calendar_provider: str = CALENDAR_PROVIDER,
+        default_read_skills: bool = True,
     ) -> None:
         self._calendar_provider = calendar_provider
         self._shipped = {skill.name: skill for skill in load_builtin_skills()}
@@ -298,12 +309,32 @@ class ChatTools:
         self._episodes = EpisodeRepository(store.db)
         self._actions = ActionService(store)
         self._agenda = AgendaReader(store.db)
+        self._status = SourceStatusReader(store, calendar_providers=(calendar_provider,))
+        # The read skills (agenda, task list) are on for the owner from the start (D4.16). A test
+        # that wants every skill off until it switches one on passes False.
+        self._skills = ChatSkills(store, clock, self._registry)
+        self._default_read_skills = default_read_skills
+        self._defaulted: set[str] = set()
 
     # --- offer ---------------------------------------------------------------------------
 
+    def _ensure_defaults(self, ctx: TrustedContext) -> None:
+        """Once per owner and process, switch on the read skills the owner has never decided
+        about (`ChatSkills.enable_defaults`). A context that is not an owner channel, or a store
+        that refuses, leaves them as they are and is tried again with the next message."""
+        if not self._default_read_skills or ctx.owner_id in self._defaulted:
+            return
+        try:
+            self._skills.enable_defaults(ctx)
+        except PaError:
+            return
+        self._defaulted.add(ctx.owner_id)
+
     def active_cues(self, ctx: TrustedContext) -> frozenset[str]:
-        """The words of the owner's active chat skills, for the word gate. Reads only: a message
-        that no skill can take pins nothing and costs no call."""
+        """The words of the owner's active chat skills, for the word gate. A message that no skill
+        can take pins nothing and costs no call. The first call for an owner also switches on the
+        read skills they have not decided about."""
+        self._ensure_defaults(ctx)
         found: set[str] = set()
         for version in self._registry.active(ctx):
             tool = CHAT_TOOLS.get(version.manifest.name)
@@ -326,6 +357,7 @@ class ChatTools:
     def offer(self, ctx: TrustedContext, turn: Turn) -> ChatOffer | None:
         """The active chat skills for this message, or None when the owner has none on (then
         nothing is pinned and the classifier sees no catalog)."""
+        self._ensure_defaults(ctx)
         if not any(self._is_shipped(ctx, v) for v in self._registry.active(ctx)):
             return None
         key = f"chat:{self._nl.control_connection}:{turn.provider_message_id or turn.seq}"
@@ -560,9 +592,8 @@ class ChatTools:
         sent_at = ensure_utc(turn.created_at)
         anchor = _anchor(sent_at)
         day_text = checked_phrase(slots.day_text, turn.text, 80)
-        if day_text is None:
-            day = sent_at.astimezone(_BRUSSELS).date()
-        else:
+        day = None
+        if day_text is not None:
             resolved = resolve_time(day_text, anchor)
             if (
                 not resolved.resolved
@@ -573,15 +604,28 @@ class ChatTools:
             ):
                 return NlReply(_t("agenda_day", language), "clarify_agenda_day")
             day = resolved.start_day
-        report = self._agenda.events(
-            ctx, local_day_start(day), local_day_start(day + timedelta(days=1))
-        )
-        events = [e for e in report.events if e.status != "cancelled"]
-        label = day.isoformat()
+        report = self._status.report(ctx, SourceKind.CALENDAR)
+        if not report.ready:
+            # Not connected, paused or not synced yet: say so and how to fix it. "Nothing in your
+            # calendar" would claim a look that never happened.
+            text = notice(report, language) or ""
+            return NlReply(text, "source_missing")
+        if day is None:
+            # No day named: now to the end of the seventh day after today, as `ask` reads it.
+            start, end = default_agenda_window(sent_at)
+        else:
+            start, end = local_day_start(day), local_day_start(day + timedelta(days=1))
+        events = [e for e in self._agenda.events(ctx, start, end).events if e.status != "cancelled"]
         if not events:
-            return NlReply(_t("agenda_empty", language, day=label), "agenda_empty")
-        lines = [_t("agenda_head", language, day=label)]
-        kept = [lines[0]]  # the conversation log keeps the same lines without the titles
+            if day is None:
+                return NlReply(_t("agenda_empty_week", language), "agenda_empty")
+            return NlReply(_t("agenda_empty", language, day=day.isoformat()), "agenda_empty")
+        if day is None:
+            head = _t("agenda_head_week", language)
+        else:
+            head = _t("agenda_head", language, day=day.isoformat())
+        lines = [head]
+        kept = [head]  # the conversation log keeps the same lines without the titles
         shown = events[:MAX_AGENDA_LINES]
         for event in shown:
             when = (
@@ -589,6 +633,8 @@ class ChatTools:
                 if event.all_day
                 else f"{_hhmm(event.start)}-{_hhmm(event.end)}"
             )
+            if day is None:  # a week spans days, so each line says which
+                when = f"{event.start.astimezone(_BRUSSELS).date().isoformat()} {when}"
             title = "" if self._nl.minimal else f" {clean_line(event.title, 60)}"
             lines.append(f"{when}{title}")
             kept.append(when)

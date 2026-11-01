@@ -57,6 +57,10 @@ from pa.skills.registry import LearningMode, SkillRegistry, issue_owner_consent
 from pa.skills.skillmd import ParsedSkill, SkillFormatError, body_problems, parse_skill_md
 
 SUITE_ID = "builtin-chat"
+# The read tools: they answer from the owner's own data and change nothing, so they are on from
+# the start (D4.16) and the owner can still switch each off. A tool that writes a task or changes
+# the calendar is never in this list; `enable_defaults` checks that again before it acts.
+DEFAULT_ON = ("agenda-lookup", "task-list")
 # The slot prompt carries the whole body, so a built-in body stays small enough to fit it.
 MAX_BUILTIN_BODY_BYTES = 4_096
 _ADDRESS = re.compile(r"\S+@\S+\.\S+|\b[a-z][a-z0-9+.-]*://", re.IGNORECASE)
@@ -346,6 +350,31 @@ class ChatSkills:
         )
         return True
 
+    def enable_defaults(self, ctx: TrustedContext) -> tuple[str, ...]:
+        """Switch the read-only skills on for an owner who has never decided about them, through
+        the same shipped-skill path as `/skills enable` (which needs no development learning
+        policy). Returns the names switched on now.
+
+        A skill is touched only once: any activation record for it, on or off, means the owner or
+        an earlier run already decided, so one the owner turned off stays off. A skill with an
+        effect is never defaulted, and a paused or frozen policy, a name taken by another skill or
+        a failed check leaves a skill off without an error: this is a convenience, not a gate."""
+        require_owner_channel(ctx)
+        decided = {receipt.name for receipt in self.registry.audit(ctx)}
+        switched: list[str] = []
+        for name in DEFAULT_ON:
+            skill = self._builtin.get(name)
+            if skill is None or skill.tool.effect or skill.tool.capability is not None:
+                continue
+            if name in decided or self.registry.active_version(ctx, name) is not None:
+                continue
+            try:
+                if self.enable(ctx, name):
+                    switched.append(name)
+            except PaError:
+                continue
+        return tuple(switched)
+
     def disable(self, ctx: TrustedContext, name: str) -> bool:
         """Switch `name` off. True when it was on."""
         require_owner_channel(ctx)
@@ -429,6 +458,7 @@ def format_catalog_line(name: str, summary: str) -> str:
 
 
 __all__ = [
+    "DEFAULT_ON",
     "MAX_BUILTIN_BODY_BYTES",
     "SUITE_ID",
     "BuiltinSkill",
