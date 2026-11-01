@@ -14,6 +14,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.evaluation.harness import abstaining_runner, check_case_sources, run_matrix
 from pa.evaluation.manifest import FrozenManifest, freeze, load_manifest_file
 from pa.evaluation.runner import add_run_arguments, run_from_arguments
+from pa.evaluation.sut_freeze import add_sut_commands
 
 # The gold store, the verifiers and the report are imported inside the commands that score. The
 # `run` command executes the assistant and must never have them in its process (plan 15.1).
@@ -126,6 +127,7 @@ def _build_parser(*, scoring: bool) -> argparse.ArgumentParser:
     )
     add_run_arguments(run)
     run.set_defaults(handler=run_from_arguments)
+    add_sut_commands(commands)  # freeze-sut: imports no gold, so `run` may carry it
     if not scoring:
         return parser
     check = commands.add_parser("validate", help="validate a manifest folder")

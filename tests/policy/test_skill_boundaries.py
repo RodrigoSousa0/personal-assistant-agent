@@ -118,6 +118,7 @@ def test_only_the_registry_writes_the_catalog_tables() -> None:
         "skill_activation_audit",
         "chat_skills",
         "chat_skill_history",
+        "chat_skill_derivations",
     )
     for path in NEW_MODULES:
         if path.name == "registry.py":
@@ -146,7 +147,7 @@ def test_the_model_writes_chat_skills_through_the_registry_api_and_nowhere_else(
     """AD-30 5.1: a text-only skill is the one thing in the skill system a model may write, and
     only through `SkillRegistry.write_chat_skill` / `remove_chat_skill`. No other module holds the
     SQL that changes the chat-scope tables, so there is no second door."""
-    for table in ("chat_skills", "chat_skill_history"):
+    for table in ("chat_skills", "chat_skill_history", "chat_skill_derivations"):
         assert sources_writing(table) == {"skills/registry.py"}, table
 
 

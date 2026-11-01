@@ -16,14 +16,15 @@ import base64
 import hashlib
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol
 
 from pa.actions.policy import POLICY_REVISION, spec_for
+from pa.core.canonical import payload_hash
 from pa.core.clock import OWNER_TIMEZONE, ensure_utc, to_owner_local
 from pa.core.ids import OwnerId
-from pa.core.models import ActionPayload, CapabilityId
+from pa.core.models import ActionPayload, CapabilityId, EvidenceRef
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 
@@ -322,17 +323,39 @@ class EventReader(Protocol):
         ...
 
 
+_PREPARED_SEAL = object()
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedDelete:
     """A delete payload and the one fact `propose` needs about it.
 
-    `has_other_attendees` is what to pass to `ActionService.propose`. It is True when the live
-    read showed guests, and also when the read failed or could not tell: a delete that cannot see
-    its guests asks first (fail closed). `read_live` says which of the two it was."""
+    `has_other_attendees` is True when the live read showed guests, and also when the read failed
+    or could not tell: a delete that cannot see its guests asks first (fail closed). `read_live`
+    says which of the two it was. `evidence` is the calendar source event the title and time
+    were read from, when the caller has it, so that erasing that event erases the pending action.
+
+    Like `TrustedContext` it is not a Pydantic model and its constructor refuses anything but
+    `prepare_calendar_delete`, which is the only place that attempts the live read. `ActionService`
+    accepts an owner-chat delete only with one of these, so a payload built without the read can
+    never become a direct delete."""
 
     payload: ActionPayload
     has_other_attendees: bool
     read_live: bool
+    evidence: tuple[EvidenceRef, ...] = ()
+    _seal: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._seal is not _PREPARED_SEAL:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "PreparedDelete must come from prepare_calendar_delete",
+            )
+
+    def matches(self, payload: ActionPayload) -> bool:
+        """Whether `payload` is exactly the one this read prepared."""
+        return payload_hash(payload) == payload_hash(self.payload)
 
 
 def prepare_calendar_delete(
@@ -344,14 +367,16 @@ def prepare_calendar_delete(
     known_etag: str,
     known_title: str,
     known_start: datetime,
+    evidence: tuple[EvidenceRef, ...] = (),
 ) -> PreparedDelete:
     """Build a delete payload from the event as the calendar holds it now (`events.get`).
 
     The `known_*` values are what the turn already read (the agenda); the live read refreshes the
     ETag, title and start and reports the guests, so the delete is aimed at the event as it is
-    this moment. If the read raises, the known values are used and the delete is marked as having
-    guests, so it asks the owner first. If the event is no longer there, nothing is built
-    (`stale_revision`): there is nothing to delete."""
+    this moment. `evidence` is the calendar source event the caller read the event from, if it
+    has one (an erasure of that event then reaches the action). If the read raises, the known
+    values are used and the delete is marked as having guests, so it asks the owner first. If the
+    event is no longer there, nothing is built (`stale_revision`): there is nothing to delete."""
     if not is_event_id(event_key):
         raise PaError(ErrorCategory.INVALID_INPUT, "the event key is not a usable event id")
     try:
@@ -368,6 +393,8 @@ def prepare_calendar_delete(
             ),
             has_other_attendees=True,
             read_live=False,
+            evidence=evidence,
+            _seal=_PREPARED_SEAL,
         )
     if live is None:
         raise PaError(ErrorCategory.STALE_REVISION, "the event is no longer on the calendar")
@@ -382,4 +409,6 @@ def prepare_calendar_delete(
         ),
         has_other_attendees=live.other_attendees is not False,
         read_live=True,
+        evidence=evidence,
+        _seal=_PREPARED_SEAL,
     )

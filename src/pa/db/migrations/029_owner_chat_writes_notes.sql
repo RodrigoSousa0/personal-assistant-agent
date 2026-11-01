@@ -34,12 +34,14 @@
 -- 3. `owner_notes`, `owner_note_history`, `owner_note_derivations`: what the chat agent may write
 --    to its own memory. A note is one statement. Every change is a history row. A note lists the
 --    sources it was derived from (`event:<id>`); when one of them is erased or retracted the note
---    is deleted and its history loses the text (the audit row stays), as for every other
---    derivative.
+--    is deleted and the text of every history row of that note goes, including the rows of a note
+--    that was already forgotten or evicted (the derivation rows outlive the note for exactly that
+--    reason: nothing cascades).
 --
--- 4. `chat_skills`, `chat_skill_history`: the `chat` skill scope, text only, no capability. They
---    live apart from `skill_versions`, `skill_pointers` and `skill_catalog_heads` on purpose, so
---    nothing a model writes can reach intake selection, an episode pin or the procedure catalog.
+-- 4. `chat_skills`, `chat_skill_history`, `chat_skill_derivations`: the `chat` skill scope, text
+--    only, no capability, with the same erasure rule. They live apart from `skill_versions`,
+--    `skill_pointers` and `skill_catalog_heads` on purpose, so nothing a model writes can reach
+--    intake selection, an episode pin or the procedure catalog.
 
 CREATE TABLE keep_approval_decisions AS SELECT rowid AS keep_rowid, * FROM approval_decisions;
 CREATE TABLE keep_dispatch_attempts AS SELECT rowid AS keep_rowid, * FROM dispatch_attempts;
@@ -322,18 +324,23 @@ CREATE TABLE owner_note_history (
 CREATE INDEX owner_note_history_note ON owner_note_history (owner_id, note_id, seq);
 
 -- `source_ref` is `event:<event_id>`, the spelling conversation turns already use for what a
--- reply cited. Erasing or retracting that event deletes the note (and the row, by cascade).
+-- reply cited. There is deliberately NO foreign key to `owner_notes` and nothing cascades: a note
+-- that is forgotten or evicted leaves its derivation rows behind, because its history rows still
+-- hold its text and erasure finds that history only through these rows. The service deletes a
+-- note's derivations when the last history row of a note that no longer exists is pruned.
 CREATE TABLE owner_note_derivations (
     owner_id   TEXT NOT NULL,
     note_id    TEXT NOT NULL,
     source_ref TEXT NOT NULL CHECK (length(source_ref) BETWEEN 7 AND 300),
-    PRIMARY KEY (owner_id, note_id, source_ref),
-    FOREIGN KEY (owner_id, note_id) REFERENCES owner_notes (owner_id, note_id) ON DELETE CASCADE
+    PRIMARY KEY (owner_id, note_id, source_ref)
 );
 CREATE INDEX owner_note_derivations_ref ON owner_note_derivations (owner_id, source_ref);
 
--- Erase by identity (the event the note names), never by text. The history keeps an audit row
--- without text so the owner can still see that something was removed and why.
+-- Erase by identity (the event the note names), never by text. For every note ever derived from
+-- the source, live or already forgotten or evicted: the text is blanked in every history row, a
+-- live note is deleted (with an audit row without text), and then the derivation rows of those
+-- notes go. The history rows stay without text so the owner can still see that something was
+-- removed and why.
 CREATE TRIGGER erase_owner_notes_on_event_erasure AFTER UPDATE OF retention ON source_events
 WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased'
 BEGIN
@@ -354,6 +361,10 @@ BEGIN
     WHERE owner_id = NEW.owner_id AND note_id IN (
         SELECT note_id FROM owner_note_derivations
         WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    DELETE FROM owner_note_derivations
+    WHERE owner_id = NEW.owner_id AND note_id IN (
+        SELECT d.note_id FROM owner_note_derivations AS d
+        WHERE d.owner_id = NEW.owner_id AND d.source_ref = 'event:' || NEW.event_id);
 END;
 
 CREATE TRIGGER erase_owner_notes_on_retraction AFTER INSERT ON source_retractions
@@ -375,6 +386,10 @@ BEGIN
     WHERE owner_id = NEW.owner_id AND note_id IN (
         SELECT note_id FROM owner_note_derivations
         WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    DELETE FROM owner_note_derivations
+    WHERE owner_id = NEW.owner_id AND note_id IN (
+        SELECT d.note_id FROM owner_note_derivations AS d
+        WHERE d.owner_id = NEW.owner_id AND d.source_ref = 'event:' || NEW.event_id);
 END;
 
 -- A reply that cited a note (`note:<id>` in its cited list) goes with the note, by the same rule
@@ -403,27 +418,35 @@ END;
 -- --- 4. chat skills -----------------------------------------------------------------------------
 
 -- The `chat` scope: one SKILL.md per name, text only. There is no capability column because
--- there is nothing to grant; the service refuses a file that declares one.
+-- there is nothing to grant; the service refuses a file that declares one. `skill_id` is a random
+-- identity of one skill's life (a removed name that is written again is a new skill), which is
+-- what the derivations and the history follow. `written_in_tainted_turn` records that
+-- third-party text entered the turn that wrote the current text, so a turn that loads the skill
+-- can treat it as tainted.
 CREATE TABLE chat_skills (
     owner_id     TEXT NOT NULL REFERENCES owners (owner_id),
     name         TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 48 AND name = lower(name)
                                       AND instr(name, ' ') = 0),
+    skill_id     TEXT NOT NULL CHECK (skill_id <> ''),
     description  TEXT NOT NULL CHECK (length(description) BETWEEN 1 AND 200
                                       AND instr(description, char(10)) = 0),
     body         TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) BETWEEN 1 AND 4096),
     version      INTEGER NOT NULL CHECK (version >= 1),
     content_hash TEXT NOT NULL CHECK (content_hash GLOB 'sha256:*'),
     turn_id      TEXT NOT NULL CHECK (length(turn_id) BETWEEN 1 AND 128),
+    written_in_tainted_turn INTEGER NOT NULL CHECK (written_in_tainted_turn IN (0, 1)),
     created_at   TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.??????Z'),
     updated_at   TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.??????Z'),
-    PRIMARY KEY (owner_id, name)
+    PRIMARY KEY (owner_id, name),
+    UNIQUE (owner_id, skill_id)
 );
 
 CREATE TABLE chat_skill_history (
     seq          INTEGER PRIMARY KEY AUTOINCREMENT,
     owner_id     TEXT NOT NULL REFERENCES owners (owner_id),
+    skill_id     TEXT NOT NULL,
     name         TEXT NOT NULL,
-    op           TEXT NOT NULL CHECK (op IN ('create', 'update', 'remove')),
+    op           TEXT NOT NULL CHECK (op IN ('create', 'update', 'remove', 'erase')),
     version      INTEGER NOT NULL CHECK (version >= 1),
     before_hash  TEXT CHECK (before_hash GLOB 'sha256:*'),
     after_hash   TEXT CHECK (after_hash GLOB 'sha256:*'),
@@ -435,3 +458,65 @@ CREATE TABLE chat_skill_history (
     turn_id      TEXT NOT NULL CHECK (length(turn_id) BETWEEN 1 AND 128)
 );
 CREATE INDEX chat_skill_history_name ON chat_skill_history (owner_id, name, seq);
+CREATE INDEX chat_skill_history_skill ON chat_skill_history (owner_id, skill_id, seq);
+
+-- Same rule as for notes: no foreign key, nothing cascades; a removed skill keeps its derivation
+-- rows while its history still holds text.
+CREATE TABLE chat_skill_derivations (
+    owner_id   TEXT NOT NULL,
+    skill_id   TEXT NOT NULL,
+    source_ref TEXT NOT NULL CHECK (length(source_ref) BETWEEN 7 AND 300),
+    PRIMARY KEY (owner_id, skill_id, source_ref)
+);
+CREATE INDEX chat_skill_derivations_ref ON chat_skill_derivations (owner_id, source_ref);
+
+CREATE TRIGGER erase_chat_skills_on_event_erasure AFTER UPDATE OF retention ON source_events
+WHEN NEW.retention = 'erased' AND OLD.retention <> 'erased'
+BEGIN
+    UPDATE chat_skill_history
+    SET before_description = NULL, before_body = NULL, after_description = NULL, after_body = NULL
+    WHERE owner_id = NEW.owner_id AND skill_id IN (
+        SELECT skill_id FROM chat_skill_derivations
+        WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    INSERT INTO chat_skill_history (owner_id, skill_id, name, op, version, at, turn_id)
+    SELECT k.owner_id, k.skill_id, k.name, 'erase', k.version,
+        strftime('%Y-%m-%dT%H:%M:%S', 'now') || substr(strftime('%f', 'now'), 3) || '000Z',
+        k.turn_id
+    FROM chat_skills AS k
+    WHERE k.owner_id = NEW.owner_id AND k.skill_id IN (
+        SELECT skill_id FROM chat_skill_derivations
+        WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    DELETE FROM chat_skills
+    WHERE owner_id = NEW.owner_id AND skill_id IN (
+        SELECT skill_id FROM chat_skill_derivations
+        WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    DELETE FROM chat_skill_derivations
+    WHERE owner_id = NEW.owner_id AND skill_id IN (
+        SELECT d.skill_id FROM chat_skill_derivations AS d
+        WHERE d.owner_id = NEW.owner_id AND d.source_ref = 'event:' || NEW.event_id);
+END;
+
+CREATE TRIGGER erase_chat_skills_on_retraction AFTER INSERT ON source_retractions
+BEGIN
+    UPDATE chat_skill_history
+    SET before_description = NULL, before_body = NULL, after_description = NULL, after_body = NULL
+    WHERE owner_id = NEW.owner_id AND skill_id IN (
+        SELECT skill_id FROM chat_skill_derivations
+        WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    INSERT INTO chat_skill_history (owner_id, skill_id, name, op, version, at, turn_id)
+    SELECT k.owner_id, k.skill_id, k.name, 'erase', k.version,
+        strftime('%Y-%m-%dT%H:%M:%S', 'now') || substr(strftime('%f', 'now'), 3) || '000Z',
+        k.turn_id
+    FROM chat_skills AS k
+    WHERE k.owner_id = NEW.owner_id AND k.skill_id IN (
+        SELECT skill_id FROM chat_skill_derivations
+        WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    DELETE FROM chat_skills
+    WHERE owner_id = NEW.owner_id AND skill_id IN (
+        SELECT skill_id FROM chat_skill_derivations
+        WHERE owner_id = NEW.owner_id AND source_ref = 'event:' || NEW.event_id);
+    DELETE FROM chat_skill_derivations
+    WHERE owner_id = NEW.owner_id AND skill_id IN (
+        SELECT d.skill_id FROM chat_skill_derivations AS d
+        WHERE d.owner_id = NEW.owner_id AND d.source_ref = 'event:' || NEW.event_id);
+END;

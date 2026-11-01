@@ -16,6 +16,7 @@ from typing import Any
 
 from pa.actions.adapters import FakeCalendar, FakeOwnerChannel
 from pa.actions.approvals import ApprovalService
+from pa.actions.calendar_events import PreparedDelete
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
@@ -138,8 +139,9 @@ class TargetedActionService(ActionService):
         now: datetime,
         target_connection_id: ConnectionId | _DefaultTarget | None = DEFAULT_TARGET,
         origin: ProposalOrigin | None = None,
-        tainted: bool = False,
-        has_other_attendees: bool = False,
+        tainted: bool | None = None,
+        has_other_attendees: bool | None = None,
+        prepared_delete: PreparedDelete | None = None,
         turn_id: str | None = None,
         task_ref: str | None = None,
     ) -> ProposedAction:
@@ -157,6 +159,7 @@ class TargetedActionService(ActionService):
             origin=origin,
             tainted=tainted,
             has_other_attendees=has_other_attendees,
+            prepared_delete=prepared_delete,
             turn_id=turn_id,
             task_ref=task_ref,
         )

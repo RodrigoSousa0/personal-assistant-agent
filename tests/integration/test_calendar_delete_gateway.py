@@ -21,6 +21,7 @@ from pa.actions.adapters import AdapterAck, CalendarEvent, FakeCalendar, KnownNo
 from pa.actions.calendar_events import (
     EventReader,
     PreparedDelete,
+    calendar_delete_payload,
     prepare_calendar_delete,
     render_delete_preview,
     render_delete_receipt,
@@ -85,7 +86,7 @@ def propose_delete(w: World, prep: PreparedDelete, *, tainted: bool = False, tur
         origin=ProposalOrigin.OWNER_CHAT,
         turn_id=turn,
         tainted=tainted,
-        has_other_attendees=prep.has_other_attendees,
+        prepared_delete=prep,
     )
 
 
@@ -269,20 +270,17 @@ def test_a_lost_answer_after_the_delete_is_unknown_and_never_retried(w: World) -
         with pytest.raises(PaError):
             attempt(CHAT, action_id, w.calendar, w.clock.now())
     assert w.calendar.deletes == 1 and action_state(w.store, action_id) == "unknown"
-    # The same request again is the same action: nothing new is proposed or sent.
-    again = propose_delete(w, prepared_after_loss(w))
-    assert again.linked is True and again.proposal.action_id == action_id
-
-
-def prepared_after_loss(w: World) -> PreparedDelete:
-    """The replayed turn rebuilds the payload it had; the event is gone now, so it reuses it."""
-    return PreparedDelete(
-        payload=ActionPayload.model_validate_json(
-            rows(w.store, "SELECT payload_json FROM actions")[0]["payload_json"]
-        ),
-        has_other_attendees=False,
-        read_live=True,
-    )
+    # The same message processed again finds the event gone: there is nothing to delete, and
+    # nothing new is proposed or sent.
+    with pytest.raises(PaError) as caught:
+        prepared(w)
+    assert caught.value.category is ErrorCategory.STALE_REVISION
+    assert count(w.store, "actions") == 1 and w.calendar.deletes == 1
+    # The fake behaves like the live writer: a delete leaves no provider record to confirm from.
+    assert w.calendar.lookup(action_id) == ()
+    with pytest.raises(PaError):  # and the settled delete kept no title or time to reconcile with
+        w.outbox.reconcile(CHAT, action_id, w.calendar, w.clock.now())
+    assert action_state(w.store, action_id) == "unknown"
 
 
 def test_a_timeout_before_an_answer_is_unknown_too(w: World) -> None:
@@ -448,8 +446,9 @@ def test_a_lost_answer_from_google_is_unknown_sent_once_and_reconcile_finds_no_r
     assert [r.method for r in server.requests if r.method == "DELETE"] == ["DELETE"]
     assert KEY not in server.events  # the provider acted, the answer was lost
     before = len(server.requests)
-    again = w.outbox.reconcile(CHAT, proposed.proposal.action_id, writer, w.clock.now())
-    assert again.outcome is DispatchOutcome.UNKNOWN  # a missing event does not say who removed it
+    assert writer.lookup(proposed.proposal.action_id) == ()  # no record: who removed it is unknown
+    with pytest.raises(PaError):  # reconcile has neither a record nor the erased content
+        w.outbox.reconcile(CHAT, proposed.proposal.action_id, writer, w.clock.now())
     assert action_state(w.store, proposed.proposal.action_id) == "unknown"
     assert "DELETE" not in [r.method for r in server.requests[before:]]  # nothing sent again
 
@@ -499,3 +498,183 @@ def test_the_live_writer_refuses_another_calendar_and_a_malformed_delete(w: Worl
         writer.execute(forged, "act_x")
     body = json.dumps(good.arguments)
     assert "attendees" not in body and "url" not in body
+
+
+# --- the fix round ----------------------------------------------------------------------------
+
+
+def test_a_delete_without_the_live_read_can_never_become_direct(w: World) -> None:
+    prep = prepared(w)
+    key = f"delete:{KEY}"
+    common: dict[str, Any] = {
+        "intent_key": key,
+        "now": w.clock.now(),
+        "origin": ProposalOrigin.OWNER_CHAT,
+        "turn_id": "turn_1",
+        "tainted": False,
+    }
+    claims: tuple[dict[str, Any], ...] = ({}, {"has_other_attendees": False})
+    for extra in claims:  # a raw payload, with and without a convenient claim
+        with pytest.raises(PaError) as caught:
+            w.actions.propose(CHAT, prep.payload, **common, **extra)
+        assert caught.value.category is ErrorCategory.INVALID_INPUT
+        assert "live read" in caught.value.failure.message
+    other = calendar_delete_payload(
+        OWNER, calendar_id=CALENDAR, event_key=KEY, etag="etag-other", title="Dentist", start=START
+    )
+    with pytest.raises(PaError):  # a read of a different payload does not vouch for this one
+        w.actions.propose(CHAT, other, **common, prepared_delete=prep)
+    assert count(w.store, "actions") == 0
+
+
+def test_a_prepared_delete_cannot_be_made_by_hand(w: World) -> None:
+    prep = prepared(w)
+    with pytest.raises(PaError) as caught:
+        PreparedDelete(prep.payload, False, True)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    with pytest.raises(PaError):
+        PreparedDelete(prep.payload, False, True, _seal=object())
+
+
+def test_a_callers_claim_of_guests_can_only_make_a_delete_stricter(w: World) -> None:
+    prep = prepared(w)  # the live read showed no guests
+    proposed = w.actions.propose(
+        CHAT,
+        prep.payload,
+        intent_key="delete:strict",
+        now=w.clock.now(),
+        origin=ProposalOrigin.OWNER_CHAT,
+        turn_id="turn_1",
+        tainted=False,
+        has_other_attendees=True,
+        prepared_delete=prep,
+    )
+    assert proposed.proposal.approval_mode is ApprovalMode.CONFIRM_TOKEN
+
+
+def test_an_owner_chat_delete_must_state_the_taint_too(w: World) -> None:
+    prep = prepared(w)
+    with pytest.raises(PaError) as caught:
+        w.actions.propose(
+            CHAT,
+            prep.payload,
+            intent_key="delete:x",
+            now=w.clock.now(),
+            origin=ProposalOrigin.OWNER_CHAT,
+            turn_id="turn_1",
+            prepared_delete=prep,
+        )
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+
+
+def stored_text(w: World, needle: str) -> bool:
+    with w.store.db.reader() as conn:
+        return any(
+            needle in " ".join(str(v) for v in tuple(row))
+            for row in conn.execute("SELECT * FROM actions")
+        )
+
+
+def test_a_settled_delete_keeps_no_title_and_no_time_in_the_action_log(w: World) -> None:
+    for outcome in ("confirmed", "unknown", "known_not_sent"):
+        world_event = f"evt_{outcome}"
+        w.calendar.add_event(world_event, START, END, etag="etag-9", summary=f"Secret {outcome}")
+        prep = prepare_calendar_delete(
+            OWNER,
+            w.calendar,
+            calendar_id=CALENDAR,
+            event_key=world_event,
+            known_etag="e",
+            known_title="x",
+            known_start=START,
+        )
+        proposed = w.actions.propose(
+            CHAT,
+            prep.payload,
+            intent_key=f"delete:{world_event}",
+            now=w.clock.now(),
+            origin=ProposalOrigin.OWNER_CHAT,
+            turn_id=f"turn_{outcome}",
+            tainted=False,
+            prepared_delete=prep,
+        )
+        assert stored_text(w, f"Secret {outcome}")  # while it is pending, it is stored
+        if outcome == "unknown":
+            w.calendar.crash_after_accept_next()
+        if outcome == "known_not_sent":
+            w.calendar.change_externally(world_event, START, END)
+        w.outbox.dispatch(CHAT, proposed.proposal.action_id, w.calendar, w.clock.now())
+        row = rows(
+            w.store,
+            "SELECT payload_json, preview, redacted FROM actions WHERE action_id = ?",
+            proposed.proposal.action_id,
+        )[0]
+        assert (row["payload_json"], row["preview"], row["redacted"]) == (None, None, 1), outcome
+        assert not stored_text(w, f"Secret {outcome}")
+        assert render_delete_receipt(prep.payload).startswith(f"Deleted: Secret {outcome}")
+
+
+def test_erasing_the_calendar_event_the_delete_was_read_from_erases_the_pending_action(
+    w: World,
+) -> None:
+    from tests.integration.d6_support import _evidence  # pyright: ignore[reportPrivateUsage]
+
+    w.calendar.add_event(KEY, START, END, etag="etag-9", summary="Dentist", other_attendees=True)
+    ref = _evidence(1)
+    prep = prepare_calendar_delete(
+        OWNER,
+        w.calendar,
+        calendar_id=CALENDAR,
+        event_key=KEY,
+        known_etag="e",
+        known_title="Dentist",
+        known_start=START,
+        evidence=(ref,),
+    )
+    proposed = propose_delete(w, prep)
+    assert proposed.proposal.evidence == (ref,)
+    assert proposed.state is ActionState.AWAITING_APPROVAL
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE source_events SET retention = 'erased' WHERE event_id = 'evt_1'")
+    row = rows(
+        w.store,
+        "SELECT state, payload_json, preview FROM actions WHERE action_id = ?",
+        proposed.proposal.action_id,
+    )[0]
+    assert (row["state"], row["payload_json"], row["preview"]) == ("cancelled", None, None)
+
+
+def test_an_evidence_that_is_gone_refuses_the_delete(w: World) -> None:
+    from tests.integration.d6_support import _evidence  # pyright: ignore[reportPrivateUsage]
+
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE source_events SET retention = 'erased' WHERE event_id = 'evt_1'")
+    prep = prepare_calendar_delete(
+        OWNER,
+        w.calendar,
+        calendar_id=CALENDAR,
+        event_key=KEY,
+        known_etag="e",
+        known_title="Dentist",
+        known_start=START,
+        evidence=(_evidence(1),),
+    )
+    with pytest.raises(PaError) as caught:
+        propose_delete(w, prep)
+    assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+def test_asking_again_after_an_unknown_delete_gets_the_unknown_reply_not_ambiguous(
+    w: World,
+) -> None:
+    first = propose_delete(w, prepared(w), turn="turn_1")
+    w.calendar.timeout_next()  # no answer, nothing removed: the event is still there
+    assert (
+        w.outbox.dispatch(CHAT, first.proposal.action_id, w.calendar, w.clock.now()).outcome
+        is DispatchOutcome.UNKNOWN
+    )
+    with pytest.raises(PaError) as caught:
+        propose_delete(w, prepared(w), turn="turn_2")
+    assert caught.value.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH
+    assert "check Google Calendar" in caught.value.failure.message
+    assert w.calendar.deletes == 0

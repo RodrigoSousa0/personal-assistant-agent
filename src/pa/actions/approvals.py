@@ -31,7 +31,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from pa.actions.policy import APPROVAL_LIFETIME, CONFIRMATION_LIFETIME
+from pa.actions.policy import APPROVAL_LIFETIME, CONFIRMATION_LIFETIME, DECLINE_COOLDOWN
 from pa.actions.proposals import (
     StoredAction,
     load_action,
@@ -290,8 +290,9 @@ class ApprovalService:
     def decline_confirmation(
         self, ctx: TrustedContext, token_id: str, now: datetime
     ) -> ApprovalReceipt:
-        """The owner pressed No: spend the token and deny the action, which is remembered like
-        any refusal (H-11) so the same exact change is not asked again."""
+        """The owner pressed No: spend the token and deny the action. The refusal is remembered
+        (H-11) for `DECLINE_COOLDOWN` only, so the same exact change is not put again at once but
+        the owner can still ask for it a few minutes later."""
         with self._store.writer.transaction() as conn:
             outcome = self._answer_in(conn, ctx, token_id, now, approve=False)
         if isinstance(outcome, PaError):
@@ -369,6 +370,7 @@ class ApprovalService:
                     received_at=now,
                 ),
                 now,
+                until=now + DECLINE_COOLDOWN,
             )
         _insert_decision_row(
             conn,
@@ -410,7 +412,11 @@ class ApprovalService:
 
     @staticmethod
     def _deny(
-        conn: sqlite3.Connection, action: StoredAction, decision: ApprovalDecision, now: datetime
+        conn: sqlite3.Connection,
+        action: StoredAction,
+        decision: ApprovalDecision,
+        now: datetime,
+        until: datetime | None = None,
     ) -> ApprovalReceipt:
         _insert_decision(conn, action, decision)
         set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.DENIED, now)
@@ -419,15 +425,17 @@ class ApprovalService:
         # differently and is a new proposal.
         conn.execute(
             "INSERT INTO rejection_controls (owner_id, logical_effect_key, payload_hash,"
-            " action_id, rejected_at, until) VALUES (?, ?, ?, ?, ?, NULL)"
+            " action_id, rejected_at, until) VALUES (?, ?, ?, ?, ?, ?)"
             " ON CONFLICT (owner_id, logical_effect_key, payload_hash) DO UPDATE SET"
-            " action_id = excluded.action_id, rejected_at = excluded.rejected_at, until = NULL",
+            " action_id = excluded.action_id, rejected_at = excluded.rejected_at,"
+            " until = excluded.until",
             (
                 action.owner_id,
                 action.logical_effect_key,
                 action.payload_hash,
                 action.action_id,
                 to_text(now),
+                None if until is None else to_text(until),
             ),
         )
         return ApprovalReceipt(

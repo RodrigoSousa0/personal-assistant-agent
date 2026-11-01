@@ -132,6 +132,7 @@ def test_it_is_the_next_migration_after_028_and_a_fresh_database_gets_it(tmp_pat
         "owner_note_derivations",
         "chat_skills",
         "chat_skill_history",
+        "chat_skill_derivations",
     } <= names
 
 
@@ -361,3 +362,57 @@ def test_the_real_migrate_applies_029_to_a_populated_028_database(
 def test_the_029_file_is_the_one_after_028() -> None:
     names = sorted(p.name for p in MIGRATIONS_DIR.glob("*.sql"))
     assert names[27].startswith("028_") and names[28].startswith("029_")
+
+
+def test_a_derivation_row_is_not_tied_to_its_note_so_nothing_cascades_it_away(
+    at_028: sqlite3.Connection,
+) -> None:
+    """B1: erasure finds the history of a forgotten or evicted note through its derivation rows,
+    so deleting the note row must leave them (no foreign key, no cascade)."""
+    _migrate_029(at_028)
+    for table in ("owner_note_derivations", "chat_skill_derivations"):
+        assert list(at_028.execute(f"PRAGMA foreign_key_list({table})")) == [], table
+    at_028.execute("INSERT INTO owners VALUES (?, ?)", (OWNER, STAMP))
+    at_028.execute(
+        "INSERT INTO owner_notes (owner_id, note_id, kind, text, source, turn_id, created_at,"
+        " updated_at, last_used_at) VALUES (?, 'note_1', 'note', 'x', 'owner_stated', 't', ?, ?,"
+        " ?)",
+        (OWNER, STAMP, STAMP, STAMP),
+    )
+    at_028.execute(
+        "INSERT INTO owner_note_derivations VALUES (?, 'note_1', 'event:evt_1')", (OWNER,)
+    )
+    at_028.execute("DELETE FROM owner_notes WHERE note_id = 'note_1'")
+    assert at_028.execute("SELECT COUNT(*) FROM owner_note_derivations").fetchone()[0] == 1
+    assert at_028.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_the_erasure_triggers_scrub_history_by_note_identity_in_sql(
+    at_028: sqlite3.Connection,
+) -> None:
+    """The scrub is in the database, not only in the service: raw rows are enough."""
+    _seed(at_028)
+    _migrate_029(at_028)
+    at_028.execute(
+        "INSERT INTO connections VALUES ('conn_n', ?, 'fixture', 'principal', 'active', 1, ?, ?)",
+        (OWNER, STAMP, STAMP),
+    )
+    at_028.execute(
+        "INSERT INTO source_events (event_id, owner_id, connection_id, connection_generation,"
+        " provider_id, revision, revision_authority, event_kind, provider_principal, resource_id,"
+        " anchor_json, observed_at, content_hash, retention) VALUES ('evt_n', ?, 'conn_n', 1,"
+        " 'm', '1', 'provider_ordered', 'message', 'p', 'r', '{}', ?, ?, 'retained')",
+        (OWNER, STAMP, HASH),
+    )
+    at_028.execute(
+        "INSERT INTO owner_note_derivations VALUES (?, 'note_gone', 'event:evt_n')", (OWNER,)
+    )
+    at_028.execute(
+        "INSERT INTO owner_note_history (owner_id, note_id, op, kind, before_text, after_text, at,"
+        " turn_id) VALUES (?, 'note_gone', 'forget', 'note', 'Secretword', NULL, ?, 't')",
+        (OWNER, STAMP),
+    )
+    at_028.execute("UPDATE source_events SET retention = 'erased' WHERE event_id = 'evt_n'")
+    row = at_028.execute("SELECT before_text, after_text FROM owner_note_history").fetchone()
+    assert (row["before_text"], row["after_text"]) == (None, None)
+    assert at_028.execute("SELECT COUNT(*) FROM owner_note_derivations").fetchone()[0] == 0

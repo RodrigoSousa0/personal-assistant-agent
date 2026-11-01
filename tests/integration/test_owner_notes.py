@@ -287,7 +287,12 @@ def test_update_replaces_the_text_adds_sources_and_records_before_and_after(
     cw.clock.advance(timedelta(hours=1))
     newer = source_of(cw, "actually the aisle")
     change = notes.update(
-        cw.ctx, entry.note_id, text="Prefers an aisle seat", turn_id="turn_9", derived_from=(newer,)
+        cw.ctx,
+        entry.note_id,
+        text="Prefers an aisle seat",
+        turn_id="turn_9",
+        source=MODEL,
+        derived_from=(newer,),
     )
     assert change.note.text == "Prefers an aisle seat"
     assert change.note.created_at == entry.created_at and change.note.updated_at > entry.updated_at
@@ -299,7 +304,15 @@ def test_update_replaces_the_text_adds_sources_and_records_before_and_after(
         "Prefers an aisle seat",
         "turn_9",
     )
-    assert notes.update(cw.ctx, entry.note_id, text="Prefers an aisle seat", turn_id="t").unchanged
+    again = notes.update(
+        cw.ctx,
+        entry.note_id,
+        text="Prefers an aisle seat",
+        turn_id="t",
+        source=MODEL,
+        derived_from=(newer,),
+    )
+    assert again.unchanged
 
 
 def test_an_update_that_grows_an_entry_evicts_others_but_never_itself(
@@ -307,7 +320,14 @@ def test_an_update_that_grows_an_entry_evicts_others_but_never_itself(
 ) -> None:
     kept = [save_model(notes, cw, statement(i)).note for i in range(8)]
     cw.clock.advance(timedelta(minutes=1))
-    change = notes.update(cw.ctx, kept[7].note_id, text="w" * 300, turn_id="t")
+    change = notes.update(
+        cw.ctx,
+        kept[7].note_id,
+        text="w" * 300,
+        turn_id="t",
+        source=MODEL,
+        derived_from=(source_of(cw, "grow it"),),
+    )
     assert kept[7].note_id in {n.note_id for n in notes.list(cw.ctx)}
     assert kept[7].note_id not in {e.note_id for e in change.evicted}
     assert total(notes, cw, NoteKind.NOTE) <= 2_200
@@ -319,9 +339,9 @@ def test_update_and_forget_refuse_an_unknown_or_foreign_entry(
     entry = save_model(notes, cw, "Mine").note
     stranger = owner_ctx(OTHER_OWNER)
     for call in (
-        lambda: notes.update(cw.ctx, "note_missing", text="x", turn_id="t"),
+        lambda: notes.update(cw.ctx, "note_missing", text="x", turn_id="t", source=STATED),
         lambda: notes.forget(cw.ctx, "note_missing", turn_id="t"),
-        lambda: notes.update(stranger, entry.note_id, text="x", turn_id="t"),
+        lambda: notes.update(stranger, entry.note_id, text="x", turn_id="t", source=STATED),
         lambda: notes.forget(stranger, entry.note_id, turn_id="t"),
     ):
         with pytest.raises(PaError) as caught:
@@ -336,7 +356,9 @@ def test_forget_removes_the_entry_and_its_sources_and_keeps_the_history(
     entry = save_model(notes, cw, "Allergic to peanuts").note
     gone = notes.forget(cw.ctx, entry.note_id, turn_id="turn_5")
     assert gone.note_id == entry.note_id and notes.list(cw.ctx) == ()
-    assert notes.sources_of(cw.ctx, entry.note_id) == ()
+    # The derivation rows outlive the note: its history still holds its text, and erasure of
+    # the source finds that history through them (see the erasure tests below).
+    assert len(notes.sources_of(cw.ctx, entry.note_id)) == 1
     ops = [(h.op, h.before_text, h.after_text) for h in notes.history(cw.ctx, entry.note_id)]
     assert ops == [("save", None, "Allergic to peanuts"), ("forget", "Allergic to peanuts", None)]
 
@@ -345,7 +367,7 @@ def test_every_call_that_changes_something_writes_one_history_row(
     cw: ChatWorld, notes: OwnerNotes
 ) -> None:
     entry = save_model(notes, cw, "one").note
-    notes.update(cw.ctx, entry.note_id, text="two", turn_id="t")
+    notes.update(cw.ctx, entry.note_id, text="two", turn_id="t", source=STATED)
     notes.touch(cw.ctx, [entry.note_id])
     notes.list(cw.ctx)
     notes.forget(cw.ctx, entry.note_id, turn_id="t")
@@ -375,7 +397,7 @@ def test_erasing_the_source_message_deletes_the_note_and_scrubs_its_history(
         turn_id="t",
         derived_from=(ref,),
     ).note
-    notes.update(cw.ctx, entry.note_id, text="Strictly vegetarian", turn_id="t2")
+    notes.update(cw.ctx, entry.note_id, text="Strictly vegetarian", turn_id="t2", source=STATED)
     keep = notes.save(
         cw.ctx, kind=NoteKind.NOTE, text="Owner wrote this", source=STATED, turn_id="t"
     ).note
@@ -525,13 +547,14 @@ def test_render_drops_whole_entries_when_the_budget_is_short_and_says_how_many(
 
 
 def test_a_budget_too_small_for_even_the_coverage_line_gives_nothing() -> None:
-    rendered = render_entries(["a"], ["b"], 5)
+    rendered = render_entries([("a", STATED)], [("b", STATED)], 5)
     assert rendered.text == "" and (rendered.shown_profile, rendered.shown_notes) == (0, 0)
     assert (rendered.total_profile, rendered.total_notes) == (1, 1)
 
 
 def test_an_entry_that_does_not_fit_stops_its_list_so_a_shorter_one_cannot_jump_the_queue() -> None:
-    rendered = render_entries([], ["short one", "x" * 200, "tiny"], 120)
+    entries = [(text, STATED) for text in ("short one", "x" * 200, "tiny")]
+    rendered = render_entries([], entries, 120)
     assert rendered.shown_notes == 1
     assert "tiny" not in rendered.text and "x" * 200 not in rendered.text
 
@@ -607,16 +630,233 @@ def test_a_note_erased_with_its_source_takes_the_reply_that_cited_it(
     assert text == "[erased]"
 
 
-def test_a_reference_of_a_kind_this_code_does_not_know_never_erases_a_reply(
-    cw: ChatWorld,
-) -> None:
-    assert cw.log.live_cited(cw.ctx, ("widget:123", "future-kind:abc", "no-colon")) is True
-    # A kind it does know and cannot find still ends the reply.
-    assert cw.log.live_cited(cw.ctx, ("widget:123", "note:note_missing")) is False
+def test_a_reference_of_a_kind_this_code_does_not_know_fails_closed(cw: ChatWorld) -> None:
+    """A kind `live_cited` cannot check is not live (the old meaning), and no writer may store
+    one, so only a row written by other code can ever reach that branch."""
+    assert cw.log.live_cited(cw.ctx, ("widget:123",)) is False
+    assert cw.log.live_cited(cw.ctx, ("no-colon",)) is False
     turn = cw.say("Anything?")
-    cw.log.record_reply(cw.ctx, turn, "A reply.", cited=("widget:123",))
+    for bad in ("widget:123", "no-colon", "Event:evt_1", ":x"):
+        with pytest.raises(PaError) as caught:
+            cw.log.record_reply(cw.ctx, turn, "A reply.", cited=(bad,))
+        assert caught.value.category is ErrorCategory.INVALID_INPUT, bad
+    assert count_replies(cw) == 0
+    ok = cw.log.record_reply(
+        cw.ctx,
+        turn,
+        "A reply.",
+        cited=("event:evt_x", "obligation:o", "fact:f", "note:n", "reference:host.example/page"),
+    )
+    assert ok is not None and count_replies(cw) == 1
+
+
+def count_replies(cw: ChatWorld) -> int:
     with cw.store.db.reader() as conn:
-        text = conn.execute(
-            "SELECT text FROM conversation_turns WHERE role = 'assistant'"
-        ).fetchone()["text"]
-    assert text == "A reply."
+        return conn.execute(
+            "SELECT COUNT(*) FROM conversation_turns WHERE role = 'assistant'"
+        ).fetchone()[0]
+
+
+def test_the_exchange_writer_refuses_an_unknown_kind_too(cw: ChatWorld) -> None:
+    import inspect
+
+    from pa.memory.conversation import CITED_KINDS
+
+    assert {"event", "obligation", "fact", "note", "reference"} == CITED_KINDS
+    writers = [
+        name
+        for name, member in inspect.getmembers(type(cw.log), inspect.isfunction)
+        if "cited" in inspect.signature(member).parameters
+    ]
+    assert "record_reply" in writers and len(writers) >= 2  # every writer shares the check
+    for name in writers:
+        source = inspect.getsource(getattr(type(cw.log), name))
+        assert "check_cited(" in source, name
+
+
+# --- fix round: B1, S3, S4 and bounded history ------------------------------------------------
+
+
+def history_blob(cw: ChatWorld) -> str:
+    with cw.store.db.reader() as conn:
+        return " ".join(
+            str(tuple(r)) for r in conn.execute("SELECT * FROM owner_note_history")
+        ).lower()
+
+
+def derivation_rows(cw: ChatWorld) -> int:
+    with cw.store.db.reader() as conn:
+        return conn.execute("SELECT COUNT(*) FROM owner_note_derivations").fetchone()[0]
+
+
+def test_forgetting_a_note_and_then_erasing_its_source_leaves_no_text_in_the_history(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    ref = source_of(cw, "I take warfarin")
+    entry = notes.save(
+        cw.ctx, kind=NoteKind.PROFILE, text="Takes warfarin", source=MODEL, turn_id="t",
+        derived_from=(ref,),
+    ).note  # fmt: skip
+    notes.update(
+        cw.ctx, entry.note_id, text="Takes warfarin daily", turn_id="t2", source=MODEL,
+        derived_from=(ref,),
+    )  # fmt: skip
+    notes.forget(cw.ctx, entry.note_id, turn_id="t3")  # the owner took it back first
+    assert "warfarin" in history_blob(cw)  # the forget row holds the text for now
+    assert notes.list(cw.ctx) == () and derivation_rows(cw) == 1  # and the source link survived
+
+    erase(cw, ref)
+
+    assert "warfarin" not in history_blob(cw)
+    assert [h.op for h in notes.history(cw.ctx, entry.note_id)] == ["save", "update", "forget"]
+    assert all(h.before_text is None and h.after_text is None for h in notes.history(cw.ctx))
+    assert derivation_rows(cw) == 0
+
+
+def test_an_evicted_note_loses_its_history_text_when_its_source_is_erased(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    ref = source_of(cw, "my pin code is the secret")
+    victim = notes.save(
+        cw.ctx, kind=NoteKind.NOTE, text="Secretword " + "v" * 250, source=MODEL, turn_id="t",
+        derived_from=(ref,),
+    ).note  # fmt: skip
+    for i in range(1, 9):  # fills the list; the oldest model entry (the victim) is evicted
+        cw.clock.advance(timedelta(seconds=1))
+        save_model(notes, cw, statement(i))
+    assert victim.note_id not in {n.note_id for n in notes.list(cw.ctx)}
+    assert "secretword" in history_blob(cw)  # the evict row still holds it
+
+    erase(cw, ref)
+
+    assert "secretword" not in history_blob(cw)
+    assert [h.op for h in notes.history(cw.ctx, victim.note_id)] == ["save", "evict"]
+    assert notes.history(cw.ctx, victim.note_id)[-1].before_text is None
+
+
+def test_retracting_the_source_of_a_forgotten_note_scrubs_it_too(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    ref, by = source_of(cw, "old news"), source_of(cw, "the delete")
+    entry = notes.save(
+        cw.ctx, kind=NoteKind.NOTE, text="Quietword fact", source=MODEL, turn_id="t",
+        derived_from=(ref,),
+    ).note  # fmt: skip
+    notes.forget(cw.ctx, entry.note_id, turn_id="t2")
+    with cw.store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO source_retractions (owner_id, event_id, retracted_by_event_id,"
+            " retracted_at) VALUES (?, ?, ?, ?)",
+            (cw.ctx.owner_id, ref.removeprefix("event:"), by.removeprefix("event:"),
+             to_text(cw.clock.now())),
+        )  # fmt: skip
+    assert "quietword" not in history_blob(cw) and derivation_rows(cw) == 0
+
+
+def test_erasing_one_of_two_sources_scrubs_the_forgotten_note_and_both_derivation_rows(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    first, second = source_of(cw, "one"), source_of(cw, "two")
+    entry = notes.save(
+        cw.ctx, kind=NoteKind.NOTE, text="Twinword fact", source=MODEL, turn_id="t",
+        derived_from=(first, second),
+    ).note  # fmt: skip
+    notes.forget(cw.ctx, entry.note_id, turn_id="t2")
+    erase(cw, second)
+    assert "twinword" not in history_blob(cw) and derivation_rows(cw) == 0
+
+
+def test_a_note_still_alive_keeps_its_derivations_when_another_note_is_pruned(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    keep = save_model(notes, cw, "Stays alive").note
+    gone = save_model(notes, cw, "Goes away").note
+    notes.forget(cw.ctx, gone.note_id, turn_id="t")
+    assert len(notes.sources_of(cw.ctx, keep.note_id)) == 1
+    assert len(notes.sources_of(cw.ctx, gone.note_id)) == 1
+
+
+def test_history_is_bounded_per_note_and_the_oldest_text_goes(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    from pa.memory.notes import HISTORY_PER_NOTE
+
+    entry = notes.save(
+        cw.ctx, kind=NoteKind.NOTE, text="version 0 first", source=STATED, turn_id="t"
+    ).note
+    for i in range(1, HISTORY_PER_NOTE + 6):
+        notes.update(cw.ctx, entry.note_id, text=f"version {i}", turn_id="t", source=STATED)
+    rows_ = notes.history(cw.ctx, entry.note_id)
+    assert len(rows_) == HISTORY_PER_NOTE
+    assert rows_[-1].after_text == f"version {HISTORY_PER_NOTE + 5}"
+    assert "version 0 first" not in history_blob(cw)
+
+
+def test_history_is_bounded_per_owner_and_orphan_derivations_go_with_it(
+    cw: ChatWorld, notes: OwnerNotes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pa.memory.notes as notes_module
+
+    monkeypatch.setattr(notes_module, "HISTORY_PER_OWNER", 5)
+    first = save_model(notes, cw, "Forgotten early").note
+    notes.forget(cw.ctx, first.note_id, turn_id="t")
+    assert len(notes.sources_of(cw.ctx, first.note_id)) == 1
+    for i in range(6):  # churn pushes the early rows out
+        entry = notes.save(
+            cw.ctx, kind=NoteKind.NOTE, text=f"churn {i}", source=STATED, turn_id="t"
+        ).note
+        notes.forget(cw.ctx, entry.note_id, turn_id="t")
+    assert len(notes.history(cw.ctx)) == 5
+    assert notes.history(cw.ctx, first.note_id) == ()
+    assert notes.sources_of(cw.ctx, first.note_id) == ()  # nothing left to scrub: row gone too
+
+
+def test_a_model_update_demotes_an_owner_stated_note_and_needs_its_source(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    stated = notes.save(
+        cw.ctx, kind=NoteKind.NOTE, text="Owner wrote this", source=STATED, turn_id="t"
+    ).note
+    with pytest.raises(PaError) as caught:  # a model edit with no message behind it
+        notes.update(cw.ctx, stated.note_id, text="Model wrote this", turn_id="t2", source=MODEL)
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert notes.list(cw.ctx)[0].text == "Owner wrote this"
+
+    notes.update(
+        cw.ctx, stated.note_id, text="Model wrote this", turn_id="t2", source=MODEL,
+        derived_from=(source_of(cw, "change it"),),
+    )  # fmt: skip
+    demoted = notes.list(cw.ctx)[0]
+    assert demoted.source is MODEL and demoted.text == "Model wrote this"
+
+    for i in range(1, 12):  # the demoted entry is now evictable like any model entry
+        cw.clock.advance(timedelta(seconds=1))
+        save_model(notes, cw, statement(i))
+    assert stated.note_id not in {n.note_id for n in notes.list(cw.ctx)}
+
+
+def test_an_owner_update_promotes_a_note_so_eviction_spares_it(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    entry = save_model(notes, cw, "Model wrote this").note
+    notes.update(cw.ctx, entry.note_id, text="Owner confirmed this", turn_id="t2", source=STATED)
+    assert notes.list(cw.ctx)[0].source is STATED
+    for i in range(1, 12):
+        cw.clock.advance(timedelta(seconds=1))
+        save_model(notes, cw, statement(i))
+    assert entry.note_id in {n.note_id for n in notes.list(cw.ctx)}
+
+
+def test_render_says_whether_any_shown_entry_was_written_by_the_model(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    notes.save(cw.ctx, kind=NoteKind.PROFILE, text="Owner stated", source=STATED, turn_id="t")
+    clean = notes.render_notes(cw.ctx, 2_000)
+    assert clean.has_model_written is False and clean.complete
+    cw.clock.advance(timedelta(seconds=5))
+    save_model(notes, cw, "Model wrote this")
+    tainted = notes.render_notes(cw.ctx, 2_000)
+    assert tainted.has_model_written is True
+    # An entry that is not shown does not taint the turn that did not show it.
+    only_the_profile = notes.render_notes(cw.ctx, 60)
+    assert only_the_profile.shown_notes == 0 and only_the_profile.has_model_written is False

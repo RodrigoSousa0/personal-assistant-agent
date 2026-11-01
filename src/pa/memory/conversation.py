@@ -55,6 +55,20 @@ MAX_RELATED = 8
 MAX_UNANSWERED = 50
 MAX_CITED = 32
 MAX_CITED_CHARS = 200
+# The kinds of source a reply may cite: exactly the ones `live_cited` can check. A reply that cited
+# anything else could never be shown to still exist, so it is refused when it is written.
+CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference"})
+
+
+def check_cited(cited: tuple[str, ...]) -> None:
+    """Refuse a reply's reference list that is too long, has an empty or oversized reference, or
+    names a kind of source `live_cited` cannot check (fail closed, on the write side)."""
+    if len(cited) > MAX_CITED or any(not c or len(c) > MAX_CITED_CHARS for c in cited):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites too many or invalid sources")
+    if any(c.partition(":")[0] not in CITED_KINDS for c in cited):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites a kind of source it cannot track")
+
+
 CHAT_PROVIDER_PREFIX = f"{OWNER_COMMAND_PROVIDER_PREFIX}chat:"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Words that match nearly every past message add noise, not relevance (English and Portuguese).
@@ -214,8 +228,7 @@ class ConversationLog:
         its turn and raises, because a reply to a stored message is not this method's to add."""
         if not reply.strip() or "\x00" in reply:
             raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
-        if len(cited) > MAX_CITED or any(not c or len(c) > MAX_CITED_CHARS for c in cited):
-            raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites too many or invalid sources")
+        check_cited(cited)
         event, at = self._owner_event(
             ctx,
             connection_id=connection_id,
@@ -392,8 +405,7 @@ class ConversationLog:
         can drop it later."""
         if not text.strip() or "\x00" in text:
             raise PaError(ErrorCategory.INVALID_INPUT, "a reply has text")
-        if len(cited) > MAX_CITED or any(not c or len(c) > MAX_CITED_CHARS for c in cited):
-            raise PaError(ErrorCategory.INVALID_INPUT, "a reply cites too many or invalid sources")
+        check_cited(cited)
         with self._store.writer.transaction() as conn:
             cursor = conn.execute(
                 "INSERT OR IGNORE INTO conversation_turns (owner_id, session_id, role, text,"
@@ -581,8 +593,9 @@ class ConversationLog:
     def live_cited(self, ctx: TrustedContext, refs: tuple[str, ...]) -> bool:
         """True while everything a reply was built from still exists. A reply that cited an
         erased or retracted source, or a note that was forgotten or erased, is not replayed to the
-        model. A reference of a kind this code does not know is not evidence of erasure: it counts
-        as live, so a newer writer's reference never wipes a reply on an older reader."""
+        model. Fails closed: a reference of a kind this code does not know cannot be shown to
+        exist, so the reply is not replayed. The writers refuse such a kind (`check_cited`), so
+        only a row written by other code can reach that branch."""
         with self._store.db.reader() as conn:
             for ref in refs:
                 kind, _, ident = ref.partition(":")
@@ -629,7 +642,7 @@ class ConversationLog:
                         (ctx.owner_id, ident, to_text(self._clock.now())),
                     ).fetchone()
                 else:
-                    ok = (1,)
+                    ok = None
                 if ok is None:
                     return False
         return True

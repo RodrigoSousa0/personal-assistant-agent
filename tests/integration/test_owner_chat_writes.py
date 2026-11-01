@@ -70,7 +70,11 @@ def payload(i: int = 0, title: str = "Dentist") -> ActionPayload:
     )
 
 
-def chat_propose(w: World, i: int = 0, *, turn: str = "turn_1", **flags: Any):
+def chat_propose(
+    w: World, i: int = 0, *, turn: str = "turn_1", tainted: bool = False, **flags: Any
+):
+    """An owner-chat create. The safety facts are never defaulted by the service, so the helper
+    states `tainted` explicitly, as the chat agent's tool code has to."""
     return w.actions.propose(
         CHAT,
         payload(i),
@@ -78,6 +82,7 @@ def chat_propose(w: World, i: int = 0, *, turn: str = "turn_1", **flags: Any):
         now=w.clock.now(),
         origin=ProposalOrigin.OWNER_CHAT,
         turn_id=turn,
+        tainted=tainted,
         **flags,
     )
 
@@ -129,6 +134,7 @@ def test_only_a_context_from_the_owners_own_channel_can_propose_as_the_owner(w: 
                 now=w.clock.now(),
                 origin=ProposalOrigin.OWNER_CHAT,
                 turn_id="turn_1",
+                tainted=False,
             )
         assert caught.value.category is ErrorCategory.PERMISSION_DENIED
     assert count(w.store, "actions") == 0
@@ -142,8 +148,10 @@ def test_an_owner_chat_write_must_name_its_turn(w: World) -> None:
             intent_key="chat:0",
             now=w.clock.now(),
             origin=ProposalOrigin.OWNER_CHAT,
+            tainted=False,
         )
     assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert "turn" in caught.value.failure.message
     assert count(w.store, "actions") == 0
 
 
@@ -551,3 +559,159 @@ def test_a_token_action_pushed_to_ready_without_an_approval_row_is_still_not_dis
         w.outbox.dispatch(CHAT, action_id, w.calendar, w.clock.now())
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
     nothing_dispatched(w)
+
+
+# --- the fix round: explicit safety facts, routes that must match, bounded refusals -------------
+
+
+def test_an_owner_chat_write_must_state_whether_the_turn_is_tainted(w: World) -> None:
+    """The unsafe answer is never the default: omitting `tainted` is refused, not read as False."""
+    with pytest.raises(PaError) as caught:
+        w.actions.propose(
+            CHAT,
+            payload(),
+            intent_key="chat:0",
+            now=w.clock.now(),
+            origin=ProposalOrigin.OWNER_CHAT,
+            turn_id="turn_1",
+        )
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert "third-party" in caught.value.failure.message
+    assert count(w.store, "actions") == 0
+    assert chat_propose(w, 0, tainted=False).state is ActionState.READY
+
+
+def test_an_owner_chat_move_must_state_whether_the_event_has_guests(w: World) -> None:
+    from tests.integration.d6_support import move_payload
+
+    def move(**flags: Any):
+        return w.actions.propose(
+            CHAT,
+            move_payload(w, pinned=False),
+            intent_key="move:evt",
+            now=w.clock.now(),
+            origin=ProposalOrigin.OWNER_CHAT,
+            turn_id="turn_1",
+            tainted=False,
+            **flags,
+        )
+
+    with pytest.raises(PaError) as caught:
+        move()
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    assert count(w.store, "actions") == 0
+    assert move(has_other_attendees=True).proposal.approval_mode is ApprovalMode.CONFIRM_TOKEN
+
+
+def test_an_owner_chat_move_with_no_guests_is_direct(w: World) -> None:
+    from tests.integration.d6_support import move_payload
+
+    proposed = w.actions.propose(
+        CHAT,
+        move_payload(w, pinned=False),
+        intent_key="move:evt",
+        now=w.clock.now(),
+        origin=ProposalOrigin.OWNER_CHAT,
+        turn_id="turn_1",
+        tainted=False,
+        has_other_attendees=False,
+    )
+    assert proposed.proposal.approval_mode is ApprovalMode.DIRECT
+
+
+def test_other_origins_need_none_of_the_safety_facts(w: World) -> None:
+    proposed = w.actions.propose(w.ctx, payload(), intent_key="chat:0", now=w.clock.now())
+    assert proposed.proposal.approval_mode is ApprovalMode.EXACT
+    assert (proposed.proposal.tainted, proposed.proposal.has_other_attendees) == (False, False)
+
+
+def test_the_same_change_on_another_route_is_ambiguous_and_never_linked(w: World) -> None:
+    worker = w.actions.propose(w.ctx, payload(0), intent_key="chat:0", now=w.clock.now())
+    with pytest.raises(PaError) as caught:  # the owner asks for what the worker already proposed
+        chat_propose(w, 0)
+    assert caught.value.category is ErrorCategory.AMBIGUOUS
+    assert "another route" in caught.value.failure.message
+    assert count(w.store, "actions") == 1 and worker.state is ActionState.AWAITING_APPROVAL
+
+    direct = chat_propose(w, 1)
+    with pytest.raises(PaError) as caught:  # and the other way round
+        w.actions.propose(w.ctx, payload(1), intent_key="chat:1", now=w.clock.now())
+    assert caught.value.category is ErrorCategory.AMBIGUOUS
+    with pytest.raises(PaError):  # a tainted request for what was asked untainted: another mode
+        chat_propose(w, 1, tainted=True, turn="turn_1")
+    assert chat_propose(w, 1).proposal.action_id == direct.proposal.action_id  # same route: linked
+    assert count(w.store, "actions") == 2
+
+
+def test_confirm_token_rows_count_toward_the_limits_in_every_state(w: World) -> None:
+    for i in range(OWNER_CHAT_WRITES_PER_TURN):
+        chat_propose(w, i, turn="turn_ask", tainted=True)
+    action_ids = [r["action_id"] for r in rows(w.store, "SELECT action_id FROM actions")]
+    token = w.approvals.issue_confirmation(CHAT, action_ids[0], w.clock.now())
+    w.approvals.decline_confirmation(CHAT, token, w.clock.now())  # denied
+    w.clock.advance(timedelta(minutes=11))  # the other two expire unanswered
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE actions SET state = 'expired' WHERE state = 'awaiting_approval'")
+    assert {r["state"] for r in rows(w.store, "SELECT state FROM actions")} == {"denied", "expired"}
+    with pytest.raises(PaError) as caught:  # declining and ignoring did not free the turn
+        chat_propose(w, 9, turn="turn_ask", tainted=True)
+    assert caught.value.category is ErrorCategory.RATE_LIMITED
+
+
+def test_asking_cannot_be_repeated_past_the_daily_limit_by_declining(w: World) -> None:
+    for i in range(OWNER_CHAT_WRITES_PER_DAY):
+        chat_propose(w, i, turn=f"turn_{i // OWNER_CHAT_WRITES_PER_TURN}", tainted=True)
+    with w.store.writer.transaction() as conn:
+        conn.execute("UPDATE actions SET state = 'denied' WHERE state = 'awaiting_approval'")
+    with pytest.raises(PaError) as caught:
+        chat_propose(w, 50, turn="turn_fresh", tainted=True)
+    assert caught.value.category is ErrorCategory.RATE_LIMITED
+    w.clock.advance(timedelta(hours=24, minutes=1))  # the window rolls
+    assert chat_propose(w, 50, turn="turn_fresh", tainted=True).state is (
+        ActionState.AWAITING_APPROVAL
+    )
+
+
+def test_a_declined_confirmation_silences_the_same_change_only_for_a_few_minutes(w: World) -> None:
+    action_id, token = tainted_action(w)
+    w.approvals.decline_confirmation(CHAT, token, w.clock.now())
+    control = rows(w.store, "SELECT until FROM rejection_controls")[0]
+    assert control["until"] is not None
+    w.clock.advance(timedelta(minutes=9, seconds=59))
+    with pytest.raises(PaError) as caught:
+        chat_propose(w, 0, tainted=True, turn="turn_2")
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    w.clock.advance(timedelta(seconds=2))
+    again = chat_propose(w, 0, tainted=True, turn="turn_3")
+    assert again.state is ActionState.AWAITING_APPROVAL
+    assert again.proposal.action_id != action_id
+
+
+def test_an_exact_denial_is_still_remembered_without_end(w: World) -> None:
+    from pa.core.models import ApprovalDecisionKind
+
+    proposed = w.actions.propose(w.ctx, payload(), intent_key="chat:0", now=w.clock.now())
+    w.approvals.record(
+        w.ctx,
+        approve(w, proposed, decision=ApprovalDecisionKind.DENY, nonce=None, payload_hash=None),
+        w.clock.now(),
+    )
+    assert rows(w.store, "SELECT until FROM rejection_controls")[0]["until"] is None
+    w.clock.advance(timedelta(days=30))
+    with pytest.raises(PaError):
+        w.actions.propose(w.ctx, payload(), intent_key="chat:0", now=w.clock.now())
+
+
+def test_a_new_request_for_a_change_whose_outcome_is_unknown_says_so(w: World) -> None:
+    first = chat_propose(w, 0, turn="turn_1")
+    w.calendar.timeout_next()  # no answer: the event may or may not exist
+    result = w.outbox.dispatch(CHAT, first.proposal.action_id, w.calendar, w.clock.now())
+    assert result.outcome is DispatchOutcome.UNKNOWN
+    with pytest.raises(PaError) as caught:  # the owner asks again in a later turn
+        chat_propose(w, 0, turn="turn_2")
+    assert caught.value.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH
+    assert "check Google Calendar" in caught.value.failure.message
+    assert (
+        chat_propose(w, 0, turn="turn_1").linked is True
+    )  # the same turn replayed: its own action
+    assert count(w.store, "actions") == 1

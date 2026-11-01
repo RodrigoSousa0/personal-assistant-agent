@@ -282,7 +282,7 @@ gap = "offline, fixture-only (no live site was fetched): part 1 (address validat
 [tasks."D6.1"]
 status = "fixture_done"
 code = ["src/pa/actions/policy.py", "src/pa/actions/proposals.py", "src/pa/actions/notice_buttons.py", "src/pa/actions/calendar_events.py", "src/pa/db/migrations/029_owner_chat_writes_notes.sql"]
-tests = ["tests/unit/test_action_policy.py", "tests/unit/test_owner_chat_policy.py", "tests/integration/test_owner_chat_writes.py", "tests/integration/test_migration_029.py", "tests/integration/test_notice_buttons.py"]
+tests = ["tests/unit/test_action_policy.py", "tests/unit/test_owner_chat_policy.py", "tests/integration/test_owner_chat_writes.py", "tests/integration/test_migration_029.py", "tests/integration/test_notice_buttons.py", "tests/policy/test_owner_authority.py"]
 gap = "S0b (AD-30, policy revision 3): proposals carry origin, tainted, guests, turn and task ref; the approval mode (automatic, exact, direct, confirm_token) is derived by code, stored once and recomputed at dispatch; owner-chat calendar writes are limited to 3 per turn and 20 per 24 hours; no wiring to Telegram or the CLI yet (D4.17)"
 
 [tasks."D6.2"]
@@ -369,9 +369,9 @@ gap = "the real condition runner (D8.6) drives triage, obligations, context, the
 
 [tasks."D8.5"]
 status = "partial"
-code = ["src/pa/evaluation/freeze.py"]
-tests = ["tests/integration/test_freeze.py", "tests/unit/test_sut_freeze.py", "tests/policy/test_evaluation_boundary.py"]
-gap = "only the 16 development families are frozen (sim/development/freeze.json); the 12/12/40 hidden families are authored and frozen by the gold custodian in the custodian root with the same tooling; S0b (AD-30 section 8): SutFreeze records the five evaluation roles' prompt hashes, tool-schema hashes, retrieval configuration, model name and digest and the policy revision, and require_sut_freeze refuses a differing run; no command writes or reads the file yet and the runner does not call the check; a policy test keeps chat modules out of pa.evaluation"
+code = ["src/pa/evaluation/freeze.py", "src/pa/evaluation/sut_freeze.py", "src/pa/evaluation/runner.py"]
+tests = ["tests/integration/test_freeze.py", "tests/unit/test_sut_freeze.py", "tests/policy/test_evaluation_boundary.py", "tests/unit/test_sut_run_check.py", "tests/policy/test_evaluation_closure.py"]
+gap = "only the 16 development families are frozen (sim/development/freeze.json); the 12/12/40 hidden families are authored and frozen by the gold custodian in the custodian root with the same tooling; S0b (AD-30 section 8): SutFreeze records the five evaluation roles' prompt hashes, tool-schema hashes, retrieval configuration, model name and digest and the policy revision, and require_sut_freeze refuses a differing run; `python -m pa.evaluation freeze-sut` writes it and the runner's `run` checks it before its first model call (refused for promotion, pilot and final splits without a matching file, a warning for development); the model digest is filled on the laptop; policy tests keep chat modules out of pa.evaluation and pin the three transitive edges that exist"
 
 [tasks."D9.1"]
 status = "fixture_done"
