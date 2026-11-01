@@ -625,8 +625,11 @@ def test_forgetting_a_connection_removes_all_of_its_chunks_and_nothing_else(worl
     assert [r["event_id"] for r in world.chunks(OTHER)] == [theirs]
     assert world.fts_matches("zqxforgetme") == 0
     assert b"zqxforgetme" not in database_bytes(world)
-    # The reference chunk belongs to no connection and stays.
-    assert any(h.corpus is Corpus.REFERENCE for h in world.hits("christmas", *Corpus))
+    # The reference chunk belongs to no connection, but it comes from the owner's own registered
+    # sites and goes with any forget of the owner's data, like the workflow and observation
+    # corpora (D5.7 part 2; `tests/integration/test_sites_runtime.py` covers the sites too).
+    assert not any(h.corpus is Corpus.REFERENCE for h in world.hits("christmas", *Corpus))
+    assert [h.corpus for h in world.hits("christmas", *Corpus)] == [Corpus.PERSONAL]
 
 
 def test_erasing_in_one_owner_does_not_touch_the_other_owners_chunks(world: World) -> None:
