@@ -22,7 +22,18 @@ from datetime import datetime
 
 from pydantic import TypeAdapter
 
-from pa.actions.policy import POLICY_REVISION, CapabilitySpec, spec_for
+from pa.actions.notice_buttons import BUTTONS_ARGUMENT, NoticeButton, buttons_of
+from pa.actions.policy import (
+    OWNER_CHAT_WRITE_CAPABILITIES,
+    OWNER_CHAT_WRITE_WINDOW,
+    OWNER_CHAT_WRITES_PER_DAY,
+    OWNER_CHAT_WRITES_PER_TURN,
+    POLICY_REVISION,
+    CapabilitySpec,
+    approval_mode_for,
+    default_origin,
+    spec_for,
+)
 from pa.channel.previews import render_preview
 from pa.core.canonical import payload_hash as hash_payload
 from pa.core.ids import ActionId, ConnectionId, ObligationId, OwnerId, new_id
@@ -30,11 +41,13 @@ from pa.core.models import (
     ActionPayload,
     ActionProposal,
     ActionState,
-    ApprovalRule,
+    ApprovalMode,
     CapabilityId,
     ConnectionState,
     EvidenceRef,
+    ProposalOrigin,
     RetentionState,
+    TrustedChannel,
     TrustedContext,
     logical_effect_key,
 )
@@ -44,6 +57,8 @@ from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.obligations.service import is_open
 
+# The owner's own surfaces: a Telegram chat turn and the John AI CLI session or `john ask`.
+_OWNER_CHAT_CHANNELS = frozenset({TrustedChannel.OWNER_CHAT, TrustedChannel.CLI})
 MAX_PAYLOAD_BYTES = 32768  # the table's CHECK; refuse here with a typed error instead
 _EVIDENCE = TypeAdapter(tuple[EvidenceRef, ...])
 # An equivalent stored intent in one of these states is linked to instead of duplicated.
@@ -117,6 +132,15 @@ class StoredAction:
     target_connection_id: ConnectionId | None
     target_connection_generation: int | None
     cancel_reason: str | None
+    # How the action is approved (policy revision 3), fixed when it was stored (migration 029).
+    origin: ProposalOrigin
+    turn_id: str | None
+    tainted: bool
+    has_other_attendees: bool
+    approval_mode: ApprovalMode
+    # The task a notice is about (defaults to the obligation the payload names), kept without
+    # pinning the notice to that task's revision.
+    task_ref: str | None
 
     @property
     def payload(self) -> ActionPayload | None:
@@ -153,6 +177,12 @@ def action_from_row(row: sqlite3.Row) -> StoredAction:
         target_connection_id=None if target is None else ConnectionId(target),
         target_connection_generation=row["target_connection_generation"],
         cancel_reason=row["cancel_reason"],
+        origin=ProposalOrigin(row["origin"]),
+        turn_id=row["turn_id"],
+        tainted=bool(row["tainted"]),
+        has_other_attendees=bool(row["has_other_attendees"]),
+        approval_mode=ApprovalMode(row["approval_mode"]),
+        task_ref=row["task_ref"],
     )
 
 
@@ -221,6 +251,26 @@ def spec_problem(action: StoredAction) -> PaError | None:
     return None
 
 
+def mode_problem(action: StoredAction) -> PaError | None:
+    """Whether the stored approval mode is the one policy derives from the stored facts.
+
+    The mode is written once with its inputs (the row's CHECKs and a trigger forbid a later
+    change), so a disagreement means the row was altered outside the service. Dispatch and every
+    approval path refuse it instead of trusting the column."""
+    spec = spec_for(action.capability)
+    expected = approval_mode_for(
+        spec,
+        action.origin,
+        tainted=action.tainted,
+        has_other_attendees=action.has_other_attendees,
+    )
+    if action.approval_mode is not expected:
+        return PaError(
+            ErrorCategory.PERMISSION_DENIED, "the stored approval mode does not match its basis"
+        )
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class ProposedAction:
     """`nonce` is the clear one-use approval nonce, present only on the call that created an
@@ -246,13 +296,44 @@ class ActionService:
         evidence: tuple[EvidenceRef, ...] = (),
         now: datetime,
         target_connection_id: ConnectionId | None = None,
+        origin: ProposalOrigin | None = None,
+        tainted: bool = False,
+        has_other_attendees: bool = False,
+        turn_id: str | None = None,
+        task_ref: str | None = None,
     ) -> ProposedAction:
         """Store one intent. `target_connection_id` is the connection the effect acts on (a
         calendar move: the calendar connection; an owner notice: the control-channel
         connection), supplied by the caller's trusted configuration, never by a model. Its
         state and generation are recorded here, so dispatch can tell later that the consent was
-        given for a connection that has since changed. None leaves the action untargeted."""
+        given for a connection that has since changed. None leaves the action untargeted.
+
+        `origin`, `tainted`, `has_other_attendees` and `turn_id` say how the action is approved
+        (policy revision 3). The calling code path sets them from trusted state: a model never
+        supplies any of them. `origin=owner_chat` needs a context from the owner's own channel
+        and a `turn_id`; without an origin the proposal is the worker's (a notice is the
+        notification path's) and needs the exact approval as before. The mode is derived here
+        and stored in the same transaction as the action; nothing updates it afterwards.
+
+        `task_ref` is the task a notice is about, for a tap or a reply to find; it defaults to the
+        obligation the payload names and, unlike that pin, never cancels the notice."""
         spec = self._check_payload(ctx, payload)
+        origin = default_origin(spec) if origin is None else origin
+        if origin is ProposalOrigin.OWNER_CHAT and ctx.channel not in _OWNER_CHAT_CHANNELS:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "only the owner's own chat turn can propose as the owner",
+            )
+        mode = approval_mode_for(
+            spec, origin, tainted=tainted, has_other_attendees=has_other_attendees
+        )
+        if mode in (ApprovalMode.DIRECT, ApprovalMode.CONFIRM_TOKEN) and not turn_id:
+            raise PaError(ErrorCategory.INVALID_INPUT, "an owner-chat write names its turn")
+        if turn_id is not None and not 1 <= len(turn_id) <= 128:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the turn id must be 1-128 characters")
+        task_ref = payload.obligation_id if task_ref is None else task_ref
+        if task_ref is not None and not 1 <= len(task_ref) <= 128:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the task ref must be 1-128 characters")
         if spec.target_required and target_connection_id is None:
             raise PaError(
                 ErrorCategory.INVALID_INPUT, "this capability must name its target connection"
@@ -313,9 +394,15 @@ class ActionService:
                     )
 
             target_generation = self._target_generation(conn, ctx, target_connection_id)
-            automatic = spec.approval is ApprovalRule.AUTOMATIC
-            state = ActionState.READY if automatic else ActionState.AWAITING_APPROVAL
-            nonce = None if automatic else new_nonce()
+            if origin is ProposalOrigin.OWNER_CHAT and spec.owner_chat_writes:
+                self._require_write_room(conn, ctx, turn_id, now)
+            # Automatic and direct actions are stored ready: nothing waits for the owner.
+            ready = mode in (ApprovalMode.AUTOMATIC, ApprovalMode.DIRECT)
+            state = ActionState.READY if ready else ActionState.AWAITING_APPROVAL
+            # A confirm-token action stores the hash of a nonce nobody is shown, only to satisfy
+            # the awaiting-approval constraint: the exact approval line can never match it.
+            nonce = None if ready else new_nonce()
+            shown_nonce = nonce if mode is ApprovalMode.EXACT else None
             action_id = ActionId(new_id("act"))
             try:
                 conn.execute(
@@ -324,8 +411,10 @@ class ActionService:
                     " effect_occurrence, payload_hash, payload_json, preview, evidence_json,"
                     " obligation_id, obligation_revision, state, nonce_hash, attempts, redacted,"
                     " created_at, expires_at, updated_at, target_connection_id,"
-                    " target_connection_generation)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)",
+                    " target_connection_generation, origin, turn_id, tainted,"
+                    " has_other_attendees, approval_mode, task_ref)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?,"
+                    " ?, ?, ?, ?, ?, ?)",
                     (
                         ctx.owner_id,
                         action_id,
@@ -347,6 +436,12 @@ class ActionService:
                         to_text(created_at),
                         target_connection_id,
                         target_generation,
+                        origin.value,
+                        turn_id,
+                        int(tainted),
+                        int(has_other_attendees),
+                        mode.value,
+                        task_ref,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -364,12 +459,59 @@ class ActionService:
             preview=preview,
             created_at=created_at,
             expires_at=expires_at,
+            origin=origin,
+            tainted=tainted,
+            has_other_attendees=has_other_attendees,
+            turn_id=turn_id,
+            approval_mode=mode,
+            task_ref=task_ref,
         )
-        return ProposedAction(proposal=proposal, state=state, nonce=nonce, linked=False)
+        return ProposedAction(proposal=proposal, state=state, nonce=shown_nonce, linked=False)
 
     def get(self, ctx: TrustedContext, action_id: str) -> StoredAction | None:
         with self._store.db.reader() as conn:
             return load_action(conn, ctx.owner_id, action_id)
+
+    def find_by_button(
+        self, ctx: TrustedContext, token_id: str
+    ) -> tuple[StoredAction, NoticeButton] | None:
+        """The notice and the button a tap's `callback_data` names, or None.
+
+        A token is looked up among this owner's own notices that still hold their payload (the
+        ones erasure or a settled send did not redact), newest first. What the tap means comes
+        from the stored notice, never from the token's text."""
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT a.* FROM actions a WHERE a.owner_id = ? AND a.capability = ?"
+                " AND a.redacted = 0 AND json_extract(a.payload_json, '$.arguments.buttons')"
+                " IS NOT NULL AND EXISTS (SELECT 1 FROM json_each("
+                "json_extract(a.payload_json, '$.arguments.buttons')) b"
+                " WHERE json_extract(b.value, '$.token_id') = ?) ORDER BY a.rowid DESC",
+                (ctx.owner_id, CapabilityId.NOTIFY_OWNER.value, token_id),
+            ).fetchall()
+        for row in rows:
+            action = action_from_row(row)
+            payload = action.payload
+            if payload is None:
+                continue
+            for button in buttons_of(payload):
+                if button.token_id == token_id:
+                    return action, button
+        return None
+
+    def find_by_sent_message(
+        self, ctx: TrustedContext, connection_id: str, chat_id: str, provider_message_id: str
+    ) -> StoredAction | None:
+        """The notice a chat message was sent as (a swipe-reply names its provider message ID),
+        or None. Read from `sent_messages`, which the outbox fills when the send is confirmed."""
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT a.* FROM sent_messages m JOIN actions a ON a.owner_id = m.owner_id"
+                " AND a.action_id = m.action_id WHERE m.owner_id = ? AND m.connection_id = ?"
+                " AND m.chat_id = ? AND m.provider_message_id = ?",
+                (ctx.owner_id, connection_id, chat_id, provider_message_id),
+            ).fetchone()
+        return None if row is None else action_from_row(row)
 
     # --- checks -----------------------------------------------------------------------------
 
@@ -387,11 +529,14 @@ class ActionService:
             )
         if payload.policy_revision != POLICY_REVISION:
             raise PaError(ErrorCategory.INVALID_INPUT, "payload was built for another policy")
-        if frozenset(payload.arguments) != spec.arguments:
+        given = frozenset(payload.arguments)
+        if not spec.arguments <= given or not given <= spec.arguments | spec.optional_arguments:
             raise PaError(
                 ErrorCategory.INVALID_INPUT,
                 "payload arguments are not exactly the ones this capability declares",
             )
+        if BUTTONS_ARGUMENT in given:
+            buttons_of(payload)  # a malformed or oversized button list is refused here
         return spec
 
     @staticmethod
@@ -414,6 +559,45 @@ class ActionService:
         if row["state"] != ConnectionState.ACTIVE.value:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the target connection is not active")
         return int(row["generation"])
+
+    @staticmethod
+    def _require_write_room(
+        conn: sqlite3.Connection, ctx: TrustedContext, turn_id: str | None, now: datetime
+    ) -> None:
+        """At most `OWNER_CHAT_WRITES_PER_TURN` calendar writes in one chat turn and
+        `OWNER_CHAT_WRITES_PER_DAY` per owner in any rolling 24 hours, else `rate_limited`.
+
+        Counts what could still happen or did: a denied, expired or cancelled action, and one
+        whose window passed unused, made no calendar write and takes no room. Runs after the link
+        check, so a replay of a write already stored is returned as it is and never refused."""
+        marks = ",".join("?" for _ in OWNER_CHAT_WRITE_CAPABILITIES)
+        live = (
+            f"owner_id = ? AND origin = ? AND capability IN ({marks})"
+            " AND state NOT IN ('denied', 'expired', 'cancelled')"
+            " AND NOT (state IN ('ready', 'awaiting_approval') AND expires_at <= ?)"
+        )
+        base = (ctx.owner_id, ProposalOrigin.OWNER_CHAT.value, *OWNER_CHAT_WRITE_CAPABILITIES)
+        stamp = to_text(now)
+        in_turn = conn.execute(
+            f"SELECT COUNT(*) FROM actions WHERE {live} AND turn_id = ?",  # noqa: S608  # fixed text and one "?" per capability
+            (*base, stamp, turn_id),
+        ).fetchone()[0]
+        if in_turn >= OWNER_CHAT_WRITES_PER_TURN:
+            raise PaError(
+                ErrorCategory.RATE_LIMITED,
+                f"at most {OWNER_CHAT_WRITES_PER_TURN} calendar changes in one turn",
+                owner_visible=True,
+            )
+        today = conn.execute(
+            f"SELECT COUNT(*) FROM actions WHERE {live} AND created_at > ?",  # noqa: S608  # fixed text and one "?" per capability
+            (*base, stamp, to_text(now - OWNER_CHAT_WRITE_WINDOW)),
+        ).fetchone()[0]
+        if today >= OWNER_CHAT_WRITES_PER_DAY:
+            raise PaError(
+                ErrorCategory.RATE_LIMITED,
+                f"at most {OWNER_CHAT_WRITES_PER_DAY} calendar changes in 24 hours",
+                owner_visible=True,
+            )
 
     @staticmethod
     def _require_evidence(
@@ -476,5 +660,11 @@ class ActionService:
             preview=stored.preview if stored.preview is not None else render_preview(payload),
             created_at=stored.created_at,
             expires_at=stored.expires_at,
+            origin=stored.origin,
+            tainted=stored.tainted,
+            has_other_attendees=stored.has_other_attendees,
+            turn_id=stored.turn_id,
+            approval_mode=stored.approval_mode,
+            task_ref=stored.task_ref,
         )
         return ProposedAction(proposal=proposal, state=stored.state, nonce=None, linked=True)

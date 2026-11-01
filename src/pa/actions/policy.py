@@ -4,6 +4,12 @@ Policy v1, owned by the integration owner and implemented for Andrei's review. C
 an operation may do; a model, a source, a skill or an MCP annotation never does. There is no
 payment, generic send, generic HTTP or arbitrary recipient capability. Hidden retries are off:
 only the gateway may repeat a `known_not_sent` attempt, and only where the spec allows it.
+
+Revision 3 (AD-30 5.2) adds how an action is approved. `approval_mode_for` derives it from the
+capability, the proposal's source path and two facts the caller states (third-party text entered
+the turn; the event has guests). The owner's own chat request for a calendar write runs directly,
+asks with a one-use token when it is tainted or the event has guests, and every other path keeps
+the exact one-use approval, so the evaluated pipeline is unchanged.
 """
 
 from __future__ import annotations
@@ -13,16 +19,31 @@ from dataclasses import dataclass
 from datetime import timedelta
 from types import MappingProxyType
 
-from pa.core.models import ApprovalRule, CapabilityId, EffectClass
+from pa.core.models import (
+    ApprovalMode,
+    ApprovalRule,
+    CapabilityId,
+    EffectClass,
+    ProposalOrigin,
+)
 from pa.core.results import ErrorCategory, PaError
 
 # 2: calendar_create_event added (D4.15). An action stored under revision 1 expires on upgrade,
 # because consent is never carried across a policy change (plan 24.8).
-POLICY_REVISION = 2
+# 3: calendar_delete_event, the proposal origin and the direct and confirm-token approval modes
+# (S0b, AD-30). A pending revision-2 action expires on upgrade for the same reason.
+POLICY_REVISION = 3
 
 # Default from plan section 9 ("approval lifetime ten minutes"); configurable later through a
 # reviewed policy change, never by a model.
 APPROVAL_LIFETIME = timedelta(minutes=10)
+# A confirmation token (the Yes button of a `confirm_token` action) lives as long as an approval.
+CONFIRMATION_LIFETIME = timedelta(minutes=10)
+# Limits on calendar writes that come from the owner's chat (AD-30 5.2). Counted when the
+# proposal is stored, so a refused write leaves nothing that could be dispatched.
+OWNER_CHAT_WRITES_PER_TURN = 3
+OWNER_CHAT_WRITES_PER_DAY = 20
+OWNER_CHAT_WRITE_WINDOW = timedelta(hours=24)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +64,11 @@ class CapabilitySpec:
     # Whether a proposal must name the connection it acts on. Fail-closed: an effect with no
     # target connection could never be stopped by pausing, revoking or holding one (D6.6).
     target_required: bool
+    # Whether the owner's own chat turn may change the calendar with this capability without the
+    # exact approval line (revision 3). Never true for a capability that reaches other people.
+    owner_chat_writes: bool = False
+    # Arguments a payload may carry in addition to `arguments`. Anything else is refused.
+    optional_arguments: frozenset[str] = frozenset()
 
 
 CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
@@ -60,6 +86,8 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             verifier="owner_channel.accepted",
             arguments=frozenset({"template", "text"}),
             target_required=True,
+            # Up to three inline buttons, built by code (`pa.actions.notice_buttons`).
+            optional_arguments=frozenset({"buttons"}),
         ),
         CapabilityId.CALENDAR_MOVE_EVENT: CapabilitySpec(
             capability=CapabilityId.CALENDAR_MOVE_EVENT,
@@ -74,6 +102,7 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             verifier="calendar.readback",
             arguments=frozenset({"calendar_id", "event_id", "etag", "start", "end"}),
             target_required=True,
+            owner_chat_writes=True,
         ),
         CapabilityId.CALENDAR_CREATE_EVENT: CapabilitySpec(
             capability=CapabilityId.CALENDAR_CREATE_EVENT,
@@ -90,8 +119,32 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             # `event_key` is the provider event id, chosen by code and never by a model.
             arguments=frozenset({"calendar_id", "event_key", "title", "start", "end"}),
             target_required=True,
+            owner_chat_writes=True,
+        ),
+        CapabilityId.CALENDAR_DELETE_EVENT: CapabilitySpec(
+            capability=CapabilityId.CALENDAR_DELETE_EVENT,
+            capability_version=1,
+            payload_schema_version=1,
+            effect_class=EffectClass.PROVIDER_WRITE,
+            approval=ApprovalRule.OWNER_APPROVAL,
+            lifetime=APPROVAL_LIFETIME,
+            # A stale If-Match (HTTP 412) or an event that is already gone is known_not_sent and
+            # needs a new look at the calendar, never a blind retry.
+            retry_known_not_sent=False,
+            verifier="calendar.readback_deleted",
+            # `event_key` is the provider's ID of the event to delete and `etag` the precondition
+            # it was read at. `title` and `start` are what the owner is shown: they are in the
+            # payload so the hash the owner confirms covers the words on the button.
+            arguments=frozenset({"calendar_id", "event_key", "etag", "title", "start"}),
+            target_required=True,
+            owner_chat_writes=True,
         ),
     }
+)
+
+# The capabilities whose owner-chat writes are counted against the per-turn and per-day limits.
+OWNER_CHAT_WRITE_CAPABILITIES = tuple(
+    sorted(c.value for c, s in CAPABILITIES.items() if s.owner_chat_writes)
 )
 
 
@@ -100,6 +153,34 @@ def spec_for(capability: CapabilityId) -> CapabilitySpec:
     if spec is None or spec.approval is ApprovalRule.NEVER:
         raise PaError(ErrorCategory.PERMISSION_DENIED, "capability is not registered")
     return spec
+
+
+def default_origin(spec: CapabilitySpec) -> ProposalOrigin:
+    """The origin of a proposal whose caller named none: an automatic owner notice is the
+    notification path, anything else the worker. Never `owner_chat`, which a caller must claim
+    explicitly with a context from the owner's own channel."""
+    if spec.approval is ApprovalRule.AUTOMATIC:
+        return ProposalOrigin.NOTIFICATION
+    return ProposalOrigin.WORKER
+
+
+def approval_mode_for(
+    spec: CapabilitySpec, origin: ProposalOrigin, *, tainted: bool, has_other_attendees: bool
+) -> ApprovalMode:
+    """How an action with these facts is approved (policy revision 3). Pure and total.
+
+    - an automatic capability stays automatic;
+    - an owner-chat calendar write is `direct`, unless third-party text entered the turn or the
+      event has guests, which makes it `confirm_token`;
+    - everything else, every other origin included, is the exact one-use approval.
+    """
+    if spec.approval is ApprovalRule.AUTOMATIC:
+        return ApprovalMode.AUTOMATIC
+    if origin is ProposalOrigin.OWNER_CHAT and spec.owner_chat_writes:
+        if tainted or has_other_attendees:
+            return ApprovalMode.CONFIRM_TOKEN
+        return ApprovalMode.DIRECT
+    return ApprovalMode.EXACT
 
 
 def is_effect_bearing(capabilities: tuple[CapabilityId, ...]) -> bool:

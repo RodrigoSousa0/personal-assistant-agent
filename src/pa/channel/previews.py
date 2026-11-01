@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from pa.actions.calendar_events import parse_create
+from pa.actions.calendar_events import parse_create, render_delete_preview
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
 from pa.core.models import ActionPayload, CapabilityId, Obligation, ObligationState, TimeWindow
@@ -85,6 +85,8 @@ def render_preview(payload: ActionPayload) -> str:
             f"until {_local(event.end)} (Europe/Brussels).",
             MAX_PREVIEW_CHARS,
         )
+    if payload.capability is CapabilityId.CALENDAR_DELETE_EVENT:
+        return _clip(render_delete_preview(payload), MAX_PREVIEW_CHARS)
     raise PaError(ErrorCategory.INVALID_INPUT, "no preview exists for this capability")
 
 

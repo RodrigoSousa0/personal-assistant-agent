@@ -13,6 +13,15 @@ approve line cannot be recovered; the owner asks the CLI for a new one. The old 
 working, the window restarts, the action's content is unchanged and an audit row records the
 hash that was replaced. It is a method of this service, never a chat command or a tool, and it
 refuses every channel but the owner's CLI.
+
+A `confirm_token` action (policy revision 3: the owner's chat turn asked for a calendar change
+after third-party text entered the turn, or for the delete of an event with guests) is approved
+another way. `issue_confirmation` mints a one-use token for the Yes/No buttons; only its SHA-256
+is stored, it is bound to the action, its payload hash, the owner and the channel it was issued
+for, and it lives ten minutes. `consume_confirmation` checks all of that and records the same
+approval row the exact line would, in the same transaction that moves the action to `ready`.
+The token is the button's `callback_data`; it never carries the payload hash, and the exact
+approval line cannot approve such an action.
 """
 
 from __future__ import annotations
@@ -22,26 +31,29 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from pa.actions.policy import APPROVAL_LIFETIME
+from pa.actions.policy import APPROVAL_LIFETIME, CONFIRMATION_LIFETIME
 from pa.actions.proposals import (
     StoredAction,
     load_action,
+    mode_problem,
     new_nonce,
     nonce_digest,
     obligation_pin_problem,
     set_state,
     spec_problem,
 )
+from pa.core.ids import ActionId
 from pa.core.models import (
     ActionState,
     ApprovalDecision,
     ApprovalDecisionKind,
+    ApprovalMode,
     ApprovalReceipt,
     TrustedChannel,
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.codec import to_text
+from pa.db.codec import from_text, to_text
 from pa.db.store import Store
 from pa.ops.recovery import connection_hold_refusal, hold_refusal
 
@@ -50,6 +62,20 @@ _DECIDING_CHANNELS = frozenset(
     {TrustedChannel.OWNER_CHAT, TrustedChannel.CLI, TrustedChannel.FIXTURE}
 )
 _MISMATCH = "the approval does not match the previewed action"
+# Where a Yes/No button is shown: the Telegram chat and the John AI CLI (`y/N`). Never the worker.
+_CONFIRMING_CHANNELS = frozenset({TrustedChannel.OWNER_CHAT, TrustedChannel.CLI})
+_UNKNOWN_CONFIRMATION = "unknown or unusable confirmation"
+
+
+def _exact_mode_problem(action: StoredAction) -> PaError | None:
+    """The exact approval line approves only an action stored for it. A direct action is never
+    awaiting; a confirm-token one is approved by its token alone."""
+    problem = mode_problem(action)
+    if problem is not None:
+        return problem
+    if action.approval_mode is not ApprovalMode.EXACT:
+        return PaError(ErrorCategory.PERMISSION_DENIED, "this action is approved another way")
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +152,9 @@ class ApprovalService:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "only an action awaiting approval can be reissued"
             )
+        mode_error = _exact_mode_problem(action)
+        if mode_error is not None:
+            raise mode_error
         if (
             action.nonce_hash is None
             or conn.execute(
@@ -185,6 +214,172 @@ class ApprovalService:
             nonce=nonce,
             expires_at=expires_at,
         )
+
+    # --- confirmation tokens (policy revision 3) ------------------------------------------
+
+    def issue_confirmation(self, ctx: TrustedContext, action_id: str, now: datetime) -> str:
+        """The token for the Yes/No buttons of a `confirm_token` action awaiting its answer.
+
+        Returned once; the database keeps only its hash. It is bound to this action, its payload
+        hash, the owner and `ctx.channel` (the surface that shows the buttons), and expires after
+        ten minutes or with the action, whichever is first. A second call replaces the first
+        token, which stops working. Refused for any other mode or state, and for a channel that
+        cannot show the owner a button."""
+        if ctx.channel not in _CONFIRMING_CHANNELS:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "this channel cannot ask the owner")
+        with self._store.writer.transaction() as conn:
+            outcome = self._issue_in(conn, ctx, action_id, now)
+        if isinstance(outcome, PaError):
+            raise outcome
+        return outcome
+
+    @staticmethod
+    def _issue_in(
+        conn: sqlite3.Connection, ctx: TrustedContext, action_id: str, now: datetime
+    ) -> str | PaError:
+        action = load_action(conn, ctx.owner_id, action_id)
+        if action is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "unknown action")
+        if action.state is not ActionState.AWAITING_APPROVAL or action.redacted:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "the action is not awaiting an answer")
+        mode_error = mode_problem(action)
+        if mode_error is not None:
+            raise mode_error
+        if action.approval_mode is not ApprovalMode.CONFIRM_TOKEN:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "this action does not use a token")
+        if now >= action.expires_at:
+            set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
+            return PaError(ErrorCategory.APPROVAL_EXPIRED, "the approval window has passed")
+        token = new_nonce()
+        conn.execute(
+            "UPDATE confirmation_tokens SET consumed_at = ?, outcome = 'superseded'"
+            " WHERE owner_id = ? AND action_id = ? AND consumed_at IS NULL",
+            (to_text(now), action.owner_id, action.action_id),
+        )
+        conn.execute(
+            "INSERT INTO confirmation_tokens (token_hash, owner_id, action_id, payload_hash,"
+            " channel, issued_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                nonce_digest(token),
+                action.owner_id,
+                action.action_id,
+                action.payload_hash,
+                ctx.channel.value,
+                to_text(now),
+                to_text(min(now + CONFIRMATION_LIFETIME, action.expires_at)),
+            ),
+        )
+        return token
+
+    def consume_confirmation(
+        self, ctx: TrustedContext, token_id: str, now: datetime
+    ) -> ApprovalReceipt:
+        """The owner pressed Yes: spend the token and move its action to `ready`.
+
+        `ctx` carries the owner and the channel the answer came from. Every refusal raises a typed
+        `PaError` and dispatches nothing: an unknown token or another owner's (`invalid_input`,
+        the same for both), a token issued for another channel, a token already used
+        (`permission_denied`), an expired one (`approval_expired`, which also expires the
+        action). A refusal for the wrong owner or channel leaves the token unspent."""
+        with self._store.writer.transaction() as conn:
+            outcome = self._answer_in(conn, ctx, token_id, now, approve=True)
+        if isinstance(outcome, PaError):
+            raise outcome
+        return outcome
+
+    def decline_confirmation(
+        self, ctx: TrustedContext, token_id: str, now: datetime
+    ) -> ApprovalReceipt:
+        """The owner pressed No: spend the token and deny the action, which is remembered like
+        any refusal (H-11) so the same exact change is not asked again."""
+        with self._store.writer.transaction() as conn:
+            outcome = self._answer_in(conn, ctx, token_id, now, approve=False)
+        if isinstance(outcome, PaError):
+            raise outcome
+        return outcome
+
+    def _answer_in(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        token_id: str,
+        now: datetime,
+        *,
+        approve: bool,
+    ) -> ApprovalReceipt | PaError:
+        if ctx.channel not in _CONFIRMING_CHANNELS:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "this channel cannot answer")
+        digest = nonce_digest(token_id)
+        row = conn.execute(
+            "SELECT * FROM confirmation_tokens WHERE token_hash = ? AND owner_id = ?",
+            (digest, ctx.owner_id),
+        ).fetchone()
+        if row is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, _UNKNOWN_CONFIRMATION)
+        if row["channel"] != ctx.channel.value:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "the confirmation was not issued for this channel"
+            )
+        if row["outcome"] is not None:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "the confirmation was already used")
+        action = load_action(conn, ctx.owner_id, row["action_id"])
+        if action is None or action.state is not ActionState.AWAITING_APPROVAL or action.redacted:
+            _spend(conn, digest, "expired", now)
+            return PaError(ErrorCategory.PERMISSION_DENIED, "the action is no longer awaiting")
+        if now >= from_text(row["expires_at"]):
+            _spend(conn, digest, "expired", now)
+            set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
+            return PaError(ErrorCategory.APPROVAL_EXPIRED, "the confirmation has expired")
+        # Defence in depth: the token names the payload it was issued for, and the stored mode
+        # must still be the one policy derives. The comparison is constant-time like the nonce's.
+        if not hmac.compare_digest(row["payload_hash"].encode(), action.payload_hash.encode()):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, _MISMATCH)
+        mode_error = mode_problem(action)
+        if mode_error is None and action.approval_mode is not ApprovalMode.CONFIRM_TOKEN:
+            mode_error = PaError(
+                ErrorCategory.PERMISSION_DENIED, "this action does not use a token"
+            )
+        if mode_error is not None:
+            raise mode_error
+        if approve:
+            spec_error = spec_problem(action)
+            if spec_error is not None:
+                _spend(conn, digest, "expired", now)
+                set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
+                return spec_error
+            pin_error = obligation_pin_problem(
+                conn, action.owner_id, action.obligation_id, action.obligation_revision
+            )
+            if pin_error is not None:
+                _spend(conn, digest, "expired", now)
+                set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.CANCELLED, now)
+                return pin_error
+        _spend(conn, digest, "approved" if approve else "declined", now)
+        message_id = "confirm:" + digest.removeprefix("sha256:")[:24]
+        if not approve:
+            return self._deny(
+                conn,
+                action,
+                ApprovalDecision(
+                    owner_id=ctx.owner_id,
+                    channel=ctx.channel,
+                    provider_message_id=message_id,
+                    action_id=ActionId(action.action_id),
+                    decision=ApprovalDecisionKind.DENY,
+                    received_at=now,
+                ),
+                now,
+            )
+        _insert_decision_row(
+            conn,
+            action,
+            ApprovalDecisionKind.APPROVE,
+            ctx.channel,
+            message_id,
+            action.payload_hash,
+            now,
+        )
+        return self._ready_or_cancel(conn, action, now)
 
     def _decide(
         self,
@@ -260,6 +455,9 @@ class ApprovalService:
         if spec_error is not None:
             set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
             return spec_error
+        mode_error = _exact_mode_problem(action)
+        if mode_error is not None:
+            raise mode_error
         pin_error = obligation_pin_problem(
             conn, action.owner_id, action.obligation_id, action.obligation_revision
         )
@@ -268,6 +466,12 @@ class ApprovalService:
             return pin_error
 
         _insert_decision(conn, action, decision)
+        return ApprovalService._ready_or_cancel(conn, action, now)
+
+    @staticmethod
+    def _ready_or_cancel(
+        conn: sqlite3.Connection, action: StoredAction, now: datetime
+    ) -> ApprovalReceipt | PaError:
         try:
             set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.READY, now)
         except sqlite3.IntegrityError:
@@ -288,16 +492,48 @@ class ApprovalService:
 def _insert_decision(
     conn: sqlite3.Connection, action: StoredAction, decision: ApprovalDecision
 ) -> None:
+    _insert_decision_row(
+        conn,
+        action,
+        decision.decision,
+        decision.channel,
+        decision.provider_message_id,
+        decision.payload_hash,
+        decision.received_at,
+    )
+
+
+def _insert_decision_row(
+    conn: sqlite3.Connection,
+    action: StoredAction,
+    kind: ApprovalDecisionKind,
+    channel: TrustedChannel,
+    provider_message_id: str,
+    payload_hash: str | None,
+    received_at: datetime,
+) -> None:
     conn.execute(
         "INSERT INTO approval_decisions (owner_id, action_id, decision, channel,"
         " provider_message_id, payload_hash, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             action.owner_id,
             action.action_id,
-            decision.decision.value,
-            decision.channel.value,
-            decision.provider_message_id,
-            decision.payload_hash,
-            to_text(decision.received_at),
+            kind.value,
+            channel.value,
+            provider_message_id,
+            payload_hash,
+            to_text(received_at),
         ),
     )
+
+
+def _spend(conn: sqlite3.Connection, digest: str, outcome: str, now: datetime) -> None:
+    """Mark a token used. Compare-and-set on `consumed_at IS NULL`, so two presses of one button
+    cannot both win."""
+    cursor = conn.execute(
+        "UPDATE confirmation_tokens SET consumed_at = ?, outcome = ?"
+        " WHERE token_hash = ? AND consumed_at IS NULL",
+        (to_text(now), outcome, digest),
+    )
+    if cursor.rowcount != 1:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the confirmation was already used")

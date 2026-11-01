@@ -18,9 +18,10 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from pa.actions.policy import POLICY_REVISION, spec_for
-from pa.core.clock import ensure_utc
+from pa.core.clock import OWNER_TIMEZONE, ensure_utc, to_owner_local
 from pa.core.ids import OwnerId
 from pa.core.models import ActionPayload, CapabilityId
 from pa.core.results import ErrorCategory, PaError
@@ -194,3 +195,191 @@ def parse_create(payload: ActionPayload) -> CreateRequest:
     end = _canonical_time(payload, "end")
     check_window(start, end)
     return CreateRequest(calendar_id, event_key, title, start, end)
+
+
+# --- delete ---------------------------------------------------------------------------------------
+
+MAX_ETAG_CHARS = 128
+
+
+def format_event_time(value: datetime) -> str:
+    """`2026-11-07 15:00 (Europe/Brussels)`: ISO date, 24-hour time and the zone name, the same in
+    every language. On the one hour that happens twice when the clocks go back, the zone
+    abbreviation is added (`02:30 CEST`), because the wall time alone names two instants."""
+    local = to_owner_local(value)
+    first = local.replace(fold=0).utcoffset()
+    second = local.replace(fold=1).utcoffset()
+    clock = local.strftime("%Y-%m-%d %H:%M")
+    if first != second:
+        clock += f" {local.strftime('%Z')}"
+    return f"{clock} ({OWNER_TIMEZONE})"
+
+
+def calendar_delete_payload(
+    owner_id: OwnerId,
+    *,
+    calendar_id: str,
+    event_key: str,
+    etag: str,
+    title: str,
+    start: datetime,
+) -> ActionPayload:
+    """The payload for deleting one event the calendar showed at `etag`.
+
+    `event_key` is the provider's own ID of the event, read from the calendar by code (an ID in
+    a message or a model's text is never trusted; `is_event_id` only keeps it safe in a URL).
+    `title` and `start` are what the owner sees on the button and in the receipt line; they are
+    arguments so the payload hash covers them. The delete goes out with `If-Match: <etag>`, so
+    an event that changed since it was shown is never removed."""
+    spec = spec_for(CapabilityId.CALENDAR_DELETE_EVENT)
+    first = in_band(start)
+    return ActionPayload(
+        owner_id=owner_id,
+        capability=CapabilityId.CALENDAR_DELETE_EVENT,
+        capability_version=spec.capability_version,
+        payload_schema_version=spec.payload_schema_version,
+        target=calendar_id,
+        arguments={
+            "calendar_id": calendar_id,
+            "event_key": event_key,
+            "etag": etag,
+            "title": clean_title(title),
+            "start": to_text(first.replace(second=0, microsecond=0)),
+        },
+        policy_revision=POLICY_REVISION,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteRequest:
+    """A `calendar_delete_event` payload after every check."""
+
+    calendar_id: str
+    event_key: str
+    etag: str
+    title: str
+    start: datetime
+
+
+def parse_delete(payload: ActionPayload) -> DeleteRequest:
+    """Read and verify a delete payload. Raises `invalid_input` for anything code would not have
+    built: a wrong capability, a calendar that is not the target, an event ID that cannot stand in
+    a URL path, an empty or oversized ETag, a title that is not one clean line or a start that is
+    not a canonical minute."""
+    if payload.capability is not CapabilityId.CALENDAR_DELETE_EVENT:
+        raise PaError(ErrorCategory.INVALID_INPUT, "not a calendar delete payload")
+    calendar_id = _text(payload, "calendar_id")
+    if payload.target != calendar_id:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the target is not the payload's calendar")
+    event_key = _text(payload, "event_key")
+    if not is_event_id(event_key):
+        raise PaError(ErrorCategory.INVALID_INPUT, "the event key is not a usable event id")
+    etag = _text(payload, "etag")
+    if len(etag) > MAX_ETAG_CHARS or etag != etag.strip() or not etag.isprintable():
+        raise PaError(ErrorCategory.INVALID_INPUT, "the etag is not a usable precondition")
+    title = _text(payload, "title")
+    if clean_title(title) != title:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the event title is not one clean line")
+    return DeleteRequest(calendar_id, event_key, etag, title, _canonical_time(payload, "start"))
+
+
+def render_delete_preview(payload: ActionPayload) -> str:
+    """What the owner is asked to confirm: `Delete: <title> · 2026-11-07 15:00 (Europe/Brussels)`.
+    Re-checks the payload, so one the adapter would refuse is refused before it is shown."""
+    request = parse_delete(payload)
+    return f"Delete: {request.title} · {format_event_time(request.start)}"
+
+
+def render_delete_receipt(payload: ActionPayload) -> str:
+    """The code-written line that ends the reply once the delete is verified:
+    `Deleted: <title> · 2026-11-07 15:00 (Europe/Brussels)`."""
+    request = parse_delete(payload)
+    return f"Deleted: {request.title} · {format_event_time(request.start)}"
+
+
+# --- reading the event live before a delete ---------------------------------------------------
+
+
+class LiveEvent(Protocol):
+    """What a live read of an event gives back (`pa.actions.adapters.CalendarEvent`)."""
+
+    @property
+    def start(self) -> datetime: ...
+
+    @property
+    def etag(self) -> str: ...
+
+    @property
+    def summary(self) -> str | None: ...
+
+    @property
+    def other_attendees(self) -> bool | None: ...
+
+
+class EventReader(Protocol):
+    def readback(self, event_id: str) -> LiveEvent | None:
+        """The event as the provider holds it now, or None if it does not exist."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedDelete:
+    """A delete payload and the one fact `propose` needs about it.
+
+    `has_other_attendees` is what to pass to `ActionService.propose`. It is True when the live
+    read showed guests, and also when the read failed or could not tell: a delete that cannot see
+    its guests asks first (fail closed). `read_live` says which of the two it was."""
+
+    payload: ActionPayload
+    has_other_attendees: bool
+    read_live: bool
+
+
+def prepare_calendar_delete(
+    owner_id: OwnerId,
+    reader: EventReader,
+    *,
+    calendar_id: str,
+    event_key: str,
+    known_etag: str,
+    known_title: str,
+    known_start: datetime,
+) -> PreparedDelete:
+    """Build a delete payload from the event as the calendar holds it now (`events.get`).
+
+    The `known_*` values are what the turn already read (the agenda); the live read refreshes the
+    ETag, title and start and reports the guests, so the delete is aimed at the event as it is
+    this moment. If the read raises, the known values are used and the delete is marked as having
+    guests, so it asks the owner first. If the event is no longer there, nothing is built
+    (`stale_revision`): there is nothing to delete."""
+    if not is_event_id(event_key):
+        raise PaError(ErrorCategory.INVALID_INPUT, "the event key is not a usable event id")
+    try:
+        live = reader.readback(event_key)
+    except Exception:  # any failure to read: build from what the turn knew and ask first
+        return PreparedDelete(
+            calendar_delete_payload(
+                owner_id,
+                calendar_id=calendar_id,
+                event_key=event_key,
+                etag=known_etag,
+                title=known_title,
+                start=known_start,
+            ),
+            has_other_attendees=True,
+            read_live=False,
+        )
+    if live is None:
+        raise PaError(ErrorCategory.STALE_REVISION, "the event is no longer on the calendar")
+    return PreparedDelete(
+        calendar_delete_payload(
+            owner_id,
+            calendar_id=calendar_id,
+            event_key=event_key,
+            etag=live.etag,
+            title=live.summary or known_title,
+            start=live.start,
+        ),
+        has_other_attendees=live.other_attendees is not False,
+        read_live=True,
+    )

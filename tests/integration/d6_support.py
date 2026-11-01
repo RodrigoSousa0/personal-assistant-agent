@@ -37,6 +37,7 @@ from pa.core.models import (
     ObligationKind,
     ObligationLinkCommand,
     ObligationState,
+    ProposalOrigin,
     RevisionAuthority,
     RuntimeMode,
     SourceEvent,
@@ -136,6 +137,11 @@ class TargetedActionService(ActionService):
         evidence: tuple[EvidenceRef, ...] = (),
         now: datetime,
         target_connection_id: ConnectionId | _DefaultTarget | None = DEFAULT_TARGET,
+        origin: ProposalOrigin | None = None,
+        tainted: bool = False,
+        has_other_attendees: bool = False,
+        turn_id: str | None = None,
+        task_ref: str | None = None,
     ) -> ProposedAction:
         if isinstance(target_connection_id, _DefaultTarget):
             target_connection_id = default_target(payload)
@@ -148,6 +154,11 @@ class TargetedActionService(ActionService):
             evidence=evidence,
             now=now,
             target_connection_id=target_connection_id,
+            origin=origin,
+            tainted=tainted,
+            has_other_attendees=has_other_attendees,
+            turn_id=turn_id,
+            task_ref=task_ref,
         )
 
 

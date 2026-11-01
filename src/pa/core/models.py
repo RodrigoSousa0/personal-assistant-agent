@@ -1833,6 +1833,7 @@ class CapabilityId(StrEnum):
     NOTIFY_OWNER = "notify_owner"
     CALENDAR_MOVE_EVENT = "calendar_move_event"
     CALENDAR_CREATE_EVENT = "calendar_create_event"
+    CALENDAR_DELETE_EVENT = "calendar_delete_event"
 
 
 class EffectClass(StrEnum):
@@ -1844,6 +1845,28 @@ class ApprovalRule(StrEnum):
     AUTOMATIC = "automatic"
     OWNER_APPROVAL = "owner_approval"
     NEVER = "never"
+
+
+class ProposalOrigin(StrEnum):
+    """Which code path built a proposal (AD-30 5.2). Set by that path from trusted state, never
+    from a model argument. Only `owner_chat` can unlock the direct and confirm-token modes."""
+
+    OWNER_CHAT = "owner_chat"  # the authenticated owner's own chat turn
+    WORKER = "worker"
+    TRIAGE = "triage"
+    SPECIALIST = "specialist"
+    SCHEDULE_REPAIR = "schedule_repair"
+    NOTIFICATION = "notification"
+
+
+class ApprovalMode(StrEnum):
+    """How an action is approved, derived by code from origin, capability and taint (policy
+    revision 3) and stored with the action when it is proposed."""
+
+    AUTOMATIC = "automatic"  # a fixed owner notice
+    EXACT = "exact"  # the exact one-use approval line (action ID + payload hash + nonce)
+    DIRECT = "direct"  # the owner's own chat request: dispatch with no approval step
+    CONFIRM_TOKEN = "confirm_token"  # noqa: S105  # a mode name, not a secret: a one-use Yes button
 
 
 class DispatchOutcome(StrEnum):
@@ -1924,6 +1947,15 @@ class ActionProposal(Record):
     preview: Annotated[str, Field(min_length=1, max_length=2000)]
     created_at: UtcDatetime
     expires_at: UtcDatetime
+    # How the action is approved (policy revision 3). Metadata about consent, not part of what
+    # was consented to, so none of it is in the payload hash. The defaults are the conservative
+    # ones: a worker proposal that needs the exact approval line.
+    origin: ProposalOrigin = ProposalOrigin.WORKER
+    tainted: bool = False
+    has_other_attendees: bool = False
+    turn_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    approval_mode: ApprovalMode = ApprovalMode.EXACT
+    task_ref: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
     @model_validator(mode="after")
     def _bound_payload(self) -> Self:

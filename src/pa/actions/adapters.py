@@ -18,7 +18,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from pa.actions.calendar_events import parse_create
+from pa.actions.calendar_events import parse_create, parse_delete
 from pa.connectors.base import InboundMessage
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock, ensure_utc
@@ -33,6 +33,8 @@ _CONTENT_FIELDS: dict[CapabilityId, tuple[str, ...]] = {
     CapabilityId.NOTIFY_OWNER: ("text",),
     CapabilityId.CALENDAR_MOVE_EVENT: ("calendar_id", "event_id", "start", "end"),
     CapabilityId.CALENDAR_CREATE_EVENT: ("calendar_id", "event_key", "title", "start", "end"),
+    # The provider knows which event it removed; the title and time are display words only.
+    CapabilityId.CALENDAR_DELETE_EVENT: ("calendar_id", "event_key"),
 }
 
 
@@ -54,11 +56,13 @@ def effect_content_hash(payload: ActionPayload) -> str:
 
 class KnownNotSent(Exception):
     """The provider provably did not act. `stale` marks a rejected precondition (an old ETag),
-    which needs a new proposal rather than a repeat."""
+    which needs a new proposal rather than a repeat. `gone` marks a delete aimed at an event that
+    was already deleted: nothing was removed, and the owner is told so."""
 
-    def __init__(self, reason: str, *, stale: bool = False) -> None:
+    def __init__(self, reason: str, *, stale: bool = False, gone: bool = False) -> None:
         super().__init__(reason)
         self.stale = stale
+        self.gone = gone
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,12 +126,23 @@ class CalendarEvent:
     # The event title as the provider holds it, where the adapter reports it. A create is only
     # verified when it matches; a move does not read it.
     summary: str | None = None
+    # Whether anyone but the owner is invited. None: the adapter cannot tell, which a caller must
+    # treat as "yes" (a delete that cannot see the guests asks first).
+    other_attendees: bool | None = None
 
 
 @runtime_checkable
 class ReadbackAdapter(EffectAdapter, Protocol):
     def readback(self, event_id: str) -> CalendarEvent | None:
         """The event as the provider holds it now, or None if it does not exist."""
+        ...
+
+
+@runtime_checkable
+class GoneCheckAdapter(EffectAdapter, Protocol):
+    def is_gone(self, event_id: str) -> bool:
+        """Whether the provider no longer shows the event: not found, gone, or cancelled. A read
+        that cannot tell raises; it is never answered with "gone"."""
         ...
 
 
@@ -267,6 +282,7 @@ class _StoredEvent:
     end: datetime
     etag: str
     summary: str | None
+    other_attendees: bool = False
 
 
 class FakeCalendar(_FaultInjection):
@@ -295,8 +311,15 @@ class FakeCalendar(_FaultInjection):
         end: datetime,
         etag: str = "etag-1",
         summary: str | None = None,
+        other_attendees: bool = False,
     ) -> None:
-        self._events[event_id] = _StoredEvent(ensure_utc(start), ensure_utc(end), etag, summary)
+        self._events[event_id] = _StoredEvent(
+            ensure_utc(start), ensure_utc(end), etag, summary, other_attendees
+        )
+
+    def remove_externally(self, event_id: str) -> None:
+        """Someone else deletes the event: a later delete finds it gone (HTTP 404 or 410)."""
+        self._events.pop(event_id, None)
 
     def change_externally(self, event_id: str, start: datetime, end: datetime) -> None:
         """Someone else edits the event: its ETag changes, so an older preview goes stale."""
@@ -307,13 +330,16 @@ class FakeCalendar(_FaultInjection):
             ensure_utc(end),
             f"etag-ext-{self._revision}",
             None if old is None else old.summary,
+            False if old is None else old.other_attendees,
         )
 
     def readback(self, event_id: str) -> CalendarEvent | None:
         found = self._events.get(event_id)
         if found is None:
             return None
-        return CalendarEvent(found.start, found.end, found.etag, found.summary)
+        return CalendarEvent(
+            found.start, found.end, found.etag, found.summary, found.other_attendees
+        )
 
     @property
     def moves(self) -> int:
@@ -330,10 +356,40 @@ class FakeCalendar(_FaultInjection):
     def event_count(self) -> int:
         return len(self._events)
 
+    @property
+    def deletes(self) -> int:
+        """Events this calendar removed."""
+        return sum(w.capability is CapabilityId.CALENDAR_DELETE_EVENT for w in self._writes)
+
+    def is_gone(self, event_id: str) -> bool:
+        return event_id not in self._events
+
     def execute(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         if payload.capability is CapabilityId.CALENDAR_CREATE_EVENT:
             return self._create(payload, correlation)
+        if payload.capability is CapabilityId.CALENDAR_DELETE_EVENT:
+            return self._delete(payload, correlation)
         return self._move(payload, correlation)
+
+    def _delete(self, payload: ActionPayload, correlation: str) -> AdapterAck:
+        fault = self._take()
+        try:
+            request = parse_delete(payload)
+        except PaError:
+            raise KnownNotSent("the calendar only accepts well-formed delete requests") from None
+        if fault is _Fault.REFUSE:
+            raise KnownNotSent("the calendar refused the request")
+        if fault is _Fault.TIMEOUT:
+            raise TimeoutError("the calendar did not answer")
+        current = self._events.get(request.event_key)
+        if current is None:
+            # HTTP 404 or 410 before anything was removed: somebody already deleted it.
+            raise KnownNotSent("the event is already gone", gone=True)
+        if current.etag != request.etag:
+            # HTTP 412: the event changed since it was shown, so nothing was removed.
+            raise KnownNotSent("the event changed since the preview", stale=True)
+        del self._events[request.event_key]
+        return self._record(payload, correlation, request.event_key, current.etag, fault, made=True)
 
     def _create(self, payload: ActionPayload, correlation: str) -> AdapterAck:
         fault = self._take()
@@ -393,6 +449,7 @@ class FakeCalendar(_FaultInjection):
             ensure_utc(datetime.fromisoformat(end_text)),
             new_etag,
             current.summary,
+            current.other_attendees,
         )
         return self._record(payload, correlation, event_id, new_etag, fault, made=True)
 

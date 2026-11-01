@@ -1,4 +1,4 @@
-"""The live Google Calendar writer for `calendar_move_event` and `calendar_create_event` (D4.15).
+"""The live Google Calendar writer for the move, create and delete capabilities (D4.15, S0b).
 
 This is the only code that changes a calendar. It satisfies the same adapter protocol as
 `FakeCalendar` (`execute`, `lookup`, `readback`), so the outbox, the receipt check and the
@@ -9,6 +9,13 @@ reconciler treat it exactly like the fake. The request shapes are fixed here and
 - create: `POST /calendars/{calendar}/events?sendUpdates=none`, a body of `id`, `summary`, `start`
   and `end` only: no attendees, conference data, reminders or description. The `id` is chosen by
   code, so HTTP 409 means the event exists, and it counts as ours only if title and times match.
+- delete: `DELETE /calendars/{calendar}/events/{event}?sendUpdates=none`, `If-Match: <etag>`, no
+  body. HTTP 412 is a stale preview (`KnownNotSent(stale=True)`); 404 and 410 are "already gone",
+  also `KnownNotSent`, because this request removed nothing. `events.delete` accepts the
+  `calendar.events.owned` scope already requested for create and move, and honours `If-Match`
+  (Google Calendar API reference, Events: delete; "Conditional modification"). Reconciling a
+  delete whose answer was lost finds no record (`lookup` returns nothing): an event that is gone
+  does not say who removed it, so that action stays unknown for the owner to judge.
 
 Outcomes follow plan 24.2. A 4xx answer, or a failure before a connection existed, is
 `KnownNotSent`: nothing changed. A timeout, a reset or a 5xx after the request left is an
@@ -38,7 +45,13 @@ from pa.actions.adapters import (
     effect_content_hash,
     provider_content_hash,
 )
-from pa.actions.calendar_events import CreateRequest, in_band, is_event_id, parse_create
+from pa.actions.calendar_events import (
+    CreateRequest,
+    in_band,
+    is_event_id,
+    parse_create,
+    parse_delete,
+)
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.calendar_http import CALENDAR_BASE
 from pa.connectors.google_auth import (
@@ -344,7 +357,29 @@ def _event_from(body: object) -> CalendarEvent | None:
     summary = event.get("summary")
     if start is None or end is None or not isinstance(etag, str):
         return None
-    return CalendarEvent(start, end, etag, summary if isinstance(summary, str) else None)
+    return CalendarEvent(
+        start,
+        end,
+        etag,
+        summary if isinstance(summary, str) else None,
+        _other_attendees(event),
+    )
+
+
+def _other_attendees(event: dict[str, object]) -> bool | None:
+    """Whether anyone but the owner is invited: any attendee not marked `self`. An absent list is
+    no guests; a list in a shape this code does not know is None (unknown), never "no guests"."""
+    attendees = event.get("attendees")
+    if attendees is None:
+        return False
+    if not isinstance(attendees, list):
+        return None
+    for item in cast("list[object]", attendees):
+        if not isinstance(item, dict):
+            return None
+        if cast("dict[str, object]", item).get("self") is not True:
+            return True
+    return False
 
 
 # --- the writer -----------------------------------------------------------
@@ -391,6 +426,8 @@ class GoogleCalendarWriter:
             return self._create(payload)
         if payload.capability is CapabilityId.CALENDAR_MOVE_EVENT:
             return self._move(payload)
+        if payload.capability is CapabilityId.CALENDAR_DELETE_EVENT:
+            return self._delete(payload)
         raise KnownNotSent("the calendar writer only accepts calendar requests")
 
     def _calendar_path(self, calendar_id: str) -> str:
@@ -449,8 +486,24 @@ class GoogleCalendarWriter:
             raise KnownNotSent("the event changed since the preview", stale=True)
         raise self._failure(response)
 
+    def _delete(self, payload: ActionPayload) -> AdapterAck:
+        try:
+            request = parse_delete(payload)
+        except PaError:
+            raise KnownNotSent("the delete request is not well formed") from None
+        path = f"{self._calendar_path(request.calendar_id)}/{quote(request.event_key, safe='')}"
+        response = self._write("DELETE", path, None, {"If-Match": request.etag})
+        status = response.status_code
+        if status in {200, 204}:
+            return self._ack(payload, request.event_key, request.etag)
+        if status == 412:
+            raise KnownNotSent("the event changed since the preview", stale=True)
+        if status in {404, 410}:
+            raise KnownNotSent("the event is already gone", gone=True)
+        raise self._failure(response)
+
     def _write(
-        self, method: str, path: str, body: Mapping[str, object], extra: Mapping[str, str]
+        self, method: str, path: str, body: Mapping[str, object] | None, extra: Mapping[str, str]
     ) -> httpx.Response:
         """One write request. Everything that goes wrong before the request left is
         `KnownNotSent`; anything after is an unknown outcome."""
@@ -495,6 +548,24 @@ class GoogleCalendarWriter:
 
     def _get_event(self, event_id: str) -> CalendarEvent | None:
         """The event by ID, or None when it does not exist (404, 410, cancelled, all-day)."""
+        found = self._get_body(event_id)
+        return None if found is None else _event_from(found)
+
+    def is_gone(self, event_id: str) -> bool:
+        """Whether the calendar no longer shows the event: 404, 410 or `status=cancelled`.
+
+        Stricter than `readback`, which also reads an all-day event as absent: an event that is
+        still there must never count as deleted. Any other answer raises."""
+        found = self._get_body(event_id)
+        if found is None:
+            return True
+        return (
+            isinstance(found, dict)
+            and cast("dict[str, object]", found).get("status") == "cancelled"
+        )
+
+    def _get_body(self, event_id: str) -> object | None:
+        """The event's JSON by ID, or None for 404 and 410."""
         if not is_event_id(event_id):
             raise PaError(ErrorCategory.INVALID_INPUT, "the event id is not a usable id")
         token = self._tokens.access_token()
@@ -522,7 +593,7 @@ class GoogleCalendarWriter:
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE, f"{_SERVICE} answered with an unexpected shape"
             ) from None
-        return _event_from(body)
+        return body
 
     def readback(self, event_id: str) -> CalendarEvent | None:
         return self._get_event(event_id)
@@ -547,6 +618,8 @@ class GoogleCalendarWriter:
                 event_id, calendar_id = approved.event_id, approved.calendar_id
                 values = {"event_id": event_id}
             else:
+                # A delete leaves nothing of ours to find, and a missing event does not say who
+                # removed it: no record, so the action stays unknown.
                 return ()
         except (PaError, KnownNotSent):
             return ()
@@ -747,3 +820,9 @@ class LiveCalendarAdapter:
         if writer is None:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the calendar writer is not available")
         return writer.readback(event_id)
+
+    def is_gone(self, event_id: str) -> bool:
+        writer = self._writer()
+        if writer is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the calendar writer is not available")
+        return writer.is_gone(event_id)

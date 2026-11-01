@@ -579,7 +579,9 @@ class ConversationLog:
 
     def live_cited(self, ctx: TrustedContext, refs: tuple[str, ...]) -> bool:
         """True while everything a reply was built from still exists. A reply that cited an
-        erased or retracted source is not replayed to the model."""
+        erased or retracted source, or a note that was forgotten or erased, is not replayed to the
+        model. A reference of a kind this code does not know is not evidence of erasure: it counts
+        as live, so a newer writer's reference never wipes a reply on an older reader."""
         with self._store.db.reader() as conn:
             for ref in refs:
                 kind, _, ident = ref.partition(":")
@@ -610,8 +612,13 @@ class ConversationLog:
                         " AND s.target_fact_id = f.fact_id)",
                         (ctx.owner_id, ident),
                     ).fetchone()
+                elif kind == "note":
+                    ok = conn.execute(
+                        "SELECT 1 FROM owner_notes WHERE owner_id = ? AND note_id = ?",
+                        (ctx.owner_id, ident),
+                    ).fetchone()
                 else:
-                    ok = None
+                    ok = (1,)
                 if ok is None:
                     return False
         return True

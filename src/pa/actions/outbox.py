@@ -40,6 +40,7 @@ from pa.actions.policy import CapabilitySpec, spec_for
 from pa.actions.proposals import (
     StoredAction,
     load_action,
+    mode_problem,
     obligation_pin_problem,
     set_state,
     spec_problem,
@@ -52,7 +53,7 @@ from pa.core.models import (
     ActionReceipt,
     ActionState,
     ApprovalDecisionKind,
-    ApprovalRule,
+    ApprovalMode,
     ConnectionState,
     DispatchOutcome,
     DispatchResult,
@@ -126,7 +127,9 @@ class Outbox:
         try:
             ack = adapter.execute(claim.payload, str(claim.action.action_id))
         except KnownNotSent as exc:
-            return self._settle_failure(claim, DispatchOutcome.KNOWN_NOT_SENT, exc.stale, now)
+            return self._settle_failure(
+                claim, DispatchOutcome.KNOWN_NOT_SENT, exc.stale, now, gone=exc.gone
+            )
         except Exception:
             # A timeout, a crash after accept or any unexpected error: the provider may or may
             # not have acted. The message is fixed text; adapter errors can hold content.
@@ -218,7 +221,17 @@ class Outbox:
         if spec_error is not None:
             set_state(conn, action, expected, ActionState.EXPIRED, now)
             return spec_error
-        if spec.approval is ApprovalRule.OWNER_APPROVAL and not _approved(conn, action):
+        mode_error = mode_problem(action)
+        if mode_error is not None:
+            raise mode_error  # the stored mode is not what policy derives: never dispatched
+        # A direct action (the owner's own chat request) needs no approval row: the owner's
+        # request is the consent, and the row's CHECKs bind that mode to an owner-chat origin, an
+        # untainted turn and a calendar capability. Exact and confirm-token actions need the
+        # recorded approval of exactly this payload.
+        if action.approval_mode in (
+            ApprovalMode.EXACT,
+            ApprovalMode.CONFIRM_TOKEN,
+        ) and not _approved(conn, action):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "no matching owner approval is recorded")
         pin_error = obligation_pin_problem(
             conn, action.owner_id, action.obligation_id, action.obligation_revision
@@ -275,13 +288,21 @@ class Outbox:
     # --- settle -----------------------------------------------------------------------------
 
     def _settle_failure(
-        self, claim: _Claim, outcome: DispatchOutcome, stale: bool, now: datetime
+        self,
+        claim: _Claim,
+        outcome: DispatchOutcome,
+        stale: bool,
+        now: datetime,
+        *,
+        gone: bool = False,
     ) -> DispatchResult:
         category = _FAILURE_CATEGORY[outcome]
         if outcome is DispatchOutcome.UNKNOWN:
             message = "the outcome after dispatch is unknown; check before any retry"
         elif stale:
             message = "the provider reported a stale revision; nothing was changed"
+        elif gone:
+            message = "the event is already gone; nothing was changed"
         else:
             message = "the provider refused the request; nothing was sent"
         with self._store.writer.transaction() as conn:
