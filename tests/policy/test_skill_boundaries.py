@@ -81,7 +81,7 @@ def test_an_owner_consent_is_made_in_one_place_and_only_the_skill_commands_reach
     one; no agent, channel, worker or connector module makes or imports it."""
     root = SKILLS.parent
     users = {
-        str(p.relative_to(root))
+        p.relative_to(root).as_posix()  # the same on Windows and POSIX
         for p in root.rglob("*.py")
         if "issue_owner_consent" in p.read_text(encoding="utf-8")
         or "OwnerConsent(" in p.read_text(encoding="utf-8")
