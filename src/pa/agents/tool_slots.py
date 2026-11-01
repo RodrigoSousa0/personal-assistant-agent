@@ -20,7 +20,6 @@ Nothing here logs a message, a slot or a prompt.
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
 from functools import cache
@@ -37,6 +36,7 @@ from pa.agents.chat_slots import ChatTool
 from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import is_guarded_model
 from pa.agents.roles import TOOL_SLOTS
+from pa.agents.tokens import estimate_chat_request
 from pa.core.clock import Clock
 from pa.core.models import EpisodeBudget, Record
 from pa.core.results import ErrorCategory, PaError
@@ -52,9 +52,6 @@ SLOTS_BUDGET = PromptBudget(
 )
 CALL_TIMEOUT_S = 45.0
 MAX_MESSAGE_CHARS = 600
-_FRAMING_BYTES = 256
-_ENVELOPE_ALLOWANCE = 256
-_MODEL_NAME = "pa-qwen3.5-4b:8k"
 
 INSTRUCTIONS = (
     "You fill in the slots of one tool for the assistant John AI, from one message the owner "
@@ -100,24 +97,8 @@ def render_prompt(procedure: str, message: str, skill: str) -> str:
 
 
 def estimate_request(prompt: str, slots: type[Record]) -> int:
-    """The whole request as the wire carries it, counted in bytes with the framing allowances.
-    Like the other roles' estimates it overcounts on purpose; it is admission, not accuracy."""
-    wire = {
-        "model": _MODEL_NAME,
-        "messages": [
-            {"role": "system", "content": INSTRUCTIONS},
-            {"role": "user", "content": prompt},
-        ],
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": slots.__name__, "strict": True, "schema": _schema(slots)},
-        },
-        "max_tokens": TOOL_SLOTS.max_output_tokens,
-        "reasoning_effort": "none",
-        "stream": False,
-    }
-    size = len(json.dumps(wire, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-    return size + _FRAMING_BYTES + _ENVELOPE_ALLOWANCE
+    """The whole request in tokens, by the shared estimator (AD-30 section 4)."""
+    return estimate_chat_request(INSTRUCTIONS, prompt, schema=_schema(slots), name=slots.__name__)
 
 
 MIN_PHRASE_CHARS = 2

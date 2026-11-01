@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
@@ -26,6 +26,7 @@ from typing import Any
 
 import httpx
 
+from pa.agents.tokens import Calibration, estimate_wire, script_counts
 from pa.core.results import ErrorCategory
 from pa.ops.config import Settings
 from pa.ops.doctor import parse_num_ctx
@@ -1100,4 +1101,174 @@ def embeddings_probe(
         "gpu_before_embedding": baseline,
         "peak_vram_mib": max((r["vram_used_mib"] for r in readings), default=None),
         "residency": {"both_resident": both, "resident": resident},
+    }
+
+
+# --- S0a: the token estimator against the model's own count (AD-30 section 4) ---------------
+
+
+@dataclass(frozen=True, slots=True)
+class TokenSample:
+    key: str
+    text: str
+
+
+# The same short request in each language (a reminder, a flight, a meeting), so the counts differ
+# by script and not by topic. Synthetic: no real names, places of residence, numbers or chats.
+TOKEN_SAMPLES: tuple[TokenSample, ...] = (
+    TokenSample(
+        "en",
+        "Please remind me on Thursday morning to book a flight to Lisbon for Christmas, and check "
+        "my calendar for a free weekend before the exams start. The study group meeting moved to "
+        "14:30 in room B2.",
+    ),
+    TokenSample(
+        "pt",
+        "Lembra-me na quinta de manhã de reservar o voo para Lisboa no Natal e vê no calendário um "
+        "fim de semana livre antes dos exames. A reunião do grupo de estudo passou para as 14h30 "
+        "na sala B2.",
+    ),
+    TokenSample(
+        "fr",
+        "Rappelle-moi jeudi matin de réserver un vol pour Lisbonne à Noël et vérifie dans mon "
+        "agenda un week-end libre avant les examens. La réunion du groupe d'étude est déplacée à "
+        "14 h 30 en salle B2.",
+    ),
+    TokenSample(
+        "de",
+        "Erinnere mich am Donnerstagmorgen daran, einen Flug nach Lissabon für Weihnachten zu "
+        "buchen, und prüfe in meinem Kalender ein freies Wochenende vor den Prüfungen. Das Treffen "
+        "der Lerngruppe wurde auf 14:30 Uhr in Raum B2 verschoben.",
+    ),
+    TokenSample(
+        "es",
+        "Recuérdame el jueves por la mañana que reserve el vuelo a Lisboa para Navidad y busca en "
+        "mi calendario un fin de semana libre antes de los exámenes. La reunión del grupo de "
+        "estudio pasó a las 14:30 en el aula B2.",
+    ),
+    TokenSample(
+        "nl",
+        "Herinner me donderdagochtend eraan een vlucht naar Lissabon voor Kerstmis te boeken en "
+        "zoek in mijn agenda een vrij weekend voor de examens. De vergadering van de studiegroep "
+        "is verplaatst naar 14:30 uur in lokaal B2.",
+    ),
+    TokenSample(
+        "ru",
+        "Напомни мне в четверг утром забронировать билет в Лиссабон на Рождество и найди в "
+        "календаре свободные выходные перед экзаменами. Встреча учебной группы перенесена на "
+        "14:30 в аудиторию B2.",
+    ),
+    TokenSample(
+        "ar",
+        "ذكرني صباح الخميس بحجز رحلة إلى لشبونة لعيد الميلاد وابحث في التقويم عن عطلة نهاية "
+        "أسبوع فارغة قبل الامتحانات. تم نقل اجتماع مجموعة الدراسة إلى الساعة 14:30 في القاعة B2.",
+    ),
+    TokenSample(
+        "zh",
+        "请在周四早上提醒我预订圣诞节去里斯本的机票，并在日历里找一个考试前的空闲周末。学习小组的会议"  # noqa: RUF001 - the sample's own punctuation
+        "改到下午14:30，地点在B2教室。",  # noqa: RUF001 - the sample's own punctuation
+    ),
+    TokenSample(
+        "ja",
+        "木曜日の朝に、クリスマスのリスボン行きの航空券を予約するよう知らせてください。試験の前に空い"
+        "ている週末をカレンダーで探してください。勉強会は14時30分にB2教室へ変更されました。",
+    ),
+    TokenSample(
+        "emoji",
+        "🎄✈️🇵🇹 Christmas flight 🎅🎁 — 📅 Thursday ⏰ 14:30 👨‍👩‍👧‍👦 family dinner 🍽️ "
+        "🙂🙂🙂 see you there 👋 bring the 🎁🎁 and a 🧣 please 🙏",
+    ),
+)
+
+TOKEN_PROBE_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_lookup",
+        "description": "Look up what is on the owner's calendar on one day.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "day": {"type": "string", "description": "The day, as an ISO date."},
+                "calendar": {"type": "string", "description": "Which calendar to read."},
+            },
+            "required": ["day"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+def tokens_probe(client: httpx.Client, settings: Settings, *, seed: int = 2026) -> dict[str, Any]:
+    """Send each fixed synthetic text, with and without a tool schema, through the
+    OpenAI-compatible route the application uses, and put Ollama's `prompt_tokens` beside the
+    estimate for the same body.
+
+    The estimate is made with the default weights (a fresh `Calibration`), so the report measures
+    the starting weights and not whatever this machine has already learned. The report holds
+    counts and ratios only, never the sample text. `suggested_factors` is what calibrating on
+    these cases alone would set; the integration owner decides whether to adopt it. The probe
+    never touches the application's own persisted calibration."""
+    rng = random.Random(seed)  # noqa: S311 - synthetic nonces, not security
+    defaults = Calibration()  # never observed: every estimate below uses the starting weights
+    scratch = Calibration()  # collects what the shortfalls would set
+    cases: list[dict[str, Any]] = []
+    for sample in TOKEN_SAMPLES:
+        for with_tools in (False, True):
+            # A fresh id first: Ollama reports only the tokens it newly evaluated, so a cached
+            # prefix would otherwise hide the real count.
+            nonce = rng.randint(100_000, 999_999)
+            body: dict[str, Any] = {
+                "model": settings.agent_model,
+                "messages": [{"role": "user", "content": f"Probe id {nonce}.\n{sample.text}"}],
+                "max_tokens": 1,
+                "reasoning_effort": "none",
+                "stream": False,
+                "temperature": 0,
+            }
+            if with_tools:
+                body["tools"] = [TOKEN_PROBE_TOOL]
+            estimate = estimate_wire(body, calibration=defaults)
+            case: dict[str, Any] = {
+                "sample": sample.key,
+                "tools": with_tools,
+                "chars": len(sample.text),
+                "scripts": {s.value: n for s, n in script_counts(sample.text).items()},
+                "estimate": estimate.total,
+            }
+            try:
+                response = client.post("/v1/chat/completions", json=body, timeout=PROBE_TIMEOUT_S)
+                response.raise_for_status()
+                usage = response.json().get("usage") or {}
+                actual = usage.get("prompt_tokens")
+            except (httpx.HTTPError, ValueError) as exc:
+                case["error"] = f"request failed: {type(exc).__name__}"
+                cases.append(case)
+                continue
+            if type(actual) is not int or actual <= 0:
+                case["error"] = "the reply carried no prompt token count"
+                cases.append(case)
+                continue
+            scratch.observe(estimate, actual)
+            case.update(
+                prompt_tokens=actual,
+                ratio=round(actual / estimate.total, 4),
+                undercount=actual > estimate.total,
+            )
+            cases.append(case)
+    measured = [c for c in cases if "error" not in c]
+    ratios = [c["ratio"] for c in measured]
+    return {
+        **header(settings, "tokens"),
+        "route": "/v1/chat/completions",
+        "estimate_basis": "default weights, no calibration",
+        "cases": cases,
+        "summary": {
+            "cases": len(cases),
+            "errors": len(cases) - len(measured),
+            "undercounts": sum(1 for c in measured if c["undercount"]),
+            "over_input_budget": sum(1 for c in measured if c["prompt_tokens"] > INPUT_BUDGET),
+            "max_ratio": max(ratios, default=None),
+            "mean_ratio": round(sum(ratios) / len(ratios), 4) if ratios else None,
+            "suggested_factors": {k: round(v, 4) for k, v in scratch.snapshot().items()},
+        },
     }

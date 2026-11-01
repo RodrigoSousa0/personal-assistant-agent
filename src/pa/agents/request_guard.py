@@ -1,14 +1,17 @@
 """Final-wire admission for the fixed local 8k text profile.
 
-The complete SDK body is charged conservatively as UTF-8 bytes plus framing, rather than
-estimating only selected message text. This deliberately overcounts ordinary text; it is
-not a Qwen tokenizer. No request or source content is included in failures or telemetry.
+The complete SDK body is parsed and its message contents, tool definitions and output schema are
+counted in tokens by the shared estimator (`pa.agents.tokens`), on the decoded text and not on the
+escaped JSON bytes, plus the template overhead. The estimator is conservative per script and is
+calibrated against the provider's own count after each call; it is still not a Qwen tokenizer.
+No request or source content is included in failures or telemetry.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import math
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -17,13 +20,22 @@ from typing import Any
 
 import httpx2
 
+from pa.agents.tokens import TokenEstimate, calibration, estimate_wire
 from pa.core.canonical import content_hash
 from pa.core.models import RequestAccounting
 from pa.core.results import ErrorCategory, PaError
 
+logger = logging.getLogger("pa.tokens")
+
 # Public: callers that pre-check a request against this guard (D7b) use the same numbers.
 INPUT_LIMIT = 6144
+# The byte allowance of the older estimate. The guard no longer uses it; the specialist's
+# procedure pre-check (`agents/runtime.py`) and its tests still count bytes with it, because that
+# pre-check is on the evaluation path and its selection is frozen (AD-30 section 8).
 FRAMING_RESERVE = 256
+# No legitimate request is this large: even one token per byte would be 170 times the cap.
+# Refusing before the parse keeps a hostile body from costing a JSON decode.
+MAX_WIRE_BYTES = 1_048_576
 _MODEL = "pa-qwen3.5-4b:8k"
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 
@@ -42,7 +54,9 @@ _observer: ContextVar[RequestObserver | None] = ContextVar(
 )
 # A sink for the estimates of requests admitted in this task. Separate from the observer
 # because observers replace one another, while the tripwire must see every request.
-_estimates: ContextVar[list[int] | None] = ContextVar("request_estimate_sink", default=None)
+_estimates: ContextVar[list[TokenEstimate] | None] = ContextVar(
+    "request_estimate_sink", default=None
+)
 
 
 def _invalid() -> PaError:
@@ -69,12 +83,10 @@ def _finite_float(value: str) -> float:
     return number
 
 
-def _account(body: bytes) -> tuple[RequestAccounting, dict[str, Any]]:
+def _account(body: bytes) -> tuple[RequestAccounting, dict[str, Any], TokenEstimate]:
     if not isinstance(body, bytes):
         raise _invalid()
-    estimate = len(body) + FRAMING_RESERVE
-    # A smaller requested output never borrows from the full output/safety reserves.
-    if estimate > INPUT_LIMIT:
+    if len(body) > MAX_WIRE_BYTES:
         raise PaError(
             ErrorCategory.BUDGET_EXHAUSTED, "complete local model request exceeds input cap"
         )
@@ -104,14 +116,23 @@ def _account(body: bytes) -> tuple[RequestAccounting, dict[str, Any]]:
         or any(not isinstance(message, dict) for message in parsed["messages"])
     ):
         raise _invalid()
+    estimate = estimate_wire(parsed)
+    # A smaller requested output never borrows from the full output/safety reserves. The window
+    # rule is checked on its own as well: the cap and the 1,024-token output ceiling imply it
+    # today, but a loosened cap must not silently allow prompt plus output above `num_ctx`.
+    if estimate.total > INPUT_LIMIT or estimate.total + requested > CONTEXT_WINDOW:
+        raise PaError(
+            ErrorCategory.BUDGET_EXHAUSTED, "complete local model request exceeds input cap"
+        )
     return (
         RequestAccounting(
             request_hash=content_hash(text),
             input_bytes=len(body),
-            estimated_input_tokens=estimate,
+            estimated_input_tokens=estimate.total,
             requested_output_tokens=requested,
         ),
         parsed,
+        estimate,
     )
 
 
@@ -131,9 +152,9 @@ def observe_requests(callback: RequestObserver) -> Iterator[None]:
 
 
 @contextmanager
-def track_estimates() -> Iterator[list[int]]:
+def track_estimates() -> Iterator[list[TokenEstimate]]:
     """Collect the admitted input estimate of each wire request made while the block runs."""
-    sink: list[int] = []
+    sink: list[TokenEstimate] = []
     token = _estimates.set(sink)
     try:
         yield sink
@@ -142,6 +163,7 @@ def track_estimates() -> Iterator[list[int]]:
 
 
 _usage_unverified = 0
+_over_budget = 0
 
 
 def usage_unverified_count() -> int:
@@ -150,36 +172,66 @@ def usage_unverified_count() -> int:
     return _usage_unverified
 
 
+def over_budget_count() -> int:
+    """Replies since start whose provider-reported prompt exceeded the input cap or, with the
+    output, the window. Each was refused; the counter is the health flag that says it happened."""
+    return _over_budget
+
+
+def usage_health() -> dict[str, Any]:
+    """Counts and factors only, for the health view: nothing here can carry text."""
+    return {
+        "over_budget": _over_budget,
+        "usage_unverified": _usage_unverified,
+        "underestimates": calibration.underestimates,
+        "max_ratio": round(calibration.max_ratio, 3),
+        "factors": calibration.snapshot(),
+    }
+
+
 def check_response_usage(
-    estimated_input_tokens: int | None, input_tokens: int | None, output_tokens: int | None
+    estimated_input_tokens: int | TokenEstimate | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
 ) -> None:
     """Refuse a model result whose provider-reported usage shows a breached context (D4.14a).
 
-    Admission counts before the call and stays the final authority: a token covers at least one
-    byte, so the byte estimate already bounds the tokens. This is defence in depth against a
-    misconfigured context (for example `num_ctx` 4096, whose cut leaves about 4,098 tokens).
-    After each call the reported prompt tokens must be within the input cap, within the window
-    together with the output, and not at the silent-cut count while the admitted estimate was
-    larger. A refused result is never used: the caller gets a typed failure and no content. A
-    genuine prompt of about 4,098 tokens is refused as well, which costs a retry, never a wrong
-    answer.
+    Admission counts before the call and stays the final authority. The estimate is conservative
+    per script but not a tokenizer, so this is where it is checked: the reported prompt tokens are
+    compared with the estimate (`Calibration.observe` raises a per-script factor when the estimate
+    was low, before anything is refused, because an over-budget reply is when it matters most),
+    and must be within the input cap, within the window together with the output, and not at the
+    silent-cut count while the admitted estimate was larger (a misconfigured context such as
+    `num_ctx` 4096 cuts to about 4,098 tokens). A refused result is never used: the caller gets a
+    typed failure and no content, and `over_budget_count` records it. A genuine prompt of about
+    4,098 tokens is refused as well, which costs a retry, never a wrong answer.
 
     A missing or zero prompt count is *unverified*, not refused: Ollama reports only the tokens it
     newly evaluated, so a prompt-cache hit (a repair, a repeated prompt) can legitimately report a
     small or zero count. Such a reply is accepted and counted (`usage_unverified_count`).
     """
-    global _usage_unverified
+    global _usage_unverified, _over_budget
     prompt = input_tokens or 0
     if prompt <= 0:
         _usage_unverified += 1
+    if isinstance(estimated_input_tokens, TokenEstimate):
+        estimated = estimated_input_tokens.total
+        if prompt > 0:
+            calibration.observe(estimated_input_tokens, prompt)
+    else:
+        estimated = estimated_input_tokens
     if prompt > INPUT_LIMIT:
+        _over_budget += 1
+        logger.warning("model prompt over the input cap: actual=%d cap=%d", prompt, INPUT_LIMIT)
         raise PaError(ErrorCategory.VERIFIER_FAILED, "model evaluated more than the input cap")
     if prompt + max(output_tokens or 0, 0) > CONTEXT_WINDOW:
+        _over_budget += 1
+        logger.warning("model prompt and output over the window: actual=%d", prompt)
         raise PaError(ErrorCategory.VERIFIER_FAILED, "model prompt and output exceed the window")
     if (
         abs(prompt - SILENT_CUT_PROMPT_TOKENS) <= _SILENT_CUT_TOLERANCE
-        and estimated_input_tokens is not None
-        and estimated_input_tokens > prompt + _SILENT_CUT_TOLERANCE
+        and estimated is not None
+        and estimated > prompt + _SILENT_CUT_TOLERANCE
     ):
         raise PaError(ErrorCategory.VERIFIER_FAILED, "model reply shows a silently cut prompt")
 
@@ -204,10 +256,10 @@ async def request_hook(request: httpx2.Request) -> None:
         or request.url.userinfo
     ):
         raise _invalid()
-    accounting, parsed = _account(await request.aread())
+    accounting, parsed, estimate = _account(await request.aread())
     callback = _observer.get()
     if callback is not None:
         callback(accounting, parsed)
     sink = _estimates.get()
     if sink is not None:
-        sink.append(accounting.estimated_input_tokens)
+        sink.append(estimate)

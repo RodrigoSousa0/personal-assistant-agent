@@ -20,8 +20,9 @@ from pa.agents.roles import ROLE_CARDS
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.config import Settings
 
-# About 5.3 kB of request: its admitted estimate is above the silent-cut count of 4,098.
-LARGE_PROMPT = "synthetic question " * 280
+# About 11 kB of request: its admitted estimate (about 4,800 tokens) is above the silent-cut count
+# of 4,098 and still inside the 6,144-token input cap.
+LARGE_PROMPT = "synthetic question " * 600
 
 
 @pytest.mark.parametrize(

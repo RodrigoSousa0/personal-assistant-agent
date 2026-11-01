@@ -27,6 +27,7 @@ from pa.agents.ask import AskOutcome, AskReply, AskService, ChatTurn, ProfileLin
 from pa.agents.context_budget import PromptBudget
 from pa.agents.llm import build_agent_model
 from pa.agents.request_guard import observe_requests
+from pa.agents.tokens import estimate_tokens
 from pa.core.clock import VirtualClock
 from pa.core.ids import EpisodeId
 from pa.core.models import EpisodeBudget, TimeWindow
@@ -363,13 +364,14 @@ async def test_the_whole_request_is_counted_and_stays_within_the_input_cap(w: Wo
     script = Script([reads_first_item])
     reply = await ask_it(w, script)
     assert 0 < reply.estimated_input_tokens <= ask.ASK_BUDGET.input_limit == 6144
-    assert reply.estimated_input_tokens > len(ask.INSTRUCTIONS) + len(script.prompts[0])
+    # counted on the text the model reads: more than the instructions and the prompt alone
+    assert reply.estimated_input_tokens > estimate_tokens(ask.INSTRUCTIONS + script.prompts[0])
 
 
 async def test_a_request_that_cannot_fit_is_refused_before_any_call_with_its_counted_size(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tiny = PromptBudget(context_window=8192, input_cap=1500, output_tokens=384, safety_tokens=1024)
+    tiny = PromptBudget(context_window=8192, input_cap=500, output_tokens=384, safety_tokens=1024)
     monkeypatch.setattr(ask, "ASK_BUDGET", tiny)
     script = Script([reads_first_item])
 
@@ -389,8 +391,14 @@ async def test_a_question_over_600_characters_is_refused_without_a_call(w: World
 
 
 async def test_five_hundred_stored_turns_drop_the_low_priority_blocks_and_keep_the_evidence(
-    w: World,
+    w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # In real tokens the role's own line and block limits keep even this much history near half
+    # the 6,144 cap (the byte rule used to cut it), so the drop order runs against a narrower cap.
+    narrow = PromptBudget(
+        context_window=8192, input_cap=1700, output_tokens=384, safety_tokens=1024
+    )
+    monkeypatch.setattr(ask, "ASK_BUDGET", narrow)
     turns = [ChatTurn("owner", f"turn {n} " + "w" * 900, at=NOON) for n in range(500)]
     related = [
         ChatTurn("owner", f"old {n} " + "v" * 900, at=NOON, citable_ref=f"event:evt_old{n}")
@@ -404,7 +412,7 @@ async def test_five_hundred_stored_turns_drop_the_low_priority_blocks_and_keep_t
     )
 
     assert reply.outcome is AskOutcome.ANSWERED and reply.model_calls == 1
-    assert reply.estimated_input_tokens <= ask.ASK_BUDGET.input_limit
+    assert reply.estimated_input_tokens <= narrow.input_limit
     assert reply.dropped_blocks[:1] == ("related_turns",)
     assert reply.dropped_blocks.index("related_turns") < reply.dropped_blocks.index(
         "profile_detail"
@@ -418,9 +426,9 @@ async def test_five_hundred_stored_turns_drop_the_low_priority_blocks_and_keep_t
 async def test_the_estimate_covers_what_the_local_models_own_wire_guard_counts(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Through the real client and request guard: the guard admits the request, and its byte
-    count plus framing never exceeds what the role estimated, so the estimate is a safe upper
-    bound for admission."""
+    """Through the real client and request guard: the guard admits the request, and its token
+    count never exceeds what the role estimated, so the estimate is a safe upper bound for
+    admission. Both use the one shared estimator, so they in fact agree."""
     monkeypatch.setattr(ai_models, "ALLOW_MODEL_REQUESTS", True)
     seen: list[int] = []
     body = json.dumps(
@@ -460,7 +468,9 @@ async def test_the_estimate_covers_what_the_local_models_own_wire_guard_counts(
         url = f"http://127.0.0.1:{server.server_address[1]}"
         model = build_agent_model(Settings(_env_file=None, ollama_url=url))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
         svc = AskService(w.store, VirtualClock(NOON), model)
-        with observe_requests(lambda accounting, _parsed: seen.append(accounting.input_bytes)):
+        with observe_requests(
+            lambda accounting, _parsed: seen.append(accounting.estimated_input_tokens)
+        ):
             reply = await svc.ask(
                 w.ctx,
                 QUESTION,
@@ -473,7 +483,8 @@ async def test_the_estimate_covers_what_the_local_models_own_wire_guard_counts(
 
     assert reply.outcome is AskOutcome.ANSWERED
     assert len(seen) == 1
-    assert seen[0] + 256 <= reply.estimated_input_tokens <= ask.ASK_BUDGET.input_limit
+    assert seen[0] <= reply.estimated_input_tokens <= ask.ASK_BUDGET.input_limit
+    assert reply.estimated_input_tokens - seen[0] <= 8  # one rule, not two
 
 
 # --- acceptance 7: the episode budget

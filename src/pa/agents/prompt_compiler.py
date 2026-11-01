@@ -1,18 +1,29 @@
 """Pure, bounded rendering of owned selections; actual request admission happens later.
 
-The byte estimate deliberately overcounts a representative native-schema request. It is not
-Qwen tokenizer accuracy and cannot replace the final SDK request observer or the store-backed
-output gate's current-source, cutoff and retention checks.
+The estimate is the shared token estimator's (AD-30 section 4) over a representative
+native-schema request. It is not Qwen tokenizer accuracy and cannot replace the final SDK request
+observer or the store-backed output gate's current-source, cutoff and retention checks. The trace
+costs are in tokens as well: `PromptCost.bytes` is a core field name and now carries tokens,
+because the trace must add up to the estimate it explains.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 
 from pydantic import ValidationError
 from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 
 from pa.agents.context_budget import TRIAGE_BUDGET
+from pa.agents.tokens import (
+    MESSAGE_OVERHEAD,
+    REQUEST_OVERHEAD,
+    Script,
+    calibration,
+    estimate_wire,
+    weighted_tokens,
+)
 from pa.core.canonical import canonical_json
 from pa.core.models import (
     BuiltContext,
@@ -39,8 +50,6 @@ SYSTEM_INSTRUCTIONS = (
     "abstain when support is absent. No external action is authorized by this draft."
 )
 
-_FRAMING_BYTES = 256
-_ENVELOPE_ALLOWANCE = 256
 _MAX_MATERIALS = 16
 _MAX_MATERIAL_SOURCES = 16
 
@@ -214,9 +223,9 @@ def _validate_inputs(
     return built, materials
 
 
-def _escaped_fragment_bytes(value: object) -> int:
-    # User fragments are JSON inside a provider JSON string: count both rounds of escaping.
-    return len(canonical_json(canonical_json(value).decode("utf-8"))) - 2
+def _fragment_tokens(value: object) -> int:
+    # A fragment is JSON text inside the user message: it is charged as the text the model reads.
+    return int(weighted_tokens(canonical_json(value).decode("utf-8")))
 
 
 def _render(
@@ -263,7 +272,7 @@ def _render(
         "reasoning_effort": "none",
         "stream": False,
     }
-    wire_bytes = len(canonical_json(wire))
+    total = estimate_wire(wire).total
     components = {
         "context_header": header,
         "trigger": selection.trigger,
@@ -274,24 +283,26 @@ def _render(
         **{f"material_{kind}": items for kind, items in groups.items()},
     }
     costs = [
-        PromptCost(component=name, bytes=_escaped_fragment_bytes(value))
+        PromptCost(component=name, bytes=_fragment_tokens(value))
         for name, value in components.items()
     ]
-    costs.extend(
-        (
-            PromptCost(
-                component="system_instructions", bytes=len(canonical_json(SYSTEM_INSTRUCTIONS)) - 2
-            ),
-            PromptCost(component="output_schema", bytes=len(canonical_json(schema))),
-        )
+    framing = math.ceil(
+        (REQUEST_OVERHEAD + 2 * MESSAGE_OVERHEAD) * calibration.factor(Script.FRAMING)
     )
     costs.extend(
         (
             PromptCost(
-                component="request_envelope", bytes=wire_bytes - sum(cost.bytes for cost in costs)
+                component="system_instructions", bytes=_fragment_tokens(SYSTEM_INSTRUCTIONS)
             ),
-            PromptCost(component="framing", bytes=_FRAMING_BYTES),
-            PromptCost(component="envelope_allowance", bytes=_ENVELOPE_ALLOWANCE),
+            PromptCost(component="output_schema", bytes=_fragment_tokens(schema)),
+            PromptCost(component="framing", bytes=framing),
         )
     )
-    return user_prompt, tuple(costs), wire_bytes + _FRAMING_BYTES + _ENVELOPE_ALLOWANCE
+    # Fragments are floored and the whole is rounded up, so the remainder is never negative: it
+    # holds the JSON keys and punctuation between the fragments.
+    costs.append(
+        PromptCost(
+            component="request_envelope", bytes=max(total - sum(cost.bytes for cost in costs), 0)
+        )
+    )
+    return user_prompt, tuple(costs), total

@@ -16,6 +16,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from pa.agents import intent
+from pa.agents.context_budget import PromptBudget
 from pa.agents.intent import (
     INSTRUCTIONS,
     INTENT_BUDGET,
@@ -255,12 +256,23 @@ def test_the_longest_ordinary_message_fits_the_input_limit() -> None:
     assert INTENT_BUDGET.input_limit <= 6144
 
 
-def test_a_request_that_could_exceed_the_limit_is_refused_before_any_call() -> None:
-    # 600 accented characters count at their escaped wire size: over the limit, so no call.
+def test_a_request_over_the_limit_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Counted in tokens (S0a), the longest message the role takes (600 characters) is about 2,000
+    # tokens of the 6,144, so the refusal is exercised against a narrower cap. CJK is the dearest
+    # script: 600 characters cost 600 tokens, where 600 accented Latin letters cost 250.
+    monkeypatch.setattr(
+        intent,
+        "INTENT_BUDGET",
+        PromptBudget(context_window=8192, input_cap=1800, output_tokens=384, safety_tokens=1024),
+    )
     seen: list[tuple[str, str, int]] = []
-    result = run_classify(scripted(record(), seen), "accept " + "é" * 600)
+    result = run_classify(scripted(record(), seen), "accept " + "漢" * 600)
     assert seen == [] and result.model_calls == 0
     assert result.intent is None and result.error is ErrorCategory.BUDGET_EXHAUSTED
+    latin = run_classify(scripted(record(), seen), "accept " + "é" * 600)
+    assert latin.error is not ErrorCategory.BUDGET_EXHAUSTED  # the same length in Latin fits
 
 
 # --- the call -----------------------------------------------------------------------------------

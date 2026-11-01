@@ -33,12 +33,27 @@ def wire(value: dict[str, Any], *, ascii_only: bool = False) -> bytes:
     return json.dumps(value, ensure_ascii=ascii_only, separators=(",", ":")).encode("utf-8")
 
 
-def at_size(size: int, *, max_tokens: int = 1024) -> bytes:
-    value = body(messages=[{"role": "user", "content": ""}], max_tokens=max_tokens)
-    value["messages"][0]["content"] = "x" * (size - len(wire(value)))
-    result = wire(value)
-    assert len(result) == size
-    return result
+def at_estimate(target: int, *, max_tokens: int = 1024) -> bytes:
+    """The longest single-script body whose estimate is exactly `target` tokens (S0a: the guard
+    counts tokens of the decoded text, so the body size no longer decides)."""
+    from pa.agents.tokens import estimate_wire
+
+    low, high = 0, 40_000
+    while low < high:
+        mid = (low + high + 1) // 2
+        probe = body(messages=[{"role": "user", "content": "x" * mid}], max_tokens=max_tokens)
+        if estimate_wire(probe).total <= target:
+            low = mid
+        else:
+            high = mid - 1
+    value = body(messages=[{"role": "user", "content": "x" * low}], max_tokens=max_tokens)
+    assert estimate_wire(value).total == target
+    return wire(value)
+
+
+def over_the_limit() -> bytes:
+    """A body whose estimate is just above the 6,144-token input cap."""
+    return at_estimate(6144).replace(b'"content":"x', b'"content":"xxxxx')
 
 
 def test_builder_has_complete_safe_defaults() -> None:
@@ -61,7 +76,10 @@ def test_exact_wire_bytes_are_hashed_even_with_float_controls() -> None:
     accounting = account_request(raw)
     assert accounting.request_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
     assert accounting.input_bytes == len(raw)
-    assert accounting.estimated_input_tokens == len(raw) + 256
+    from pa.agents.tokens import estimate_wire
+
+    assert accounting.estimated_input_tokens == estimate_wire(json.loads(raw)).total
+    assert accounting.estimated_input_tokens < len(raw)  # tokens, not one per byte plus framing
     assert accounting.requested_output_tokens == 1024
     assert accounting.input_limit == 6144
     assert accounting.output_reserve == 1024
@@ -72,9 +90,16 @@ def test_exact_wire_bytes_are_hashed_even_with_float_controls() -> None:
 def test_input_boundary_preserves_full_output_and_safety_reserves(max_tokens: int) -> None:
     from pa.agents.request_guard import account_request
 
-    assert account_request(at_size(5888, max_tokens=max_tokens)).estimated_input_tokens == 6144
+    assert account_request(at_estimate(6144, max_tokens=max_tokens)).estimated_input_tokens == 6144
+    over = (
+        over_the_limit()
+        if max_tokens == 1024
+        else (
+            at_estimate(6144, max_tokens=max_tokens).replace(b'"content":"x', b'"content":"xxxxx')
+        )
+    )
     with pytest.raises(PaError) as caught:
-        account_request(at_size(5889, max_tokens=max_tokens))
+        account_request(over)
     assert caught.value.category is ErrorCategory.BUDGET_EXHAUSTED
 
 
@@ -82,7 +107,7 @@ def test_input_boundary_preserves_full_output_and_safety_reserves(max_tokens: in
 def test_serialized_unicode_and_escaping_are_charged(ascii_only: bool) -> None:
     from pa.agents.request_guard import account_request
 
-    value = body(messages=[{"role": "user", "content": '🙂é\\"\n' * 700}])
+    value = body(messages=[{"role": "user", "content": '🙂é\\"\n' * 1700}])
     raw = wire(value, ascii_only=ascii_only)
     assert len(raw) > 5888
     with pytest.raises(PaError) as caught:
@@ -108,7 +133,7 @@ def test_every_wire_component_counts_toward_the_limit(kind: str) -> None:
     from pa.agents.request_guard import account_request
 
     value = body()
-    huge = "synthetic material " * 400
+    huge = "synthetic material " * 1100  # about 21,000 characters: above the 6,144-token cap
     if kind == "native_schema":
         value["response_format"] = {
             "type": "json_schema",
@@ -306,7 +331,9 @@ async def test_global_budget_rejects_before_any_observer_or_http_transport(obser
             else nullcontext()
         )
         with observing_context, pytest.raises(PaError) as caught:
-            await client.post("http://127.0.0.1:11434/v1/chat/completions", content=at_size(5889))
+            await client.post(
+                "http://127.0.0.1:11434/v1/chat/completions", content=over_the_limit()
+            )
     assert caught.value.category is ErrorCategory.BUDGET_EXHAUSTED
     assert calls == []
 
@@ -379,7 +406,7 @@ async def test_builder_installs_guard_on_actual_sdk_wire(monkeypatch: pytest.Mon
         assert seen[0][1] == json.loads(calls[0])
         with pytest.raises(PaError) as caught:
             await model.client.chat.completions.create(
-                **body(messages=[{"role": "user", "content": "x" * 6000}])
+                **body(messages=[{"role": "user", "content": "x" * 16000}])
             )
         assert caught.value.category is ErrorCategory.BUDGET_EXHAUSTED
         assert len(calls) == 1

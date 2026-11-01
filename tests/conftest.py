@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -85,6 +86,21 @@ def _never_the_real_task_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
     # Belt and braces: even a test that pretends to be Windows cannot run `schtasks.exe` by leaving
     # the runner out. The two tests of the real wrapper call a reference captured at import.
     monkeypatch.setattr(service, "run_schtasks", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_token_calibration(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The token estimator's calibration is process-wide and persisted under the data folder.
+
+    Every test starts from the defaults and ends by restoring them, so one test raising a factor
+    cannot move another's estimate. Building the model must not read or write the developer's
+    real data folder either; the one test of that binding opts back in with the real function."""
+    from pa.agents import llm, tokens
+
+    tokens.calibration.reset()
+    monkeypatch.setattr(llm, "bind_calibration", lambda settings: None)
+    yield
+    tokens.calibration.reset()
 
 
 @pytest.fixture

@@ -603,7 +603,19 @@ async def test_the_labeller_role_is_tool_free_with_thinking_off_and_its_own_smal
 
 
 @pytest.mark.anyio
-async def test_an_oversized_labelling_prompt_is_refused_before_any_model_call() -> None:
+async def test_an_oversized_labelling_prompt_is_refused_before_any_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Counted in tokens (S0a) these 64 short offers are about half of the labeller's 4,096 cap, so
+    # the refusal is exercised against a narrower one.
+    from pa.agents.context_budget import PromptBudget
+    from pa.workflows import distill
+
+    monkeypatch.setattr(
+        distill,
+        "LABELLER_BUDGET",
+        PromptBudget(context_window=8192, input_cap=1500, output_tokens=256, safety_tokens=1024),
+    )
     session, labels = label_session(VirtualClock(T0))
     base = offers_of_site_a()[0]
     flood = tuple(

@@ -21,6 +21,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.ollama import OllamaProvider
 
 from pa.agents.request_guard import check_response_usage, request_hook, track_estimates
+from pa.agents.tokens import calibration, calibration_file
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.config import Settings
 
@@ -80,8 +81,16 @@ def is_guarded_model(model: Model) -> bool:
     return isinstance(model, (_AdmittedOllamaModel, FunctionModel, TestModel))
 
 
+def bind_calibration(settings: Settings) -> None:
+    """Persist the token estimator's calibration under the data folder (AD-30 section 4).
+
+    A named seam: tests replace it so building a model never touches a real data folder."""
+    calibration.bind(calibration_file(settings.data_dir))
+
+
 def build_agent_model(settings: Settings) -> OllamaModel:
     """The local agent model, served by Ollama with the context fixed in its Modelfile."""
+    bind_calibration(settings)
     client = AsyncOpenAI(
         base_url=settings.ollama_openai_url,
         api_key=_UNUSED_API_KEY,

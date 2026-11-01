@@ -106,6 +106,7 @@ from pa.ops.probes import (
     embeddings_probe,
     runtime_probe,
     thinking_probe,
+    tokens_probe,
     vision_probe,
     workload_probe,
     write_report,
@@ -192,7 +193,16 @@ NOTE_OPEN_FENCES = (
     ". The database must already exist. Opening a copied or restored database, including"
     " through status, enters the recovery fence; that is intended."
 )
-PROBES = ("runtime", "context", "thinking", "workload", "vision", "contexts", "embeddings")
+PROBES = (
+    "runtime",
+    "context",
+    "thinking",
+    "workload",
+    "vision",
+    "contexts",
+    "embeddings",
+    "tokens",
+)
 LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model involved
 WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge (D1.4)
 
@@ -543,6 +553,8 @@ def _probe(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
                 )
             case "embeddings":
                 return embeddings_probe(client, settings, model=args.model)
+            case "tokens":
+                return tokens_probe(client, settings)
             case _:
                 return thinking_probe(client, settings, runs=args.runs)
 
