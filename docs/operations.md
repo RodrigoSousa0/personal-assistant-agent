@@ -2405,6 +2405,11 @@ one language-neutral line under the reply (`Added: ...`, `Saved: ...`, `Not done
 `Unknown: check Google Calendar · not retried`). Those lines are the record, and they survive a
 failed or budget-exhausted turn.
 
+A turn that read other people's text (`search`) cannot save to memory: `memory` is refused with
+`permission_denied`, so a note is always the owner's own words from a clean turn and an injected
+message cannot plant one. For the same reason a note the model saved does not taint the later turns
+that show it, so one saved preference does not make every calendar write ask for a tap.
+
 ### Budgets (S0a meter, measured offline)
 
 | Part | Budget | Measured |

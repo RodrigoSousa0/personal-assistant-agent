@@ -253,7 +253,7 @@ class CliAsk:
                     turn,
                     budget=budget,
                     language=self._language,
-                    minimal=deps.minimal_replies,
+                    minimal=False,  # the terminal shows the reply; minimal is for Telegram
                 )
             )
         except BaseException as exc:

@@ -382,7 +382,7 @@ def calendar_status_text(deps: ToolDeps) -> str | None:
     if report.state is SourceState.READY:
         return None
     if report.state is SourceState.PAUSED:
-        return "calendar: paused; call source_resume calendar, or the owner sends /resume"
+        return "calendar: paused; call source_set (calendar, resume), or the owner sends /resume"
     if report.state is SourceState.NOT_SYNCED:
         return "calendar: connected, but the first sync has not run yet; ask again in a few minutes"
     return "calendar: not connected; the owner runs `john onboard --flow advanced`"
@@ -1034,6 +1034,14 @@ async def memory(
 
     async def body() -> str:
         edits_required(deps)
+        if deps.state.tainted:
+            # A turn that read third-party text cannot write memory: a note is then always the
+            # owner's own words from a clean turn, and an injected message cannot plant one.
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "this turn read other people's text, so it cannot save to memory; ask the owner "
+                "to say it again in a new message",
+            )
         if action in ("save", "profile"):
             kind = NoteKind.PROFILE if action == "profile" else NoteKind.NOTE
             return await _write_note(deps, kind, text, None, "Saved")

@@ -68,7 +68,7 @@ from pa.db.store import Store
 from pa.memory.agenda import AgendaEvent, AgendaReader
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.conversation import ConversationLog, Exchange
-from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.memory.notes import NoteKind, OwnerNotes
 from pa.obligations.service import is_owner_authored
 from pa.skills.registry import SkillRegistry
 
@@ -398,8 +398,10 @@ class ChatContextReader:
     def _notes_section(self, ctx: TrustedContext, state: TurnState) -> _Draft:
         """The owner's own file first, then the profile and notes John saved, each entry with an
         alias (`N1`) so `memory_update` and `memory_forget` can name it. Whole entries only, with
-        a coverage line. A model-written entry taints the turn (it is as untrusted as the message
-        it was written from)."""
+        a coverage line. A model-written entry does not taint the turn: the model cannot save in a
+        turn that read third-party text (`chat_tools.memory`), so every such entry was written from
+        the owner's own message in a clean turn. (S0b's `render_notes` taints on any model-written
+        entry; with that rule one saved preference would make every later calendar write ask.)"""
         draft = _Draft("notes")
         budget = SHARES["notes"]
         own = self._john_md_lines()
@@ -449,8 +451,6 @@ class ChatContextReader:
                 draft.refs.append(ref)
                 left -= cost
                 counts[kind][0] += 1
-                if note.source is NoteSource.MODEL_FROM_MESSAGE:
-                    draft.taints.append("model-written notes rendered")
         shown_p, total_p = counts[NoteKind.PROFILE]
         shown_n, total_n = counts[NoteKind.NOTE]
         missing = (total_p - shown_p) + (total_n - shown_n)
@@ -499,7 +499,7 @@ class ChatContextReader:
                 draft.lines.append(f"- {kind.value}: connected, first sync has not run yet")
             elif report.state is SourceState.PAUSED:
                 draft.lines.append(
-                    f"- {kind.value}: paused (resume with source_resume {kind.value})"
+                    f"- {kind.value}: paused (resume with source_set {kind.value} resume)"
                 )
             else:
                 draft.lines.append(

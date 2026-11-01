@@ -74,7 +74,7 @@ def test_a_paused_calendar_says_how_to_resume_it(rig: ChatRig) -> None:
         owner_ctx(), CALENDAR_CONN, ConnectionState.PAUSED, rig.clock.now()
     )
     text, _ = build(rig)
-    assert "- calendar: paused (resume with source_resume calendar)" in text
+    assert "- calendar: paused (resume with source_set calendar resume)" in text
     assert "no calendar data (paused)" in text  # never an empty agenda for a paused source
 
 
