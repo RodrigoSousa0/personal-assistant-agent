@@ -29,7 +29,14 @@ MAX_ANSWER_CHARS = 600
 # to a model, so those are removed too. Text is NFKC-folded first (fullwidth brackets, ligatures).
 _FENCE_TAG = re.compile(r"<\s*/?\s*(?:[a-z][a-z-]*-data|memory-context)\b[^<>]*>", re.IGNORECASE)
 _SURROGATE = re.compile("[\ud800-\udfff]")
-FENCE_NAMES = ("question", "recent-turns", "related-turns", "owner-profile", "evidence")
+FENCE_NAMES = (
+    "question",
+    "recent-turns",
+    "related-turns",
+    "owner-profile",
+    "evidence",
+    "web-reference",
+)
 
 
 def clean_text(text: str, limit: int) -> str:

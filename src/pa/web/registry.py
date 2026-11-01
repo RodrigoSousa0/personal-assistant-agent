@@ -86,6 +86,16 @@ class RemovalReport:
     chunks: int
 
 
+@dataclass(frozen=True, slots=True)
+class RefreshRequest:
+    """What asking for a refresh did: sites newly marked due, sites that already waited for their
+    next read, and sites read too recently to queue again."""
+
+    queued: int
+    waiting: int
+    recent: int
+
+
 def _site(row: sqlite3.Row) -> SiteRecord:
     return SiteRecord(
         host=row["host"],
@@ -190,6 +200,35 @@ class SiteRegistry:
                     (ctx.owner_id,),
                 ).fetchone()[0]
             )
+
+    def request_refresh(
+        self, ctx: TrustedContext, host: str | None, *, now: datetime, min_gap: timedelta
+    ) -> RefreshRequest:
+        """Mark `host` (or every site) due for the next pass of the refresh task.
+
+        A site that never refreshed is due already. One read less than `min_gap` ago is left as
+        it is. The marker is the site's own refresh time, cleared: it needs no table, survives a
+        restart and works from a process that is not the one running the refresh."""
+        queued = waiting = recent = 0
+        with self._store.writer.transaction() as conn:
+            rows = conn.execute(
+                "SELECT host, last_refresh_at FROM web_sites "
+                "WHERE owner_id=? AND (? IS NULL OR host=?)",
+                (ctx.owner_id, host, host),
+            ).fetchall()
+            for row in rows:
+                if row["last_refresh_at"] is None:
+                    waiting += 1
+                elif from_text(row["last_refresh_at"]) + min_gap > now:
+                    recent += 1
+                else:
+                    conn.execute(
+                        "UPDATE web_sites SET last_refresh_at=NULL, last_refresh_status=NULL "
+                        "WHERE owner_id=? AND host=?",
+                        (ctx.owner_id, row["host"]),
+                    )
+                    queued += 1
+        return RefreshRequest(queued=queued, waiting=waiting, recent=recent)
 
     def checkpoint(self) -> bool:
         """Copy the WAL into the database file so erased or replaced text is not left in it."""

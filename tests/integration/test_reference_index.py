@@ -3,10 +3,10 @@
 Covers acceptance 1, 2 and 3 (fetch, scope, refresh and change detection), 5 (injection changes
 nothing), 6 (remove-site erases everything), 8 and 9 at the service level (the confirm-code flow,
 who may propose), and 10 (validation and the site cap). The read-path items (4 and 7), the
-`/sites` wiring in the owner router, the `pa` and `john` verbs and the D4.12 intent are part 2.
+`/sites` wiring in the owner router, the `pa` and `john` verbs and the D4.12 intent are part 2
+(`tests/integration/test_sites_wiring.py` and its neighbours).
 
-The `web_sites` tables come from a *draft* of migration 027 (`tests/integration/sql/`), applied to
-the test database here; drop `apply_draft_migration` when the real migration lands.
+The `web_sites` tables come from migration 028, which `open_store` applies.
 
 Pages are served by `FakeWeb`: no socket is opened. Every host and page is synthetic."""
 
@@ -42,24 +42,12 @@ OWNER = OwnerId("synthetic_owner")
 OTHER = OwnerId("synthetic_other")
 HOST = "docs.example.org"
 BASE = f"https://{HOST}"
-DRAFT = Path(__file__).parent / "sql" / "027_web_sites.sql"
 
 
 def ctx(
     owner: OwnerId = OWNER, channel: TrustedChannel = TrustedChannel.OWNER_CHAT
 ) -> TrustedContext:
     return issue_trusted_context(owner, channel, RuntimeMode.FIXTURE)
-
-
-def apply_draft_migration(store: Store) -> None:
-    """Apply the draft of migration 027 (statement by statement, like the migration runner)."""
-    pending = ""
-    with store.writer.transaction() as conn:
-        for line in DRAFT.read_text(encoding="utf-8").splitlines(keepends=True):
-            pending += line
-            if sqlite3.complete_statement(pending):
-                conn.execute(pending)
-                pending = ""
 
 
 @dataclass
@@ -125,7 +113,6 @@ class World:
 
 def build(tmp_path: Path, *, limits: ReferenceLimits | None = None) -> World:
     store = open_store(tmp_path / "reference.db")
-    apply_draft_migration(store)
     with store.writer.transaction() as conn:
         for owner in (OWNER, OTHER):
             conn.execute(

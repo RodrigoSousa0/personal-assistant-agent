@@ -43,6 +43,7 @@ HIDDEN_VERBS = frozenset(
         "connect",
         "workflow",
         "fixture",
+        "sources",
     }
 )
 
@@ -126,6 +127,7 @@ _MISSING: dict[tuple[str, str], tuple[str, str]] = {
     ("pause", "source"): ("a source", "gmail, calendar, or a connection ID."),
     ("resume", "source"): ("a source", "gmail, calendar, or a connection ID."),
     ("forget", "what"): ("what to forget", "Say `john forget chat`."),
+    ("sources", "sources_command"): ("what to do", "john sites lists the web sites."),
     ("pairing", "pairing_command"): ("list or approve", "john pairing list shows who asked."),
 }
 _INVALID_CHOICE = re.compile(r"invalid choice: '([^']*)'")

@@ -113,6 +113,8 @@ from pa.ops.paths import database_path, default_env_path, env_search_paths
 from pa.ops.run_status import lock_is_held, read_run_status, read_run_view
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.storage import StorageGuard
+from pa.web.commands import SitesService
+from pa.web.wiring import build_sites_service
 
 if TYPE_CHECKING:  # annotations only: these modules pull in the model libraries
     from pa.cli.ask import CliAsk
@@ -147,6 +149,7 @@ OWNER_COMMAND_VERBS: dict[str, str | None] = {
     "pause": "pause",
     "resume": "resume",
     "skills": "skills",
+    "sites": "sites",
     "help": "help",
     "new": "new",
     "forget": "forget",
@@ -166,6 +169,23 @@ def _skills_line(a: argparse.Namespace) -> str:
     return "/skills" + "".join(f" {word}" for word in words)
 
 
+def _sites_line(a: argparse.Namespace) -> str:
+    """`/sites`, or `/sites add <url> [prefix ...]`, `/sites remove <host>`, `/sites confirm
+    <code>` and `/sites refresh [host]`. Path prefixes come as words after the URL or after
+    `--paths`; the router reads the line like any chat line, so the grammar is the chat's."""
+    words = [
+        word
+        for word in (
+            getattr(a, "action", None),
+            getattr(a, "target", None),
+            *(getattr(a, "rest", None) or ()),
+            *(getattr(a, "paths", None) or ()),
+        )
+        if word
+    ]
+    return "/sites" + "".join(f" {word}" for word in words)
+
+
 _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "tasks": lambda a: "/tasks" + (" all" if getattr(a, "all", False) else ""),
     "why": lambda a: f"/why {a.obligation_id}",
@@ -181,6 +201,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
     "skills": _skills_line,
+    "sites": _sites_line,
     "new": lambda _a: "/new",
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
     "help": lambda a: "/help" + (f" {a.topic}" if a.topic else ""),
@@ -274,6 +295,16 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     )
     skills.add_argument("action", nargs="?", choices=("enable", "disable"))
     skills.add_argument("name", nargs="?", help="the skill, for example calendar-create-event")
+    sites = commands.add_parser(
+        "sites", help="the web sites John AI may read: list, add, remove, refresh"
+    )
+    sites.add_argument("action", nargs="?", choices=("add", "remove", "confirm", "refresh"))
+    sites.add_argument("target", nargs="?", help="the address to add, or the site to remove")
+    sites.add_argument("rest", nargs="*", help="more path prefixes to read under (add)")
+    sites.add_argument(
+        "--paths", nargs="+", metavar="PREFIX", help="path prefixes to read under (add)"
+    )
+    sites.add_argument("--yes", action="store_true", help="skip the question")
     new = commands.add_parser(
         "new", help="start a new conversation (John AI keeps what it learned)"
     )
@@ -285,7 +316,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
     forget.add_argument("--yes", action="store_true", help="skip the question")
     help_ = commands.add_parser("help", help="the commands John AI understands")
     help_.add_argument("topic", nargs="?", help="one command, for example approve")
-    for sub in (accept, dismiss, done, snooze, correct, skills, new, forget, help_):
+    for sub in (accept, dismiss, done, snooze, correct, skills, sites, new, forget, help_):
         owner(sub)
 
     logs = commands.add_parser(
@@ -410,8 +441,11 @@ def open_world(
         if control is not None:
             log, profile = conversation_services(store, ctx, clock, control)
             conversation = ConversationCommands(log, profile)
+        # One service for the session's commands and for the ask path's `add_site` action: the
+        # pending confirmation codes live in it.
+        sites = build_sites_service(store, clock, settings)
         ask = LazyCliAsk(
-            _ask_builder(settings, owner, store, secrets, ctx, clock, control, seams, db),
+            _ask_builder(settings, owner, store, secrets, ctx, clock, control, seams, db, sites),
             available=control is not None,
             db_path=db,
         )
@@ -427,6 +461,7 @@ def open_world(
             owner_entity=find_owner_entity(store, ctx) or NO_ENTITY,
             conversation=conversation,
             ask=ask,
+            sites=sites,
         )
         return World(
             settings,
@@ -456,6 +491,7 @@ def _ask_builder(
     control: Any,
     seams: ProgramSeams,
     db: Path,
+    sites: SitesService,
 ) -> Callable[[], CliAsk | None]:
     def build() -> CliAsk | None:
         factory = seams.ask_deps
@@ -478,6 +514,7 @@ def _ask_builder(
             owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
             minimal=deps.minimal_replies,
             channel=TrustedChannel.CLI,
+            sites=sites,
         )
         # The same chat tools `pa run` offers on Telegram, over the same wiring (D11.2 parity).
         chat = (

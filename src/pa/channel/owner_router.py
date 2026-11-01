@@ -8,6 +8,12 @@ of an invited obligation, `/done` of an active one, `/snooze` of an active one's
 whole text, so a command embedded in a longer message, quoted, forwarded or edited text never
 becomes one. Rejection messages never echo the message text.
 
+`/sites`, `/sites add <url> [prefix ...]`, `/sites remove <host>`, `/sites confirm <code>` and
+`/sites refresh [host]` (D5.7) manage the owner's trusted web sites; they have their own result
+type, `SitesRequest`, and are matched by the same whole-text, owner-only rules. A site is never
+registered by the command itself: the service holds a proposal under a one-use code, and only
+`/sites confirm <code>` from the same control chat applies it.
+
 Plain words from the owner in the control chat are a question for John (D4.11): the router
 returns an `OwnerQuestion`, or a `HelpRequest` for a greeting or an empty message. `/new` and
 `/forget chat` (with `confirm`) have their own result type, like `/accept`. The router decides
@@ -116,6 +122,35 @@ _SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
     (SkillsAction.DISABLE, re.compile(rf"/skills disable (?P<name>{_SKILL_NAME})")),
 )
 
+
+class SitesAction(StrEnum):
+    LIST = "list"
+    ADD = "add"
+    REMOVE = "remove"
+    CONFIRM = "confirm"
+    REFRESH = "refresh"
+
+
+# `/sites` and its four verbs (D5.7). Every argument is one space-free token, so a URL, a host or a
+# path prefix can neither carry a second command nor split across lines, and the whole line is
+# matched. A prefix is at most 200 characters, a URL 2,048, a host 253, as the service's own
+# limits say; what a token means (scheme, host, port, address range) is the service's to judge.
+# The confirmation code is eight letters or digits, with an optional hyphen or space in the middle
+# as it is shown (`ABCD-EFGH`).
+_SITES_GRAMMAR: tuple[tuple[SitesAction, re.Pattern[str]], ...] = (
+    (SitesAction.LIST, re.compile(r"/sites")),
+    (
+        SitesAction.ADD,
+        re.compile(r"/sites add (?P<url>\S{1,2048})(?P<prefixes>(?: \S{1,200}){0,7})"),
+    ),
+    (SitesAction.REMOVE, re.compile(r"/sites remove (?P<host>\S{1,253})")),
+    (
+        SitesAction.CONFIRM,
+        re.compile(r"/sites confirm (?P<code>[A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})"),
+    ),
+    (SitesAction.REFRESH, re.compile(r"/sites refresh(?: (?P<host>\S{1,253}))?")),
+)
+
 # The words that make an agreeing phrase read as consent ("do it" alone is not one).
 _APPROVING_WORDS = frozenset(
     {"yes", "y", "yep", "yeah", "sure", "sim", "ok", "okay", "approve", "approved", "confirm",
@@ -217,6 +252,18 @@ class SkillsRequest:
 
     action: SkillsAction
     name: str | None
+    message: InboundMessage
+
+
+@dataclass(frozen=True, slots=True)
+class SitesRequest:
+    """The owner sent `/sites ...` in the control chat. `argument` is what follows `/sites`
+    (`add <url> /docs`, `confirm ABCD-EFGH`, empty for the list): one line of the owner's own
+    typing with no control or format character, which the sites service reads again against its
+    own grammar and validates. Nothing here registers anything."""
+
+    action: SitesAction
+    argument: str
     message: InboundMessage
 
 
@@ -376,6 +423,7 @@ class OwnerRouter:
         | HelpRequest
         | ConversationRequest
         | SkillsRequest
+        | SitesRequest
         | OwnerQuestion
         | SourceContent
         | AssistantEcho
@@ -464,6 +512,14 @@ class OwnerRouter:
             matched = skills_pattern.fullmatch(message.text)
             if matched is not None:
                 return SkillsRequest(skills_action, matched.groupdict().get("name"), message)
+
+        for sites_action, sites_pattern in _SITES_GRAMMAR:
+            if sites_pattern.fullmatch(message.text) is None:
+                continue
+            argument = message.text[len("/sites") :].strip()
+            if any(unicodedata.category(ch) in {"Cc", "Cf"} for ch in argument):
+                raise PaError(ErrorCategory.INVALID_INPUT, "command text has control characters")
+            return SitesRequest(sites_action, argument, message)
 
         if message.text.startswith("/") or _is_malformed_command(message.text):
             raise PaError(

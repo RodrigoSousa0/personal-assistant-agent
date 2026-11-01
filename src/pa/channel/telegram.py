@@ -138,6 +138,7 @@ from pa.memory.feedback import FeedbackService
 from pa.memory.owner_profile import OwnerProfile
 from pa.ops.live_probes import ensure_outside_repository
 from pa.ops.secrets import SecretStore, open_windows_secret_store
+from pa.web.commands import SitesService
 
 API_HOST = "api.telegram.org"
 API_BASE = f"https://{API_HOST}"
@@ -323,6 +324,7 @@ OWNER_MENU: tuple[MenuCommand, ...] = (
     MenuCommand("approve", "Approve what John AI prepared (paste its line)"),
     MenuCommand("deny", "Refuse what John AI prepared (add its ID)"),
     MenuCommand("correct", "Tell John AI what it got wrong (add your words)"),
+    MenuCommand("sites", "Web sites John AI may read: list, add, remove"),
     MenuCommand("pause", "Pause a source for John AI (add its ID)"),
     MenuCommand("resume", "Let John AI read a source again (add its ID)"),
 )
@@ -1769,6 +1771,7 @@ def build_telegram_channel(
     env: TelegramEnvironment,
     minimal_replies: bool,
     ask_per_hour: int | None = None,
+    sites: SitesService | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
     Telegram connection must be active.
@@ -1776,7 +1779,11 @@ def build_telegram_channel(
     `ask_per_hour` switches on conversation (D4.11): free text from the owner is stored as a
     question for `pa run` to answer, `/new` and `/forget chat` work, and a typing action is sent
     when a question is accepted. It is the per-hour cap on such questions. None (the standalone
-    `pa telegram run`, which has no model) leaves plain words answered with the help text."""
+    `pa telegram run`, which has no model) leaves plain words answered with the help text.
+
+    `sites` is the process's one trusted-sites service (D5.7): its pending confirmation codes
+    live in it, so the plain-language `add_site` action must hold the same instance. Without one
+    the loop makes a service of its own, which is right for a process that has no such action."""
     connection_id = telegram_connection_id(binding.bot_id)
     ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, env.mode)
     connection = store.connections.get_connection(ctx, connection_id)
@@ -1833,6 +1840,7 @@ def build_telegram_channel(
         profile=profile,
         typing=None if typing is None else typing.send,
         ask_per_hour=DEFAULT_ASK_PER_HOUR if ask_per_hour is None else ask_per_hour,
+        sites=sites,
     )
     files = TelegramFiles(env.data_dir, binding.bot_id)
     poller = TelegramPoller(
@@ -1967,7 +1975,12 @@ def minimal_replies_setting(env: TelegramEnvironment) -> bool:
 
 
 def open_telegram_channel(
-    store: Store, env: TelegramEnvironment, owner: OwnerId, *, ask_per_hour: int | None = None
+    store: Store,
+    env: TelegramEnvironment,
+    owner: OwnerId,
+    *,
+    ask_per_hour: int | None = None,
+    sites: SitesService | None = None,
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
@@ -1991,6 +2004,7 @@ def open_telegram_channel(
             env=env,
             minimal_replies=minimal_replies_setting(env),
             ask_per_hour=ask_per_hour,
+            sites=sites,
         )
     except BaseException:
         client.close()

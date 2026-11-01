@@ -4,7 +4,8 @@ This is the one command service of `john`, for the session and for `john <verb>`
 line goes through the strict `OwnerRouter` grammar with `TrustedChannel.CLI` and then to what
 `OwnerChannelLoop` hands the same result to in Telegram: `OwnerCommandHandler` for commands and
 `/accept` and `/dismiss`, the fixed help text for `/help` and greetings, `ConversationCommands`
-for `/new` and `/forget chat [confirm]`, and the ask path for free text. A command added to the
+for `/new` and `/forget chat [confirm]`, `SitesService` for `/sites` (D5.7), and the ask path
+for free text. A command added to the
 router's grammar reaches here without a change; `tests/integration/test_command_parity.py` lists
 the grammar and fails when `john` cannot reach one.
 
@@ -38,6 +39,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
+    SitesRequest,
     SkillsRequest,
 )
 from pa.connectors.base import InboundMessage
@@ -52,8 +54,12 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
+from pa.memory.conversation import CLI_CHAT_ID
 from pa.memory.feedback import FeedbackService
 from pa.skills.chat import ChatSkillCommands, ChatSkills
+from pa.web.commands import ReplyKind as SitesReplyKind
+from pa.web.commands import SitesCaller, SitesService
+from pa.web.registry import SiteRegistry
 
 _HANDLE = "cli"
 # A name no `new_id` can produce: an accidental use fails loudly instead of writing a fact.
@@ -64,6 +70,7 @@ class ReplyKind(StrEnum):
     COMMAND = "command"  # a command or a decision, answered by the handler
     HELP = "help"  # /help, /start or a greeting: the fixed help text
     CONVERSATION = "conversation"  # /new, /forget chat [confirm]
+    SITES = "sites"  # /sites, /sites add|remove|confirm|refresh
     QUESTION = "question"  # free text, answered by the ask path
 
 
@@ -86,6 +93,9 @@ class LocalResult:
     kind: ReplyKind = ReplyKind.COMMAND
     # The line was understood and there was nothing to act on (no conversation is kept yet).
     nothing_to_do: bool = False
+    # The one-use code of a `/sites add` or `/sites remove` proposal, for a caller that asks
+    # yes or no itself and then sends `/sites confirm <code>` (the chat shows the code instead).
+    confirm_code: str | None = None
 
     @property
     def refused(self) -> bool:
@@ -104,11 +114,15 @@ class LocalOwnerChannel:
         owner_entity: EntityId = NO_ENTITY,
         conversation: ConversationCommands | None = None,
         ask: AskPort | None = None,
+        sites: SitesService | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._conversation = conversation
         self._ask = ask
+        # One instance per process holds the pending codes; the plain-language `add_site` action
+        # of the session's ask path is given this same one (`program.open_world`).
+        self.sites = sites if sites is not None else SitesService(SiteRegistry(store), clock)
         self.ctx: TrustedContext = issue_trusted_context(owner, TrustedChannel.CLI, mode)
         self._config = OwnerChannelConfig(
             owner_id=owner,
@@ -158,6 +172,8 @@ class LocalOwnerChannel:
                 return self._converse(routed)
             if isinstance(routed, SkillsRequest):
                 return LocalResult(self._skills.handle(self.ctx, routed.action, routed.name))
+            if isinstance(routed, SitesRequest):
+                return self._sites_request(routed)
             if isinstance(routed, OwnerQuestion):
                 return LocalResult(self._question(routed.message.text), kind=ReplyKind.QUESTION)
             if not isinstance(routed, OwnerCommand | ObligationDecision):
@@ -171,6 +187,17 @@ class LocalOwnerChannel:
                 if usage is not None:
                     return LocalResult(usage)
             return LocalResult(str(exc), exc.category.value)
+
+    def _sites_request(self, request: SitesRequest) -> LocalResult:
+        """The same service and the same grammar as Telegram. The caller is this computer's owner
+        on the CLI channel; a refusal keeps its typed category."""
+        reply = self.sites.handle(SitesCaller(self.ctx, CLI_CHAT_ID), request.argument)
+        if reply.kind is SitesReplyKind.REFUSED:
+            category = None if reply.category is None else reply.category.value
+            return LocalResult(
+                reply.text, category or ErrorCategory.INVALID_INPUT.value, kind=ReplyKind.SITES
+            )
+        return LocalResult(reply.text, kind=ReplyKind.SITES, confirm_code=reply.code)
 
     def _converse(self, request: ConversationRequest) -> LocalResult:
         if self._conversation is None:  # as the Telegram loop without a conversation

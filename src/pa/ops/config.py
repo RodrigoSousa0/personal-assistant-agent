@@ -198,6 +198,44 @@ class Settings(BaseSettings):
         description="Hours observed opening hours are served again.",
     )
 
+    # --- trusted web sites (D5.7, AD-26). The owner registers a site; these only bound it. -----
+
+    web_max_sites: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+        description="Most trusted web sites the owner can register (`/sites add`).",
+    )
+    web_refresh_hours: int = Field(
+        default=24,
+        ge=1,
+        le=720,
+        description="How often a trusted site is read again unless the owner chose otherwise.",
+    )
+    web_ttl_hours: int = Field(
+        default=168,
+        ge=1,
+        le=2160,
+        description="Hours a fetched page keeps answering after the last visit that saw it. A "
+        "site that stays unreachable for longer stops answering.",
+    )
+    web_site_chunk_cap: int = Field(
+        default=1500,
+        ge=10,
+        le=20_000,
+        description="Most reference chunks kept per site; the oldest pages are dropped first.",
+    )
+    web_total_chunk_cap: int = Field(
+        default=4000,
+        ge=10,
+        le=50_000,
+        description="Most reference chunks kept across all sites; the oldest pages go first.",
+    )
+    web_refresh_tick_s: PositiveInt = Field(
+        default=300,
+        description="How often `pa run` looks for a trusted site whose refresh is due.",
+    )
+
     home_airport: str | None = Field(
         default=None,
         pattern=r"^[A-Z]{3}$",

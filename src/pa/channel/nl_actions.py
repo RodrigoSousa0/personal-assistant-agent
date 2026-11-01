@@ -10,6 +10,12 @@ only place a sentence becomes a change, and it adds no authority of its own:
   `set_connection_state`. Their refusal rules (compare-and-set on the revision, the erased-source
   refusal, the owner-channel check) are the commands' rules, because it is the same code. The
   reply says what was done and how to take it back.
+- **A trusted web site is only proposed, and only from the owner's own words.** "Add
+  example.org as a trusted site" becomes a `SitesService.add` proposal for the web address that
+  code found in the owner's message (never one the model returned), and the reply holds the same
+  one-use code the `/sites add` command shows. The sentence never confirms: the owner sends
+  `/sites confirm <code>` himself, from the same chat, so the registration needs a line that no
+  model and no third party can write.
 - **Anything with an external effect is only proposed.** A calendar move becomes an
   `ActionProposal` through `ActionService.propose`, against the connection and event that code
   read from the owner's own calendar, and the reply is the exact approval request with its
@@ -98,6 +104,8 @@ from pa.memory.temporal_resolve import (
     resolve_time,
 )
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService
+from pa.web.commands import SitesCaller, SitesService
+from pa.web.urls import addresses_in
 
 MAX_CANDIDATES_SHOWN = 5
 MAX_TITLE_CHARS = 200
@@ -170,6 +178,14 @@ _TEXT: dict[str, tuple[str, str]] = {
         "again.",
         "Isso mudou enquanto eu tratava do assunto, por isso não alterei nada. Envia /tasks e "
         "diz-me outra vez.",
+    ),
+    "no_sites": (
+        "Trusted web sites are not available here. Send /sites to see them.",
+        "Os sites de confiança não estão disponíveis aqui. Envia /sites para os ver.",
+    ),
+    "site_proposal": (
+        "I can read that site, but only after you confirm it. Nothing is added yet.\n{proposal}",
+        "Posso ler esse site, mas só depois de confirmares. Ainda não adicionei nada.\n{proposal}",
     ),
     "refused": (
         "I could not do that: the task is not in a state that allows it, or what it came from "
@@ -326,6 +342,7 @@ class NlActions:
         minimal: bool = False,
         listing: ListingMemory | None = None,
         channel: TrustedChannel = TrustedChannel.OWNER_CHAT,
+        sites: SitesService | None = None,
     ) -> None:
         if channel not in (TrustedChannel.OWNER_CHAT, TrustedChannel.CLI):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "this requires an owner channel")
@@ -335,6 +352,9 @@ class NlActions:
         self._minimal = minimal
         self._control_connection = control_connection_id
         self._control_chat = control_chat_id
+        # The process's one trusted-sites service (its pending codes live in it); None: the
+        # plain-language `add_site` action says it is not available here.
+        self._sites = sites
         self._listing = TASK_LISTINGS if listing is None else listing
         config = OwnerChannelConfig(
             owner_id=owner_id,
@@ -383,6 +403,8 @@ class NlActions:
                     return self._pause_resume(ctx, turn, intent, language)
                 case IntentLabel.CALENDAR_CHANGE:
                     return self._calendar_change(ctx, turn, intent, language)
+                case IntentLabel.ADD_SITE:
+                    return self._add_site(ctx, turn, language)
                 case IntentLabel.UNSUPPORTED:
                     hint = action_hint(turn.text)
                     return NlReply(hint or _t("unsupported", language), "unsupported")
@@ -448,6 +470,28 @@ class NlActions:
         else:
             text = f"That is already set up as {oid} (due {when}); I did not create another."
         return NlReply(text, "created" if created.created else "duplicate", (f"obligation:{oid}",))
+
+    # --- a trusted site --------------------------------------------------------------------
+
+    def _add_site(self, ctx: TrustedContext, turn: Turn, language: str) -> NlReply:
+        """Propose the one web address the owner wrote. Nothing is registered here: the proposal
+        is the service's, held under a one-use code that only `/sites confirm` redeems. A message
+        with no address or with several asks which; the model never supplied either."""
+        if self._sites is None:
+            return NlReply(_t("no_sites", language), "unsupported")
+        found = addresses_in(turn.text)
+        if len(found) != 1:
+            return self.clarify(Clarify.NEED_SITE, turn.text)
+        caller = SitesCaller(ctx, self._control_chat)
+        try:
+            proposal = self._sites.add(caller, found[0])
+        except PaError as exc:
+            # The service words its own refusals: fixed sentences that never echo the address.
+            return NlReply(exc.failure.message, f"refused_{exc.category.value}")
+        text = _t("site_proposal", language, proposal=proposal.text)
+        # The conversation keeps the proposal without the line that holds the code.
+        kept = proposal.text.partition("\nConfirm within")[0]
+        return NlReply(text, "site_proposed", log_text=_t("site_proposal", language, proposal=kept))
 
     # --- accept, dismiss, done ------------------------------------------------------------
 

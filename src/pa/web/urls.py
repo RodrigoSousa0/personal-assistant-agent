@@ -456,6 +456,34 @@ def parse_host_argument(raw: str) -> str:
     return normalise_host(text).ascii
 
 
+_EDGE_PUNCTUATION = "\"'()<>[]{}.,;:!?"
+_ADDRESS_TOKEN = re.compile(r"[^\s/@:?#]+(?:\.[^\s/@:?#]+)+(?::\d{1,5})?(?:/[^\s]*)?")
+_ALPHA_TLD = re.compile(r"[^\W\d_]{2,24}")
+MAX_ADDRESSES_IN_TEXT = 4
+
+
+def addresses_in(text: str) -> tuple[str, ...]:
+    """The web addresses the owner typed in one message, in order and without repeats: words that
+    start with a scheme (`https://...`) and bare names that end in a dotted name with a letters-only
+    last label (`docs.example.org/guide`). An e-mail address is not one. This only *finds* what
+    the owner wrote, so that code, not a model, chooses the URL of an `add_site` request;
+    `parse_site_url` still judges every candidate. At most `MAX_ADDRESSES_IN_TEXT` are returned."""
+    found: dict[str, None] = {}
+    for word in text.split():
+        token = word.strip(_EDGE_PUNCTUATION)
+        if not token or "@" in token or len(token) > MAX_URL_CHARS:
+            continue
+        if _SCHEME.match(token):
+            found.setdefault(token)
+        elif _ADDRESS_TOKEN.fullmatch(token):
+            authority = re.split(r"[/?#]", token, maxsplit=1)[0].partition(":")[0]
+            if _ALPHA_TLD.fullmatch(authority.rsplit(".", 1)[1]):
+                found.setdefault(token)
+        if len(found) >= MAX_ADDRESSES_IN_TEXT:
+            break
+    return tuple(found)
+
+
 # --- addresses met while crawling ----------------------------------------------------------------
 
 

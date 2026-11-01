@@ -57,7 +57,7 @@ from pa.core.ids import EpisodeId, new_id
 from pa.core.models import EpisodeBudget, Record
 from pa.core.results import ErrorCategory, PaError
 
-PROMPT_VERSION = "intent-v2"  # the card in agents/roles.py names the same version
+PROMPT_VERSION = "intent-v3"  # the card in agents/roles.py names the same version
 
 # The same measured 8k profile as triage and ask.
 INTENT_BUDGET = PromptBudget(
@@ -82,6 +82,10 @@ class IntentLabel(StrEnum):
     PAUSE = "pause"
     RESUME = "resume"
     CALENDAR_CHANGE = "calendar_change"
+    # The owner asks to add a web site as a trusted source (D5.7). The label only opens a
+    # proposal: the address is found by code in the owner's own words, and the owner always
+    # confirms with `/sites confirm <code>`.
+    ADD_SITE = "add_site"
     # The owner wants one of the active chat skills (D4.15): `skill` names it. Only offered, and
     # only accepted, when the caller passed a catalog of active skills.
     TOOL_REQUEST = "tool_request"
@@ -96,7 +100,9 @@ INSTRUCTIONS = (
     "something or to keep a task), decide_task (accept or dismiss a proposed task; set "
     "decision), complete_task (a task is finished), correct (the owner corrects something John "
     "believes), pause or resume (stop or restart reading a source such as the calendar or "
-    "email), calendar_change (move an existing calendar event to another time), unsupported "
+    "email), calendar_change (move an existing calendar event to another time), add_site "
+    "(add a web site as a trusted source, such as 'add example.org as a trusted site'; you do "
+    "not read or return the address), unsupported "
     "(anything else, such as sending a message, booking, paying or deleting), "
     "tool_request (only when a skills list is given: the owner wants what one of the listed "
     "skills does, such as adding an event, showing the agenda, listing tasks or finding "
@@ -164,6 +170,7 @@ class Clarify(StrEnum):
     NEED_SOURCE = "need_source"
     NEED_EVENT = "need_event"
     NEED_DECISION = "need_decision"
+    NEED_SITE = "need_site"
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +197,7 @@ _CUES = frozenset(
         "finished", "complete", "completed", "mark", "move", "reschedule", "postpone", "delay",
         "push", "pause", "resume", "unpause", "correct", "wrong", "create", "add", "schedule",
         "book", "cancel", "delete", "remove", "send", "email", "set", "note", "track",
+        "register", "trust", "regista", "registar", "confia", "confiar",
         "lembra", "lembrar", "lembrete", "lembrame", "aceita", "aceitar", "aceito", "rejeita",
         "rejeitar", "recusa", "recusar", "descarta", "descartar", "ignora", "concluir", "conclui",
         "concluido", "terminei", "acabei", "feito", "feita", "marca", "marcar", "mover", "muda",
@@ -244,6 +252,20 @@ _PAUSE_CUES = frozenset(
 )  # fmt: skip
 _RESUME_CUES = frozenset(
     {"resume", "unpause", "restart", "continue", "retoma", "retomar", "continua", "continuar"}
+)  # fmt: skip
+# A trusted site is added only by words that say so: an add word and a site word, neither
+# negated. The address itself is never the model's: code finds it in the owner's message.
+_SITE_ADD_CUES = frozenset(
+    {
+        "add", "register", "trust", "adiciona", "adicionar", "regista", "registar", "confia",
+        "confiar",
+    }
+)  # fmt: skip
+_SITE_WORDS = frozenset(
+    {
+        "site", "sites", "website", "websites", "source", "sources", "trusted", "fonte", "fontes",
+        "confianca", "fiavel", "fiaveis",
+    }
 )  # fmt: skip
 # "t" is what "don't" and "didn't" leave once punctuation is gone.
 _NEGATORS = frozenset({"not", "t", "never", "nao", "nunca", "nem"})
@@ -397,6 +419,10 @@ def validate_intent(
             if target is None:
                 return Clarify.NEED_SOURCE
             return ValidIntent(label, target_text=target)
+        case IntentLabel.ADD_SITE:
+            if not _has_cue(words, _SITE_ADD_CUES) or _SITE_WORDS.isdisjoint(words):
+                return Clarify.UNCLEAR
+            return ValidIntent(label)
         case IntentLabel.CALENDAR_CHANGE:
             if when_text is None or (old_when is None and target is None):
                 return Clarify.NEED_EVENT
@@ -440,6 +466,14 @@ _CLARIFICATIONS: dict[Clarify, tuple[str, str]] = {
         "Which event, and to when? Say it like: move my 3pm to 4pm, or move my 3pm tomorrow to "
         "5pm.",
         "Que evento, e para quando? Diz por exemplo: muda a minha reunião das 15h para as 16h.",
+    ),
+    Clarify.NEED_SITE: (
+        "Which web site? Send /sites add <address>, for example /sites add "
+        "https://docs.example.org/guide. I show what I would read and a code, and add nothing "
+        "until you confirm.",
+        "Que site? Envia /sites add <endereço>, por exemplo /sites add "
+        "https://docs.example.org/guide. Mostro o que iria ler e um código, e não adiciono nada "
+        "até confirmares.",
     ),
     Clarify.NEED_DECISION: (
         "Do you want to accept it or dismiss it? Say accept that task or dismiss that task, or "

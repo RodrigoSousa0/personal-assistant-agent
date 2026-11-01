@@ -1,4 +1,4 @@
--- Migration 027 (DRAFT from slice D5.7 part 1; the integration owner numbers and lands it).
+-- Migration 028: the registered web sites and their pages (D5.7, AD-26).
 --
 -- The owner's registered web sites and what has been fetched from them (AD-26, `reference`
 -- corpus). Nothing here is page text: a host, the path prefixes the owner approved, a refresh
