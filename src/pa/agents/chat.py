@@ -87,6 +87,8 @@ FALLBACK: dict[str, dict[str, str]] = {
         "unavailable": "I cannot reach the language model right now. Please try again.",
         "empty": "(no answer)",
         "minimal": "Your reply is ready. Run `john` to read it.",
+        "too_long": "That message is too long. Please shorten it.",
+        "rate": "That is a lot of questions this hour. Please wait a little.",
     },
     "pt": {
         "unreliable": "Não consegui terminar isso. Tenta outra vez.",
@@ -94,6 +96,8 @@ FALLBACK: dict[str, dict[str, str]] = {
         "unavailable": "Não consigo falar com o modelo agora. Tenta outra vez.",
         "empty": "(sem resposta)",
         "minimal": "A tua resposta está pronta. Corre `john` para a ler.",
+        "too_long": "Essa mensagem é demasiado longa. Encurta-a, por favor.",
+        "rate": "São muitas perguntas esta hora. Espera um pouco.",
     },
 }
 

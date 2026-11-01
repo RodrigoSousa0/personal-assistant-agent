@@ -45,6 +45,7 @@ from pa.actions.calendar_events import (
     calendar_create_payload,
     check_window,
     in_band,
+    parse_create,
     prepare_calendar_delete,
     render_delete_receipt,
 )
@@ -650,6 +651,52 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
     return await guarded(ctx, "calendar_delete", args, body, effect=True)
 
 
+def _result_line(action_capability: CapabilityId, payload: ActionPayload) -> str:
+    """The code line for an action that was confirmed and sent, from its stored payload."""
+    if action_capability is CapabilityId.CALENDAR_DELETE_EVENT:
+        return render_delete_receipt(payload)
+    if action_capability is CapabilityId.CALENDAR_CREATE_EVENT:
+        made = parse_create(payload)
+        return _preview_line("Added", made.title, made.start, made.end)
+    start = datetime.fromisoformat(str(payload.arguments["start"]))
+    end = datetime.fromisoformat(str(payload.arguments["end"]))
+    first, last = local(start), local(end)
+    return f"Moved: {first:%Y-%m-%d %H:%M}{EN_DASH}{last:%H:%M} ({OWNER_TIMEZONE})"
+
+
+async def settle_confirmation(
+    env: ChatEnv, ctx: TrustedContext, request: ConfirmationRequest, *, approve: bool
+) -> str:
+    """The owner answered a confirmation (a Yes or No button, or the terminal's y/N): spend the
+    one-use token and, on Yes, send the action through the gateway once. Returns the code line
+    to show. Every refusal is a typed `PaError` from the approval service and sends nothing: a
+    token of another owner or channel, a token already used, an expired one. The model is not
+    involved and never sees the token."""
+    now = env.clock.now()
+    if not approve:
+        await env.blocking(lambda: env.approvals.decline_confirmation(ctx, request.token_id, now))
+        return f"Declined: {request.preview}"
+    await env.blocking(lambda: env.approvals.consume_confirmation(ctx, request.token_id, now))
+    stored = await env.blocking(lambda: env.actions.get(ctx, request.action_id))
+    adapter = env.calendar
+    payload = None if stored is None else stored.payload
+    if stored is None or payload is None or adapter is None:
+        return f"Not done: {ErrorCategory.SOURCE_UNAVAILABLE.value}"
+    try:
+        result = await env.blocking(
+            lambda: env.outbox.dispatch(ctx, stored.action_id, adapter, env.clock.now())
+        )
+    except PaError as exc:
+        if exc.category is ErrorCategory.VERIFIER_FAILED:
+            return "Unknown: check Google Calendar · not retried"
+        return f"Not done: {exc.category.value}"
+    if result.outcome is DispatchOutcome.CONFIRMED:
+        return _result_line(stored.capability, payload)
+    if result.outcome is DispatchOutcome.UNKNOWN:
+        return "Unknown: check Google Calendar · not retried"
+    return f"Not done: {ErrorCategory.KNOWN_NOT_SENT.value}"
+
+
 # --- tasks ------------------------------------------------------------------------------------
 
 
@@ -1223,4 +1270,5 @@ __all__ = [
     "core_tools",
     "edit_tools_allowed",
     "parse_when",
+    "settle_confirmation",
 ]

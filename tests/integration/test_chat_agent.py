@@ -15,6 +15,7 @@ import pytest
 
 from pa.agents.chat import ChatOutcome, ChatResult
 from pa.agents.chat_context import Pack
+from pa.agents.chat_tools import settle_confirmation
 from pa.core.ids import EventId
 from pa.core.models import ActionState, ApprovalMode, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
@@ -817,3 +818,62 @@ async def test_edit_tools_are_not_registered_in_evaluation_modes(tmp_path: Path)
 def test_the_error_category_names_match_the_policy() -> None:
     assert ErrorCategory.RATE_LIMITED.value == "rate_limited"
     assert ChatResult and EventId and ApprovalMode
+
+
+# --- the answer to a confirmation (the transport's half) ----------------------------------------
+
+
+async def tainted_create(rig: ChatRig) -> ChatResult:
+    rig.message("lunch", "Shall we have lunch next Friday at 13:00?")
+    script = Script(
+        [
+            Call("search", {"q": "lunch Friday"}),
+            Call("calendar_create", {"title": "Lunch", "start": f"{FRIDAY}T13:00"}),
+            "Please tap the button.",
+        ]
+    )
+    return await rig.turn(script, "add the lunch")
+
+
+async def test_a_yes_tap_sends_the_action_once_and_a_second_tap_does_nothing(rig: ChatRig) -> None:
+    """Acceptance 13 (the logic half): Yes consumes the token and dispatches once; the same token
+    again is refused and sends nothing more."""
+    result = await tainted_create(rig)
+    request = result.confirmations[0]
+    line = await settle_confirmation(rig.env, owner_ctx(), request, approve=True)
+    assert line == f"Added: Lunch \u00b7 2026-10-30 13:00{DASH}14:00 (Europe/Brussels)"
+    assert rig.world.calendar.creates == 1
+    with pytest.raises(PaError):
+        await settle_confirmation(rig.env, owner_ctx(), request, approve=True)
+    assert rig.world.calendar.creates == 1
+
+
+async def test_a_no_tap_sends_nothing_and_the_token_is_spent(rig: ChatRig) -> None:
+    result = await tainted_create(rig)
+    request = result.confirmations[0]
+    line = await settle_confirmation(rig.env, owner_ctx(), request, approve=False)
+    assert line.startswith("Declined:") and rig.world.calendar.creates == 0
+    with pytest.raises(PaError):
+        await settle_confirmation(rig.env, owner_ctx(), request, approve=True)
+    assert rig.world.calendar.creates == 0
+
+
+async def test_an_expired_token_does_nothing(rig: ChatRig) -> None:
+    result = await tainted_create(rig)
+    rig.clock.advance(timedelta(minutes=11))
+    with pytest.raises(PaError) as caught:
+        await settle_confirmation(rig.env, owner_ctx(), result.confirmations[0], approve=True)
+    assert caught.value.category is ErrorCategory.APPROVAL_EXPIRED
+    assert rig.world.calendar.creates == 0
+
+
+async def test_a_tap_on_the_wrong_channel_or_owner_does_nothing(rig: ChatRig) -> None:
+    result = await tainted_create(rig)
+    with pytest.raises(PaError):
+        await settle_confirmation(
+            rig.env, owner_ctx(TrustedChannel.WORKER), result.confirmations[0], approve=True
+        )
+    assert rig.world.calendar.creates == 0
+    # The right channel still works afterwards: a refusal for the wrong one left the token unspent.
+    await settle_confirmation(rig.env, owner_ctx(), result.confirmations[0], approve=True)
+    assert rig.world.calendar.creates == 1

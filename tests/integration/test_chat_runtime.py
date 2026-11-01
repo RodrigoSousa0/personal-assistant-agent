@@ -342,6 +342,7 @@ def runtime_parts(prepared: Prepared, mode: RuntimeMode) -> Any:
         settings,
         CHAT_OWNER,
         RuntimeSeams(
+            legacy_ask=True,  # the old ask path; D4.17c removes it
             secrets=prepared.secrets,
             google=FakeGoogle(FakeGmailApi()),
             model=mind.build,

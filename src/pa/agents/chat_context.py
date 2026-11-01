@@ -151,6 +151,8 @@ def strip_special(text: str) -> str:
         previous = text
         for token in SPECIAL_TOKENS:
             text = text.replace(token, " ")
+        # The pack's own fence: its marker is random, but the opening is never source text.
+        text = text.replace("</data-", " ").replace("<data-", " ")
         start = text.find("<|")
         while start >= 0:
             stop = text.find("|>", start + 2)
@@ -200,7 +202,7 @@ def lexical_messages(
     if not terms or not connections:
         return []
     found: dict[str, EvidenceItem] = {}
-    attempts: list[Sequence[str]] = [terms] + ([[t] for t in terms[:2]] if len(terms) > 1 else [])
+    attempts: list[list[str]] = [list(terms)] + ([[t] for t in terms[:2]] if len(terms) > 1 else [])
     for attempt in attempts:
         try:
             result = retriever.search(

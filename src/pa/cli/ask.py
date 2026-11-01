@@ -15,6 +15,13 @@ untouched: the event still needs the reserved chat provider prefix that only `Co
 writes, an owner turn, and that connection. Without a Telegram pairing there is no control
 connection, so there is nothing to ask against and the session says so, as `pa run` does.
 
+**The chat agent (AD-30, D4.17b).** When the wiring carries the chat agent (`AskDeps.chat_agent`)
+every free-text question takes the one path of Telegram: the question is stored first (so the turn
+has its ID, session and event before the first tool call), `answer_chat` runs the agent, and the
+reply is stored with the references it was built from. No small-talk table, no hourly-cap bypass,
+no plain-action step: the model decides, the code checks structure. The old steps below remain
+for a wiring without the agent until D4.17c removes them.
+
 **One process runs the model at a time.** `Supervisor.model_lock` is in-process only, so this
 module takes two locks of its own. While `pa run` holds the instance lock no model is called
 here: the owner is told to ask on Telegram or to stop `john run`. Two `john` sessions share an OS
@@ -31,6 +38,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
+import locale
+import os
+import sys
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -50,20 +61,25 @@ from pa.agents.ask_text import (
     looks_like_question,
     small_talk,
 )
+from pa.agents.chat import ChatAgent, fallback
+from pa.agents.chat_state import ConfirmationRequest
+from pa.agents.role_tools import ChatBudget
 from pa.channel.chat_tools import ChatTools
 from pa.channel.inbound import ASK_WINDOW
 from pa.channel.nl_actions import NlActions
 from pa.channel.plain_action import plain_action
 from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
 from pa.core.clock import Clock
-from pa.core.ids import ConnectionId, EpisodeId, new_id
+from pa.core.ids import ConnectionId, EntityId, EpisodeId, new_id
 from pa.core.models import EpisodeBudget, TrustedContext
-from pa.core.results import PaError
-from pa.memory.conversation import CLI_CHAT_ID, Exchange, Turn
-from pa.ops.ask_compose import ASK_RECENT_TURNS, answer_question
+from pa.core.results import ErrorCategory, PaError
+from pa.db.store import Store
+from pa.memory.conversation import CLI_CHAT_ID, MAX_TURN_CHARS, Exchange, Turn
+from pa.ops.ask_compose import ASK_RECENT_TURNS, answer_chat, answer_question
 from pa.ops.backup import instance_lock
 from pa.ops.run_status import lock_is_held
 from pa.ops.runtime import AskDeps
+from pa.web.commands import SitesService
 
 __all__ = ["CLI_CHAT_ID", "RUNNING_LINE", "SESSION_BUSY_LINE", "CliAsk", "LazyCliAsk"]
 
@@ -84,6 +100,26 @@ def model_lock_base(db_path: Path) -> Path:
     return db_path.with_name(MODEL_LOCK_NAME)
 
 
+def os_language() -> str | None:
+    """The terminal's language for the fixed texts code writes itself (AD-30 11.7): the first two
+    letters of the locale, or None (English). Reading the OS locale is the CLI's equivalent of
+    Telegram's `language_code`; the owner's words are never inspected."""
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name, "")
+        if len(value) >= 2 and value[:2].isalpha() and value[:2].islower():
+            return value[:2]
+    if sys.platform == "win32":
+        # `windll` exists on Windows only, hence the getattr.
+        kernel = getattr(getattr(ctypes, "windll", None), "kernel32", None)
+        if kernel is not None:
+            buffer = ctypes.create_unicode_buffer(85)
+            if kernel.GetUserDefaultLocaleName(buffer, 85):
+                value = buffer.value
+                return value[:2].lower() if value[:2].isalpha() else None
+    found = locale.getlocale()[0]
+    return found[:2].lower() if found and found[:2].isalpha() else None
+
+
 class CliAsk:
     """Answer the owner's free text. One instance per session; `close` ends its event loop."""
 
@@ -99,6 +135,10 @@ class CliAsk:
         actions: NlActions | None = None,
         chat: ChatTools | None = None,
         closer: Callable[[], Awaitable[None]] | None = None,
+        store: Store | None = None,
+        owner_entity: EntityId | None = None,
+        sites: SitesService | None = None,
+        language: str | None = None,
     ) -> None:
         self._deps = deps
         self._ctx = ctx
@@ -110,6 +150,14 @@ class CliAsk:
         self._chat = chat
         self._closer = closer
         self._runner = asyncio.Runner()  # one loop for the session: the model keeps its client
+        self._chat_store = store
+        self._owner_entity = owner_entity
+        self._sites = sites
+        self._language = language if language is not None else os_language()
+        self._agent: ChatAgent | None = None
+        # Confirmations the last reply asked for. The session shows them as a y/N prompt (D4.17a);
+        # the model never sees them.
+        self.pending: tuple[ConfirmationRequest, ...] = ()
 
     def close(self) -> None:
         try:
@@ -128,6 +176,8 @@ class CliAsk:
     def answer(self, text: str) -> str:
         """The reply to one question: a fixed text, or the answer rendered like Telegram's."""
         now = self._clock.now()
+        if self._deps.chat_agent is not None:
+            return self._answer_chat(text, now)
         language = detect_language(text)
         if len(text.strip()) > MAX_QUESTION_CHARS:
             return fixed("too_long", language)
@@ -145,6 +195,84 @@ class CliAsk:
             if "instance lock" in str(exc):
                 return SESSION_BUSY_LINE
             raise
+
+    # --- the chat agent ---------------------------------------------------------------------
+
+    def _answer_chat(self, text: str, now: datetime) -> str:
+        """One free-text turn through the chat agent, in this process, under the model lock."""
+        language = self._language
+        if len(text.strip()) > MAX_TURN_CHARS:
+            return fallback("too_long", language)
+        if lock_is_held(self._db):
+            return RUNNING_LINE  # `pa run` owns the model; it is not run beside it
+        if not self._admit(now):
+            return fallback("rate", language)
+        try:
+            with instance_lock(model_lock_base(self._db)):
+                return self._chat_locked(text, now)
+        except PaError as exc:
+            if "instance lock" in str(exc):
+                return SESSION_BUSY_LINE
+            raise
+
+    def _chat_agent(self) -> ChatAgent:
+        parts = self._deps.chat_agent
+        if parts is None or self._chat_store is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the chat agent is not wired")
+        if self._agent is None:
+            self._agent = parts.agent(
+                self._deps.model,
+                self._clock,
+                self._chat_store,
+                owner_id=self._ctx.owner_id,
+                control_connection_id=self._connection,
+                control_chat_id=CLI_CHAT_ID,
+                owner_entity=self._owner_entity or EntityId("no_owner_entity_yet"),
+                blocking=_inline,
+                sites=self._sites,
+            )
+        return self._agent
+
+    def _chat_locked(self, text: str, now: datetime) -> str:
+        deps = self._deps
+        self.pending = ()
+        turn = deps.log.record_owner_message(
+            self._ctx,
+            connection_id=self._connection,
+            chat_id=CLI_CHAT_ID,
+            provider_message_id=f"cli_{uuid.uuid4().hex}",
+            text=text,
+            sent_at=now,
+        )
+        budget = ChatBudget(EpisodeBudget(episode_id=EpisodeId(new_id("episode"))))
+        try:
+            result = self._runner.run(
+                answer_chat(
+                    self._chat_agent(),
+                    self._ctx,
+                    turn,
+                    budget=budget,
+                    language=self._language,
+                    minimal=deps.minimal_replies,
+                )
+            )
+        except BaseException as exc:
+            self._settle_chat(turn)
+            if isinstance(exc, Exception) and not isinstance(exc, PaError):
+                return fallback("unreliable", self._language)
+            raise
+        stored = deps.log.record_reply(
+            self._ctx, turn, result.text, cited=result.cited, plan=result.plan
+        )
+        shown = result.send_text or result.text
+        if stored is None:
+            return fallback("unreliable", self._language)
+        if not deps.log.live_cited(self._ctx, result.cited):
+            # A source the reply rests on was erased while the model worked: nothing is shown.
+            deps.log.erase_reply(self._ctx, turn)
+            return fallback("empty", self._language)
+        self.pending = result.confirmations
+        return shown
 
     def _admit(self, now: datetime) -> bool:
         """The hourly cap on accepted questions, counted in the conversation log: the questions
@@ -164,6 +292,16 @@ class CliAsk:
                 # retries; the details are not shown.
                 return fixed("unreliable", language)
             raise
+
+    def _settle_chat(self, turn: Turn) -> None:
+        """A turn stored without a reply gets the fixed "unreliable" one. Never raises."""
+        with contextlib.suppress(Exception):  # the original failure is the one to report
+            self._deps.log.record_reply(
+                self._ctx,
+                turn,
+                fallback("unreliable", self._language),
+                plan={"outcome": "unreliable"},
+            )
 
     def _settle(self, stored: list[Turn], language: str) -> None:
         """Give a question that was stored without a reply the fixed "unreliable" one, so no turn

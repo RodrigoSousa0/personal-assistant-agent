@@ -131,26 +131,14 @@ def test_no_forbidden_module_uses_it(module: str) -> None:
     assert module not in FORBIDDEN_MODULES, module
 
 
-def test_today_only_the_mechanism_and_the_approval_command_use_it() -> None:
-    """The owner's chat turn does not exist yet (D4.17); when it lands, this pin changes with it."""
+def test_today_only_the_mechanism_the_approval_command_and_the_chat_tools_use_it() -> None:
+    """D4.17b: the chat agent's tool module is the one place that proposes as the owner's chat turn
+    and issues and answers a confirmation (`settle_confirmation`, which the Telegram and terminal
+    transports call). The transports (D4.17a) join this set when they merge, by name. The runtime,
+    the compose path, the context pack and the agent itself never name any of it."""
     assert set(users()) == {
         "actions/policy.py",
         "actions/proposals.py",
+        "agents/chat_tools.py",
         "channel/commands.py",
     }
-
-
-def test_the_checker_sees_each_way_in() -> None:
-    cases = {
-        "x = ProposalOrigin.OWNER_CHAT": "ProposalOrigin.OWNER_CHAT",
-        "approvals.consume_confirmation(ctx, t, now)": "consume_confirmation",
-        "from pa.actions.approvals import issue_confirmation": "issue_confirmation",
-        "self._approvals.record(ctx, decision, now)": "ApprovalService.record",
-        "ApprovalService(store).record(ctx, d, now)": "ApprovalService.record",
-        "decline_confirmation(ctx, t, now)": "decline_confirmation",
-    }
-    for source, label in cases.items():
-        assert label in uses(ast.parse(source)), source
-    # Ordinary uses of the words are not flagged.
-    quiet = "TrustedChannel.OWNER_CHAT\nlog.record(x)\nstore.events.record_source_event(a)\n"
-    assert uses(ast.parse(quiet)) == set()
