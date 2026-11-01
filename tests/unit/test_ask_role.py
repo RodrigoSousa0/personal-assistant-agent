@@ -414,15 +414,22 @@ def test_a_prompt_over_the_cap_drops_related_turns_then_profile_then_older_turns
 def test_the_first_thing_to_go_is_the_related_block_and_nothing_else_if_that_is_enough(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tight_cap(monkeypatch, 2200)
     big = "y" * 238
+    evidence = [item(n, f"calendar | slot {n} | title: {big}") for n in range(1, 11)]
+    recent = [ChatTurn("owner", "short", at=NOW)]
     state = blocks(
-        evidence=[item(n, f"calendar | slot {n} | title: {big}") for n in range(1, 11)],
+        evidence=evidence,
         related=[
             ChatTurn("owner", f"{big}{n}", at=NOW, citable_ref=f"event:evt_r{n}") for n in range(3)
         ],
-        recent=[ChatTurn("owner", "short", at=NOW)],
+        recent=recent,
     )
+    # The cap sits just above the prompt without the related block, so dropping that block alone
+    # is enough; derived from the render rather than a fixed number, so prompt wording can grow.
+    without_related = render_prompt(
+        "q?", "en", NOW, blocks(evidence=evidence, recent=recent), window=None
+    )
+    tight_cap(monkeypatch, without_related.estimate + 8)
     full = render_prompt("q?", "en", NOW, state, window=None)
     assert full.estimate > ask.ASK_BUDGET.input_limit
 
