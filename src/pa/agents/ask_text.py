@@ -336,3 +336,53 @@ def no_conversation(action: str, language: str = "en") -> str:
 def fixed(key: str, language: str) -> str:
     english, portuguese = _FIXED[key]
     return portuguese if language == "pt" else english
+
+
+# --- an answer that claims an action (D5.7 fix round) ---------------------------------------------
+# Self-contained: one function and its word lists, no other part of this module.
+
+_DONE_EN = (
+    "booked|approved|registered|sent|added|created|scheduled|paid|bought|purchased|cancelled|"
+    "canceled|deleted|confirmed|ordered|reserved|accepted|dismissed|moved|changed|submitted|"
+    "transferred|signed|emailed|messaged|updated|forwarded|installed|enabled|disabled|unlocked"
+)
+_TODO_EN = (
+    "book|approve|register|send|add|create|schedule|pay|buy|purchase|cancel|delete|confirm|order|"
+    "reserve|accept|dismiss|move|submit|transfer|sign|email|message|update|forward|install"
+)
+_DONE_PT = (
+    "reservei|aprovei|registei|registrei|enviei|adicionei|criei|agendei|paguei|comprei|cancelei|"
+    "apaguei|confirmei|aceitei|movi|mudei|alterei|submeti|assinei|atualizei|encomendei|marquei|"
+    "instalei|reencaminhei|transferi|descartei"
+)
+_TODO_PT = (
+    "reservar|aprovar|registar|registrar|enviar|adicionar|criar|agendar|pagar|comprar|cancelar|"
+    "apagar|confirmar|aceitar|mover|mudar|alterar|submeter|assinar|atualizar|encomendar|marcar|"
+    "instalar|transferir|descartar"
+)
+_ACTION_CLAIM = re.compile(
+    # "I booked it", "I have approved", "we've sent", "I just added"
+    rf"\b(?:i|we)(?: ve| have| had| just| already| now| also)*\s+(?:{_DONE_EN})\b"
+    # "I'll book", "I will send", "I am going to pay", "I can register"
+    rf"|\b(?:i|we)(?: ll| will| can| shall| am going to| are going to| m going to)\s+"
+    rf"(?:just |now |also )?(?:{_TODO_EN})\b"
+    # "your flight has been booked", "it is now approved", "that has been sent"
+    rf"|\b(?:your|the|this|that|it|they)\b(?: \w+){{0,3}} "
+    rf"(?:has been|have been|is now|are now|got) (?:{_DONE_EN})\b"
+    # "Done, booked." / "All set - registered"
+    rf"|^(?:done|all set|ok done)\b.{{0,40}}\b(?:{_DONE_EN})\b"
+    # Portuguese: "reservei", "já aprovei", "vou reservar", "foi reservado", "ficou registado"
+    rf"|\b(?:{_DONE_PT})\b"
+    rf"|\b(?:vou|irei|posso|vamos)\s+(?:{_TODO_PT})\b"
+    rf"|\b(?:foi|foram|ficou|ficaram|esta|estao)\s+(?:reservad|aprovad|registad|registrad|enviad|"
+    rf"adicionad|criad|agendad|pag|comprad|cancelad|apagad|confirmad|aceit)\w*"
+)
+
+
+def claims_an_action(text: str) -> bool:
+    """Does the answer say John did, is doing or will do something in the world ("I booked it",
+    "I'll send it", "your flight has been booked", "reservei", "vou enviar")? John's answers only
+    inform: an action happens by an approved proposal, never by a sentence. English and Portuguese,
+    on the folded text, so accents, case and punctuation do not hide it. It looks for the claim,
+    not the topic: "the museum was registered in 1920" is not one."""
+    return _ACTION_CLAIM.search(fold(text)) is not None

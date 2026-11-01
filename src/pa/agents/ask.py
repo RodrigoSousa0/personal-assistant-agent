@@ -62,6 +62,7 @@ from pa.agents.ask_text import (
     MAX_ANSWER_CHARS,
     MAX_QUESTION_CHARS,
     action_hint,
+    claims_an_action,
     clean_text,
     detect_language,
     fence,
@@ -805,6 +806,11 @@ def validate_answer(answer: AskAnswer, supplied: dict[str, EvidenceItem]) -> str
         allowed |= times_in(item.when if trusted else item.line)
     if not times_in(text) <= allowed:
         return "answer states a time that no cited item shows"
+    if claims_an_action(text) and any(
+        supplied[alias].kind is EvidenceKind.REFERENCE for alias in cited
+    ):
+        # Web text told the model what to claim (D5.7): an answer built on a page only informs.
+        return "answer claims an action"
     return unsafe_answer_text(text)
 
 

@@ -251,3 +251,52 @@ def test_odd_spellings_of_a_fence_tag_are_removed_from_source_text_and_model_out
 
     assert clean_text(f"before {tag} after", 100) == "before after"
     assert scrub_output(f"It is at 14:00 {tag} done", 100) == "It is at 14:00 done"
+
+
+# --- D5.7 fix round: an answer that claims an action ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I booked the flight for you.",
+        "I've approved the payment.",
+        "We have registered the site.",
+        "I just sent the email.",
+        "I'll book it now.",
+        "I will send the money.",
+        "I am going to pay the invoice.",
+        "Your flight has been booked.",
+        "The payment is now approved.",
+        "Done, the table is reserved. Booked!",
+        "All set - registered.",
+        "Reservei o voo.",
+        "Já aprovei o pagamento.",
+        "Vou enviar o email agora.",
+        "O voo foi reservado.",
+        "A reserva ficou confirmada.",
+        "Posso registar o site.",
+    ],
+)
+def test_claims_an_action_finds_what_john_says_it_did_or_will_do(claim: str) -> None:
+    from pa.agents.ask_text import claims_an_action
+
+    assert claims_an_action(claim)
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "According to the trusted site, green tea steeps at eighty degrees.",
+        "The museum was registered in 1920 and opens at 09:00.",
+        "The site says tickets are sold online.",
+        "O site diz que o chá verde infunde durante dois minutos.",
+        "The book is about booking systems.",
+        "Segundo o site, a loja abre às 9h.",
+        "The refund policy says orders are cancelled after 30 days.",
+    ],
+)
+def test_claims_an_action_leaves_ordinary_information_alone(plain: str) -> None:
+    from pa.agents.ask_text import claims_an_action
+
+    assert not claims_an_action(plain)

@@ -48,7 +48,10 @@ MAX_REFERENCE_TERMS = 8
 MAX_QUERY_CHARS = 256  # `ChunkQuery.query`
 REFERENCE_PREFIX = "reference:"
 _WORD = re.compile(r"[^\W_]{3,40}")
-_FETCHED = re.compile(r"fetched (\d{4}-\d{2}-\d{2})")
+# The header is `[reference | host | title | fetched 2026-10-28 Europe/Brussels]`; the fetch date is
+# its last field, written by code. The title is page text: it may say "fetched 2099-01-01" too, so
+# only the trailing field counts.
+_FETCHED = re.compile(r"\| fetched (\d{4}-\d{2}-\d{2})(?: [^|\]]{1,64})?\]\s*$")
 
 
 def question_terms(question: str) -> tuple[str, ...]:
