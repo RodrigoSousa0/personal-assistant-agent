@@ -12,12 +12,17 @@ Verified against core.telegram.org/bots/api and context7 on 27 October 2026 (see
   `timeout` (long poll seconds), `limit` and `allowed_updates`; it fails while a webhook is set.
 - An `Update` holds at most one of `message` and `edited_message`; a `Message` has `message_id`,
   `date` (Unix time), `chat` (`id`, `type` of private, group, supergroup or channel), optional
-  `from` (`id`, `is_bot`), optional `text`, `forward_origin`, `reply_to_message`,
-  `external_reply`, `quote`, `caption`.
+  `from` (`id`, `is_bot`, `language_code`), optional `text`, `forward_origin`,
+  `reply_to_message`, `external_reply`, `quote`, `caption`.
+- An `Update` may hold a `callback_query` (`id`, `from`, `message` with its `chat`, `data` of 1 to
+  64 bytes); `answerCallbackQuery` takes its `callback_query_id` and a `text` of at most 200
+  characters and must be called to stop the client's progress indicator; `editMessageReplyMarkup`
+  takes `chat_id`, `message_id` and a `reply_markup` (an `InlineKeyboardMarkup`), and an empty
+  `inline_keyboard` removes the keyboard.
 - `sendMessage` takes `chat_id`, `text` (1 to 4096 characters after entity parsing),
   `parse_mode` (never sent here), `entities` (offsets and lengths in UTF-16 code units; only one
-  `code` span, over the approval line) and `link_preview_options` (`is_disabled`); it returns
-  the sent `Message`.
+  `code` span, over the approval line), `link_preview_options` (`is_disabled`) and
+  `reply_markup`; it returns the sent `Message`.
 - `setMyCommands` takes `commands` (name of 1 to 32 lowercase letters, digits or underscores; a
   description of 1 to 256 characters) and a `scope`; the menu here is the fixed `OWNER_MENU`,
   scoped to the paired chat.
@@ -33,10 +38,16 @@ Rules this module keeps:
   The bot token sits in the URL path, so no error, repr or log line ever carries a request URL:
   errors name a status or an exception class, and the `httpx` logger (which logs every request
   line at INFO) is filtered.
-- Six Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
-  `deleteWebhook`, `setMyCommands`), no webhook, no listening port, no inline buttons, no
-  `parse_mode`. `sendChatAction` carries `{chat_id, action: "typing"}` and nothing else, and only
-  to the paired chat (D4.11, integration-owner decision): the "typing..." bubble while John AI
+- Eight Bot API methods only (`getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
+  `deleteWebhook`, `setMyCommands`, `answerCallbackQuery`, `editMessageReplyMarkup`), no webhook,
+  no listening port, no `parse_mode`. Inline buttons exist only as the code-built `buttons`
+  argument of a `notify_owner` notice (D4.17a, integration-owner decision): a kind from a closed
+  list with a fixed symbol as its label and an opaque token as its `callback_data` (at most 40
+  characters, so within Telegram's 64 bytes). `answerCallbackQuery` carries a fixed symbol from
+  `TapAnswer` and nothing else, and `editMessageReplyMarkup` carries only the buttons of the
+  stored notice or none, both only for the paired chat. `sendChatAction` carries
+  `{chat_id, action: "typing"}` and nothing else, and only to the paired chat (D4.11,
+  integration-owner decision): the "typing..." bubble while John AI
   answers a question. `setMyCommands` (D11.3a, integration-owner decision) is called by code
   with the fixed `OWNER_MENU` and nothing a person or a model wrote, at most once per start.
   `sendMessage` may carry `entities` of type `code` over the code-authored approval line, never
@@ -98,8 +109,10 @@ from typing import Any, TypeGuard
 import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from pa.actions.adapters import AdapterAck, KnownNotSent, effect_content_hash
+from pa.actions.adapters import AdapterAck, EffectAdapter, KnownNotSent, effect_content_hash
 from pa.actions.approvals import ApprovalService
+from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
+from pa.channel.button_tap import ButtonTap, TapAnswer
 from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices, local_time
 from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
 from pa.channel.owner_router import (
@@ -118,6 +131,8 @@ from pa.channel.pairing_requests import (
     request_reply,
 )
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
+from pa.channel.tap_handler import ButtonTapHandler
+from pa.channel.transport_language import TransportLanguages
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, OwnerId
@@ -144,8 +159,29 @@ from pa.web.commands import SitesService
 API_HOST = "api.telegram.org"
 API_BASE = f"https://{API_HOST}"
 ALLOWED_METHODS = frozenset(
-    {"getMe", "getUpdates", "sendMessage", "sendChatAction", "deleteWebhook", "setMyCommands"}
+    {
+        "getMe",
+        "getUpdates",
+        "sendMessage",
+        "sendChatAction",
+        "deleteWebhook",
+        "setMyCommands",
+        "answerCallbackQuery",
+        "editMessageReplyMarkup",
+    }
 )
+ALLOWED_UPDATES = ("message", "edited_message", "callback_query")
+# What a button shows. Fixed symbols, no words: the owner's language is not the code's to guess.
+BUTTON_LABELS: dict[ButtonKind, str] = {
+    ButtonKind.DONE: "\u2713",
+    ButtonKind.LATER: "\u23f0",
+    ButtonKind.WHY: "?",
+    ButtonKind.CONFIRM: "\u2713",
+    ButtonKind.CANCEL: "\u2717",
+}
+MAX_CALLBACK_DATA_BYTES = 64  # Bot API limit for `callback_data`
+MAX_CALLBACK_ID_CHARS = 64
+MAX_NOTICE_BUTTONS = 3
 
 TOKEN_SHAPE = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")  # ASCII digits only
 _USERNAME = re.compile(r"[A-Za-z0-9_]{3,64}")
@@ -398,8 +434,22 @@ def _checked_entities(
     return checked
 
 
+def keyboard(buttons: Sequence[NoticeButton]) -> dict[str, object]:
+    """The `InlineKeyboardMarkup` of a notice: one row, a fixed symbol per kind, the opaque token
+    as `callback_data`. Refuses an empty, long or oversized list, so nothing past Telegram's
+    limits is sent (a `callback_data` is at most 64 bytes)."""
+    if not 1 <= len(buttons) <= MAX_NOTICE_BUTTONS:
+        raise TelegramApiError(ErrorCategory.INVALID_INPUT, "a keyboard has 1-3 buttons")
+    row: list[dict[str, str]] = []
+    for button in buttons:
+        if len(button.token_id.encode("utf-8")) > MAX_CALLBACK_DATA_BYTES:
+            raise TelegramApiError(ErrorCategory.INVALID_INPUT, "a button token is too long")
+        row.append({"text": BUTTON_LABELS[button.kind], "callback_data": button.token_id})
+    return {"inline_keyboard": [row]}
+
+
 class TelegramClient:
-    """The six allowed Bot API methods. No retries: one HTTP call per operation."""
+    """The eight allowed Bot API methods. No retries: one HTTP call per operation."""
 
     def __init__(
         self,
@@ -547,7 +597,7 @@ class TelegramClient:
     def get_updates(self, offset: int | None, timeout_s: int) -> list[dict[str, Any]]:
         body: dict[str, object] = {
             "timeout": timeout_s,
-            "allowed_updates": ["message", "edited_message"],
+            "allowed_updates": list(ALLOWED_UPDATES),
         }
         if offset is not None:
             body["offset"] = offset
@@ -572,10 +622,12 @@ class TelegramClient:
         text: str,
         *,
         entities: Sequence[Mapping[str, object]] | None = None,
+        buttons: Sequence[NoticeButton] = (),
     ) -> SentMessage:
         """Plain text to the paired chat, previews off. `maybe_sent` on the error says whether
         the outcome is unknown. `entities` may mark one `code` span (see `approval_entities`);
-        there is no `parse_mode`, so nothing in `text` is ever read as markup."""
+        there is no `parse_mode`, so nothing in `text` is ever read as markup. `buttons` are the
+        code-built buttons of a notice (`keyboard`): fixed symbols over opaque tokens."""
         if self._owner_chat_id is None or chat_id != self._owner_chat_id:
             raise TelegramApiError(
                 ErrorCategory.PERMISSION_DENIED, "only the paired chat can be addressed"
@@ -587,6 +639,8 @@ class TelegramClient:
         }
         if entities is not None:
             body["entities"] = _checked_entities(text, entities)
+        if buttons:
+            body["reply_markup"] = keyboard(buttons)
         result = _object(self._call("sendMessage", body, read_timeout_s=15.0))
         chat = _object(result.get("chat")) if result is not None else None
         message_id = result.get("message_id") if result is not None else None
@@ -610,6 +664,40 @@ class TelegramClient:
         self._call(
             "sendChatAction",
             {"chat_id": chat_id, "action": "typing"},
+            read_timeout_s=TYPING_TIMEOUT_S,
+        )
+
+    def answer_callback_query(self, callback_id: str, answer: TapAnswer) -> None:
+        """Stop the progress indicator on a tapped button, with one fixed symbol. The text is
+        a `TapAnswer`, so nothing a person, model or source wrote can be shown. A failure raises;
+        the caller treats it as housekeeping and never retries."""
+        if not callback_id or len(callback_id) > MAX_CALLBACK_ID_CHARS:
+            raise TelegramApiError(ErrorCategory.INVALID_INPUT, "not a callback query id")
+        self._call(
+            "answerCallbackQuery",
+            {"callback_query_id": callback_id, "text": TapAnswer(answer).value},
+            read_timeout_s=TYPING_TIMEOUT_S,
+        )
+
+    def set_keyboard(
+        self, chat_id: int, message_id: int, buttons: Sequence[NoticeButton] = ()
+    ) -> None:
+        """Replace the inline keyboard of a message in the paired chat with `buttons`; none
+        removes it (`editMessageReplyMarkup`). Only the paired chat can be addressed, and only
+        code-built buttons can be put there. A failure raises; the caller never retries."""
+        if self._owner_chat_id is None or chat_id != self._owner_chat_id:
+            raise TelegramApiError(
+                ErrorCategory.PERMISSION_DENIED, "only the paired chat can be addressed"
+            )
+        if not _is_int(message_id) or message_id < 1:
+            raise TelegramApiError(ErrorCategory.INVALID_INPUT, "not a message number")
+        self._call(
+            "editMessageReplyMarkup",
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reply_markup": keyboard(buttons) if buttons else {"inline_keyboard": []},
+            },
             read_timeout_s=TYPING_TIMEOUT_S,
         )
 
@@ -857,6 +945,7 @@ class DropReason(StrEnum):
     WRONG_USER = "wrong_user"
     NO_TEXT = "no_text"
     ALREADY_HANDLED = "already_handled"
+    BAD_DATA = "bad_data"  # a tap from the owner whose `callback_data` is not one of our tokens
 
 
 _FORWARD_FIELDS = ("forward_origin", "forward_from", "forward_from_chat", "forward_date")
@@ -929,6 +1018,81 @@ def map_update(
         quoted_message_id=quoted,
         edited=edited,
         from_me=False,
+    )
+
+
+def message_language_code(update: Mapping[str, Any]) -> object:
+    """The sender's `language_code` of a message update, or None. Call it only for an update that
+    `map_update` accepted: it does not check who sent it."""
+    raw = update.get("message", update.get("edited_message"))
+    message = _object(raw)
+    sender = _object(message.get("from")) if message is not None else None
+    return None if sender is None else sender.get("language_code")
+
+
+def _is_token(data: object) -> TypeGuard[str]:
+    """Is `data` shaped like a button token: 1-40 ASCII letters, digits, `_` or `-`? (Within
+    Telegram's 64 bytes by construction.) Structure only; whether a notice holds it is looked up."""
+    return (
+        isinstance(data, str)
+        and 1 <= len(data) <= 40
+        and data.isascii()
+        and all(ch.isalnum() or ch in "_-" for ch in data)
+    )
+
+
+def map_callback(
+    update: Mapping[str, Any], binding: TelegramBinding, connection_id: ConnectionId
+) -> ButtonTap | DropReason:
+    """One `getUpdates` item holding a `callback_query` to a `ButtonTap`, or the reason it was
+    dropped.
+
+    The sender, the chat and the chat type are checked before `data` is read, so the data of
+    anyone else's tap is never looked at (D4.17a). Like a message, only the paired user in the
+    paired private chat counts; a group, a bot, another user and an inline-mode query (no
+    `message`) are all dropped. A tap whose `data` is not a plausible token is `BAD_DATA`."""
+    update_id = update.get("update_id")
+    if not _is_int(update_id):
+        return DropReason.MALFORMED
+    if "callback_query" not in update:
+        return DropReason.NOT_A_MESSAGE
+    query = _object(update["callback_query"])
+    if query is None:
+        return DropReason.MALFORMED
+    message = _object(query.get("message"))
+    chat = _object(message.get("chat")) if message is not None else None
+    if message is None or chat is None:
+        return DropReason.MALFORMED  # also an inline-mode query: it has no chat of ours
+    if chat.get("type") != "private":
+        return DropReason.NOT_PRIVATE
+    if chat.get("id") != binding.chat_id or not _is_int(chat.get("id")):
+        return DropReason.WRONG_CHAT
+    sender = _object(query.get("from"))
+    if sender is None:
+        return DropReason.WRONG_USER
+    if sender.get("is_bot") is not False:
+        return DropReason.BOT_SENDER
+    if sender.get("id") != binding.user_id or not _is_int(sender.get("id")):
+        return DropReason.WRONG_USER
+    message_id, callback_id = message.get("message_id"), query.get("id")
+    if (
+        not _is_int(message_id)
+        or message_id < 1
+        or not isinstance(callback_id, str)
+        or not 1 <= len(callback_id) <= MAX_CALLBACK_ID_CHARS
+    ):
+        return DropReason.MALFORMED
+    # Only now is `data` read.
+    data = query.get("data")
+    if not _is_token(data):
+        return DropReason.BAD_DATA
+    return ButtonTap(
+        connection_id=connection_id,
+        chat_id=str(binding.chat_id),
+        sender_handle=str(binding.user_id),
+        provider_message_id=f"{binding.chat_id}:{message_id}",
+        callback_id=callback_id,
+        token_id=data,
     )
 
 
@@ -1463,7 +1627,13 @@ class TelegramOwnerChannel:
             else None
         )
         try:
-            sent = self._client.send_message(self._binding.chat_id, outgoing, entities=entities)
+            buttons = buttons_of(payload)
+        except PaError:
+            raise KnownNotSent("the notice buttons are not well formed") from None
+        try:
+            sent = self._client.send_message(
+                self._binding.chat_id, outgoing, entities=entities, buttons=buttons
+            )
         except TelegramApiError as exc:
             if not exc.maybe_sent:
                 self._note_refusal(exc)
@@ -1546,6 +1716,7 @@ class PollStats:
     batches: int = 0
     updates: int = 0
     delivered: int = 0
+    taps: int = 0  # taps on a button that were handled (whatever they answered)
     loop_errors: int = 0
     dropped: Counter[DropReason] = field(default_factory=Counter)
 
@@ -1564,6 +1735,7 @@ class TelegramPoller:
         files: TelegramFiles,
         clock: Clock,
         intake: PairingIntake | None = None,
+        languages: TransportLanguages | None = None,
     ) -> None:
         self._client = client
         self._binding = binding
@@ -1572,6 +1744,8 @@ class TelegramPoller:
         self._files = files
         self._clock = clock
         self._intake = intake
+        # The sender's language per message, in memory only (`transport_language`).
+        self.languages = TransportLanguages() if languages is None else languages
         self.stats = PollStats()
         # The last results only: a long run must not grow without bound.
         self.results: deque[LoopResult] = deque(maxlen=MAX_KEPT_RESULTS)
@@ -1611,6 +1785,9 @@ class TelegramPoller:
         return len(updates)
 
     def _handle(self, update: Mapping[str, Any]) -> None:
+        if "callback_query" in update:
+            self._handle_tap(update)
+            return
         mapped = map_update(update, self._binding, self._connection_id)
         if isinstance(mapped, DropReason):
             self.stats.dropped[mapped] += 1
@@ -1619,8 +1796,50 @@ class TelegramPoller:
                 # opened the replace window does this record a request; it never reads text.
                 self._intake.offer(update)
             return
+        self.languages.note(mapped.provider_message_id, message_language_code(update))
         self.results.append(self._loop.process(mapped))
         self.stats.delivered += 1
+
+    def _handle_tap(self, update: Mapping[str, Any]) -> None:
+        """A press on a button. Strangers' taps are dropped without an answer or a look at their
+        data. The owner's tap is handled by the loop's tap handler, then answered once with its
+        fixed symbol, and the keyboard is replaced by what the handler left (none, or the other
+        buttons). Both calls are housekeeping: a failure is logged by category, never retried."""
+        mapped = map_callback(update, self._binding, self._connection_id)
+        if mapped is DropReason.BAD_DATA:
+            # The owner pressed something that is not one of our buttons. They are owed an
+            # answer to stop the progress indicator; nothing else happens.
+            self.stats.dropped[mapped] += 1
+            self._answer(_callback_id(update), TapAnswer.NO)
+            return
+        if isinstance(mapped, DropReason):
+            self.stats.dropped[mapped] += 1
+            return
+        try:
+            outcome = self._loop.process_tap(mapped)
+        except sqlite3.OperationalError:
+            raise  # busy database: the batch is read again and the tap handled then
+        except Exception:
+            self._answer(mapped.callback_id, TapAnswer.NO)
+            raise
+        self.stats.taps += 1
+        self._answer(mapped.callback_id, outcome.answer)
+        self._rewrite_keyboard(mapped, outcome.remaining)
+
+    def _answer(self, callback_id: str | None, answer: TapAnswer) -> None:
+        if callback_id is None:
+            return
+        try:
+            self._client.answer_callback_query(callback_id, answer)
+        except TelegramApiError as exc:
+            _LOG.warning("owner channel: a tap was not answered (%s)", exc.category.value)
+
+    def _rewrite_keyboard(self, tap: ButtonTap, remaining: Sequence[NoticeButton]) -> None:
+        message_id = int(tap.provider_message_id.rsplit(":", 1)[1])
+        try:
+            self._client.set_keyboard(self._binding.chat_id, message_id, remaining)
+        except TelegramApiError as exc:
+            _LOG.warning("owner channel: a keyboard was not updated (%s)", exc.category.value)
 
     def run(
         self,
@@ -1663,6 +1882,12 @@ class TelegramPoller:
             delay = 1.0
 
 
+def _callback_id(update: Mapping[str, Any]) -> str | None:
+    query = _object(update.get("callback_query"))
+    value = query.get("id") if query is not None else None
+    return value if isinstance(value, str) and 1 <= len(value) <= MAX_CALLBACK_ID_CHARS else None
+
+
 class TelegramChannel:
     """The parts `pa run` drives for the owner channel (D3.7): the poller, the owner-channel
     adapter that reminders use and the loop whose receipts the supervisor prunes. It adds no
@@ -1678,10 +1903,14 @@ class TelegramChannel:
         adapter: TelegramOwnerChannel,
         loop: OwnerChannelLoop,
         typing: TypingIndicator | None = None,
+        languages: TransportLanguages | None = None,
     ) -> None:
         self._client = client
         self._binding = binding
         self.poller = poller
+        # The sender's language per message, for the text code writes when the model cannot
+        # (D4.17a): `languages.lookup(provider_message_id)`, English when unknown.
+        self.languages = poller.languages if languages is None else languages
         self._adapter = adapter
         self._loop = loop
         self.typing = typing
@@ -1773,6 +2002,7 @@ def build_telegram_channel(
     minimal_replies: bool,
     ask_per_hour: int | None = None,
     sites: SitesService | None = None,
+    effects: Mapping[CapabilityId, EffectAdapter] | None = None,
 ) -> TelegramChannel:
     """Wire the router, handler, adapter, loop and poller for an existing store. The paired
     Telegram connection must be active.
@@ -1784,7 +2014,12 @@ def build_telegram_channel(
 
     `sites` is the process's one trusted-sites service (D5.7): its pending confirmation codes
     live in it, so the plain-language `add_site` action must hold the same instance. Without one
-    the loop makes a service of its own, which is right for a process that has no such action."""
+    the loop makes a service of its own, which is right for a process that has no such action.
+
+    `effects` are the process's effect adapters by capability (the calendar writer). A tap on a
+    confirmation button dispatches the confirmed change through them and tells the owner the
+    result; without them a confirm tap changes nothing, and the buttons of reminders and
+    new-task notices (done, later, why) still work."""
     connection_id = telegram_connection_id(binding.bot_id)
     ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, env.mode)
     connection = store.connections.get_connection(ctx, connection_id)
@@ -1829,6 +2064,15 @@ def build_telegram_channel(
     if ask_per_hour is not None:
         conversation, profile = conversation_services(store, ctx, env.clock, connection_id)
         typing = TypingIndicator(client, binding.chat_id)
+    taps = ButtonTapHandler(
+        ctx=ctx,
+        store=store,
+        config=config,
+        handler=handler,
+        adapter=adapter,
+        clock=env.clock,
+        effects=effects,
+    )
     loop = OwnerChannelLoop(
         ctx=ctx,
         store=store,
@@ -1842,8 +2086,10 @@ def build_telegram_channel(
         typing=None if typing is None else typing.send,
         ask_per_hour=DEFAULT_ASK_PER_HOUR if ask_per_hour is None else ask_per_hour,
         sites=sites,
+        taps=taps,
     )
     files = TelegramFiles(env.data_dir, binding.bot_id)
+    languages = TransportLanguages()
     poller = TelegramPoller(
         client=client,
         binding=binding,
@@ -1852,9 +2098,16 @@ def build_telegram_channel(
         files=files,
         clock=env.clock,
         intake=build_pairing_intake(files, env.clock, client, env.secret_store()),
+        languages=languages,
     )
     return TelegramChannel(
-        client=client, binding=binding, poller=poller, adapter=adapter, loop=loop, typing=typing
+        client=client,
+        binding=binding,
+        poller=poller,
+        adapter=adapter,
+        loop=loop,
+        typing=typing,
+        languages=languages,
     )
 
 
@@ -1983,6 +2236,7 @@ def open_telegram_channel(
     *,
     ask_per_hour: int | None = None,
     sites: SitesService | None = None,
+    effects: Mapping[CapabilityId, EffectAdapter] | None = None,
 ) -> TelegramChannel | None:
     """The owner channel for `pa run`: None when the keyring holds no pairing (the CLI stays the
     channel), otherwise the poller and adapter for the paired bot. Nothing is sent or polled
@@ -2007,6 +2261,7 @@ def open_telegram_channel(
             minimal_replies=minimal_replies_setting(env),
             ask_per_hour=ask_per_hour,
             sites=sites,
+            effects=effects,
         )
     except BaseException:
         client.close()

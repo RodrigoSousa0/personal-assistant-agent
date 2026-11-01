@@ -328,9 +328,11 @@ Facts to know:
   `PA_TELEGRAM_MINIMAL_REPLIES=true` so `/tasks` and `/why` replies carry IDs, states and dates
   only (no titles, no next actions). Approval requests and reminders are not minimised: they
   carry the preview you need to decide. The default is off.
-- **Four Bot API methods only:** `getMe`, `getUpdates`, `sendMessage`, `deleteWebhook`. No
-  webhook, no listening port, no inline buttons, no formatting, link previews off. `run` and
-  `pair` call `deleteWebhook` once (without dropping pending updates) so `getUpdates` works.
+- **Eight Bot API methods only:** `getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
+  `deleteWebhook`, `setMyCommands`, `answerCallbackQuery`, `editMessageReplyMarkup`. No webhook,
+  no listening port, no formatting, link previews off. Inline buttons exist only on notices that
+  code builds (see "Telegram buttons, taps and swipe-replies (D4.17a)" below). `run` and `pair`
+  call `deleteWebhook` once (without dropping pending updates) so `getUpdates` works.
 - **Only your account counts.** Messages from any other user, group, bot or channel are dropped
   before their text is read and counted; forwarded, quoted and edited messages are never
   commands (the same router rules as every channel).
@@ -2024,6 +2026,58 @@ Tapping a menu entry sends the command with no argument, and nine commands need 
 - `/correct`: its usage with one example. `/pause`, `/resume`: the usage and the active or paused connections (ID and provider).
 
 Only a fresh, unforwarded, unedited message from the paired owner reaches this: the router has already applied every owner, forward, quote, edit and replay rule, so a repeat or a forward gets what it always got. The router grammar is unchanged (so `test_command_parity.py` is unaffected); `john` (the terminal) does not use this reply, because its verbs take their arguments from the command line.
+
+## Telegram buttons, taps and swipe-replies (D4.17a)
+
+Slice D4.17a of AD-30 (transport only; the chat agent is D4.17b). Offline against the fake Bot API
+(`tests/integration/test_telegram_buttons.py`, `tests/contract/test_telegram_buttons.py`,
+`tests/integration/test_confirmations_cli.py`); nothing was run against the live Bot API.
+
+- **Methods and updates.** `getUpdates` now asks for `message`, `edited_message` and
+  `callback_query`. Two methods join the allowed set (an integration-owner decision, pinned by the
+  contract tests): `answerCallbackQuery` carries the callback's ID and one fixed symbol
+  (`TapAnswer`: a tick, a cross or a question mark, no words), and `editMessageReplyMarkup`
+  carries only the buttons of the stored notice, or none, and only for the paired chat.
+- **Buttons are built by code.** A `notify_owner` notice may carry up to three buttons through the
+  `buttons` argument (S0b). Reminders of one task and new-task notices get done, later and why
+  (an invitation, which is decided with `/accept` or `/dismiss`, gets why only; the multi-task
+  digest has none). A confirmation notice gets confirm and cancel. The labels are fixed symbols;
+  the `callback_data` is the opaque token (at most 40 characters, so under Telegram's 64 bytes),
+  which names no task, hash or nonce. A notice proposed before buttons existed is resumed as it
+  was stored.
+- **A tap is owner-bound before it is read.** `map_callback` checks the chat type, the chat and
+  the sender (user, not a bot) before it reads `data`; anyone else's tap is dropped and not
+  answered. The owner's tap becomes a `ButtonTap` (never an `InboundMessage`), and
+  `ActionService.find_by_button` resolves it against the notices John AI delivered to this chat;
+  the tapped message must be that notice's message.
+- **What a tap does.** *Done* completes the notice's task through the `/done` path. *Later* moves
+  the task's reminder to the next 08:00 Brussels digest hour that is at least an hour away.
+  *Why* sends the same text `/why` shows (as an `owner_reply`, so the minimal-reply mode applies)
+  and leaves the other two buttons. *Confirm* consumes the one-use confirmation, dispatches the
+  confirmed calendar change through the outbox and sends the code-written line (`Added: ...`,
+  `Moved: ...`, `Deleted: ...`, `Unknown: check Google Calendar · not retried` or
+  `Not done: <reason>`). *Cancel* declines it (the same change is not offered again for ten
+  minutes). Every tap is answered once; the keyboard is removed from the tapped message.
+- **Nothing happens for** an unknown, expired or already used token, a notice whose task has
+  changed or closed, a token on a message other than its notice, or a confirm with no calendar
+  writer wired: the answer is the cross and nothing changes.
+- **Swipe-replies.** A reply that quotes a message John AI sent is the owner talking about it: it
+  is a question, never a command (a slash line in it is still refused), and a bare "yes" still
+  approves nothing. A reply to any other message, a forwarded or edited one, and a reply of some
+  other kind stay refused. The loop keeps which message the question quoted as a content-free
+  receipt (`owner_command_receipts`, message IDs only, pruned with the other receipts after 30
+  days); `task_ref_for_question` resolves it through `sent_messages` to the notice's task.
+- **Language.** The sender's `language_code` is kept in memory by provider message ID
+  (`TransportLanguages`, 256 entries) and is English after a restart. Nothing is stored.
+- **Terminal.** A confirmation on the terminal is a `y/N` prompt. Without a terminal nothing is
+  asked and the line is `Not done: needs confirmation (run `john` to confirm)`.
+- **Not verified live:** that Telegram accepts these calls and symbols, that a tap on a very old
+  message still carries `message`, and the latency from tap to answer when a calendar dispatch is
+  slow (the answer is sent after the work). The confirmation notice keeps its code-rendered
+  preview (an event title) in the action row until it expires: the outbox redacts only the
+  templates it lists, and `find_by_button` needs the notice's payload, so redacting it after the
+  tap is an integration-owner change.
+
 
 ## Workflow memory by meaning and the observation cache (D5.6e)
 

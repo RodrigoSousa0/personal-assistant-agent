@@ -72,6 +72,7 @@ from pa.agents.ask_text import (
     small_talk,
 )
 from pa.channel.bare_commands import bare_command_reply
+from pa.channel.button_tap import ButtonTap, TapAnswer, TapHandler, TapOutcome
 from pa.channel.commands import OWNER_SENTENCES, ConversationCommands, OwnerCommandHandler
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
@@ -87,6 +88,7 @@ from pa.channel.owner_router import (
     StoredSentMessages,
 )
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
+from pa.channel.reply_context import QuotedReplies
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
@@ -226,6 +228,7 @@ class OwnerChannelLoop:
         typing: Callable[[], object] | None = None,
         ask_per_hour: int = DEFAULT_ASK_PER_HOUR,
         sites: SitesService | None = None,
+        taps: TapHandler | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -270,6 +273,8 @@ class OwnerChannelLoop:
         )
         self._typing = typing
         self._ask_per_hour = ask_per_hour
+        self._taps = taps
+        self._quotes = QuotedReplies(store, clock)
         # The poller thread and the supervisor's thread both touch the counters and the windows.
         self._lock = threading.Lock()
         self.stats = LoopStats()
@@ -323,6 +328,14 @@ class OwnerChannelLoop:
             return self._reply(message, _refusal_for(exc), now, refused=True)
         return self._reply(message, result.reply, now, refused=False)
 
+    def process_tap(self, tap: ButtonTap) -> TapOutcome:
+        """Handle one tap on a notice's button (D4.17a). The transport has already checked the
+        sender, the chat and the chat type; the handler resolves the token against the stored
+        notice. A loop built without a tap handler changes nothing and says so."""
+        if self._taps is None:
+            return TapOutcome(TapAnswer.NO)
+        return self._taps.handle(tap)
+
     # --- free text (D4.11) ------------------------------------------------------------------
 
     def _question(self, message: InboundMessage, now: datetime) -> LoopResult:
@@ -347,6 +360,16 @@ class OwnerChannelLoop:
         if not self._admit_question(now):
             self._bump("ask_rate_limited")
             return self._reply(message, fixed("rate", language), now, refused=False)
+        # A swipe-reply to one of John AI's notices keeps which message it quoted (the router
+        # accepted the quote only for such a notice); the context pack resolves it later. Recorded
+        # first and idempotently, so a crash before the question is stored loses nothing.
+        self._quotes.record(
+            self._ctx,
+            connection_id=message.connection_id,
+            chat_id=message.chat_id,
+            provider_message_id=message.provider_message_id,
+            quoted_message_id=message.quoted_message_id,
+        )
         try:
             log.record_owner_message(
                 self._ctx,
