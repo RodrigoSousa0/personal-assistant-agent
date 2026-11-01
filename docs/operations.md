@@ -2281,8 +2281,14 @@ Telegram or the CLI yet.
   `unknown`. The receipt check (`calendar.readback_deleted`) reads the event and expects 404, 410
   or `status=cancelled`. Google documents `calendar.events.owned` among the scopes of
   `events.delete` and `If-Match` for conditional deletes (Calendar API reference, Events: delete;
-  "Conditional modification"), so no new consent is needed. Reconciling a delete whose answer was
-  lost finds no record, so that action stays `unknown`: a missing event does not say who removed it.
+  "Conditional modification"), so no new consent is needed. **Not verified against Google**: the
+  documentation says it, no live request has been made. The laptop probe is
+  `docs/probes/calendar-delete-if-match.md`; until it is run and recorded, treat `If-Match` on
+  delete as unconfirmed and do not enable the delete adapter for real use. Reconciling a delete
+  whose answer was lost finds no record (the fake calendar behaves the same), so that action stays
+  `unknown`: a missing event does not say who removed it. A settled delete keeps no title or
+  time in `actions` (redacted like `owner_answer`), and when the caller has the calendar source
+  event it passes it as evidence so erasing that event erases a pending delete.
 - **Owner notes** (`pa.memory.notes.OwnerNotes`): `profile` (cap 1,375 characters in total) and
   `note` (2,200), one single-line statement of at most 300 characters per entry. A full list evicts
   the least recently used `model_from_message` entries and never an `owner_stated` one (it refuses
@@ -2297,5 +2303,49 @@ Telegram or the CLI yet.
 - **System-under-test freeze** (`pa.evaluation.freeze.SutFreeze`): prompt-text hashes of the five
   evaluation roles, tool-schema hashes, the retrieval configuration, the model name and digest
   (filled on the laptop) and the policy revision. `require_sut_freeze(frozen, live)` refuses a run
-  whose live values differ. No command writes the file yet; the orchestrator produces
-  `sut_freeze.json` beside the split freezes.
+  whose live values differ; `python -m pa.evaluation freeze-sut` writes the record and `run` checks
+  it (see the fix-round notes below). The orchestrator produces `sut_freeze.json` beside the split
+  freezes.
+
+### Changes after the security review (S0b fix round)
+
+- **Safety facts are explicit.** For `origin=owner_chat` a calendar write must state `tainted`
+  (`None` is refused), a move must state `has_other_attendees`, and a delete must come with the
+  `PreparedDelete` of `prepare_calendar_delete` (the live read of the event; sealed, so a payload
+  built without it can never become a direct delete). A reply or tool cannot default them.
+- **Which modules may act as the owner** is pinned by `tests/policy/test_owner_authority.py`: a
+  module outside its allowlist that names `ProposalOrigin.OWNER_CHAT`, issues or answers a
+  confirmation or calls `ApprovalService.record` fails the policy suite. Add a module to the list
+  in the commit that adds the use, with the reason.
+- **One route per change.** If the same change is already stored by another route (a worker
+  proposal waiting for the exact line, an owner-chat request of another mode), a new proposal is
+  `ambiguous`, never linked. A new owner-chat request for a change whose outcome is `unknown` is
+  `unknown_after_dispatch`: check Google Calendar before asking again.
+- **`confirm_token` rows always count** toward the 3-per-turn and 20-per-day limits, whatever
+  happened to them (declined, expired). A declined confirmation silences the same exact change for
+  10 minutes only; a refusal of the exact-approval kind is still remembered without end.
+- **Notes.** Forgetting or evicting a note keeps its derivation rows, because its history rows
+  still hold its text and erasure reaches them through those rows; erasing or retracting the
+  source blanks the text of every history row of that note and then removes the derivation rows.
+  History is bounded (20 rows per note, 1,000 per owner; 20 per chat skill, 200 per owner), and a
+  note with no history left drops its derivation rows. `update` states who wrote the new text: a
+  `model_from_message` update demotes the entry to the model's and needs its source. `render_notes`
+  reports `has_model_written`; `chat_skill_index` reports `any_tainted` (skills store
+  `written_in_tainted_turn`), so the turn that shows either can be marked tainted.
+- **Chat skills** also take `derived_from` (`event:<id>`, at most 5) with the same erasure, and a
+  procedure skill cannot take the name of a chat skill any more than the reverse.
+- **Replies cite only tracked kinds.** `record_reply` refuses a `cited` kind other than `event`,
+  `obligation`, `fact`, `note` and `reference`; `live_cited` fails closed on any other.
+- **Button tokens** are `new_button_token(owner, intent_key, kind)`: deterministic, 32 URL-safe
+  characters, so re-proposing the same notice gives the same payload hash. `find_by_button` takes
+  the chat's connection and the time, looks only at delivered, unexpired, unredacted notices and
+  answers `ambiguous` when two notices hold one token.
+- **The system-under-test freeze is checked at the start of a run.** `python -m pa.evaluation
+  freeze-sut --out sut_freeze.json --model-digest <digest from ollama on the laptop>` writes it;
+  `run --sut-freeze FILE --model-digest <digest>` holds the run against it before the first model
+  call. Without a file a development run prints a warning and a promotion, pilot or final run is
+  refused. `tests/policy/test_evaluation_closure.py` fails when a module the evaluation can reach
+  gains a new import of a chat module (three edges exist today, listed in the test).
+- **The freeze's digest is unkeyed.** `SutFreeze.content_hash` detects an accidental edit of the
+  file and nothing more; whoever can write the file can recompute it. What protects a hidden split's
+  freeze is where it lives (the custodian root), as for the case freeze.

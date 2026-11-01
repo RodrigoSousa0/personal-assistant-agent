@@ -160,6 +160,7 @@ from pa.evaluation.manifest import (
     load_manifest_file,
 )
 from pa.evaluation.provenance import ComponentKind, ProvenanceComponent, StageProvenance
+from pa.evaluation.sut_freeze import check_run, live_sut_freeze
 from pa.ingest.publication import FactPublishingLinker, seed_fixture_owner
 from pa.ingest.triage_job import process_triage_jobs
 from pa.ingest.triage_prompt import flatten
@@ -1713,6 +1714,18 @@ def _run_command(args: argparse.Namespace) -> int:
     model = build_agent_model(pinned_settings(args))
     models = RunnerModels(triage=model, specialist=model)
     with PipelineRunner(models, channels, learned_procedures=procedures) as runner:
+        # Before the first model call: a promotion, pilot or final run needs a system-under-test
+        # freeze that matches this checkout (AD-30 section 8); a development run only says so.
+        check_run(
+            {m.split for m in manifests},
+            args.sut_freeze,
+            live_sut_freeze(
+                model_name=args.model,
+                model_digest=args.model_digest,
+                retrieval_profile=runner.retrieval_profile.value,
+            ),
+            say=_say,
+        )
         batch = run_batch(
             manifests,
             conditions,
@@ -1768,6 +1781,19 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="also run a learned condition that has no learned procedure (it runs untreated and "
         "is flagged in the output)",
+    )
+    parser.add_argument(
+        "--sut-freeze",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="the system-under-test freeze (python -m pa.evaluation freeze-sut); required for a "
+        "promotion, pilot or final run, a development run only warns without it",
+    )
+    parser.add_argument(
+        "--model-digest",
+        default=None,
+        help="the Ollama digest of --model, compared with the freeze (filled on the laptop)",
     )
     parser.add_argument("--order-seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None, help="where to write runs.json")

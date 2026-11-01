@@ -13,6 +13,8 @@ byte what it was before this module existed, so no stored hash changes.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 from collections.abc import Sequence
@@ -48,6 +50,29 @@ class NoticeButton:
                 ErrorCategory.INVALID_INPUT,
                 "a button token is 1-40 letters, digits, underscores or dashes",
             )
+
+
+_TOKEN_DOMAIN = b"pa-notice-button-token-v1"
+
+
+def new_button_token(owner_id: str, intent_key: str, kind: ButtonKind) -> str:
+    """The token of the `kind` button of the notice for `intent_key`, the same every time.
+
+    A hash of the owner, the intent and the kind (each length-prefixed so no choice of values can
+    shift a boundary), 32 characters of URL-safe base64. Deterministic on purpose: proposing the
+    same notice again builds the same payload, so it has the same payload hash and links to the
+    stored action instead of making a second one. It reveals nothing a tap could use: what a tap
+    does is looked up from the stored notice, and only the owner's own chat can press a button.
+    It comes from a different input than any payload hash, so it is no prefix of one. A `confirm`
+    button never uses it: its token is the random one that `issue_confirmation` returns."""
+    if kind is ButtonKind.CONFIRM:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, "a confirm button carries the issued confirmation token"
+        )
+    digest = hashlib.sha256()
+    for part in (_TOKEN_DOMAIN, owner_id.encode(), intent_key.encode(), kind.value.encode()):
+        digest.update(len(part).to_bytes(8, "big") + part)
+    return base64.urlsafe_b64encode(digest.digest()[:24]).decode("ascii")
 
 
 def encode_buttons(buttons: Sequence[NoticeButton]) -> str:

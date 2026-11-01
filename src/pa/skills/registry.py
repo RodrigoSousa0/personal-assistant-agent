@@ -32,7 +32,7 @@ import hashlib
 import math
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -42,7 +42,7 @@ from pydantic import ValidationError
 from pa.actions.policy import is_effect_bearing
 from pa.core.canonical import payload_hash
 from pa.core.clock import Clock, ensure_utc
-from pa.core.ids import ActionId, OwnerId
+from pa.core.ids import ActionId, OwnerId, new_id
 from pa.core.models import (
     ActivationReceipt,
     RuntimeMode,
@@ -167,6 +167,12 @@ def parse_chat_skill_md(
     return ParsedChatSkill(name, description, body)
 
 
+CHAT_HISTORY_PER_SKILL = 20
+CHAT_HISTORY_PER_OWNER = 200
+_EVENT_REF = "event:"
+MAX_CHAT_SKILL_SOURCES = 5
+
+
 @dataclass(frozen=True, slots=True)
 class ChatSkill:
     name: str
@@ -177,6 +183,10 @@ class ChatSkill:
     turn_id: str
     created_at: datetime
     updated_at: datetime
+    skill_id: str = ""
+    # Third-party text entered the turn that wrote the current text. A turn that loads this skill
+    # is then tainted: the body is as untrusted as what it was written from.
+    written_in_tainted_turn: bool = False
 
     @property
     def scope(self) -> SkillScope:
@@ -191,9 +201,19 @@ class ChatSkillWrite:
 
 
 @dataclass(frozen=True, slots=True)
+class ChatSkillIndex:
+    """The chat skills as the prompt lists them (`name: description`), with the one fact a caller
+    needs to taint its turn: whether any listed skill was written in a tainted turn."""
+
+    lines: tuple[str, ...]
+    any_tainted: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ChatSkillHistoryRow:
     seq: int
     name: str
+    skill_id: str
     op: str
     version: int
     before_hash: str | None
@@ -206,6 +226,30 @@ class ChatSkillHistoryRow:
     turn_id: str
 
 
+def _prune_chat_history(conn: sqlite3.Connection, owner_id: OwnerId) -> None:
+    """Keep the last `CHAT_HISTORY_PER_SKILL` history rows of each skill and the newest
+    `CHAT_HISTORY_PER_OWNER` of the owner; delete older rows (and the text they held), then the
+    derivation rows of a skill that no longer exists and has no history left."""
+    conn.execute(
+        "DELETE FROM chat_skill_history WHERE owner_id = ? AND seq IN ("
+        " SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY skill_id ORDER BY seq DESC)"
+        " AS n FROM chat_skill_history WHERE owner_id = ?) WHERE n > ?)",
+        (owner_id, owner_id, CHAT_HISTORY_PER_SKILL),
+    )
+    conn.execute(
+        "DELETE FROM chat_skill_history WHERE owner_id = ? AND seq IN ("
+        " SELECT seq FROM chat_skill_history WHERE owner_id = ? ORDER BY seq DESC LIMIT -1"
+        " OFFSET ?)",
+        (owner_id, owner_id, CHAT_HISTORY_PER_OWNER),
+    )
+    conn.execute(
+        "DELETE FROM chat_skill_derivations WHERE owner_id = ?"
+        " AND skill_id NOT IN (SELECT skill_id FROM chat_skills WHERE owner_id = ?)"
+        " AND skill_id NOT IN (SELECT skill_id FROM chat_skill_history WHERE owner_id = ?)",
+        (owner_id, owner_id, owner_id),
+    )
+
+
 def _chat_skill(row: sqlite3.Row) -> ChatSkill:
     return ChatSkill(
         name=row["name"],
@@ -216,6 +260,8 @@ def _chat_skill(row: sqlite3.Row) -> ChatSkill:
         turn_id=row["turn_id"],
         created_at=from_text(row["created_at"]),
         updated_at=from_text(row["updated_at"]),
+        skill_id=row["skill_id"],
+        written_in_tainted_turn=bool(row["written_in_tainted_turn"]),
     )
 
 
@@ -360,6 +406,12 @@ def store_version_in(
         manifest = SkillManifest.model_validate(manifest.model_dump())
     except ValidationError as exc:
         raise PaError(ErrorCategory.INVALID_INPUT, "invalid skill manifest") from exc
+    if conn.execute(
+        "SELECT 1 FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, manifest.name)
+    ).fetchone():
+        # The two scopes never share a name: a chat skill must not shadow, or be shadowed by, a
+        # procedure skill of the same name.
+        raise PaError(ErrorCategory.INVALID_INPUT, "a chat skill already has that name")
     encoded = body.encode("utf-8")
     if not encoded or len(encoded) > MAX_BODY_BYTES:
         raise PaError(ErrorCategory.INVALID_INPUT, "skill body is empty or exceeds its byte limit")
@@ -871,18 +923,32 @@ class SkillRegistry:
         skill_md: str,
         *,
         turn_id: str,
+        tainted: bool,
+        derived_from: Sequence[str] = (),
         count_tokens: Callable[[str], int] = estimate_tokens,
     ) -> ChatSkillWrite:
         """Create a chat skill, or update the one of that name, from a SKILL.md text.
 
         Owner channel only (the chat agent runs as the owner's turn). The text is validated by
-        `parse_chat_skill_md`: no capability, no tool, plain prose, about 800 tokens at most. A
-        name used by a `procedure` skill is refused, so the two scopes never share a name. The
-        same text again changes nothing. An update is the next version with a history row holding
-        the text before and after. Never touches the procedure catalog."""
+        `parse_chat_skill_md`: no capability, no tool, plain prose, about 800 tokens at most
+        (`count_tokens` is the meter; the default is a conservative byte estimate). A name used by
+        a `procedure` skill is refused, so the two scopes never share a name. The same text again
+        changes nothing. An update is the next version with a history row holding the text before
+        and after. Never touches the procedure catalog.
+
+        `tainted` is stated by the caller (third-party text entered this turn) and stored with the
+        skill. `derived_from` lists the messages (`event:<id>`) the text was written from; erasing
+        or retracting one deletes the skill and blanks its history text, also after it was
+        removed (the derivation rows outlive the skill while its history holds text)."""
         require_owner_channel(ctx)
         if not 1 <= len(turn_id) <= 128:
             raise PaError(ErrorCategory.INVALID_INPUT, "a turn id of 1-128 characters is needed")
+        sources = tuple(dict.fromkeys(derived_from))
+        if len(sources) > MAX_CHAT_SKILL_SOURCES or any(
+            not ref.startswith(_EVENT_REF) or not 1 <= len(ref) - len(_EVENT_REF) <= 200
+            for ref in sources
+        ):
+            raise PaError(ErrorCategory.INVALID_INPUT, "a source is written event:<id>, at most 5")
         parsed = parse_chat_skill_md(skill_md, count_tokens=count_tokens)
         digest = payload_hash(
             {"name": parsed.name, "description": parsed.description, "body": parsed.body}
@@ -907,37 +973,53 @@ class SkillRegistry:
             ).fetchone()
             if held is not None and held["content_hash"] == digest:
                 return ChatSkillWrite(_chat_skill(held), created=False, unchanged=True)
+            for ref in sources:
+                if (
+                    conn.execute(
+                        "SELECT 1 FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
+                        " AND e.retention = ? AND NOT EXISTS (SELECT 1 FROM source_retractions r"
+                        " WHERE r.owner_id = e.owner_id AND r.event_id = e.event_id)",
+                        (ctx.owner_id, ref.removeprefix(_EVENT_REF), "retained"),
+                    ).fetchone()
+                    is None
+                ):
+                    raise PaError(
+                        ErrorCategory.SOURCE_UNAVAILABLE, "a source of this skill is unavailable"
+                    )
             if held is None:
                 total = conn.execute(
                     "SELECT COUNT(*) FROM chat_skills WHERE owner_id = ?", (ctx.owner_id,)
                 ).fetchone()[0]
                 if total >= MAX_CHAT_SKILLS:
                     raise PaError(
-                        ErrorCategory.BUDGET_EXHAUSTED,
-                        "at most 24 chat skills; remove one first",
+                        ErrorCategory.BUDGET_EXHAUSTED, "at most 24 chat skills; remove one first"
                     )
+                skill_id = new_id("cskill")
                 version = 1
                 conn.execute(
-                    "INSERT INTO chat_skills (owner_id, name, description, body, version,"
-                    " content_hash, turn_id, created_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO chat_skills (owner_id, name, skill_id, description, body,"
+                    " version, content_hash, turn_id, written_in_tainted_turn, created_at,"
+                    " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         ctx.owner_id,
                         parsed.name,
+                        skill_id,
                         parsed.description,
                         parsed.body,
                         version,
                         digest,
                         turn_id,
+                        int(tainted),
                         to_text(stamp),
                         to_text(stamp),
                     ),
                 )
             else:
+                skill_id = held["skill_id"]
                 version = held["version"] + 1
                 conn.execute(
                     "UPDATE chat_skills SET description = ?, body = ?, version = ?,"
-                    " content_hash = ?, turn_id = ?, updated_at = ?"
+                    " content_hash = ?, turn_id = ?, written_in_tainted_turn = ?, updated_at = ?"
                     " WHERE owner_id = ? AND name = ?",
                     (
                         parsed.description,
@@ -945,17 +1027,24 @@ class SkillRegistry:
                         version,
                         digest,
                         turn_id,
+                        int(tainted),
                         to_text(stamp),
                         ctx.owner_id,
                         parsed.name,
                     ),
                 )
+            conn.executemany(
+                "INSERT OR IGNORE INTO chat_skill_derivations (owner_id, skill_id, source_ref)"
+                " VALUES (?, ?, ?)",
+                ((ctx.owner_id, skill_id, ref) for ref in sources),
+            )
             conn.execute(
-                "INSERT INTO chat_skill_history (owner_id, name, op, version, before_hash,"
-                " after_hash, before_description, before_body, after_description, after_body,"
-                " at, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO chat_skill_history (owner_id, skill_id, name, op, version,"
+                " before_hash, after_hash, before_description, before_body, after_description,"
+                " after_body, at, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     ctx.owner_id,
+                    skill_id,
                     parsed.name,
                     "create" if held is None else "update",
                     version,
@@ -969,6 +1058,7 @@ class SkillRegistry:
                     turn_id,
                 ),
             )
+            _prune_chat_history(conn, ctx.owner_id)
             row = conn.execute(
                 "SELECT * FROM chat_skills WHERE owner_id = ? AND name = ?",
                 (ctx.owner_id, parsed.name),
@@ -976,7 +1066,8 @@ class SkillRegistry:
         return ChatSkillWrite(_chat_skill(row), created=held is None)
 
     def remove_chat_skill(self, ctx: TrustedContext, name: str, *, turn_id: str) -> ChatSkill:
-        """Remove a chat skill on the owner's say-so. The history keeps the text it had."""
+        """Remove a chat skill on the owner's say-so. The history keeps the text it had until
+        the skill's source is erased or the history is pruned."""
         require_owner_channel(ctx)
         stamp = ensure_utc(self.clock.now())
         with self.store.writer.transaction() as conn:
@@ -989,11 +1080,12 @@ class SkillRegistry:
                 "DELETE FROM chat_skills WHERE owner_id = ? AND name = ?", (ctx.owner_id, name)
             )
             conn.execute(
-                "INSERT INTO chat_skill_history (owner_id, name, op, version, before_hash,"
-                " before_description, before_body, at, turn_id)"
-                " VALUES (?, ?, 'remove', ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO chat_skill_history (owner_id, skill_id, name, op, version,"
+                " before_hash, before_description, before_body, at, turn_id)"
+                " VALUES (?, ?, ?, 'remove', ?, ?, ?, ?, ?, ?)",
                 (
                     ctx.owner_id,
+                    held["skill_id"],
                     name,
                     held["version"],
                     held["content_hash"],
@@ -1003,7 +1095,17 @@ class SkillRegistry:
                     turn_id,
                 ),
             )
+            _prune_chat_history(conn, ctx.owner_id)
         return _chat_skill(held)
+
+    def chat_skill_index(self, ctx: TrustedContext) -> ChatSkillIndex:
+        """`name: description` for each chat skill, and whether any was written in a tainted
+        turn (the caller then taints the turn that shows the index)."""
+        skills = self.chat_skills(ctx)
+        return ChatSkillIndex(
+            lines=tuple(f"{skill.name}: {skill.description}" for skill in skills),
+            any_tainted=any(skill.written_in_tainted_turn for skill in skills),
+        )
 
     def chat_skills(self, ctx: TrustedContext) -> tuple[ChatSkill, ...]:
         """The owner's chat skills, by name. The prompt carries `name: description` for each and
@@ -1036,6 +1138,7 @@ class SkillRegistry:
         return tuple(
             ChatSkillHistoryRow(
                 seq=row["seq"],
+                skill_id=row["skill_id"],
                 name=row["name"],
                 op=row["op"],
                 version=row["version"],

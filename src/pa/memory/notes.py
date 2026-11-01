@@ -12,10 +12,15 @@ nothing here calls a model, parses wording or knows a tool. Code checks structur
   not have to manage its own memory. The least recently used `model_from_message` entries go first
   and an `owner_stated` entry never does. What was evicted is returned so the reply can say so. A
   list full of owner-stated entries refuses the write (`budget_exhausted`) instead;
-- every call that changes something writes a history row with the text before and after;
+- every call that changes something writes a history row with the text before and after (the
+  last 20 per note and 1,000 per owner are kept);
 - a note written from a message lists that message as a source (`event:<id>`). Erasing or
   retracting the source deletes the note and scrubs its history (migration 029), so nothing the
-  owner took back survives in a derived copy.
+  owner took back survives in a derived copy. That holds for a note the owner already forgot or
+  one that was evicted: the derivation rows outlive the note while its history holds text.
+- `update` says who wrote the new text. A rewrite by the model (`model_from_message`) makes the
+  entry the model's again and so evictable, and needs its source like `save`; an entry the
+  owner stated cannot be turned into a model's by anything but that, nor the reverse by a model.
 
 Entries are data, never instructions: the context builder fences them, and the template says so.
 """
@@ -40,6 +45,10 @@ from pa.memory.evidence import require_owner_channel
 MAX_ENTRY_CHARS = 300
 MAX_KEY_CHARS = 64
 MAX_SOURCES = 5
+# History is bounded so churn cannot grow the file without limit: the last rows of each note and
+# the newest rows of an owner survive, older rows (and with them the text they held) are deleted.
+HISTORY_PER_NOTE = 20
+HISTORY_PER_OWNER = 1_000
 EVENT_REF_PREFIX = "event:"
 _BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
@@ -105,6 +114,10 @@ class RenderedNotes:
     total_profile: int
     shown_notes: int
     total_notes: int
+    # Whether any entry shown was written by the model from a message. The turn that put them in
+    # its prompt is then not clean: a model-written line is as untrusted as the message it came
+    # from, so the caller marks the turn tainted.
+    has_model_written: bool = False
 
     @property
     def complete(self) -> bool:
@@ -232,6 +245,7 @@ class OwnerNotes:
             )
             _add_sources(conn, ctx.owner_id, note_id, sources)
             _history(conn, ctx.owner_id, note_id, "save", kind, None, entry, now, turn_id)
+            _prune_history(conn, ctx.owner_id)
             created = conn.execute(
                 "SELECT * FROM owner_notes WHERE owner_id = ? AND note_id = ?",
                 (ctx.owner_id, note_id),
@@ -245,18 +259,22 @@ class OwnerNotes:
         *,
         text: str,
         turn_id: str,
+        source: NoteSource,
         derived_from: Sequence[str] = (),
     ) -> NoteChange:
-        """Replace the text of an entry. `derived_from` adds sources; it never removes one, so an
+        """Replace the text of an entry. `source` says who wrote the new text and is stored: a
+        `model_from_message` update demotes the entry to the model's (evictable again) and, like
+        `save`, must name the message it comes from, so a model can never edit an entry the owner
+        stated and leave it protected. `derived_from` adds sources; it never removes one, so an
         entry stays tied to everything it was ever built from."""
         require_owner_channel(ctx)
         entry = clean_text(text)
         _check_turn(turn_id)
-        sources = _check_sources(None, derived_from)
+        sources = _check_sources(source, derived_from)
         now = ensure_utc(self._clock.now())
         with self._store.writer.transaction() as conn:
             row = _row(conn, ctx.owner_id, note_id)
-            if row["text"] == entry:
+            if row["text"] == entry and row["source"] == source.value:
                 return NoteChange(_note(row), unchanged=True)
             clash = conn.execute(
                 "SELECT 1 FROM owner_notes WHERE owner_id = ? AND kind = ? AND text = ?"
@@ -271,12 +289,13 @@ class OwnerNotes:
                 conn, ctx.owner_id, kind, len(entry), keep=note_id, turn_id=turn_id, now=now
             )
             conn.execute(
-                "UPDATE owner_notes SET text = ?, updated_at = ?, last_used_at = ?, turn_id = ?"
-                " WHERE owner_id = ? AND note_id = ?",
-                (entry, to_text(now), to_text(now), turn_id, ctx.owner_id, note_id),
+                "UPDATE owner_notes SET text = ?, source = ?, updated_at = ?, last_used_at = ?,"
+                " turn_id = ? WHERE owner_id = ? AND note_id = ?",
+                (entry, source.value, to_text(now), to_text(now), turn_id, ctx.owner_id, note_id),
             )
             _add_sources(conn, ctx.owner_id, note_id, sources)
             _history(conn, ctx.owner_id, note_id, "update", kind, row["text"], entry, now, turn_id)
+            _prune_history(conn, ctx.owner_id)
             changed = _row(conn, ctx.owner_id, note_id)
         return NoteChange(_note(changed), tuple(evicted))
 
@@ -303,6 +322,7 @@ class OwnerNotes:
                 now,
                 turn_id,
             )
+            _prune_history(conn, ctx.owner_id)
         return _note(row)
 
     def touch(self, ctx: TrustedContext, note_ids: Sequence[str]) -> None:
@@ -384,9 +404,9 @@ class OwnerNotes:
         with self._store.db.reader() as conn:
             lists = {
                 kind: [
-                    r["text"]
+                    (r["text"], NoteSource(r["source"]))
                     for r in conn.execute(
-                        "SELECT text FROM owner_notes WHERE owner_id = ? AND kind = ?"
+                        "SELECT text, source FROM owner_notes WHERE owner_id = ? AND kind = ?"
                         " ORDER BY last_used_at DESC, created_at DESC, rowid DESC",
                         (ctx.owner_id, kind.value),
                     )
@@ -398,12 +418,12 @@ class OwnerNotes:
 
 
 def render_entries(
-    profile: Sequence[str],
-    notes: Sequence[str],
+    profile: Sequence[tuple[str, NoteSource]],
+    notes: Sequence[tuple[str, NoteSource]],
     budget_tokens: int,
     count_tokens: Callable[[str], int] = bytes_as_tokens,
 ) -> RenderedNotes:
-    """`render_notes` on plain lists (the order given is the priority). Pure."""
+    """`render_notes` on plain lists of (text, source), in priority order. Pure."""
     total_p, total_n = len(profile), len(notes)
     worst = _coverage(total_p, total_p, total_n, total_n)
     left = budget_tokens - count_tokens(worst + "\n")
@@ -411,12 +431,13 @@ def render_entries(
         return RenderedNotes("", 0, total_p, 0, total_n)
     lines: list[str] = []
     shown: dict[str, int] = {"profile": 0, "notes": 0}
+    model_written = False
     for name, header, entries in (
         ("profile", "Owner profile:", profile),
         ("notes", "Owner notes:", notes),
     ):
         opened = False
-        for entry in entries:
+        for entry, entry_source in entries:
             line = f"- {entry}"
             cost = count_tokens(line + "\n") + (0 if opened else count_tokens(header + "\n"))
             if cost > left:
@@ -427,8 +448,11 @@ def render_entries(
             lines.append(line)
             left -= cost
             shown[name] += 1
+            model_written = model_written or entry_source is NoteSource.MODEL_FROM_MESSAGE
     lines.append(_coverage(shown["profile"], total_p, shown["notes"], total_n))
-    return RenderedNotes("\n".join(lines), shown["profile"], total_p, shown["notes"], total_n)
+    return RenderedNotes(
+        "\n".join(lines), shown["profile"], total_p, shown["notes"], total_n, model_written
+    )
 
 
 def _coverage(shown_p: int, total_p: int, shown_n: int, total_n: int) -> str:
@@ -509,6 +533,30 @@ def _history(
         "INSERT INTO owner_note_history (owner_id, note_id, op, kind, before_text, after_text,"
         " at, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (owner_id, note_id, op, kind.value, before, after, to_text(at), turn_id),
+    )
+
+
+def _prune_history(conn: sqlite3.Connection, owner_id: OwnerId) -> None:
+    """Keep the last `HISTORY_PER_NOTE` rows of each note and the newest `HISTORY_PER_OWNER` of
+    the owner, delete the rest, and drop the derivation rows of a note that no longer exists and
+    has no history left (nothing is left for erasure to scrub)."""
+    conn.execute(
+        "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
+        " SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY note_id ORDER BY seq DESC)"
+        " AS n FROM owner_note_history WHERE owner_id = ?) WHERE n > ?)",
+        (owner_id, owner_id, HISTORY_PER_NOTE),
+    )
+    conn.execute(
+        "DELETE FROM owner_note_history WHERE owner_id = ? AND seq IN ("
+        " SELECT seq FROM owner_note_history WHERE owner_id = ? ORDER BY seq DESC LIMIT -1"
+        " OFFSET ?)",
+        (owner_id, owner_id, HISTORY_PER_OWNER),
+    )
+    conn.execute(
+        "DELETE FROM owner_note_derivations WHERE owner_id = ?"
+        " AND note_id NOT IN (SELECT note_id FROM owner_notes WHERE owner_id = ?)"
+        " AND note_id NOT IN (SELECT note_id FROM owner_note_history WHERE owner_id = ?)",
+        (owner_id, owner_id, owner_id),
     )
 
 

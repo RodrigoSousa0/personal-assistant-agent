@@ -39,6 +39,11 @@ POLICY_REVISION = 3
 APPROVAL_LIFETIME = timedelta(minutes=10)
 # A confirmation token (the Yes button of a `confirm_token` action) lives as long as an approval.
 CONFIRMATION_LIFETIME = timedelta(minutes=10)
+# A No on a Yes/No button silences the same exact change for this long, not for ever: the
+# owner who changes their mind simply asks again after it (H-11 keeps a refusal of the
+# exact-approval kind indefinitely, because that one is a standing decision about a
+# proposal; a button is a question put in passing).
+DECLINE_COOLDOWN = timedelta(minutes=10)
 # Limits on calendar writes that come from the owner's chat (AD-30 5.2). Counted when the
 # proposal is stored, so a refused write leaves nothing that could be dispatched.
 OWNER_CHAT_WRITES_PER_TURN = 3

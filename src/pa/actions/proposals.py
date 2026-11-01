@@ -22,6 +22,7 @@ from datetime import datetime
 
 from pydantic import TypeAdapter
 
+from pa.actions.calendar_events import PreparedDelete
 from pa.actions.notice_buttons import BUTTONS_ARGUMENT, NoticeButton, buttons_of
 from pa.actions.policy import (
     OWNER_CHAT_WRITE_CAPABILITIES,
@@ -297,10 +298,11 @@ class ActionService:
         now: datetime,
         target_connection_id: ConnectionId | None = None,
         origin: ProposalOrigin | None = None,
-        tainted: bool = False,
-        has_other_attendees: bool = False,
+        tainted: bool | None = None,
+        has_other_attendees: bool | None = None,
         turn_id: str | None = None,
         task_ref: str | None = None,
+        prepared_delete: PreparedDelete | None = None,
     ) -> ProposedAction:
         """Store one intent. `target_connection_id` is the connection the effect acts on (a
         calendar move: the calendar connection; an owner notice: the control-channel
@@ -315,6 +317,13 @@ class ActionService:
         notification path's) and needs the exact approval as before. The mode is derived here
         and stored in the same transaction as the action; nothing updates it afterwards.
 
+        For `origin=owner_chat` the safety facts are not defaulted, because a default would be
+        the unsafe answer: `tainted` must be stated (True when third-party text entered the turn;
+        `None` is refused), a move must state `has_other_attendees`, and a delete must come with
+        the `PreparedDelete` of the live read of its event (a payload built without that read can
+        never become a direct delete); its guests flag is used, and a caller's True only adds to
+        it. Other origins need none of these (the exact approval does not depend on them).
+
         `task_ref` is the task a notice is about, for a tap or a reply to find; it defaults to the
         obligation the payload names and, unlike that pin, never cancels the notice."""
         spec = self._check_payload(ctx, payload)
@@ -324,6 +333,32 @@ class ActionService:
                 ErrorCategory.PERMISSION_DENIED,
                 "only the owner's own chat turn can propose as the owner",
             )
+        if origin is ProposalOrigin.OWNER_CHAT and spec.owner_chat_writes:
+            if tainted is None:
+                raise PaError(
+                    ErrorCategory.INVALID_INPUT,
+                    "an owner-chat write states whether third-party text entered the turn",
+                )
+            if payload.capability is CapabilityId.CALENDAR_DELETE_EVENT:
+                if prepared_delete is None or not prepared_delete.matches(payload):
+                    raise PaError(
+                        ErrorCategory.INVALID_INPUT,
+                        "a delete from the owner's chat is built from a live read of its event",
+                    )
+                has_other_attendees = prepared_delete.has_other_attendees or bool(
+                    has_other_attendees
+                )
+            elif has_other_attendees is None:
+                if payload.capability is CapabilityId.CALENDAR_MOVE_EVENT:
+                    raise PaError(
+                        ErrorCategory.INVALID_INPUT,
+                        "an owner-chat move states whether the event has other attendees",
+                    )
+                has_other_attendees = False  # a create has no event yet, so no guests
+        if prepared_delete is not None and not evidence:
+            evidence = prepared_delete.evidence
+        tainted = bool(tainted)
+        has_other_attendees = bool(has_other_attendees)
         mode = approval_mode_for(
             spec, origin, tainted=tainted, has_other_attendees=has_other_attendees
         )
@@ -384,6 +419,25 @@ class ActionService:
             ).fetchall()
             for row in existing:
                 if ActionState(row["state"]) in _LINKABLE and row["payload_hash"] == digest:
+                    if row["origin"] != origin.value or row["approval_mode"] != mode.value:
+                        # The same change is already stored on another route (for example waiting
+                        # for the exact approval line). Linking would hand the caller an action
+                        # it cannot drive, or spend one route's consent on another.
+                        raise PaError(
+                            ErrorCategory.AMBIGUOUS,
+                            "the same change is already pending by another route; "
+                            "resolve that one first",
+                        )
+                    if (
+                        origin is ProposalOrigin.OWNER_CHAT
+                        and ActionState(row["state"]) is ActionState.UNKNOWN
+                        and row["turn_id"] != turn_id
+                    ):
+                        raise PaError(
+                            ErrorCategory.UNKNOWN_AFTER_DISPATCH,
+                            "an earlier attempt of this change has an unknown outcome; "
+                            "check Google Calendar before asking again",
+                        )
                     return self._linked(row, payload, target_connection_id)
             for row in existing:
                 if ActionState(row["state"]) in _RESERVED:
@@ -473,31 +527,47 @@ class ActionService:
             return load_action(conn, ctx.owner_id, action_id)
 
     def find_by_button(
-        self, ctx: TrustedContext, token_id: str
+        self, ctx: TrustedContext, token_id: str, *, connection_id: str, now: datetime
     ) -> tuple[StoredAction, NoticeButton] | None:
-        """The notice and the button a tap's `callback_data` names, or None.
+        """The delivered notice and the button a tap's `callback_data` names, or None.
 
-        A token is looked up among this owner's own notices that still hold their payload (the
-        ones erasure or a settled send did not redact), newest first. What the tap means comes
-        from the stored notice, never from the token's text."""
+        Looks only at this owner's notices sent through `connection_id` (the chat the tap came
+        from), that were delivered (`confirmed`, or `unknown`: the send may have landed), still
+        hold their payload and have not expired. A settled-but-undelivered notice (denied,
+        cancelled, expired), an erased one and an old one answer None. Tokens are deterministic
+        per notice and kind (`new_button_token`), so two different notices holding one token is
+        a fault: `ambiguous`, never a guess. What the tap means comes from the stored notice,
+        never from the token's text."""
         with self._store.db.reader() as conn:
             rows = conn.execute(
                 "SELECT a.* FROM actions a WHERE a.owner_id = ? AND a.capability = ?"
-                " AND a.redacted = 0 AND json_extract(a.payload_json, '$.arguments.buttons')"
+                " AND a.target_connection_id = ? AND a.state IN (?, ?) AND a.redacted = 0"
+                " AND a.expires_at > ? AND json_extract(a.payload_json, '$.arguments.buttons')"
                 " IS NOT NULL AND EXISTS (SELECT 1 FROM json_each("
                 "json_extract(a.payload_json, '$.arguments.buttons')) b"
                 " WHERE json_extract(b.value, '$.token_id') = ?) ORDER BY a.rowid DESC",
-                (ctx.owner_id, CapabilityId.NOTIFY_OWNER.value, token_id),
+                (
+                    ctx.owner_id,
+                    CapabilityId.NOTIFY_OWNER.value,
+                    connection_id,
+                    ActionState.CONFIRMED.value,
+                    ActionState.UNKNOWN.value,
+                    to_text(now),
+                    token_id,
+                ),
             ).fetchall()
+        found: list[tuple[StoredAction, NoticeButton]] = []
         for row in rows:
             action = action_from_row(row)
             payload = action.payload
             if payload is None:
                 continue
-            for button in buttons_of(payload):
-                if button.token_id == token_id:
-                    return action, button
-        return None
+            found.extend(
+                (action, button) for button in buttons_of(payload) if button.token_id == token_id
+            )
+        if len({action.action_id for action, _ in found}) > 1:
+            raise PaError(ErrorCategory.AMBIGUOUS, "more than one notice holds that button")
+        return found[0] if found else None
 
     def find_by_sent_message(
         self, ctx: TrustedContext, connection_id: str, chat_id: str, provider_message_id: str
@@ -568,14 +638,18 @@ class ActionService:
         `OWNER_CHAT_WRITES_PER_DAY` per owner in any rolling 24 hours, else `rate_limited`.
 
         Counts what could still happen or did: a denied, expired or cancelled action, and one
-        whose window passed unused, made no calendar write and takes no room. The messages
-        are literals that repeat the limits (a test pins them). Runs after the link check, so a
-        replay of a write already stored is returned as it is and never refused."""
+        whose window passed unused, made no calendar write and takes no room. A `confirm_token`
+        action is the exception and counts in every state, inside the window: asking is what the
+        limit bounds there, and a model that proposes, is declined and proposes again must not be
+        able to keep the owner's phone buzzing. The messages are literals that repeat the limits
+        (a test pins them). Runs after the link check, so a replay of a write already stored is
+        returned as it is and never refused."""
         marks = ",".join("?" for _ in OWNER_CHAT_WRITE_CAPABILITIES)
         live = (
             f"owner_id = ? AND origin = ? AND capability IN ({marks})"
-            " AND state NOT IN ('denied', 'expired', 'cancelled')"
-            " AND NOT (state IN ('ready', 'awaiting_approval') AND expires_at <= ?)"
+            " AND (approval_mode = 'confirm_token' OR (state NOT IN"
+            " ('denied', 'expired', 'cancelled') AND NOT (state IN ('ready', 'awaiting_approval')"
+            " AND expires_at <= ?)))"
         )
         base = (ctx.owner_id, ProposalOrigin.OWNER_CHAT.value, *OWNER_CHAT_WRITE_CAPABILITIES)
         stamp = to_text(now)

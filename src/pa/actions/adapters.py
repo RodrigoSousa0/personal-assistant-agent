@@ -478,7 +478,15 @@ class FakeCalendar(_FaultInjection):
         return self._ack(write)
 
     def lookup(self, correlation: str) -> tuple[AdapterAck, ...]:
-        return tuple(self._ack(w) for w in self._writes if w.correlation == correlation)
+        """Provider records caused by this correlation. A delete leaves none, as with the live
+        writer: an event that is gone does not say who removed it, so a lost delete is never
+        confirmed by lookup and stays unknown."""
+        return tuple(
+            self._ack(w)
+            for w in self._writes
+            if w.correlation == correlation
+            and w.capability is not CapabilityId.CALENDAR_DELETE_EVENT
+        )
 
     @staticmethod
     def _ack(write: _CalendarWrite) -> AdapterAck:

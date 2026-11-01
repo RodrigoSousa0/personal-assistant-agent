@@ -54,6 +54,7 @@ from pa.core.models import (
     ActionState,
     ApprovalDecisionKind,
     ApprovalMode,
+    CapabilityId,
     ConnectionState,
     DispatchOutcome,
     DispatchResult,
@@ -308,7 +309,11 @@ class Outbox:
         with self._store.writer.transaction() as conn:
             _finish_attempt(conn, claim, outcome.value, None, category.value, now)
             set_state(conn, claim.action, ActionState.DISPATCHING, _FAILED_STATE[outcome], now)
-            if outcome is DispatchOutcome.UNKNOWN:
+            if (
+                outcome is DispatchOutcome.UNKNOWN
+                or claim.payload.capability is CapabilityId.CALENDAR_DELETE_EVENT
+            ):
+                # A delete is never retried, so a refused one keeps no text either.
                 _forget_approval_nonce(conn, claim)
         return DispatchResult(
             action_id=claim.action.action_id,
@@ -548,11 +553,16 @@ _REDACT_WHEN_SETTLED = frozenset(
 
 def _forget_approval_nonce(conn: sqlite3.Connection, claim: _Claim) -> None:
     """Drop the payload and preview of a message whose content must not outlive its send: the
-    approval request (it holds a one-use nonce) and John's answer (it holds the owner's private
-    data). Called only when the attempt is confirmed or unknown. A `known_not_sent` attempt keeps
+    approval request (it holds a one-use nonce), John's answer (it holds the owner's private
+    data) and a calendar delete (its title and time are the owner's private data, and nothing
+    retries or reconciles it). Called when the attempt is confirmed or unknown, and for a delete
+    also when it was refused. A `known_not_sent` attempt keeps
     its text, because the gateway may retry it. `payload_hash` stays, so a replayed proposal still
     finds the row and sends nothing."""
-    if claim.payload.arguments.get("template") not in _REDACT_WHEN_SETTLED:
+    if (
+        claim.payload.arguments.get("template") not in _REDACT_WHEN_SETTLED
+        and claim.payload.capability is not CapabilityId.CALENDAR_DELETE_EVENT
+    ):
         return
     conn.execute(
         "UPDATE actions SET payload_json = NULL, preview = NULL, redacted = 1"
