@@ -930,7 +930,7 @@ def test_pair_without_a_database_says_the_mode_the_path_and_the_fix(tmp_path: Pa
     expected = env.data_dir / "fixture" / "pa.db"
     assert code == 1
     assert f"no database at {expected}" in out[0] and "mode: fixture" in out[0]
-    assert "uv run pa onboard" in out[0] and f"uv run pa setup --owner {OWNER}" in out[0]
+    assert "john onboard" in out[0] and f"john setup --owner {OWNER}" in out[0]
     assert "nothing was created" in out[0] and not expected.exists()
     assert fake.calls == []  # refused before any request
 
@@ -938,7 +938,7 @@ def test_pair_without_a_database_says_the_mode_the_path_and_the_fix(tmp_path: Pa
 def test_pair_points_at_the_other_modes_database_when_only_that_one_exists(
     tmp_path: Path,
 ) -> None:
-    """The owner's first run: `pa setup` ran in fixture mode (no .env), then pairing looked in
+    """The owner's first run: `john setup` ran in fixture mode (no .env), then pairing looked in
     the personal folder."""
     fake, secrets = FakeTelegram(), memory_secrets()
     secrets.set(TOKEN_KEY, TOKEN)
@@ -1339,7 +1339,7 @@ def test_status_shows_presence_and_masked_ids_but_no_secret(tmp_path: Path) -> N
     assert "token: present" in shown and f"@{USERNAME}" in shown and "offset: 321" in shown
     assert str(USER_ID) not in shown and TOKEN not in shown
     assert "last poll: 2026-10-27 10:00 CET" in shown  # shown in Europe/Brussels, not UTC
-    assert "next: uv run pa onboard instance" in shown  # no database yet: the one next action
+    assert "next: john onboard instance" in shown  # no database yet: the one next action
     # Status asks the bot (getMe) and polls for a webhook conflict (getUpdates, nothing
     # confirmed); it never sends and the token is not in a request it prints.
     assert fake.methods() <= {"getMe", "getUpdates"} and fake.sent == []

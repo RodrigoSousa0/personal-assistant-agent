@@ -1,9 +1,10 @@
 """D11.2 part 2: free text in the John AI session takes the same ask path as Telegram.
 
-The world is D4.11's own: the production wiring of `pa run` (`_runtime_parts`) over a fake Bot API,
-a scripted `FunctionModel` that records every request, a virtual clock and a seeded calendar. The
-Telegram half runs through the real supervisor; the John AI half runs through `CliAsk` and the
-session, over the same database and the same scripted model. Everything is synthetic.
+The world is D4.11's own: the production wiring of `john run` (`_runtime_parts`) over a fake Bot
+API, a scripted `FunctionModel` that records every request, a virtual clock and a seeded
+calendar. The Telegram half runs through the real supervisor; the John AI half runs through
+`CliAsk` and the session, over the same database and the same scripted model. Everything is
+synthetic.
 """
 
 from __future__ import annotations
@@ -238,13 +239,13 @@ def test_the_cli_message_qualifies_as_the_owners_own_and_a_source_event_does_not
     assert refused.value.category is ErrorCategory.PERMISSION_DENIED
 
 
-# --- never left for `pa run` ---------------------------------------------------------------------
+# --- never left for `john run` --------------------------------------------------------------------
 
 
 def test_a_cli_question_is_answered_before_it_is_visible_to_a_running_assistant(
     cli_of: Callable[..., tuple[Cli, World]],
 ) -> None:
-    """`pa run`'s ask step answers any stored question without a reply. The CLI composes first
+    """`john run`'s ask step answers any stored question without a reply. The CLI composes first
     and stores the question and its reply together, so nothing is left for it to send to the
     Telegram chat."""
     models = Models()
@@ -337,7 +338,7 @@ def test_the_entry_answers_free_text_in_the_session_and_greets_with_the_help_tex
     out = io.StringIO()
     seams = ProgramSeams(
         stdout=out,
-        env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
+        env={"NO_COLOR": "1"},
         read=Script("hello", QUESTION, "/quit"),
         stdin_tty=lambda: False,
         secrets=prepared.secrets,
@@ -372,7 +373,7 @@ def test_while_pa_run_holds_the_instance_lock_no_model_is_called(
 ) -> None:
     models = Models()
     cli, _ = cli_of(models)
-    with instance_lock(cli.db):  # what `pa run` holds for as long as it runs
+    with instance_lock(cli.db):  # what `john run` holds for as long as it runs
         assert cli.say(QUESTION) == RUNNING_LINE
         assert cli.say("thanks") == "You're welcome."  # fixed replies need no model
         lazy = LazyCliAsk(
@@ -455,7 +456,7 @@ def test_the_question_and_its_reply_are_one_transaction(
 def test_a_running_assistant_ignores_questions_from_the_terminal_chat(
     cli_of: Callable[..., tuple[Cli, World]],
 ) -> None:
-    """Even a terminal question that was stored without a reply (a crash) is not one `pa run`
+    """Even a terminal question that was stored without a reply (a crash) is not one `john run`
     would answer on Telegram: its fresh-question look skips this chat."""
     models = Models()
     cli, world = cli_of(models)

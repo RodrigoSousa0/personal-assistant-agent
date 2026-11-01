@@ -1,0 +1,6 @@
+✗ The John AI folder is not on the branch it follows (main), so nothing was
+  changed.
+  An update only moves the branch that was recorded at install time.
+  → git -C
+    "/home/me/john-ai"
+    switch main

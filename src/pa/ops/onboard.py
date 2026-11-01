@@ -125,6 +125,7 @@ from pa.ops.doctor import (
     check_sqlite,
     check_timezone,
 )
+from pa.ops.install import install_command, owner_command
 from pa.ops.onboarding import (
     OWNER_ENTITY_NAME,
     OnboardingSeams,
@@ -168,8 +169,8 @@ __all__ = [
 
 OWNER_RULE = re.compile(r"[a-z][a-z0-9_]{2,39}")  # lower-case, starts with a letter, 3 to 40
 MAX_TRIES = 3
-ONBOARD = "uv run pa onboard"
-RUN_COMMAND = "uv run pa run"
+ONBOARD = owner_command("onboard")
+RUN_COMMAND = owner_command("run")
 _SECRET_LOOKING = re.compile(r"TOKEN|SECRET|PASSWORD|KEY", re.IGNORECASE)
 
 # --- the console seam -------------------------------------------------------------------------
@@ -357,8 +358,8 @@ def plain_summary(say: Callable[..., None], summary: SetupSummary) -> None:
     for command, what in summary.later:
         say(f"    {command:<{width}}  {what}", kind="command")
     say(
-        "Later: Gmail and Calendar (docs/setup.md, section 5.1) and WhatsApp (uv run pa "
-        "whatsapp pair).",
+        "Later: Gmail and Calendar (docs/setup.md, section 5.1) and WhatsApp "
+        f"({owner_command('whatsapp', 'pair')}).",
         kind="hint",
     )
 
@@ -746,10 +747,11 @@ def _append_to_env(ctx: OnboardContext, added: Sequence[str]) -> None:
 
 # --- doctor -----------------------------------------------------------------------------------
 
+_INSTALLER = install_command(windows=sys.platform == "win32")
 _FIXES = {
-    "python": "install Python 3.12 (uv python install 3.12) and run uv sync --locked",
-    "time zone": "run uv sync --locked to install the time-zone data",
-    "sqlite": "use the Python that uv installs (uv python install 3.12)",
+    "python": f"John AI needs Python 3.12: run {_INSTALLER} again, it finds or installs it",
+    "time zone": f"run {_INSTALLER} again to reinstall the time-zone data",
+    "sqlite": f"install a newer Python 3.12 (its SQLite is too old), then run {_INSTALLER} again",
     "data dir": "set PA_DATA_DIR in .env to a folder outside the repository",
     "secret store": "the Windows Credential Manager must store and read back a secret; sign in "
     "as a normal Windows user and try again",
@@ -806,7 +808,8 @@ def _doctor_run(ctx: OnboardContext) -> str:
         fix = _FIXES.get(failed.name, "fix it")
         raise OnboardStop(f"{failed.name}: {failed.detail}", f"{fix}, then run {ONBOARD} doctor")
     ctx.console.say(
-        "The local model is checked separately: uv run pa doctor --load, before pa run.",
+        f"The local model is checked separately: {owner_command('doctor', '--load')}, "
+        f"before {RUN_COMMAND}.",
         kind="hint",
     )
     return CHECKS_FINE
@@ -974,7 +977,7 @@ def _step_webhook(ctx: OnboardContext, client: TelegramClient) -> None:
         ) from None
     if blocked():
         raise OnboardStop(
-            "another program is polling this bot; stop it (another pa run, a script or a "
+            "another program is polling this bot; stop it (another john run, a script or a "
             "second computer), then try again",
             ONBOARD_TELEGRAM,
         )
@@ -1591,8 +1594,8 @@ def _next_run(ctx: OnboardContext) -> str:
         for section in _SECTIONS
         if section.name != "next" and (section.available is None or section.available(ctx))
     ]
-    later.append(("uv run pa telegram status", "Check the bot and the pairing"))
-    later.append(("uv run pa doctor --load", "Check the local model"))
+    later.append((owner_command("telegram", "status"), "Check the bot and the pairing"))
+    later.append((owner_command("doctor", "--load"), "Check the local model"))
     summary = SetupSummary(
         mode=ctx.settings.mode.value,
         owner=ctx.settings.run_owner or "",
@@ -1748,13 +1751,13 @@ def earlier_next_action(
 def _next_check_from(statuses: Sequence[SectionStatus]) -> SectionStatus:
     pending = next((s for s in statuses if s.required and not s.done), None)
     if pending is None:
-        return SectionStatus("next", True, "everything is set up", "uv run pa run")
+        return SectionStatus("next", True, "everything is set up", RUN_COMMAND)
     return SectionStatus("next", False, f"{pending.name} is not done", pending.next_action)
 
 
 # --- first-run detection ----------------------------------------------------------------------
 
-NOT_SET_UP = "John AI isn't set up yet. Run: uv run pa onboard"
+NOT_SET_UP = f"John AI isn't set up yet. Run: {ONBOARD}"
 
 
 def not_set_up(
@@ -1892,7 +1895,7 @@ def run_onboard(
             raise OnboardStop(f"there is no section {section!r}", f"{ONBOARD} --help")
         if any(s.name in {"instance", "telegram"} for s in selected) and lock_is_held(ctx.db):
             raise OnboardStop(
-                RUN_ACTIVE_MESSAGE, f"stop pa run (Ctrl-C in its window), then run {ONBOARD}"
+                RUN_ACTIVE_MESSAGE, f"stop john run (Ctrl-C in its window), then run {ONBOARD}"
             )
         # With no .env the mode is the fixture default, which the owner may not realise; say so
         # now, unless the settings section is about to create the file (then say it after).
@@ -1932,7 +1935,9 @@ def run_onboard(
         return 1
     except InstanceBusy:
         console.step(current, StepState.FAILED, RUN_ACTIVE_MESSAGE)
-        console.say(f"Next: stop pa run (Ctrl-C in its window), then run {ONBOARD}", kind="command")
+        console.say(
+            f"Next: stop john run (Ctrl-C in its window), then run {ONBOARD}", kind="command"
+        )
         return 1
     except PaError as exc:
         console.step(current, StepState.FAILED, f"{exc.category.value}: {exc.failure.message}")

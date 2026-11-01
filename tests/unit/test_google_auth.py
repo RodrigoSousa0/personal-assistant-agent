@@ -624,7 +624,7 @@ async def test_invalid_grant_is_permission_denied_with_one_request_and_no_token_
     with pytest.raises(PaError) as caught:
         await source.access_token()
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
-    assert "pa google consent" in str(caught.value)
+    assert "john google consent" in str(caught.value)
     assert len(seen) == 1  # no retry
     for text in (str(caught.value), repr(caught.value), repr(source), str(source)):
         assert REFRESH_TOKEN not in text
@@ -722,7 +722,7 @@ async def test_an_over_scoped_refresh_deletes_the_stored_grant() -> None:
     # the over-scoped access token was not kept, and a second try cannot refresh at all
     with pytest.raises(PaError) as again:
         await source.access_token()
-    assert "pa google consent" in str(again.value)
+    assert "john google consent" in str(again.value)
     assert len(seen) == 1
 
 
@@ -749,7 +749,7 @@ async def test_refresh_without_stored_consent_says_to_consent() -> None:
     with pytest.raises(PaError) as caught:
         await source.access_token()
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
-    assert "pa google consent" in str(caught.value)
+    assert "john google consent" in str(caught.value)
 
 
 async def test_a_network_failure_is_source_unavailable_without_detail() -> None:

@@ -345,7 +345,7 @@ def john(
     out = io.StringIO()
     seams = ProgramSeams(
         stdout=out,
-        env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
+        env={"NO_COLOR": "1"},
         read=Script(*lines),
         stdin_tty=lambda: False,
         secrets=rig.secrets,  # pyright: ignore[reportArgumentType] - a SecretStore

@@ -81,7 +81,7 @@ def call(
     out = io.StringIO()
     fields: dict[str, object] = {
         "stdout": out,
-        "env": {"NO_COLOR": "1", "JOHN_CMD_PREFIX": "", **(env or {})},
+        "env": {"NO_COLOR": "1", **(env or {})},
         "read": Script(*lines),
         "stdin_tty": lambda: tty,
         "secrets": rig.secrets,
@@ -95,7 +95,7 @@ def call(
 
 
 def prog_neutral(text: str) -> str:
-    """The output with the program name made equal: `john run` and `pa run` differ only there."""
+    """The output with the program name made equal: `john run` and `john run` differ only there."""
     return re.sub(
         r"\b(?:john|pa)\b(?= (?:run|onboard|status|tasks|why|logs|doctor|pairing|accept|dismiss"
         r"|done|approve|deny|reissue|inbox|resume|pause)\b)",
@@ -190,9 +190,7 @@ def test_john_not_set_up_shows_the_card_and_only_guides(
     monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "empty"))
     monkeypatch.delenv("PA_RUN_OWNER", raising=False)
     out = io.StringIO()
-    seams = ProgramSeams(
-        stdout=out, env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""}, stdin_tty=lambda: False
-    )
+    seams = ProgramSeams(stdout=out, env={"NO_COLOR": "1"}, stdin_tty=lambda: False)
     assert app.main([], prog="john", seams=seams) == 0  # a bare `john` only guides
     assert out.getvalue().startswith("John AI isn't set up yet.")
     assert "john onboard" in out.getvalue()
@@ -202,7 +200,31 @@ def test_john_not_set_up_shows_the_card_and_only_guides(
     assert out.getvalue().startswith("John AI isn't set up yet.")
 
 
-def test_bare_john_at_a_terminal_offers_to_set_up(
+def test_a_fresh_john_at_a_terminal_starts_the_setup_by_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenClaw style: after the install, the next thing is the setup. No "set it up now?"."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PA_MODE", "personal")
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "empty"))
+    monkeypatch.delenv("PA_RUN_OWNER", raising=False)
+    started: list[str | None] = []
+    monkeypatch.setattr(
+        program,
+        "run_onboard_command",
+        lambda args, *, prog, seams=None: started.append(prog) or 0,
+    )
+    out = io.StringIO()
+    script = Script()
+    seams = ProgramSeams(stdout=out, env={"NO_COLOR": "1"}, stdin_tty=lambda: True, read=script)
+    assert app.main([], prog="john", seams=seams) == 0
+    assert started == ["john"] and script.prompts == []  # nothing was asked
+    text = out.getvalue()
+    assert text.startswith("John AI isn't set up yet. Starting the setup.")
+    assert "continue later with `john onboard`" in text
+
+
+def test_a_fresh_john_without_a_terminal_only_guides_and_starts_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -216,44 +238,60 @@ def test_bare_john_at_a_terminal_offers_to_set_up(
         lambda args, *, prog, seams=None: started.append(prog) or 0,
     )
     out = io.StringIO()
-    script = Script("n")
-    seams = ProgramSeams(
-        stdout=out,
-        env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
-        stdin_tty=lambda: True,
-        read=script,
-    )
+    seams = ProgramSeams(stdout=out, env={"NO_COLOR": "1"}, stdin_tty=lambda: False)
     assert app.main([], prog="john", seams=seams) == 0 and started == []
-    assert any("Set it up now?" in prompt for prompt in script.prompts)
-    seams.read = Script("")  # Enter accepts the default, yes
-    assert app.main([], prog="john", seams=seams) == 0 and started == ["john"]
+    assert "Run  john onboard" in out.getvalue()
 
 
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, EOFError])
-def test_stopping_at_the_set_up_offer_ends_cleanly_with_no_traceback(
+def test_stopping_the_automatic_setup_ends_cleanly_with_no_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: type[BaseException]
 ) -> None:
-    """Ctrl-C or Ctrl-D at "Set it up now?" is a stop, not a crash."""
+    """Ctrl-C or Ctrl-D inside the setup that a fresh `john` started is a stop, not a crash."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PA_MODE", "personal")
     monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "empty"))
     monkeypatch.delenv("PA_RUN_OWNER", raising=False)
-    started: list[str | None] = []
-    monkeypatch.setattr(
-        program,
-        "run_onboard_command",
-        lambda args, *, prog, seams=None: started.append(prog) or 0,
-    )
+
+    def interrupted(*_args: object, **_kwargs: object) -> int:
+        raise stop
+
+    monkeypatch.setattr(program, "default_run", interrupted)
     out = io.StringIO()
-    seams = ProgramSeams(
-        stdout=out,
-        env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
-        stdin_tty=lambda: True,
-        read=Script(stop),
-    )
+    seams = ProgramSeams(stdout=out, env={"NO_COLOR": "1"}, stdin_tty=lambda: True, read=Script())
     assert app.main([], prog="john", seams=seams) == 130
     assert "Stopped." in out.getvalue() and "Traceback" not in out.getvalue()
-    assert started == []
+
+
+def test_help_for_a_command_is_readable_before_anything_is_set_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PA_MODE", "personal")
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "empty"))
+    monkeypatch.delenv("PA_RUN_OWNER", raising=False)
+    out = io.StringIO()
+    seams = ProgramSeams(stdout=out, env={"NO_COLOR": "1"}, stdin_tty=lambda: False)
+    assert app.main(["help", "snooze"], prog="john", seams=seams) == 0
+    text = out.getvalue()
+    assert "/snooze" in text and "isn't set up" not in text
+    out.seek(0)
+    out.truncate()
+    assert app.main(["help"], prog="john", seams=seams) == 0
+    assert "/tasks" in out.getvalue() and "isn't set up" not in out.getvalue()
+    assert not (tmp_path / "empty").exists()  # reading help creates nothing
+
+
+def test_help_for_a_command_that_does_not_exist_says_so_and_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "empty"))
+    monkeypatch.delenv("PA_RUN_OWNER", raising=False)
+    out = io.StringIO()
+    seams = ProgramSeams(stdout=out, env={"NO_COLOR": "1"}, stdin_tty=lambda: False)
+    assert app.main(["help", "nosuchverb"], prog="john", seams=seams) == 1
+    assert "Unknown command" in out.getvalue()
 
 
 # --- identical verbs ----------------------------------------------------------------------------
@@ -625,7 +663,7 @@ class Paired:
         out = io.StringIO()
         seams = ProgramSeams(
             stdout=out,
-            env={"NO_COLOR": "1", "JOHN_CMD_PREFIX": ""},
+            env={"NO_COLOR": "1"},
             read=Script(*lines),
             stdin_tty=lambda: tty,
             secrets=self.secrets,
@@ -745,7 +783,7 @@ def test_run_writes_the_content_free_log_file_and_logs_reads_it(
     for planted in (TITLE, BODY):
         assert planted not in shown
     code, out = call(rig, monkeypatch, "run", prog="pa")
-    assert out.startswith("pa run started")
+    assert out.startswith("john run started")
 
 
 # --- security review S2, S4, S5, S6 ---------------------------------------------------------------
@@ -808,7 +846,7 @@ def test_approving_is_refused_while_john_run_holds_the_instance_lock(paired: Pai
 
 def test_replace_never_reads_the_owners_own_updates_away(paired: Paired) -> None:
     """S5: with the replace window open, the owner's own commands stay unconfirmed, so the
-    offset does not move past them and `pa run` still receives them."""
+    offset does not move past them and `john run` still receives them."""
     paired.secrets.set(
         BINDING_KEY, f'{{"bot_id": {BOT_ID}, "chat_id": {USER_ID}, "user_id": {USER_ID}}}'
     )

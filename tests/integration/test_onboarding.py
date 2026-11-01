@@ -1,5 +1,5 @@
-"""D3.14 part A acceptance: `pa setup`, `pa connect`, the owner alias, the `/status` runtime line
-and the setup guide. Everything is synthetic: the keyring is in memory, the provider names the
+"""D3.14 part A acceptance: `john setup`, `john connect`, the owner alias, the `/status` runtime
+line and the setup guide. Everything is synthetic: the keyring is in memory, the provider names the
 account from a table, and no test reaches a network or the owner's data directory.
 """
 
@@ -190,7 +190,7 @@ def rows(db: Path, sql: str, *args: object) -> list[tuple[object, ...]]:
         return [tuple(row) for row in conn.execute(sql, args).fetchall()]
 
 
-# --- 1. pa setup ------------------------------------------------------------------------------
+# --- 1. john setup ------------------------------------------------------------------------------
 
 
 def test_setup_creates_the_database_manifest_identity_and_owner(rig: Rig) -> None:
@@ -203,7 +203,7 @@ def test_setup_creates_the_database_manifest_identity_and_owner(rig: Rig) -> Non
     assert rows(rig.db, "SELECT owner_id FROM owners") == [(OWNER,)]
     entities = rows(rig.db, "SELECT display_name, kind FROM entities WHERE owner_id = ?", OWNER)
     assert entities == [("Owner", "person")]
-    assert "pa connect" in out and "pa run" in out  # the next steps are printed
+    assert "john connect" in out and "john run" in out  # the next steps are printed
 
 
 def test_setup_is_idempotent_and_keeps_the_same_owner_entity(rig: Rig) -> None:
@@ -260,10 +260,10 @@ def test_setup_is_refused_while_pa_run_holds_the_instance_lock(rig: Rig) -> None
     with instance_lock(rig.db):
         code, out = rig.run("setup", "--owner", str(OWNER))
 
-    assert code == 1 and "pa run is active" in out
+    assert code == 1 and "john run is active" in out
 
 
-# --- 2. pa connect ----------------------------------------------------------------------------
+# --- 2. john connect ----------------------------------------------------------------------------
 
 
 def test_connect_gmail_without_consent_is_refused_and_registers_nothing(tmp_path: Path) -> None:
@@ -280,7 +280,7 @@ def test_connect_gmail_without_consent_is_refused_and_registers_nothing(tmp_path
 def test_connect_before_setup_says_to_run_setup(rig: Rig) -> None:
     code, out = rig.run("connect", "gmail")
 
-    assert code == 1 and "pa setup" in out
+    assert code == 1 and "john setup" in out
     assert not rig.db.exists()
 
 
@@ -570,7 +570,7 @@ def test_the_real_source_registry_builds_adapters_only_from_the_keyring_and_call
         )
 
     verified = consented()
-    verified.set(PRINCIPAL_KEY, MAILBOX)  # the account `pa google consent` verified
+    verified.set(PRINCIPAL_KEY, MAILBOX)  # the account `john google consent` verified
     ready = registry_for(verified)
     gmail = ready.build(connection("gmail"))
     assert gmail is not None and gmail.provider == "gmail" and hasattr(gmail, "coverage_start")
@@ -694,7 +694,7 @@ def test_whatsapp_connect_without_a_bridge_log_says_to_pair(rig: Rig) -> None:
 
     code, out = rig.run("connect", "whatsapp", "--list")
 
-    assert code == 1 and "pa whatsapp pair" in out
+    assert code == 1 and "john whatsapp pair" in out
 
 
 def test_list_and_chat_flags_are_whatsapp_only(rig: Rig) -> None:
@@ -761,7 +761,7 @@ def test_status_shows_runtime_health_while_the_instance_lock_is_held(
     health.ok("triage")
     health.fail("sync:gmail:1", "rate_limited")
 
-    with instance_lock(status_rig.db):  # `pa run` holds this for as long as it lives
+    with instance_lock(status_rig.db):  # `john run` holds this for as long as it lives
         reply = status_rig.reply()
 
     lines = reply.splitlines()
@@ -841,9 +841,10 @@ def test_every_pa_command_in_the_setup_guide_exists() -> None:
         if line.strip().startswith("```"):
             in_block = not in_block
             continue
-        if in_block and "uv run pa " in line:
-            tail = line.split("uv run pa ", 1)[1]
-            commands.append(shlex.split(re.sub(r"<[^>]+>", "placeholder", tail)))
+        if in_block and "john " in line:
+            tail = line.split("john ", 1)[1].split("#", 1)[0]  # the comment is not an argument
+            if tail.strip():
+                commands.append(shlex.split(re.sub(r"<[^>]+>", "placeholder", tail)))
     assert len(commands) >= 12, commands
     for argv in commands:
         try:
@@ -858,21 +859,21 @@ def test_the_setup_guide_covers_the_steps_the_brief_names() -> None:
         "windows 11",
         "ollama",
         "uv sync --locked",
-        "pa doctor --load",
-        "pa google import-client",
-        "pa google consent",
+        "john doctor --load",
+        "john google import-client",
+        "john google consent",
         "@botfather",
-        "pa telegram import-token",
-        "pa telegram pair",
-        "pa whatsapp pair",
-        "pa setup",
-        "pa connect",
-        "pa run",
+        "john telegram import-token",
+        "john telegram pair",
+        "john whatsapp pair",
+        "john setup",
+        "john connect",
+        "john run",
         "/status",
         "/tasks",
         "/why",
         "troubleshooting",
-        "pa backup create",
+        "john backup create",
         "%localappdata%",
     ):
         assert needle in text, needle
@@ -1004,14 +1005,14 @@ def test_the_run_time_account_check(tmp_path: Path) -> None:
     # Nothing recorded for the connection: nobody verified this credential for it.
     assert google_account_matches(consented(), connection) is False
 
-    # The account `pa google consent` verified is the authority, compared without case.
+    # The account `john google consent` verified is the authority, compared without case.
     verified = consented()
     verified.set(PRINCIPAL_KEY, MAILBOX.upper())
     assert google_account_matches(verified, connection) is True
     verified.set(PRINCIPAL_KEY, OTHER_MAILBOX)  # re-consented as another account
     assert google_account_matches(verified, connection) is False
 
-    # Without it, the credential must be the one `pa connect` hashed.
+    # Without it, the credential must be the one `john connect` hashed.
     from pa.ops.sources import record_connected_credential
 
     plain = consented()
@@ -1356,17 +1357,17 @@ def test_the_guide_sets_personal_mode_before_any_connect_and_before_doctor() -> 
     text = guide_text()
 
     assert "only synthetic data" not in text  # fixture mode is no place for real accounts
-    first_connect = text.index("uv run pa connect")
+    first_connect = text.index("john connect")
     assert text.index("PA_MODE=personal") < first_connect
-    assert "before any `pa connect`" in text
-    assert text.index("PA_MODE=personal") < text.index("uv run pa doctor --load")
+    assert "before any `john connect`" in text
+    assert text.index("PA_MODE=personal") < text.index("\njohn doctor --load\n")  # the step
 
 
 def test_the_guide_names_no_command_that_does_not_exist() -> None:
     text = guide_text()
 
     assert "forget the old connection first" not in text
-    assert "pa forget" in text  # said to be missing, with the manual way out
+    assert "john forget" in text  # said to be missing, with the manual way out
     assert "section 11" in text
 
 
@@ -1416,7 +1417,7 @@ def test_a_built_calendar_adapter_refuses_to_fetch_once_the_credential_is_anothe
     assert OTHER_MAILBOX not in str(refused.value) and MAILBOX not in str(refused.value)
 
 
-# --- N1: pa google consent is refused while pa run holds the lock ----------------------------
+# --- N1: john google consent is refused while john run holds the lock ----------------------------
 
 
 def test_google_consent_is_refused_while_pa_run_holds_the_instance_lock(
@@ -1437,7 +1438,7 @@ def test_google_consent_is_refused_while_pa_run_holds_the_instance_lock(
     with instance_lock(db):
         assert main(["google", "consent", "--db", str(db), "--owner", str(OWNER)]) == 1
         said = capsys.readouterr().out
-        assert "pa run is active" in said and "stop it first" in said
+        assert "john run is active" in said and "stop it first" in said
 
         # Without --db the default database for PA_DATA_DIR and PA_MODE is the one that counts.
         monkeypatch.setenv("PA_DATA_DIR", str(tmp_path / "data"))
@@ -1445,7 +1446,7 @@ def test_google_consent_is_refused_while_pa_run_holds_the_instance_lock(
         default_db = database_path(Settings(_env_file=None))  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
         with instance_lock(default_db):
             assert main(["google", "consent"]) == 1
-        assert "pa run is active" in capsys.readouterr().out
+        assert "john run is active" in capsys.readouterr().out
 
 
 # --- N2: a consent that lands while the account is being verified records nothing -----------
@@ -1527,7 +1528,7 @@ def test_the_guide_says_remove_does_not_erase_and_consent_needs_pa_run_stopped()
 
     assert "stops future reads only" in text and "erasure goes through the forget path" in text
     consent_row = next(line for line in text.splitlines() if line.startswith("| `consent expired"))
-    assert "Stop `pa run` first" in consent_row
+    assert "Stop `john run` first" in consent_row
 
 
 # --- D3.18: setup says the mode first and prints real values ------------------------------------
@@ -1546,9 +1547,9 @@ def test_setup_says_the_fixture_mode_on_its_first_line_and_prints_real_values(ri
     assert rig.db.parent.name == "fixture"
     steps = [line for line in lines if line.startswith(("next:", "then:"))]
     assert any("set PA_MODE=personal in .env" in line for line in steps)
-    pair = next(line for line in steps if "pa telegram pair" in line)
+    pair = next(line for line in steps if "john telegram pair" in line)
     assert f"--db {rig.db}" in pair and f"--owner {OWNER}" in pair
-    assert f"uv run pa run --db {rig.db} --owner {OWNER}" in out
+    assert f"john run --db {rig.db} --owner {OWNER}" in out
     assert "<" not in out and ">" not in out  # no placeholder survives
 
 

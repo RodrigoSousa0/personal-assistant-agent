@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TextIO
 
 from pa.cli import screens
-from pa.cli.render import Marker, Ui, command_prefix, mask_id, t
+from pa.cli.render import Marker, Ui, mask_id, t
 from pa.cli.theme import Flags, Profile, Role, build_console, detect_profile
 from pa.cli.views import (
     LogEntry,
@@ -35,6 +35,7 @@ from pa.cli.views import (
 from pa.cli.voice import ERROR_COPY
 from pa.core.results import PaError
 from pa.ops.doctor import Check
+from pa.ops.install import owner_command
 
 __all__ = [
     "EXIT_INTERRUPTED",
@@ -85,7 +86,6 @@ def build_ui(
     env: Mapping[str, str] | None = None,
     flags: Flags | None = None,
     *,
-    prog: str = "john",
     in_session: bool = False,
 ) -> Ui:
     """The `Ui` for this run. A stream that cannot carry the Unicode glyphs gets the ASCII set,
@@ -99,8 +99,6 @@ def build_ui(
     return Ui(
         build_console(profile, stream),
         profile,
-        prog=prog,
-        prefix=command_prefix(prog, dict(environment)),
         in_session=in_session,
         verbose=flags.verbose,
     )
@@ -241,21 +239,23 @@ def run_first_run(
     *,
     bare: bool,
     tty: bool,
-    read: Callable[[str], str],
     searched: Sequence[str] = (),
 ) -> tuple[int, bool]:
-    """John AI is not set up. Draw the card; at a terminal a bare `john` asks whether to set up now.
-    Returns (exit code, whether to run `john onboard` now). Bare `john` only guides (exit 0);
+    """John AI is not set up. A bare `john` at a terminal starts the setup by itself (the install
+    is done, so the next thing a person wants is the setup; asking "set it up now?" first is one
+    more step to answer). Anything else draws the card that says how to start.
+    Returns (exit code, whether to run `john onboard` now). A bare `john` only guides (exit 0);
     any verb that needs setup exits 1."""
-    screens.draw_not_set_up(ui, searched)
     if bare and tty:
-        ui.blank()
-        answer = ui.read_line(
-            read, t(("Set it up now?", Role.ACCENT), " ", ("[Y/n]", Role.MUTED), ": "), tty=tty
+        ui.line(t(("John AI", Role.ACCENT), " isn't set up yet. Starting the setup."))
+        ui.para(
+            f"You can stop with Ctrl-C and continue later with `{owner_command('onboard')}`.",
+            indent=2,
+            muted=True,
         )
-        if answer.strip().lower() in {"", "y", "yes"}:
-            return 0, True
-        return 0, False
+        ui.blank()
+        return 0, True
+    screens.draw_not_set_up(ui, searched)
     return (0 if bare else 1), False
 
 

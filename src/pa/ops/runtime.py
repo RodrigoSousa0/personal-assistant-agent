@@ -1958,7 +1958,7 @@ async def sync_now(
         emit(f"sync: the file operation failed ({type(exc).__name__})")
         return 1
     if receipt is None:
-        emit("synced: the batch continues; run again or let pa run finish it")
+        emit("synced: the batch continues; run again or let john run finish it")
     else:
         emit(
             f"synced: {receipt.events_new} new, {receipt.events_duplicate} duplicate, "

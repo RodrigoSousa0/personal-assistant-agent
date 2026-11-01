@@ -51,16 +51,20 @@ __all__ = [
     "DEFAULT_CHANNEL",
     "LOCK_FILE",
     "PROGRAM",
+    "InstallHealth",
     "InstallHost",
+    "InstallIssue",
     "InstallRecord",
     "Layout",
     "Ran",
+    "RemoveReport",
     "Runner",
     "Step",
     "UpdateProblem",
     "UpdateResult",
     "UserPath",
     "add_to_path",
+    "inspect_install",
     "install_command",
     "install_steps",
     "layout_for",
@@ -528,6 +532,70 @@ def _commit_of(host: InstallHost, repo: Path) -> str | None:
     )
     commit = done.out.strip()
     return commit if done.code == 0 and _COMMIT.fullmatch(commit) else None
+
+
+# --- is it installed, and is it the installer's john ----------------------------------------------
+
+
+class InstallIssue(StrEnum):
+    NOT_INSTALLED = "not_installed"  # no install.json: a checkout, or the installer never ran
+    SHIM_MISSING = "shim_missing"
+    NOT_ON_PATH = "not_on_path"
+    OTHER_JOHN = "other_john"  # `john` on the PATH is not the installer's
+    WRONG_PYTHON = "wrong_python"
+    SOURCE_GONE = "source_gone"
+    BEHIND_SOURCE = "behind_source"  # the checkout moved on; the installed copy did not
+
+
+@dataclass(frozen=True, slots=True)
+class InstallHealth:
+    """What `john doctor` knows about the installed command. `issue` None means healthy."""
+
+    issue: InstallIssue | None
+    installed: str | None = None  # the commit that was installed
+    source: str | None = None  # the commit the checkout is at now
+    python: str | None = None
+
+
+def _same_file(a: str | Path, b: Path) -> bool:
+    try:
+        return os.path.normcase(Path(a).resolve()) == os.path.normcase(b.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def inspect_install(host: InstallHost) -> InstallHealth:
+    """The installed command, checked against the record: `john` on the PATH is the installer's
+    shim (or the environment's own script), the environment runs Python 3.12, `install.json`
+    exists, and the installed copy is the commit the checkout is at. Reads files and runs one
+    `git rev-parse`; changes nothing."""
+    layout = host.layout()
+    record = read_record(layout.record)
+    if record is None:
+        return InstallHealth(InstallIssue.NOT_INSTALLED)
+    python = _venv_version(layout)
+
+    def health(issue: InstallIssue | None, source: str | None = None) -> InstallHealth:
+        return InstallHealth(issue, record.commit, source, python)
+
+    if not (layout.shim.exists() or layout.shim.is_symlink()):
+        return health(InstallIssue.SHIM_MISSING)
+    found = host.which(PROGRAM)
+    if found is None:
+        return health(InstallIssue.NOT_ON_PATH)
+    if not (_same_file(found, layout.shim) or _same_file(found, layout.program)):
+        return health(InstallIssue.OTHER_JOHN)
+    if python is None or tuple(int(p) for p in python.split(".")[:2] if p.isdigit()) != (
+        SUPPORTED_PYTHON
+    ):
+        return health(InstallIssue.WRONG_PYTHON)
+    source = Path(record.source)
+    if not (source / ".git").exists():
+        return health(InstallIssue.SOURCE_GONE if not source.is_dir() else None)
+    head = _commit_of(host, source)
+    if head is not None and head != record.commit:
+        return health(InstallIssue.BEHIND_SOURCE, head)
+    return health(None, head)
 
 
 # --- install --------------------------------------------------------------------------------------

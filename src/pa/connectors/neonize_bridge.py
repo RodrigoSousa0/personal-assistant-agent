@@ -56,6 +56,7 @@ import logging
 import math
 import secrets
 import sqlite3
+import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
@@ -78,6 +79,7 @@ from pa.connectors.whatsapp import (
 from pa.core.clock import Clock, SystemClock, ensure_utc
 from pa.core.ids import ConnectionId
 from pa.core.results import ErrorCategory, PaError
+from pa.ops.install import install_command
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 
 WHATSAPP_DIR_NAME = "whatsapp"
@@ -938,7 +940,8 @@ def _import_neonize() -> tuple[Any, Any]:
     except (ImportError, OSError):
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
-            "the WhatsApp client is not installed; run: uv sync --extra whatsapp",
+            f"the WhatsApp client is not installed; run "
+            f"{install_command(windows=sys.platform == 'win32')} again",
         ) from None
     finally:
         for handler in list(root.handlers):

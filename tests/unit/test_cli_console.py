@@ -219,7 +219,7 @@ def test_live_countdown_redraws_at_most_four_times_a_second_and_is_erased_by_the
         def live_line(self):  # type: ignore[no-untyped-def]
             return live
 
-    ui = LiveUi(plain.console, replace(plain.profile, live=True), prog="john", prefix="")
+    ui = LiveUi(plain.console, replace(plain.profile, live=True))
     clock = [0.0]
     c = RichConsole(ui, sections=SECTIONS, read=Terminal().read, monotonic=lambda: clock[0])
     for step, left in enumerate((292, 291, 290, 289, 288)):
@@ -237,7 +237,7 @@ def test_a_failed_section_names_what_is_kept_and_the_one_next_action() -> None:
     c.step("telegram", StepState.START, "Telegram control channel")
     c.step("telegram", StepState.FAILED, "Three tokens in a row were rejected")
     c.say(
-        "Next: get a fresh token from @BotFather, then run uv run pa onboard telegram",
+        "Next: get a fresh token from @BotFather, then run john onboard telegram",
         kind="command",
     )
     out = buffer.getvalue()
@@ -254,7 +254,7 @@ def test_the_interrupt_message_lists_what_is_done() -> None:
     c.step("telegram", StepState.START, "x")
     c.step("telegram: token", StepState.DONE, "stored for @john_example_bot")
     c.say("")
-    c.say("Stopped. Nothing is half-written; run uv run pa onboard again to continue.", kind="hint")
+    c.say("Stopped. Nothing is half-written; run john onboard again to continue.", kind="hint")
     out = buffer.getvalue()
     assert "– Stopped. Nothing is half-done." in out
     assert "Done so far: Settings, Bot token." in out
@@ -301,8 +301,6 @@ def test_a_slow_step_shows_the_spinner_and_the_result_removes_it() -> None:
     ui = Ui(
         plain.console,
         replace(plain.profile, live=True),
-        prog="john",
-        prefix="",
         scheduler=scheduler,
         status_factory=Status,
     )
@@ -332,7 +330,7 @@ def summary_of(*, model_done: bool = True) -> SetupSummary:
             model_done,
             False,
             "pa-qwen3.5-4b:8k is ready" if model_done else "Ollama is not reachable at http://x:1",
-            None if model_done else "start the Ollama app, then run uv run pa onboard model",
+            None if model_done else "start the Ollama app, then run john onboard model",
         ),
     )
     return SetupSummary(
@@ -406,16 +404,15 @@ def test_the_summary_fits_a_narrow_screen_and_an_ascii_terminal(profile: str) ->
     assert "http" not in out  # a loopback address says nothing to the owner
 
 
-def test_the_masked_account_uses_the_glyph_set_and_the_program_follows_the_invocation() -> None:
+def test_the_masked_account_uses_the_glyph_set_and_the_program_is_always_john() -> None:
     c, buffer, _ = console()
     c.step("telegram", StepState.START, "x")
     c.step("telegram: pairing", StepState.DONE, "paired with *****4821. Only this account.")
     assert "Paired with •••••4821. Only this account." in buffer.getvalue()
     ui, ascii_buffer = make_ui("plain80")
-    ui.prefix, ui.prog = "uv run ", "pa"
     other = RichConsole(ui, sections=SECTIONS, read=Terminal().read)
-    other.say("Next: uv run pa onboard telegram", kind="command")
-    assert ascii_buffer.getvalue().strip().endswith("→ uv run pa onboard telegram")
+    other.say("Next: john onboard telegram", kind="command")
+    assert ascii_buffer.getvalue().strip().endswith("→ john onboard telegram")
 
 
 def test_bot_names_and_slash_commands_are_styled_in_a_paragraph_on_a_colour_terminal() -> None:

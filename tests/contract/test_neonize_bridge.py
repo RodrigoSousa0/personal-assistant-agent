@@ -1423,7 +1423,7 @@ def test_the_probe_command_needs_a_paired_session_and_never_starts_pairing(
 ) -> None:
     lines: list[str] = []
     assert run_whatsapp_probe_command(5, None, tmp_path, lines.append) == 1
-    assert "pa whatsapp pair" in lines[0]
+    assert "john whatsapp pair" in lines[0]
     assert not (tmp_path / "whatsapp").exists()  # no keyring, client or log was opened
 
 

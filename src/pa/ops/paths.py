@@ -27,7 +27,7 @@ __all__ = [
 
 DB_FILE_NAME = "pa.db"
 ENV_FILE_NAME = ".env"
-RUN_ACTIVE_MESSAGE = "pa run is active; it will sync on its own"
+RUN_ACTIVE_MESSAGE = "john run is active; it will sync on its own"
 
 
 class InstanceBusy(PaError):

@@ -300,8 +300,8 @@ class _CheckedAdapter:
         if not self._still_matches():
             raise CredentialMismatch(
                 ErrorCategory.PERMISSION_DENIED,
-                "the stored Google credential is not this connection's account; stop pa run "
-                "and run pa connect again",
+                "the stored Google credential is not this connection's account; stop john run "
+                "and run john connect again",
             )
         return await self._inner.fetch_page(batch, token, page)
 

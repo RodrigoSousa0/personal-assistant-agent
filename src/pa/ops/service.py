@@ -46,6 +46,8 @@ from enum import StrEnum
 from pathlib import Path, PureWindowsPath
 from xml.sax.saxutils import escape, unescape
 
+from pa.ops.install import install_command
+
 __all__ = [
     "JOHN_INSTALL_HINT",
     "LAST_RESULT_NOT_RUN",
@@ -89,11 +91,12 @@ SCHTASKS_TIMEOUT_S = 15.0
 LOGON_DELAY = "PT30S"  # let the network and the Credential Manager settle after sign-in
 RESTART_INTERVAL = "PT2M"
 RESTART_COUNT = 5  # bounded: a crash loop stops after five restarts and waits for the next sign-in
-# What installs `john` as a command on this computer (the installer of slice D11.5). The one place
-# this text lives; the refusal for a `john` that is not installed (cli/service.py) reads it.
-JOHN_INSTALL_HINT = r"scripts\install.ps1"
+# What installs `john` as a command on this computer (scripts/install.ps1, slice D11.5). The one
+# place this text lives; the refusal for a `john` that is not installed (cli/service.py) reads it.
+JOHN_INSTALL_HINT = install_command(windows=True)
 # Where that installer puts John AI: a private venv with `john.exe`, a `john.cmd` shim on PATH and
-# a record of the install, all under %LOCALAPPDATA%\JohnAI.
+# a record of the install, all under %LOCALAPPDATA%\JohnAI (`pa.ops.install.layout_for`; a test
+# pins that the two agree).
 INSTALL_DIR = "JohnAI"
 INSTALL_RECORD = "install.json"
 DESCRIPTION = "John AI: starts `john run` when you sign in. `john service uninstall` removes it."

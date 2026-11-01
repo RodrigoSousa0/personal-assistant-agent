@@ -197,7 +197,7 @@ def test_a_live_profile_builds_an_interactive_console_and_draws_spinner_frames()
             call()
         return Handle()
 
-    ui = Ui(build_console(live, stream), live, prog="john", prefix="", scheduler=scheduler)
+    ui = Ui(build_console(live, stream), live, scheduler=scheduler)
     with ui.spinner("Checking this computer"):
         for _ in range(40):  # the status thread draws a frame every 80 ms
             if "Checking this computer" in stream.getvalue():

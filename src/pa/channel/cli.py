@@ -55,6 +55,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store, open_store
 from pa.memory.feedback import FeedbackService
+from pa.ops.install import owner_command
 
 CLI_VERBS = ("inbox", "status", "tasks", "why", "approve", "deny", "reissue")
 APPROVE_NOTE = (
@@ -194,13 +195,13 @@ def render_inbox(inbox: Inbox) -> str:
             if item.approve_line is None:
                 lines.append(
                     "  the one-use nonce is not stored; use the approval request already sent"
-                    " to the control chat, or run `pa reissue "
+                    " to the control chat, or run `john reissue "
                     f"{item.action_id}` for a new approve line"
                 )
             else:
                 lines.append(f"  approve: {item.approve_line}")
-                lines.append("           (pa approve takes the three values after /approve)")
-            lines.append(f"  deny:    /deny {item.action_id}   (pa deny {item.action_id})")
+                lines.append("           (john approve takes the three values after /approve)")
+            lines.append(f"  deny:    /deny {item.action_id}   (john deny {item.action_id})")
         if inbox.hidden:
             lines.append(f"+{inbox.hidden} more")
     if inbox.expired:
@@ -258,7 +259,7 @@ class OwnerCli:
                     f"Reissued {issued.action_id}. The previous nonce no longer works.",
                     f"Valid until {local_time(issued.expires_at)} (Europe/Brussels).",
                     f"Approve: /approve {issued.action_id} {issued.payload_hash} {issued.nonce}",
-                    "(pa approve takes the three values after /approve. " + APPROVE_NOTE + ")",
+                    "(john approve takes the three values after /approve. " + APPROVE_NOTE + ")",
                 )
             ),
         )
@@ -351,11 +352,9 @@ def run_owner_cli(
     args: argparse.Namespace,
     emit: Callable[[str], None],
     clock: Clock | None = None,
-    *,
-    prog: str = "pa",
 ) -> int:
-    """`pa inbox|status|tasks|why|approve|deny|reissue`. Never creates a database. `prog` only
-    words the messages with the name the owner typed."""
+    """`john inbox|status|tasks|why|approve|deny|reissue` with `--db` or `--owner`. Never creates a
+    database. Messages name `john`, whichever name the process was started under."""
     db, owner = args.db, args.owner
     # The mode only titles `/status` ("Status (personal mode)"), as in the chat. Imported here
     # because the runtime imports this package's neighbours.
@@ -374,20 +373,23 @@ def run_owner_cli(
         # from PA_RUN_OWNER.
         if settings is None:
             emit(
-                f"{prog} {args.command}: the settings are not valid; "
+                f"{owner_command(args.command)}: the settings are not valid; "
                 "fix .env or pass --db and --owner"
             )
             return 1
         db = db if db is not None else database_path(settings)
         owner = owner or settings.run_owner
     if not owner:
-        emit(f"{prog} {args.command}: set PA_RUN_OWNER or pass --owner")
+        emit(f"{owner_command(args.command)}: set PA_RUN_OWNER or pass --owner")
         return 1
     if not db.is_file():
         emit("no database at that path; nothing was created")
         return 1
     if args.command == "approve" and not (args.payload_hash and args.nonce):
-        emit(f"{prog} approve with --db or --owner needs all three values of the approve line")
+        emit(
+            f"{owner_command('approve')} with --db or --owner needs all three values of the "
+            "approve line"
+        )
         return 2
     try:
         with open_store(db) as store:

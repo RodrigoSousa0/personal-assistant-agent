@@ -9,6 +9,8 @@ machine PATH, a shell string, uv) is ever involved. The layout is built on real 
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
@@ -18,9 +20,11 @@ import pytest
 from pa.ops import install
 from pa.ops.install import (
     InstallHost,
+    InstallIssue,
     InstallRecord,
     Ran,
     UpdateProblem,
+    inspect_install,
     install_steps,
     layout_for,
     owner_command,
@@ -109,6 +113,8 @@ def make_repo(tmp_path: Path) -> Path:
 
 class Rig:
     def __init__(self, tmp_path: Path, *, windows: bool, version: str = VERSION) -> None:
+        if not windows and sys.platform == "win32":
+            pytest.skip("the POSIX layout needs symlinks, which are not guaranteed here")
         self.tmp = tmp_path
         self.home = tmp_path / "home"
         self.home.mkdir(exist_ok=True)
@@ -658,3 +664,84 @@ def test_remove_on_windows_takes_the_entry_off_the_user_path_and_defers_the_envi
     assert argv[1:4] == ("-I", str(helper / "install.py"), "remove-later")
     assert argv[4:6] == ("--pid", "4242") and str(layout.venv) in argv
     assert "uv" not in " ".join(argv).split()
+
+
+# --- inspect: what `john doctor` reports ----------------------------------------------------------
+
+
+def healthy(rig: Rig, *, commit: str = NEW, head: str = NEW) -> None:
+    """An installed John AI whose checkout is at `head`, with `john` on the PATH."""
+    rig.installed(commit=commit)
+    layout = rig.layout
+    layout.bin_dir.mkdir(parents=True, exist_ok=True)
+    layout.venv.mkdir(parents=True, exist_ok=True)
+    (layout.venv / "pyvenv.cfg").write_text(f"version = {VERSION}\n", encoding="utf-8")
+    layout.program.parent.mkdir(parents=True, exist_ok=True)
+    layout.program.write_text("", encoding="utf-8")
+    if layout.windows:
+        layout.shim.write_text("@echo off\r\n", encoding="ascii")
+    else:
+        layout.shim.symlink_to(layout.program)
+    rig.runner.rules.clear()
+    rig.runner.heads = [head]
+    rig.host.which = lambda _name: str(layout.shim)
+
+
+def test_inspect_says_not_installed_when_there_is_no_record(posix: Rig) -> None:
+    assert inspect_install(posix.host).issue is InstallIssue.NOT_INSTALLED
+    assert posix.runner.calls == []
+
+
+@pytest.mark.parametrize("windows_style", [False, True])
+def test_inspect_is_healthy_when_everything_matches(tmp_path: Path, windows_style: bool) -> None:
+    rig = Rig(tmp_path, windows=windows_style)
+    healthy(rig)
+    result = inspect_install(rig.host)
+    assert result.issue is None and result.installed == NEW and result.source == NEW
+    assert result.python == VERSION
+
+
+def test_inspect_notices_a_missing_shim(posix: Rig) -> None:
+    healthy(posix)
+    posix.layout.shim.unlink()
+    assert inspect_install(posix.host).issue is InstallIssue.SHIM_MISSING
+
+
+def test_inspect_notices_john_is_not_on_the_path_yet(posix: Rig) -> None:
+    healthy(posix)
+    posix.host.which = lambda _name: None
+    assert inspect_install(posix.host).issue is InstallIssue.NOT_ON_PATH
+
+
+def test_inspect_notices_another_john_on_the_path(posix: Rig) -> None:
+    healthy(posix)
+    other = posix.tmp / "other-john"
+    other.write_text("", encoding="utf-8")
+    posix.host.which = lambda _name: str(other)
+    assert inspect_install(posix.host).issue is InstallIssue.OTHER_JOHN
+
+
+def test_inspect_accepts_the_environments_own_script_on_the_path(posix: Rig) -> None:
+    healthy(posix)
+    posix.host.which = lambda _name: str(posix.layout.program)
+    assert inspect_install(posix.host).issue is None
+
+
+def test_inspect_notices_an_environment_that_is_not_python_3_12(posix: Rig) -> None:
+    healthy(posix)
+    (posix.layout.venv / "pyvenv.cfg").write_text("version = 3.11.9\n", encoding="utf-8")
+    result = inspect_install(posix.host)
+    assert result.issue is InstallIssue.WRONG_PYTHON and result.python == "3.11.9"
+
+
+def test_inspect_notices_a_checkout_that_moved_on(posix: Rig) -> None:
+    healthy(posix, commit=OLD, head=NEW)
+    result = inspect_install(posix.host)
+    assert result.issue is InstallIssue.BEHIND_SOURCE
+    assert (result.installed, result.source) == (OLD, NEW)
+
+
+def test_inspect_notices_a_checkout_that_is_gone(posix: Rig) -> None:
+    healthy(posix)
+    shutil.rmtree(posix.repo)
+    assert inspect_install(posix.host).issue is InstallIssue.SOURCE_GONE

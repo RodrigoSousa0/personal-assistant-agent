@@ -1,5 +1,14 @@
 # Operations
 
+<!-- developer:start -->
+**Who reads what.** The owner sections of this guide use `john` and nothing else: Start-up order, Effects
+and owner decisions, Erasure and forget, Backup and restore, the Telegram control channel, Onboarding,
+Guided setup, The John AI command line, Windows autostart, and Installing and updating John AI. Every
+other section is a developer note about how a slice was built and verified; it may use `uv run` and the
+hidden `pa` alias of `john`. A test (`tests/unit/test_owner_text.py`) fails when an owner section says
+`uv` or `pa <verb>`.
+<!-- developer:end -->
+
 How the assistant starts, recovers, erases and fails, as implemented on this branch. Everything
 here is **fixture mode** unless stated otherwise: personal mode stays refused until the storage
 gate passes (encryption at rest, data-directory ACL, Credential Manager round trip).
@@ -21,7 +30,7 @@ A worker or command that owns the database must, in this order:
      `Outbox.reconcile` with exactly one matching provider record can confirm it.
 4. Start workers (reminder delivery, learning reviews).
 
-`pa fixture g1` and `pa fixture g2` call step 3 on a fresh database to show the order. No
+`john fixture g1` and `john fixture g2` call step 3 on a fresh database to show the order. No
 long-running worker process exists yet; a real scheduler is a later integration task.
 
 ## Effects and owner decisions
@@ -70,7 +79,7 @@ created before schema 10 can still hold erased text in pages freed earlier. Afte
 database, run once, with no other process using it:
 
 ```powershell
-uv run python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('VACUUM'); c.close()" <path-to-db>
+& "$env:LOCALAPPDATA\JohnAI\venv\Scripts\python.exe" -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('VACUUM'); c.close()" <path-to-db>
 ```
 
 Fixture databases can simply be recreated. Take a verified backup first for any database you
@@ -161,9 +170,9 @@ four `google_*` entries for service `personal-assistant-agent` in the Credential
 ## Backup, restore and the deletion manifest (D2.4, D11.1; AD-27 item 8)
 
 ```powershell
-uv run pa backup create --db <pa.db> [--dest <folder>] [--keep 7]
-uv run pa backup verify <backup>.db
-uv run pa backup restore <backup>.db --db <pa.db>
+john backup create --db <pa.db> [--dest <folder>] [--keep 7]
+john backup verify <backup>.db
+john backup restore <backup>.db --db <pa.db>
 ```
 
 - **Create** takes a consistent snapshot with SQLite's online backup API (the running writer is
@@ -176,11 +185,11 @@ uv run pa backup restore <backup>.db --db <pa.db>
 - **Verify** checks the hash, opens the copy read-only, runs `integrity_check` and refuses a schema
   newer than the code. It prints warnings (exit code still 0) when the deletion manifest's key was
   replaced or the manifest is behind the backup.
-- **Restore** is refused while another process holds `<pa.db>.instance.lock` (the future `pa run`
+- **Restore** is refused while another process holds `<pa.db>.instance.lock` (the future `john run`
   must hold that same lock for its whole life). It builds the restored copy next to the live
   database: new instance ID, deletion manifest reapplied, recovery entered with reason `restore`
   (restored approvals expire, holds apply, notices pause). Only then are the identity file and the
-  database renamed into place. Review with `pa recovery status`; release holds one obligation or
+  database renamed into place. Review with `john recovery status`; release holds one obligation or
   connection at a time. The live database it replaces is not kept: it is not a backup.
 - **Deletion manifest.** `<data_dir>\deletion-manifest.jsonl` is append-only JSON lines: a sequence,
   a kind (`event_erased`, `connection_forgotten`, or `key` for a key epoch), an HMAC-SHA256 of the
@@ -193,8 +202,8 @@ uv run pa backup restore <backup>.db --db <pa.db>
 - **Losing the key** (the keyring entry is deleted or the machine changes) fails closed. With
   entries in the file and no key in the keyring, opening the manifest raises instead of making a
   new key. If a different key is in the keyring, old lines stay but match nothing: `open_store`
-  logs a warning, `pa backup verify` warns (and, being read-only, never writes the keyring or the
-  manifest), and `pa backup restore` refuses unless given `--accept-lost-protection`. Accepting
+  logs a warning, `john backup verify` warns (and, being read-only, never writes the keyring or the
+  manifest), and `john backup restore` refuses unless given `--accept-lost-protection`. Accepting
   makes a new key; text erased before then can return from older backups.
 - **Restore order and guarantees.** The backup is copied first and the copy is verified and used.
   Under the instance lock the live database is then reconciled into the manifest (without the
@@ -211,7 +220,7 @@ uv run pa backup restore <backup>.db --db <pa.db>
   data folder's inherited ACL applies.
 - **`Outbox.reconcile` during recovery is allowed on purpose.** It only asks the provider whether a
   dispatch that ended `unknown` really happened; it never sends, so no hold needs to gate it.
-- Not yet wired: only `pa backup` passes the manifest to `open_store`. The runtime supervisor
+- Not yet wired: only `john backup` passes the manifest to `open_store`. The runtime supervisor
   (D3.7) must open its store the same way, and `Store` callers that omit it leave erasure with no
   external record.
 
@@ -287,7 +296,7 @@ below are placeholders. Nothing here uses a live account until you run it.
    Manager under `telegram_bot_token`; only the bot username is printed):
 
    ```powershell
-   uv run pa telegram import-token
+   john telegram import-token
    ```
 
 3. Pair your account. The command prints a one-time code and the bot username. In a **private**
@@ -298,16 +307,16 @@ below are placeholders. Nothing here uses a live account until you run it.
    registered in the database. `--replace` re-pairs.
 
    ```powershell
-   uv run pa telegram pair --db <db> --owner <owner>
+   john telegram pair --db <db> --owner <owner>
    ```
 
-4. Run the bot until Ctrl-C. This is the interim runner until `pa run` (D3.7) absorbs it. It
+4. Run the bot until Ctrl-C. This is the interim runner until `john run` (D3.7) absorbs it. It
    long-polls (25 s), answers commands through the owner-channel loop and the `notify_owner`
    effects path, and keeps the update offset in `<data_dir>\telegram\offset`:
 
    ```powershell
-   uv run pa telegram run --db <db> --owner <owner>
-   uv run pa telegram status
+   john telegram run --db <db> --owner <owner>
+   john telegram status
    ```
 
    `status` shows whether a token and a binding exist, the bot username, the last poll time and
@@ -333,11 +342,11 @@ Facts to know:
   goes on; the chat stays silent for that message. Send `/status` to check, or use the CLI.
 - **Pairing code safety.** The code is compared before the chat is judged: if the right code
   arrives in a group, from a bot, forwarded, quoted or edited, the code is burned and
-  `pa telegram pair` must be run again.
+  `john telegram pair` must be run again.
 - **Offset per bot.** `<data_dir>\telegram\offset` holds `<bot_id>:<update_id>`; an offset
   left by another bot reads as 0.
 - **Revoking.** If the token leaks, revoke it with `@BotFather` (`/revoke`), then run
-  `pa telegram import-token` and `pa telegram pair --replace` again.
+  `john telegram import-token` and `john telegram pair --replace` again.
 
 Bot API fields this slice relies on, checked on 27 October 2026 against core.telegram.org/bots/api
 and context7 (`/websites/core_telegram_bots_api`): `getUpdates` `offset`, `timeout`, `limit`,
@@ -547,20 +556,20 @@ without it and shows `owner_channel: failing (<category>)`.
 A fresh machine, in this order (the full guide with every step is [`setup.md`](setup.md)):
 
 ```powershell
-uv run pa setup --owner <owner>                  # data folder, database, manifest, identity, owner
-uv run pa google import-client <client_secret.json>; uv run pa google consent
-uv run pa telegram import-token; uv run pa telegram pair --db <pa.db> --owner <owner>
-uv run pa connect gmail; uv run pa connect google_calendar; uv run pa connect telegram
-uv run pa run --owner <owner>
+john setup --owner <owner>                  # data folder, database, manifest, identity, owner
+john google import-client <client_secret.json>; john google consent
+john telegram import-token; john telegram pair --db <pa.db> --owner <owner>
+john connect gmail; john connect google_calendar; john connect telegram
+john run --owner <owner>
 ```
 
-- **`pa setup --owner <id>`** makes the private data folder, then opens the store through the same
-  start-up path as `pa run` (storage checks first in personal mode, the instance lock, the deletion
+- **`john setup --owner <id>`** makes the private data folder, then opens the store through the same
+  start-up path as `john run` (storage checks first in personal mode, the instance lock, the deletion
   manifest and its key, `synchronise_on_open`, the instance identity) and creates the owner and the
   owner entity (a `person` entity named "Owner"). Idempotent. Refuses a data folder or database
   inside the repository, and a personal-mode machine whose storage checks fail, before anything
-  but the empty private folder exists. Refused while `pa run` runs.
-- **`pa connect <provider>`** also takes the instance lock. Gmail and Calendar need consent
+  but the empty private folder exists. Refused while `john run` runs.
+- **`john connect <provider>`** also takes the instance lock. Gmail and Calendar need consent
   (`google_client_id`, `google_client_secret`, `google_refresh_token`, `google_granted_scopes` in
   the keyring) and ask Google which account the credential belongs to (`users.getProfile`, the
   primary calendar's own ID); that account is the connection's `provider_principal`. A second,
@@ -570,26 +579,26 @@ uv run pa run --owner <owner>
   connection with its own ID. WhatsApp: `--list` shows the hashed chats the bridge log saw,
   `--chat <ref>` selects them (stored as hashed references in `whatsapp\selected-chats.json`) and
   the account principal is the sender reference of the owner's own messages in the log (none or
-  several: refused). Telegram: confirms `pa telegram pair` registered the control connection, and
+  several: refused). Telegram: confirms `john telegram pair` registered the control connection, and
   registers it if the keyring has a pairing but this database has no row.
 - **The owner alias.** `FactPublishingLinker` publishes a temporal fact only for an alias that is
   confirmed, and `IdentityService.confirm_alias` needs evidence: a retained event authored by the
   handle on that connection. A new connection has none, so the alias is `pending` until such an
-  event exists; `pa connect` re-run, or `ProductionLinker` at the moment it publishes, then
+  event exists; `john connect` re-run, or `ProductionLinker` at the moment it publishes, then
   confirms it from the first such event. The handle is derived, never typed: the Gmail address
   (lower case, an author only on a message Gmail labels SENT) or the WhatsApp sender reference.
   Calendar events and the Telegram control channel carry no author, so they have no alias. With
   Gmail synced on INBOX only, the first owner-authored message is a mail the owner sends to
   themselves (it carries INBOX and SENT).
-- **Production linker.** `pa run` triages with `ProductionLinker`: one `FactPublishingLinker` per
+- **Production linker.** `john run` triages with `ProductionLinker`: one `FactPublishingLinker` per
   handle, chosen by the connection a window came from; a connection with no handle links without
   facts. The alias is confirmed under an owner-channel context issued by the wiring; a failure to
   confirm leaves the fact unpublished and never blocks the obligation.
 - **Registry.** Gmail and Calendar factories wait for the keyring (`requires_secrets`) and build
   `GmailAdapter` and `CalendarAdapter` from lazily created, loop-owned HTTP clients; building makes
   no call. The Telegram connection has no slot and the supervisor never syncs it.
-- **WhatsApp: where the bridge runs.** Decision: a task inside `pa run`, not a second
-  `pa whatsapp run` process. One process holds the instance lock, the Neonize session file and the
+- **WhatsApp: where the bridge runs.** Decision: a task inside `john run`, not a second
+  `john whatsapp run` process. One process holds the instance lock, the Neonize session file and the
   log writer, a stop is one graceful shutdown, `NeonizeBridge.read` reads in-process connection
   state that a second process could not share, and there is nothing for the owner to remember to
   start. **Not implemented yet:** the bridge supplier of production returns none, because the
@@ -605,41 +614,41 @@ uv run pa run --owner <owner>
 - **Per-message prune removed.** `OwnerChannelLoop.process` no longer deletes receipts; the
   supervisor's periodic `prune_receipts` is the only prune (its stat still counts what it removes).
 - **Fixture mode never touches a real provider (review round).** Fixture mode skips the storage
-  gate, so `pa connect gmail|google_calendar|whatsapp` is refused there (`permission_denied`: put
-  `PA_MODE=personal` in `.env` first) and `pa run` registers no real Google client and no WhatsApp
+  gate, so `john connect gmail|google_calendar|whatsapp` is refused there (`permission_denied`: put
+  `PA_MODE=personal` in `.env` first) and `john run` registers no real Google client and no WhatsApp
   slot in fixture mode. A test hands in fakes through `RuntimeSeams` and `OnboardingSeams`; that is
   the only way to have a source in fixture mode. `PA_TELEGRAM_MINIMAL_REPLIES` is read from `.env`
   like `Settings` (it was not before).
-- **The account behind the credential (D2.9 wiring).** `pa connect` uses
+- **The account behind the credential (D2.9 wiring).** `john connect` uses
   `google_auth.check_reconsent_principal` and `PRINCIPAL_KEY`, reads connections through
   `list_connections` (both Google providers together: one credential serves both), and resumes a
   revoked connection through `set_connection_state(verified_principal=...)`. It also records, per
   connection, a SHA-256 of the refresh token it verified (`google_connected_token:<connection id>`
   in the keyring). At run time the Google factories build an adapter only while the credential is
-  still that connection's account: `PRINCIPAL_KEY` (what `pa google consent` verified) must name
+  still that connection's account: `PRINCIPAL_KEY` (what `john google consent` verified) must name
   the connection's account, or, when none is recorded, the stored token must be the hashed one.
   Anything else is `not ready` and nothing is read, so consenting as another account can never
   ingest its mail under the first account's connection. The check also runs **before every
   fetch** of a built adapter (`_CheckedAdapter`), because the token source re-reads the keyring
-  whenever an access token lapses: a consent as another account while `pa run` is up fetches
+  whenever an access token lapses: a consent as another account while `john run` is up fetches
   nothing, abandons the batch, moves no cursor and shows `not ready: the stored credential is not
-  this connection's account`. `pa google consent` is refused while `pa run` holds the instance
-  lock, like `pa connect`. `pa connect` hashes the credential before the provider names its
+  this connection's account`. `john google consent` is refused while `john run` holds the instance
+  lock, like `john connect`. `john connect` hashes the credential before the provider names its
   account and again after; a difference registers and records nothing. A failed alias
   confirmation at connect prints its category beside `pending`. After a routine re-consent of the *same*
-  account without a recorded principal, run `pa connect` again to re-verify.
+  account without a recorded principal, run `john connect` again to re-verify.
 - **Smaller review fixes.** `/status` shows a status file's state only from an allow-list
-  (`starting`, `running`, `stopped`, else `unknown`) and cleans it; `pa connect --db` is checked
-  against the repository like `pa setup`; the linker forgives only `stale_revision`,
+  (`starting`, `running`, `stopped`, else `unknown`) and cleans it; `john connect --db` is checked
+  against the repository like `john setup`; the linker forgives only `stale_revision`,
   `invalid_input`, `ambiguous` and `source_unavailable` while confirming an alias, counts them
   and shows `owner_alias: owner alias not confirmed (...)` among the health lines (any other
-  failure propagates); `pa connect whatsapp --remove <ref>` takes a chat off the selection;
-  `pa telegram run` prunes replay keys at start and after every batch; the selection file and the
-  status file are read up to 64 KB only; `/correct` records against the owner entity `pa setup`
+  failure propagates); `john connect whatsapp --remove <ref>` takes a chat off the selection;
+  `john telegram run` prunes replay keys at start and after every batch; the selection file and the
+  status file are read up to 64 KB only; `/correct` records against the owner entity `john setup`
   made (`build_telegram_channel` looks it up).
 - **Deferred (recorded, not done):** re-publishing a fact when an alias is confirmed after the
   obligation was linked; connection IDs from a short hash of the account (a random suffix later);
-  splitting `onboarding.py`; a better home for `ProductionLinker`; a `pa forget` command; a
+  splitting `onboarding.py`; a better home for `ProductionLinker`; a `john forget` command; a
   text-carrying WhatsApp bridge mode.
 
 ## Retrieval profile and the dense lane (D4.9, AD-26)
@@ -1357,16 +1366,16 @@ procedures on the real model and expects two different, code-computed slots.
   - An obligation the builder cannot serve (no window, paused source) is looked at again every
     five minutes, not on every tick.
 
-## Guided setup: `pa onboard` (D3.18)
+## Guided setup: `john onboard` (D3.18)
 
-`pa onboard [section] [--non-interactive]` (module `pa.ops.onboard`) is the guided, resumable path
+`john onboard [section] [--non-interactive]` (module `pa.ops.onboard`) is the guided, resumable path
 from a fresh clone to a paired Telegram bot. Offline tests (fake Bot API, in-memory keyring,
 scripted console) prove it; it has not been run against Telegram.
 
 - **Sections**, each with a done-check that reads real state and an idempotent `run`: `settings`
-  (`.env`), `doctor` (the environment and storage checks), `instance` (`pa setup`), `telegram`
+  (`.env`), `doctor` (the environment and storage checks), `instance` (`john setup`), `telegram`
   (token, webhook, pairing, connection, setup message) and `next` (the summary, which always
-  runs). `pa onboard` skips the sections already done; `pa onboard telegram` runs one, and its
+  runs). `john onboard` skips the sections already done; `john onboard telegram` runs one, and its
   inner steps each report "already done" or do their part. Later sections (Google, WhatsApp, the
   model) register through `register_section`; the command line and `onboarding_status` pick them up.
 - **Console seam.** All prompting and printing goes through the `Console` protocol (`say`, `ask`,
@@ -1374,7 +1383,7 @@ scripted console) prove it; it has not been run against Telegram.
   A front end supplies its own. `--non-interactive` never prompts: it stops with `Next: <command>`.
 - **`onboarding_status(settings)`** returns each section's name, done or missing, a detail and the
   one next action, from the keyring, the files and the database only: no prompt, no network. It does
-  not know whether the stored token is still valid; `pa telegram status` asks Telegram.
+  not know whether the stored token is still valid; `john telegram status` asks Telegram.
 - **`.env`.** Written with exclusive creation (`open(..., "xb")`), UTF-8, no BOM, LF, only `PA_MODE`
   and `PA_RUN_OWNER`. An existing file is shown by key name (values only for those two) and never
   touched; a key whose name looks like a secret is flagged. Both settings loaders read with
@@ -1398,10 +1407,10 @@ scripted console) prove it; it has not been run against Telegram.
   intent key `onboard:setup:<connection>:<chat>`, dispatched through the `Outbox` and receipted
   like any notice. A rerun finds it `confirmed` and sends nothing. An `unknown` outcome is reported
   and never retried.
-- **`pa telegram status [--db]`** now asks the bot (`getMe`), checks for a webhook conflict, reads
+- **`john telegram status [--db]`** now asks the bot (`getMe`), checks for a webhook conflict, reads
   the pairing, the connection row and the setup message, and prints exactly one `next:` line for
-  the first missing piece (`uv run pa onboard telegram`, `uv run pa onboard instance`, or `uv run
-  pa run` when nothing is missing). While `pa run` holds the lock it does not poll.
+  the first missing piece (`john onboard telegram`, `john onboard instance`, or
+  `john run` when nothing is missing). While `john run` holds the lock it does not poll.
 - **Console contract for a richer front end (D11.2).** `Console.say(text, *, kind=...)` carries a
   kind (`text`, `hint`, `link`, `command`, `warn`; `SayKind`); `PlainConsole` ignores it. Steps use
   `StepState.ALREADY` (done before) and `StepState.TODO` (left for later) instead of text prefixes
@@ -1410,8 +1419,8 @@ scripted console) prove it; it has not been run against Telegram.
   detail). Step names are `<section>` or `<section>: <step>`. The pinned question list is
   unchanged.
 - **`earlier_next_action(settings)`** (also `onboarding_status(..., sections=...)`) gives the next
-  action of the first of `settings` and `instance` that is not done; `pa telegram status` prints it
-  as `next:` before its own pieces. `pa onboard` with no terminal on standard input runs as
+  action of the first of `settings` and `instance` that is not done; `john telegram status` prints it
+  as `next:` before its own pieces. `john onboard` with no terminal on standard input runs as
   `--non-interactive`.
 - **Hermes reuse.** Ideas adapted from `NousResearch/hermes-agent@5938f04` (MIT) are listed in
   `docs/upstream-reuse.md` and `THIRD_PARTY_NOTICES.md`; nothing is vendored.
@@ -1726,8 +1735,8 @@ scripted console) prove it; it has not been run against Telegram.
 
 ## The John AI command line (D11.2)
 
-`john` and `pa` are one entry (`pa.app:main`); the program name changes only the copy. `john` alone
-opens the session; every other verb is the `pa` verb of the same name.
+`john` is one entry (`pa.app:main`). `john` alone opens the session; every other verb is a `john` verb of
+the same name. (The older program name still starts the same entry, for developers; no screen shows it.)
 
 - **One command service.** The session and `john <verb>` run a line through `LocalOwnerChannel`
   (`pa.cli.local_channel`): the strict `OwnerRouter` grammar with `TrustedChannel.CLI`, then what
@@ -1738,7 +1747,7 @@ opens the session; every other verb is the `pa` verb of the same name.
   the router's own grammar tables and fails when `john` cannot reach one (no verb in
   `pa.cli.program.OWNER_COMMAND_VERBS`, no session command, no sample), so a slice that adds a
   command to the router adds it to the CLI in the same change.
-- **Free text and plain-language actions** take the same path as `pa run`: `pa.cli.ask.CliAsk`
+- **Free text and plain-language actions** take the same path as `john run`: `pa.cli.ask.CliAsk`
   uses the quick fixed replies, the hourly cap, `plain_action` (the one function the supervisor
   also calls for D4.12: the intent role, the cue checks, `NlActions` built with
   `channel=TrustedChannel.CLI`, so an approval request shows its exact line in the terminal only
@@ -1749,13 +1758,13 @@ opens the session; every other verb is the `pa` verb of the same name.
   question gets the help text.
 - **Compose first, store once.** The answer is composed before anything is stored, and the
   question and its reply are written together in ONE transaction
-  (`ConversationLog.record_exchange`), so a crash leaves nothing for `pa run` to answer. The one
+  (`ConversationLog.record_exchange`), so a crash leaves nothing for `john run` to answer. The one
   exception is an owner statement of facts, which must cite the stored message: it stores first,
   and any failure after that gives the question the fixed "unreliable" reply
-  (`CliAsk._settle`). `pa run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
+  (`CliAsk._settle`). `john run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
   `ConversationLog.unanswered(exclude_chats=...)` from `Supervisor._fresh_questions`), so it never
   answers or sends a terminal question to Telegram.
-- **One process runs the model.** While `pa run` holds the instance lock the terminal answers
+- **One process runs the model.** While `john run` holds the instance lock the terminal answers
   with a fixed line (ask on Telegram, or stop `john run`) and builds nothing; two `john` sessions
   share an OS file lock in the data directory (`john-model.instance.lock`), held only around the
   model call, and the second is told to ask again in a moment. The hourly cap counts the owner's
@@ -2089,7 +2098,7 @@ What John AI tells the owner when something is refused, late or long. Offline, a
 `john service install|status|uninstall` keeps `john run` running for the owner on Windows through one per-user Scheduled Task. Offline, against a fake `schtasks` (`tests/unit/test_service.py`, `tests/unit/test_cli_service.py`, `tests/unit/test_service_doctor.py`, `tests/integration/test_service_entry.py`, `tests/integration/test_service_onboard.py`); never run against a real Task Scheduler.
 
 - **Where.** `src/pa/ops/service.py` (the task, the `schtasks.exe` wrapper, install, status, uninstall; no CLI import), `src/pa/cli/service.py` (the three screens), the verb in `cli/program.py` and `cli/parser.py`, one row in `ops/doctor.py` and one optional section in `ops/onboard.py`.
-- **The task.** Name `John AI`. Created from Task Scheduler XML that the module renders from a closed set of values, written to a throw-away UTF-16 file and passed as `schtasks /Create /F /TN "John AI" /XML <file>`: a list of arguments, no shell, never model, source or config text. `/F` replaces a task of that name, so installing twice updates the one task (the result says "installed" or "updated"). The XML has a `LogonTrigger` for the installing user only (`DOMAIN\user` from the process token, `GetUserNameExW` with `NameSamCompatible`, not from `USERNAME` or `USERDOMAIN`; 30 s delay), a principal of that user with `LogonType InteractiveToken` and `RunLevel LeastPrivilege` (so it runs only while the user is signed in, stores no password and is never elevated; no `SYSTEM`, no `/RU`, `/RP`, `/NP` or `/RL`), `MultipleInstancesPolicy IgnoreNew`, no time limit, and `RestartOnFailure` every 2 minutes at most 5 times (bounded; Hermes uses 999). The action is the installed `john` by its absolute path, always in double quotes, plus `run`: the `john` that is running (`sys.argv[0]`), else the one `shutil.which` finds, else the installer's record (`%LOCALAPPDATA%\JohnAI\install.json` present: `venv\Scripts\john.exe`, then `bin\john.cmd`); a `.exe` is preferred to the `.cmd` shim (also the one beside it), it must exist, and a path with a `.venv` folder in it (what `uv run john` runs from a clone) is not accepted. It must be on a local drive letter (a UNC or `\\?\` path is refused and never probed), under the user's profile, `%LOCALAPPDATA%` or Program Files, and a `.cmd` path may not contain `& ^ % ! ( ) | < >` (`UNSAFE_LAUNCHER`). Never an interpreter, `python -m`, `uv` or `pa`. With none of these, install refuses with `John AI is not installed as a command yet. Run scripts\install.ps1 once, then try again.` (`JOHN_INSTALL_HINT`, the one constant; the installer is slice D11.5) and calls nothing; the working directory is always the data folder: `Settings` reads `.env` from the data folder and then the current folder (`pa.ops.paths.env_search_paths`, pinned by a test), so the task reads exactly one `.env`, whatever folder the installer ran from; a `.env` only in that folder is reported (`InstallResult.env_left_behind`) and not used. A value with a control character or a quote, a relative path, a path off the local drives or a missing program is refused before `schtasks` is called. The throw-away XML folder is under `%LOCALAPPDATA%\JohnAI` (created when needed), not `%TEMP%`; an `OSError` or `UnicodeError` while writing, cleaning up or running is a plain `FAILED`, with no path or traceback shown.
+- **The task.** Name `John AI`. Created from Task Scheduler XML that the module renders from a closed set of values, written to a throw-away UTF-16 file and passed as `schtasks /Create /F /TN "John AI" /XML <file>`: a list of arguments, no shell, never model, source or config text. `/F` replaces a task of that name, so installing twice updates the one task (the result says "installed" or "updated"). The XML has a `LogonTrigger` for the installing user only (`DOMAIN\user` from the process token, `GetUserNameExW` with `NameSamCompatible`, not from `USERNAME` or `USERDOMAIN`; 30 s delay), a principal of that user with `LogonType InteractiveToken` and `RunLevel LeastPrivilege` (so it runs only while the user is signed in, stores no password and is never elevated; no `SYSTEM`, no `/RU`, `/RP`, `/NP` or `/RL`), `MultipleInstancesPolicy IgnoreNew`, no time limit, and `RestartOnFailure` every 2 minutes at most 5 times (bounded; Hermes uses 999). The action is the installed `john` by its absolute path, always in double quotes, plus `run`: the `john` that is running (`sys.argv[0]`), else the one `shutil.which` finds, else the installer's record (`%LOCALAPPDATA%\JohnAI\install.json` present: `venv\Scripts\john.exe`, then `bin\john.cmd`); a `.exe` is preferred to the `.cmd` shim (also the one beside it), it must exist, and a path with a `.venv` folder in it (what `john` runs from a clone) is not accepted. It must be on a local drive letter (a UNC or `\\?\` path is refused and never probed), under the user's profile, `%LOCALAPPDATA%` or Program Files, and a `.cmd` path may not contain `& ^ % ! ( ) | < >` (`UNSAFE_LAUNCHER`). Never an interpreter or `python -m`. With none of these, install refuses with `John AI is not installed as a command yet. Run scripts\install.ps1 once, then try again.` (`JOHN_INSTALL_HINT`, the one constant; `scripts\install.ps1` is the installer of D11.5, see *Installing and updating John AI*) and calls nothing; the working directory is always the data folder: `Settings` reads `.env` from the data folder and then the current folder (`pa.ops.paths.env_search_paths`, pinned by a test), so the task reads exactly one `.env`, whatever folder the installer ran from; a `.env` only in that folder is reported (`InstallResult.env_left_behind`) and not used. A value with a control character or a quote, a relative path, a path off the local drives or a missing program is refused before `schtasks` is called. The throw-away XML folder is under `%LOCALAPPDATA%\JohnAI` (created when needed), not `%TEMP%`; an `OSError` or `UnicodeError` while writing, cleaning up or running is a plain `FAILED`, with no path or traceback shown.
 - **A task that is not ours.** Before `/Create /F` or `/Delete /F` the tasks are listed (`/Query /FO CSV /NH`, an exact match on `\John AI`, so another folder's `John AI` or a `John AI Backup` does not count) and the definition is read (`/Query /TN /XML`); all three must hold: the description is ours, the program stem is `john` (`.exe` or `.cmd`) and every `UserId` is the current account or its SID. Otherwise `NOT_OURS`: nothing is replaced or deleted. `read_status` reports `ours`, and `john status`, `john doctor` and `john onboard` show a foreign or unrecognised definition as needing attention, never as "Autostart is on". Whether a task exists is never decided from a Windows message: any non-zero exit of the listing is an error (`ACCESS_DENIED` when the localized words match, which now include Portuguese and German, else `FAILED`), so a localized denial is never "nothing to remove". `schtasks.exe` is called from the folder `GetSystemDirectoryW` returns, not `SYSTEMROOT`.
 - **Status** runs the listing and two read-only queries (`/Query /TN "John AI" /XML` for enabled and the program path, `/Query ... /V /FO CSV /NH` for the last result, read by column position because only the header words are localized). It reports installed, enabled (task and trigger), the program still exists, running now (the instance lock, not the task's word), the last result (a fixed phrase per Task Scheduler number: ended normally, still running, has not started yet, stopped, or `failed (code 0x...)`), and next start ("when you next sign in": a logon trigger has no clock time, and the localized next-run text is not parsed). `--json` carries the same facts as flags and one number; no account name, path or Windows text. Exit 0 whenever it rendered.
 - **Uninstall** deletes only `schtasks /Delete /TN "John AI" /F` (no wildcard, no folder), after a `[y/N]` question with No as the default, or `--yes`; `install` asks `[Y/n]` (Enter is yes) on the same rule. Without a terminal and without `--yes` either one exits 1 and changes nothing. A task that is not installed is a calm "nothing to remove" (exit 0, no question).
@@ -2100,6 +2109,50 @@ What John AI tells the owner when something is refused, late or long. Offline, a
 - **Tests never reach the real scheduler.** `tests/conftest.py` makes `pa.ops.service.current_platform()` return `linux` for every test, so an unseamed call (a doctor or onboarding test) is a non-Windows call, and replaces `service.run_schtasks` with a function that raises, so even a pretend-Windows host with no runner cannot reach the real wrapper; the two tests of the real wrapper call a reference captured at import. A test that wants Windows passes a `ServiceHost` with a fake runner.
 - **Credential Manager.** The task runs as the user with an interactive token in the user's session, so `john run` reads the same Credential Manager entries as a terminal. That is the expected behaviour and is not proven on a real machine: it is on the owner's laptop list, with the check in `docs/setup.md` section 7.2.
 - **Limits.** The console window of `john run` is visible (Hermes hides it with a `wscript` launcher; not taken, to keep one generated file less). There is no start or stop verb. The task keeps no `PA_DATA_DIR` set in the shell that installed it (Task Scheduler passes no environment): put it in the `.env` the task starts next to, or use the default data folder. `schtasks.exe` output and the CSV column order are not verified on a real Windows machine. Hermes' Startup-folder fallback and elevated install helper are not taken.
+
+## Installing and updating John AI (D11.5)
+
+One command for the owner: `john`. Everything below is offline-tested (`tests/unit/test_install.py`,
+`test_install_scripts.py`, `test_cli_lifecycle.py`, `test_doctor_installed.py`, `test_lock_requirements.py`,
+`tests/integration/test_john_update.py`); the PowerShell script and the Windows registry calls are not run on a
+real Windows machine here (see the limits).
+
+- **Install.** From the clone: `scripts\install.ps1` (Windows) or `scripts/install.sh` (Linux, macOS). No
+  administrator rights, nothing downloaded and run. The script finds Python 3.12 (`py -3.12`, then
+  `python3.12`; on Windows it offers once, yes by default, to run `winget install -e --id
+  Python.Python.3.12 --scope user`, otherwise it prints that command and stops) and hands over to
+  `src/pa/ops/install.py`, which: creates a private environment (`%LOCALAPPDATA%\JohnAI\venv`, or
+  `~/.local/share/john-ai/venv`; rebuilt if it was made by another Python), installs the libraries from
+  `requirements/john.lock.txt` with `--require-hashes --no-deps`, installs John AI itself from the clone as a
+  copy, writes the shim (`%LOCALAPPDATA%\JohnAI\bin\john.cmd`, added to the *user* PATH only; a symlink in
+  `~/.local/bin` elsewhere), records `install.json`, runs `john --version`, and starts `john onboard`
+  (`-NoOnboard` / `--no-onboard` skips that). Running it again changes nothing that matters. `-Branch NAME` /
+  `--branch NAME` sets the branch `john update` follows (default `main`).
+- **The record.** `install.json` in the JohnAI folder holds `source` (the clone), `commit`, `installed_at`,
+  `python` and `channel` (the branch). `john update` follows the recorded branch, never whatever branch the
+  clone is on later.
+- **Update.** `john update` refuses, before anything is fetched or installed, when the clone is not a git
+  checkout, has changes of its own, or is not on the recorded branch (the refusal prints the exact `git -C
+  <clone> switch <branch>`). Otherwise it fetches the recorded branch, fast-forwards to it (a merge that is not
+  a fast-forward is refused and changes nothing), and runs the install again. `john update --check` only
+  fetches and says whether a newer version exists. A `john` that was not set up by the installer says so and
+  stops.
+- **Uninstall.** `john uninstall` asks `[y/N]` (No by default; `--yes` skips that question), then removes the
+  autostart task if there is one, the shim, the user PATH entry and the private environment. It never touches
+  your data folder. `--delete-data` asks its own question, naming the folder, which `--yes` does not answer.
+  Passwords saved in the Windows Credential Manager stay; the screen says so.
+- **Doctor.** `john doctor` shows an *installed command* row: `john` on the PATH is the installer's shim, the
+  environment runs Python 3.12, `install.json` exists, and the installed copy is the commit the clone is at.
+  Otherwise one fix line: the installer, or `john update` when the clone moved on. A checkout run with a
+  developer's own tools shows a warning, never a failure.
+- **First run.** A bare `john` on a computer that is not set up starts `john onboard` by itself at a terminal.
+  `john help` and `john help <command>` work before anything is set up.
+- **Limits.** The libraries are installed with pip from PyPI, checked against the hashes in the lock file; the
+  build backend that installs John AI itself (`uv_build`, listed in `pyproject.toml`) is fetched by pip into a
+  throw-away build environment and is not hash-pinned by the lock file. On Windows a running `john.exe` is
+  locked, so `john update` may need the other John AI windows closed and `john uninstall` removes the
+  environment a few seconds after its window closes. The `.cmd` shim shows Windows' "Terminate batch job?"
+  question on Ctrl-C.
 
 ## Trusted web sites: the reference index (D5.7, AD-26)
 

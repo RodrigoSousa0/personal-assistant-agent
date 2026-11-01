@@ -30,6 +30,13 @@ from pa.core.models import RuntimeMode
 from pa.core.results import PaError
 from pa.ops.config import Settings
 from pa.ops.engine import owner_timezone_profile, sqlite_profile
+from pa.ops.install import (
+    InstallHost,
+    InstallIssue,
+    inspect_install,
+    install_command,
+    owner_command,
+)
 from pa.ops.secrets import SecretStore
 from pa.ops.service import ServiceError, ServiceHost, read_status
 from pa.ops.storage import AdmissionCheckName, StorageGuard, find_repo_root
@@ -67,7 +74,7 @@ def check_timezone() -> Check:
         return Check(
             "time zone",
             Status.FAIL,
-            f"{tz.key} not found ({tz.source}); run `uv sync` to install tzdata",
+            f"{tz.key} not found ({tz.source}); reinstalling John AI restores the time-zone data",
         )
     if not tz.dst_transition_ok:
         return Check(
@@ -175,14 +182,14 @@ def check_fts(db_path: Path | None, *, fix: bool = False) -> list[Check]:
                 reason = _fts_drift(conn, table)
             except sqlite3.OperationalError:
                 checks.append(
-                    Check(name, Status.WARN, "database busy; not checked (is `pa run` active?)")
+                    Check(name, Status.WARN, "database busy; not checked (is `john run` active?)")
                 )
                 continue
             if reason is None:
                 checks.append(Check(name, Status.OK, "consistent"))
             elif not fix:
                 checks.append(
-                    Check(name, Status.FAIL, f"{reason}; run `pa doctor --fix` to rebuild it")
+                    Check(name, Status.FAIL, f"{reason}; run `john doctor --fix` to rebuild it")
                 )
             else:
                 checks.append(_rebuild(conn, db_path, table))
@@ -262,6 +269,65 @@ def check_autostart(host: ServiceHost | None = None) -> Check | None:
     if status.target_exists is False:
         return Check("autostart", Status.WARN, "installed, but the program it starts is missing")
     return Check("autostart", Status.OK, "installed")
+
+
+def check_installed(host: InstallHost | None = None) -> Check:
+    """Is `john` the command the installer put on this computer (D11.5)? `john` on the PATH is the
+    installer's shim, the environment runs Python 3.12, `install.json` exists, and the installed
+    copy is the commit the checkout is at. Always a warning, never a failure: a checkout run with
+    a developer's own tools is a legitimate way to run John AI, it just cannot update itself.
+    One fix line, the installer to run (or `john update` when the checkout moved on)."""
+    host = host or InstallHost()
+    installer = install_command(windows=host.windows)
+    health = inspect_install(host)
+    name = "installed command"
+    rerun = f"Run `{installer}` from the folder you cloned."
+    short = (health.installed or "")[:7]
+    match health.issue:
+        case None:
+            return Check(name, Status.OK, f"installed from {short or 'a checkout'}")
+        case InstallIssue.NOT_INSTALLED:
+            return Check(
+                name,
+                Status.WARN,
+                "john was not set up by the installer, so it cannot update",
+                rerun,
+            )
+        case InstallIssue.SHIM_MISSING:
+            return Check(name, Status.WARN, "the john command file is missing", rerun)
+        case InstallIssue.NOT_ON_PATH:
+            return Check(
+                name,
+                Status.WARN,
+                "john is not on your PATH in this window",
+                f"Open a new terminal window: the PATH only changes in new ones.\n"
+                f"If john is still not found, run `{installer}`.",
+            )
+        case InstallIssue.OTHER_JOHN:
+            return Check(name, Status.WARN, "the john on your PATH is not the installed one", rerun)
+        case InstallIssue.WRONG_PYTHON:
+            return Check(
+                name,
+                Status.WARN,
+                f"John AI's environment uses Python {health.python or 'of another version'}, "
+                "not 3.12",
+                rerun,
+            )
+        case InstallIssue.SOURCE_GONE:
+            return Check(
+                name,
+                Status.WARN,
+                "the folder John AI was installed from is gone",
+                f"Clone John AI again, then run `{installer}` there.",
+            )
+        case InstallIssue.BEHIND_SOURCE:
+            return Check(
+                name,
+                Status.WARN,
+                f"installed from {short}, but the folder is at {(health.source or '')[:7]}",
+                f"Run `{owner_command('update')}` to install the version you have.",
+            )
+    raise AssertionError(health.issue)  # pragma: no cover - the cases above are every issue
 
 
 def check_mode(settings: Settings) -> Check:
@@ -419,7 +485,7 @@ def check_ollama(settings: Settings, client: httpx.Client, *, load: bool) -> lis
     if not load:
         checks.append(
             Check(
-                "loaded context", Status.SKIP, "run `pa doctor --load` to check the running model"
+                "loaded context", Status.SKIP, "run `john doctor --load` to check the running model"
             )
         )
         return checks
@@ -441,6 +507,7 @@ def run_checks(
     fix: bool = False,
     secrets: SecretStore | None = None,
     service: ServiceHost | None = None,
+    install: InstallHost | None = None,
 ) -> list[Check]:
     root = repo_root or find_repo_root()
     checks = [
@@ -465,6 +532,7 @@ def run_checks(
     autostart = check_autostart(service)
     if autostart is not None:
         checks.append(autostart)
+    checks.append(check_installed(install))
     host = check_ollama_host(settings)
     checks.append(host)
     if host.status is Status.FAIL:
@@ -495,9 +563,10 @@ BASE_MODEL = "qwen3.5:4b"  # the FROM line of models/Modelfile
 
 _CREATE = "`ollama create {model} -f models/Modelfile`"
 _FIXES: dict[str, str] = {
-    "python": "`uv python install 3.12`\n`uv sync --locked`",
-    "time zone": "`uv sync --locked` installs the time-zone data.",
-    "sqlite": "Use the Python that uv installs: `uv python install 3.12`",
+    "python": "John AI needs Python 3.12. Run `{installer}` again: it finds or installs it.",
+    "time zone": "Run `{installer}` again: it reinstalls the time-zone data.",
+    "sqlite": "Install a newer Python 3.12 (this one's SQLite is too old), then run `{installer}` "
+    "again.",
     "data dir": "Set PA_DATA_DIR in your settings file to a folder outside the repository.",
     "secret store": (
         "Sign in as a normal Windows user. The Credential Manager must store and read back a "
@@ -534,7 +603,11 @@ def attach_fixes(checks: list[Check], settings: Settings) -> list[Check]:
             and template is not None
             and check.fix is None
         ):
-            fix = template.format(model=settings.agent_model, others=_stop_lines(check.detail))
+            fix = template.format(
+                model=settings.agent_model,
+                others=_stop_lines(check.detail),
+                installer=install_command(windows=sys.platform == "win32"),
+            )
             check = Check(check.name, check.status, check.detail, fix)
         out.append(check)
     return out

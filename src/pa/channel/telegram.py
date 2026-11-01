@@ -136,6 +136,7 @@ from pa.db.store import Store, open_store
 from pa.memory.conversation import ConversationLog
 from pa.memory.feedback import FeedbackService
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.install import owner_command
 from pa.ops.live_probes import ensure_outside_repository
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.web.commands import SitesService
@@ -1790,7 +1791,7 @@ def build_telegram_channel(
     if connection is None or connection.state is not ConnectionState.ACTIVE:
         raise PaError(
             ErrorCategory.PERMISSION_DENIED,
-            "the Telegram connection is missing or not active; run pa telegram pair",
+            "the Telegram connection is missing or not active; run john telegram pair",
         )
     config = OwnerChannelConfig(
         owner_id=owner,
@@ -1962,7 +1963,8 @@ def _client_from_keyring(
     token = env.secret_store().get(TOKEN_KEY)
     if not token:
         raise PaError(
-            ErrorCategory.PERMISSION_DENIED, "no bot token is stored; run pa telegram import-token"
+            ErrorCategory.PERMISSION_DENIED,
+            "no bot token is stored; run john telegram import-token",
         )
     return TelegramClient(token, transport=env.transport, owner_chat_id=owner_chat_id)
 
@@ -2019,7 +2021,7 @@ def pair_owner(
     clock: Clock,
     on_wait: Callable[[int], None] | None = None,
     on_outcome: Callable[[PairOutcome], None] | None = None,
-    retry_command: str = "pa telegram pair",
+    retry_command: str = owner_command("telegram", "pair"),
 ) -> tuple[int, int]:
     """Long-poll until the right `/pair` (or `/start`) arrives, the code expires or its attempts
     are used. Updates seen meanwhile are confirmed, so old chat history is never replayed as
@@ -2103,8 +2105,8 @@ def _resolve_db_and_owner(
         )
         raise PaError(
             ErrorCategory.INVALID_INPUT,
-            f"no database at {db} (mode: {mode}); nothing was created. Run uv run pa onboard, "
-            f"or uv run pa setup --owner {owner_text}{hint}",
+            f"no database at {db} (mode: {mode}); nothing was created. Run john onboard, "
+            f"or john setup --owner {owner_text}{hint}",
         )
     return db, OwnerId(owner_text)
 
@@ -2149,7 +2151,7 @@ def _run(args: argparse.Namespace, emit: Callable[[str], None], env: TelegramEnv
     secrets_store = env.secret_store()
     binding = load_binding(secrets_store)
     if binding is None:
-        raise PaError(ErrorCategory.PERMISSION_DENIED, "not paired; run pa telegram pair")
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "not paired; run john telegram pair")
     db, owner = _resolve_db_and_owner(args, env)
     client = _client_from_keyring(env, owner_chat_id=binding.chat_id)
     if client.bot_id != binding.bot_id:
@@ -2206,7 +2208,7 @@ def _status(args: argparse.Namespace, emit: Callable[[str], None], env: Telegram
     emit(f"offset: {files.read_offset()}")
     earlier = env.earlier_next() if env.earlier_next is not None else None
     missing = next((p for p in pieces if not p.ok and p.next_action), None)
-    emit(f"next: {earlier or (missing.next_action if missing else 'uv run pa run')}")
+    emit(f"next: {earlier or (missing.next_action if missing else owner_command('run'))}")
     return 0
 
 
@@ -2235,8 +2237,8 @@ def _paired_bot_id(env: TelegramEnvironment) -> int | None:
 
 # --- what is set up, and what to do next (shared by `pa telegram status` and `pa onboard`) -----
 
-ONBOARD_TELEGRAM = "uv run pa onboard telegram"
-ONBOARD_INSTANCE = "uv run pa onboard instance"
+ONBOARD_TELEGRAM = owner_command("onboard", "telegram")
+ONBOARD_INSTANCE = owner_command("onboard", "instance")
 SETUP_TEMPLATE = "setup_check"
 SETUP_TEXT = "Setup complete; try /status"
 DB_FILE_NAME = "pa.db"
@@ -2409,7 +2411,7 @@ def _probe_webhook(
     if not token or token_bot_id is None:
         return TelegramPiece("webhook", False, "not checked (no usable token)")
     if lock_is_held(db):
-        return TelegramPiece("webhook", True, "not checked while pa run is polling")
+        return TelegramPiece("webhook", True, "not checked while john run is polling")
     client = TelegramClient(token, transport=env.transport)
     try:
         client.get_updates(None, 0)  # no offset: nothing is confirmed, nothing is lost

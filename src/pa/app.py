@@ -88,6 +88,7 @@ from pa.ops.doctor import (
     check_ollama_host,
 )
 from pa.ops.fixture import fixture_replay_lock
+from pa.ops.install import owner_command
 from pa.ops.logging import configure_logging
 from pa.ops.onboard import (
     add_onboard_subcommand,
@@ -221,7 +222,7 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     doctor.add_argument(
         "--fix",
         action="store_true",
-        help="rebuild a drifted full-text index (refused while pa run is active)",
+        help="rebuild a drifted full-text index (refused while john run is active)",
     )
 
     probe = commands.add_parser("probe", help="measure the runtime or the local model")
@@ -321,7 +322,7 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     sync = commands.add_parser(
         "sync",
         help="run one sync pass for a connection in the foreground",
-        description="Refused while `pa run` is running; it syncs on its own.",
+        description="Refused while `john run` is running; it syncs on its own.",
     )
     sync.add_argument("--now", action="store_true", required=True, help="run the pass now")
     sync.add_argument("connection", help="connection ID")
@@ -837,11 +838,11 @@ def _runtime_parts(
     return parts, close
 
 
-def _run_runtime(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
+def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
     _load_runtime()
     owner = args.owner or settings.run_owner
     if not owner:
-        print(f"{prog} run: set PA_RUN_OWNER or pass --owner")
+        print(f"{owner_command('run')}: set PA_RUN_OWNER or pass --owner")
         return 1
     try:
         parts, close = _runtime_parts(settings, OwnerId(owner))
@@ -854,7 +855,7 @@ def _run_runtime(args: argparse.Namespace, settings: Settings, prog: str = "pa")
         restore = install_stop_signals(supervisor)
         logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
         try:
-            print(f"{prog} run started; Ctrl-C or SIGTERM stops it")
+            print(f"{owner_command('run')} started; Ctrl-C or SIGTERM stops it")
             await supervisor.run()
         finally:
             restore()
@@ -868,15 +869,15 @@ def _run_runtime(args: argparse.Namespace, settings: Settings, prog: str = "pa")
         return 1
     except KeyboardInterrupt:
         pass  # Ctrl-C cancelled the main task after the supervisor drained and released the lock
-    print(f"{prog} run stopped")
+    print(f"{owner_command('run')} stopped")
     return 0
 
 
-def _run_sync_now(args: argparse.Namespace, settings: Settings, prog: str = "pa") -> int:
+def _run_sync_now(args: argparse.Namespace, settings: Settings) -> int:
     _load_runtime()
     owner = args.owner or settings.run_owner
     if not owner:
-        print(f"{prog} sync: set PA_RUN_OWNER or pass --owner")
+        print(f"{owner_command('sync')}: set PA_RUN_OWNER or pass --owner")
         return 1
     # Checked before the secret store and adapters are built, so a running `pa run` gets this
     # answer on every platform; `sync_now` checks again under the lock.
@@ -950,7 +951,7 @@ def main(
     if args.command == "workflow":
         return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
-        return run_owner_cli(args, print, prog=prog)
+        return run_owner_cli(args, print)
     if args.command == "fixture":
         if args.fixture_command == "d5":
             from pa.ops.d5_fixture import run_d5_demo
@@ -1043,9 +1044,9 @@ def main(
     if args.command in ("setup", "connect"):
         return run_onboarding_command(args, settings, print)
     if args.command == "run":
-        return _run_runtime(args, settings, prog)
+        return _run_runtime(args, settings)
     if args.command == "sync":
-        return _run_sync_now(args, settings, prog)
+        return _run_sync_now(args, settings)
     if args.command == "telegram":
         return run_telegram_command(
             args,
