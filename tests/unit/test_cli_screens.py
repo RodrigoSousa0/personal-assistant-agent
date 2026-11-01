@@ -475,6 +475,7 @@ Teach and control
   /pause <source>        Stop reading a source, for example gmail
   /resume <source>       Start reading it again
   /skills                Skills John AI can use; turn one on or off
+  /sites                 Web sites John AI may read: list, add, remove
   /new                   Start a new conversation
   /forget chat           Erase our conversation
 This session

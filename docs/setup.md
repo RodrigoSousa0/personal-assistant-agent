@@ -443,7 +443,7 @@ and `/snooze` in the John AI session.
 
 Other commands in the chat: `/done <task-id>` (finish an active task), `/snooze <task-id> <when>`
 (move its reminder), `/pause <connection-id>`,
-`/resume <connection-id>`, `/correct <text>`, `/skills`, `/approve ...` and `/deny ...`. An action that changes something outside the
+`/resume <connection-id>`, `/correct <text>`, `/skills`, `/sites`, `/approve ...` and `/deny ...`. An action that changes something outside the
 assistant (a calendar event added or moved) is only ever sent after you approve the exact action ID, payload hash
 and one-time code that the approval request shows. Saying "yes" never approves anything.
 
@@ -466,6 +466,37 @@ changes are allowed by Google too: run `uv run pa google consent` (section 5.1, 
 the calendar scope. Until then John AI answers a calendar request with that one instruction and
 prepares nothing. `john doctor` shows the state as "calendar changes", and `john status` shows a
 line while changes are off for a connected calendar.
+
+**Trusted web sites.** John AI reads no web page unless you registered the site. Registered
+sites are its default web source; an open web search happens only when you ask for one. You manage
+the list in the chat, in the John AI session or on the command line, and the rules are the same
+everywhere:
+
+| Where | Add | List | Remove |
+|---|---|---|---|
+| Telegram (your control chat) | `/sites add https://docs.example.org/guide` | `/sites` | `/sites remove docs.example.org` |
+| `john` session | `/sites add https://docs.example.org/guide` | `/sites` | `/sites remove docs.example.org` |
+| Shell | `john sites add https://docs.example.org/guide [--paths /api] [--every 12] [--allow-http]` | `john sites` (or `john sites list`) | `john sites remove docs.example.org` |
+
+A request never changes anything by itself. John AI replies with what it would register (the host,
+the path prefixes it may read under, the crawl limits: depth 2, 50 pages, 2 MB and 10 s per page,
+one request a second, `robots.txt` respected, read-only) and a one-use code that works for 10
+minutes. In the chat you send `/sites confirm ABCD-EFGH` from the same chat; in the session and in
+the shell John AI asks yes or no instead (`--yes` skips the question in a script). `--allow-http`
+and `--every` exist in the shell only. Only the paired
+owner in the private control chat can do this. A link in a forwarded or quoted message, a group, an
+email, a web page or a calendar title never proposes a site, and neither does John AI's own answer.
+You can also say "add docs.example.org as a trusted site": John AI finds the address in your
+words and replies with the same proposal, and you still send `/sites confirm`.
+
+An address must be `https` (plain `http` only with `--allow-http` on the command line), with no
+credentials, no IP address or `localhost`, and no port other than 443 (80 for http). A name written
+in another alphabet is shown with its `xn--` form so you can check it. At most 20 sites
+(`PA_WEB_MAX_SITES`). Each site is read again every 24 hours (`PA_WEB_REFRESH_HOURS`) by `john run`;
+`/sites refresh [host]` asks for a read within a few minutes. John AI answers from a site by quoting
+it and names it in the sources line (`reference:docs.example.org/guide`), apart from your own
+messages and calendar; a page cannot tell John AI to do anything. `/sites remove` erases the site's
+text. Pages that need JavaScript to show their text are not read yet.
 
 If the bot is down, the same views are available on the command line:
 

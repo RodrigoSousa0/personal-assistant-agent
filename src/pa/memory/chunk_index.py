@@ -1089,6 +1089,21 @@ def _kind_of(row: sqlite3.Row) -> str:
     return clean_field(row["provider"], cap=32) or "unknown"
 
 
+# A page of a trusted web site (D5.7) is served only while its site is registered and the page
+# lies under a prefix the owner registered: `source_ref` is `host/path[?query]`. A chunk a crash or
+# an older version left behind with no such site never answers, whatever the table holds. The
+# prefix test is `urls.path_in_prefixes` in SQL: `/` admits all, else the path is the prefix or
+# lies below it at a segment boundary.
+LIVE_REFERENCE_SITE = (
+    "(c.corpus<>'reference' OR EXISTS (SELECT 1 FROM web_sites s, json_each(s.prefixes_json) p "
+    "WHERE s.owner_id=c.owner_id AND substr(c.source_ref, 1, length(s.host)+1)=s.host||'/' "
+    "AND (p.value='/' OR "
+    "substr(substr(c.source_ref, length(s.host)+1) || '?', 1, "
+    "instr(substr(c.source_ref, length(s.host)+1) || '?', '?')-1)=p.value OR "
+    "substr(c.source_ref, length(s.host)+1, length(p.value)+1)=p.value||'/')))"
+)
+
+
 def _scope_sql(
     ctx: TrustedContext, query: ChunkQuery, *, pinned: Collection[str] = ()
 ) -> tuple[str, list[Any]]:
@@ -1151,6 +1166,7 @@ def _scope_sql(
         personal.append(f"c.connection_id IN ({_in(query.connection_ids)})")
         params.extend(query.connection_ids)
     clauses.append(f"(c.corpus<>'personal' OR ({' AND '.join(personal)}))")
+    clauses.append(LIVE_REFERENCE_SITE)
     return "WHERE " + " AND ".join(clauses), params
 
 

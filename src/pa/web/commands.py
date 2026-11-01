@@ -7,8 +7,10 @@ Every channel calls the same methods, so validation, replies and limits are iden
   one-use code. They change nothing.
 * `confirm(caller, code)` applies exactly what the proposal said, once, from the same chat.
 * `stats` lists sites (host and counts only).
-* `handle(caller, "add https://... /docs")` is the chat grammar over the four calls above
-  (`/sites`, `/sites add`, `/sites remove`, `/sites confirm`), returning a text reply.
+* `refresh(caller, host)` asks for a site to be read again soon. It changes no registration: it
+  only marks the site due, and the refresh task of `john run` does the reading.
+* `handle(caller, "add https://... /docs")` is the chat grammar over the calls above (`/sites`,
+  `/sites add`, `/sites remove`, `/sites confirm`, `/sites refresh`), returning a text reply.
 
 The command line uses the same calls: it shows the proposal, asks yes or no (or `--yes`), and
 then confirms with the code it just received. Nothing registers a site in one step.
@@ -18,9 +20,14 @@ Telegram ID in the private control chat, or the local OS session for the command
 opaque `chat_ref`. Neither comes from message text. This service does not decide whether a
 message is a command at all: forwarded, quoted, edited and replayed messages, groups, other
 accounts and anything inside an email, page or event title must never reach it, and the owner
-router is where that is enforced (D5.7 part 2 adds its tests). What it does enforce is that a
-confirmation code works only from the chat that received it, and that `--allow-http` exists
-only for the command line.
+router is where that is enforced (`tests/integration/test_sites_chat.py` has the tests). What it
+does enforce is that a confirmation code works only from the chat that received it, and that
+`--allow-http` exists only for the command line.
+
+One instance serves a whole process: the Telegram loop, the plain-language `add_site` action and
+the John AI session share it, because the pending codes live in it. Those callers run on
+different threads (the poller, the supervisor's worker threads), so every method that touches the
+confirmation book holds one lock; nothing inside it waits on the network or a model.
 
 Replies hold hosts and counts only, never page text. Refusals use fixed messages that do not
 echo the owner's input.
@@ -28,9 +35,10 @@ echo the owner's input.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 from pa.core.canonical import payload_hash
@@ -43,14 +51,21 @@ from pa.web.reference import ReferenceLimits
 from pa.web.registry import MAX_REFRESH_HOURS, SiteRegistry, SiteStats
 from pa.web.urls import SiteTarget, parse_host_argument, parse_site_url
 
+# The notice template of a reply that carries a confirmation code. Migration 028 redacts such an
+# action's text on every outcome but "still waiting to be sent".
+SITES_PROPOSAL_TEMPLATE = "sites_proposal"
 MAX_ARGUMENT_TOKENS = 12
 MAX_ARGUMENT_CHARS = 4096
+# A site read less than this long ago is not queued again: `/sites refresh` is a request, and
+# repeating it must not turn into a crawl loop against someone else's server.
+MIN_MANUAL_REFRESH_GAP = timedelta(minutes=15)
 USAGE = (
     "Trusted sites\n"
     "/sites - list them\n"
     "/sites add <url> [path-prefix ...] - propose a site (needs a confirm code)\n"
     "/sites remove <host> - propose removing a site and erasing its pages\n"
-    "/sites confirm <code> - confirm the proposal that code belongs to"
+    "/sites confirm <code> - confirm the proposal that code belongs to\n"
+    "/sites refresh [host] - read a site again soon"
 )
 
 
@@ -97,6 +112,7 @@ class ReplyKind(StrEnum):
     PROPOSED = "proposed"
     REGISTERED = "registered"
     REMOVED = "removed"
+    QUEUED = "queued"
     REFUSED = "refused"
 
 
@@ -120,9 +136,13 @@ class SiteOutcome:
 
 @dataclass(frozen=True, slots=True)
 class SitesReply:
+    """`code` is the confirmation code of a proposal. `category` is the typed reason of a
+    refusal, so a channel that reports categories (the command line) says what the chat does."""
+
     kind: ReplyKind
     text: str
     code: str | None = None
+    category: ErrorCategory | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +192,7 @@ class SitesService:
         self._limits = limits or ReferenceLimits()
         self._crawl = crawl or CrawlLimits()
         self._book: ConfirmationBook[_Pending] = ConfirmationBook(clock, code_source=code_source)
+        self._lock = threading.RLock()
 
     # --- proposals ---
 
@@ -184,6 +205,17 @@ class SitesService:
         every_hours: int | None = None,
     ) -> SiteProposal:
         """Validate a site and hold it under a one-use code. Registers nothing."""
+        with self._lock:
+            return self._add(caller, url, paths=paths, every_hours=every_hours)
+
+    def _add(
+        self,
+        caller: SitesCaller,
+        url: str,
+        *,
+        paths: Sequence[str],
+        every_hours: int | None,
+    ) -> SiteProposal:
         target = parse_site_url(url, allow_http=caller.allow_http, paths=tuple(paths))
         hours = self._limits.default_refresh_hours if every_hours is None else every_hours
         if not 1 <= hours <= MAX_REFRESH_HOURS:
@@ -223,6 +255,10 @@ class SitesService:
 
     def remove(self, caller: SitesCaller, host_text: str) -> SiteProposal:
         """Propose removing a site and erasing everything fetched from it. Removes nothing."""
+        with self._lock:
+            return self._remove(caller, host_text)
+
+    def _remove(self, caller: SitesCaller, host_text: str) -> SiteProposal:
         host = parse_host_argument(host_text)
         stats = next((s for s in self._registry.stats(caller.ctx) if s.site.host == host), None)
         if stats is None:
@@ -241,9 +277,12 @@ class SitesService:
 
     def confirm(self, caller: SitesCaller, code: str) -> SiteOutcome:
         """Apply the proposal this code was issued for, from the chat that received it."""
-        redeemed = self._book.redeem(caller.binding, code)
-        pending = redeemed.payload
-        if pending.digest() != redeemed.digest:  # the held proposal is not what was issued
+        with self._lock:
+            redeemed = self._book.redeem(caller.binding, code)
+            return self._apply(caller, redeemed.payload, redeemed.digest)
+
+    def _apply(self, caller: SitesCaller, pending: _Pending, issued_digest: str) -> SiteOutcome:
+        if pending.digest() != issued_digest:  # the held proposal is not what was issued
             raise PaError(ErrorCategory.STALE_REVISION, "That proposal changed. Ask again.")
         if pending.action is SiteAction.ADD and pending.target is not None:
             self._check_cap(caller)
@@ -279,6 +318,33 @@ class SitesService:
                 "Remove one first.",
             )
 
+    # --- refresh ---
+
+    def refresh(self, caller: SitesCaller, host_text: str | None = None) -> str:
+        """Mark one site (or every site) due, so the refresh task of `john run` reads it again
+        within a few minutes. The registration is untouched. Returns the owner's reply."""
+        host = None if host_text is None else parse_host_argument(host_text)
+        if host is None and self._registry.count(caller.ctx) == 0:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                "No trusted sites are registered, so there is nothing to refresh.",
+            )
+        if host is not None and self._registry.get(caller.ctx, host) is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "No registered site matches that host.")
+        asked = self._registry.request_refresh(
+            caller.ctx, host, now=self._clock.now(), min_gap=MIN_MANUAL_REFRESH_GAP
+        )
+        if asked.queued:
+            noun = "site" if asked.queued == 1 else "sites"
+            return (
+                f"John AI will read {asked.queued} trusted {noun} again within a few minutes "
+                "while it is running."
+            )
+        if asked.waiting:
+            return "That is already waiting for its next read."
+        minutes = int(MIN_MANUAL_REFRESH_GAP.total_seconds() // 60)
+        return f"Read in the last {minutes} minutes already. Ask again a little later."
+
     # --- listing ---
 
     def stats(self, caller: SitesCaller) -> tuple[SiteStats, ...]:
@@ -309,7 +375,7 @@ class SitesService:
         try:
             return self._handle(caller, argument)
         except PaError as error:
-            return SitesReply(ReplyKind.REFUSED, error.failure.message)
+            return SitesReply(ReplyKind.REFUSED, error.failure.message, category=error.category)
 
     def _handle(self, caller: SitesCaller, argument: str) -> SitesReply:
         if len(argument) > MAX_ARGUMENT_CHARS:
@@ -337,4 +403,6 @@ class SitesService:
             outcome = self.confirm(caller, "".join(rest))
             kind = ReplyKind.REGISTERED if outcome.action is SiteAction.ADD else ReplyKind.REMOVED
             return SitesReply(kind, outcome.text)
+        if verb == "refresh" and len(rest) <= 1:
+            return SitesReply(ReplyKind.QUEUED, self.refresh(caller, rest[0] if rest else None))
         return SitesReply(ReplyKind.HELP, USAGE)

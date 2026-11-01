@@ -20,7 +20,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +90,8 @@ def history_allowed(line: str) -> bool:
         voice.spec_for(ALIASES.get(word, word)) is not None
         and word not in _NO_HISTORY
         and _CODE.search(stripped) is None
+        # A confirmation code is shown as ABCD-EFGH, which the pairing-code pattern misses.
+        and not (word == "sites" and " confirm" in stripped.lower())
     )
 
 
@@ -329,6 +331,8 @@ class Session:
                 self._pause_resume(name, argument)
             case "skills":
                 self._simple("skills", f"/skills {argument}".strip(), argument)
+            case "sites":
+                self._sites(argument)
             case "new":
                 self._send("new", "/new", "")
             case "forget":
@@ -385,6 +389,48 @@ class Session:
             ui.note(Marker.SKIPPED, "Nothing was erased.")
             return
         self._send("forget", "/forget chat confirm", "")
+
+    def _sites(self, argument: str) -> None:
+        """`/sites ...`. Listing, confirming and refreshing are sent as typed. `add` and `remove`
+        show the proposal, then ask yes or no and send the confirmation themselves (the chat shows
+        the code instead); the code never has to be typed here, so it never reaches the history."""
+        ui = self._ui
+        words = argument.lower().split()
+        line = f"/sites {argument}".strip()
+        result = self._s.channel.run(line)
+        self._draw_sites(result)
+        self._cache.at = -1.0
+        if result.refused:
+            self.failed = True
+            return
+        if not words or words[0] not in {"add", "remove"}:
+            return
+        if result.confirm_code is None:  # the line was incomplete: the guidance was the answer
+            return
+        if not (self._assume_yes or self._interactive or self._ui.in_session):
+            # A verb run without a terminal is not answered by guessing (spec 5.2).
+            self.failed = True
+            screens.draw_not_a_terminal(ui)
+            return
+        question = "Add this site?" if words[0] == "add" else "Remove it and erase its pages?"
+        if not self._confirm(question, default=False):
+            ui.note(Marker.SKIPPED, "Nothing was changed.")
+            return
+        confirmed = self._s.channel.run(f"/sites confirm {result.confirm_code}")
+        self._draw_sites(confirmed)
+        self.failed = self.failed or confirmed.refused
+        self._cache.at = -1.0
+
+    def _draw_sites(self, result: LocalResult) -> None:
+        """A `/sites` reply: the first line as the verdict, the others (the proposal's details,
+        the list's rows) one per line under it, so a list does not run into one paragraph."""
+        reply = voice.reword_reply("sites", result.text, category=result.category)
+        head, *rest = reply.text.split("\n")
+        screens.draw_reply(self._ui, replace(reply, text=head, fix=None if rest else reply.fix))
+        for line in rest:
+            self._ui.line(line, indent=2)
+        if rest and reply.fix:
+            self._ui.fix(self._ui.fix_copy(reply.fix), indent=2)
 
     # --- reads --------------------------------------------------------------------------------
 

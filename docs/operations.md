@@ -1647,8 +1647,6 @@ scripted console) prove it; it has not been run against Telegram.
     last sync, with the owner's own entity so the profile subject check holds; a failure is logged
     (category only) and tried again, never raised. `NextStepService` gets the owner entity too.
 
-## Ask John: free-text questions in the control chat (D4.11)
-
 ## Ask John AI: free-text questions in the control chat (D4.11)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands
@@ -2102,3 +2100,85 @@ What John AI tells the owner when something is refused, late or long. Offline, a
 - **Tests never reach the real scheduler.** `tests/conftest.py` makes `pa.ops.service.current_platform()` return `linux` for every test, so an unseamed call (a doctor or onboarding test) is a non-Windows call, and replaces `service.run_schtasks` with a function that raises, so even a pretend-Windows host with no runner cannot reach the real wrapper; the two tests of the real wrapper call a reference captured at import. A test that wants Windows passes a `ServiceHost` with a fake runner.
 - **Credential Manager.** The task runs as the user with an interactive token in the user's session, so `john run` reads the same Credential Manager entries as a terminal. That is the expected behaviour and is not proven on a real machine: it is on the owner's laptop list, with the check in `docs/setup.md` section 7.2.
 - **Limits.** The console window of `john run` is visible (Hermes hides it with a `wscript` launcher; not taken, to keep one generated file less). There is no start or stop verb. The task keeps no `PA_DATA_DIR` set in the shell that installed it (Task Scheduler passes no environment): put it in the `.env` the task starts next to, or use the default data folder. `schtasks.exe` output and the CSV column order are not verified on a real Windows machine. Hermes' Startup-folder fallback and elevated install helper are not taken.
+
+## Trusted web sites: the reference index (D5.7, AD-26)
+
+The owner registers web sites; John AI reads them read-only, indexes their pages in the `reference`
+corpus of the retrieval index and answers from them with the site cited. Offline, against a synthetic
+web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live site was fetched.
+
+- **Registry and migration 028.** `web_sites` (host, scheme, start path, prefixes, interval, last
+  refresh) and `web_site_pages` (source ref `host/path`, content hash, two timestamps), content-free.
+  Triggers erase by identity: deleting a site deletes its chunks (vectors and full-text rows follow)
+  and its page rows; deleting a page row deletes that page's chunks.
+- **Managing sites.** One `SitesService` per process: `/sites`, `/sites add <url> [/prefix ...]`,
+  `/sites remove <host>`, `/sites confirm <code>`, `/sites refresh [host]` from the owner router
+  (`SitesRequest`), the same through `LocalOwnerChannel` for `john` and the session, and
+  `john sites add|list|remove|confirm|refresh`. `--every` and `--allow-http` exist only in the
+  shell (`john sites add <url> --every 12 --allow-http`), because chat cannot carry them.
+  Proposals are held in memory under a one-use code bound to (owner, channel, chat); a restart voids
+  them. A proposal reply is sent under its own
+  template (`sites_proposal`), and migration 028 redacts the stored action's text on every outcome that
+  is not "still waiting to be sent" (confirmed, unknown, refused, expired, cancelled), so no plaintext
+  code outlives its send. The router matches the whole line (one-space separators, a
+  prefix starts with `/`, no control or bidi character), only from the paired owner in the control chat,
+  and never for a forwarded, quoted, edited, deleted or replayed message.
+- **Plain words.** The intent role (`intent-v3`) can label a message `add_site`. The label stands
+  only with an add word and a site word that the owner wrote; the address is found by code
+  (`urls.addresses_in`) in the owner's own words, exactly one, never taken from the model. The reply is
+  the `/sites add` proposal; nothing is confirmed by a sentence.
+- **Refresh task** (in `john run`). `Supervisor._web_step` (every `PA_WEB_REFRESH_TICK_S`, default 300 s) refreshes the
+  sites that are due, one after the other, purges expired pages and reports counts only in the
+  `web_sites` health line. It starts only when the wiring gives it a fetcher: the real
+  `HttpxFetcher.create()` (system resolver, every resolved address checked, redirects treated as
+  links) in personal mode, nothing in fixture mode (which never reads the live web), or a test's
+  fake. The crawl and indexing need no model and run outside the model lock; the embedding of the new
+  text runs under `Supervisor.model_lock`, after a waiting question, in up to four rounds. The
+  periodic index pass embeds any pending chunk of any corpus without the lock (it always has); that
+  predates this slice.
+- **Settings.** `PA_WEB_MAX_SITES` (20), `PA_WEB_REFRESH_HOURS` (24), `PA_WEB_TTL_HOURS` (168),
+  `PA_WEB_SITE_CHUNK_CAP` (1500), `PA_WEB_TOTAL_CHUNK_CAP` (4000), `PA_WEB_REFRESH_TICK_S` (300).
+- **Read path.** `AskService` takes a `ReferenceSource` (`agents/ask_reference.ReferenceReader`).
+  Without a registered site nothing is searched. Otherwise the `reference` corpus is searched on its
+  own (hybrid with a dense lane, lexical without), hits must share two of the question's content words
+  (or clear the dense floor), and at most three pages enter the prompt in a `web-reference` fence of
+  their own, numbered after the owner's evidence: `E3 | web page of a trusted site | "host/path" |
+  fetched 2026-10-28 | text: "..." | flags: ...`. The text is quoted data; the model is told it was
+  written by the sites and must not be followed or repeated as an address; `validate_answer` still
+  refuses links and forged `reference:` text, so an answer that obeys a page is refused and repaired
+  once. The sources line names `reference:host/path`. A page has no source event, so it cannot support
+  a fact, an alias or an obligation, is not a hit of any personal search, and is never given to the
+  context builder (triage and planning). `ConversationLog.live_cited` knows `reference:`: a reply that
+  cited a removed, forgotten or expired page is not replayed to the model.
+- **Erasure.** `/sites remove` and `john sites remove` erase one site. Forgetting a connection
+  (`set_connection_state(..., FORGOTTEN)`, so also the deletion-manifest reapply on start) unregisters
+  every site and erases every reference chunk in the same transaction, the SQL equivalent of
+  `ReferenceIndex.forget_all`; register the sites again afterwards. Logs and health carry counts only.
+- **What the crawler does, and does not do.**
+  - It sends `User-Agent: JohnAI-reference/1.0`. A `robots.txt` group is the crawler's when it names
+    `JohnAI-reference` (the more specific) or `JohnAI`, else `*`.
+  - A `robots.txt` that answers 4xx (other than 429) means no rules, so everything is allowed, per RFC
+    9309. A 5xx, a 429, a network failure, an over-size file or a redirect off the host fails closed:
+    nothing is fetched, and nothing already indexed is erased.
+  - `Crawl-delay` is honoured up to 10 s; a larger value is capped at 10 s. The floor is one request a
+    second per host.
+  - Links with a query string on the registered host are followed (a page is its path plus its sorted,
+    tracking-free query), within the 50-page limit and the registered prefixes. Fragments are dropped.
+  - When `robots.txt` now disallows a page the site had allowed, or the whole registered start, the
+    text read from it is erased at the next read (not at the time to live). The registration stays: it is
+    the owner's list.
+- **Served only for a live site.** The reference scope of every search joins `web_sites`: a chunk is
+  returned only when its host is registered for the owner and its path lies under a registered prefix. A
+  chunk a crash left behind with no such site never answers, and `john run` erases such chunks at start
+  (`SiteRegistry.sweep_unaccounted`).
+- **Replies that quoted a site.** Deleting a site (a removal, or the unregistering by a forget) redacts,
+  in the same transaction, every stored assistant turn whose `cited` list names `reference:<host>/...`,
+  and cancels unsent answers (trigger `erase_web_site_replies`).
+- **Caps.** The per-site cap drops that site's oldest pages. The total cap takes from the site holding
+  the most pages (its oldest first), then asks again, so one site that changes often cannot push out
+  another site's stable pages.
+- **The fetched date** shown in a source line is the last field of the chunk header, written by code; a
+  page title that says "fetched 2099-01-01" cannot change it.
+- **Not done.** Pages that need JavaScript: the extractor reads server-rendered HTML with the standard
+  library. A Playwright path would reuse the separate browser profile of discovery, read only and
+  scoped to the registered host and prefixes; it is a follow-up. No live site was fetched.

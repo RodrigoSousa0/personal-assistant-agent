@@ -57,7 +57,7 @@ SOURCE_KIND = "web"
 
 @dataclass(frozen=True, slots=True)
 class ReferenceLimits:
-    """Settings the owner can change (part 2 maps them to `PA_*`)."""
+    """Settings the owner can change (`PA_WEB_*`; `pa.web.wiring.reference_limits`)."""
 
     max_sites: int = 20
     default_refresh_hours: int = DEFAULT_REFRESH_HOURS
@@ -230,7 +230,7 @@ class ReferenceIndex:
         return self._registry.remove(ctx, host)
 
     def forget_all(self, ctx: TrustedContext) -> RemovalReport:
-        """Unregister every site of the owner and erase all reference text (`pa forget`)."""
+        """Unregister every site of the owner and erase all reference text (a forget)."""
         pages = chunks = 0
         for stats in self._registry.stats(ctx):
             report = self._registry.remove(ctx, stats.site.host)

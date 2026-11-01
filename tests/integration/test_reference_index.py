@@ -3,10 +3,10 @@
 Covers acceptance 1, 2 and 3 (fetch, scope, refresh and change detection), 5 (injection changes
 nothing), 6 (remove-site erases everything), 8 and 9 at the service level (the confirm-code flow,
 who may propose), and 10 (validation and the site cap). The read-path items (4 and 7), the
-`/sites` wiring in the owner router, the `pa` and `john` verbs and the D4.12 intent are part 2.
+`/sites` wiring in the owner router, the `pa` and `john` verbs and the D4.12 intent are part 2
+(`tests/integration/test_sites_wiring.py` and its neighbours).
 
-The `web_sites` tables come from a *draft* of migration 027 (`tests/integration/sql/`), applied to
-the test database here; drop `apply_draft_migration` when the real migration lands.
+The `web_sites` tables come from migration 028, which `open_store` applies.
 
 Pages are served by `FakeWeb`: no socket is opened. Every host and page is synthetic."""
 
@@ -42,24 +42,12 @@ OWNER = OwnerId("synthetic_owner")
 OTHER = OwnerId("synthetic_other")
 HOST = "docs.example.org"
 BASE = f"https://{HOST}"
-DRAFT = Path(__file__).parent / "sql" / "027_web_sites.sql"
 
 
 def ctx(
     owner: OwnerId = OWNER, channel: TrustedChannel = TrustedChannel.OWNER_CHAT
 ) -> TrustedContext:
     return issue_trusted_context(owner, channel, RuntimeMode.FIXTURE)
-
-
-def apply_draft_migration(store: Store) -> None:
-    """Apply the draft of migration 027 (statement by statement, like the migration runner)."""
-    pending = ""
-    with store.writer.transaction() as conn:
-        for line in DRAFT.read_text(encoding="utf-8").splitlines(keepends=True):
-            pending += line
-            if sqlite3.complete_statement(pending):
-                conn.execute(pending)
-                pending = ""
 
 
 @dataclass
@@ -125,7 +113,6 @@ class World:
 
 def build(tmp_path: Path, *, limits: ReferenceLimits | None = None) -> World:
     store = open_store(tmp_path / "reference.db")
-    apply_draft_migration(store)
     with store.writer.transaction() as conn:
         for owner in (OWNER, OTHER):
             conn.execute(
@@ -970,3 +957,108 @@ async def test_chunks_written_by_a_refresh_that_lost_a_race_with_re_registration
     assert caught.value.category is ErrorCategory.STALE_REVISION
     assert w.reference_chunks() == []  # the new registration never approved this crawl's output
     assert w.count("chunk_vectors") == 0
+
+
+# --- fix round: a site that opts out takes its pages back now, not at the time to live ------------
+
+
+async def test_a_robots_opt_out_of_one_page_erases_that_pages_chunks_now(w: World) -> None:
+    serve_docs(w.web)
+    w.register()
+    await w.refresh()
+    assert w.count("retrieval_chunks", "corpus='reference' AND source_ref=?", f"{HOST}/docs/tea")
+
+    w.web.pages[f"{BASE}/robots.txt"] = Reply(
+        content_type="text/plain", body=b"User-agent: JohnAI-reference\nDisallow: /docs/tea\n"
+    )
+    w.clock.advance(timedelta(hours=25))
+    await w.refresh()
+
+    assert not w.count(
+        "retrieval_chunks", "corpus='reference' AND source_ref=?", f"{HOST}/docs/tea"
+    )
+    assert not w.count("web_site_pages", "ref=?", f"{HOST}/docs/tea")
+    assert w.count("retrieval_chunks", "corpus='reference' AND source_ref=?", f"{HOST}/docs/coffee")
+    assert all(h.source_ref != f"{HOST}/docs/tea" for h in w.search("green tea steeps").hits)
+
+
+async def test_a_robots_opt_out_of_the_start_erases_the_whole_site_text_but_keeps_the_site(
+    w: World,
+) -> None:
+    serve_docs(w.web)
+    w.register()
+    await w.refresh()
+    assert w.count("retrieval_chunks", "corpus='reference'") == 3
+
+    w.web.pages[f"{BASE}/robots.txt"] = Reply(
+        content_type="text/plain", body=b"User-agent: *\nDisallow: /\n"
+    )
+    w.clock.advance(timedelta(hours=25))
+    report = await w.refresh()
+
+    assert w.count("retrieval_chunks", "corpus='reference'") == 0
+    assert w.count("web_site_pages") == 0 and w.count("chunk_vectors") == 0
+    assert report.status is RefreshStatus.FAILED and report.removed == 3
+    assert [s.site.host for s in w.registry.stats(ctx())] == [HOST]  # the owner's list is theirs
+
+
+async def test_an_unreachable_robots_file_keeps_what_was_read(w: World) -> None:
+    serve_docs(w.web)
+    w.register()
+    await w.refresh()
+
+    w.web.pages[f"{BASE}/robots.txt"] = Reply(status=503, content_type="text/plain")
+    w.clock.advance(timedelta(hours=25))
+    await w.refresh()
+
+    assert w.count("retrieval_chunks", "corpus='reference'") == 3
+
+
+async def test_the_total_cap_takes_from_the_biggest_site_not_the_oldest_pages(
+    tmp_path: Path,
+) -> None:
+    world = build(tmp_path, limits=ReferenceLimits(site_chunk_cap=100, total_chunk_cap=4))
+    try:
+        serve_docs(world.web)  # docs.example.org: three pages
+        world.web.pages["https://b.example.org/"] = page("B", "B site text one.", "/two")
+        world.web.pages["https://b.example.org/two"] = page("B2", "B site text two.")
+        world.register("https://b.example.org/")
+        await world.refresh("b.example.org")  # B's two pages are the oldest in the index
+        world.clock.advance(timedelta(hours=2))
+        world.register()
+        report = await world.refresh()  # A's three pages are all new: five chunks, cap four
+
+        assert report.capped == 1
+        by_site = {s.site.host: s.pages for s in world.registry.stats(ctx())}
+        # The site with the most pages gave up its own oldest page; B's older, stable pages stay.
+        assert by_site == {"b.example.org": 2, HOST: 2}
+        assert len(world.reference_chunks()) == 4
+    finally:
+        world.store.close()
+
+
+async def test_a_site_that_changes_every_visit_cannot_push_out_another_sites_pages(
+    tmp_path: Path,
+) -> None:
+    world = build(tmp_path, limits=ReferenceLimits(site_chunk_cap=100, total_chunk_cap=4))
+    try:
+        serve_docs(world.web)
+        world.web.pages["https://b.example.org/"] = page("B", "B site text one.", "/two")
+        world.web.pages["https://b.example.org/two"] = page("B2", "B site text two.")
+        world.register("https://b.example.org/")
+        world.register()
+        await world.refresh("b.example.org")
+        for round_ in range(4):
+            world.clock.advance(timedelta(hours=25))
+            world.web.pages[f"{BASE}/docs"] = page(
+                "Guide", f"Changed start {round_}.", "/docs/tea", "/docs/coffee"
+            )
+            world.web.pages[f"{BASE}/docs/tea"] = page("Tea", f"Changed tea text {round_}.")
+            world.web.pages[f"{BASE}/docs/coffee"] = page("Coffee", f"Changed coffee {round_}.")
+            await world.refresh()
+
+        by_site = {s.site.host: s.pages for s in world.registry.stats(ctx())}
+        assert by_site["b.example.org"] == 2  # never evicted by the other site's churn
+        assert len(world.reference_chunks()) <= 4
+    finally:
+        world.store.close()

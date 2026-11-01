@@ -324,17 +324,21 @@ class _Run:
         start = PageUrl(scope.scheme, scope.host, scope.start_path, "")
         if not await self.load_robots():
             return self.result([], set())
+        known = set(known_refs)
         if not self.robots_allows(start):
             self.stopped = StopReason.ROBOTS_DISALLOWS_START
-            return self.result([], set())
+            # The site now opts out of the whole registered start: what was read from it before is
+            # no longer ours to keep, so every page it is known by goes now, not at the time to
+            # live. (An unreachable robots.txt is different: that keeps what is indexed.)
+            return self.result([], {start.ref, *(r for r in known if self._known_in_scope(r))})
 
         queue: deque[tuple[PageUrl, int]] = deque([(start, 0)])
         seen: set[str] = {start.ref}
-        for ref in sorted(known_refs):
-            known = canonical_page_url(f"{scope.scheme}://{ref}")
-            if known is not None and self.in_scope(known) and known.ref not in seen:
-                seen.add(known.ref)
-                queue.append((known, 0))
+        for ref in sorted(known):
+            known_page = canonical_page_url(f"{scope.scheme}://{ref}")
+            if known_page is not None and self.in_scope(known_page) and known_page.ref not in seen:
+                seen.add(known_page.ref)
+                queue.append((known_page, 0))
         pages: list[FetchedPage] = []
         removed: set[str] = set()
         hashes: set[str] = set()
@@ -355,6 +359,8 @@ class _Run:
                 break
             if isinstance(outcome, Skip):
                 self.skip(outcome)
+                if outcome is Skip.ROBOTS and page_url.ref in known:
+                    removed.add(page_url.ref)  # robots.txt now disallows a page we had read
                 if first:
                     self.stopped = StopReason.START_FAILED
                     break
@@ -391,6 +397,10 @@ class _Run:
                 self.stopped = StopReason.TOO_MANY_ERRORS
                 break
         return self.result(pages, removed)
+
+    def _known_in_scope(self, ref: str) -> bool:
+        page = canonical_page_url(f"{self.scope.scheme}://{ref}")
+        return page is not None and self.in_scope(page)
 
     def enqueue(
         self,

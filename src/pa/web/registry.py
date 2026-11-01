@@ -1,7 +1,6 @@
 """The owner's registered web sites (D5.7, AD-26): the only list of hosts John may read.
 
-Storage is two tables from migration 027 (`web_sites`, `web_site_pages`; the draft is
-`tests/integration/sql/027_web_sites.sql` until the integration owner lands it). The registry never
+Storage is two tables from migration 028 (`web_sites`, `web_site_pages`). The registry never
 contacts a site and never reads page text; it records what the owner approved and what was last
 seen, and it erases by identity: a site's chunks and a page's chunks go in the same transaction as
 their row, with the SQL triggers of the migration as a backstop.
@@ -27,6 +26,7 @@ from pa.core.models import Record, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import from_text, opt_from_text, to_text
 from pa.db.store import Store
+from pa.memory.chunk_index import LIVE_REFERENCE_SITE
 from pa.web.crawl import CrawlScope
 from pa.web.urls import SiteTarget
 
@@ -84,6 +84,16 @@ class PageState(Record):
 class RemovalReport:
     pages: int
     chunks: int
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshRequest:
+    """What asking for a refresh did: sites newly marked due, sites that already waited for their
+    next read, and sites read too recently to queue again."""
+
+    queued: int
+    waiting: int
+    recent: int
 
 
 def _site(row: sqlite3.Row) -> SiteRecord:
@@ -191,6 +201,35 @@ class SiteRegistry:
                 ).fetchone()[0]
             )
 
+    def request_refresh(
+        self, ctx: TrustedContext, host: str | None, *, now: datetime, min_gap: timedelta
+    ) -> RefreshRequest:
+        """Mark `host` (or every site) due for the next pass of the refresh task.
+
+        A site that never refreshed is due already. One read less than `min_gap` ago is left as
+        it is. The marker is the site's own refresh time, cleared: it needs no table, survives a
+        restart and works from a process that is not the one running the refresh."""
+        queued = waiting = recent = 0
+        with self._store.writer.transaction() as conn:
+            rows = conn.execute(
+                "SELECT host, last_refresh_at FROM web_sites "
+                "WHERE owner_id=? AND (? IS NULL OR host=?)",
+                (ctx.owner_id, host, host),
+            ).fetchall()
+            for row in rows:
+                if row["last_refresh_at"] is None:
+                    waiting += 1
+                elif from_text(row["last_refresh_at"]) + min_gap > now:
+                    recent += 1
+                else:
+                    conn.execute(
+                        "UPDATE web_sites SET last_refresh_at=NULL, last_refresh_status=NULL "
+                        "WHERE owner_id=? AND host=?",
+                        (ctx.owner_id, row["host"]),
+                    )
+                    queued += 1
+        return RefreshRequest(queued=queued, waiting=waiting, recent=recent)
+
     def checkpoint(self) -> bool:
         """Copy the WAL into the database file so erased or replaced text is not left in it."""
         return self._store.writer.checkpoint()
@@ -274,8 +313,23 @@ class SiteRegistry:
             self._store.writer.checkpoint()
         return erased
 
+    def sweep_unaccounted(self, ctx: TrustedContext) -> int:
+        """Delete every reference chunk of the owner that no registered site accounts for (its host
+        is not registered, or the page lies outside every registered prefix): what a crash between
+        a site's removal and its erasure, or an older version, left behind. Search already never
+        serves such a chunk; this removes the text. Returns how many chunks went."""
+        with self._store.writer.transaction() as conn:
+            erased = conn.execute(
+                "DELETE FROM retrieval_chunks AS c WHERE c.owner_id=? AND c.corpus='reference' "  # noqa: S608 - a constant clause, bound values
+                f"AND NOT {LIVE_REFERENCE_SITE}",
+                (ctx.owner_id,),
+            ).rowcount
+        if erased:
+            self._store.writer.checkpoint()
+        return erased
+
     def erase_all_reference(self, ctx: TrustedContext) -> int:
-        """Delete every reference chunk of the owner, registered or not (`pa forget`)."""
+        """Delete every reference chunk of the owner, registered or not (a forget)."""
         with self._store.writer.transaction() as conn:
             erased = conn.execute(
                 "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='reference'",
@@ -362,8 +416,13 @@ class SiteRegistry:
     # --- caps ---
 
     def enforce_caps(self, ctx: TrustedContext, *, site_cap: int, total_cap: int, host: str) -> int:
-        """Drop the oldest pages (by last change) until `host` holds at most `site_cap` chunks and
-        all reference chunks at most `total_cap`. Returns how many pages were dropped."""
+        """Drop pages until `host` holds at most `site_cap` chunks and all reference chunks at most
+        `total_cap`. Returns how many pages were dropped.
+
+        Within one site the oldest page (by last change) goes first. Across sites, the total cap
+        takes from the site that holds the most pages, its oldest first, and asks again: a site
+        whose pages change often (a fresh `changed_at` on every page) cannot push another site's
+        stable pages out, because it is the one that gives them up."""
         dropped = 0
         with self._store.writer.transaction() as conn:
             dropped += self._trim(conn, ctx.owner_id, site_cap, host)
@@ -383,9 +442,19 @@ class SiteRegistry:
         ).fetchall()
         total = sum(row["n"] for row in rows)
         dropped = 0
+        # Each site's pages, oldest first. A single site's cap takes its own oldest; the total cap
+        # takes from whichever site holds the most pages (then the most chunks, then the name).
+        by_site: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
-            if total <= cap:
-                break
+            by_site.setdefault(row["host"], []).append(row)
+        while total > cap and by_site:
+            giver = max(
+                by_site,
+                key=lambda h: (len(by_site[h]), sum(r["n"] for r in by_site[h]), h),
+            )
+            row = by_site[giver].pop(0)
+            if not by_site[giver]:
+                del by_site[giver]
             conn.execute(
                 "DELETE FROM retrieval_chunks WHERE owner_id=? AND corpus='reference' "
                 "AND source_ref=?",

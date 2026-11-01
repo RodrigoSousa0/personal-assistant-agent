@@ -5,8 +5,8 @@ per-connection sync loops, the triage worker, the prepare task (the next step of
 obligation revision, with effects proposed for the owner's approval; `pa.ops.prepare`), the ask
 step (the owner's free-text questions, answered by the local model: D4.11), reminder delivery and
 approved-effect dispatch through the Outbox, the owner channel poller, scheduled backups and the
-receipt prune. It is the only process that writes
-while it runs.
+receipt prune, and the refresh of the owner's trusted web sites (D5.7). It is the only process
+that writes while it runs.
 
 **Start-up order** (`open_runtime_store`, then `Supervisor.run`):
 
@@ -105,6 +105,7 @@ from pa.db.windows import WindowRepository
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
+from pa.memory.chunks import Corpus
 from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange, Turn
 from pa.memory.dense import EmbedReport
 from pa.memory.memory_index import MemoryIndex
@@ -131,6 +132,9 @@ from pa.ops.run_status import STATUS_FILE_SUFFIX, read_run_status
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import CredentialMismatch, SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+from pa.web.commands import SitesService
+from pa.web.registry import RefreshStatus, SiteRegistry
+from pa.web.wiring import WebServices
 from pa.workflows.memory import ObservationCache, ObservationTtls, WorkflowMemory
 from pa.workflows.research import FlightResearch, ResearchServices
 from pa.workflows.store import WorkflowStore
@@ -185,6 +189,8 @@ RECONCILE_CAP_S = 3600.0
 INDEX_IDLE_S = 30.0  # the index pass when nothing was indexed or embedded the last time
 INDEX_BATCHES = 4  # chunking batches (up to MAX_INDEX_BATCH events each) in one pass
 INDEX_HEALTH = "index_missing_personal"
+WEB_HEALTH = "web_sites"
+WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model lock on its own
 TRIAGE_LEASE = timedelta(minutes=3)
 _WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is open at most this
 REMINDER_WORKER = "pa_run_reminders"
@@ -331,6 +337,14 @@ class RuntimeParts:
     # channel; None (or a factory that returns None) leaves questions unanswered, which is what
     # the tests that count every model call or message rely on.
     ask: Callable[[Store], AskDeps | None] | None = None
+    # The process's one trusted-sites service (D5.7): the plain-language `add_site` action gets it,
+    # and so must the owner channel the same wiring builds, because the pending confirmation codes
+    # live in it. None leaves that action off.
+    sites: Callable[[Store], SitesService] | None = None
+    # What the refresh task reads the owner's trusted sites with: the crawler over the real fetcher
+    # and the reference index. None (or a factory that returns None) leaves the task off, which is
+    # what fixture mode and the tests that must not fetch anything rely on.
+    web: Callable[[Store], WebServices | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -636,6 +650,8 @@ class Supervisor:
         # must not be late. Set in `_start` and after each admission.
         self._window_hold_until: datetime | None = None
         self._ask: AskDeps | None = None
+        self._sites: SitesService | None = None
+        self._web: WebServices | None = None
         self._nl: NlActions | None = None
         self._chat: ChatTools | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
@@ -720,6 +736,11 @@ class Supervisor:
         # backfilled as retractions without their effects (migration 019), and finds nothing to
         # do on every later start.
         retractions = reapply_retractions(store, self._ctx)
+        # Web text no registered site accounts for (a crash between a removal and its erasure) is
+        # never served; this erases it. One short transaction, nothing to do on a clean start.
+        stray = SiteRegistry(store).sweep_unaccounted(self._ctx)
+        if stray:
+            _LOG.info("web pages without a registered site erased: %d", stray)
         self.startup = StartupReport(
             connections_forgotten=reapplied.connections_forgotten,
             events_erased=reapplied.events_erased,
@@ -746,6 +767,10 @@ class Supervisor:
             self._bind_research(store)
         if self._parts.ask is not None:
             self._ask = self._parts.ask(store)
+        if self._parts.sites is not None:
+            self._sites = self._parts.sites(store)
+        if self._parts.web is not None:
+            self._web = self._parts.web(store)
         if self._parts.owner_channel is not None:
             try:
                 self._channel = self._parts.owner_channel(store)
@@ -817,6 +842,8 @@ class Supervisor:
                 self.health.note("prepare", "waiting for the owner channel")
             if self._ask is not None and self._channel is None:
                 self.health.note("ask", "waiting for the owner channel")
+            if self._web is not None:
+                tg.start_soon(self._forever, "web", self._web_step)
             tg.start_soon(self._forever, "backup", self._backup_step)
             tg.start_soon(self._forever, "heartbeat", self._heartbeat_step)
             self.started.set()
@@ -1529,6 +1556,7 @@ class Supervisor:
                 control_chat_id=adapter.chat_id,
                 owner_entity=entity if entity is not None else EntityId("no_owner_entity_yet"),
                 minimal=deps.minimal_replies,
+                sites=self._sites,
             )
         return self._nl
 
@@ -1612,6 +1640,68 @@ class Supervisor:
                 f"degraded until built: {report.pending} chunks lack vectors"
                 + (f" ({report.skipped} skipped)" if report.skipped else ""),
             )
+
+    # --- trusted web sites (D5.7) -------------------------------------------------------------
+
+    async def _web_step(self) -> float:
+        """Read the owner's trusted sites that are due, one after the other, and keep the reference
+        corpus in step with them.
+
+        What it may fetch is only the registered hosts under their registered prefixes (the
+        crawler's scope); nothing here names an address. The crawl and the indexing need no model,
+        so they run outside the model lock; the embedding of the new text is a GPU job and runs
+        under it, after the owner's waiting question (`_owner_first`), in bounded rounds that each
+        release the lock. A site that cannot be read is recorded as failed and tried again within
+        the hour by the registry's own rule; a typed failure for one site never stops the others.
+        Logs and health carry counts only."""
+        web = _need(self._web)
+        tick = float(self._settings.web_refresh_tick_s)
+        if self.store.recovery.is_recovering():
+            return tick  # like reminders and notices, held back during a recovery fence
+        blocking = self._parts.blocking
+        indexed = failed = 0
+        with self._work():
+            due = await blocking(lambda: web.registry.due(self._ctx, self._clock.now()))
+            for site in due:
+                if self._stopping:
+                    break
+                try:
+                    report = await web.reference.refresh_site(self._ctx, site.host)
+                except PaError as exc:
+                    # Removed or changed while it was read: the registry already erased what the
+                    # crawl wrote. The next tick sees the site as it is now.
+                    _LOG.info("web refresh set aside (%s)", exc.category.value)
+                    continue
+                indexed += report.indexed
+                failed += report.status is RefreshStatus.FAILED
+            purged = await blocking(
+                lambda: web.chunks.purge_expired(
+                    self._ctx, self._clock.now(), corpus=Corpus.REFERENCE
+                )
+            )
+        if indexed:
+            await self._embed_reference()
+        if failed:
+            self.health.note(WEB_HEALTH, f"{failed} trusted site(s) could not be read this time")
+        else:
+            self.health.ok(WEB_HEALTH)
+        if purged:
+            _LOG.info("expired web pages purged: %d", purged)
+        return tick
+
+    async def _embed_reference(self) -> None:
+        """Give the text a refresh wrote its vectors, under the model lock (one GPU job at a
+        time). Without a dense lane (the lexical profile) there is nothing to embed."""
+        dense = None if self._index is None else self._index.dense
+        if dense is None:
+            return
+        for _ in range(WEB_EMBED_ROUNDS):
+            await self._owner_first()
+            async with self.model_lock:
+                report = await self._parts.blocking(lambda: dense.embed_pending(self._ctx))
+            self._record_index_health(report)
+            if report.embedded == 0 or report.pending == 0:
+                return
 
     # --- delivery ---------------------------------------------------------------------------
 

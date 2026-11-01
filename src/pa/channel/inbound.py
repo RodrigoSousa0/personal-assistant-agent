@@ -81,6 +81,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
     OwnerQuestion,
     OwnerRouter,
+    SitesRequest,
     SkillsRequest,
     SourceContent,
     StoredSentMessages,
@@ -96,6 +97,8 @@ from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
 from pa.memory.owner_profile import OwnerProfile
 from pa.skills.chat import ChatSkillCommands, ChatSkills
+from pa.web.commands import SITES_PROPOSAL_TEMPLATE, ReplyKind, SitesCaller, SitesService
+from pa.web.registry import SiteRegistry
 
 RECEIPT_RETENTION = timedelta(days=30)
 REPLY_WINDOW = timedelta(minutes=1)
@@ -117,7 +120,8 @@ REFUSAL_TEXT: dict[ErrorCategory, str] = {
     ),
     ErrorCategory.INVALID_INPUT: (
         "I did not understand that. Commands: /status, /tasks, /why, /correct, /pause, /resume, "
-        "/accept, /dismiss, /done, /snooze, /deny, /approve, /skills, /new, /forget chat, /help."
+        "/accept, /dismiss, /done, /snooze, /deny, /approve, /skills, /sites, /new, "
+        "/forget chat, /help."
     ),
     ErrorCategory.PERMISSION_DENIED: (
         "That message cannot be used as a command. It may be a repeat, forwarded, quoted, "
@@ -162,7 +166,8 @@ HELP_TEXT = (
     'for example "What time is my meeting today?". Or try: /status (how things are), /tasks '
     "(open and proposed tasks), /why <id> (the evidence), /accept <id> or /dismiss <id> "
     "(proposed tasks), /done <id> (finish a task), /skills (what I can do for you in plain "
-    "words, and turn it on or off), /new (start a new conversation), "
+    "words, and turn it on or off), /sites (the web sites I may read: list, add a link, remove), "
+    "/new (start a new conversation), "
     "/snooze <id> <when> (move a task's reminder), /forget chat (erase our conversation), "
     "/help (this list). You can also just tell me: "
     '"remind me to call the dentist Friday at 10", "accept that task", "move my 3pm to 4pm".'
@@ -220,6 +225,7 @@ class OwnerChannelLoop:
         profile: OwnerProfile | None = None,
         typing: Callable[[], object] | None = None,
         ask_per_hour: int = DEFAULT_ASK_PER_HOUR,
+        sites: SitesService | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -248,6 +254,10 @@ class OwnerChannelLoop:
         self._window = window
         self._actions = ActionService(store)
         self._skill_commands = ChatSkillCommands(ChatSkills(store, clock))
+        # The pending confirmation codes live in the service, so `john run` passes the one instance
+        # that the plain-language `add_site` action uses too; a loop built without one (the
+        # standalone runner, a test) gets a service of its own.
+        self._sites = sites if sites is not None else SitesService(SiteRegistry(store), clock)
         self._outbox = Outbox(store)
         self._sent = StoredSentMessages(store, ctx.owner_id)
         self._recent: deque[datetime] = deque()
@@ -305,6 +315,8 @@ class OwnerChannelLoop:
             return self._conversation_request(routed, now)
         if isinstance(routed, SkillsRequest):
             return self._skills_request(routed, now)
+        if isinstance(routed, SitesRequest):
+            return self._sites_request(routed, now)
         try:
             result = self._handler.handle(self._ctx, routed, now)
         except PaError as exc:
@@ -357,6 +369,25 @@ class OwnerChannelLoop:
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
         return self._reply(request.message, reply, now, refused=False)
+
+    def _sites_request(self, request: SitesRequest, now: datetime) -> LoopResult:
+        """`/sites ...` from the owner's control chat. Who is asking comes from this loop's
+        trusted configuration (the owner, the owner-chat channel, the configured control chat),
+        never from the message; the service decides what the line means and what it may change."""
+        try:
+            caller = SitesCaller(self._ctx, self._config.control_chat_id)
+            reply = self._sites.handle(caller, request.argument)
+        except PaError as exc:
+            return self._reply(request.message, _refusal_for(exc), now, refused=True)
+        # A proposal carries a one-use code: its own template, whose stored text migration 028
+        # redacts on every outcome (confirmed, unknown, refused, expired, cancelled).
+        return self._reply(
+            request.message,
+            reply.text,
+            now,
+            refused=reply.kind is ReplyKind.REFUSED,
+            template=SITES_PROPOSAL_TEMPLATE if reply.code else REPLY_TEMPLATE,
+        )
 
     def _conversation_request(self, request: ConversationRequest, now: datetime) -> LoopResult:
         commands = self._conversation_commands
@@ -420,7 +451,13 @@ class OwnerChannelLoop:
     # --- reply ------------------------------------------------------------------------------
 
     def _reply(
-        self, message: InboundMessage, text: str, now: datetime, *, refused: bool
+        self,
+        message: InboundMessage,
+        text: str,
+        now: datetime,
+        *,
+        refused: bool,
+        template: str = REPLY_TEMPLATE,
     ) -> LoopResult:
         if self._capped(now):
             self._bump("skipped_rate_limited")
@@ -429,7 +466,7 @@ class OwnerChannelLoop:
             self._ctx.owner_id,
             target=self._adapter.chat_id,
             text=clip_reply(text, MAX_REPLY_CHARS, hint="send /tasks"),
-            template=REPLY_TEMPLATE,
+            template=template,
         )
         # Transport IDs only, never text. The revision is part of the key: an edit of a message
         # is a different message and gets its own (refusing) reply.

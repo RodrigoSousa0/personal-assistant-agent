@@ -8,6 +8,7 @@ a real XML parser, so the assertions are about the task Windows would have been 
 from __future__ import annotations
 
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -791,10 +792,21 @@ def test_without_a_system_folder_the_wrapper_never_starts_anything() -> None:
     assert REAL_RUN_SCHTASKS(["/Query"], system_dir=r"\\evil\share").code == service.CODE_NOT_RUN
 
 
-def test_off_windows_the_token_lookups_return_nothing_instead_of_raising() -> None:
-    assert service.current_account() is None
-    assert service.current_sid() is None
-    assert service.system_directory() is None
+def test_the_token_lookups_read_windows_itself_and_return_nothing_elsewhere() -> None:
+    # On a Windows runner this runs the real ctypes calls, so CI checks them against Windows.
+    if sys.platform == "win32":
+        account, sid, folder = (
+            service.current_account(),
+            service.current_sid(),
+            service.system_directory(),
+        )
+        assert account is not None and "\\" in account
+        assert sid is not None and sid.startswith("S-1-")
+        assert folder is not None and folder.lower().endswith("system32")
+    else:
+        assert service.current_account() is None
+        assert service.current_sid() is None
+        assert service.system_directory() is None
 
 
 @pytest.mark.parametrize(

@@ -221,3 +221,34 @@ These are copied or adapted from Hermes and OpenClaw, both MIT:
 
   > "Chat skills (AD-30) are a separate scope: text only, declaring no capability, excluded from intake selection and catalog hashes."
 - **Development plan, a new 24.x section, "Chat agent and templates (AD-30), 1 Nov 2026".** Summarise sections 2 to 8 above, and state that the evaluated conditions B0 to B3 and C0 are unchanged and frozen.
+
+## 11. Refinements from the D4.17 plan review (integration owner, 1 Nov 2026)
+
+1. **What makes a turn "tainted".** A turn is tainted when third-party text was rendered in the prompt or returned by a tool during that turn.
+   - The context pack does not render third-party message bodies by default. Its messages section is a coverage line, for example "Ana: 3 messages about 'meeting', newest 31 Oct; use search to read them". The model reads bodies with `search`, and doing so taints the turn.
+   - So "add dentist Friday 3pm" stays direct, and "add the lunch Ana proposed" asks with one tap.
+   - Owner-authored items are rendered and never taint: the owner's own messages, notes, tasks, and events John AI created.
+   - Calendar titles of events created by others (invites) are rendered in the agenda and do not taint. This is an accepted risk: the connector keeps no organizer, and the owner can see these titles in their own calendar anyway.
+2. **Delete reads the event first.** The delete payload builder reads the event live for its etag and guests. If there are other guests, or the read fails, it asks.
+3. **The calendar effect-skill consent gate is retired for owner chat (D13).** The calendar tools are core tools whenever the write scope is granted. `/skills` keeps listing them.
+   - `skill_view` shows a skill's text and, for a shipped skill, the schemas of its code-registered tools.
+   - Skills never add tools: tools stay in code, and chat skills add none.
+4. **`john.md` vs profile notes.**
+   - `john.md` is the owner's own file, edited in an editor or shell; the model never writes it.
+   - The model's `profile_update` writes `owner_notes` rows of kind `profile`, with history.
+   - Both are rendered in the pack: `john.md` first, then the profile notes. This supersedes "shared" in the working notes.
+5. **Which IDs the model may use.** Refs the model may act on are those from:
+   - this turn's pack and tool results;
+   - the last 3 replies in the session that are still live.
+
+   To keep a 4B model from mis-copying IDs, the pack shows short per-session aliases (`E1`, `T2`, `N3`) that code maps to the real refs. An unknown alias is refused with `invalid_input`. There is no fuzzy matching.
+6. **Code-rendered result lines.** They are built from this turn's action and note rows, not from model state. They survive a failed or budget-exhausted turn. `unknown` renders as "Unknown: check Google Calendar · not retried".
+7. **Language fallback.** Code fallback text uses the transport language: Telegram `from.language_code`, kept in memory by provider message ID (English after a restart, no migration), or the OS locale for the CLI. The fallback catalog covers EN and PT; any other language gets English.
+8. **Sites and flights stay reachable from chat.**
+   - `site_add()` takes no URL argument. Code reads the address structurally from the owner's own message, and the existing one-use code confirmation applies.
+   - `flight_search` (D5.6f) is a core tool.
+   - Corrections use `memory_update`.
+9. **D4.17 is split into three branches, released together:**
+   - D4.17a: Telegram callbacks and buttons, `language_code`, quoted-reply persistence, and the CLI y/N prompt;
+   - D4.17b: the agent core;
+   - D4.17c: the removals and the test migration, done last.

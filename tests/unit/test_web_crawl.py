@@ -278,6 +278,60 @@ async def test_robots_rules_with_wildcards_and_allow_override_are_obeyed() -> No
     assert result.skipped[Skip.ROBOTS.value] == 3
 
 
+async def test_a_group_for_the_crawlers_own_product_token_blocks_the_crawl() -> None:
+    """The crawler sends `JohnAI-reference/1.0`, so `User-agent: JohnAI-reference` is its group."""
+    web = web_with(docs=page("Docs", "start", "/docs/a"), docs__a=page("A", "a"))
+    web.pages[f"{BASE}/robots.txt"] = Reply(
+        content_type="text/plain",
+        body=b"User-agent: *\nAllow: /\n\nUser-agent: JohnAI-reference\nDisallow: /\n",
+    )
+
+    result = await run(web)
+
+    assert result.pages == () and web.fetched_paths() == []
+    assert result.stopped is StopReason.ROBOTS_DISALLOWS_START
+
+
+async def test_a_page_robots_now_disallows_is_removed_and_the_others_are_kept() -> None:
+    web = web_with(
+        docs=page("Docs", "start", "/docs/a", "/docs/b"),
+        docs__a=page("A", "a"),
+        docs__b=page("B", "b"),
+    )
+    web.pages[f"{BASE}/robots.txt"] = Reply(
+        content_type="text/plain", body=b"User-agent: *\nDisallow: /docs/b\n"
+    )
+
+    result = await run(web, known=(f"{HOST}/docs/a", f"{HOST}/docs/b"))
+
+    assert result.removed == (f"{HOST}/docs/b",)
+    assert {p.ref for p in result.pages} == {f"{HOST}/docs", f"{HOST}/docs/a"}
+    assert "/docs/b" not in web.fetched_paths()
+
+
+async def test_a_start_robots_now_disallows_removes_every_known_page() -> None:
+    web = web_with(docs=page("Docs", "start", "/docs/a"), docs__a=page("A", "a"))
+    web.pages[f"{BASE}/robots.txt"] = Reply(
+        content_type="text/plain", body=b"User-agent: JohnAI\nDisallow: /docs\n"
+    )
+
+    result = await run(web, known=(f"{HOST}/docs/a", f"{HOST}/docs/old", "other.example.org/x"))
+
+    assert result.stopped is StopReason.ROBOTS_DISALLOWS_START and result.pages == ()
+    # The registered start and the pages known in scope; a ref of another host is never touched.
+    assert set(result.removed) == {f"{HOST}/docs", f"{HOST}/docs/a", f"{HOST}/docs/old"}
+    assert web.fetched_paths() == []
+
+
+async def test_an_unreachable_robots_file_removes_nothing() -> None:
+    web = web_with(docs=page("Docs", "start"))
+    web.pages[f"{BASE}/robots.txt"] = Reply(status=503, content_type="text/plain")
+
+    result = await run(web, known=(f"{HOST}/docs/a",))
+
+    assert result.stopped is StopReason.ROBOTS_UNAVAILABLE and result.removed == ()
+
+
 async def test_robots_is_fetched_first_and_only_once() -> None:
     web = web_with(docs=page("Docs", "start", "/docs/a"), docs__a=page("A", "a"))
 
