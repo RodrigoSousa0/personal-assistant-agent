@@ -2101,8 +2101,10 @@ web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live 
   `john sites add|list|remove|confirm|refresh`. `--every` and `--allow-http` exist only in the
   shell (`john sites add <url> --every 12 --allow-http`), because chat cannot carry them.
   Proposals are held in memory under a one-use code bound to (owner, channel, chat); a restart voids
-  them. A proposal reply is sent as an answer (`owner_answer`), so the stored action keeps no copy of
-  the code once the send has settled. The router matches the whole line (one-space separators, a
+  them. A proposal reply is sent under its own
+  template (`sites_proposal`), and migration 028 redacts the stored action's text on every outcome that
+  is not "still waiting to be sent" (confirmed, unknown, refused, expired, cancelled), so no plaintext
+  code outlives its send. The router matches the whole line (one-space separators, a
   prefix starts with `/`, no control or bidi character), only from the paired owner in the control chat,
   and never for a forwarded, quoted, edited, deleted or replayed message.
 - **Plain words.** The intent role (`intent-v3`) can label a message `add_site`. The label stands
@@ -2136,6 +2138,31 @@ web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live 
   (`set_connection_state(..., FORGOTTEN)`, so also the deletion-manifest reapply on start) unregisters
   every site and erases every reference chunk in the same transaction, the SQL equivalent of
   `ReferenceIndex.forget_all`; register the sites again afterwards. Logs and health carry counts only.
+- **What the crawler does, and does not do.**
+  - It sends `User-Agent: JohnAI-reference/1.0`. A `robots.txt` group is the crawler's when it names
+    `JohnAI-reference` (the more specific) or `JohnAI`, else `*`.
+  - A `robots.txt` that answers 4xx (other than 429) means no rules, so everything is allowed, per RFC
+    9309. A 5xx, a 429, a network failure, an over-size file or a redirect off the host fails closed:
+    nothing is fetched, and nothing already indexed is erased.
+  - `Crawl-delay` is honoured up to 10 s; a larger value is capped at 10 s. The floor is one request a
+    second per host.
+  - Links with a query string on the registered host are followed (a page is its path plus its sorted,
+    tracking-free query), within the 50-page limit and the registered prefixes. Fragments are dropped.
+  - When `robots.txt` now disallows a page the site had allowed, or the whole registered start, the
+    text read from it is erased at the next read (not at the time to live). The registration stays: it is
+    the owner's list.
+- **Served only for a live site.** The reference scope of every search joins `web_sites`: a chunk is
+  returned only when its host is registered for the owner and its path lies under a registered prefix. A
+  chunk a crash left behind with no such site never answers, and `john run` erases such chunks at start
+  (`SiteRegistry.sweep_unaccounted`).
+- **Replies that quoted a site.** Deleting a site (a removal, or the unregistering by a forget) redacts,
+  in the same transaction, every stored assistant turn whose `cited` list names `reference:<host>/...`,
+  and cancels unsent answers (trigger `erase_web_site_replies`).
+- **Caps.** The per-site cap drops that site's oldest pages. The total cap takes from the site holding
+  the most pages (its oldest first), then asks again, so one site that changes often cannot push out
+  another site's stable pages.
+- **The fetched date** shown in a source line is the last field of the chunk header, written by code; a
+  page title that says "fetched 2099-01-01" cannot change it.
 - **Not done.** Pages that need JavaScript: the extractor reads server-rendered HTML with the standard
   library. A Playwright path would reuse the separate browser profile of discovery, read only and
   scoped to the registered host and prefixes; it is a follow-up. No live site was fetched.
