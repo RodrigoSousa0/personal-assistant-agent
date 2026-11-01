@@ -361,10 +361,13 @@ def test_personal_mode_registers_one_live_calendar_adapter_for_both_calendar_cap
     assert set(adapters) == {
         CapabilityId.CALENDAR_MOVE_EVENT,
         CapabilityId.CALENDAR_CREATE_EVENT,
+        CapabilityId.CALENDAR_DELETE_EVENT,
     }
     assert isinstance(adapters[CapabilityId.CALENDAR_CREATE_EVENT], LiveCalendarAdapter)
     assert (
-        adapters[CapabilityId.CALENDAR_CREATE_EVENT] is adapters[CapabilityId.CALENDAR_MOVE_EVENT]
+        adapters[CapabilityId.CALENDAR_CREATE_EVENT]
+        is adapters[CapabilityId.CALENDAR_MOVE_EVENT]
+        is adapters[CapabilityId.CALENDAR_DELETE_EVENT]
     )
     assert parts.calendar_health is not None
 

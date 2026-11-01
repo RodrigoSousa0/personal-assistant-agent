@@ -757,6 +757,7 @@ def _runtime_parts(
         else {
             CapabilityId.CALENDAR_MOVE_EVENT: calendar,
             CapabilityId.CALENDAR_CREATE_EVENT: calendar,
+            CapabilityId.CALENDAR_DELETE_EVENT: calendar,
         }
     )
 
