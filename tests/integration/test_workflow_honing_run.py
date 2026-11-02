@@ -7,6 +7,7 @@ stored payload hash. Synthetic data only.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable, Iterator
 from datetime import timedelta
@@ -21,7 +22,12 @@ from pydantic_ai.usage import RequestUsage
 from pa import app
 from pa.actions.notice_buttons import ButtonKind
 from pa.channel.button_tap import TapAnswer
-from pa.channel.workflow_notices import matches, parse_workflow_ref, workflow_ref
+from pa.channel.workflow_notices import (
+    matches,
+    parse_workflow_ref,
+    render_workflow_notice,
+    workflow_ref,
+)
 from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.honing_run import HoningReport, HoningState, run_honing
@@ -29,6 +35,8 @@ from pa.workflows.approval import archive_state, list_line
 from pa.workflows.locators import named_digest
 from pa.workflows.model import (
     FingerprintState,
+    Locator,
+    LocatorKind,
     StepOutcome,
     Workflow,
     WorkflowRunResult,
@@ -350,3 +358,104 @@ async def test_the_cli_list_verb_prints_origin_and_archive_state(
         and line.endswith("| awaiting approval")
         for line in printed
     )
+
+
+# --- Fix round: the notice names the controls, one attempt a day, parent and race checks ---------
+
+
+@pytest.mark.anyio
+async def test_a_healed_notice_names_the_step_role_and_new_name(
+    honing: Honing, rig: TapRig
+) -> None:
+    workflow = honing.approve(pinned())
+    honing.run(workflow, FORM_RENAMED, FingerprintState.DRIFT, fingerprint=FingerprintState.DRIFT)
+    report = await honing.pass_(labeller=model("i1"))
+    assert report.notified == 1
+    text = str(rig.fake.sent[0]["text"])
+    assert 'Step 2: textbox "Origin airport"' in text
+
+
+@pytest.mark.anyio
+async def test_a_honed_notice_keeps_the_plain_text(honing: Honing, rig: TapRig) -> None:
+    await candidate_notice(honing, rig)
+    assert "Step " not in str(rig.fake.sent[0]["text"])
+
+
+@pytest.mark.anyio
+async def test_a_hostile_name_in_a_healed_line_is_cleaned_and_capped(honing: Honing) -> None:
+    workflow = honing.approve(pinned())
+    honing.run(workflow, FORM_RENAMED, FingerprintState.DRIFT, fingerprint=FingerprintState.DRIFT)
+    await honing.pass_(labeller=model("i1"), notify=False)
+    stored = honing.workflows.get(worker(), "flights_b", 2)
+    assert stored is not None
+    hostile = Locator.model_construct(
+        kind=LocatorKind.ROLE, value="textbox", name="Pay\u202e\nnow\x00" + "x" * 80
+    )
+    steps = list(stored.workflow.steps)
+    steps[1] = steps[1].model_copy(update={"locators": (hostile,)})
+    forged = dataclasses.replace(
+        stored, workflow=stored.workflow.model_copy(update={"steps": tuple(steps)})
+    )
+    text = render_workflow_notice(forged, "healed", (1,))
+    line = next(row for row in text.splitlines() if row.startswith("Step 2"))
+    assert "\u202e" not in text and "\x00" not in text and "\n" not in line
+    assert line == 'Step 2: textbox "' + ("Paynow" + "x" * 80)[:40] + '"'
+
+
+@pytest.mark.anyio
+async def test_a_failed_heal_is_not_retried_after_a_restart_the_same_day(honing: Honing) -> None:
+    workflow = honing.approve(pinned())
+    honing.run(workflow, FORM_RENAMED, FingerprintState.DRIFT, fingerprint=FingerprintState.DRIFT)
+    calls: list[bool] = []
+    first = await honing.pass_(labeller=model("i9", seen=calls, lock=honing.lock))  # unoffered
+    assert first.proposed == () and first.failed == 1 and len(calls) == 1
+    honing.state = HoningState()  # a restart forgets the in-memory stamp
+    again = await honing.pass_(labeller=model("i1", seen=calls, lock=honing.lock))
+    assert again.examined == 0 and len(calls) == 1
+    honing.rig.w.clock.advance(timedelta(days=1, minutes=1))
+    next_day = await honing.pass_(labeller=model("i1", seen=calls, lock=honing.lock))
+    assert next_day.examined == 1
+
+
+@pytest.mark.anyio
+async def test_a_dismissed_candidate_is_not_proposed_again_the_next_day(
+    honing: Honing, rig: TapRig
+) -> None:
+    await candidate_notice(honing, rig)
+    rig.tap(rig.buttons_on()[ButtonKind.DISMISS])
+    rig.poll()
+    rig.w.clock.advance(timedelta(days=2))
+    honing.state = HoningState()
+    again = await honing.pass_(labeller=None)
+    assert again.examined == 0 and honing.versions() == [(1, "approved"), (2, "retired")]
+
+
+@pytest.mark.anyio
+async def test_accept_refuses_when_the_parent_is_no_longer_the_active_version(
+    honing: Honing, rig: TapRig
+) -> None:
+    await candidate_notice(honing, rig)
+    honing.workflows.retire(owner(), "flights_b", 1)
+    rig.tap(rig.buttons_on()[ButtonKind.ACCEPT])
+    rig.poll()
+    assert rig.fake.answers[-1]["text"] == TapAnswer.NO.value
+    assert honing.versions() == [(1, "retired"), (2, "candidate")]
+
+
+@pytest.mark.anyio
+async def test_dismiss_cannot_retire_a_version_approved_after_the_tap_was_read(
+    honing: Honing, rig: TapRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await candidate_notice(honing, rig)
+    stale = honing.workflows.get(worker(), "flights_b", 2)
+    assert stale is not None and stale.state is WorkflowState.CANDIDATE
+    honing.workflows.approve(owner(), "flights_b", 2, expected_hash=stale.payload_hash)
+    monkeypatch.setattr(WorkflowStore, "get", lambda self, ctx, wid, version: stale)
+    rig.tap(rig.buttons_on()[ButtonKind.DISMISS])
+    rig.poll()
+    assert rig.fake.answers[-1]["text"] == TapAnswer.NO.value
+    monkeypatch.undo()
+    assert honing.versions() == [(1, "retired"), (2, "approved")]
+    with pytest.raises(PaError) as refused:
+        honing.workflows.retire(owner(), "flights_b", 2, expected_state=WorkflowState.CANDIDATE)
+    assert refused.value.category is ErrorCategory.STALE_REVISION

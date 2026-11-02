@@ -59,3 +59,24 @@ BEFORE UPDATE ON workflow_candidate_origins
 BEGIN
     SELECT RAISE(ABORT, 'a recorded origin never changes');
 END;
+
+-- Every honing or healing attempt on an approved version, kept so that "one attempt per day per
+-- version" survives a restart even when the attempt produced no candidate (a failed heal costs
+-- model calls and must not be repeated on every wake). Content-free: ids and a time only.
+-- Inserted once, never updated.
+
+CREATE TABLE workflow_honing_attempts (
+    owner_id     TEXT NOT NULL,
+    workflow_id  TEXT NOT NULL,
+    version      INTEGER NOT NULL,
+    attempted_at TEXT NOT NULL CHECK (attempted_at GLOB '????-??-??T??:??:??.??????Z'),
+    PRIMARY KEY (owner_id, workflow_id, version, attempted_at),
+    FOREIGN KEY (owner_id, workflow_id, version)
+        REFERENCES workflows (owner_id, workflow_id, version)
+);
+
+CREATE TRIGGER workflow_honing_attempts_are_immutable
+BEFORE UPDATE ON workflow_honing_attempts
+BEGIN
+    SELECT RAISE(ABORT, 'a recorded attempt never changes');
+END;

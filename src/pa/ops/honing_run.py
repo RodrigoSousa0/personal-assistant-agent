@@ -7,8 +7,9 @@ retires. Neither runs in fixture mode (the supervisor checks the mode before sta
 
 Honing costs a model call only when a step drifted and has to be re-labelled by the quarantined
 labeller. So:
-- a workflow is looked at at most once a day (an in-memory stamp, and a durable one: a candidate
-  made from the live version in the last day), however often the step wakes;
+- a version is looked at at most once a day (an in-memory stamp, and a durable one: every attempt
+  is recorded, so a failed heal is not retried after a restart), however often the step wakes; a
+  version whose latest candidate the owner dismissed is not honed again until it is replaced;
 - the labeller runs under the supervisor's model lock after a waiting owner question has gone
   first, and its `LabelSession` counts every call against its own budget before making it (three
   calls in all, repairs included);
@@ -54,6 +55,7 @@ from pa.workflows.trace import ElementOffer, LabelKind, LabelUsage
 HONING_PERIOD = timedelta(days=1)
 NOTICE_LOOKBACK = timedelta(days=3)  # an unannounced candidate this old is still announced
 MAX_PER_PASS = 3
+SNAPSHOT_MAX_AGE = timedelta(days=30)
 
 
 class _NoLabeller:
@@ -100,6 +102,7 @@ def _due(
     """The approved workflows with something to hone, at most once a day each. Blocking."""
     now = clock.now()
     versions = workflows.list_versions(ctx)
+    attempts = workflows.last_attempts(ctx)
     cases: list[_Case] = []
     for stored in versions:
         w = stored.workflow
@@ -115,6 +118,19 @@ def _due(
             for other in versions
         ):
             continue  # a candidate from this version was made in the last day
+        tried = attempts.get((w.workflow_id, w.version))
+        if tried is not None and now - tried < HONING_PERIOD:
+            continue  # attempted today, whatever came of it (survives a restart)
+        children = [
+            other
+            for other in versions
+            if other.workflow.workflow_id == w.workflow_id
+            and other.workflow.parent_version == w.version
+        ]
+        if children and max(children, key=lambda c: c.workflow.version).state is (
+            WorkflowState.RETIRED
+        ):
+            continue  # the owner dismissed the latest candidate: wait for the parent to change
         signals = signals_from_runs(w, workflows.runs(ctx, w.workflow_id))
         if not signals.steps:
             continue
@@ -160,6 +176,9 @@ async def run_honing(
                     session = LabelSession(model, clock)
                 except PaError:
                     failed += 1
+                    await blocking(
+                        lambda w=w: workflows.record_attempt(ctx, w.workflow_id, w.version)
+                    )
                     continue
                 outcome = await heal(w, case.plan, case.snapshots, session)
         else:
@@ -167,6 +186,8 @@ async def run_honing(
         calls += outcome.labeller_calls
         if outcome.failure is ErrorCategory.SOURCE_UNAVAILABLE:
             state.looked_at.pop(w.workflow_id, None)  # the model was away: not the day's attempt
+        else:
+            await blocking(lambda w=w: workflows.record_attempt(ctx, w.workflow_id, w.version))
         if outcome.candidate is None:
             failed += 1 if outcome.failure is not None or outcome.unhealed else 0
             continue
@@ -212,8 +233,15 @@ def _announce(
             or workflows.honed_origin(ctx, w.workflow_id, w.version) is None
         ):
             continue
+        _, healed = workflows.honed_origin(ctx, w.workflow_id, w.version) or ("", ())
         outcome = deliver_workflow_notice(
-            ctx, store, adapter, clock, stored, workflows.origin(ctx, w.workflow_id, w.version)
+            ctx,
+            store,
+            adapter,
+            clock,
+            stored,
+            workflows.origin(ctx, w.workflow_id, w.version),
+            healed,
         )
         if outcome is not None:
             sent += 1
@@ -225,4 +253,6 @@ def run_curator(
 ) -> CuratorReport:
     """The daily sweep. Retires only; the workflow memory follows. Blocking."""
     workflows = WorkflowStore(store, clock)
-    return Curator(workflows, clock, memory or WorkflowMemory(store, workflows, clock)).sweep(ctx)
+    report = Curator(workflows, clock, memory or WorkflowMemory(store, workflows, clock)).sweep(ctx)
+    workflows.purge_snapshots_before(ctx, clock.now() - SNAPSHOT_MAX_AGE)  # page text ages out
+    return report

@@ -16,6 +16,7 @@ from pa.core.models import ConnectionState, TrustedChannel
 from pa.db.codec import to_text
 from pa.db.retention import erase_event_body
 from pa.db.store import open_store
+from pa.ops.honing_run import run_curator
 from pa.workflows.model import (
     FingerprintState,
     Workflow,
@@ -109,6 +110,19 @@ def test_the_curator_archive_erases_the_regions_of_what_it_retires(env: Env) -> 
     )
     assert verdict.value == "archived_stale"
     assert env.workflows.regions(env_ctx(), workflow.workflow_id, 1) == ()
+
+
+def test_the_curator_drops_regions_older_than_thirty_days_and_keeps_newer_ones(
+    env: Env,
+) -> None:
+    workflow = approve(env, workflow_b())
+    _run(env, workflow, "old", {1: FORM})
+    env.clock.advance(timedelta(days=20))
+    _run(env, workflow, "newer", {1: FORM})
+    env.clock.advance(timedelta(days=15))  # "old" is 35 days old, "newer" 15
+    run_curator(env_ctx(), env.store, env.clock)
+    kept = env.workflows.regions(env_ctx(), workflow.workflow_id, 1)
+    assert [r.run_id for r in kept] == ["newer"]
 
 
 @pytest.fixture

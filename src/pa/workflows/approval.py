@@ -37,6 +37,7 @@ from pa.workflows.model import (
     UseStep,
     WaitForStep,
     Workflow,
+    WorkflowState,
 )
 from pa.workflows.store import StoredWorkflow, WorkflowStore
 
@@ -172,8 +173,15 @@ class WorkflowApprovals:
         self._memory.refresh(ctx, workflow_id)
         return stored
 
-    def retire(self, ctx: TrustedContext, workflow_id: str, version: int) -> None:
-        self._workflows.retire(ctx, workflow_id, version)
+    def retire(
+        self,
+        ctx: TrustedContext,
+        workflow_id: str,
+        version: int,
+        *,
+        expected_state: WorkflowState | None = None,
+    ) -> None:
+        self._workflows.retire(ctx, workflow_id, version, expected_state=expected_state)
         self._memory.refresh(ctx, workflow_id)
 
 

@@ -14,6 +14,7 @@ The text is written by code from IDs and counts: no page text, no model text.
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime
 
 from pa.actions.adapters import OwnerChannelAdapter, send_hold
@@ -26,9 +27,12 @@ from pa.core.ids import ConnectionId
 from pa.core.models import ActionState, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
+from pa.workflows.honing import ladder_of
+from pa.workflows.model import LocatorKind
 from pa.workflows.store import StoredWorkflow
 
 WORKFLOW_TEMPLATE = "workflow_candidate"
+_NAME_CHARS = 40
 _PREFIX = "wf"
 _HASH_CHARS = 32  # 128 bits of the payload hash: enough to bind the tap to this exact payload
 _SEP = ":"
@@ -60,14 +64,41 @@ def matches(stored: StoredWorkflow, ref: tuple[str, int, str]) -> bool:
     )
 
 
-def render_workflow_notice(stored: StoredWorkflow, origin: str | None) -> str:
+def _shown_name(name: str) -> str:
+    """The control's name as the owner reads it: control, format (bidi) and separator characters
+    dropped, capped. It is page text, so nothing but this cleaned, short form is shown."""
+    kept = "".join(c for c in name if unicodedata.category(c)[0] not in "CZ" or c == " ")
+    return kept[:_NAME_CHARS]
+
+
+def healed_lines(stored: StoredWorkflow, healed_steps: tuple[int, ...]) -> list[str]:
+    """One line per healed step: its number, the role and the name from the new ladder. Built by
+    code from the stored workflow; a step without a role locator is named by its number only."""
+    lines: list[str] = []
+    for index in healed_steps:
+        steps = stored.workflow.steps
+        if not 0 <= index < len(steps):
+            continue
+        role = next((x for x in ladder_of(steps[index]) if x.kind is LocatorKind.ROLE), None)
+        if role is None or role.name is None:
+            lines.append(f"Step {index + 1}")
+        else:
+            lines.append(f'Step {index + 1}: {role.value} "{_shown_name(role.name)}"')
+    return lines
+
+
+def render_workflow_notice(
+    stored: StoredWorkflow, origin: str | None, healed_steps: tuple[int, ...] = ()
+) -> str:
     w = stored.workflow
     why = origin or "updated"
-    return (
+    head = (
         f"A saved routine for {w.site_key} ({w.workflow_id}) has an updated version "
-        f"{w.version}: {why}. Accept to use it or Dismiss to drop it. "
-        f"Payload {stored.payload_hash[:19]}"
-    )[:900]
+        f"{w.version}: {why}. "
+    )
+    controls = "".join(f"{line}\n" for line in healed_lines(stored, healed_steps))
+    tail = f"Accept to use it or Dismiss to drop it. Payload {stored.payload_hash[:19]}"
+    return (head + ("\n" + controls if controls else "") + tail)[:900]
 
 
 def deliver_workflow_notice(
@@ -77,6 +108,7 @@ def deliver_workflow_notice(
     clock: Clock,
     stored: StoredWorkflow,
     origin: str | None,
+    healed_steps: tuple[int, ...] = (),
 ) -> DispatchOutcome | None:
     """Send the notice for one candidate, once. The intent key names the workflow, the version
     and the hash prefix, so a repeat call finds the stored notice and sends nothing again; None
@@ -91,7 +123,7 @@ def deliver_workflow_notice(
         notify_owner_payload(
             ctx.owner_id,
             target=adapter.chat_id,
-            text=render_workflow_notice(stored, origin),
+            text=render_workflow_notice(stored, origin, healed_steps),
             template=WORKFLOW_TEMPLATE,
         ),
         notice_buttons(ctx.owner_id, intent_key, (ButtonKind.ACCEPT, ButtonKind.DISMISS)),

@@ -311,10 +311,20 @@ class ButtonTapHandler:
         approvals = WorkflowApprovals(
             workflows, WorkflowMemory(self._store, workflows, self._clock)
         )
-        if kind is ButtonKind.ACCEPT:
-            approvals.approve(self._ctx, ref[0], ref[1], stored.payload_hash)
-        else:
-            approvals.retire(self._ctx, ref[0], ref[1])
+        try:
+            if kind is ButtonKind.ACCEPT:
+                parent = stored.workflow.parent_version
+                live = None if parent is None else workflows.get(self._ctx, ref[0], parent)
+                if live is None or live.state is not WorkflowState.APPROVED:
+                    return TapOutcome(TapAnswer.NO)  # honed from a version that is no longer live
+                approvals.approve(self._ctx, ref[0], ref[1], stored.payload_hash)
+            else:
+                # Only a candidate: a version approved since the notice was read stays approved.
+                approvals.retire(self._ctx, ref[0], ref[1], expected_state=WorkflowState.CANDIDATE)
+        except PaError as exc:
+            if exc.category is ErrorCategory.STALE_REVISION:
+                return TapOutcome(TapAnswer.NO)
+            raise
         return TapOutcome(TapAnswer.OK)
 
     def _later(self, tap: ButtonTap, notice: StoredAction, now: datetime) -> TapOutcome:

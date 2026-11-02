@@ -270,12 +270,56 @@ class WorkflowStore:
             for r in rows
         )
 
-    def retire(self, ctx: TrustedContext, workflow_id: str, version: int) -> None:
+    def record_attempt(self, ctx: TrustedContext, workflow_id: str, version: int) -> None:
+        """Note that honing or healing looked at this version now (durable, content-free)."""
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO workflow_honing_attempts (owner_id, workflow_id, version,"
+                " attempted_at) VALUES (?, ?, ?, ?)",
+                (ctx.owner_id, workflow_id, version, to_text(self._clock.now())),
+            )
+
+    def last_attempts(self, ctx: TrustedContext) -> dict[tuple[str, int], datetime]:
+        """The newest honing attempt of each version that has one."""
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT workflow_id, version, max(attempted_at) AS at"
+                " FROM workflow_honing_attempts WHERE owner_id = ? GROUP BY workflow_id, version",
+                (ctx.owner_id,),
+            ).fetchall()
+        return {(r["workflow_id"], r["version"]): from_text(r["at"]) for r in rows}
+
+    def purge_snapshots_before(self, ctx: TrustedContext, cutoff: datetime) -> int:
+        """Delete stored regions captured before `cutoff` (page text is not kept indefinitely)."""
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            done = conn.execute(
+                "DELETE FROM workflow_step_snapshots WHERE owner_id = ? AND captured_at < ?",
+                (ctx.owner_id, to_text(cutoff)),
+            )
+        return done.rowcount
+
+    def retire(
+        self,
+        ctx: TrustedContext,
+        workflow_id: str,
+        version: int,
+        *,
+        expected_state: WorkflowState | None = None,
+    ) -> None:
+        """Retire a version. With `expected_state`, only when it is still in that state: a
+        Dismiss must not retire a version the owner approved in the meantime."""
         require_owner_channel(ctx)
         with self._store.writer.transaction() as conn:
             row = self._row_in(conn, ctx.owner_id, workflow_id, version)
             if row is None:
                 raise PaError(ErrorCategory.INVALID_INPUT, "unknown workflow version")
+            if expected_state is not None and row["state"] != expected_state.value:
+                raise PaError(
+                    ErrorCategory.STALE_REVISION, "the version is no longer in that state"
+                )
             if row["state"] == WorkflowState.RETIRED.value:
                 return
             conn.execute(
