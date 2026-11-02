@@ -1938,6 +1938,11 @@ class TelegramChannel:
     def adapter(self) -> TelegramOwnerChannel:
         return self._adapter
 
+    def language_of(self, provider_message_id: str) -> str:
+        """The language the sender's app reported for one message (`pa.ops.runtime.LanguagePort`),
+        English when it is unknown, forgotten or the process restarted."""
+        return self.languages.lookup(provider_message_id)
+
     def send_typing(self) -> bool:
         """One "typing..." action to the paired chat, best effort (blocking; see
         `TypingIndicator`). The supervisor repeats it while a question is being answered."""

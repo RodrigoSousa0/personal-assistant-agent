@@ -2518,9 +2518,10 @@ After an `unknown` outcome (the calendar may or may not have taken a write) ever
 is blocked for the rest of the turn, so the same call is not sent again. The `Unknown: check Google
 Calendar` line is the record.
 
-The agent side never holds a confirmation token. `ConfirmationRequest` carries the action ID and
-the preview of the stored action; the transport mints the one-use token when it shows the buttons
-(`open_confirmation`) and spends it with `settle_confirmation`.
+The agent side never holds a confirmation token. `ConfirmationRequest` (one type, in
+`channel/confirmations.py`) is the action ID and nothing else; the transport reads the stored
+action, shows the preview that was stored with it and mints the one-use token itself ("Confirmations
+reach the transport" below).
 
 ### The accepted risk
 
@@ -2551,10 +2552,100 @@ whether `parallel_tool_calls: false` is honoured. `tests/local/test_chat_local.p
 suite for the agent itself (reliability, six reply languages, a no-guess set, false "done" claims,
 date accuracy); run it with `uv run pytest -m local_model tests/local/test_chat_local.py`.
 
-### Known limits until D4.17a and D4.17c
+### Known limits
 
-The Telegram buttons, the tap routing, the quoted-reply context and `language_code` capture belong
-to D4.17a: until it merges, a confirmation appears as a `Needs confirmation` line in the reply and
-the supervisor only logs that a tap is pending (`Supervisor.language_for` is the hook for the
-language). `settle_confirmation` in `chat_tools.py` is the logic both transports call when the owner
-answers.
+The first real-model run of the whole chat path is still the laptop's (`pa probe tools`, `pytest -m
+local_model tests/local/test_chat_local.py`). Nothing in this section has run against a live
+Telegram bot.
+
+## Wiring the chat agent to the buttons (D4.17d; AD-30 5.2 and 12.2)
+
+### Confirmations reach the transport
+
+A calendar write that needs the owner (a turn that read third-party text, or an event with guests)
+ends the model's turn with `needs_confirmation` and a `ConfirmationRequest`. One request, one
+token, one path on each surface:
+
+- **Telegram.** After the reply is delivered the supervisor hands each request to
+  `TelegramConfirmations.present`: one notice with the stored preview, a Confirm and a Cancel
+  button. The Confirm token is the one `ApprovalService.issue_confirmation` mints there, and
+  nowhere else (the agent tools never mint one). A tap is handled by the channel's tap handler:
+  it consumes the token, dispatches once through the outbox and tells the owner the code-written
+  line (`Added: ...`). A second tap, a stranger's tap, an expired or reused token changes nothing
+  and is answered with a cross. If the notice cannot be shown, the owner gets `Not done: <reason>`
+  as a message of its own.
+- **The terminal.** `CliAsk.confirm_pending` puts each request as a `y/N` prompt (the letter and
+  words follow the OS language) after the session has printed the reply, and returns the line
+  that says what became of it. Without a terminal it prints `Not done: needs confirmation` with
+  the `john` command to run.
+- The supervisor's outbox step still redacts a confirmation notice whose confirmation ended (a
+  tap, a cancel, an expiry) and the notices nobody tapped: `ActionService.redact_ended_confirmation_notices`.
+
+The language of the code-written fallback text comes from the transport: Telegram's `language_code`
+of the question (kept in memory by message ID; `TelegramChannel.language_of` feeds
+`Supervisor.language_for`) and, in the terminal, `cli_language()` (the locale module, then the POSIX
+variables, then the Windows user locale). There is one locale reader.
+
+### Flight options in chat, and progressive disclosure
+
+The core tools are 1,997 of the 2,000 tokens of schema the chat profile allows, so the flight tools
+are not among them. `src/pa/agents/templates/skills/flight-search/SKILL.md` is a skill that ships
+with John AI (read-only package data, `pa.agents.shipped_skills`). The pack lists its index line
+(`flight-search: Use when the owner wants flight options to a place on a date`), and
+`skill` with action `view` and the name `flight-search` shows its text and adds `flight_search` and
+`offers` to the request for the rest of that turn. Nothing looks at the owner's words to decide: the
+model reads the index line and chooses. A tool called without its skill read is refused, a model
+cannot write a skill that takes a shipped name, and a text-call fallback never runs a skill tool
+whose skill was not read.
+
+- `flight_search(destination, date[, return_date])` notes the request as a task, titled `Find
+  flights to <place>` and due the outbound day, which is what the preparation step recognises. A
+  place the preparation has no airport for, a past date and a return before the outbound day are
+  refused with `invalid_input` and a `Not done:` line. The owner-task path has no place for a
+  return date, so the tool says the search is outbound only. The whole of this is one function,
+  `create_flight_task` in `chat_flights.py`: D6.8 replaces that function with typed slots and
+  nothing else in the tools changes.
+- `offers(task)` reads the stored preparation of one of the owner's tasks (`T1` from the pack).
+  The options are observed web data: typed fields only, the provider reduced to letters, digits and
+  spaces, inside the turn's random data fence, and reading them taints the turn. The pack shows a
+  count and the aliases (`Prepared results ready: 1 (T2).`), never an option. Neither tool books or
+  pays; no tool does.
+
+Measured with the S0a meter (`tests/unit/test_chat_budgets.py` pins each number):
+
+| Part | Measured | Limit |
+|---|---|---|
+| Core tool schemas (always in the request) | 1,997 | 2,000 |
+| Index line of the flight skill (in the pack) | 30 | the pack's skills share, 160 |
+| Flight skill, once read: two tool schemas | 322 | |
+| Flight skill, once read: its text and the `Tools now available` line | 238 | |
+| Flight skill, once read, in total | 560 | 600 |
+| Left for the owner's message and tool results, full 2,400-token pack, skill read | 797 | at least 700 |
+
+### One-tap proposals from John AI itself (AD-30 12.2)
+
+A calendar move that John AI itself proposes (the preparation's schedule repair; the specialist and
+the worker's proposals use the same call) is an `exact` action. The owner now gets two messages:
+the approval request with the typed `/approve <id> <hash> <code>` line, which works as before, and
+one notice with a Confirm and a Cancel button. `ApprovalService.issue_proposal_button` mints the
+button's one-use token; the server-side row binds it to the action ID and the payload hash (the
+nonce is stored only as a hash, so the token takes its place as the secret the owner holds). A tap
+on Confirm is the exact owner approval: the same `approval_decisions` row the typed line writes,
+with the payload hash and a provider message ID that starts `button:` instead of the owner's
+message, and the action goes `ready` in the same transaction. The tap handler then dispatches once
+and, as `dispatch_approved` does, closes the task on the verified receipt. Cancel is the typed
+`/deny`: remembered for good (H-11), not for ten minutes as a No to a chat write is. A wrong
+sender, a wrong chat or chat type, a reused token and an expired token change nothing; a tap after
+the typed approve (or the typed line after a tap) finds the action no longer waiting, is answered
+with a cross and sends nothing. The proposal's origin, its mode, the canonical payload hash and the
+receipts are unchanged; the evaluated pipeline still proposes `exact` actions and never sees a
+token.
+
+### `john run` proposes calendar moves
+
+`PA_PROPOSE_CALENDAR_MOVES` (default true, personal mode only) gives the preparation step the
+planner that turns a computed schedule repair into a move (`pa.ops.move_planner`). The planner
+finds the owner's one active calendar connection each time a preparation finishes, so a calendar
+connected after start-up is used from then on; with none, or with two, nothing is proposed. The
+move waits for the owner as above. Set it to `false` to keep preparing tasks without ever
+proposing a calendar change by itself. Fixture mode never proposes one.

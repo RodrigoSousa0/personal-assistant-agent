@@ -13,7 +13,8 @@ new caller in the commit that adds it. Revisit if the list grows past a handful 
 
 What is covered, by name in the module's syntax tree:
   - `ProposalOrigin.OWNER_CHAT`;
-  - `issue_confirmation`, `consume_confirmation`, `decline_confirmation`;
+  - `issue_confirmation`, `issue_proposal_button` (the button of a background proposal, D4.17d),
+    `consume_confirmation`, `decline_confirmation`;
   - a call `<something named *approval*>.record(...)`, which is `ApprovalService.record`.
 """
 
@@ -69,7 +70,12 @@ FORBIDDEN_MODULES = (
     "ops/prepare.py",
     "ops/worker.py",
 )
-CONFIRMATION_NAMES = {"issue_confirmation", "consume_confirmation", "decline_confirmation"}
+CONFIRMATION_NAMES = {
+    "issue_confirmation",
+    "issue_proposal_button",
+    "consume_confirmation",
+    "decline_confirmation",
+}
 
 
 def uses(tree: ast.Module) -> set[str]:
@@ -160,6 +166,7 @@ def test_the_checker_sees_each_way_in() -> None:
         "x = ProposalOrigin.OWNER_CHAT": "ProposalOrigin.OWNER_CHAT",
         "approvals.consume_confirmation(ctx, t, now)": "consume_confirmation",
         "from pa.actions.approvals import issue_confirmation": "issue_confirmation",
+        "approvals.issue_proposal_button(ctx, a, now)": "issue_proposal_button",
         "self._approvals.record(ctx, decision, now)": "ApprovalService.record",
         "ApprovalService(store).record(ctx, d, now)": "ApprovalService.record",
         "decline_confirmation(ctx, t, now)": "decline_confirmation",

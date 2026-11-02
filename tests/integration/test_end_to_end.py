@@ -233,6 +233,7 @@ def start_world(
     real_model: bool = False,
     specialist: Callable[[Any, Any], ModelResponse] | None = None,
     planners: tuple[EffectPlanner, ...] = (),
+    calendar: FakeCalendar | None = None,
 ) -> World:
     """`specialist` turns the next-step preparation on (D6.7): its calls, the ones that offer
     tools, go to it and everything else is triage. Without it the prepare task is off, so the
@@ -276,6 +277,7 @@ def start_world(
             model=None if real_model else (lambda: model),  # None: the guarded local model
             whatsapp_bridge=None if bridge is None else (lambda: bridge),
             clock=vt.clock,
+            calendar=calendar,  # the writer of a confirmed change, for the supervisor and the taps
         ),
     )
     parts.sleep, parts.blocking, parts.rng = vt.sleep, inline, random.Random(7)  # noqa: S311 - seeded jitter for a test
@@ -1096,8 +1098,8 @@ def prepared_meeting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Prepare
         replies=[answer("confirmed", kind="meeting", when="Friday"), answer("none", when=None)],
         specialist=specialist.answer,
         planners=(planner,),
+        calendar=calendar,
     )
-    world.parts.effect_adapters = {CapabilityId.CALENDAR_MOVE_EVENT: calendar}
     return PreparedMeeting(world, calendar, specialist)
 
 

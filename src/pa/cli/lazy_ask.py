@@ -58,6 +58,11 @@ class LazyCliAsk:
             return HELP_TEXT
         return self._real.answer(text)
 
+    def confirm_pending(self) -> list[str]:
+        """The y/N prompts the last reply asked for, put to the owner now; nothing before the
+        first question."""
+        return [] if self._real is None else self._real.confirm_pending()
+
     def close(self) -> None:
         if self._real is not None:
             self._real.close()

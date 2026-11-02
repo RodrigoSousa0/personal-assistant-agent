@@ -23,8 +23,8 @@ import anyio
 import httpx
 
 from pa import __version__
-from pa.actions.adapters import EffectAdapter
 from pa.channel.cli import CLI_VERBS, add_owner_subcommands, run_owner_cli
+from pa.channel.confirmations import calendar_writers
 from pa.channel.owner_router import (
     InMemorySeenMessages,
     OwnerChannelConfig,
@@ -60,7 +60,6 @@ from pa.connectors.whatsapp import ChatBridge
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
-    CapabilityId,
     Connection,
     ConnectionState,
     JobKind,
@@ -139,11 +138,14 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.ask_reference import ReferenceReader
     from pa.agents.ask_sources import SourceStatusReader
     from pa.agents.chat_context import ChatContextReader
+    from pa.agents.chat_tools import CalendarPort
     from pa.agents.llm import build_agent_model
+    from pa.agents.shipped_skills import shipped_skills
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.triage_job import process_triage_jobs
     from pa.memory.notes import OwnerNotes
     from pa.ops.ask_compose import ChatParts, john_md_reader
+    from pa.ops.move_planner import lazy_calendar_move_planner
     from pa.ops.runtime import (
         AskDeps,
         ChatWiring,
@@ -175,7 +177,9 @@ _LAZY: dict[str, tuple[str, str]] = {
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
     "john_md_reader": ("pa.ops.ask_compose", "john_md_reader"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
+    "shipped_skills": ("pa.agents.shipped_skills", "shipped_skills"),
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
+    "lazy_calendar_move_planner": ("pa.ops.move_planner", "lazy_calendar_move_planner"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
     "ChatWiring": ("pa.ops.runtime", "ChatWiring"),
     "LiveCalendarAdapter": ("pa.connectors.calendar_write", "LiveCalendarAdapter"),
@@ -647,6 +651,10 @@ class RuntimeSeams:
     # True: build the old ask path (D4.11, D4.12, D4.15) instead of the chat agent. Only the tests
     # of that path set it; D4.17c removes the path and this switch with it.
     legacy_ask: bool = False
+    # The calendar the chat agent reads and writes and a confirmed change is sent through. None:
+    # the real Google adapter in personal mode and no calendar writer in fixture mode. A test hands
+    # in the fake calendar, which is the one way to have a writer in fixture mode.
+    calendar: CalendarPort | None = None
 
 
 def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
@@ -777,20 +785,14 @@ def _runtime_parts(
     # One calendar adapter for both calendar capabilities (D4.15), personal mode only: fixture mode
     # never writes a real calendar. It reads the consent and the connection when it is used, so a
     # grant made after start-up takes effect on the next request, and it fails closed without one.
-    calendar = (
-        LiveCalendarAdapter(secrets, lambda: holder.store, owner, settings.mode, clock=clock)
-        if personal
-        else None
-    )
-    effect_adapters: dict[CapabilityId, EffectAdapter] = (
-        {}
-        if calendar is None
-        else {
-            CapabilityId.CALENDAR_MOVE_EVENT: calendar,
-            CapabilityId.CALENDAR_CREATE_EVENT: calendar,
-            CapabilityId.CALENDAR_DELETE_EVENT: calendar,
-        }
-    )
+    calendar: CalendarPort | None = seams.calendar
+    live_calendar: LiveCalendarAdapter | None = None
+    if calendar is None and personal:
+        live_calendar = LiveCalendarAdapter(
+            secrets, lambda: holder.store, owner, settings.mode, clock=clock
+        )
+        calendar = live_calendar
+    effect_adapters = calendar_writers(calendar)
 
     def ask(store: Store) -> AskDeps | None:
         """The owner's free-text questions (D4.11): the guarded model shared with triage, the
@@ -843,6 +845,7 @@ def _runtime_parts(
                 retriever=lexical,
                 john_md=john_md_reader(settings.data_dir / "john.md"),
                 skills=skills,
+                shipped_skills=shipped_skills(),
             ),
             notes=notes,
             skills=skills,
@@ -851,7 +854,7 @@ def _runtime_parts(
             retriever=lexical,
             reference=reference,
             calendar=calendar,
-            calendar_problem=None if calendar is None else calendar.problem,
+            calendar_problem=None if live_calendar is None else live_calendar.problem,
         )
         return AskDeps(
             service=AskService(
@@ -864,7 +867,9 @@ def _runtime_parts(
             minimal_replies=minimal_replies_setting(env),
             # Chat tools exist where a calendar writer does: personal mode. Fixture mode keeps
             # the plain-language actions of D4.12 only, since it never writes a real calendar.
-            chat=None if calendar is None else ChatWiring(calendar_problem=calendar.problem),
+            chat=None
+            if live_calendar is None
+            else ChatWiring(calendar_problem=live_calendar.problem),
         )
 
     async def close() -> None:
@@ -880,11 +885,19 @@ def _runtime_parts(
             await fetcher.aclose()
 
     def prepare(store: Store) -> PrepareDeps:
-        # No planner yet: a preparation is stored and announced but proposes no effect on its
-        # own. The calendar adapter exists (D4.15) and serves what the owner asks for in chat.
+        # In personal mode a finished preparation may propose the calendar move its schedule
+        # repair computed (`PA_PROPOSE_CALENDAR_MOVES`, on by default; AD-30 12.2). The move
+        # waits for the owner. Fixture mode never writes a calendar, so it proposes none.
         # Flight research is the ladder over the registered sites; the supervisor binds it to
         # its store, index and cache (D5.6f).
-        return PrepareDeps(agent_model(), research=_research_setup(settings, clock, seams))
+        planners = (
+            (lazy_calendar_move_planner(store),)
+            if personal and settings.propose_calendar_moves
+            else ()
+        )
+        return PrepareDeps(
+            agent_model(), planners=planners, research=_research_setup(settings, clock, seams)
+        )
 
     parts = RuntimeParts(
         registry=registry,
@@ -902,7 +915,7 @@ def _runtime_parts(
         ),
         ask=ask,
         effect_adapters=effect_adapters,
-        calendar_health=None if calendar is None else calendar.health,
+        calendar_health=None if live_calendar is None else live_calendar.health,
         clock=clock,
         on_store=holder.set,
         announce_new_tasks=True,

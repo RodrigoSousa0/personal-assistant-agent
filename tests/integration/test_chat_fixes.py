@@ -336,11 +336,12 @@ def test_a_ref_a_tool_removed_is_no_longer_supplied_nor_usable() -> None:
 # --- notes --------------------------------------------------------------------------------------
 
 
-def test_the_confirmation_request_carries_no_token() -> None:
-    from pa.agents.chat_state import ConfirmationRequest
+def test_the_confirmation_request_is_the_action_id_alone() -> None:
+    """One type serves both transports (`pa.channel.confirmations`): the stored action is the
+    preview, and no field can carry a token."""
+    from pa.channel.confirmations import ConfirmationRequest
 
-    request = ConfirmationRequest("act_1", "Delete: x")
-    assert set(request.__dataclass_fields__) == {"action_id", "preview"}  # type: ignore[attr-defined]
+    assert set(ConfirmationRequest.__dataclass_fields__) == {"action_id"}  # type: ignore[attr-defined]
 
 
 async def test_minimal_mode_points_when_only_the_owners_file_was_supplied(rig: ChatRig) -> None:

@@ -11,9 +11,10 @@ from the model.
 Calendar writes. `calendar_create`, `calendar_move` and `calendar_delete` propose with
 `origin=owner_chat`, this turn's `turn_id` and `tainted` (set by code when third-party text was
 rendered or returned in this turn). Policy revision 3 then makes the action direct (dispatched
-here at once, receipt-checked by the gateway) or a confirm-token action: the tool issues the
-one-use token, records a `ConfirmationRequest` for the transport to show as a button, and returns
-"needs confirmation" to the model. The model never confirms, never sees the token, and a delete of
+here at once, receipt-checked by the gateway) or a confirm-token action: the tool
+records a `ConfirmationRequest` (the action ID) for the transport to show as a button or a y/N
+prompt (`pa.channel.confirmations` mints the one-use token there), and returns "needs
+confirmation" to the model. The model never confirms, never sees the token, and a delete of
 an event with guests asks first (the live read, `prepare_calendar_delete`, fails closed).
 
 Result lines. After every effect or edit the tool records one language-neutral line on the turn
@@ -45,7 +46,6 @@ from pa.actions.calendar_events import (
     calendar_create_payload,
     check_window,
     in_band,
-    parse_create,
     prepare_calendar_delete,
     render_delete_receipt,
 )
@@ -68,13 +68,15 @@ from pa.agents.chat_context import (
     untrusted,
     waiting_actions,
 )
-from pa.agents.chat_state import ConfirmationRequest, TurnState
+from pa.agents.chat_state import TurnState
+from pa.agents.shipped_skills import ShippedSkill, shipped_names, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (
     TASK_LISTINGS,
     OwnerCommandHandler,
     OwnerCommandServices,
 )
+from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.owner_router import OwnerChannelConfig
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
@@ -460,9 +462,10 @@ async def settle_calendar_action(
     action_id = proposed.proposal.action_id
     current = proposed.state
     if current is ActionState.AWAITING_APPROVAL:
-        # The token is minted when the transport shows the buttons (`open_confirmation`), not
-        # here: nothing on the agent's side ever holds one.
-        state.confirmations.append(ConfirmationRequest(action_id, proposed.proposal.preview))
+        # The token is minted when the transport shows the buttons (`pa.channel.confirmations`),
+        # not here: nothing on the agent's side ever holds one, and the request is the action ID
+        # alone, so what the transport shows is the preview stored with the action.
+        state.confirmations.append(ConfirmationRequest(str(action_id)))
         state.add_effect(f"Needs confirmation: {proposed.proposal.preview}")
         return (
             "needs_confirmation: the owner is asked with a button; nothing has changed yet."
@@ -665,64 +668,6 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
     return await guarded(ctx, "calendar_delete", args, body, effect=True)
-
-
-def _result_line(action_capability: CapabilityId, payload: ActionPayload) -> str:
-    """The code line for an action that was confirmed and sent, from its stored payload."""
-    if action_capability is CapabilityId.CALENDAR_DELETE_EVENT:
-        return render_delete_receipt(payload)
-    if action_capability is CapabilityId.CALENDAR_CREATE_EVENT:
-        made = parse_create(payload)
-        return _preview_line("Added", made.title, made.start, made.end)
-    start = datetime.fromisoformat(str(payload.arguments["start"]))
-    end = datetime.fromisoformat(str(payload.arguments["end"]))
-    first, last = local(start), local(end)
-    return f"Moved: {first:%Y-%m-%d %H:%M}{EN_DASH}{last:%H:%M} ({OWNER_TIMEZONE})"
-
-
-async def open_confirmation(env: ChatEnv, ctx: TrustedContext, request: ConfirmationRequest) -> str:
-    """Mint the one-use token for the Yes/No buttons of `request` (the transport calls this when it
-    shows them). The token is bound to the action, its payload hash, the owner and the channel,
-    expires after ten minutes and is spent once. The model never sees it."""
-    now = env.clock.now()
-    return await env.blocking(lambda: env.approvals.issue_confirmation(ctx, request.action_id, now))
-
-
-async def settle_confirmation(
-    env: ChatEnv,
-    ctx: TrustedContext,
-    request: ConfirmationRequest,
-    token_id: str,
-    *,
-    approve: bool,
-) -> str:
-    """The owner answered a confirmation (a Yes or No button, or the terminal's y/N): spend the
-    one-use token and, on Yes, send the action through the gateway once. Returns the code line
-    to show. Every refusal is a typed `PaError` from the approval service and sends nothing: a
-    token of another owner or channel, a token already used, an expired one."""
-    now = env.clock.now()
-    if not approve:
-        await env.blocking(lambda: env.approvals.decline_confirmation(ctx, token_id, now))
-        return f"Declined: {request.preview}"
-    await env.blocking(lambda: env.approvals.consume_confirmation(ctx, token_id, now))
-    stored = await env.blocking(lambda: env.actions.get(ctx, request.action_id))
-    adapter = env.calendar
-    payload = None if stored is None else stored.payload
-    if stored is None or payload is None or adapter is None:
-        return f"Not done: {ErrorCategory.SOURCE_UNAVAILABLE.value}"
-    try:
-        result = await env.blocking(
-            lambda: env.outbox.dispatch(ctx, stored.action_id, adapter, env.clock.now())
-        )
-    except PaError as exc:
-        if exc.category is ErrorCategory.VERIFIER_FAILED:
-            return "Unknown: check Google Calendar · not retried"
-        return f"Not done: {exc.category.value}"
-    if result.outcome is DispatchOutcome.CONFIRMED:
-        return _result_line(stored.capability, payload)
-    if result.outcome is DispatchOutcome.UNKNOWN:
-        return "Unknown: check Google Calendar · not retried"
-    return f"Not done: {ErrorCategory.KNOWN_NOT_SENT.value}"
 
 
 # --- tasks ------------------------------------------------------------------------------------
@@ -1110,6 +1055,10 @@ def _skill_md(name: str, description: str, body: str) -> str:
 
 async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -> str:
     edits_required(deps)
+    if name in shipped_names():
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "that name belongs to a skill that ships with John AI"
+        )
     env, state = deps.env, deps.state
     written = await env.blocking(
         lambda: env.skills.write_chat_skill(
@@ -1126,7 +1075,20 @@ async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -
     )
 
 
+def _view_shipped_skill(deps: ToolDeps, shipped: ShippedSkill) -> str:
+    """The text of a skill that ships with John AI, and the tools it offers for the rest of this
+    turn (progressive disclosure: they are not in the prompt until now). The text is package data,
+    so it is not fenced as untrusted and does not taint the turn."""
+    deps.state.loaded_skills.add(shipped.name)
+    return (
+        f"Skill {shipped.name}:\n{shipped.body}\nTools now available: {', '.join(shipped.tools)}."
+    )
+
+
 async def _view_skill(deps: ToolDeps, name: str) -> str:
+    shipped = shipped_skill(name)
+    if shipped is not None:
+        return _view_shipped_skill(deps, shipped)
     held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
     if held is None:
         raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
@@ -1327,7 +1289,5 @@ __all__ = [
     "ChatEnv",
     "ToolDeps",
     "core_tools",
-    "open_confirmation",
     "parse_when",
-    "settle_confirmation",
 ]

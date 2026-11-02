@@ -634,12 +634,15 @@ says so.
   as degraded in the status lines). `john run` builds the index in the background either way only
   when the profile is `hybrid`.
 - `john run` prepares the next step of each active task once per revision and, when a preparation
-  yields a calendar move, asks you to approve that exact move; after your `/approve` it sends it
-  once and closes a meeting only on the verified receipt. This is proven in the test-suite against
-  a fake calendar. In personal mode the preparation step still has no planner, so a real run
-  prepares and announces but proposes no move by itself; a calendar change you ask for in the
-  chat (above) is sent through the live Google writer once you have consented to calendar changes.
-  The prepared next-step text is stored; no command shows it yet.
+  yields a calendar move for a clashing meeting, asks you about that exact move with one notice that
+  has a Confirm and a Cancel button (the typed `/approve ...` line in the message above it works
+  too). A tap sends it once and closes a meeting only on the verified receipt; whichever of the tap
+  and the typed line comes second changes nothing. This is on by default in personal mode.
+  `PA_PROPOSE_CALENDAR_MOVES=false` in `.env` keeps John AI preparing tasks without ever proposing a
+  calendar change by itself. The flow is proven in the test-suite against a fake calendar; a
+  calendar change you ask for in the chat (above) is sent through the live Google writer once you
+  have consented to calendar changes. The prepared next-step text is stored; no command shows it
+  yet.
 - **WhatsApp as a source is not live yet.** `john whatsapp pair`, `john connect whatsapp --list` and
   `--chat` work, but the bridge that exists today records only hashed IDs and flags, never message
   text, so `john run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a

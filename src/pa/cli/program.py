@@ -45,6 +45,7 @@ from pa.channel.telegram import (
     minimal_replies_setting,
     telegram_connection_id,
 )
+from pa.channel.transport_language import cli_language
 from pa.cli import screens, voice
 from pa.cli.console import RichConsole
 from pa.cli.lazy_ask import LazyCliAsk
@@ -560,6 +561,7 @@ def _ask_builder(
             return None
         # Imported here: both pull in the model libraries, which only a question needs.
         from pa.channel.chat_tools import ChatTools
+        from pa.channel.confirmations import CliConfirmations, calendar_writers
         from pa.channel.nl_actions import NlActions
         from pa.cli.ask import CliAsk
 
@@ -589,6 +591,18 @@ def _ask_builder(
                 calendar_provider=deps.chat.calendar_provider,
             )
         )
+        # A change the chat agent asks the owner to confirm is put as a y/N prompt in this
+        # terminal (`CliAsk.confirm_pending`), sent through the same calendar writer.
+        parts = deps.chat_agent
+        confirmations = CliConfirmations(
+            ctx,
+            store,
+            clock,
+            calendar_writers(None if parts is None else parts.calendar),
+            prompt=seams.read or input,
+            interactive=_stdin_tty(seams),
+            language=cli_language(),
+        )
         return CliAsk(
             deps,
             ctx,
@@ -602,6 +616,7 @@ def _ask_builder(
             store=store,
             owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
             sites=sites,
+            confirmations=confirmations,
         )
 
     return build

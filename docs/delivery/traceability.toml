@@ -654,3 +654,46 @@ tests = [
     "tests/local/test_chat_local.py",
 ]
 gap = "AD-30 agent core (D4.17 sections 1 to 6): one Pydantic AI agent per owner turn over a shipped template, a context pack with coverage lines and short aliases, eleven core tools, TurnState (taint, provenance, result lines, robustness) and one compose path for Telegram, the john session and john ask, proven offline with a scripted model only; no real model has run (tests/local/test_chat_local.py is collected, `pa probe tools` offline parts are tested, both wait for the laptop), so tool-call reliability on Ollama /v1, reply language, the no-guess set and the measured token budgets are unverified. Measured with the S0a meter: template 390 of 400, tool schemas 1,997 of 2,000 (the 21 tools of the brief were merged into 11 to fit: task_update replaces complete, snooze and decide, memory replaces save, update, forget and profile, source_set replaces pause and resume, skill replaces view, create and update, flight_search is task_create, and tasks_list is search with scope tasks), pack at most 2,400 (1,370 in a store of 30 events and 12 notes). Left for D4.17a (Telegram buttons, callback routing, quoted-reply persistence, language_code capture, the CLI y/N prompt: ConfirmationRequest is a placeholder in agents/chat_state.py and Supervisor.language_for is a hook) and D4.17c (removal of the old ask, plain-action and chat-tools paths: they stay reachable behind RuntimeSeams.legacy_ask for their own tests until then)"
+
+[tasks."D4.17d"]
+status = "partial"
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+code = [
+    "src/pa/agents/chat_flights.py",
+    "src/pa/agents/prepared_offers.py",
+    "src/pa/agents/shipped_skills.py",
+    "src/pa/agents/templates/skills/flight-search/SKILL.md",
+    "src/pa/agents/chat_context.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/agents/chat.py",
+    "src/pa/agents/chat_state.py",
+    "src/pa/actions/approvals.py",
+    "src/pa/channel/confirmations.py",
+    "src/pa/channel/tap_handler.py",
+    "src/pa/channel/telegram.py",
+    "src/pa/channel/transport_language.py",
+    "src/pa/cli/ask.py",
+    "src/pa/cli/lazy_ask.py",
+    "src/pa/cli/local_channel.py",
+    "src/pa/cli/program.py",
+    "src/pa/cli/session.py",
+    "src/pa/ops/move_planner.py",
+    "src/pa/ops/prepare.py",
+    "src/pa/ops/runtime.py",
+    "src/pa/ops/config.py",
+    "src/pa/app.py",
+]
+tests = [
+    "tests/integration/test_chat_confirmations.py",
+    "tests/integration/test_chat_flights.py",
+    "tests/integration/test_proposal_buttons.py",
+    "tests/integration/test_propose_calendar_moves.py",
+    "tests/integration/test_end_to_end.py",
+    "tests/integration/test_chat_agent.py",
+    "tests/integration/test_chat_compose.py",
+    "tests/integration/chat_support.py",
+    "tests/unit/test_chat_budgets.py",
+    "tests/unit/test_notice_title.py",
+    "tests/policy/test_owner_authority.py",
+]
+gap = "D4.17d (wiring and follow-ups of AD-30, offline against the fake Bot API, the fake calendar and a scripted model; nothing ran against a live bot or the real model): one ConfirmationRequest (the action ID, in channel/confirmations.py) replaces the placeholder in the chat state, a tainted calendar write from Telegram becomes a notice with Confirm and Cancel (the supervisor calls TelegramConfirmations.present, which mints the only token) and a tap sends it once and tells the owner the code line, and in the terminal CliAsk.confirm_pending puts it as a y/N prompt; open_confirmation and settle_confirmation are gone; Telegram language_code feeds Supervisor.language_for through TelegramChannel.language_of and the terminal uses cli_language, the only locale reader (the POSIX variables and the Windows user locale moved into it); the supervisor's outbox step still redacts ended confirmation notices (tested); flight_search and offers are the tools of the shipped flight-search skill, offered only after skill view in the turn (progressive disclosure: core schemas stay at 1,997 of 2,000, the skill adds 322 for two schemas and 238 for its text, the index line 30), flight_search uses the owner-task path through the single function create_flight_task (D6.8 replaces it), the pack shows a Prepared results ready count line with aliases and offers returns fenced typed options and taints the turn; AD-30 12.2: a background (exact) proposal is shown with a Confirm and a Cancel button beside the typed /approve line, ApprovalService.issue_proposal_button mints a one-use token bound to the action ID and payload hash, a tap is the exact owner approval (approval_decisions row with the payload hash and a button: receipt), the tap handler dispatches once and closes the task on the verified receipt, Cancel is a standing denial like /deny, a tap after the typed line (or the reverse) is answered with a cross and sends nothing (an integration-owner change in actions/); PA_PROPOSE_CALENDAR_MOVES (default true, personal mode) gives john run the lazy calendar-move planner (ops/move_planner.py); RuntimeSeams.calendar is the test seam for a calendar writer. Not done: the removals and the test migration (D4.17c, next commit), the real model on any of it, the typed travel slots (D6.8), return dates for a flight search (the owner-task path cannot keep one), currency exponents other than two decimals in offer lines"

@@ -38,10 +38,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ctypes
-import locale
-import os
-import sys
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -62,12 +58,13 @@ from pa.agents.ask_text import (
     small_talk,
 )
 from pa.agents.chat import ChatAgent, compose_text, fallback
-from pa.agents.chat_state import ConfirmationRequest
 from pa.agents.role_tools import ChatBudget
 from pa.channel.chat_tools import ChatTools
+from pa.channel.confirmations import ConfirmationPort, ConfirmationRequest
 from pa.channel.inbound import ASK_WINDOW
 from pa.channel.nl_actions import NlActions
 from pa.channel.plain_action import plain_action
+from pa.channel.transport_language import cli_language
 from pa.cli.lazy_ask import MODEL_LOCK_NAME, RUNNING_LINE, SESSION_BUSY_LINE, LazyCliAsk
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, EpisodeId, new_id
@@ -100,26 +97,6 @@ def model_lock_base(db_path: Path) -> Path:
     return db_path.with_name(MODEL_LOCK_NAME)
 
 
-def os_language() -> str | None:
-    """The terminal's language for the fixed texts code writes itself (AD-30 11.7): the first two
-    letters of the locale, or None (English). Reading the OS locale is the CLI's equivalent of
-    Telegram's `language_code`; the owner's words are never inspected."""
-    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
-        value = os.environ.get(name, "")
-        if len(value) >= 2 and value[:2].isalpha() and value[:2].islower():
-            return value[:2]
-    if sys.platform == "win32":
-        # `windll` exists on Windows only, hence the getattr.
-        kernel = getattr(getattr(ctypes, "windll", None), "kernel32", None)
-        if kernel is not None:
-            buffer = ctypes.create_unicode_buffer(85)
-            if kernel.GetUserDefaultLocaleName(buffer, 85):
-                value = buffer.value
-                return value[:2].lower() if value[:2].isalpha() else None
-    found = locale.getlocale()[0]
-    return found[:2].lower() if found and found[:2].isalpha() else None
-
-
 class CliAsk:
     """Answer the owner's free text. One instance per session; `close` ends its event loop."""
 
@@ -139,6 +116,7 @@ class CliAsk:
         owner_entity: EntityId | None = None,
         sites: SitesService | None = None,
         language: str | None = None,
+        confirmations: ConfirmationPort | None = None,
     ) -> None:
         self._deps = deps
         self._ctx = ctx
@@ -153,10 +131,11 @@ class CliAsk:
         self._chat_store = store
         self._owner_entity = owner_entity
         self._sites = sites
-        self._language = language if language is not None else os_language()
+        self._language = language if language is not None else cli_language()
+        self._confirmations = confirmations
         self._agent: ChatAgent | None = None
-        # Confirmations the last reply asked for. The session shows them as a y/N prompt (D4.17a);
-        # the model never sees them.
+        # Confirmations the last reply asked for. The session puts them to the owner as a y/N
+        # prompt after it has shown the reply (`confirm_pending`); the model never sees them.
         self.pending: tuple[ConfirmationRequest, ...] = ()
 
     def close(self) -> None:
@@ -195,6 +174,18 @@ class CliAsk:
             if "instance lock" in str(exc):
                 return SESSION_BUSY_LINE
             raise
+
+    def confirm_pending(self) -> list[str]:
+        """Put the confirmations the last reply asked for to the owner, one at a time, and return
+        the code-written line of each (`Added: ...`, `Not done: declined`, or `Not done: needs
+        confirmation` plus the `john` command when nobody can answer). The session calls this
+        after it has printed the reply, so the owner reads what is asked before the prompt. Each
+        request is put once: `pending` is cleared first."""
+        requests, self.pending = self.pending, ()
+        port = self._confirmations
+        if port is None:
+            return []
+        return [port.present(request).line for request in requests]
 
     # --- the chat agent ---------------------------------------------------------------------
 

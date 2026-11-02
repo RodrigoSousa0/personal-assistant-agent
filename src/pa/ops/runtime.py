@@ -54,6 +54,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -73,10 +74,15 @@ from pa.agents.ask import (
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.chat import ChatAgent, fallback
-from pa.agents.chat_state import ConfirmationRequest
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.chat_tools import ChatTools
+from pa.channel.confirmations import (
+    ConfirmationPort,
+    ConfirmationRequest,
+    ConfirmationStatus,
+    TelegramConfirmations,
+)
 from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.nl_actions import NlActions
@@ -257,6 +263,15 @@ class TypingPort(Protocol):
     def send_typing(self) -> bool:
         """One best-effort typing action (blocking); never raises."""
         ...
+
+
+@runtime_checkable
+class LanguagePort(Protocol):
+    """An owner channel that knows the language the sender's app reports for a message
+    (`TelegramChannel`, D4.17a). Optional: a channel without it leaves code-written fallbacks in
+    English."""
+
+    def language_of(self, provider_message_id: str) -> str: ...
 
 
 @runtime_checkable
@@ -670,8 +685,10 @@ class Supervisor:
         self._chat: ChatTools | None = None
         self._chat_agent: ChatAgent | None = None
         # The transport language of a stored question (Telegram `from.language_code`), for the
-        # fixed texts code writes itself. D4.17a keeps the real map; English until it does.
+        # fixed texts code writes itself. `_start` binds it to the channel's own map when the
+        # channel has one; English until then, after a restart and for a message it never saw.
         self.language_for: Callable[[Turn], str | None] = lambda turn: None
+        self._confirmations: ConfirmationPort | None = None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
@@ -798,8 +815,16 @@ class Supervisor:
                 self._channel = None
             if self._channel is not None:
                 stack.callback(self._channel.close)
+                self._bind_language(self._channel)
         self.health.set_state("running")
         log_activity("run", "started")
+
+    def _bind_language(self, channel: OwnerChannelPort) -> None:
+        """Code-written fallback text follows the language the transport reported for the
+        question (Telegram's `language_code`, kept in memory by message ID)."""
+        if isinstance(channel, LanguagePort):
+            lookup = channel.language_of
+            self.language_for = lambda turn: lookup(turn.provider_message_id or "")
 
     def _bind_research(self, store: Store) -> None:
         """Build the flight research over this process's store and cache. It holds no embedder:
@@ -1423,14 +1448,32 @@ class Supervisor:
                 final.private_text,
                 final.private_template,
             )
-        await self._show_confirmations(final.confirmations)
+        await self._show_confirmations(channel, turn, final.confirmations)
 
-    async def _show_confirmations(self, confirmations: tuple[ConfirmationRequest, ...]) -> None:
-        """Put the Yes/No buttons of a confirmation in front of the owner. The button transport is
-        D4.17a's (`pa.channel.telegram`); until it is merged the reply still carries the
-        `Needs confirmation` line, and this only records, content-free, that taps are pending."""
-        if confirmations:
-            _LOG.info("confirmations pending=%d (no button transport wired)", len(confirmations))
+    async def _show_confirmations(
+        self,
+        channel: OwnerChannelPort,
+        turn: Turn,
+        confirmations: tuple[ConfirmationRequest, ...],
+    ) -> None:
+        """Put each confirmation the chat agent asked for in front of the owner as one notice with
+        a Confirm and a Cancel button (`TelegramConfirmations`, which mints the one-use token, so
+        there is exactly one token per request and the model never holds it). A tap is handled by
+        the channel's tap handler. When the notice could not be shown the owner is told with the
+        typed `Not done` line, so a request never just disappears."""
+        if not confirmations:
+            return
+        if self._confirmations is None:
+            self._confirmations = TelegramConfirmations(
+                self._ask_ctx, self.store, channel.adapter, self._clock
+            )
+        port = self._confirmations
+        for index, request in enumerate(confirmations):
+            result = await self._parts.blocking(partial(port.present, request))
+            if result.status is ConfirmationStatus.NOT_DONE:
+                await self._deliver(
+                    channel, f"{turn.provider_message_id or ''}:confirm{index}", result.line
+                )
 
     async def _deliver(
         self,

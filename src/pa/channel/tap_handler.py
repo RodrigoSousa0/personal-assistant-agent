@@ -361,6 +361,14 @@ class ButtonTapHandler:
         if early is not None:
             early(TapAnswer.WORKING)  # the work below may be slow; the result follows as a message
         done = dispatch_confirmed(self._ctx, self._store, action_id, effects, self._clock.now())
+        if done.outcome is DispatchOutcome.CONFIRMED:
+            # A background proposal belongs to a task that closes on the verified receipt, as it
+            # does when the typed line approved it. A chat write has no task: nothing to close.
+            from pa.ops.prepare import (
+                close_obligation_on_tap,  # local: it pulls in the model libraries
+            )
+
+            close_obligation_on_tap(self._ctx, self._store, action_id, self._clock.now())
         self._tell(tap, done.line, kind="confirm")
         return TapOutcome(_answer_for(done))
 

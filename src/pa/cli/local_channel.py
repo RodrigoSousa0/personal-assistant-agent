@@ -24,7 +24,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pa.actions.approvals import ApprovalService, ReissuedApproval
 from pa.agents.ask_text import no_conversation
@@ -81,6 +81,14 @@ class AskPort(Protocol):
     def available(self) -> bool: ...
 
     def answer(self, text: str) -> str: ...
+
+
+@runtime_checkable
+class ConfirmingAskPort(Protocol):
+    """An ask path that can put its pending confirmations to the owner at the terminal
+    (`pa.cli.lazy_ask.LazyCliAsk`); a fake without it asks nothing."""
+
+    def confirm_pending(self) -> list[str]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +216,12 @@ class LocalOwnerChannel:
             )
         text = self._conversation.handle(self.ctx, request.action)
         return LocalResult(text, kind=ReplyKind.CONVERSATION)
+
+    def confirm_pending(self) -> list[str]:
+        """Put the confirmations the last answer asked for to the owner (a `y/N` prompt) and
+        return the line of each. Called by the caller after it has shown the answer."""
+        ask = self._ask
+        return ask.confirm_pending() if isinstance(ask, ConfirmingAskPort) else []
 
     def _question(self, text: str) -> str:
         if self._ask is None or not self._ask.available:
