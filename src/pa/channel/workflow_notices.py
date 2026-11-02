@@ -27,8 +27,15 @@ from pa.core.ids import ConnectionId
 from pa.core.models import ActionState, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
-from pa.workflows.honing import ladder_of
-from pa.workflows.model import LocatorKind
+from pa.workflows.model import (
+    ClickStep,
+    ExtractListStep,
+    FillStep,
+    Locator,
+    LocatorKind,
+    SelectStep,
+    WaitForStep,
+)
 from pa.workflows.store import StoredWorkflow
 
 WORKFLOW_TEMPLATE = "workflow_candidate"
@@ -71,6 +78,18 @@ def _shown_name(name: str) -> str:
     return kept[:_NAME_CHARS]
 
 
+def _ladder(step: object) -> tuple[Locator, ...]:
+    """The step's locator ladder, empty for a step without one. Kept here, not imported from the
+    honing module, so the CLI start does not load the model libraries."""
+    if isinstance(step, ExtractListStep):
+        return step.container_locators
+    if isinstance(step, WaitForStep):
+        return step.postcondition.locators
+    if isinstance(step, FillStep | SelectStep | ClickStep):
+        return step.locators
+    return ()
+
+
 def healed_lines(stored: StoredWorkflow, healed_steps: tuple[int, ...]) -> list[str]:
     """One line per healed step: its number, the role and the name from the new ladder. Built by
     code from the stored workflow; a step without a role locator is named by its number only."""
@@ -79,7 +98,7 @@ def healed_lines(stored: StoredWorkflow, healed_steps: tuple[int, ...]) -> list[
         steps = stored.workflow.steps
         if not 0 <= index < len(steps):
             continue
-        role = next((x for x in ladder_of(steps[index]) if x.kind is LocatorKind.ROLE), None)
+        role = next((x for x in _ladder(steps[index]) if x.kind is LocatorKind.ROLE), None)
         if role is None or role.name is None:
             lines.append(f"Step {index + 1}")
         else:

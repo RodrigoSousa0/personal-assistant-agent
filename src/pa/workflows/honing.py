@@ -141,7 +141,7 @@ def _digest(step: object, text: str) -> str:
     return structural_digest(text) if isinstance(step, _STRUCTURAL) else named_digest(text)
 
 
-def ladder_of(step: object) -> tuple[Locator, ...]:
+def _ladder_of(step: object) -> tuple[Locator, ...]:
     if isinstance(step, ExtractListStep):
         return step.container_locators
     if isinstance(step, WaitForStep):
@@ -197,7 +197,7 @@ def _tightened(step: object, region: str) -> object:
     if not isinstance(step, _HONED):
         return step
     fingerprint = step.fingerprint if step.fingerprint is not None else _digest(step, region)
-    ladder = ladder_of(step)
+    ladder = _ladder_of(step)
     lines = _lines(region)
     ordered = tuple(
         sorted(ladder, key=lambda spec: 0 if _confirms(spec, lines) else 1)
@@ -355,7 +355,7 @@ def replay(workflow: Workflow, snapshots: Iterable[StepSnapshot]) -> tuple[int, 
         if step.fingerprint is not None and step.fingerprint != _digest(step, snap.region):
             failed.append(snap.step_index)
             continue
-        ladder = ladder_of(step)
+        ladder = _ladder_of(step)
         lines = _lines(snap.region)
         visible = [spec for spec in ladder if spec.kind in (LocatorKind.ROLE, LocatorKind.LABEL)]
         if visible and not any(_confirms(spec, lines) for spec in visible):
