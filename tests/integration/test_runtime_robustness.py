@@ -31,9 +31,12 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 import pa.ops.runtime as runtime_module
+from pa.actions.adapters import FakeOwnerChannel
 from pa.agents.ask import AskService
 from pa.agents.ask_text import fixed
+from pa.channel.notifications import notify_owner_payload
 from pa.channel.telegram import DropReason, PollStats, TelegramApiError, TelegramChannel
+from pa.channel.transport_language import TransportLanguages
 from pa.connectors.fake_provider import FakeItem, FakePage
 from pa.core.models import (
     EventKind,
@@ -81,7 +84,7 @@ ANSWER = json.dumps(
 
 
 def refused() -> ModelConnectionError:
-    error = ModelConnectionError("synthetic-triage", "Connection error.")
+    error = ModelConnectionError("synthetic-triage", "Connection error.", phase="connect")
     error.__cause__ = httpx.ConnectError("connection refused")
     return error
 
@@ -306,8 +309,10 @@ async def test_a_rejected_token_is_retried_slowly_and_a_fixed_token_works_withou
 
         await rig.vt.run_for(timedelta(minutes=3))  # past the slow retry
         lines = sup.health.status_lines()
+        assert not first.closed  # a send that began on it may still be running: not closed yet
     assert len(opened) == 2 and stamps[1] - stamps[0] >= timedelta(minutes=4)
-    assert second.polls > 5 and first.closed  # the new token's channel polls; the old one closed
+    assert second.polls > 5  # the new token's channel polls
+    assert first.closed and second.closed  # both are released with the supervisor
     assert not any("owner_channel" in line for line in lines)
     assert activity(caplog).count("area=run code=channel_stopped") == 1
 
@@ -331,6 +336,159 @@ async def test_a_token_that_is_still_wrong_keeps_the_channel_stopped_and_quiet(
     # One request per slow retry, never a poll storm: 12 minutes hold two reopenings.
     assert 2 <= second.polls <= 3 and len(opened) == second.polls + 1
     assert any("stopped: permission_denied" in line for line in lines)
+
+
+class GuardedAdapter(FakeOwnerChannel):
+    """An adapter whose client is gone once its channel is closed, like a closed `httpx.Client`:
+    a send through it then fails, and a send that failed after it began would be `unknown`."""
+
+    owner: Any = None
+
+    def execute(self, payload: Any, correlation: str) -> Any:
+        if self.owner is not None and self.owner.closed:
+            raise RuntimeError("the client is closed")
+        return super().execute(payload, correlation)
+
+
+async def test_a_reopen_does_not_close_the_channel_a_send_is_using(tmp_path: Path) -> None:
+    """S5: the outbox takes `channel.adapter` and sends in a worker thread; a reopen that closed
+    the old channel meanwhile would break that send mid-flight."""
+    rejected = TelegramApiError(ErrorCategory.PERMISSION_DENIED, "telegram rejected the bot token")
+    rig, _, plain = world_rig(tmp_path, script=[rejected])
+    old_adapter = GuardedAdapter(CONTROL_CONN, CONTROL_CHAT, rig.vt.clock)
+    first = FakeChannel(old_adapter, [rejected])
+    old_adapter.owner = first
+    second = FakeChannel(plain.adapter)
+    opened: list[int] = []
+
+    def factory(store: Any) -> FakeChannel:
+        opened.append(1)
+        return first if len(opened) == 1 else second
+
+    rig.parts.owner_channel = factory
+    payload = notify_owner_payload(
+        WORLD_OWNER, target=CONTROL_CHAT, text="Synthetic notice", template="custom"
+    )
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        in_flight = sup._channel  # pyright: ignore[reportPrivateUsage] - what a running step holds
+        assert in_flight is first
+        await rig.vt.run_for(timedelta(minutes=7))  # rejected, then reopened onto `second`
+        assert len(opened) == 2 and sup._channel is second  # pyright: ignore[reportPrivateUsage]
+        ack = old_adapter.execute(payload, "corr_in_flight")  # the send that began before
+        assert ack is not None and not first.closed
+    assert first.closed and second.closed  # and both are closed at shutdown
+
+
+async def test_a_reopen_onto_a_different_paired_chat_is_logged_without_ids(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    rejected = TelegramApiError(ErrorCategory.PERMISSION_DENIED, "telegram rejected the bot token")
+    rig, _, first = world_rig(tmp_path, script=[rejected])
+    other = FakeChannel(FakeOwnerChannel(CONTROL_CONN, "chat_another_owner_9", rig.vt.clock))
+    same = FakeChannel(first.adapter)
+    chosen: list[FakeChannel] = [first, other]
+    rig.parts.owner_channel = lambda store: chosen.pop(0) if chosen else same
+    async with running(rig.supervisor(WORLD_OWNER)):
+        await rig.vt.run_for(timedelta(minutes=7))
+    rebound = [r for r in caplog.records if "different paired chat" in r.getMessage()]
+    assert len(rebound) == 1
+    assert "chat_another_owner_9" not in " ".join(r.getMessage() for r in caplog.records)
+    assert caplog.text.count("code=channel_rebound") == 1
+
+
+async def test_reopening_onto_the_same_chat_logs_no_rebinding(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    rejected = TelegramApiError(ErrorCategory.PERMISSION_DENIED, "telegram rejected the bot token")
+    rig, _, first = world_rig(tmp_path, script=[rejected])
+    second = FakeChannel(first.adapter)
+    chosen = [first]
+    rig.parts.owner_channel = lambda store: chosen.pop(0) if chosen else second
+    async with running(rig.supervisor(WORLD_OWNER)):
+        await rig.vt.run_for(timedelta(minutes=7))
+    assert "different paired chat" not in caplog.text
+
+
+async def test_many_reopens_do_not_pile_up_open_channels(tmp_path: Path) -> None:
+    rejected = TelegramApiError(ErrorCategory.PERMISSION_DENIED, "telegram rejected the bot token")
+    rig, _, first = world_rig(tmp_path, script=[rejected])
+    made = [first]
+
+    def factory(store: Any) -> FakeChannel:
+        if len(made) == 1 and not first.polls:
+            return first
+        channel = FakeChannel(first.adapter, [rejected])  # every new token is rejected too
+        made.append(channel)
+        return channel
+
+    rig.parts.owner_channel = factory
+    async with running(rig.supervisor(WORLD_OWNER)):
+        await rig.vt.run_for(timedelta(minutes=40))
+        open_now = [c for c in made if not c.closed]
+    assert len(made) >= 8
+    assert len(open_now) <= 1 + runtime_module.RETIRED_CHANNELS_KEPT
+    assert all(c.closed for c in made)  # and every one is released at shutdown
+
+
+async def test_the_keyring_check_runs_off_the_event_loop_when_the_channel_opens_late(
+    tmp_path: Path,
+) -> None:
+    """The `telegram_configured` read goes through `blocking`; only the start-up read (nothing
+    else is running yet) is made inline."""
+    rig, _, _channel = world_rig(tmp_path)
+    rig.parts.owner_channel = lambda store: None
+    calls: list[str] = []
+    via_blocking: list[str] = []
+    inner = rig.parts.blocking
+
+    def check() -> bool:
+        calls.append("check")
+        return False
+
+    rig.parts.telegram_configured = check
+
+    async def watching(fn: Any) -> Any:
+        before = len(calls)
+        result = await inner(fn)
+        via_blocking.extend(calls[before:])
+        return result
+
+    rig.parts.blocking = watching
+    async with running(rig.supervisor(WORLD_OWNER)):
+        await rig.vt.run_for(timedelta(minutes=3))
+    assert len(via_blocking) >= 1  # the late look at the keyring goes through `blocking`
+    assert len(calls) - len(via_blocking) == 1  # and only the start-up read is made inline
+
+
+async def test_an_expired_reply_uses_the_transport_language_and_never_guesses_from_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(text: str) -> str:
+        raise AssertionError("the expired-question reply must not detect a language")
+
+    monkeypatch.setattr(runtime_module, "detect_language", forbidden)
+    rig, _, plain = world_rig(tmp_path)
+    languages = TransportLanguages()
+    languages.note("old_pt", "pt-PT")
+    channel = LanguageChannel(plain.adapter, languages)
+    rig.parts.owner_channel = lambda store: channel
+    rig.parts.ask = lambda store: ask_deps(store, rig.vt)
+    async with running(rig.supervisor(WORLD_OWNER)) as sup:
+        log = ConversationLog(sup.store, rig.vt.clock)
+        log.record_owner_message(
+            owner_ctx(),
+            connection_id=CONTROL_CONN,
+            chat_id=CONTROL_CHAT,
+            provider_message_id="old_pt",
+            text="when is my appointment?",
+            sent_at=rig.vt.clock.now() - timedelta(hours=3),
+        )
+        sup.wake_ask()
+        await rig.vt.run_for(timedelta(minutes=2))
+    sent = [m.text for m in channel.adapter.log if "offline" in m.text.lower()]
+    assert sent == [fixed("offline", "pt")]
 
 
 class Announcements:
@@ -515,8 +673,9 @@ def owner_ctx() -> Any:
 
 
 async def test_an_expired_question_gets_one_fixed_reply_and_is_not_asked_again(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(runtime_module, "detect_language", lambda text: 1 / 0)
     rig, _, channel = world_rig(tmp_path)
     rig.parts.ask = lambda store: ask_deps(store, rig.vt)
     async with running(rig.supervisor(WORLD_OWNER)) as sup:
@@ -593,6 +752,14 @@ async def test_a_question_from_before_the_window_or_from_the_terminal_gets_no_te
     assert not [m for m in channel.adapter.log if "offline" in m.text.lower()]
 
 
+class LanguageChannel(FakeChannel):
+    """A channel with the transport's language memory, like `TelegramChannel.languages`."""
+
+    def __init__(self, adapter: Any, languages: TransportLanguages) -> None:
+        super().__init__(adapter)
+        self.languages = languages
+
+
 class CountingChannel(FakeChannel):
     """A channel that reports what its poller counted."""
 
@@ -629,7 +796,7 @@ def test_the_telegram_channel_reports_its_poller_counts_except_replays() -> None
     channel = TelegramChannel(
         client=cast(Any, None),
         binding=cast(Any, None),
-        poller=cast(Any, SimpleNamespace(stats=stats)),
+        poller=cast(Any, SimpleNamespace(stats=stats, languages=TransportLanguages())),
         adapter=cast(Any, None),
         loop=cast(Any, None),
     )
@@ -666,6 +833,28 @@ def test_the_detail_shows_a_telegram_message_and_nothing_else(
     exc: BaseException, expected: str
 ) -> None:
     assert runtime_module._detail(exc) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        ("telegram answered HTTP 502 (getUpdates)", True),
+        ("token endpoint answered status 503", True),
+        ("telegram getUpdates request failed (ConnectTimeout)", True),
+        ("telegram failed with code 123456", False),  # a digit run of six or more
+        ("telegram request 42 failed", False),  # digits that are not a status
+        ("telegram answered HTTP 12345", False),  # not a three-digit status
+        ("telegram answered HTTP 502 for chat 77", False),  # a status, and one more number
+        ("calendar page is not a valid listing (3 problems)", False),
+    ],
+)
+def test_digits_are_shown_only_as_an_http_status(message: str, shown: bool) -> None:
+    detail = runtime_module._detail(  # pyright: ignore[reportPrivateUsage] - the filter under test
+        TelegramApiError(ErrorCategory.SOURCE_UNAVAILABLE, message)
+    )
+    assert (detail == f"source_unavailable: {message}") is shown
+    if not shown:
+        assert detail == "source_unavailable"
 
 
 @pytest.mark.parametrize(

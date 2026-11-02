@@ -85,6 +85,7 @@ from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.plain_action import plain_action
 from pa.channel.telegram import TelegramApiError
+from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
@@ -154,6 +155,7 @@ __all__ = [
     "BlockingRunner",
     "ChannelState",
     "InstanceBusy",
+    "LanguagePort",
     "OwnerChannelPort",
     "PollCountsPort",
     "PrepareDeps",
@@ -206,6 +208,7 @@ WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model
 TRIAGE_LEASE = timedelta(minutes=3)
 TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachable
 CHANNEL_OPEN_RETRY_S = 60.0  # the owner channel not paired yet: look for a pairing this often
+RETIRED_CHANNELS_KEPT = 3  # channels replaced by a reopen that stay open, unclosed, for a send
 CHANNEL_REOPEN_S = 300.0  # a rejected token: open the channel again this slowly (a fixed token
 # works without a restart; a wrong one costs one request every five minutes)
 SYNC_BATCH_KEEP = timedelta(days=30)  # finished sync batches older than this are pruned
@@ -281,6 +284,15 @@ class PollCountsPort(Protocol):
     never content; shown on the `channel_updates` health line."""
 
     def poll_counts(self) -> Mapping[str, int]: ...
+
+
+@runtime_checkable
+class LanguagePort(Protocol):
+    """An owner channel that remembers the language its transport reported for a message
+    (`TelegramChannel.languages`). Optional: without it replies the code writes are English."""
+
+    @property
+    def languages(self) -> TransportLanguages: ...
 
 
 @runtime_checkable
@@ -622,15 +634,19 @@ def _backoff(failures: int) -> float:
 
 
 # A message may be shown only if it is plainly a short sentence of ordinary words: no URL, query
-# string, path, quote or newline, and no run of letters and digits long enough to be a token. The
+# string, path, quote or newline, no run of letters and digits long enough to be a token, and no
+# digits at all except an HTTP status (a three-digit number after "HTTP" or "status"). The
 # clients' own messages are fixed text; this check is the backstop if one ever is not.
 _SAFE_MESSAGE = re.compile(r"[A-Za-z0-9 ().,;-]{1,160}")
 _TOKEN_LIKE = re.compile(r"[A-Za-z0-9_-]{24,}")
+_HTTP_STATUS = re.compile(r"\b(?:HTTP|status) [1-5][0-9]{2}\b")
 
 
 def _safe_message(message: str) -> str | None:
     if _SAFE_MESSAGE.fullmatch(message) is None or _TOKEN_LIKE.search(message):
         return None
+    if re.search(r"[0-9]", _HTTP_STATUS.sub("", message)):
+        return None  # a number that is not a status: an ID, a count, part of a token
     return message
 
 
@@ -861,7 +877,10 @@ class Supervisor:
         except Exception as exc:  # a paused pairing or a keyring fault must not stop pa run
             self._channel_open_failed(exc)
         else:
-            self._channel_opened(opened)
+            # Nothing else runs yet, so the keyring may be read here, on the loop thread.
+            self._channel_opened(
+                opened, True if opened is not None else self._telegram_configured()
+            )
         self.health.set_state("running")
         log_activity("run", "started")
 
@@ -873,9 +892,21 @@ class Supervisor:
         factory = self._parts.owner_channel
         return None if factory is None else factory(self.store)
 
-    def _channel_opened(self, channel: OwnerChannelPort | None) -> None:
+    def _telegram_configured(self) -> bool:
+        """Is a bot token stored? Reads the keyring (blocking). With no factory there is no
+        Telegram to configure; an unreadable keyring says nothing, so a token is assumed."""
+        if self._parts.owner_channel is None:
+            return False
+        try:
+            check = self._parts.telegram_configured
+            return check is None or check()
+        except Exception:
+            return True
+
+    def _channel_opened(self, channel: OwnerChannelPort | None, configured: bool = True) -> None:
         """Record the outcome of an open that did not raise: a channel, or the reason there is
-        none (no factory, no token, no pairing)."""
+        none: `configured` is whether a token is stored (no token: not configured, otherwise not
+        paired). The caller reads it, off the event loop once the loops run."""
         if channel is not None:
             self._channel = channel
             self._owned_channels.append(channel)
@@ -884,14 +915,6 @@ class Supervisor:
             self._channel_failing_logged = False
             self.health.clear("owner_channel")
             return
-        if self._parts.owner_channel is None:
-            configured = False
-        else:
-            try:
-                check = self._parts.telegram_configured
-                configured = check is None or check()
-            except Exception:  # an unreadable keyring says nothing: assume a token is stored
-                configured = True
         if configured:
             self.channel_state = ChannelState.NOT_PAIRED
             self.health.note("owner_channel", "not paired")
@@ -953,7 +976,10 @@ class Supervisor:
                 exc.category.value if isinstance(exc, PaError) else type(exc).__name__
             )
             raise
-        self._channel_opened(opened)
+        configured = True
+        if opened is None:
+            configured = await self._parts.blocking(self._telegram_configured)
+        self._channel_opened(opened, configured)
         if self._channel is None:
             return CHANNEL_OPEN_RETRY_S
         # Whatever waited for the channel says so no more.
@@ -975,7 +1001,13 @@ class Supervisor:
 
     async def _reopen_channel(self) -> bool:
         """After a rejected token: read the keyring and build the channel again, so a token the
-        owner fixed works without a restart. The old channel is closed once the new one exists."""
+        owner fixed works without a restart.
+
+        The old channel is not closed here: a step that took its adapter before the swap (the
+        outbox, an answer being sent) may still be sending through it, and closing its client
+        would turn that send `unknown`. It stays in `_owned_channels` and is closed with the
+        supervisor; only when more than `RETIRED_CHANNELS_KEPT` have piled up (a token that stays
+        wrong for days) are the oldest, retired long ago, closed."""
         try:
             opened = await self._parts.blocking(self._build_channel)
         except Exception as exc:
@@ -988,16 +1020,25 @@ class Supervisor:
         self._channel = opened
         if opened is not old:
             self._owned_channels.append(opened)
-            if old is not None:
-                if old in self._owned_channels:
-                    self._owned_channels.remove(old)
-                old.close()
+            while len(self._owned_channels) > 1 + RETIRED_CHANNELS_KEPT:
+                self._owned_channels.pop(0).close()
+            if old is not None and not self._same_chat(old, opened):
+                # Not a token that was fixed but another pairing: say so, with no ID.
+                _LOG.warning("the owner channel was reopened for a different paired chat")
+                log_activity("run", "channel_rebound")
         # The plain-language actions hold the old pairing's chat; build them again from the new.
         self._nl = None
         self._chat = None
         self._prepared = False
         self._poll_stopped = False
         return True
+
+    @staticmethod
+    def _same_chat(old: OwnerChannelPort, new: OwnerChannelPort) -> bool:
+        return (old.adapter.connection_id, old.adapter.chat_id) == (
+            new.adapter.connection_id,
+            new.adapter.chat_id,
+        )
 
     def _bind_research(self, store: Store) -> None:
         """Build the flight research over this process's store and cache. It holds no embedder:
@@ -1609,7 +1650,16 @@ class Supervisor:
         )
         if not expired:
             return
-        text = fixed("offline", detect_language(expired[-1].text))
+        # The transport's language for that message if the channel keeps one (Telegram sends
+        # the sender's language code and forgets it with the process), else English. The text is
+        # never guessed from the owner's words.
+        message_id = expired[-1].provider_message_id or ""
+        language = (
+            channel.languages.lookup(message_id)
+            if isinstance(channel, LanguagePort)
+            else DEFAULT_LANGUAGE
+        )
+        text = fixed("offline", language)
         sent = [
             await blocking(
                 lambda turn=turn: deps.log.record_reply(

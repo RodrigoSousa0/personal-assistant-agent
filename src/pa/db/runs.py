@@ -140,19 +140,19 @@ class EpisodeRepository:
         conn: sqlite3.Connection,
         ctx: TrustedContext,
         episode_id: EpisodeId,
+        reserved_calls: int,
         now: datetime,
-        *,
-        repair: bool = False,
     ) -> None:
-        """Give back one reserved call whose request never left this machine (a refused
-        connection). `save_in` forbids counters that move backwards because a charge is a fact;
-        this is the one exception, and it exists only for a call that provably reached nothing.
-        Active time is untouched: the caller never charged any for it."""
+        """Give back the one call that was reserved before a request that never left this
+        machine (a refused connection). `save_in` forbids counters that move backwards because a
+        charge is a fact; this is the one exception. It is a compare-and-set on the value the
+        caller reserved (`reserved_calls`), so a counter that moved on is never decremented, and
+        it touches nothing else: no active time was charged, and only a first call (never a
+        repair) is ever given back."""
         cursor = conn.execute(
-            "UPDATE episodes SET calls_used = calls_used - 1, repairs_used = repairs_used - ?,"
-            " updated_at = ? WHERE owner_id = ? AND episode_id = ? AND calls_used >= 1"
-            " AND repairs_used >= ?",
-            (int(repair), to_text(now), ctx.owner_id, episode_id, int(repair)),
+            "UPDATE episodes SET calls_used = calls_used - 1, updated_at = ?"
+            " WHERE owner_id = ? AND episode_id = ? AND calls_used = ? AND calls_used >= 1",
+            (to_text(now), ctx.owner_id, episode_id, reserved_calls),
         )
         if cursor.rowcount != 1:
             raise PaError(ErrorCategory.STALE_REVISION, "no reserved call to give back")
@@ -298,47 +298,76 @@ class RunRepository:
         calling the model again, which the episode budget would refuse."""
         if outcome.owner_id != ctx.owner_id or outcome.episode_id != budget.episode_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "run scope does not match episode")
-        held = True
         with self._db.writer.transaction() as conn:
-            if outcome.status is RunStatus.COMPLETED and outcome.job_id is not None:
-                held = self.validate_in(
-                    conn,
-                    ctx,
-                    outcome.job_id,
-                    worker_id,
-                    outcome.ended_at,
-                    sources,
-                    require_lease=not keep_if_lease_lapsed,
-                )
-            EpisodeRepository.save_in(conn, ctx, budget, outcome.ended_at)
-            failure = outcome.failure
-            conn.execute(
-                "INSERT INTO runs (run_id, owner_id, episode_id, job_id, window_id, status,"
-                " model_id, prompt_version, skill_version, model_calls, started_at,"
-                " ended_at, failure_category,"
-                " failure_message, failure_stage, estimated_input_tokens,"
-                " input_tokens, output_tokens, output_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    outcome.run_id,
-                    ctx.owner_id,
-                    outcome.episode_id,
-                    outcome.job_id,
-                    window_id,
-                    outcome.status.value,
-                    outcome.model_id,
-                    outcome.prompt_version,
-                    outcome.skill_version,
-                    outcome.model_calls,
-                    to_text(outcome.started_at),
-                    to_text(outcome.ended_at),
-                    None if failure is None else failure.category.value,
-                    None if failure is None else failure.message,
-                    outcome.failure_stage,
-                    outcome.estimated_input_tokens,
-                    outcome.input_tokens,
-                    outcome.output_tokens,
-                    None if output is None else output.model_dump_json(),
-                ),
+            return self.record_in(
+                conn,
+                ctx,
+                outcome,
+                budget,
+                window_id,
+                output,
+                worker_id=worker_id,
+                sources=sources,
+                keep_if_lease_lapsed=keep_if_lease_lapsed,
             )
+
+    def record_in(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        outcome: RunOutcome,
+        budget: EpisodeBudget,
+        window_id: str | None,
+        output: TriageExtraction | None,
+        *,
+        worker_id: str,
+        sources: tuple[SourceEvent, ...] = (),
+        keep_if_lease_lapsed: bool = False,
+    ) -> bool:
+        """`record` inside the caller's transaction, so a run can be stored with the job and
+        budget change it belongs to."""
+        if outcome.owner_id != ctx.owner_id or outcome.episode_id != budget.episode_id:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "run scope does not match episode")
+        held = True
+        if outcome.status is RunStatus.COMPLETED and outcome.job_id is not None:
+            held = self.validate_in(
+                conn,
+                ctx,
+                outcome.job_id,
+                worker_id,
+                outcome.ended_at,
+                sources,
+                require_lease=not keep_if_lease_lapsed,
+            )
+        EpisodeRepository.save_in(conn, ctx, budget, outcome.ended_at)
+        failure = outcome.failure
+        conn.execute(
+            "INSERT INTO runs (run_id, owner_id, episode_id, job_id, window_id, status,"
+            " model_id, prompt_version, skill_version, model_calls, started_at,"
+            " ended_at, failure_category,"
+            " failure_message, failure_stage, estimated_input_tokens,"
+            " input_tokens, output_tokens, output_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                outcome.run_id,
+                ctx.owner_id,
+                outcome.episode_id,
+                outcome.job_id,
+                window_id,
+                outcome.status.value,
+                outcome.model_id,
+                outcome.prompt_version,
+                outcome.skill_version,
+                outcome.model_calls,
+                to_text(outcome.started_at),
+                to_text(outcome.ended_at),
+                None if failure is None else failure.category.value,
+                None if failure is None else failure.message,
+                outcome.failure_stage,
+                outcome.estimated_input_tokens,
+                outcome.input_tokens,
+                outcome.output_tokens,
+                None if output is None else output.model_dump_json(),
+            ),
+        )
         return held

@@ -226,11 +226,11 @@ def test_cli_restart_reuses_completed_output_after_crash_before_link(
     args = ["fixture", "run", "--triage", "--db", str(path)]
 
     def interrupted_link(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("synthetic crash before linking")
+        raise ProcessDied("synthetic crash before linking")  # the process dying, not a bug
 
     with monkeypatch.context() as patch:
         patch.setattr(app.ObligationService, "create_or_link_in", interrupted_link)
-        with pytest.raises(RuntimeError, match="synthetic crash"):
+        with pytest.raises(ProcessDied, match="synthetic crash"):
             app.main(args)
     assert len(calls) == 2
     assert rows(path, "SELECT COUNT(*) FROM obligations") == [(0,)]

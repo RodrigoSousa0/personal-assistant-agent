@@ -656,6 +656,7 @@ ACTIVITY_PHRASES: dict[tuple[str, str], tuple[Marker, str]] = {
     ("run", "channel_stopped"): (Marker.FAILED, "Telegram stopped: check the bot token"),
     ("run", "channel_failing"): (Marker.ATTENTION, "Telegram is failing, retrying"),
     ("run", "model_unavailable"): (Marker.ATTENTION, "the model is not answering, retrying"),
+    ("run", "channel_rebound"): (Marker.ATTENTION, "Telegram reopened for a different paired chat"),
     ("run", "rate_limited"): (Marker.ATTENTION, "{src} is rate limited, retrying"),
     ("run", "source_unavailable"): (Marker.ATTENTION, "{src} cannot be reached, retrying"),
     ("sync", "synced"): (Marker.DONE, "{src}: {n} new items"),
