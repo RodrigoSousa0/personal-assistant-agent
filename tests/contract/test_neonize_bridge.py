@@ -1351,6 +1351,7 @@ async def test_pairing_shows_the_qr_and_prints_only_paired_and_a_hashed_identity
     assert lines[0] == "paired"
     assert re.fullmatch(r"account acct_[0-9a-f]{12}", lines[1])
     assert lines[2].startswith("history sync events: 1")
+    assert "drops the raw text" in lines[3] and "john sources" in lines[3]  # AD-31, in one sentence
     assert slept == [30]
     output = "\n".join(lines)
     assert MARKER not in output and ME_NUMBER not in output

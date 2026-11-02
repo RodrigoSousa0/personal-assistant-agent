@@ -277,3 +277,30 @@ def test_fixture_mode_keeps_all_text_unless_a_test_asks_otherwise(
     parts, _ = _runtime_parts(settings, OWNER, RuntimeSeams(secrets=memory_secrets()))
     with open_store(tmp_path / "fixture.db") as store:
         assert parts.retention is not None and parts.retention(store) is None
+
+
+@pytest.fixture
+def logged_out_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    from pa.connectors.whatsapp import BridgeLoggedOut
+
+    cfg, vt, secrets, _, _ = prepare(tmp_path, monkeypatch)
+    register_whatsapp(cfg)
+    bridge = FakeChatBridge(fail_with=BridgeLoggedOut())
+    return start_world(cfg, vt, secrets, FakeGmailApi(), bridge=bridge, retention=True)
+
+
+@pytest.mark.anyio
+async def test_a_logged_out_session_shows_one_status_line_with_the_fix(
+    logged_out_world: World,
+) -> None:
+    world = logged_out_world
+
+    async with running(world.supervisor) as sup:
+        await world.vt.run_for(timedelta(minutes=10))
+        lines = sup.health.status_lines()
+
+    shown = [line for line in lines if line.startswith("sync:whatsapp")]
+    assert len(shown) == 1, lines
+    assert "logged out" in shown[0] and "john whatsapp pair" in shown[0], shown
+    assert world.query("SELECT COUNT(*) FROM source_events") == [(0,)]
+    await world.close()

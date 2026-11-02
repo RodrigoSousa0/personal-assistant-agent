@@ -90,6 +90,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
+from pa.db.retention import DroppedText, dropped_text_notes
 from pa.db.store import Store
 from pa.memory.conversation import ConversationLog
 from pa.memory.evidence import require_owner_channel
@@ -328,6 +329,15 @@ def due_text(window: TimeWindow) -> str:
     else:
         return "not set"
     return f"{text} (uncertain)" if window.uncertain else text
+
+
+def _text_dropped_note(dropped: DroppedText | None) -> str:
+    """What `/why` says of a message whose text retention dropped (AD-31): never an error, the
+    time it was sent and who sent it (an identifier, not a name)."""
+    if dropped is None:
+        return ""
+    sender = "" if dropped.sender is None else f" from {clean_line(dropped.sender, 40)}"
+    return f" (message text no longer kept; sent {local_time(dropped.observed_at)}{sender})"
 
 
 class ConversationCommands:
@@ -727,7 +737,11 @@ class OwnerCommandHandler:
         seen: dict[str, datetime] = {}
         for ref in obligation.evidence:
             seen.setdefault(ref.source_event_id, ref.observed_at)
-        evidence = [f"{event} observed {local_time(at)}" for event, at in seen.items()]
+        dropped = dropped_text_notes(services.store, ctx, [EventId(e) for e in seen])
+        evidence = [
+            f"{event} observed {local_time(at)}" + _text_dropped_note(dropped.get(EventId(event)))
+            for event, at in seen.items()
+        ]
         shown = "; ".join(evidence[:MAX_EVIDENCE_SHOWN])
         if len(evidence) > MAX_EVIDENCE_SHOWN:
             shown += f"; +{len(evidence) - MAX_EVIDENCE_SHOWN} more"

@@ -1713,6 +1713,10 @@ async def pair_account(
             f"history sync events: {len(summary.history_syncs)} (message text is kept only "
             "until it was processed)"
         )
+        emit(
+            "John AI reads all your chats, processes them and drops the raw text after "
+            "PA_CHAT_BODY_DAYS days (7 by default); john sources excludes a chat."
+        )
     except PaError as exc:
         emit(str(exc))
         return 1

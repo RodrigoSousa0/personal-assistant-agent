@@ -89,6 +89,7 @@ __all__ = [
     "google_account_matches",
     "record_connected_credential",
     "register_real_sources",
+    "render_chat_rows",
     "requires_secrets",
     "set_chat_excluded",
 ]
@@ -387,6 +388,16 @@ def _open_log(data_dir: Path) -> BridgeLog:
             ErrorCategory.SOURCE_UNAVAILABLE, "no WhatsApp bridge log; run john whatsapp pair first"
         )
     return BridgeLog(path)
+
+
+def render_chat_rows(rows: Sequence[ChatRow]) -> tuple[str, ...]:
+    """The lines of `john sources`: short reference, kind, message count, and what the owner said
+    about the chat. A reference, never a name or a number: the log holds neither."""
+    return tuple(
+        f"{row.short}  {'group' if row.is_group else 'chat'}  {row.events} events"
+        f"{'  (excluded: never read)' if row.excluded else ''}"
+        for row in rows
+    )
 
 
 def chat_rows(data_dir: Path) -> tuple[ChatRow, ...]:

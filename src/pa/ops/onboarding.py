@@ -90,6 +90,7 @@ from pa.ops.sources import (
     chat_rows,
     credential_digest,
     record_connected_credential,
+    render_chat_rows,
     set_chat_excluded,
 )
 from pa.ops.storage import StorageGuard, ensure_private_directory
@@ -546,11 +547,7 @@ def list_whatsapp_chats(data_dir: Path) -> tuple[str, ...]:
     rows = chat_rows(data_dir)
     if not rows:
         return ("the bridge log has seen no chat yet",)
-    return tuple(
-        f"{row.short}  {'group' if row.is_group else 'chat'}  {row.events} events"
-        f"{'  (excluded: never read)' if row.excluded else ''}"
-        for row in rows
-    )
+    return render_chat_rows(rows)
 
 
 def _open_bridge_log(data_dir: Path) -> BridgeLog:

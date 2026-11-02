@@ -455,6 +455,25 @@ def test_why_lists_event_ids_state_next_action_and_pending_actions_without_text(
         assert marker not in reply
 
 
+def test_why_says_the_message_text_is_no_longer_kept_with_time_and_sender_never_an_error(
+    w: World, s: Session
+) -> None:
+    """AD-31: retention drops a processed message's text and keeps the event. `/why` still lists
+    the evidence, and says the text is gone instead of failing."""
+    with w.store.writer.transaction() as conn:
+        conn.execute("DELETE FROM source_bodies")  # retained events with no body row: dropped
+        conn.execute(
+            "UPDATE source_events SET author_handle = 'snd_synthetic' WHERE event_id='evt_1'"
+        )
+
+    reply = s.run(f"/why {w.obligation_id}").reply
+
+    assert "evt_1 observed 2026-10-24 19:05 CEST" in reply
+    assert "message text no longer kept; sent 2026-10-24" in reply
+    assert "from snd_synthetic" in reply
+    assert "Evidence (" in reply and "revision 1" in reply  # the answer is whole
+
+
 def test_why_for_another_owners_obligation_equals_an_unknown_id(w: World, s: Session) -> None:
     foreign = seed_obligation(w, 9, "Foreign", NO_DUE, owner=OTHER, connection=OTHER_CONN)
 

@@ -20,19 +20,27 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from pa.connectors.whatsapp import WHATSAPP_PROVIDER
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import TrustedChannel, issue_trusted_context
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
+from pa.db.retention import erase_chat
 from pa.db.store import open_store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.ops.config import Settings
 from pa.ops.paths import database_path
+from pa.ops.run_status import lock_is_held
+from pa.ops.sources import chat_rows, render_chat_rows, set_chat_excluded
 from pa.web.commands import SitesCaller
 from pa.web.wiring import build_sites_service
 
 __all__ = ["add_sources_subcommands", "run_sources_command"]
 
+CHATS_EXPLAINED = (
+    "John AI reads all your WhatsApp chats, processes them, and drops the raw text after "
+    "PA_CHAT_BODY_DAYS days (7 by default); what it learned stays."
+)
 NO_DATABASE = (
     "No database or owner yet. Set PA_RUN_OWNER (or pass --owner) and run `john onboard` first."
 )
@@ -43,9 +51,30 @@ NO_TERMINAL = (
 
 
 def add_sources_subcommands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    # No help text: the owner-facing command is `john sites` (every program command is `john`).
-    sources = commands.add_parser("sources", help=argparse.SUPPRESS)
-    sub = sources.add_subparsers(dest="sources_command", required=True)
+    # `john sources` is the owner's view of the WhatsApp chats John AI reads (D3.21, AD-31): the
+    # list, and "never read this chat" / "read it again". The web-site verbs below are the older
+    # developer spellings of `john sites`.
+    sources = commands.add_parser(
+        "sources",
+        help="the WhatsApp chats John AI reads; exclude one or include it again",
+        description="Every WhatsApp chat is read, processed and its raw text dropped after "
+        "PA_CHAT_BODY_DAYS days. `exclude` stops reading a chat; `include` reads it again.",
+    )
+    sub = sources.add_subparsers(dest="sources_command")
+    for verb, text in (
+        ("exclude", "never read this chat (what was already read stays until you forget it)"),
+        ("include", "read this chat again"),
+    ):
+        chosen = sub.add_parser(verb, help=text)
+        chosen.add_argument("chat", help="the chat reference shown by `john sources`")
+        chosen.add_argument("--db", type=Path, help="SQLite file (default: from PA_DATA_DIR)")
+        chosen.add_argument("--owner", help="owner ID (default: PA_RUN_OWNER)")
+        if verb == "exclude":
+            chosen.add_argument(
+                "--forget",
+                action="store_true",
+                help="also erase what was already read from this chat (stop `john run` first)",
+            )
     add = sub.add_parser("add-site", help="register a trusted web site (asks first)")
     add.add_argument("url", help="the site's address, for example https://docs.example.org/guide")
     add.add_argument(
@@ -93,6 +122,60 @@ def _confirmed(
     return False
 
 
+def _run_chats_command(
+    args: argparse.Namespace, settings: Settings, emit: Callable[[str], None]
+) -> int:
+    """`john sources`, `john sources exclude <chat>` and `john sources include <chat>`. Reads and
+    writes only the bridge log and the exclusion list beside it, so it needs no database and
+    works while `john run` is up (the run re-reads the list on every page)."""
+    try:
+        if args.sources_command in ("exclude", "include"):
+            row = set_chat_excluded(settings.data_dir, args.chat, args.sources_command == "exclude")
+            forgotten = (
+                _forget_chat(args, settings, row.ref) if getattr(args, "forget", False) else None
+            )
+            emit(
+                f"{row.short}: "
+                + ("never read from now on" if row.excluded else "read again from now on")
+                + (
+                    ""
+                    if not row.excluded
+                    else f"; {forgotten} messages erased"
+                    if forgotten is not None
+                    else "; what was already read stays (add --forget to erase it)"
+                )
+            )
+            return 0
+        rows = chat_rows(settings.data_dir)
+    except PaError as exc:
+        emit(exc.failure.message)
+        return 1
+    emit(CHATS_EXPLAINED)
+    if not rows:
+        emit("The bridge log has seen no chat yet.")
+    for line in render_chat_rows(rows):
+        emit(line)
+    return 0
+
+
+def _forget_chat(args: argparse.Namespace, settings: Settings, chat_ref: str) -> int:
+    """Erase everything read from one chat, with what was derived from it (retention or not).
+    Refused while `john run` holds the database."""
+    owner_text = getattr(args, "owner", None) or settings.run_owner
+    db: Path = getattr(args, "db", None) or database_path(settings)
+    if not owner_text or not db.is_file():
+        raise PaError(ErrorCategory.INVALID_INPUT, NO_DATABASE)
+    if lock_is_held(db):
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "john run is running; stop it first")
+    ctx = issue_trusted_context(OwnerId(owner_text), TrustedChannel.CLI, settings.mode)
+    erased = 0
+    with open_store(db) as store:
+        for connection in store.connections.list_connections(ctx):
+            if connection.provider == WHATSAPP_PROVIDER:
+                erased += erase_chat(store, ctx, connection.connection_id, chat_ref)
+    return erased
+
+
 def run_sources_command(
     args: argparse.Namespace,
     settings: Settings,
@@ -102,6 +185,8 @@ def run_sources_command(
     interactive: bool | None = None,
     clock: Clock | None = None,
 ) -> int:
+    if args.sources_command in (None, "exclude", "include"):
+        return _run_chats_command(args, settings, emit)
     owner_text = getattr(args, "owner", None) or settings.run_owner
     db: Path = getattr(args, "db", None) or database_path(settings)
     if not owner_text or not db.is_file():
