@@ -177,7 +177,15 @@ async def test_an_unreadable_site_is_marked_failed_and_the_others_are_still_read
             sqlite3.connect(world.rig.db).execute("SELECT host, last_refresh_status FROM web_sites")
         )
         assert rows == {HOST: RefreshStatus.FAILED.value, OTHER_HOST: RefreshStatus.OK.value}
+        # The status rows are written before the purge and embed steps; the health note after
+        # them, so a slow runner can look between the two. Wait for the note the same bounded way.
         lines = " ".join(sup.health.status_lines())
+        for _ in range(100):
+            if "1 trusted site(s) could not be read" in lines:
+                break
+            await world.rig.vt.settle(12)
+            await anyio.sleep(0.05)
+            lines = " ".join(sup.health.status_lines())
         assert "1 trusted site(s) could not be read" in lines
         assert HOST not in lines and "network" not in lines  # counts only
 

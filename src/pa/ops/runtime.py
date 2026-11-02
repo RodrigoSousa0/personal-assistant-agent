@@ -83,6 +83,7 @@ from pa.channel.confirmations import (
     ConfirmationStatus,
     TelegramConfirmations,
 )
+from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.nl_actions import NlActions
@@ -1856,6 +1857,10 @@ class Supervisor:
                 fresh = await self._parts.blocking(
                     lambda: deliver_new_task_notices(ctx, store, channel.adapter, self._clock)
                 )
+            # One notice per refused Google source and failure episode (D3.20b).
+            await self._parts.blocking(
+                lambda: deliver_consent_notice(ctx, store, channel.adapter, self._clock)
+            )
             # Then what the owner approved: dispatched once through the Outbox, verified, and
             # the obligation closes only on its receipt.
             if self._parts.effect_adapters:

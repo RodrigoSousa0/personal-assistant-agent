@@ -230,6 +230,12 @@ def test_source_rows_cover_the_catalogue() -> None:
     )
     unreadable = one(quarantined=2, oldest_gap_at=NOW - timedelta(days=3))
     assert "2 unreadable items, the oldest from 3 d ago" in unreadable
+    # D3.20b: neither of these is an unreadable item.
+    capped = one(coverage_gaps=1)
+    assert "older mail not ingested (rebuild cap reached)" in capped
+    assert "unreadable" not in capped and "last read" in capped
+    undeleted = one(unapplied_deletes=2, quarantined=1, oldest_gap_at=NOW - timedelta(days=1))
+    assert "2 deletes could not be applied" in undeleted and "unreadable" not in undeleted
 
 
 def test_demo_mode_adds_the_block_and_the_warning_title() -> None:

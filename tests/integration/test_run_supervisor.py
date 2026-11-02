@@ -1727,3 +1727,27 @@ async def test_the_control_channel_is_refused_by_sync_now_and_discovery_under_an
     async with running(rig.supervisor()):
         await vt.run_for(timedelta(minutes=10))
     assert times.at == []
+
+
+@pytest.mark.anyio
+async def test_the_outbox_pass_offers_the_google_consent_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D3.20b's notice for a refused Google source is only useful if the supervisor delivers it:
+    the outbox pass calls it with the owner's context and the paired channel's adapter."""
+    from pa.channel import consent_notice
+    from pa.ops import runtime
+
+    calls: list[object] = []
+
+    def spy(ctx: object, store: object, adapter: object, clock: object) -> object:
+        calls.append(adapter)
+        return consent_notice.ConsentNoticeReport()
+
+    monkeypatch.setattr(runtime, "deliver_consent_notice", spy)
+    rig, _, channel = world_rig(tmp_path)
+
+    async with running(rig.supervisor(WORLD_OWNER)):
+        await rig.vt.run_for(timedelta(minutes=2))
+
+    assert calls and all(adapter is channel.adapter for adapter in calls)

@@ -45,11 +45,15 @@ from pa.core.canonical import content_hash, payload_hash, stable_key
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    SYNC_BATCH_MAX_BYTES,
+    SYNC_BATCH_MAX_ITEMS,
     SYNC_PAGE_MAX_ITEMS,
     AnchorProvenance,
     CursorExpired,
     EventKind,
     ProviderPage,
+    QuarantineReason,
+    RejectedItem,
     RevisionAuthority,
     SourceEvent,
     StagedEvent,
@@ -58,8 +62,15 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import COVERAGE_GAP_PREFIX, staged_size
 
 GMAIL_PROVIDER = "gmail"
+# The one quarantine row that records "mail older than what was ingested exists": a rebuild that
+# met the batch cap stopped listing here (newest mail comes first) and published what fit. It names
+# no message, so it is content-free; its reason is `over_size`, a staging limit. It is never
+# released, because no real event shares its ID, so the gap stays visible in the sync state.
+GMAIL_COVERAGE_GAP_ID = f"{COVERAGE_GAP_PREFIX}rebuild-cap"
+GMAIL_COVERAGE_GAP_REVISION = "rebuild-cap"
 GMAIL_BODY_MAX_BYTES = 64 * 1024
 GMAIL_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
 # Gmail messages are immutable, so an added message has one revision. A deletion is its own
@@ -117,6 +128,13 @@ class GmailHistoryExpired(GmailApiError):
 
 class GmailMessageNotFound(GmailApiError):
     """The message was deleted between listing and fetching."""
+
+
+class GmailMessageUnusable(GmailApiError):
+    """The message resource arrived but cannot be read: more MIME parts or levels than the client
+    allows, or a shape that is not a message. It is that one message's problem, not the
+    provider's, so the adapter sets it aside (a quarantine row) instead of failing the page, which
+    would pin the source to the page that lists it (D3.20b B4). Carries no message text."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,7 +216,8 @@ class GmailApi(Protocol):
         ...
 
     async def get_message(self, message_id: str) -> GmailMessage:
-        """Raises `GmailMessageNotFound` when the message is gone."""
+        """Raises `GmailMessageNotFound` when the message is gone and `GmailMessageUnusable`
+        when it cannot be read."""
         ...
 
 
@@ -245,6 +264,28 @@ def sender_address(from_header: str) -> str | None:
 def _invalid(what: str) -> PaError:
     # Never echoes the offending value: it is provider or mail content.
     return PaError(ErrorCategory.INVALID_INPUT, f"gmail {what} is invalid")
+
+
+def with_coverage_gap(rejected: tuple[RejectedItem, ...]) -> tuple[RejectedItem, ...]:
+    """The rejected items of a page that ended at the batch cap, plus the coverage-gap row.
+
+    A page holds at most `SYNC_PAGE_MAX_ITEMS` rejected items, and the gap row must always fit:
+    were the page already full of them, the model would refuse the page and the rebuild would be
+    abandoned, which is the loop the cap exists to end. The overflow is dropped from the end. What
+    it names is mail the cap leaves out anyway, and the gap row records exactly that."""
+    gap = RejectedItem(
+        provider_id=GMAIL_COVERAGE_GAP_ID,
+        revision=GMAIL_COVERAGE_GAP_REVISION,
+        reason=QuarantineReason.OVER_SIZE,
+    )
+    return (*rejected[: SYNC_PAGE_MAX_ITEMS - 1], gap)
+
+
+def _rejected(message_id: str, revision: str) -> RejectedItem:
+    """A message set aside: identifiers and a reason, never a subject, sender or error text."""
+    return RejectedItem(
+        provider_id=message_id, revision=revision, reason=QuarantineReason.INVALID_ITEM
+    )
 
 
 def _check_id(value: object, what: str) -> str:
@@ -326,6 +367,8 @@ class GmailAdapter:
         exclude_categories: Sequence[str] = DEFAULT_EXCLUDE_CATEGORIES,
         concurrency: int = DEFAULT_CONCURRENCY,
         clock: Clock | None = None,
+        batch_max_items: int = SYNC_BATCH_MAX_ITEMS,
+        batch_max_bytes: int = SYNC_BATCH_MAX_BYTES,
     ) -> None:
         if not labels:
             raise PaError(ErrorCategory.INVALID_INPUT, "a Gmail adapter needs a label filter")
@@ -351,6 +394,11 @@ class GmailAdapter:
         self._excluded = tuple(sorted(set(exclude_categories)))
         self._concurrency = concurrency
         self._clock = clock or SystemClock()
+        if batch_max_items < 1 or batch_max_bytes < 1:
+            raise PaError(ErrorCategory.INVALID_INPUT, "gmail batch caps must be positive")
+        # The store's caps by default. A rebuild stops here instead of running into them.
+        self.batch_max_items = batch_max_items
+        self.batch_max_bytes = batch_max_bytes
 
     def query_fingerprint(self) -> str:
         """Window and exclusions are part of what was synced, so changing them must not reuse a
@@ -415,11 +463,38 @@ class GmailAdapter:
         # Replay starts from the first listing's historyId: changes made while the listing runs
         # are picked up by the next incremental run, and a replayed message is a duplicate.
         anchor = position.anchor or _check_history_id(listing.history_id)
-        refs = self._unique(self._checked(listing.messages))
-        items = await self._staged_added(batch, self._in_labels(refs))
+        refs = self._in_labels(self._unique(self._checked(listing.messages)))
+        # The batch cap (D3.20b S2). Over it the store abandons the batch and the next run fetches
+        # every message again, every cycle. The listing is newest first, so stopping at the cap
+        # keeps the newest mail: nothing beyond it is fetched, the page ends at the anchor (the
+        # incremental run that follows replays what changed after the rebuild began) and one
+        # quarantine row records that older mail was not ingested.
+        room = max(self.batch_max_items - batch.staged_items, 0)
+        capped = len(refs) > room
+        items, rejected = await self._staged_added(batch, refs[:room])
+        items, over_bytes = self._within_bytes(batch, items)
+        total = batch.staged_items + len(items)  # rejected items are not staged rows
+        capped = capped or over_bytes or (upcoming is not None and total >= self.batch_max_items)
+        if capped:
+            return ProviderPage(
+                items=items, final_token=anchor, rejected=with_coverage_gap(rejected)
+            )
         if upcoming is None:
-            return ProviderPage(items=items, final_token=anchor)
-        return ProviderPage(items=items, next_page=_Position(anchor, 0, upcoming).encode())
+            return ProviderPage(items=items, final_token=anchor, rejected=rejected)
+        return ProviderPage(
+            items=items, next_page=_Position(anchor, 0, upcoming).encode(), rejected=rejected
+        )
+
+    def _within_bytes(
+        self, batch: SyncBatch, items: tuple[StagedEvent, ...]
+    ) -> tuple[tuple[StagedEvent, ...], bool]:
+        """The leading items whose size fits the batch's byte budget, and whether any was cut."""
+        used = batch.staged_bytes
+        for index, item in enumerate(items):
+            used += staged_size(item.body, item.event)
+            if used > self.batch_max_bytes:
+                return items[:index], True
+        return items, False
 
     # --- incremental: replay history from the cursor's historyId ---------------------------
 
@@ -442,12 +517,13 @@ class GmailAdapter:
         work = self._history_work(records)
         stop = position.offset + SYNC_PAGE_MAX_ITEMS
         window = work[position.offset : stop]
+        added, rejected = await self._staged_added(
+            batch,
+            [ref for is_add, ref, _ in window if is_add],
+            readded={ref.id for is_add, ref, gained in window if is_add and gained},
+        )
         items = (
-            *await self._staged_added(
-                batch,
-                [ref for is_add, ref, _ in window if is_add],
-                readded={ref.id for is_add, ref, gained in window if is_add and gained},
-            ),
+            *added,
             *(
                 self._deleted_event(
                     batch,
@@ -460,11 +536,15 @@ class GmailAdapter:
         )
         if stop < len(work):
             return ProviderPage(
-                items=items, next_page=_Position(None, stop, position.api_token).encode()
+                items=items,
+                next_page=_Position(None, stop, position.api_token).encode(),
+                rejected=rejected,
             )
         if upcoming is not None:
-            return ProviderPage(items=items, next_page=_Position(None, 0, upcoming).encode())
-        return ProviderPage(items=items, final_token=history_id)
+            return ProviderPage(
+                items=items, next_page=_Position(None, 0, upcoming).encode(), rejected=rejected
+            )
+        return ProviderPage(items=items, final_token=history_id, rejected=rejected)
 
     # --- selection and normalization -------------------------------------------------------
 
@@ -560,12 +640,15 @@ class GmailAdapter:
 
     async def _fetch_all(
         self, refs: Sequence[GmailMessageRef]
-    ) -> list[GmailMessage | GmailMessageNotFound]:
+    ) -> list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable]:
         """`messages.get` for every ref, at most `concurrency` in flight, results in the order of
-        `refs`. A failure is kept in its slot and stops tasks that have not started; the first
-        failure in listing order is raised, as the sequential loop did, and nothing is retried
-        here. Only `Exception` is caught, so cancellation still propagates."""
-        results: list[GmailMessage | GmailMessageNotFound | Exception | None] = [None] * len(refs)
+        `refs`. A message that is gone or unusable is that message's answer and is kept in its
+        slot without stopping the others. Any other failure is kept in its slot and stops tasks
+        that have not started; the first one in listing order is raised, as the sequential loop
+        did, and nothing is retried here. Only `Exception` is caught, so cancellation still
+        propagates."""
+        results: list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable | Exception | None]
+        results = [None] * len(refs)
         limiter = anyio.Semaphore(self._concurrency)
         failed = anyio.Event()
 
@@ -575,7 +658,7 @@ class GmailAdapter:
                     return
                 try:
                     results[index] = await self._api.get_message(ref.id)
-                except GmailMessageNotFound as exc:
+                except (GmailMessageNotFound, GmailMessageUnusable) as exc:
                     results[index] = exc
                 except Exception as exc:
                     results[index] = exc
@@ -584,9 +667,9 @@ class GmailAdapter:
         async with anyio.create_task_group() as group:
             for index, ref in enumerate(refs):
                 group.start_soon(fetch, index, ref)
-        fetched: list[GmailMessage | GmailMessageNotFound] = []
+        fetched: list[GmailMessage | GmailMessageNotFound | GmailMessageUnusable] = []
         for result in results:
-            if isinstance(result, GmailMessageNotFound):
+            if isinstance(result, (GmailMessageNotFound, GmailMessageUnusable)):
                 fetched.append(result)
             elif isinstance(result, Exception):
                 raise result
@@ -599,33 +682,45 @@ class GmailAdapter:
         batch: SyncBatch,
         refs: Sequence[GmailMessageRef],
         readded: Collection[str] = frozenset(),
-    ) -> tuple[StagedEvent, ...]:
+    ) -> tuple[tuple[StagedEvent, ...], tuple[RejectedItem, ...]]:
+        """The staged messages and the ones set aside. A message that cannot be used (the client's
+        bounds, a date or zone out of range, an answer for another ID) becomes a content-free
+        `RejectedItem` under the ID it was listed with, so one poison message cannot end the
+        batch and be met again on every run (D3.20b B4). Provider or transport failures still
+        raise: they say nothing about one message."""
         staged: list[StagedEvent] = []
+        rejected: list[RejectedItem] = []
         for ref, message in zip(refs, await self._fetch_all(refs), strict=True):
             if isinstance(message, GmailMessageNotFound):
                 # Deleted since it was listed: history reports the deletion, so skipping the
                 # fetch loses nothing and the batch need not fail on a race.
+                continue
+            revision = REVISION_READDED_PREFIX + "unusable" if ref.id in readded else REVISION_ADDED
+            if isinstance(message, GmailMessageUnusable):
+                rejected.append(_rejected(ref.id, revision))
                 continue
             if not self._in_filter(message.label_ids):
                 continue  # a stub without labels turned out to be outside the filter
             if self._in_excluded_category(message.label_ids):
                 continue  # the listing's exclusion is server-side; this is the second check
             if message.id != ref.id:
-                raise _invalid("message id")  # the provider answered for another message
+                # The provider answered for another message: set aside under the listed ID,
+                # never the one it made up.
+                rejected.append(_rejected(ref.id, revision))
+                continue
             try:
-                revision = (
-                    REVISION_READDED_PREFIX + _check_history_id(message.history_id)
-                    if message.id in readded
-                    else REVISION_ADDED
-                )
+                if ref.id in readded:
+                    revision = REVISION_READDED_PREFIX + _check_history_id(message.history_id)
                 staged.append(self._added_event(batch, message, revision))
-            except PaError:
-                raise
-            except (ValueError, TypeError, OverflowError) as exc:
-                # One malformed message (date out of range, bad zone, ...) must not surface the
-                # provider's text; the batch ends as invalid input.
-                raise _invalid("message") from exc
-        return tuple(staged)
+            except PaError as exc:
+                if exc.category is not ErrorCategory.INVALID_INPUT:
+                    raise
+                rejected.append(_rejected(ref.id, revision))
+            except (ValueError, TypeError, OverflowError):
+                # One malformed message (date out of range, bad zone, ...): its text is not
+                # surfaced and no cause is chained.
+                rejected.append(_rejected(ref.id, revision))
+        return tuple(staged), tuple(rejected)
 
     def _added_event(
         self, batch: SyncBatch, message: GmailMessage, revision: str = REVISION_ADDED

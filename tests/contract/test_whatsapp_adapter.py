@@ -42,6 +42,7 @@ from pa.core.models import (
     CursorExpired,
     EventKind,
     ProviderPage,
+    QuarantineReason,
     RevisionAuthority,
     StagedEvent,
     SyncBatch,
@@ -681,34 +682,53 @@ _BAD_ID_CASES = [
 
 @pytest.mark.parametrize(("field", "value"), _BAD_ID_CASES)
 @pytest.mark.anyio
-async def test_a_bad_or_reserved_id_is_invalid_input_and_never_echoed(
-    field: str, value: str
-) -> None:
+async def test_a_bad_or_reserved_id_is_rejected_and_never_echoed(field: str, value: str) -> None:
+    """D3.20b B4: one event with an unusable ID used to end the batch as invalid input, and the
+    next run met the same event again. It is a content-free rejected item; the events around it
+    are staged."""
     bridge = FakeChatBridge()
     bridge.add_message(CHAT_A, "ok1")
     good = bridge._log[0]
     bridge.append_raw(replace(good, seq=2, **{field: value}))
+    bridge.append_raw(replace(good, seq=3, message_id="ok3"))
 
-    with pytest.raises(PaError) as err:
-        await fetch(make_adapter(bridge), None)
+    page = await fetch(make_adapter(bridge), None)
 
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert value not in str(err.value) or value == ""
+    assert [mid(i) for i in page.items] == ["ok1", "ok3"]
+    (rejected,) = page.rejected
+    assert rejected.reason is QuarantineReason.INVALID_ITEM
+    assert rejected.provider_id.startswith(f"{CHAT_A}/")
+    assert not rejected.provider_id.startswith("owner_command")
+    assert value == "" or value not in repr(page.rejected)
+
+
+@pytest.mark.anyio
+async def test_an_event_without_a_usable_message_id_is_rejected_under_its_sequence() -> None:
+    """The ID is the identity, so a bad one cannot name the quarantine row; the sequence does,
+    with a character (`#`) that no message ID can contain."""
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "ok1")
+    bridge.append_raw(replace(bridge._log[0], seq=2, message_id="has space"))
+    page = await fetch(make_adapter(bridge), None)
+    (rejected,) = page.rejected
+    assert (rejected.provider_id, rejected.revision) == (f"{CHAT_A}/#2", "rejected:2")
 
 
 @pytest.mark.parametrize("edit_id", [None, "", "owner_command:x", "a b", "e" * 129])
 @pytest.mark.anyio
-async def test_a_bad_edit_id_is_invalid_input(edit_id: str | None) -> None:
+async def test_a_bad_edit_id_is_rejected_under_the_message_it_edits(edit_id: str | None) -> None:
     bridge = FakeChatBridge()
     event = bridge.add_edit(CHAT_A, "m1", "e1", "x", sent_at=NOW)
     bridge._log[0] = replace(event, edit_id=edit_id)
-    with pytest.raises(PaError) as err:
-        await fetch(make_adapter(bridge), None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    page = await fetch(make_adapter(bridge), None)
+    assert page.items == ()
+    assert [r.provider_id for r in page.rejected] == [f"{CHAT_A}/m1"]
 
 
 @pytest.mark.anyio
-async def test_a_malformed_event_ends_as_invalid_input_without_echoing_the_event() -> None:
+async def test_a_malformed_event_is_rejected_without_echoing_it_and_does_not_stop_the_page() -> (
+    None
+):
     cases = {
         "naive time": {"sent_at": datetime(2026, 10, 25, 1, 30)},  # noqa: DTZ001  # the point
         "no time": {"sent_at": None},
@@ -723,10 +743,13 @@ async def test_a_malformed_event_ends_as_invalid_input_without_echoing_the_event
         bridge = FakeChatBridge()
         good = bridge.add_message(CHAT_A, "m1", "the private words")
         bridge._log[0] = replace(good, **change)  # type: ignore[arg-type]
-        with pytest.raises(PaError) as err:
-            await fetch(make_adapter(bridge), None)
-        assert err.value.category is ErrorCategory.INVALID_INPUT, name
-        assert "private words" not in str(err.value), name
+        bridge.add_message(CHAT_A, "m2", "fine")
+        page = await fetch(make_adapter(bridge), None)
+        assert [mid(i) for i in page.items] == ["m2"], name
+        assert [(r.provider_id, r.revision) for r in page.rejected] == [
+            (f"{CHAT_A}/m1", "rejected:1")
+        ], name
+        assert "private words" not in repr(page), name
 
 
 @pytest.mark.anyio
@@ -814,10 +837,8 @@ async def test_no_failure_chains_a_cause_that_can_carry_bridge_or_chat_text() ->
     cases: list[FakeChatBridge] = []
     for failure in (BridgeDisconnected(private), BridgeError(private), RuntimeError(private)):
         cases.append(FakeChatBridge(fail_with=failure))
-    malformed = FakeChatBridge()
-    malformed.add_message(CHAT_A, "m1", private, sent_at=None)  # ValueError path: no sent time
-    malformed._log[0] = replace(malformed._log[0], kind="reaction")  # type: ignore[arg-type]  # a bad kind on purpose
-    cases.append(malformed)
+    # A malformed event is no longer a failure at all (D3.20b B4): it is a rejected item, which
+    # carries no cause and no text (see the malformed-event test above).
     for bridge in cases:
         with pytest.raises(PaError) as err:
             await fetch(make_adapter(bridge), None)

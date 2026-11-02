@@ -66,6 +66,8 @@ from pa.core.models import (
     CursorExpired,
     EventKind,
     ProviderPage,
+    QuarantineReason,
+    RejectedItem,
     RevisionAuthority,
     SourceEvent,
     StagedEvent,
@@ -74,6 +76,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 
 WHATSAPP_PROVIDER = "whatsapp"
 WHATSAPP_BODY_MAX_BYTES = 64 * 1024
@@ -242,6 +245,14 @@ def _check_id(value: object, what: str) -> str:
     return value
 
 
+def _is_safe_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and _ID.fullmatch(value) is not None
+        and not value.casefold().startswith(OWNER_COMMAND_PROVIDER_PREFIX)
+    )
+
+
 def _check_seq(value: object, what: str, *, minimum: int = 0) -> int:
     if type(value) is not int or not minimum <= value <= 10**_SEQ_MAX_DIGITS:
         raise _invalid(what)
@@ -339,17 +350,22 @@ class WhatsAppAdapter:
             raise _unavailable("returned an empty page before its last sequence")
 
         staged: list[StagedEvent] = []
+        rejected: list[RejectedItem] = []
         for event in events:
             item = self._staged(batch, event)
-            if item is not None:
+            if isinstance(item, RejectedItem):
+                rejected.append(item)
+            elif item is not None:
                 staged.append(item)
         if more:
-            return ProviderPage(items=tuple(staged), next_page=str(reached))
-        return ProviderPage(items=tuple(staged), final_token=str(reached))
+            return ProviderPage(
+                items=tuple(staged), next_page=str(reached), rejected=tuple(rejected)
+            )
+        return ProviderPage(items=tuple(staged), final_token=str(reached), rejected=tuple(rejected))
 
     # --- selection and normalization -------------------------------------------------------
 
-    def _staged(self, batch: SyncBatch, event: BridgeEvent) -> StagedEvent | None:
+    def _staged(self, batch: SyncBatch, event: BridgeEvent) -> StagedEvent | RejectedItem | None:
         # Selection before content: nothing below reads `text` until the event is wanted.
         if not isinstance(event.chat_id, str) or event.chat_id not in self._selected:
             return None
@@ -366,12 +382,32 @@ class WhatsAppAdapter:
             ):
                 return None
             return self._normalized(batch, event, kind, message_id)
-        except PaError:
-            raise
+        except PaError as exc:
+            if exc.category is not ErrorCategory.INVALID_INPUT:
+                raise
+            return self._rejected(event)
         except (ValueError, TypeError, OverflowError):
-            # One malformed event (bad kind, date or zone) must not surface the bridge's text
-            # or chain a cause that carries it; the batch ends as invalid input.
-            raise _invalid("event") from None
+            # One malformed event (bad kind, date, zone or ID) must not surface the bridge's text
+            # or chain a cause that carries it, and it must not end the batch: the next run would
+            # meet the same event again and a source would stop on one message (D3.20b B4). It is
+            # set aside, content-free, and the events around it are staged.
+            return self._rejected(event)
+
+    @staticmethod
+    def _rejected(event: BridgeEvent) -> RejectedItem:
+        """Identifiers and a reason only. The message ID names the row when it is usable; an
+        unusable one cannot name anything, so the log sequence does (`#` is outside the ID
+        alphabet, so no real message collides). The revision is the sequence too: the same
+        event read again is the same row."""
+        ident = event.message_id if _is_safe_id(event.message_id) else f"#{event.seq}"
+        # A revoke that could not be read is a delete that was not applied: its own revision
+        # prefix lets the status say so (the message it targets may still be in use).
+        prefix = DELETE_REJECT_PREFIX if event.kind == BridgeEventKind.REVOKE else "rejected:"
+        return RejectedItem(
+            provider_id=f"{event.chat_id}{PROVIDER_ID_SEPARATOR}{ident}",
+            revision=f"{prefix}{event.seq}",
+            reason=QuarantineReason.INVALID_ITEM,
+        )
 
     def _normalized(
         self, batch: SyncBatch, event: BridgeEvent, kind: BridgeEventKind, message_id: str
