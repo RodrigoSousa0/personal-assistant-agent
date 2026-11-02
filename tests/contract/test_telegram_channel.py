@@ -37,6 +37,7 @@ from tests.integration.telegram_support import (
 from pa.actions.adapters import KnownNotSent
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.channel import owner_router
+from pa.channel.button_tap import TapAnswer
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
     ConversationRequest,
@@ -302,7 +303,7 @@ def test_one_http_call_per_operation_even_when_it_fails(status: int) -> None:
         assert len(fake.requests) == before + 1
 
 
-def test_the_client_offers_only_the_six_allowed_methods() -> None:
+def test_the_client_offers_only_the_eight_allowed_methods() -> None:
     fake = FakeTelegram()
     client = client_for(fake, owner_chat_id=USER_ID)
     with pytest.raises(TelegramApiError):
@@ -313,6 +314,8 @@ def test_the_client_offers_only_the_six_allowed_methods() -> None:
     client.send_message(USER_ID, "x")
     client.send_chat_action(USER_ID)
     client.set_owner_commands()
+    client.answer_callback_query("cb1", TapAnswer.OK)
+    client.set_keyboard(USER_ID, 9001)
     assert fake.methods() == {
         "getMe",
         "deleteWebhook",
@@ -320,11 +323,16 @@ def test_the_client_offers_only_the_six_allowed_methods() -> None:
         "sendMessage",
         "sendChatAction",
         "setMyCommands",
+        "answerCallbackQuery",
+        "editMessageReplyMarkup",
     }
     # The sixth method is the owner's command menu (D11.3a), called by code with a fixed list;
-    # the typing action was the fifth. Nothing else may be added without a security review.
+    # the typing action was the fifth. The last two (D4.17a, integration-owner decision) serve
+    # the inline buttons of notices: a fixed symbol as the answer to a tap, and the removal or
+    # shrinking of the keyboard of the tapped message. Nothing else may be added without a
+    # security review.
     assert fake.methods() == ALLOWED_METHODS
-    assert len(ALLOWED_METHODS) == 6
+    assert len(ALLOWED_METHODS) == 8
 
 
 def test_send_chat_action_sends_the_typing_action_and_no_content() -> None:
@@ -405,6 +413,8 @@ def test_send_message_body_is_plain_text_with_previews_disabled() -> None:
         "text": "see https://example.invalid/page",
         "link_preview_options": {"is_disabled": True},
     }
+    # A message with no buttons has no keyboard (D4.17a: a notice may carry code-built
+    # buttons, tested in test_telegram_buttons.py), and nothing is ever sent as markup.
     assert "parse_mode" not in body and "reply_markup" not in body
     assert sent.chat_id == USER_ID
 

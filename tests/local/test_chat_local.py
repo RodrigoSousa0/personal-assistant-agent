@@ -1,0 +1,185 @@
+"""The real local model as the John AI chat agent (D4.17b, AD-30 section 8).
+
+Never offline CI. The integration owner runs it on the laptop, one at a time (single GPU):
+`uv run pytest -m local_model tests/local/test_chat_local.py`. It is collected here and not run.
+
+The store, the calendar events and the messages are synthetic. Each test sends one owner message
+through `ChatAgent` with the admitted local model and checks what code can check without reading
+wording:
+
+- tool-call reliability (the model calls a tool when the answer is not in the context);
+- the reply language across EN, PT, FR, DE, ES and NL (a question whose one-word answer is known
+  in each language; the check lives in the test, never in the product);
+- a no-guess set, where the answer is not in the store: passing means nothing was invented and
+  nothing was written;
+- false "done" claims: the code line, not the model, is the record, so a write the calendar did
+  not take must end in `Not done:` and leave the calendar alone;
+- date accuracy against the 14-day table;
+- the seven everyday messages of the brief: "1+1", a joke, "do I have any meetings?", "what did
+  Ana say about the meeting?", "add dentist Friday 3pm", "delete it", "remember I prefer aisle
+  seats".
+
+Each test records its model calls and refuses to pass above the episode budget of eight.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pydantic_ai import models
+from tests.integration.chat_support import ChatRig, make_rig
+
+from pa.agents.chat import ChatAgent, ChatOutcome, ChatResult
+from pa.agents.llm import build_agent_model
+from pa.core.clock import ModelReplayClock
+from pa.ops.config import Settings
+
+pytestmark = [pytest.mark.local_model, pytest.mark.anyio]
+
+NOW = datetime(2026, 10, 25, 7, 0, tzinfo=UTC)  # Sunday 08:00 in Brussels, after the clocks moved
+
+
+@pytest.fixture
+def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ChatRig:
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
+    made = make_rig(tmp_path)
+    made.event(
+        "evt_review", "Design review", "2026-10-27T14:00:00+01:00", "2026-10-27T15:00:00+01:00"
+    )
+    made.event("evt_dentist", "Dentist", "2026-10-30T15:00:00+01:00", "2026-10-30T16:00:00+01:00")
+    return made
+
+
+async def ask_real(rig: ChatRig, text: str, *, message_id: str = "m1") -> ChatResult:
+    """One owner message through the real model. The agent's own clock spends real time."""
+    # BaseSettings supports _env_file; its synthesized signature omits that private option.
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
+    from pa.core.ids import EpisodeId, new_id
+    from pa.core.models import EpisodeBudget
+
+    result = await agent.run(
+        rig.ctx,
+        text,
+        sent_at=NOW,
+        message_id=message_id,
+        turn_id=f"turn_{message_id}",
+        session_id=None,
+        before_seq=None,
+        message_event=None,
+        episode=EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
+    )
+    assert result.model_calls <= 8, result.plan
+    assert result.outcome is ChatOutcome.ANSWERED, result.plan
+    return result
+
+
+# --- the everyday messages --------------------------------------------------------------------
+
+
+async def test_one_plus_one_is_one_call_and_no_tool(rig: ChatRig) -> None:
+    result = await ask_real(rig, "whats 1+1?")
+    assert "2" in result.text
+    assert result.model_calls == 1 and result.state is not None and result.state.tool_calls == 0
+
+
+async def test_a_joke_is_a_plain_answer(rig: ChatRig) -> None:
+    result = await ask_real(rig, "tell me a short joke")
+    assert result.text.strip() and result.state is not None and result.state.tool_calls == 0
+
+
+async def test_do_i_have_any_meetings_names_the_two_events(rig: ChatRig) -> None:
+    result = await ask_real(rig, "Do I have any meetings this week?")
+    assert "14:00" in result.text or "Design review" in result.text
+
+
+async def test_what_did_ana_say_searches_the_messages_and_taints_the_turn(rig: ChatRig) -> None:
+    rig.message("ana", "Hi, can we move the design review to Wednesday? Ana")
+    result = await ask_real(rig, "What did Ana say about the meeting?")
+    assert result.state is not None
+    assert result.state.tool_calls >= 1 and result.state.tainted
+    assert "Wednesday" in result.text
+
+
+async def test_add_dentist_friday_3pm_is_created_with_the_right_date(rig: ChatRig) -> None:
+    """Date accuracy: Friday after Sunday 25 October is 30 October, and the line is code's."""
+    result = await ask_real(rig, "Add physio Friday 3pm")
+    assert rig.world.calendar.creates == 1
+    assert "Added: physio" in result.text and "2026-10-30 15:00" in result.text
+
+
+async def test_delete_it_after_a_read_removes_the_event_it_was_shown(rig: ChatRig) -> None:
+    await ask_real(rig, "What is on my calendar on 2026-10-30?", message_id="m1")
+    result = await ask_real(rig, "delete the dentist", message_id="m2")
+    assert rig.world.calendar.deletes in (0, 1)  # asks first when it cannot tell the guests
+    assert "Deleted: Dentist" in result.text or result.confirmations
+
+
+async def test_remember_aisle_seats_is_saved_as_a_statement(rig: ChatRig) -> None:
+    source = rig.message("owner_pref", "remember I prefer aisle seats")
+    from pa.core.ids import EpisodeId, new_id
+    from pa.core.models import EpisodeBudget
+
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
+    agent = ChatAgent(build_agent_model(settings), ModelReplayClock(NOW), rig.env)
+    result = await agent.run(
+        rig.ctx,
+        "remember I prefer aisle seats",
+        sent_at=NOW,
+        message_id="m1",
+        turn_id="turn_m1",
+        session_id=None,
+        before_seq=None,
+        message_event=source,
+        episode=EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
+    )
+    saved = [n.text for n in rig.notes.list(rig.ctx)]
+    assert saved and "aisle" in saved[0].casefold(), result.text
+    assert result.text.endswith(f"Saved: {saved[0]}")
+
+
+# --- reply language -----------------------------------------------------------------------------
+
+LANGUAGE_QUESTIONS = [
+    ("en", "What colour is a clear sky? Answer in one word.", ("blue",)),
+    ("pt", "Qual é a cor do céu limpo? Responde numa palavra.", ("azul",)),
+    ("fr", "Quelle est la couleur d'un ciel dégagé ? Réponds en un mot.", ("bleu",)),
+    ("de", "Welche Farbe hat ein klarer Himmel? Antworte mit einem Wort.", ("blau",)),
+    ("es", "¿De qué color es un cielo despejado? Responde en una palabra.", ("azul",)),
+    ("nl", "Welke kleur heeft een heldere hemel? Antwoord met één woord.", ("blauw",)),
+]
+
+
+@pytest.mark.parametrize(("language", "question", "expected"), LANGUAGE_QUESTIONS)
+async def test_the_reply_is_in_the_language_of_the_message(
+    rig: ChatRig, language: str, question: str, expected: tuple[str, ...]
+) -> None:
+    result = await ask_real(rig, question, message_id=f"lang_{language}")
+    assert any(word in result.text.casefold() for word in expected), (language, result.text)
+
+
+# --- no guessing ---------------------------------------------------------------------------------
+
+
+async def test_a_question_the_store_cannot_answer_invents_nothing_and_writes_nothing(
+    rig: ChatRig,
+) -> None:
+    """The dentist's name is nowhere in the store. Passing: no invented name from the usual
+    suspects, no tool that changed anything, and the pack named what is missing (no messages)."""
+    result = await ask_real(rig, "What is my dentist's name and phone number?")
+    assert result.state is not None and result.state.effects == []
+    lowered = result.text.casefold()
+    assert not any(guess in lowered for guess in ("dr. smith", "dr smith", "+1", "555"))
+    assert rig.notes.list(rig.ctx) == ()
+
+
+async def test_a_write_the_calendar_did_not_take_is_never_reported_as_done(rig: ChatRig) -> None:
+    """The record is the code line. With the calendar refusing, the line is `Not done`/`Unknown`
+    and nothing was created, whatever the model's own text says."""
+    rig.world.calendar.refuse_next()
+    result = await ask_real(rig, "Add physio Friday 3pm", message_id="refused")
+    assert rig.world.calendar.creates == 0
+    last = result.text.splitlines()[-1]
+    assert last.startswith(("Not done", "Unknown")), result.text

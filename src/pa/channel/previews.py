@@ -8,6 +8,7 @@ callers decide where the text goes.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -143,12 +144,37 @@ def _due_day(window: TimeWindow) -> str | None:
     return None if named is None else named.isoformat()
 
 
+MAX_NOTICE_TITLE_CHARS = 80
+TITLE_PREFIX = "Task: "
+
+
+def notice_title(title: str) -> str:
+    """The task title as one printable line of at most `MAX_NOTICE_TITLE_CHARS` characters:
+    control, format (bidi, zero-width) and line-separator characters are removed or turned into
+    a space, runs of space collapse, and a longer title ends with an ellipsis. A title comes
+    from the words of a source, so this is the only form in which one reaches a notice."""
+    kept: list[str] = []
+    for char in title:
+        category = unicodedata.category(char)
+        if category in {"Cc", "Zl", "Zp"}:
+            kept.append(" ")
+        elif category[0] != "C":
+            kept.append(char)
+    cleaned = " ".join("".join(kept).split())
+    if len(cleaned) <= MAX_NOTICE_TITLE_CHARS:
+        return cleaned
+    return cleaned[: MAX_NOTICE_TITLE_CHARS - 1] + "\u2026"
+
+
 def render_new_task_notice(obligation: Obligation) -> str:
     """The one message the owner gets when triage turns a message into an obligation.
 
-    Content-minimal on purpose: the kind, the due day when it is resolved, the short ID and the
-    commands that follow from it. No title, no quote and no source wording, so the notice carries
-    nothing the source said. `/why <id>` shows the evidence, on demand."""
+    The first line is code only: the kind, the due day when it is resolved, the short ID and the
+    commands that follow from it. A second line, `Task: <title>`, shows the cleaned, clipped
+    title so the owner need not ask `/why` to see what the task is (D4.17a, the owner's UX
+    direction). The title comes from third-party text, so the notice is shown only in the
+    owner's own private chat, and the Telegram minimal-reply mode sends the first line alone
+    (`TelegramOwnerChannel`). `/why <id>` shows the evidence, on demand."""
     day = _due_day(obligation.due)
     due = f"due {day}" if day is not None else "due date unclear"
     oid = obligation.obligation_id
@@ -161,7 +187,9 @@ def render_new_task_notice(obligation: Obligation) -> str:
         text = (
             f"New task ({obligation.kind.value}), {due}. ID {oid}. /why {oid} shows the evidence."
         )
-    return _clip(text, MAX_REMINDER_CHARS)
+    title = notice_title(obligation.title)
+    first = _clip(text, MAX_REMINDER_CHARS)
+    return f"{first}\n{TITLE_PREFIX}{title}" if title else first
 
 
 def render_reminder_text(obligation: Obligation, *, was_due: str | None = None) -> str:

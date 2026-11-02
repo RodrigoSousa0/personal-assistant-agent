@@ -913,6 +913,7 @@ def chat_world(prepared: Prepared, mind: Mind, **settings: Any) -> Chat:
         cfg,
         CHAT_OWNER,
         RuntimeSeams(
+            legacy_ask=True,  # the old ask path; D4.17c removes it
             secrets=secrets,
             google=FakeGoogle(FakeGmailApi()),
             telegram=env,

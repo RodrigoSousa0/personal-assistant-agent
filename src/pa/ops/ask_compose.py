@@ -9,6 +9,14 @@ one of them. Only the transport differs: where the context is read (a worker thr
 when the question is stored, and how the answer is sent.
 
 Reading is by owner-bound services; nothing here writes.
+
+**The chat agent (AD-30, D4.17b).** `ChatParts` is the static half of the chat agent's wiring (the
+context reader, the notes, the skills, the retrieval, the calendar adapter), built once by
+`pa.app`; each transport adds its own control IDs and `blocking` function with `ChatParts.agent`
+and then calls `answer_chat`. Telegram (the supervisor), the `john` session and `john ask` all
+take that one path, so the same scripted turn gives the same reply, effects and provenance in all
+three. The old path (`answer_question`) stays below until D4.17c removes it; it is not reached
+when `AskDeps.chat` carries `ChatParts`.
 """
 
 from __future__ import annotations
@@ -16,12 +24,34 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from pa.agents.ask import AskOutcome, AskReply, ChatTurn, ProfileLine, render_reply
-from pa.core.ids import EventId
+from pydantic_ai.models import Model
+
+from pa.agents.ask import (
+    AskOutcome,
+    AskReply,
+    ChatTurn,
+    ProfileLine,
+    Retriever,
+    render_reply,
+)
+from pa.agents.ask_memory import AskRetrieval
+from pa.agents.ask_reference import ReferenceReader
+from pa.agents.ask_sources import SourceStatusReader
+from pa.agents.chat import ChatAgent, ChatResult
+from pa.agents.chat_context import ChatContextReader
+from pa.agents.chat_tools import CalendarPort, ChatEnv
+from pa.agents.role_tools import ChatBudget
+from pa.core.clock import Clock
+from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import EpisodeBudget, TrustedContext
-from pa.memory.conversation import ConversationLog, Exchange
+from pa.db.store import Store
+from pa.memory.conversation import ConversationLog, Exchange, Turn
+from pa.memory.notes import OwnerNotes
+from pa.skills.registry import SkillRegistry
+from pa.web.commands import SitesService
 
 if TYPE_CHECKING:
     from pa.ops.runtime import AskDeps
@@ -156,3 +186,107 @@ async def answer_question(
     )
     rendered = render_reply(reply, minimal=deps.minimal_replies)
     return Answered(reply, rendered, dedupe(reply.stored_refs), reply_plan(reply))
+
+
+JOHN_MD_BYTES = 8_192
+
+
+def john_md_reader(path: Path) -> Callable[[], str | None]:
+    """The owner's own `john.md`, read fresh each turn (they edit it in an editor), at most 8 KiB.
+    The model never writes it (AD-30 11.4); a missing or unreadable file is no file."""
+
+    def read() -> str | None:
+        try:
+            if not path.is_file():
+                return None
+            with path.open("rb") as handle:
+                return handle.read(JOHN_MD_BYTES).decode("utf-8", errors="replace")
+        except OSError:
+            return None
+
+    return read
+
+
+# --- the chat agent (AD-30) -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ChatParts:
+    """What the chat agent needs that does not depend on the transport. `pa.app` builds it from the
+    process wiring; a transport turns it into a `ChatAgent` with its own control chat."""
+
+    context: ChatContextReader
+    notes: OwnerNotes
+    skills: SkillRegistry
+    sources: SourceStatusReader
+    retrieval: AskRetrieval | None = None
+    retriever: Retriever | None = None
+    reference: ReferenceReader | None = None
+    calendar: CalendarPort | None = None
+    calendar_problem: Callable[[], str | None] | None = None
+    calendar_id: str = "primary"
+    edits_enabled: bool = True
+
+    def agent(
+        self,
+        model: Model,
+        clock: Clock,
+        store: Store,
+        *,
+        owner_id: OwnerId,
+        control_connection_id: ConnectionId,
+        control_chat_id: str,
+        owner_entity: EntityId,
+        blocking: Blocking,
+        sites: SitesService | None = None,
+    ) -> ChatAgent:
+        env = ChatEnv(
+            store=store,
+            clock=clock,
+            owner_id=owner_id,
+            control_connection_id=control_connection_id,
+            control_chat_id=control_chat_id,
+            owner_entity=owner_entity,
+            notes=self.notes,
+            skills=self.skills,
+            sources=self.sources,
+            context=self.context,
+            blocking=blocking,
+            retrieval=self.retrieval,
+            retriever=self.retriever,
+            reference=self.reference,
+            calendar=self.calendar,
+            calendar_problem=self.calendar_problem,
+            calendar_id=self.calendar_id,
+            sites=sites,
+            edits_enabled=self.edits_enabled,
+        )
+        return ChatAgent(model, clock, env)
+
+
+async def answer_chat(
+    agent: ChatAgent,
+    ctx: TrustedContext,
+    turn: Turn,
+    *,
+    budget: ChatBudget,
+    language: str | None,
+    minimal: bool,
+) -> ChatResult:
+    """Run the chat agent on one stored owner turn (Telegram and the terminal both store the
+    question first, so the turn has its `turn_id`, its session and its event before the first
+    tool call). The caller keeps `budget` to read the model calls back after a failure."""
+    return await agent.run(
+        ctx,
+        turn.text,
+        sent_at=turn.created_at,
+        message_id=turn.provider_message_id or turn.turn_id,
+        turn_id=turn.turn_id,
+        session_id=turn.session_id,
+        before_seq=turn.seq,
+        message_event=turn.event_id,
+        episode=budget.episode,
+        language=language,
+        minimal=minimal,
+        budget=budget,
+    )

@@ -29,6 +29,10 @@ MAX_TOKEN_CHARS = 40
 # Letters, digits, underscore and dash. No ":" and no "." means no "sha256:..." form can pass.
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,40}")
 BUTTONS_ARGUMENT = "buttons"
+# The template of the notice that carries a confirm and a cancel button. Its text is a preview of
+# a pending change (an event title), so it is redacted when the confirmation ends
+# (`ActionService.redact_confirmation_notice`).
+CONFIRMATION_TEMPLATE = "confirmation_request"
 
 
 class ButtonKind(StrEnum):
@@ -37,6 +41,10 @@ class ButtonKind(StrEnum):
     WHY = "why"
     CONFIRM = "confirm"
     CANCEL = "cancel"
+    # The owner's decision on an invited task (D4.17a): the buttons of an invitation notice,
+    # wired to the same accept and dismiss service as `/accept` and `/dismiss`.
+    ACCEPT = "accept"
+    DISMISS = "dismiss"
 
 
 @dataclass(frozen=True, slots=True)

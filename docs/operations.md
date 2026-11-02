@@ -328,9 +328,11 @@ Facts to know:
   `PA_TELEGRAM_MINIMAL_REPLIES=true` so `/tasks` and `/why` replies carry IDs, states and dates
   only (no titles, no next actions). Approval requests and reminders are not minimised: they
   carry the preview you need to decide. The default is off.
-- **Four Bot API methods only:** `getMe`, `getUpdates`, `sendMessage`, `deleteWebhook`. No
-  webhook, no listening port, no inline buttons, no formatting, link previews off. `run` and
-  `pair` call `deleteWebhook` once (without dropping pending updates) so `getUpdates` works.
+- **Eight Bot API methods only:** `getMe`, `getUpdates`, `sendMessage`, `sendChatAction`,
+  `deleteWebhook`, `setMyCommands`, `answerCallbackQuery`, `editMessageReplyMarkup`. No webhook,
+  no listening port, no formatting, link previews off. Inline buttons exist only on notices that
+  code builds (see "Telegram buttons, taps and swipe-replies (D4.17a)" below). `run` and `pair`
+  call `deleteWebhook` once (without dropping pending updates) so `getUpdates` works.
 - **Only your account counts.** Messages from any other user, group, bot or channel are dropped
   before their text is read and counted; forwarded, quoted and edited messages are never
   commands (the same router rules as every channel).
@@ -2106,6 +2108,92 @@ Tapping a menu entry sends the command with no argument, and nine commands need 
 
 Only a fresh, unforwarded, unedited message from the paired owner reaches this: the router has already applied every owner, forward, quote, edit and replay rule, so a repeat or a forward gets what it always got. The router grammar is unchanged (so `test_command_parity.py` is unaffected); `john` (the terminal) does not use this reply, because its verbs take their arguments from the command line.
 
+## Telegram buttons, taps and swipe-replies (D4.17a)
+
+Slice D4.17a of AD-30 (transport only; the chat agent is D4.17b). Offline against the fake Bot API
+(`tests/integration/test_telegram_buttons.py`, `tests/integration/test_telegram_buttons_fixes.py`,
+`tests/contract/test_telegram_buttons.py`, `tests/integration/test_confirmations_cli.py`); nothing
+was run against the live Bot API.
+
+- **Methods and updates.** `getUpdates` now asks for `message`, `edited_message` and
+  `callback_query`. Two methods join the allowed set (an integration-owner decision, pinned by the
+  contract tests): `answerCallbackQuery` carries the callback's ID and one fixed symbol
+  (`TapAnswer`: a tick, an ellipsis for "working", a cross or a question mark, no words), and
+  `editMessageReplyMarkup` carries only the buttons of the stored notice, or none, and only for
+  the paired chat.
+- **Buttons are built by code.** A `notify_owner` notice may carry up to three buttons through the
+  `buttons` argument (S0b). Reminders of one task and new-task notices for a task that is already
+  the owner's get done, later and why; an invitation gets accept, dismiss and why (the same
+  accept and dismiss service as `/accept` and `/dismiss`); the multi-task digest has none. A
+  confirmation notice gets confirm and cancel. The labels are fixed symbols; the `callback_data`
+  is the opaque token (at most 40 characters, so under Telegram's 64 bytes), which names no task,
+  hash or nonce. A notice proposed before buttons existed is resumed as it was stored.
+- **The new-task notice shows the task.** Its first line is code only (kind, due day, ID and the
+  commands); a second line, `Task: <title>`, shows the cleaned title, clipped to 80 characters, so
+  the owner need not type `/why` to see what the task is. The title comes from third-party text,
+  so it is only ever sent to the owner's own paired private chat, control characters, bidi and
+  zero-width characters are removed, and `PA_TELEGRAM_MINIMAL_REPLIES=true` sends the first line
+  alone.
+- **A tap is owner-bound before it is read.** `map_callback` checks the chat type, the chat and
+  the sender (user, not a bot) before it reads `data`; anyone else's tap is dropped and not
+  answered. The owner's tap becomes a `ButtonTap` (never an `InboundMessage`), and
+  `ActionService.find_by_button` resolves it against the notices John AI delivered to this chat;
+  the tapped message must be that notice's message.
+- **What a tap does.** *Done* completes the notice's task through the `/done` path, provided the
+  task is still the version the notice described (otherwise `Not done: stale_revision` and a
+  pointer to `/tasks`). *Later* moves the task's reminder to the next 08:00 Brussels digest hour
+  that is at least an hour away. *Why* sends the same text `/why` shows (as an `owner_reply`, so
+  the minimal-reply mode applies) and leaves the other buttons. *Accept* and *dismiss* decide an
+  invited task. *Confirm* consumes the one-use confirmation, dispatches the confirmed calendar
+  change through the outbox and sends the code-written line (`Added: ...`, `Moved: ...`,
+  `Deleted: ...`, `Unknown: check Google Calendar · not retried`, `In progress: ...` or
+  `Not done: <reason>`). *Cancel* declines it (the same change is not offered again for ten
+  minutes).
+- **One answer, early for slow work.** Every callback is answered once. A confirm answers first
+  (the ellipsis) and only then dispatches, so a slow calendar never times the callback out; the
+  result follows as a message.
+- **The supervisor may send first.** `consume_confirmation` makes the change `ready`, and the
+  supervisor's `dispatch_approved` claims every `ready` change. The tap therefore reads the stored
+  state: `confirmed` (the line and a tick), `unknown` (never retried), `dispatching` (in progress),
+  and a refused claim is read again and reported by the state it finds, not as a failure. A confirm
+  tap that Telegram hands over again (the poller re-read a batch after a locked database) finds
+  that its own callback already spent the token (a content-free receipt keyed by the callback ID)
+  and reports the real state instead of a cross.
+- **The keyboard.** It is removed once a token is spent or the notice is finished. It stays,
+  with no edit, when nothing was spent: a confirm for a kind of change that has no writer here
+  (nothing is consumed), and a transient refusal such as a task that changed while the tap was
+  being handled. A *why* tap keeps the other buttons. Unknown, expired, reused and stale taps
+  answer the cross and remove the keyboard.
+- **The confirmation notice does not outlive its confirmation.** It holds a preview of a pending
+  change (an event title) and the clear confirmation token. When the confirmation is used,
+  declined, superseded or expired, or its change is no longer waiting, or the notice itself has
+  expired, `ActionService.redact_confirmation_notice` sets `payload_json = NULL`, `preview = NULL`
+  and `redacted = 1` (the `payload_hash` stays) and cancels a notice that was never delivered. The
+  tap does it at once, also when the tap failed after the token was spent, and the supervisor's
+  outbox pass sweeps the notices nobody tapped (`redact_ended_confirmation_notices`). A late tap
+  finds no notice and answers the cross. The calendar change's own row keeps its payload, as any
+  calendar action does.
+- **Previews belong to their action.** A `ConfirmationRequest` is the action ID and nothing else.
+  Each surface reads the stored action, refuses one that is not waiting for the owner, and shows
+  the preview stored with it. The terminal removes control, bidi and zero-width characters first.
+- **Swipe-replies.** A reply that quotes a message John AI sent is the owner talking about it: it
+  is a question, never a command (a slash line in it is still refused), and a bare "yes" still
+  approves nothing. A reply to any other message, a forwarded or edited one, and a reply of some
+  other kind stay refused. The loop keeps which message the question quoted as a content-free
+  receipt (`owner_command_receipts`, message IDs only, pruned with the other receipts after 30
+  days); `task_ref_for_question` resolves it through `sent_messages` to the notice's task.
+- **Language.** The sender's `language_code` is kept in memory by provider message ID
+  (`TransportLanguages`, 256 entries) and is English after a restart. Nothing is stored. The
+  terminal uses the operating system's locale (`cli_language`).
+- **Terminal.** A confirmation on the terminal is a `y/N` prompt. The prompt answer is a closed
+  choice, not a reading of what the owner wrote, and it is tagged with the language: English
+  `y`/`yes`, Portuguese `s`/`sim`, French `o`/`oui`, German `j`/`ja`, Spanish `s`/`si`/`sí`, Dutch
+  `j`/`ja`, and English for every other language. Anything else, an empty line and an interrupted
+  prompt decline. Without a terminal nothing is asked and the line is
+  `Not done: needs confirmation (run `john` to confirm)`.
+- **Not verified live:** that Telegram accepts these calls and symbols, that a tap on a very old
+  message still carries `message`, and that an answer sent before a slow dispatch is accepted.
+
 ## Workflow memory by meaning and the observation cache (D5.6e)
 
 Two pieces of AD-26 that were designed but not wired. Offline only (fake embedder, synthetic sites); the ladder is not yet called from `pa run`, so nothing below changes what the owner sees today.
@@ -2457,3 +2545,109 @@ The admission guard and the chat-role renderers count estimated **tokens**, not 
 - **The frozen paths.** `ingest/triage_fit.py`, `ingest/triage.py`, `agents/runtime.py` and `agents/context_builder.py` keep the byte rule because evaluation conditions B0 to B3 and C0 run through them (AD-30 section 8). The policy test lists them and fails for a new bytes-as-tokens estimate anywhere else; the estimator has two homes, `core/tokens.py` and `agents/tokens.py`.
 - **The prompt compiler is deterministic.** `prompt_compiler` packs with the starting weights (`tokens.BASELINE`), never the persisted calibration, so the same context always packs the same way (`test_the_prompt_compiler_packs_the_same_whatever_this_machine_has_learned`). Its trace costs are tokens: `PromptCost.bytes` was renamed `tokens`, and a trace saved under the old name still validates.
 - **Not verified.** The template overheads (8 a message, 48 a request, 160 with tools, 12 a tool call) and whether a native output schema is part of Ollama's prompt are guesses until `pa probe tokens` runs on the laptop (method: `docs/probes/tokens-method.md`). Calibration is the backstop for both.
+
+## The John AI chat agent (D4.17b; AD-30)
+
+Every free-text message of the owner, from Telegram, the `john` session and `john ask`, reaches one
+Pydantic AI agent on the local model (`src/pa/agents/chat.py`). The model is an LLM with tools: it
+decides whether to answer, read or change something. No regex, keyword list or phrase list looks at
+what the owner or the model wrote; code checks argument types and ranges, the provenance of IDs, the
+per-turn and per-day limits and the token budget.
+
+Not yet gone, and stated plainly: the old planner, plain-action and chat-tools modules are still in
+the tree for their own tests (`RuntimeSeams.legacy_ask`, which no module under `src/` sets;
+`tests/policy/test_chat_boundaries.py` checks it), and the Telegram inbound step
+(`channel/inbound.py`) still runs its small-talk table, its approval hint and its language
+detector before a question is stored. Those phrase lists are reachable from a Telegram message
+today. They only choose a fixed reply ("thanks", "approve that" and the like) and never have an
+effect: nothing is changed, sent or approved by them. D4.17c removes them. The `john` session and
+`john ask` skip them already.
+
+### What the model is given
+
+- **The template** `src/pa/agents/templates/john.agent.md`: one persona, three principles, rules that
+  each carry their reason. Read-only package data; its content hash is its prompt version and is
+  pinned against the `CHAT` role card (`tests/unit/test_chat_template.py`). Change a word and the
+  card must change in the same commit.
+- **The context pack** (`chat_context.py`), built by code before the first call: the message's own
+  time and a 14-day table (date, weekday, offset), the owner's `john.md` (their own file in the
+  data folder, read each turn, never written by the model) and the notes John saved, each source
+  with its state, the next 7 days of the agenda, the owner's own open tasks, the chat skill index,
+  the recent chat, a retrieval coverage line and the calendar changes the owner's own turns left
+  waiting. Every section ends in what it covers, so an absence is explicit. A section that does
+  not fit is dropped whole with an `[omitted for room: ...]` marker.
+- **What is only counted.** Text other people wrote is a count in the pack, never a body: messages
+  and the facts derived from them, tasks extracted from messages ("3 more tasks came from
+  messages; use search with scope tasks to read them") and proposals that came from John's
+  preparation. Reading any of them takes `search`, which returns the text quoted inside a data
+  fence with a marker that is random per turn, and taints the turn. The tool results of
+  `calendar_read` and a text-call retry sit in the same fence.
+- **What is rendered and does not taint (accepted risk).** Event titles in the agenda, including
+  invites other people sent (the connector keeps no organizer, and the owner sees those titles in
+  their own calendar), and the notes John saved. See "The accepted risk" below.
+- **Short aliases** `E1`, `T2`, `N3` stand for events, tasks and notes. The model may act only on an
+  alias the pack, a tool result or one of the last three live replies supplied. Anything else is
+  `invalid_input`; there is no fuzzy matching.
+
+### What the model may do
+
+Eleven core tools (`chat_tools.py`): `calendar_read`, `calendar_create`, `calendar_move`,
+`calendar_delete`, `task_create`, `task_update` (done, snooze, accept, dismiss), `search` (messages,
+memory, sites, tasks), `memory` (save, profile, update, forget), `source_set` (pause, resume),
+`skill` (view, write) and `site_add`. A calendar write by an owner turn runs directly; if the turn
+read third-party text (`search`), or a delete or move touches an event with guests, it returns
+`needs_confirmation` and the transport shows one Yes/No button. After every effect or edit code adds
+one language-neutral line under the reply (`Added: ...`, `Saved: ...`, `Not done: <reason>`,
+`Unknown: check Google Calendar · not retried`). Those lines are the record, and they survive a
+failed or budget-exhausted turn.
+
+A turn that read other people's text (`search`) changes nothing that outlasts it: `memory`,
+`task_update`, `source_set` and a `skill` write are refused with `permission_denied`. A turn writes
+at most three memory entries. Because a note can only be written in a clean turn, a note the model
+saved does not taint the later turns that show it, so one saved preference does not make every
+calendar write ask for a tap. The `search` taint also keeps any calendar write behind a tap.
+
+After an `unknown` outcome (the calendar may or may not have taken a write) every `calendar_*` tool
+is blocked for the rest of the turn, so the same call is not sent again. The `Unknown: check Google
+Calendar` line is the record.
+
+The agent side never holds a confirmation token. `ConfirmationRequest` carries the action ID and
+the preview of the stored action; the transport mints the one-use token when it shows the buttons
+(`open_confirmation`) and spends it with `settle_confirmation`.
+
+### The accepted risk
+
+Invite titles render in the agenda without tainting the turn, and the model may write a note in a
+clean turn. So an invite titled with an instruction could steer a note that turn writes (at most
+three, each one statement, each one forgettable by asking John, and a note can only be written in a
+turn that read no message or page). Rodrigo decided on 1 November 2026 that this is accepted: no
+NSA project. Recorded in AD-30 section 11, item 10.
+
+### Budgets (S0a meter, measured offline)
+
+| Part | Budget | Measured |
+|---|---|---|
+| Template | at most 400 tokens | 390 |
+| Core tool schemas | at most 2,000 | 1,997 |
+| Context pack | at most 2,400 | 1,370 with 30 events and 12 notes (the agenda stops at its 365-token share) |
+| Left for tool results | at least 1,000 | 1,357 with a full 2,400-token pack |
+
+`tests/unit/test_chat_budgets.py` fails when any of these grows past its limit. The meter is
+conservative; `pa probe tokens` calibrates it on the laptop.
+
+### Checking tool calling on the laptop
+
+`uv run pa probe tools --out docs/probes` (integration owner, GPU) measures, on synthetic prompts,
+how often a request that needs a tool comes back as a structured call on Ollama's `/v1` route
+compared with the native `/api/chat`, whether `reasoning_effort: "none"` turns thinking off and
+whether `parallel_tool_calls: false` is honoured. `tests/local/test_chat_local.py` is the real-model
+suite for the agent itself (reliability, six reply languages, a no-guess set, false "done" claims,
+date accuracy); run it with `uv run pytest -m local_model tests/local/test_chat_local.py`.
+
+### Known limits until D4.17a and D4.17c
+
+The Telegram buttons, the tap routing, the quoted-reply context and `language_code` capture belong
+to D4.17a: until it merges, a confirmation appears as a `Needs confirmation` line in the reply and
+the supervisor only logs that a tap is pending (`Supervisor.language_for` is the hook for the
+language). `settle_confirmation` in `chat_tools.py` is the logic both transports call when the owner
+answers.
