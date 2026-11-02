@@ -752,15 +752,14 @@ class NextStepService:
         last = to_owner_local(max(o.arrival_at for o in offers)).date()
         projection = CalendarProjection(self.store.db)
         try:
-            report = projection.busy(
-                ctx, local_day_start(first), local_day_start(last + timedelta(days=1))
-            )
-            connected = projection.connected(ctx)
+            end = local_day_start(last + timedelta(days=1))
+            report = projection.busy(ctx, local_day_start(first), end)
+            synced = projection.sync_covers(ctx, end, self.clock.now())
         except PaError:
             return None
         return CalendarCheck(
             busy=tuple((slot.start, slot.end) for slot in report.slots),
-            complete=connected and report.coverage.complete,
+            complete=synced and report.coverage.complete,
         )
 
     def _body(self, ctx: TrustedContext, event_id: Any) -> str:

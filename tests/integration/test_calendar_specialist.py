@@ -8,7 +8,7 @@ calendar events are stored through the real store and projected by job materiali
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +100,32 @@ def put_calendar(
         body,
     )
     store.jobs.materialize_jobs(ctx, FIXTURE_NOW + timedelta(minutes=1))
+
+
+def mark_synced(store: Store, owner: OwnerId, connection: str, at: datetime) -> None:
+    """Record what a successful calendar sync leaves: a complete cursor and a healthy sync state
+    (D6.8: the calendar proves a free day only after a recent, complete sync)."""
+    from pa.db.codec import to_text
+
+    stamp = to_text(at)
+    fingerprint = "sha256:" + "0" * 64
+    with store.writer.transaction() as conn:
+        generation = conn.execute(
+            "SELECT generation FROM connections WHERE owner_id = ? AND connection_id = ?",
+            (owner, connection),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT OR REPLACE INTO source_cursors (owner_id, connection_id, query_fingerprint,"
+            " connection_generation, version, token, coverage, published_at)"
+            " VALUES (?, ?, ?, ?, 1, 'tok', 'complete', ?)",
+            (owner, connection, fingerprint, generation, stamp),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO source_sync_state (owner_id, connection_id, query_fingerprint,"
+            " last_attempt_at, last_success_at, consecutive_failures, last_published_version)"
+            " VALUES (?, ?, ?, ?, ?, 0, 1)",
+            (owner, connection, fingerprint, stamp, stamp),
+        )
 
 
 def specialist_model(

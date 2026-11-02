@@ -842,11 +842,21 @@ async def test_staged_research_that_was_erased_is_not_written_again_or_pinned(
 # --- D6.8: the owner's calendar is checked in code, so a clash is dropped and a free day proven --
 
 
-def busy(flight: Flight, start: str, end: str, *, key: str = "ev1") -> None:
-    from tests.integration.test_calendar_specialist import put_calendar
+def busy(
+    flight: Flight,
+    start: str,
+    end: str,
+    *,
+    key: str = "ev1",
+    synced_ago: timedelta | None = timedelta(minutes=5),
+) -> None:
+    """A calendar event, and (unless `synced_ago` is None) the successful sync that delivered it."""
+    from tests.integration.test_calendar_specialist import mark_synced, put_calendar
 
     with open_store(flight.rig.db) as store:
         put_calendar(store, OWNER, "conn_calendar", key, start, end)
+        if synced_ago is not None:
+            mark_synced(store, OWNER, "conn_calendar", flight.rig.vt.clock.now() - synced_ago)
 
 
 async def test_without_a_connected_calendar_the_options_are_not_called_free(
@@ -944,3 +954,44 @@ async def test_offers_for_another_day_are_none_found_too(tmp_path: Path) -> None
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     assert "The site showed no matching options" in flight.notices()[0]
+
+
+# --- D6.8 fix round: a free day is proven only by a recent, complete sync that reaches the trip -
+
+
+@pytest.mark.parametrize(
+    ("synced_ago", "why"),
+    [
+        (None, "a connected calendar that never synced"),
+        (timedelta(hours=25), "a sync older than a day"),
+    ],
+)
+async def test_a_calendar_without_a_recent_sync_never_proves_the_day_free(
+    tmp_path: Path, synced_ago: timedelta | None, why: str
+) -> None:
+    flight = await flight_world(tmp_path)
+    busy(
+        flight,
+        "2026-12-21T07:30:00+00:00",  # the day after the trip: the 20th looks free
+        "2026-12-21T08:30:00+00:00",
+        synced_ago=synced_ago,
+    )
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "more context is needed" in notice, why
+    assert "Still open: calendar availability." in notice, why
+    assert "3 option(s) found" in notice  # shown, but not called free
+
+
+async def test_a_trip_beyond_the_range_the_sync_reaches_is_not_proven_free(tmp_path: Path) -> None:
+    """A sync reaches `SERIES_HORIZON` (400 days) past itself; a trip further out is unseen."""
+    flight = await flight_world(tmp_path)
+    far = DUE.model_copy(update={"start_day": date(2028, 1, 20), "end_day": date(2028, 1, 20)})
+    busy(flight, "2028-01-21T07:30:00+00:00", "2028-01-21T08:30:00+00:00")
+    flight.add_task(due=far)
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "Still open: calendar availability." in notice

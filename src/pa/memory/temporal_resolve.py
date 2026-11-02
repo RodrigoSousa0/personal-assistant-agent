@@ -553,7 +553,15 @@ def _resolve(text: str, anchor: TemporalAnchor, zone_key: str, lang: str | None)
         if grammar.before_after.search(rest):
             raise _Refused(Reason.BEFORE_AFTER_UNSUPPORTED)
         result = _assemble(
-            items, grammar, lang, today, zone_key, deadline, anchor.zone is None, parts
+            items,
+            grammar,
+            lang,
+            today,
+            zone_key,
+            deadline,
+            anchor.zone is None,
+            parts,
+            anchor.at.astimezone(UTC).date() if anchor.at is not None else None,
         )
     except _Refused as refusal:
         return _unresolved(refusal.reason, zone_key, parts=parts if items else ())
@@ -586,6 +594,29 @@ def _zone_free(items: list[_Item]) -> bool:
     return bool(kinds & _CALENDAR_DATES) and not kinds - _CALENDAR_DATES - {"wd"}
 
 
+def _near_utc_day(items: list[_Item], utc_day: date | None) -> bool:
+    """Whether a calendar date with no year lies within a day of the anchor's UTC date.
+
+    With the sender's zone unknown, the owner's zone stands in, and the year of "31 de dezembro"
+    (or "25 de dezembro") depends on which side of midnight the message fell: at 23:30 UTC on the
+    day itself it is already tomorrow in Brussels, so the nearest such date is a year later. Only
+    such a date is made uncertain; one further from the anchor reads the same in any zone."""
+    if utc_day is None:
+        return False
+    for item in items:
+        if item.kind not in _CALENDAR_DATES or item.data[2] is not None:
+            continue
+        day, month = item.data[0], item.data[1]
+        for year in (utc_day.year - 1, utc_day.year, utc_day.year + 1):
+            try:
+                candidate = date(year, month, day)
+            except ValueError:
+                continue
+            if abs((candidate - utc_day).days) <= 1:
+                return True
+    return False
+
+
 def _assemble(
     items: list[_Item],
     grammar: _Grammar,
@@ -595,11 +626,12 @@ def _assemble(
     deadline: bool,
     zone_assumed: bool,
     parts: tuple[Part, ...],
+    utc_day: date | None = None,
 ) -> ResolvedTime:
     span = _resolve_days(items, lang, today)
     reasons = list(span.reasons)
     clock = [i for i in items if i.kind in _CLOCK]
-    if zone_assumed and (clock or not _zone_free(items)):
+    if zone_assumed and (clock or not _zone_free(items) or _near_utc_day(items, utc_day)):
         reasons.append(Reason.ZONE_UNKNOWN)
     zone = ZoneInfo(zone_key)
     if clock:

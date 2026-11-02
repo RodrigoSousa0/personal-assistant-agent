@@ -49,6 +49,8 @@ from pa.db.connection import Database
 
 MAX_WINDOW = timedelta(days=31)
 SERIES_HORIZON = timedelta(days=400)
+# A sync older than this says nothing about today's calendar (D6.8).
+SYNC_MAX_AGE = timedelta(hours=24)
 MAX_SLOTS = 200
 _MAX_ROWS = 5000
 # Years the assistant can plan around (the Calendar adapter sets aside invites outside them). A
@@ -550,16 +552,44 @@ class CalendarProjection:
             raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "too many busy slots for one window")
         return BusyReport(window_start=start, window_end=end, slots=slots, coverage=coverage)
 
-    def connected(self, ctx: TrustedContext) -> bool:
-        """Whether the owner has an active calendar connection. Without one, "no busy slot" says
-        nothing about the owner's time and must never be read as free."""
+    def sync_covers(
+        self,
+        ctx: TrustedContext,
+        end: datetime,
+        now: datetime,
+        max_age: timedelta = SYNC_MAX_AGE,
+    ) -> bool:
+        """Whether the owner's calendar was synced well enough that "no busy slot until `end`"
+        means free (D6.8).
+
+        Every active calendar connection must have a recorded successful sync (no consecutive
+        failure, a complete cursor of the current generation) that is no older than `max_age` and
+        whose reach, `SERIES_HORIZON` after it, includes `end`. No connection, a connection that
+        never synced, a trip beyond the synced range and a stale sync all answer False."""
         with self._db.reader() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM connections WHERE owner_id = ? AND provider = ? AND state = ?"
-                " LIMIT 1",
+            connections = conn.execute(
+                "SELECT connection_id, generation FROM connections WHERE owner_id = ?"
+                " AND provider = ? AND state = ?",
                 (ctx.owner_id, CALENDAR_PROVIDER, ConnectionState.ACTIVE.value),
-            ).fetchone()
-        return row is not None
+            ).fetchall()
+            if not connections:
+                return False
+            for connection in connections:
+                row = conn.execute(
+                    "SELECT MAX(s.last_success_at) FROM source_sync_state s JOIN source_cursors k"
+                    " ON k.owner_id = s.owner_id AND k.connection_id = s.connection_id"
+                    " AND k.query_fingerprint = s.query_fingerprint"
+                    " WHERE s.owner_id = ? AND s.connection_id = ? AND s.consecutive_failures = 0"
+                    " AND s.last_success_at IS NOT NULL AND k.coverage = 'complete'"
+                    " AND k.connection_generation = ?",
+                    (ctx.owner_id, connection["connection_id"], connection["generation"]),
+                ).fetchone()
+                if row is None or row[0] is None:
+                    return False
+                synced = from_text(row[0])
+                if now - synced > max_age or end > synced + SERIES_HORIZON:
+                    return False
+        return True
 
     def free(
         self,
@@ -663,6 +693,7 @@ __all__ = [
     "REASON_SUPERSEDED",
     "REASON_UNPROJECTABLE",
     "SERIES_HORIZON",
+    "SYNC_MAX_AGE",
     "BusyReport",
     "BusySlot",
     "CalendarProjection",

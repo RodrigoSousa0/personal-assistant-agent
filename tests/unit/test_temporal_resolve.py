@@ -18,6 +18,7 @@ from pa.core.models import AnchorProvenance, TemporalAnchor, TemporalPrecision
 from pa.memory.temporal_resolve import (
     MAX_QUOTE_CHARS,
     YEAR_BOUND,
+    Reason,
     ResolvedPrecision,
     ResolvedTime,
     resolve_time,
@@ -640,3 +641,42 @@ def test_the_module_source_never_names_a_clock() -> None:
         if isinstance(node, ast.Attribute) and node.attr in {"now", "today", "utcnow", "time"}
     }
     assert not called, f"the resolver must not read the clock: {called}"
+
+
+@pytest.mark.parametrize(
+    ("quote", "sent", "year"),
+    [
+        ("31 de dezembro", (2026, 12, 31, 23, 30), 2027),  # already 1 Jan in Brussels
+        ("25 de dezembro", (2026, 12, 25, 23, 30), 2027),  # already the 26th in Brussels
+        ("25 de dezembro", (2026, 12, 24, 23, 30), 2026),  # the eve in UTC, the day in Brussels
+        ("1 de janeiro", (2026, 12, 31, 23, 30), 2027),
+    ],
+)
+def test_a_date_with_no_year_next_to_the_anchors_utc_day_is_uncertain_when_the_zone_is_unknown(
+    quote: str, sent: tuple[int, int, int, int, int], year: int
+) -> None:
+    """D6.8: the owner's zone stands in for an unknown one, so a date one day from the anchor's UTC
+    date may belong to the year before or after: it must not be taken as certain."""
+    at = datetime(*sent, tzinfo=UTC)
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+        at=at,
+        zone=None,
+    )
+    result = resolve_time(quote, anchor)
+    assert result.resolved and not result.certain
+    assert Reason.ZONE_UNKNOWN in result.reasons
+    assert result.start_day is not None and result.start_day.year == year
+
+
+def test_the_same_dates_with_a_known_zone_stay_certain() -> None:
+    at = datetime(2026, 12, 31, 23, 30, tzinfo=UTC)
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+        at=at,
+        zone="Europe/Lisbon",
+    )
+    result = resolve_time("31 de dezembro", anchor)
+    assert result.certain and result.start_day == date(2026, 12, 31)

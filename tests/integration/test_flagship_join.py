@@ -29,7 +29,7 @@ from pa.core.models import ObligationState, RuntimeMode, TrustedChannel, issue_t
 from pa.db.store import open_store
 from pa.memory.travel_preferences import TravelPreferences
 from tests.integration.telegram_support import BOT_ID, USER_ID
-from tests.integration.test_calendar_specialist import put_calendar
+from tests.integration.test_calendar_specialist import mark_synced, put_calendar
 from tests.integration.test_end_to_end import (
     CHAT_SELECTED,
     OWNER,
@@ -103,6 +103,7 @@ def flagship_world(
     if busy is not None:
         with open_store(world.db) as store:
             put_calendar(store, OWNER, "conn_cal", "ev1", *busy)
+            mark_synced(store, OWNER, "conn_cal", vt.clock.now() - timedelta(minutes=5))
     if preferences:
         # Typed in the control chat (the paired Telegram connection), as `john onboard travel` and
         # the chat agent's memory tool will: the trigger of the trip is the WhatsApp chat.
