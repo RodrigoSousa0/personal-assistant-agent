@@ -33,3 +33,28 @@
 - The flagship demo can run on real WhatsApp chats in personal mode.
 - Search over old chats works through extracted memory and facts, not raw text. That fits the 8k context better anyway.
 - Privacy note for the report: all chat text sits on disk for up to the grace period. The data folder is protected by the OS account; AGENTS.md already notes that WAL is not encryption.
+
+## Clarification from Rodrigo, 2 November 2026
+
+> "The chats are only necessary as context source for the agent to process information about the user to then manage the users life. The chats themselves are not important only the information they contain."
+
+What this changes:
+
+1. **Chats are input, not memory.** Raw chat text is kept only until it has been processed, then dropped after the grace period. What John AI keeps is the information:
+   - obligations;
+   - typed facts and preferences;
+   - people and relationships;
+   - plans and events;
+   - a short digest per conversation.
+2. **Search stops returning raw chat text once it is dropped.** Raw-text memory chunks of a chat are dropped with the body. Search then works over the extracted information. Within the grace period the raw text can still be searched.
+3. **A digest step extracts the information.** It is tool-free and typed, and runs once per processed window, after triage. Its output is short, typed items, each linked to the source events for provenance and erasure:
+   - `person` (name, relation);
+   - `preference`;
+   - `plan` or event (what, when, with whom);
+   - `fact about the owner`.
+   - It writes facts through the predicate registry where a predicate exists, and owner notes of kind `info` otherwise.
+4. **Rules for third-party content.** Digest items come from other people's text.
+   - They are stored with `source=chat_digest` and are untrusted.
+   - Typed values from closed sets (predicates, dates, known people) may appear in the context pack.
+   - Free-text digest items appear only as counts or through `search`, which taints the turn (AD-30 §11).
+5. **Erasure still cascades.** "Forget this chat" removes every digest item derived only from it.
