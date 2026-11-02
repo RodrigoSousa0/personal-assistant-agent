@@ -19,7 +19,7 @@ from pa.connectors.calendar import (
     CalendarEventsPage,
     CalendarTime,
 )
-from pa.connectors.fake_calendar import FakeCalendarApi, all_day, timed
+from pa.connectors.fake_calendar import FakeCalendarApi, ListCall, all_day, timed
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.ids import BatchId, ConnectionId, OwnerId
 from pa.core.models import (
@@ -394,6 +394,37 @@ async def test_an_expired_sync_token_is_cursor_expired_410() -> None:
     assert result == CursorExpired(provider_status=410)
     rebuilt = await fetch(api)  # a rebuild (no token) works and issues a fresh token
     assert rebuilt.final_token is not None and rebuilt.final_token != token
+
+
+def reject_sync_tokens_as_bad_request(call: ListCall) -> None:
+    if call.sync_token is not None:
+        raise CalendarBadRequest("sync token no longer accepted")
+
+
+@pytest.mark.anyio
+async def test_a_400_on_a_sync_token_is_cursor_expired_400() -> None:
+    """D3.20b N4: Google also answers a sync token it will not use with 400. That used to escape
+    as a failure and pin the staged page until the 24-hour age-out."""
+    api = FakeCalendarApi(on_list=reject_sync_tokens_as_bad_request)
+    api.put(event("e1"))
+    result = await adapter_for(api).fetch_page(
+        make_batch(mode=SyncMode.INCREMENTAL), "sync-1-0", None
+    )
+    assert result == CursorExpired(provider_status=400)
+
+
+@pytest.mark.anyio
+async def test_a_400_without_a_sync_token_is_still_a_failure() -> None:
+    """A rebuild's own request being refused is not an expired position; rebuilding again would
+    only repeat it."""
+
+    def refuse(call: ListCall) -> None:
+        raise CalendarBadRequest("refused")
+
+    api = FakeCalendarApi(on_list=refuse)
+    api.put(event("e1"))
+    with pytest.raises(CalendarBadRequest):
+        await adapter_for(api).fetch_page(make_batch(), None, None)
 
 
 # --- acceptance 8: parameter drift -------------------------------------------------------

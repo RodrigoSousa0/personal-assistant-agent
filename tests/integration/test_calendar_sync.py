@@ -11,8 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from pa.connectors.calendar import CalendarAdapter, CalendarEvent, CalendarEventsPage
-from pa.connectors.fake_calendar import FakeCalendarApi, all_day, timed
+from pa.connectors.calendar import (
+    CalendarAdapter,
+    CalendarBadRequest,
+    CalendarEvent,
+    CalendarEventsPage,
+)
+from pa.connectors.fake_calendar import FakeCalendarApi, ListCall, all_day, timed
 from pa.connectors.sync import SyncRunner
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
@@ -75,6 +80,11 @@ def event(event_id: str, **fields: object) -> CalendarEvent:
         "updated": UPDATED,
     }
     return CalendarEvent.model_validate({**base, **fields})
+
+
+def batch_states(store: Store) -> list[str]:
+    with store.db.reader() as conn:
+        return [r[0] for r in conn.execute("SELECT state FROM sync_batches ORDER BY rowid")]
 
 
 def stored(store: Store, provider_id: str | None = None) -> list[SourceEvent]:
@@ -266,6 +276,32 @@ async def test_an_expired_token_marks_rebuild_keeps_events_and_the_rebuild_count
     assert (receipt.events_new, receipt.events_duplicate) == (1, 1)  # e1 same ETag; e2 is new
     assert receipt.cursor.coverage is CursorCoverage.COMPLETE and receipt.cursor.version == 2
     assert [e.provider_id for e in stored(store)] == ["e1", "e2", "e2"]
+
+
+@pytest.mark.anyio
+async def test_a_400_on_the_sync_token_marks_a_rebuild_instead_of_failing_the_source(
+    store: Store, runner: SyncRunner
+) -> None:
+    """D3.20b N4: the run ends cleanly, the cursor asks for a rebuild and the next run rebuilds."""
+    api = FakeCalendarApi(page_size=10)
+    api.put_all([event("e1"), event("e2")])
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+
+    def refuse(call: ListCall) -> None:
+        if call.sync_token is not None:
+            raise CalendarBadRequest("sync token no longer accepted")
+
+    api.on_list = refuse
+    assert await runner.run_once(CTX, adapter, CONN, T2) is None  # no PaError
+    cursor = store.sync.get_cursor(CTX, CONN, adapter.query_fingerprint())
+    assert cursor is not None and cursor.coverage is CursorCoverage.REBUILD_REQUIRED
+    state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
+    assert state is not None and state.consecutive_failures == 0
+    assert batch_states(store)[-1] == "abandoned"
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T3)
+    assert receipt is not None and receipt.cursor.coverage is CursorCoverage.COMPLETE
 
 
 # --- acceptance 9 ---------------------------------------------------------------------------
