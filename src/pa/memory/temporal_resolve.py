@@ -9,8 +9,9 @@ and evaluation can use a due date. Its rules:
 - **Ambiguity never becomes a confident date.** A quote that cannot be read is `unresolved`
   with one reason; a quote that can be read two ways is resolved to the likelier reading and
   marked uncertain with the reason ("next Friday" sent on a Wednesday, "9:30" with no am/pm,
-  02:30 on 25 Oct 2026). Alternatives ("Friday or Saturday"), negation, recurrence and
-  before/after bounds are unresolved.
+  02:30 on 25 Oct 2026, "the 20th" with no month: the nearest 20th is a guess at the month).
+  Alternatives ("Friday or Saturday"), negation, recurrence and before/after bounds are
+  unresolved.
 - **A date-only value is a day, not an instant.** Its `due_at` for a deadline ("by", "até") is
   23:59:59 on the last local day, in the source zone, as a UTC instant; `date_only` stays set.
 - **Years are bounded to the anchor year plus or minus two**, and a quote is capped at
@@ -89,6 +90,7 @@ class Reason(StrEnum):
     NEXT_WEEKDAY_AMBIGUOUS = "next_weekday_ambiguous"
     NEXT_WEEKEND_AMBIGUOUS = "next_weekend_ambiguous"
     SAME_DAY_OF_MONTH = "same_day_of_month"
+    BARE_DAY_OF_MONTH = "bare_day_of_month"
     NUMERIC_ORDER_AMBIGUOUS = "numeric_order_ambiguous"
     AM_PM_UNSPECIFIED = "am_pm_unspecified"
     MIDNIGHT_AMBIGUOUS = "midnight_ambiguous"
@@ -728,7 +730,12 @@ def _day_of_month(day: int, today: date) -> tuple[date, list[Reason]]:
         except ValueError:
             continue
         if candidate >= today:
-            return candidate, [Reason.SAME_DAY_OF_MONTH] if candidate == today else []
+            # A day with no month names the nearest such day, which is a guess at the month: a
+            # trip "on the 20th" may well mean December. Never certain (D6.8).
+            return candidate, [
+                Reason.BARE_DAY_OF_MONTH,
+                *([Reason.SAME_DAY_OF_MONTH] if candidate == today else []),
+            ]
     raise _Refused(Reason.INVALID_DATE)
 
 

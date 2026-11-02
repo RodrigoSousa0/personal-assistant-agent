@@ -30,7 +30,14 @@ from pa.db.store import Store
 from pa.db.windows import WindowRepository
 from pa.ingest.triage_fit import REPAIR_INSTRUCTION, SCHEMA, estimate_tokens
 from pa.ingest.triage_prompt import SYSTEM_PROMPT, message_line, render_user_prompt
+from pa.memory.places import airport_for
 from pa.memory.temporal_resolve import ResolvedPrecision, ResolvedTime, due_window, resolve_time
+from pa.memory.travel_slots import (
+    DESTINATION_PREDICATE,
+    ORIGIN_PREDICATE,
+    SlotFact,
+    TravelCommand,
+)
 
 logger = logging.getLogger(__name__)
 # A bill or a deadline falls due at the end of its day; a meeting or a trip on a date does not.
@@ -150,6 +157,7 @@ def derive_command(
     evidence: list[EvidenceRef] = []
     notes: list[str] = []
     quotes: dict[str, str | None] = {}
+    quoted_at: dict[str, EvidenceRef] = {}
     when_message: TriageMessage | None = None
     for field in ("when_quote", "destination_quote", "origin_airport_quote"):
         quote: str | None = getattr(answer, field)
@@ -162,7 +170,8 @@ def derive_command(
                 quotes[field] = quote
                 if field == "when_quote":
                     when_message = message
-                evidence.append(_evidence(message, offset, offset + len(quote)))
+                quoted_at[field] = _evidence(message, offset, offset + len(quote))
+                evidence.append(quoted_at[field])
                 break
         else:
             notes.append(field)
@@ -208,7 +217,7 @@ def derive_command(
             else:
                 logger.info("due quote left unresolved: %s", resolved.reasons[0].value)
     window = context.window
-    return ObligationLinkCommand(
+    command = ObligationLinkCommand(
         owner_id=window.owner_id,
         connection_id=window.connection_id,
         resource_id=window.resource_id,
@@ -222,4 +231,32 @@ def derive_command(
         when_key=when_key,
         evidence=tuple(dict.fromkeys(evidence)),
         requested_at=requested_at,
-    ), tuple(notes)
+    )
+    slots = _travel_slots(answer.kind, intent, quotes, quoted_at)
+    if slots:
+        return TravelCommand(**command.model_dump(), slots=slots), tuple(notes)
+    return command, tuple(notes)
+
+
+def _travel_slots(
+    kind: ObligationKind,
+    intent: LinkIntent,
+    quotes: dict[str, str | None],
+    quoted_at: dict[str, EvidenceRef],
+) -> tuple[SlotFact, ...]:
+    """The destination and origin of a trip, as airport codes, from quotes that were found word
+    for word in the window. The lookup is the closed place table's, in code; a place it does not
+    know gives no slot (and so no search), and only a travel obligation that is not being
+    cancelled has any."""
+    if kind is not ObligationKind.TRAVEL or intent is not LinkIntent.UPSERT:
+        return ()
+    found: list[SlotFact] = []
+    for field, predicate in (
+        ("destination_quote", DESTINATION_PREDICATE),
+        ("origin_airport_quote", ORIGIN_PREDICATE),
+    ):
+        quote = quotes[field]
+        code = None if quote is None else airport_for(quote)
+        if code is not None:
+            found.append(SlotFact(predicate=predicate, code=code, evidence=quoted_at[field]))
+    return tuple(found)

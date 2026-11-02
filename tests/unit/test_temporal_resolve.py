@@ -154,13 +154,19 @@ CASES: list[tuple[str, str, str | None, str]] = [
     ("29 February", "wed", None, "D 2028-02-29"),
     ("29 February", "leap", None, "X invalid_date"),
     # --- day of the month -----------------------------------------------------------------
-    ("by the 3rd", "wed", None, "D 2026-12-03 +dl"),
-    ("dia 3", "wed", None, "D 2026-12-03"),
-    ("dia 4", "wed", None, "D? 2026-11-04 [same_day_of_month]"),
-    ("até dia 15", "wed", None, "D 2026-11-15 +dl"),
-    ("dia 31", "wed", None, "D 2026-12-31"),
-    ("the 5th", "wed", None, "D 2026-11-05"),
-    ("no dia 20", "wed", None, "D 2026-11-20"),
+    # A day with no month is a guess at which month (D6.8): never certain, so a trip is not
+    # searched on the next 20th by accident. With the month spelt out it stays certain.
+    ("by the 3rd", "wed", None, "D? 2026-12-03 [bare_day_of_month] +dl"),
+    ("dia 3", "wed", None, "D? 2026-12-03 [bare_day_of_month]"),
+    ("dia 4", "wed", None, "D? 2026-11-04 [bare_day_of_month,same_day_of_month]"),
+    ("até dia 15", "wed", None, "D? 2026-11-15 [bare_day_of_month] +dl"),
+    ("dia 31", "wed", None, "D? 2026-12-31 [bare_day_of_month]"),
+    ("the 5th", "wed", None, "D? 2026-11-05 [bare_day_of_month]"),
+    ("no dia 20", "wed", None, "D? 2026-11-20 [bare_day_of_month]"),
+    ("on the 20th", "wed", None, "D? 2026-11-20 [bare_day_of_month]"),
+    ("dia 20 de dezembro", "wed", None, "D 2026-12-20"),
+    ("on the 20th of December", "wed", None, "D 2026-12-20"),
+    ("20 de dezembro", "wed", None, "D 2026-12-20"),
     # --- times ----------------------------------------------------------------------------
     ("tomorrow at 9", "wed", None, "I? 2026-11-05T09:00+01:00 [am_pm_unspecified]"),
     ("tomorrow at 9am", "wed", None, "I 2026-11-05T09:00+01:00"),
