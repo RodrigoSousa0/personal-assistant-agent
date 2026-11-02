@@ -41,13 +41,13 @@ class ConfirmationRequest:
     """Something the owner must confirm with one tap before it runs (AD-30 5.2).
 
     PLACEHOLDER for the hand merge: D4.17a defines the real type and the button transport in
-    `pa.channel`. This one has the three fields the brief names; the merge replaces it by an
-    import. `token_id` is the opaque one-use token the button carries, `preview` the code-built
-    line the owner confirms. The model never sees any of the three."""
+    `pa.channel`; this one has the shape that type has (`action_id` and the code-built `preview`
+    of the stored action) and no token. The transport mints the one-use token when it shows the
+    buttons (`pa.agents.chat_tools.open_confirmation`), so the agent side never holds one and the
+    model never sees one."""
 
     action_id: str
     preview: str
-    token_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +81,9 @@ class TurnState:
     loaded_skills: set[str] = field(default_factory=set)
     # alias -> real ref, for refs the owner's last live replies supplied (provenance of "delete it")
     earlier: set[str] = field(default_factory=set)
+    # Personal data reached the model this turn (the pack rendered the owner's file, notes,
+    # agenda, tasks or chat, or a tool returned some). Minimal-reply mode keys on this.
+    personal: bool = False
 
     # --- taint -----------------------------------------------------------------------------
 
@@ -92,12 +95,33 @@ class TurnState:
 
     # --- aliases and provenance --------------------------------------------------------------
 
-    def adopt(self, aliases: Mapping[str, AliasEntry]) -> None:
-        """Take over the aliases of the last live replies (the caller has checked they are live)."""
+    def adopt(self, aliases: Mapping[str, AliasEntry]) -> list[str]:
+        """Take over the aliases of replies the recent section renders (the caller has checked
+        they are live). Returns the aliases taken, so they can be given back if the section is
+        dropped for room: an earlier alias is valid only while its reply is in this prompt."""
+        taken: list[str] = []
         for alias, entry in aliases.items():
             if alias not in self.aliases and _valid_alias(alias):
                 self.aliases[alias] = entry
                 self.earlier.add(alias)
+                taken.append(alias)
+        return taken
+
+    def drop_adopted(self, aliases: list[str]) -> None:
+        for alias in aliases:
+            self.aliases.pop(alias, None)
+            self.earlier.discard(alias)
+
+    def mark_personal(self) -> None:
+        self.personal = True
+
+    def unsupply(self, ref: str) -> None:
+        """A tool deleted or evicted what `ref` names. The reply must not cite it (a reply that
+        cites a note that is gone is not live, and "forget that" would erase its own answer), and
+        its alias stops being usable."""
+        self.supplied.pop(ref, None)
+        for alias in [a for a, e in self.aliases.items() if e.ref == ref]:
+            self.earlier.discard(alias)
 
     def alias_for(self, ref: str, label: str) -> str:
         """The alias of `ref`, a new one when it has none. Numbering continues after the highest
@@ -165,10 +189,14 @@ class TurnState:
 
     def cited(self) -> tuple[str, ...]:
         """The references stored with the reply: everything the pack rendered and the tools
-        returned this turn, capped as the conversation log requires (aliased refs first)."""
-        aliased = [e.ref for e in self.aliases.values() if e.ref in self.supplied]
-        rest = [r for r in self.supplied if r not in aliased]
-        return tuple(dict.fromkeys([*aliased, *rest]))[:MAX_CITED]
+        returned this turn, capped as the conversation log requires. The cap keeps what a reply
+        can least afford to lose first: the messages, facts and pages a tool returned (erasing
+        one of them must erase the reply), then the aliased refs the tools touched, then the
+        aliased refs of the pack, newest first."""
+        aliased = {e.ref for e in self.aliases.values()}
+        sourced = [r for r in self.supplied if r not in aliased]
+        listed = [r for r in reversed(list(self.supplied)) if r in aliased]
+        return tuple(dict.fromkeys([*sourced, *listed]))[:MAX_CITED]
 
     def alias_plan(self) -> dict[str, list[str]]:
         """The aliases to store with the reply (`[ref, label]`), only for refs it cites."""

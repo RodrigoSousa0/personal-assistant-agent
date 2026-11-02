@@ -225,3 +225,44 @@ def test_the_evaluated_pipeline_imports_no_chat_module() -> None:
         modules, _ = imports_of(ast.parse(path.read_text(encoding="utf-8")))
         hit = {m for m in modules if m in banned or any(m.startswith(b + ".") for b in banned)}
         assert not hit, f"{path.name} imports {sorted(hit)}"
+
+
+def legacy_ask_settings(tree: ast.Module) -> list[int]:
+    """Lines that turn the old ask path on: `legacy_ask=...` as a keyword, an assignment to a
+    `.legacy_ask` attribute, or a default other than False on the field itself."""
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            lines.extend(k.value.lineno for k in node.keywords if k.arg == "legacy_ask")
+        elif isinstance(node, ast.Assign):
+            lines.extend(
+                t.lineno
+                for t in node.targets
+                if isinstance(t, ast.Attribute) and t.attr == "legacy_ask"
+            )
+        elif isinstance(node, ast.AnnAssign):
+            target = node.target
+            named = isinstance(target, ast.Name) and target.id == "legacy_ask"
+            is_false = isinstance(node.value, ast.Constant) and node.value.value is False
+            if named and not is_false:
+                lines.append(node.lineno)
+    return lines
+
+
+def test_nothing_under_src_turns_the_old_ask_path_on() -> None:
+    """The old ask path survives behind `RuntimeSeams.legacy_ask` for its own tests until D4.17c.
+    No module of the application sets it: the field defaults to False, only a test passes True."""
+    offenders = {
+        path.relative_to(PA).as_posix(): lines
+        for path in sorted(PA.rglob("*.py"))
+        if (lines := legacy_ask_settings(ast.parse(path.read_text(encoding="utf-8"))))
+    }
+    assert offenders == {}, offenders
+
+
+def test_the_legacy_switch_checker_catches_each_way_of_turning_it_on() -> None:
+    assert legacy_ask_settings(ast.parse("RuntimeSeams(legacy_ask=True)"))
+    assert legacy_ask_settings(ast.parse("seams.legacy_ask = True"))
+    assert legacy_ask_settings(ast.parse("class S:\n    legacy_ask: bool = True"))
+    assert not legacy_ask_settings(ast.parse("class S:\n    legacy_ask: bool = False"))
+    assert not legacy_ask_settings(ast.parse("x = seams.legacy_ask"))

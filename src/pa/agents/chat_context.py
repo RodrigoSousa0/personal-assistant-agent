@@ -11,24 +11,31 @@ Sections, in priority order:
 
 1. the message's time and zone and a 14-day table (date, weekday, offset), so the model reads
    dates instead of computing them;
-2. the owner's `john.md` (their own file, never written by the model) and the owner notes
-   (`OwnerNotes.render_notes`: profile first, then notes);
-3. each source with its state, last sync and stored events;
-4. the next 7 days of the agenda, and the open tasks (with short aliases `E1`, `T2`, `N3`);
-5. retrieval over messages, memory and facts, always run with the owner's message as the query.
-   **Third-party message bodies and facts derived from them are never rendered**: the section is a
-   coverage line ("3 messages may match, newest ..., read them with search"), and reading them with
-   the `search` tool taints the turn (AD-30 11.1). Statements the owner made are rendered;
-6. the recent chat, with the earlier replies' result lines, so "3pm" after "what time?" works;
-7. John AI's own work: actions waiting for the owner.
+2. each source with its state, last sync and stored events;
+3. the owner's `john.md` (their own file, never written by the model) and the owner notes John
+   saved (profile first, then notes), each note with an alias;
+4. the next 7 days of the agenda, and the owner's own open tasks (aliases `E1`, `T2`, `N3`);
+5. the chat skill index, the recent chat and retrieval over messages, memory and facts, always run
+   with the owner's message as the query;
+6. John AI's own work: the calendar changes the owner's own chat turns proposed.
 
-Trust. The owner's own messages, notes, `john.md`, tasks and events John created are owner-authored
-and taint nothing. Rendering a model-written note or a chat skill written in a tainted turn, or
-replaying a reply from a tainted turn, taints this turn. Invite titles and task titles that came
-from other people are rendered and do not taint (an accepted risk, AD-30 11.1: the connector keeps
-no organizer and the owner sees these titles in their own calendar). Untrusted text is quoted as a
-JSON string, stripped of Qwen special tokens and fence tags, and fenced with a marker that is
-random per turn, so it cannot close its own fence.
+What is and is not rendered. Text that other people wrote is a count here, never a body:
+
+- **Messages and facts derived from them**: a coverage line ("3 messages may match ...").
+- **Tasks extracted from messages** (not owner-authored): a count ("3 more tasks came from
+  messages ..."). The owner's own tasks are listed with their titles.
+- **Proposals that came from John's preparation** (not `origin=owner_chat`): a count. The previews
+  of the owner's own chat proposals are listed.
+- Reading any of those takes the `search` tool, and `search` taints the turn (AD-30 11.1).
+
+What is rendered and does not taint (an accepted risk, AD-30 11.1 and its note): event titles in the
+agenda, including the titles of invites other people sent (the connector keeps no organizer, and
+the owner sees those titles in their own calendar), and the notes John saved, which only a clean
+turn can write. A chat skill written in a tainted turn, or a reply from a tainted turn that the
+recent chat replays, taints this turn.
+
+Untrusted text is quoted as a JSON string, stripped of Qwen special tokens and fence tags, and the
+whole pack sits in one fence whose marker is random per turn, so text cannot close it.
 
 Nothing here writes. The pack records the references of the items it rendered
 (`TurnState.supplied`), which is the provenance stored with the reply.
@@ -49,7 +56,7 @@ from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import question_terms
 from pa.agents.ask_sources import CONNECT_COMMANDS, SourceKind, SourceState, SourceStatusReader
 from pa.agents.ask_text import clean_text
-from pa.agents.chat_state import TurnState, aliases_from_plan
+from pa.agents.chat_state import AliasEntry, TurnState, aliases_from_plan
 from pa.agents.tokens import estimate_tokens
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EventId
@@ -63,6 +70,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import PaError
+from pa.db.codec import to_text
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.memory.agenda import AgendaEvent, AgendaReader
@@ -296,6 +304,7 @@ class _Draft:
     lines: list[str] = field(default_factory=list)
     refs: list[str] = field(default_factory=list)
     taints: list[str] = field(default_factory=list)
+    personal: bool = False
 
 
 class ChatContextReader:
@@ -345,7 +354,12 @@ class ChatContextReader:
         """Read the store and render the pack. Sets `state.tainted` when it renders third-party
         text, adopts the aliases of the last live replies, and records the refs it rendered."""
         marker = state.fence
-        recent = self._recent(ctx, state, session_id, before_seq)
+        recent = self._recent(ctx, session_id, before_seq)
+        # The aliases of the replies the recent section renders are valid in this turn; they are
+        # taken first so new aliases continue after them, and given back if the section is
+        # dropped for room (an alias of a reply the model cannot see is not usable).
+        recent_draft, replayed = self._recent_section(recent)
+        taken = state.adopt(replayed)
         drafts = [
             self._dates(state),
             self._sources_section(ctx),
@@ -353,7 +367,7 @@ class ChatContextReader:
             self._agenda_section(ctx, state),
             self._tasks_section(ctx, state),
             self._skills_section(ctx),
-            self._recent_section(recent),
+            recent_draft,
             self._retrieval_section(ctx, state, message, exclude_events),
             self._work_section(ctx),
         ]
@@ -371,12 +385,16 @@ class ChatContextReader:
             last = keep.pop()
             dropped.append(last.name)
         kept_names = {s.name for s in keep}
+        if "recent" not in kept_names:
+            state.drop_adopted(taken)
         for draft in drafts:
             if draft.name in kept_names:
                 for ref in draft.refs:
                     state.supply(ref)
                 for reason in draft.taints:
                     state.taint(reason)
+                if draft.personal:
+                    state.mark_personal()
         body = [s.text for s in keep]
         if dropped:
             body.append("[omitted for room: " + ", ".join(dropped) + "]")
@@ -418,6 +436,7 @@ class ChatContextReader:
             if kept:
                 draft.lines.append("Owner's own file (john.md):")
                 draft.lines.extend(kept)
+                draft.personal = True
                 budget -= used
         try:
             entries = self._notes.list(ctx)
@@ -449,6 +468,7 @@ class ChatContextReader:
                 alias = state.alias_for(ref, untrusted(note.text, 80))
                 draft.lines.append(f"{alias} {untrusted(note.text, 200)}")
                 draft.refs.append(ref)
+                draft.personal = True
                 left -= cost
                 counts[kind][0] += 1
         shown_p, total_p = counts[NoteKind.PROFILE]
@@ -540,6 +560,7 @@ class ChatContextReader:
             tail += "; the window has more events than can be listed"
         draft.lines.append(f"Agenda {label}: {len(report.events)} events{tail}")
         draft.lines.extend(lines)
+        draft.personal = bool(lines)
         draft.refs.extend(f"event:{e.event_id}" for e in shown)
         return draft
 
@@ -559,27 +580,40 @@ class ChatContextReader:
         return f"{alias} {when} {title}"
 
     def _tasks_section(self, ctx: TrustedContext, state: TurnState) -> _Draft:
+        """The owner's own open tasks, with titles and aliases. A task extracted from a message
+        carries words other people wrote, so it is only counted; `search` with scope tasks reads
+        it, and taints the turn."""
         draft = _Draft("tasks")
         try:
             found = [o for o in self._obligations.list_obligations(ctx) if o.state in OPEN_STATES]
         except (PaError, sqlite3.Error):
             draft.lines.append("Tasks: could not check right now.")
             return draft
-        found.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
-        used = self._count("Open tasks: 99; 99 more not shown, use search (tasks)\n")
+        own = [o for o in found if is_owner_authored(o)]
+        from_messages = len(found) - len(own)
+        own.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
+        used = self._count("Your open tasks: 99; 99 more not shown, use search (tasks)\n")
+        used += self._count("99 more tasks came from messages; use search with scope tasks\n")
         shown: list[Obligation] = []
-        for obligation in found[:MAX_TASK_LINES]:
+        for obligation in own[:MAX_TASK_LINES]:
             cost = self._count("T99 " + self.task_text(obligation) + "\n")
             if used + cost > SHARES["tasks"]:
                 break
             shown.append(obligation)
             used += cost
-        more = len(found) - len(shown)
+        more = len(own) - len(shown)
         tail = f"; {more} more not shown, use search (tasks)" if more > 0 else ""
-        draft.lines.append(f"Open tasks: {len(found)}{tail}")
+        draft.lines.append(f"Your open tasks: {len(own)}{tail}")
         for obligation in shown:
             draft.lines.append(self.task_line(state, obligation))
             draft.refs.append(f"obligation:{obligation.obligation_id}")
+        if from_messages:
+            word = "task came" if from_messages == 1 else "tasks came"
+            draft.lines.append(
+                f"{from_messages} more {word} from messages; use search with scope tasks to read"
+                " them"
+            )
+        draft.personal = bool(shown)
         return draft
 
     @staticmethod
@@ -628,6 +662,7 @@ class ChatContextReader:
         if statements:
             draft.lines.append("Things the owner told John (matching this message):")
             draft.lines.extend(statements[:4])
+            draft.personal = True
         scope = "complete" if complete else "the index is not complete"
         if messages:
             draft.lines.append(
@@ -688,8 +723,10 @@ class ChatContextReader:
         return tuple(c.connection_id for c in connections if c.state is ConnectionState.ACTIVE)[:8]
 
     def _recent(
-        self, ctx: TrustedContext, state: TurnState, session_id: str | None, before_seq: int | None
+        self, ctx: TrustedContext, session_id: str | None, before_seq: int | None
     ) -> list[Exchange]:
+        """The last exchanges of the session. A reply whose sources were erased is dropped (the
+        question stays); nothing is adopted here."""
         if not session_id:
             return []
         try:
@@ -705,7 +742,6 @@ class ChatContextReader:
                 except (PaError, sqlite3.Error):
                     alive = False
                 if alive:
-                    state.adopt(aliases_from_plan(reply.plan, reply.cited))
                     live.append(exchange)
                     continue
             live.append(Exchange(exchange.owner, None))
@@ -729,55 +765,80 @@ class ChatContextReader:
             draft.taints.append("a chat skill written in a tainted turn is listed")
         return draft
 
-    def _recent_section(self, recent: Sequence[Exchange]) -> _Draft:
+    def _recent_section(self, recent: Sequence[Exchange]) -> tuple[_Draft, dict[str, AliasEntry]]:
+        """The newest exchanges that fit the share, and the aliases their replies carried (only
+        for the exchanges that are rendered)."""
         draft = _Draft("recent")
         if not recent:
-            return draft
-        blocks: list[tuple[list[str], bool]] = []
+            return draft, {}
+        blocks: list[tuple[list[str], bool, dict[str, AliasEntry]]] = []
         for exchange in recent:
             lines = [f"Owner: {untrusted(exchange.owner.text, RECENT_TEXT_CHARS)}"]
             reply = exchange.reply
             tainted = False
+            aliases: dict[str, AliasEntry] = {}
             if reply is not None:
                 tainted = bool((reply.plan or {}).get("tainted"))
                 lines.append(f"John: {untrusted(reply.text, RECENT_TEXT_CHARS)}")
-            blocks.append((lines, tainted))
+                aliases = aliases_from_plan(reply.plan, reply.cited)
+            blocks.append((lines, tainted, aliases))
         # The newest exchanges that fit the share; an older one goes whole, never cut.
-        kept: list[tuple[list[str], bool]] = []
+        kept: list[tuple[list[str], bool, dict[str, AliasEntry]]] = []
         used = self._count("Recent chat (oldest first):\n")
-        for lines, tainted in reversed(blocks):
-            cost = self._count("\n".join(lines) + "\n")
+        for block in reversed(blocks):
+            cost = self._count("\n".join(block[0]) + "\n")
             if kept and used + cost > SHARES["recent"]:
                 break
-            kept.append((lines, tainted))
+            kept.append(block)
             used += cost
         draft.lines.append("Recent chat (oldest first):")
-        for lines, tainted in reversed(kept):
+        replayed: dict[str, AliasEntry] = {}
+        for lines, tainted, aliases in reversed(kept):
             draft.lines.extend(lines)
+            replayed.update(aliases)
             if tainted:
                 draft.taints.append("an earlier reply from a tainted turn is replayed")
-        return draft
+        draft.personal = True
+        return draft, replayed
 
     def _work_section(self, ctx: TrustedContext) -> _Draft:
-        """What John AI itself has waiting for the owner: code-built previews of calendar changes
-        that wait for a confirmation or the exact approval."""
+        """What John AI has waiting for the owner. The previews of calendar changes the owner's own
+        chat turns proposed are listed. A proposal that came from John's preparation was built from
+        what other people wrote, so it is only counted; `search` with scope tasks reads it."""
         draft = _Draft("work")
-        try:
-            with self._store.db.reader() as conn:
-                rows = conn.execute(
-                    "SELECT capability, state, preview FROM actions WHERE owner_id = ?"
-                    " AND state IN ('awaiting_approval', 'ready') AND expires_at > ?"
-                    " ORDER BY created_at DESC LIMIT 4",
-                    (ctx.owner_id, self._clock.now().isoformat()),
-                ).fetchall()
-        except sqlite3.Error:
-            return draft
-        calendar = [r for r in rows if str(r["capability"]).startswith("calendar_")]
-        if calendar:
+        rows = waiting_actions(self._store, ctx, self._clock.now())
+        own = [
+            r
+            for r in rows
+            if r["origin"] == "owner_chat" and r["capability"].startswith("calendar_")
+        ]
+        others = len(rows) - len(own)
+        if own:
             draft.lines.append("Waiting for the owner:")
-            for row in calendar:
+            for row in own:
                 draft.lines.append(f"- {row['state']}: {untrusted(row['preview'], 100)}")
+            draft.personal = True
+        if others:
+            word = "proposal" if others == 1 else "proposals"
+            draft.lines.append(
+                f"{others} {word} from John's preparation {'is' if others == 1 else 'are'} waiting;"
+                " use search with scope tasks to read them"
+            )
         return draft
+
+
+def waiting_actions(store: Store, ctx: TrustedContext, now: datetime) -> list[sqlite3.Row]:
+    """Actions that wait for the owner (an approval or a tap), newest first, with their origin."""
+    try:
+        with store.db.reader() as conn:
+            return conn.execute(
+                "SELECT capability, state, preview, origin FROM actions WHERE owner_id = ?"
+                " AND state IN ('awaiting_approval', 'ready') AND expires_at > ?"
+                " AND preview IS NOT NULL ORDER BY created_at DESC LIMIT 8",
+                (ctx.owner_id, to_text(now)),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
 
 
 __all__ = [
@@ -795,4 +856,5 @@ __all__ = [
     "new_fence_marker",
     "strip_special",
     "untrusted",
+    "waiting_actions",
 ]

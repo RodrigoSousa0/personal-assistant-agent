@@ -61,7 +61,7 @@ from pa.agents.ask_text import (
     looks_like_question,
     small_talk,
 )
-from pa.agents.chat import ChatAgent, fallback
+from pa.agents.chat import ChatAgent, compose_text, fallback
 from pa.agents.chat_state import ConfirmationRequest
 from pa.agents.role_tools import ChatBudget
 from pa.channel.chat_tools import ChatTools
@@ -261,15 +261,26 @@ class CliAsk:
             if isinstance(exc, Exception) and not isinstance(exc, PaError):
                 return fallback("unreliable", self._language)
             raise
-        stored = deps.log.record_reply(
-            self._ctx, turn, result.text, cited=result.cited, plan=result.plan
-        )
-        shown = result.send_text or result.text
+        # What the tools already did is the record. If the reply cannot be stored, the owner
+        # still gets the result lines (and the code, if one was made), never a bare failure.
+        shown = result.text + (f"\n\n{result.private_text}" if result.private_text else "")
+        try:
+            stored = deps.log.record_reply(
+                self._ctx, turn, result.text, cited=result.cited, plan=result.plan
+            )
+            live = stored is not None and deps.log.live_cited(self._ctx, result.cited)
+            if stored is not None and not live:
+                # A source the reply rests on was erased while the model worked: nothing is shown.
+                deps.log.erase_reply(self._ctx, turn)
+        except Exception:  # a store fault after the effects: show what was done
+            self.pending = result.confirmations
+            lines = "\n".join(result.state.effects) if result.state is not None else ""
+            return compose_text(
+                fallback("unreliable", self._language), [lines] if lines else [], ""
+            )
         if stored is None:
             return fallback("unreliable", self._language)
-        if not deps.log.live_cited(self._ctx, result.cited):
-            # A source the reply rests on was erased while the model worked: nothing is shown.
-            deps.log.erase_reply(self._ctx, turn)
+        if not live:
             return fallback("empty", self._language)
         self.pending = result.confirmations
         return shown

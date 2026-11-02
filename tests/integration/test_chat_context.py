@@ -22,7 +22,7 @@ from pa.agents.tokens import estimate_tokens
 from pa.core.models import ConnectionState, ObligationState, TimeWindow
 from pa.memory.notes import NoteKind, NoteSource
 from tests.integration.ask_support import add_task
-from tests.integration.chat_support import ChatRig, Script, make_rig, owner_ctx
+from tests.integration.chat_support import Call, ChatRig, Script, make_rig, owner_ctx
 from tests.integration.d6_support import CALENDAR_CONN, CONTROL_CONN
 
 pytestmark = pytest.mark.anyio
@@ -98,7 +98,9 @@ def test_the_agenda_lists_events_with_aliases_and_counts_what_it_did_not_show(ri
     assert len([a for a in state.aliases if a.startswith("E")]) == len(shown)  # none for the rest
 
 
-def test_open_tasks_are_listed_with_due_dates_and_aliases(rig: ChatRig) -> None:
+def test_the_owners_own_tasks_are_listed_and_the_others_are_only_counted(rig: ChatRig) -> None:
+    """B1: a task the owner made is listed with its title and an alias; tasks extracted from
+    messages (the world's travel task and one more) are a count, never a title."""
     add_task(
         rig.world,
         "Pay the invoice",
@@ -107,10 +109,24 @@ def test_open_tasks_are_listed_with_due_dates_and_aliases(rig: ChatRig) -> None:
         ),
         key="invoice",
     )
-    text, _ = build(rig)
-    assert "Open tasks: 2" in text  # the world's travel task and this one
-    assert 'T2 due 2026-10-28 08:00, from a message "Pay the invoice"' in text
-    assert "T1 " in text and "T2 " in text
+    rig.env.obligations.create_owner_authored(
+        owner_ctx(),
+        connection_id=CONTROL_CONN,
+        chat_id="chat_owner_control",
+        message_id="m_own",
+        title="Call the dentist",
+        due=TimeWindow(
+            end=rig.clock.now() + timedelta(days=2), zone="Europe/Brussels", uncertain=False
+        ),
+        at=rig.clock.now(),
+        now=rig.clock.now(),
+    )
+    text, state = build(rig)
+    assert "Your open tasks: 1" in text
+    assert 'T1 due 2026-10-27 08:00 "Call the dentist"' in text
+    assert "2 more tasks came from messages; use search with scope tasks to read them" in text
+    assert "Pay the invoice" not in text and "Travel home" not in text
+    assert [a for a in state.aliases if a.startswith("T")] == ["T1"]
 
 
 def test_a_third_party_message_body_is_a_coverage_line_and_never_rendered(rig: ChatRig) -> None:
@@ -220,7 +236,9 @@ def test_an_earlier_reply_from_a_tainted_turn_taints_the_turn_that_replays_it(
     assert state.tainted and any("tainted" in r for r in state.taint_reasons)
 
 
-async def test_a_proposed_task_is_marked_so_the_model_can_decide_it(rig: ChatRig) -> None:
+async def test_a_proposed_task_from_a_message_is_counted_and_read_through_search(
+    rig: ChatRig,
+) -> None:
     add_task(
         rig.world,
         "Book the venue",
@@ -228,6 +246,8 @@ async def test_a_proposed_task_is_marked_so_the_model_can_decide_it(rig: ChatRig
         key="venue",
         state=ObligationState.PROPOSED,
     )
-    script = Script(["ok"])
-    await rig.turn(script, "what is waiting for me?")
-    assert "proposed (accept or dismiss)" in script.shown[0]
+    script = Script([Call("search", {"q": "tasks", "scope": "tasks"}), "ok"])
+    result = await rig.turn(script, "what is waiting for me?")
+    assert "Book the venue" not in script.shown[0]
+    assert "proposed (accept or dismiss)" in script.shown[1] and "Book the venue" in script.shown[1]
+    assert result.state is not None and result.state.tainted

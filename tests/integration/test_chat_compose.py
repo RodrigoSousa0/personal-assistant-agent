@@ -25,6 +25,8 @@ from pa.connectors.fake_gmail import FakeGmailApi
 from pa.core.ids import EntityId
 from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.db.store import open_store
+from pa.memory.conversation import ConversationLog
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.ops.onboarding import find_owner_entity
 from pa.ops.runtime import database_path
 from tests.integration.chat_support import Call, Script
@@ -305,3 +307,101 @@ async def test_the_fixed_line_follows_the_transport_language(
 
 def test_the_helpers_stay_importable() -> None:
     assert Callable and inline
+
+
+# --- S5: "forget that" reaches the owner through both transports --------------------------------
+
+
+def seed_note(world: World) -> None:
+    """A note John saved earlier, in the world's database (before the supervisor starts)."""
+    store = open_store(database_path(world.settings))
+    try:
+        OwnerNotes(store, world.vt.clock).save(
+            issue_trusted_context(OWNER, TrustedChannel.OWNER_CHAT, RuntimeMode.FIXTURE),
+            kind=NoteKind.NOTE,
+            text="Owner likes tea",
+            source=NoteSource.OWNER_STATED,
+            turn_id="turn_0",
+        )
+    finally:
+        store.close()
+
+
+def forget_it() -> Call | Any:
+    def step(shown: str) -> Call:
+        alias = next(
+            line.split(" ", 1)[0]
+            for line in shown.splitlines()
+            if "likes tea" in line and line[:1] == "N" and line[1:2].isdigit()
+        )
+        return Call("memory", {"action": "forget", "note": alias})
+
+    return step
+
+
+async def test_forget_that_reaches_the_owner_on_telegram(prepared: Prepared) -> None:  # noqa: F811
+    """S5: the reply that says a note was forgotten is stored, live and sent; it is not erased
+    because it cited the note it just removed."""
+    world = chat_world(prepared, Script([forget_it(), "Forgotten."]))
+    seed_note(world)
+    async with running(world.supervisor):
+        (reply,) = await say_and_wait(world, "forget that")
+    assert reply.endswith("Forgot: Owner likes tea")
+    stored = turns(world)
+    assert stored[1][1].endswith("Forgot: Owner likes tea")
+    assert not any(ref.startswith("note:") for ref in json.loads(stored[1][2]))
+    await world.close()
+
+
+async def test_forget_that_reaches_the_owner_in_the_terminal(prepared: Prepared) -> None:  # noqa: F811
+    world = chat_world(prepared, Script([forget_it(), "Forgotten."]))
+    seed_note(world)
+    cli = Terminal(world)
+    try:
+        shown = await anyio.to_thread.run_sync(cli.say, "forget that")
+    finally:
+        await anyio.to_thread.run_sync(cli.close)
+    assert shown.endswith("Forgot: Owner likes tea")
+    assert turns(world)[1][1].endswith("Forgot: Owner likes tea")
+    await world.close()
+
+
+# --- the terminal still prints what was done when the reply cannot be stored --------------------
+
+
+async def test_the_terminal_prints_the_result_lines_when_the_reply_cannot_be_stored(
+    prepared: Prepared,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = chat_world(prepared, Script([TASK, "Done."]))
+    cli = Terminal(world)
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the disk is full")
+
+    monkeypatch.setattr(ConversationLog, "record_reply", broken)
+    try:
+        shown = await anyio.to_thread.run_sync(cli.say, "remind me to pay the invoice Friday")
+    finally:
+        await anyio.to_thread.run_sync(cli.close)
+    assert "Task added: Pay the invoice" in shown
+    assert world.query("SELECT title FROM obligations WHERE title = 'Pay the invoice'")
+    await world.close()
+
+
+# --- a one-use code is its own message to the owner ---------------------------------------------
+
+
+async def test_a_site_code_reaches_the_owner_as_a_separate_message(prepared: Prepared) -> None:  # noqa: F811
+    script = Script([Call("site_add", {}), "I asked for your confirmation."])
+    world = chat_world(prepared, script)
+    async with running(world.supervisor):
+        replies = await say_and_wait(
+            world, "add https://docs.example.org as a trusted site", replies=2
+        )
+    assert len(replies) == 2
+    assert "/sites confirm" not in replies[0] and "/sites confirm" in replies[1]
+    assert not any("/sites confirm" in shown for shown in script.shown)
+    stored = turns(world)
+    assert "/sites confirm" not in stored[1][1]
+    await world.close()

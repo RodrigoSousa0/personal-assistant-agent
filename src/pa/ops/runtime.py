@@ -611,6 +611,9 @@ class _Composed:
     # Confirmations the owner is asked for with a tap (AD-30 5.2). The transport shows them;
     # nothing here does until D4.17a's button sender is merged.
     confirmations: tuple[ConfirmationRequest, ...] = ()
+    # A message for the owner alone (a one-use code), sent after the reply with `private_template`.
+    private_text: str | None = None
+    private_template: str | None = None
 
 
 class Supervisor:
@@ -1410,6 +1413,15 @@ class Supervisor:
         await self._deliver(
             channel, turn.provider_message_id or "", final.send_text or final.text, final.template
         )
+        if final.private_text:
+            # Its own message with its own key: the code is never in the reply, the log or the
+            # model's context, and minimal mode does not hold it back.
+            await self._deliver(
+                channel,
+                f"{turn.provider_message_id or ''}:private",
+                final.private_text,
+                final.private_template,
+            )
         await self._show_confirmations(final.confirmations)
 
     async def _show_confirmations(self, confirmations: tuple[ConfirmationRequest, ...]) -> None:
@@ -1543,8 +1555,10 @@ class Supervisor:
             result.cited,
             result.plan,
             result.send_text,
-            result.template,
+            None,
             result.confirmations,
+            result.private_text,
+            result.template,
         )
 
     def _chat_agent_for(self, deps: AskDeps, parts: ChatParts) -> ChatAgent:

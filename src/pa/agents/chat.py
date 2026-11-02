@@ -47,7 +47,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
 from pa.agents.agent_template import AgentTemplate, john_template
-from pa.agents.chat_context import local_text, strip_special
+from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_state import ConfirmationRequest, TurnState
 from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
 from pa.agents.context_budget import CHAT_BUDGET
@@ -172,9 +172,10 @@ class ChatResult:
     """What one owner turn produced.
 
     `text` is what the conversation keeps and replays: the model's text and the result lines.
-    `send_text` is what is sent when it differs (a one-use code, or the minimal-reply pointer);
-    it never reaches the log, the plan or the model. `confirmations` are for the transport to
-    show; the model never saw them."""
+    `send_text` is what is sent instead when it differs (the minimal-reply pointer).
+    `private_text` is a message of its own for the owner alone (a one-use code), sent with
+    `template`; it is never in the log, the plan or the model's context, and minimal mode does
+    not hide it. `confirmations` are for the transport to show; the model never saw them."""
 
     text: str
     cited: tuple[str, ...]
@@ -184,6 +185,7 @@ class ChatResult:
     episode: EpisodeBudget
     confirmations: tuple[ConfirmationRequest, ...] = ()
     send_text: str | None = None
+    private_text: str | None = None
     template: str | None = None
     state: TurnState | None = field(default=None, repr=False)
 
@@ -259,7 +261,8 @@ async def check_answer(
             break
         result = await tool.function_schema.call(validated, ctx)
         state.text_call_reasks += 1
-        raise ModelRetry(f"Result of {call.name}:\n{result}\nNow answer the owner in plain text.")
+        block = fenced(state.fence, f"result of {call.name}", [str(result)])
+        raise ModelRetry(f"{block}\nNow answer the owner in plain text.")
     return strip_tool_markup(output)
 
 
@@ -392,15 +395,13 @@ class ChatAgent:
         if state.tainted:
             plan["tainted"] = True
         send_text: str | None = None
-        template: str | None = None
-        if state.private:
-            send_text = text + "\n\n" + "\n".join(state.private)
-            template = state.private_template
-        if minimal and state.cited():
-            # Minimal-reply mode: a turn that supplied personal data sends a short pointer
-            # instead of the free text. The stored text is whole, for the session to show.
+        private_text = "\n".join(state.private) or None
+        if minimal and (state.personal or state.effects or state.cited()):
+            # Minimal-reply mode: a turn that supplied personal data (the owner's file, notes,
+            # agenda, tasks, chat, a tool result, an effect line) sends a short pointer instead
+            # of the free text. The stored text is whole, for the session to show. A one-use
+            # code is not hidden: it goes to the owner as its own message.
             send_text = fallback("minimal", language)
-            template = None
         return ChatResult(
             text=text,
             cited=state.cited(),
@@ -410,7 +411,8 @@ class ChatAgent:
             episode=final,
             confirmations=tuple(state.confirmations),
             send_text=send_text,
-            template=template,
+            private_text=private_text,
+            template=state.private_template if private_text else None,
             state=state,
         )
 

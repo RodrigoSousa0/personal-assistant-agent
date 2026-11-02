@@ -2371,9 +2371,16 @@ Every free-text message of the owner, from Telegram, the `john` session and `joh
 Pydantic AI agent on the local model (`src/pa/agents/chat.py`). The model is an LLM with tools: it
 decides whether to answer, read or change something. No regex, keyword list or phrase list looks at
 what the owner or the model wrote; code checks argument types and ranges, the provenance of IDs, the
-per-turn and per-day limits and the token budget. The old planner, plain-action and chat-tools
-paths are still in the tree for their own tests (`RuntimeSeams.legacy_ask`) and are unreachable from
-an owner turn in the real wiring; D4.17c removes them.
+per-turn and per-day limits and the token budget.
+
+Not yet gone, and stated plainly: the old planner, plain-action and chat-tools modules are still in
+the tree for their own tests (`RuntimeSeams.legacy_ask`, which no module under `src/` sets;
+`tests/policy/test_chat_boundaries.py` checks it), and the Telegram inbound step
+(`channel/inbound.py`) still runs its small-talk table, its approval hint and its language
+detector before a question is stored. Those phrase lists are reachable from a Telegram message
+today. They only choose a fixed reply ("thanks", "approve that" and the like) and never have an
+effect: nothing is changed, sent or approved by them. D4.17c removes them. The `john` session and
+`john ask` skip them already.
 
 ### What the model is given
 
@@ -2384,11 +2391,19 @@ an owner turn in the real wiring; D4.17c removes them.
 - **The context pack** (`chat_context.py`), built by code before the first call: the message's own
   time and a 14-day table (date, weekday, offset), the owner's `john.md` (their own file in the
   data folder, read each turn, never written by the model) and the notes John saved, each source
-  with its state, the next 7 days of the agenda, open tasks, the chat skill index, the recent chat,
-  a retrieval coverage line and what is waiting for the owner. Every section ends in what it
-  covers, so an absence is explicit. A section that does not fit is dropped whole with an
-  `[omitted for room: ...]` marker. Third-party message bodies are never rendered, only counted;
-  `search` reads them.
+  with its state, the next 7 days of the agenda, the owner's own open tasks, the chat skill index,
+  the recent chat, a retrieval coverage line and the calendar changes the owner's own turns left
+  waiting. Every section ends in what it covers, so an absence is explicit. A section that does
+  not fit is dropped whole with an `[omitted for room: ...]` marker.
+- **What is only counted.** Text other people wrote is a count in the pack, never a body: messages
+  and the facts derived from them, tasks extracted from messages ("3 more tasks came from
+  messages; use search with scope tasks to read them") and proposals that came from John's
+  preparation. Reading any of them takes `search`, which returns the text quoted inside a data
+  fence with a marker that is random per turn, and taints the turn. The tool results of
+  `calendar_read` and a text-call retry sit in the same fence.
+- **What is rendered and does not taint (accepted risk).** Event titles in the agenda, including
+  invites other people sent (the connector keeps no organizer, and the owner sees those titles in
+  their own calendar), and the notes John saved. See "The accepted risk" below.
 - **Short aliases** `E1`, `T2`, `N3` stand for events, tasks and notes. The model may act only on an
   alias the pack, a tool result or one of the last three live replies supplied. Anything else is
   `invalid_input`; there is no fuzzy matching.
@@ -2405,10 +2420,27 @@ one language-neutral line under the reply (`Added: ...`, `Saved: ...`, `Not done
 `Unknown: check Google Calendar · not retried`). Those lines are the record, and they survive a
 failed or budget-exhausted turn.
 
-A turn that read other people's text (`search`) cannot save to memory: `memory` is refused with
-`permission_denied`, so a note is always the owner's own words from a clean turn and an injected
-message cannot plant one. For the same reason a note the model saved does not taint the later turns
-that show it, so one saved preference does not make every calendar write ask for a tap.
+A turn that read other people's text (`search`) changes nothing that outlasts it: `memory`,
+`task_update`, `source_set` and a `skill` write are refused with `permission_denied`. A turn writes
+at most three memory entries. Because a note can only be written in a clean turn, a note the model
+saved does not taint the later turns that show it, so one saved preference does not make every
+calendar write ask for a tap. The `search` taint also keeps any calendar write behind a tap.
+
+After an `unknown` outcome (the calendar may or may not have taken a write) every `calendar_*` tool
+is blocked for the rest of the turn, so the same call is not sent again. The `Unknown: check Google
+Calendar` line is the record.
+
+The agent side never holds a confirmation token. `ConfirmationRequest` carries the action ID and
+the preview of the stored action; the transport mints the one-use token when it shows the buttons
+(`open_confirmation`) and spends it with `settle_confirmation`.
+
+### The accepted risk
+
+Invite titles render in the agenda without tainting the turn, and the model may write a note in a
+clean turn. So an invite titled with an instruction could steer a note that turn writes (at most
+three, each one statement, each one forgettable by asking John, and a note can only be written in a
+turn that read no message or page). Rodrigo decided on 1 November 2026 that this is accepted: no
+NSA project. Recorded in AD-30 section 11, item 10.
 
 ### Budgets (S0a meter, measured offline)
 
@@ -2416,7 +2448,7 @@ that show it, so one saved preference does not make every calendar write ask for
 |---|---|---|
 | Template | at most 400 tokens | 390 |
 | Core tool schemas | at most 2,000 | 1,997 |
-| Context pack | at most 2,400 | 1,785 with 30 events and 12 notes |
+| Context pack | at most 2,400 | 1,370 with 30 events and 12 notes (the agenda stops at its 365-token share) |
 | Left for tool results | at least 1,000 | 1,357 with a full 2,400-token pack |
 
 `tests/unit/test_chat_budgets.py` fails when any of these grows past its limit. The meter is

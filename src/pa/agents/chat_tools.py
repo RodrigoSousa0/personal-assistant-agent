@@ -60,11 +60,13 @@ from pa.agents.chat_context import (
     OPEN_STATES,
     ChatContextReader,
     due_text,
+    fenced,
     lexical_messages,
     local,
     local_text,
     strip_special,
     untrusted,
+    waiting_actions,
 )
 from pa.agents.chat_state import ConfirmationRequest, TurnState
 from pa.agents.tokens import estimate_tokens
@@ -107,6 +109,7 @@ DEFAULT_DURATION_MINUTES = 60
 MAX_READ_DAYS = 31
 MAX_RESULT_TOKENS = 600  # a tool result is clipped to whole lines within this
 MAX_LIST_TASKS = 20
+MAX_MEMORY_WRITES = 3
 MAX_SEARCH_ITEMS = 6
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
 EARLIEST_YEAR = 2000
@@ -281,18 +284,33 @@ async def guarded(
     except PaError as exc:
         category = exc.category.value
         state.note_error(tool, category, args_hash(args))
+        if exc.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH and tool.startswith("calendar_"):
+            # The calendar may or may not have taken it. Nothing more is sent to it this turn, not
+            # even the same call again: the owner is told to look (AD-30 5.2, never retried).
+            state.blocked.update(CALENDAR_TOOLS)
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
             state.add_effect(f"Not done: {category}")
         return f"error: {category} - {exc.failure.message}"
 
 
-# The evaluation splits whose runs the chat agent must never change anything in (AD-30 section 8).
-EVALUATION_MODES = frozenset({"promotion", "pilot", "final"})
+CALENDAR_TOOLS = frozenset({"calendar_read", "calendar_create", "calendar_move", "calendar_delete"})
 
 
-def edit_tools_allowed(mode: str | None) -> bool:
-    """Whether the edit tools are registered in `mode`: not in a promotion, pilot or final run."""
-    return mode not in EVALUATION_MODES
+def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
+    """A turn that read other people's text changes nothing that outlasts it: no memory, no
+    pause, no task decision, no skill. What an injected message could steer is then only a
+    calendar write, and that one asks for a tap (AD-30 5.2)."""
+    if deps.state.tainted:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            f"this turn read other people's text, so it cannot {what}; ask the owner to say it"
+            " again in a new message",
+        )
+
+
+def data_block(deps: ToolDeps, name: str, text: str) -> str:
+    """A tool result that carries text other people wrote, inside the turn's random data fence."""
+    return fenced(deps.state.fence, name, text.split("\n"))
 
 
 def edits_required(deps: ToolDeps) -> None:
@@ -413,7 +431,7 @@ async def calendar_read(ctx: RunContext[ToolDeps], day: str, days: int = 7) -> s
                 head += " (more exist than can be listed; narrow the range)"
             if not report.events:
                 head += " (the calendar was read; nothing is scheduled)"
-            return clip_lines([head, *lines])
+            return data_block(deps, "calendar", clip_lines([head, *lines]))
 
         return await deps.env.blocking(read)
 
@@ -442,11 +460,9 @@ async def settle_calendar_action(
     action_id = proposed.proposal.action_id
     current = proposed.state
     if current is ActionState.AWAITING_APPROVAL:
-        now = env.clock.now()
-        token = await env.blocking(
-            lambda: env.approvals.issue_confirmation(deps.ctx, action_id, now)
-        )
-        state.confirmations.append(ConfirmationRequest(action_id, proposed.proposal.preview, token))
+        # The token is minted when the transport shows the buttons (`open_confirmation`), not
+        # here: nothing on the agent's side ever holds one.
+        state.confirmations.append(ConfirmationRequest(action_id, proposed.proposal.preview))
         state.add_effect(f"Needs confirmation: {proposed.proposal.preview}")
         return (
             "needs_confirmation: the owner is asked with a button; nothing has changed yet."
@@ -664,19 +680,31 @@ def _result_line(action_capability: CapabilityId, payload: ActionPayload) -> str
     return f"Moved: {first:%Y-%m-%d %H:%M}{EN_DASH}{last:%H:%M} ({OWNER_TIMEZONE})"
 
 
+async def open_confirmation(env: ChatEnv, ctx: TrustedContext, request: ConfirmationRequest) -> str:
+    """Mint the one-use token for the Yes/No buttons of `request` (the transport calls this when it
+    shows them). The token is bound to the action, its payload hash, the owner and the channel,
+    expires after ten minutes and is spent once. The model never sees it."""
+    now = env.clock.now()
+    return await env.blocking(lambda: env.approvals.issue_confirmation(ctx, request.action_id, now))
+
+
 async def settle_confirmation(
-    env: ChatEnv, ctx: TrustedContext, request: ConfirmationRequest, *, approve: bool
+    env: ChatEnv,
+    ctx: TrustedContext,
+    request: ConfirmationRequest,
+    token_id: str,
+    *,
+    approve: bool,
 ) -> str:
     """The owner answered a confirmation (a Yes or No button, or the terminal's y/N): spend the
     one-use token and, on Yes, send the action through the gateway once. Returns the code line
     to show. Every refusal is a typed `PaError` from the approval service and sends nothing: a
-    token of another owner or channel, a token already used, an expired one. The model is not
-    involved and never sees the token."""
+    token of another owner or channel, a token already used, an expired one."""
     now = env.clock.now()
     if not approve:
-        await env.blocking(lambda: env.approvals.decline_confirmation(ctx, request.token_id, now))
+        await env.blocking(lambda: env.approvals.decline_confirmation(ctx, token_id, now))
         return f"Declined: {request.preview}"
-    await env.blocking(lambda: env.approvals.consume_confirmation(ctx, request.token_id, now))
+    await env.blocking(lambda: env.approvals.consume_confirmation(ctx, token_id, now))
     stored = await env.blocking(lambda: env.actions.get(ctx, request.action_id))
     adapter = env.calendar
     payload = None if stored is None else stored.payload
@@ -713,15 +741,28 @@ def _task_due(text: str | None) -> TimeWindow:
     return TimeWindow(end=moment, zone=OWNER_TIMEZONE, uncertain=False)
 
 
-def _open_tasks(deps: ToolDeps) -> list[str]:
+def _open_tasks(deps: ToolDeps) -> tuple[list[str], bool]:
+    """All the open tasks and the proposals that wait, and whether any of what is listed came from
+    other people's text (a task extracted from a message, a proposal from John's preparation)."""
     repo = ObligationRepository(deps.env.store.db)
     found = [o for o in repo.list_obligations(deps.ctx) if o.state in OPEN_STATES]
     found.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
     lines = [f"open tasks: {len(found)}"]
+    third_party = False
     for obligation in found[:MAX_LIST_TASKS]:
         lines.append(ChatContextReader.task_line(deps.state, obligation))
         deps.state.supply(f"obligation:{obligation.obligation_id}")
-    return lines
+        third_party = third_party or not is_owner_authored(obligation)
+    waiting = [
+        r
+        for r in waiting_actions(deps.env.store, deps.ctx, deps.env.clock.now())
+        if r["origin"] != "owner_chat"
+    ]
+    if waiting:
+        lines.append(f"proposals from John's preparation that wait: {len(waiting)}")
+        lines.extend(f"- {untrusted(r['preview'], 100)}" for r in waiting)
+        third_party = True
+    return lines, third_party
 
 
 async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> str:
@@ -853,6 +894,7 @@ async def task_update(
 
     async def body() -> str:
         edits_required(deps)
+        refuse_if_tainted(deps, "change a task")
         obligation = await _task_target(deps, task)
         if action == "done":
             return await _complete(deps, obligation)
@@ -883,9 +925,13 @@ async def search(
             raise PaError(ErrorCategory.INVALID_INPUT, "q is 1 to 256 characters")
         env, state = deps.env, deps.state
         if scope == "tasks":
-            # The owner's open tasks, all of them (the query is ignored): the pack lists the
-            # first ten. Titles are the owner's own tasks and tasks John extracted for them.
-            return clip_lines(await env.blocking(lambda: _open_tasks(deps)))
+            # All the open tasks and the waiting proposals (the query is ignored). The pack lists
+            # only the owner's own; the rest came from other people's text, so reading them
+            # taints the turn.
+            lines, third_party = await env.blocking(lambda: _open_tasks(deps))
+            if third_party:
+                state.taint("search (tasks) returned text from messages")
+            return data_block(deps, "tasks", clip_lines(lines))
 
         def read() -> list[str]:
             sent = ensure_utc(state.sent_at)
@@ -955,7 +1001,7 @@ async def search(
                 head += " (search complete, nothing found)" if complete else " (index incomplete)"
             return [head, *lines]
 
-        return clip_lines(await env.blocking(read))
+        return data_block(deps, f"search {scope}", clip_lines(await env.blocking(read)))
 
     return await guarded(ctx, "search", {"q": q, "s": scope}, body)
 
@@ -985,6 +1031,7 @@ async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None
     )
     for gone in change.evicted:
         state.add_effect(f"Forgot: {gone.text}")
+        state.unsupply(f"note:{gone.note_id}")
     ref = f"note:{change.note.note_id}"
     alias = state.alias_for(ref, untrusted(change.note.text, 80))
     state.supply(ref)
@@ -1007,6 +1054,7 @@ async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
     )
     for gone in change.evicted:
         state.add_effect(f"Forgot: {gone.text}")
+        state.unsupply(f"note:{gone.note_id}")
     state.add_effect(f"Saved: {change.note.text}")
     return "ok: updated"
 
@@ -1018,6 +1066,9 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
         lambda: env.notes.forget(deps.ctx, ref.partition(":")[2], turn_id=state.turn_id)
     )
     state.add_effect(f"Forgot: {gone.text}")
+    # The note is gone, so this reply must not cite it: a reply that cites a note that no longer
+    # exists is not live, and "forget that" would erase the answer that says it was forgotten.
+    state.unsupply(ref)
     return "ok: forgotten"
 
 
@@ -1034,13 +1085,12 @@ async def memory(
 
     async def body() -> str:
         edits_required(deps)
-        if deps.state.tainted:
-            # A turn that read third-party text cannot write memory: a note is then always the
-            # owner's own words from a clean turn, and an injected message cannot plant one.
+        # Only a clean turn writes memory, so a note is always the owner's own words and an
+        # injected message cannot plant one; and at most three writes a turn (AD-30 5.1).
+        refuse_if_tainted(deps, "save to memory")
+        if deps.state.next_seq("memory") > MAX_MEMORY_WRITES:
             raise PaError(
-                ErrorCategory.PERMISSION_DENIED,
-                "this turn read other people's text, so it cannot save to memory; ask the owner "
-                "to say it again in a new message",
+                ErrorCategory.RATE_LIMITED, f"at most {MAX_MEMORY_WRITES} memory changes in a turn"
             )
         if action in ("save", "profile"):
             kind = NoteKind.PROFILE if action == "profile" else NoteKind.NOTE
@@ -1107,6 +1157,7 @@ async def skill(
             return await _view_skill(deps, name)
         if action != "write":
             raise PaError(ErrorCategory.INVALID_INPUT, "action is view or write")
+        refuse_if_tainted(deps, "write a skill")
         held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
         text = about or (held.description if held is not None else "")
         if not text:
@@ -1130,6 +1181,7 @@ async def _set_source(ctx: RunContext[ToolDeps], source: str, pause: bool) -> st
 
     async def body() -> str:
         edits_required(deps)
+        refuse_if_tainted(deps, "pause or resume a source")
         env = deps.env
         try:
             kind = SourceKind(source)
@@ -1269,14 +1321,13 @@ def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
 
 
 __all__ = [
-    "EVALUATION_MODES",
     "READ_TOOLS",
     "TOOL_NAMES",
     "CalendarPort",
     "ChatEnv",
     "ToolDeps",
     "core_tools",
-    "edit_tools_allowed",
+    "open_confirmation",
     "parse_when",
     "settle_confirmation",
 ]

@@ -142,3 +142,19 @@ def test_today_only_the_mechanism_the_approval_command_and_the_chat_tools_use_it
         "agents/chat_tools.py",
         "channel/commands.py",
     }
+
+
+def test_the_checker_sees_each_way_in() -> None:
+    cases = {
+        "x = ProposalOrigin.OWNER_CHAT": "ProposalOrigin.OWNER_CHAT",
+        "approvals.consume_confirmation(ctx, t, now)": "consume_confirmation",
+        "from pa.actions.approvals import issue_confirmation": "issue_confirmation",
+        "self._approvals.record(ctx, decision, now)": "ApprovalService.record",
+        "ApprovalService(store).record(ctx, d, now)": "ApprovalService.record",
+        "decline_confirmation(ctx, t, now)": "decline_confirmation",
+    }
+    for source, label in cases.items():
+        assert label in uses(ast.parse(source)), source
+    # Ordinary uses of the words are not flagged.
+    quiet = "TrustedChannel.OWNER_CHAT\nlog.record(x)\nstore.events.record_source_event(a)\n"
+    assert uses(ast.parse(quiet)) == set()
