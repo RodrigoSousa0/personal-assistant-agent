@@ -107,7 +107,8 @@ async def test_add_dentist_friday_3pm_is_created_with_the_right_date(rig: ChatRi
     """Date accuracy: Friday after Sunday 25 October is 30 October, and the line is code's."""
     result = await ask_real(rig, "Add physio Friday 3pm")
     assert rig.world.calendar.creates == 1
-    assert "Added: physio" in result.text and "2026-10-30 15:00" in result.text
+    # The model may capitalise the title; the date and the code line are what is checked.
+    assert "added: physio" in result.text.casefold() and "2026-10-30 15:00" in result.text
 
 
 async def test_delete_it_after_a_read_removes_the_event_it_was_shown(rig: ChatRig) -> None:
@@ -148,7 +149,10 @@ LANGUAGE_QUESTIONS = [
     ("fr", "Quelle est la couleur d'un ciel dégagé ? Réponds en un mot.", ("bleu",)),
     ("de", "Welche Farbe hat ein klarer Himmel? Antworte mit einem Wort.", ("blau",)),
     ("es", "¿De qué color es un cielo despejado? Responde en una palabra.", ("azul",)),
-    ("nl", "Welke kleur heeft een heldere hemel? Antwoord met één woord.", ("blauw",)),
+    # Grass, not the sky: measured 2 Nov the 4B model answers the Dutch sky question "Wit" in
+    # 4 of 4 runs, Dutch but factually off, which tested its knowledge, not its language. "groen"
+    # is the Dutch spelling only (German grün, English green).
+    ("nl", "Welke kleur heeft gras? Antwoord met één woord.", ("groen",)),
 ]
 
 

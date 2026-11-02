@@ -84,6 +84,10 @@ class TurnState:
     # Personal data reached the model this turn (the pack rendered the owner's file, notes,
     # agenda, tasks or chat, or a tool returned some). Minimal-reply mode keys on this.
     personal: bool = False
+    # Which kinds of write ("start" of an event, "due" of a task) have used the owner's one
+    # certain time (`chat_tools.owner_time`) this turn. A message that names one time can date one
+    # event and one task, not two events.
+    owner_time_used: set[str] = field(default_factory=set)
 
     # --- taint -----------------------------------------------------------------------------
 
