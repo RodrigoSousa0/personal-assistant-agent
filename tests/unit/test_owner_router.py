@@ -29,7 +29,6 @@ from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
-from pa.skills.chat import SkillsAction
 
 OWNER = OwnerId("owner_fixture")
 OWNER_HANDLE = "+00 000 000 002"
@@ -342,7 +341,9 @@ def test_a_replay_is_denied_even_when_the_text_differs() -> None:
 
 def test_a_rejected_message_still_uses_up_its_provider_message_id() -> None:
     r = router()
-    assert category_of(r, msg("yes", provider_message_id="pm_same")) is ErrorCategory.AMBIGUOUS
+    assert category_of(r, msg("/unknown", provider_message_id="pm_same")) is (
+        ErrorCategory.INVALID_INPUT
+    )
     assert category_of(r, msg(APPROVE, provider_message_id="pm_same")) is (
         ErrorCategory.PERMISSION_DENIED
     )
@@ -370,35 +371,20 @@ def test_source_content_is_not_subject_to_the_replay_check() -> None:
     assert isinstance(r.route(message), SourceContent)  # dedup is the store's job
 
 
-# --- 8. A bare confirmation is never an approval ----------------------------------------------
+# --- 8. Plain words never approve anything (AD-30) -----------------------------------------------
 
 
 @pytest.mark.parametrize(
     "text",
-    ["yes", "Yes", "YES!", "sim", "Sim!", "ok", "OK.", "  ok  ", "approve", "Approve!!", "okay"],
+    ["yes", "Sim!", "ok", "approve", "yes do it", "Ok, do it!", "hello", "Bom dia!", "thanks"],
 )
-def test_a_bare_confirmation_is_ambiguous_and_asks_for_the_action_id(text: str) -> None:
-    with pytest.raises(PaError) as caught:
-        router().route(msg(text))
-    assert caught.value.category is ErrorCategory.AMBIGUOUS
-    assert "action ID" in str(caught.value)
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["yes do it", "Ok, do it!", "yes please", "ok go ahead please", "sim, faz isso", "yeah sure"],
-)
-def test_an_agreeing_phrase_is_as_empty_as_a_bare_yes(text: str) -> None:
-    with pytest.raises(PaError) as caught:
-        router().route(msg(text))
-    assert caught.value.category is ErrorCategory.AMBIGUOUS
-
-
-@pytest.mark.parametrize(
-    "text", ["do it tomorrow", "is it ok", "yes remind me to call Ana", "please"]
-)
-def test_other_words_are_not_mistaken_for_a_confirmation(text: str) -> None:
-    assert isinstance(router().route(msg(text)), OwnerQuestion)
+def test_plain_words_are_a_message_to_the_chat_agent_the_router_reads_no_wording(
+    text: str,
+) -> None:
+    """D4.17c: "yes", "approve" and "hello" are no longer routed by word lists. Each is a question
+    for the agent, which has no tool that approves or confirms; an approval is the exact line."""
+    routed = router().route(msg(text))
+    assert isinstance(routed, OwnerQuestion) and routed.message.text == text
 
 
 @pytest.mark.parametrize("text", ["yes", "Sim!", "ok"])
@@ -411,14 +397,9 @@ def test_plain_words_from_the_owner_on_the_control_chat_are_a_question() -> None
     assert isinstance(routed, OwnerQuestion) and routed.message.text == "what is on my list?"
 
 
-@pytest.mark.parametrize("text", ["hello", "Hi", "olá", "Bom dia!", "hey john", "", "   ", "\n"])
-def test_a_greeting_or_empty_text_is_a_help_request_not_a_question(text: str) -> None:
+@pytest.mark.parametrize("text", ["", "   ", "\n"])
+def test_empty_text_is_a_help_request_not_a_question(text: str) -> None:
     assert isinstance(router().route(msg(text)), HelpRequest)
-
-
-@pytest.mark.parametrize("text", ["thanks", "what time is my meeting today?", "remind me at 5"])
-def test_only_a_pure_greeting_is_help_everything_else_is_a_question(text: str) -> None:
-    assert isinstance(router().route(msg(text)), OwnerQuestion)
 
 
 def test_the_rejection_message_does_not_echo_the_message_text() -> None:
@@ -583,46 +564,33 @@ def test_a_forwarded_or_quoted_start_is_permission_denied(flags: dict[str, Any])
     assert category_of(router(), msg("/start", **flags)) is ErrorCategory.PERMISSION_DENIED
 
 
-# --- /skills (D4.15) ----------------------------------------------------------------------------
+# --- /skills (D4.17c) ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("text", "action", "name"),
-    [
-        ("/skills", SkillsAction.LIST, None),
-        ("/skills enable calendar-create-event", SkillsAction.ENABLE, "calendar-create-event"),
-        ("/skills disable task-list", SkillsAction.DISABLE, "task-list"),
-    ],
-)
-def test_skills_commands_from_the_owner_parse_with_a_hyphenated_lowercase_name(
-    text: str, action: SkillsAction, name: str | None
-) -> None:
-    routed = router().route(msg(text))
-    assert isinstance(routed, SkillsRequest)
-    assert (routed.action, routed.name) == (action, name)
+def test_skills_from_the_owner_is_the_listing() -> None:
+    routed = router().route(msg("/skills"))
+    assert isinstance(routed, SkillsRequest) and routed.message.text == "/skills"
 
 
 @pytest.mark.parametrize(
     "text",
     [
+        "/skills enable task-list",
+        "/skills disable task-list",
         "/skills enable",
-        "/skills enable Calendar-Create-Event",
-        "/skills enable calendar_create_event",
-        "/skills enable a b",
-        "/skills enable ../../x",
         "/skills toggle task-list",
-        "/skills enable task-list now",
-        "/skills  enable task-list",
+        "/skills  ",
     ],
 )
-def test_a_malformed_skills_command_is_refused_not_guessed(text: str) -> None:
+def test_the_old_switches_are_gone_and_refused_not_guessed(text: str) -> None:
+    """The consent gate they belonged to was retired (AD-30 11.3): `/skills` takes no argument."""
     assert category_of(router(), msg(text)) is ErrorCategory.INVALID_INPUT
 
 
 def test_a_skills_command_from_anyone_else_is_never_a_command() -> None:
-    routed = router().route(msg("/skills enable task-list", sender_handle=CONTACT_HANDLE))
+    routed = router().route(msg("/skills", sender_handle=CONTACT_HANDLE))
     assert not isinstance(routed, SkillsRequest)
-    group = router().route(msg("/skills enable task-list", chat_id=FAMILY_CHAT))
+    group = router().route(msg("/skills", chat_id=FAMILY_CHAT))
     assert not isinstance(group, SkillsRequest)
 
 

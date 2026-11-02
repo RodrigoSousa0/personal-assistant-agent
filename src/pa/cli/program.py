@@ -45,6 +45,7 @@ from pa.channel.telegram import (
     minimal_replies_setting,
     telegram_connection_id,
 )
+from pa.channel.transport_language import cli_language
 from pa.cli import screens, voice
 from pa.cli.console import RichConsole
 from pa.cli.lazy_ask import LazyCliAsk
@@ -95,7 +96,6 @@ from pa.core.ids import EntityId, OwnerId
 from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import PaError
 from pa.db.store import Store, open_store
-from pa.memory.conversation import CLI_CHAT_ID
 from pa.obligations.service import ObligationService
 from pa.ops.config import Settings
 from pa.ops.doctor import run_checks
@@ -168,12 +168,6 @@ def _approve_line(a: argparse.Namespace) -> str:
     return "/approve " + " ".join(word for word in words if word)
 
 
-def _skills_line(a: argparse.Namespace) -> str:
-    """`/skills`, or `/skills enable <name>` and `/skills disable <name>`."""
-    words = [word for word in (getattr(a, "action", None), getattr(a, "name", None)) if word]
-    return "/skills" + "".join(f" {word}" for word in words)
-
-
 def _sites_line(a: argparse.Namespace) -> str:
     """`/sites`, or `/sites add <url> [prefix ...]`, `/sites remove <host>`, `/sites confirm
     <code>` and `/sites refresh [host]`. Path prefixes come as words after the URL or after
@@ -206,7 +200,7 @@ _LINE_VERBS: dict[str, Callable[[argparse.Namespace], str]] = {
     "pause": lambda a: f"/pause {a.source}",
     "resume": lambda a: f"/resume {a.source}",
     "correct": lambda a: "/correct " + " ".join(a.text),
-    "skills": _skills_line,
+    "skills": lambda _a: "/skills",
     "sites": _sites_line,
     "new": lambda _a: "/new",
     "forget": lambda a: "/forget chat" + (" confirm" if a.confirm else ""),
@@ -301,11 +295,7 @@ def add_john_commands(commands: argparse._SubParsersAction[argparse.ArgumentPars
         sub = commands.add_parser(name, help=text)
         sub.add_argument("source", help="gmail, calendar, or a source ID")
         owner(sub)
-    skills = commands.add_parser(
-        "skills", help="what John AI can do in plain words; turn a skill on or off"
-    )
-    skills.add_argument("action", nargs="?", choices=("enable", "disable"))
-    skills.add_argument("name", nargs="?", help="the skill, for example calendar-create-event")
+    skills = commands.add_parser("skills", help="the skills John AI has")
     sites = commands.add_parser(
         "sites", help="the web sites John AI may read: list, add, remove, refresh"
     )
@@ -559,35 +549,23 @@ def _ask_builder(
         if factory is None or control is None:
             return None
         # Imported here: both pull in the model libraries, which only a question needs.
-        from pa.channel.chat_tools import ChatTools
-        from pa.channel.nl_actions import NlActions
+        from pa.channel.confirmations import CliConfirmations, calendar_writers
         from pa.cli.ask import CliAsk
 
         deps, closer = factory(settings, owner, store, secrets)
         if deps is None:
             return None
-        actions = NlActions(
+        # A change the chat agent asks the owner to confirm is put as a y/N prompt in this
+        # terminal (`CliAsk.confirm_pending`), sent through the same calendar writer.
+        parts = deps.chat_agent
+        confirmations = CliConfirmations(
+            ctx,
             store,
             clock,
-            owner_id=owner,
-            control_connection_id=control,
-            control_chat_id=CLI_CHAT_ID,
-            owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
-            minimal=deps.minimal_replies,
-            channel=TrustedChannel.CLI,
-            sites=sites,
-        )
-        # The same chat tools `pa run` offers on Telegram, over the same wiring (D11.2 parity).
-        chat = (
-            None
-            if deps.chat is None
-            else ChatTools(
-                store,
-                clock,
-                actions,
-                calendar_problem=deps.chat.calendar_problem,
-                calendar_provider=deps.chat.calendar_provider,
-            )
+            calendar_writers(None if parts is None else parts.calendar),
+            prompt=seams.read or input,
+            interactive=_stdin_tty(seams),
+            language=cli_language(),
         )
         return CliAsk(
             deps,
@@ -596,12 +574,11 @@ def _ask_builder(
             control,
             db_path=db,
             per_hour=settings.ask_rate_per_hour,
-            actions=actions,
-            chat=chat,
             closer=closer,
             store=store,
             owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
             sites=sites,
+            confirmations=confirmations,
         )
 
     return build

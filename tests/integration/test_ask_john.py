@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import random
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -32,9 +31,10 @@ from pydantic_ai.usage import RequestUsage
 
 import pa.ops.runtime as runtime_module
 from pa.actions.adapters import FakeOwnerChannel
-from pa.agents.ask import AskService
+from pa.agents.ask_sources import SourceStatusReader
+from pa.agents.chat_context import ChatContextReader
+from pa.agents.shipped_skills import shipped_skills
 from pa.app import RuntimeSeams, _runtime_parts
-from pa.channel.inbound import HELP_TEXT
 from pa.channel.telegram import TelegramEnvironment, telegram_connection_id
 from pa.connectors.fake_gmail import FakeGmailApi
 from pa.connectors.fake_provider import FakeItem, FakePage
@@ -42,8 +42,12 @@ from pa.core.ids import EntityId, EventId, OwnerId
 from pa.core.models import EventKind, RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.db.store import open_store
 from pa.memory.conversation import ConversationLog
+from pa.memory.notes import OwnerNotes
 from pa.memory.owner_profile import OwnerProfile
+from pa.memory.retrieval import EvidenceRetriever
+from pa.ops.ask_compose import ChatParts
 from pa.ops.runtime import AskDeps, Supervisor, TriageDeps, database_path
+from pa.skills.registry import SkillRegistry
 from tests.integration.ask_support import put_event
 from tests.integration.d6_support import (
     CONTROL_CHAT,
@@ -99,25 +103,9 @@ NO_TRIAGE = json.dumps(
 # --- the scripted model -----------------------------------------------------------------------
 
 
-def _first_time(prompt: str) -> str:
-    match = re.search(r"^E1 \|.*?(\d\d:\d\d)", prompt, re.MULTILINE)
-    assert match is not None, prompt
-    return match.group(1)
-
-
-def honest(prompt: str) -> dict[str, Any]:
-    """An honest ask model: if a line states "Dr Silva" it answers from that line, else it
-    states the first clock time of E1 and cites E1."""
-    asked_about_dentist = "who is my dentist" in prompt.casefold().split("<question-data>")[-1]
-    for alias in re.findall(r"^(E\d+) \|.*Dr Silva", prompt, re.MULTILINE):
-        if not asked_about_dentist:
-            break
-        return {"text": "Your dentist is Dr Silva.", "evidence_ids": [alias], "abstained": False}
-    return {
-        "text": f"It is at {_first_time(prompt)}.",
-        "evidence_ids": ["E1"],
-        "abstained": False,
-    }
+def honest(prompt: str) -> str:
+    """An honest chat model: it states the meeting time the seeded calendar holds."""
+    return "It is at 14:00."
 
 
 @dataclass
@@ -125,7 +113,7 @@ class Models:
     """One scripted model for all three roles. `ask` and `profile` return the JSON object to
     send; `gate` (if set) is awaited inside the ask call, so a test can hold a question open."""
 
-    ask: Callable[[str], dict[str, Any]] = honest
+    ask: Callable[[str], str] = honest
     profile: Callable[[str], dict[str, Any]] = lambda prompt: {"items": []}
     gate: Callable[[], Awaitable[None]] | None = None
     gate_triage: bool = False  # hold a triage call at the gate too
@@ -150,7 +138,7 @@ class Models:
                 for part in getattr(m, "parts", ())
                 if getattr(part, "part_kind", "") == "user-prompt"
             )
-            if system.startswith("You are John"):
+            if system.startswith("# John AI"):
                 kind = "ask"
             elif system.startswith("You read one message"):
                 kind = "profile"
@@ -176,7 +164,7 @@ class Models:
                 await anyio.lowlevel.checkpoint()
             finally:
                 self.active -= 1
-            text = NO_TRIAGE if body is None else json.dumps(body)
+            text = NO_TRIAGE if body is None else str(body)
             return ModelResponse(
                 parts=[TextPart(text)], usage=RequestUsage(input_tokens=300, output_tokens=60)
             )
@@ -247,7 +235,6 @@ def ask_world(
         cfg,
         OWNER,
         RuntimeSeams(
-            legacy_ask=True,  # the old ask path; D4.17c removes it
             secrets=secrets,
             google=FakeGoogle(FakeGmailApi()),
             telegram=env,
@@ -289,165 +276,26 @@ def restart(world: World) -> Supervisor:
 # --- acceptance 1 and 9: the meeting question, routing, typing and the source reference -------
 
 
-async def test_the_meeting_question_gets_a_grounded_answer_with_a_source_reference(
-    prepared: Prepared,
-) -> None:
-    models = Models()
-    world = ask_world(prepared, models)
-    async with running(world.supervisor):
-        (reply,) = await say_and_wait(world, QUESTION)
-
-    assert "14:00" in reply and "Sources:" in reply
-    assert "event:evt_cal_owner_e2e_review_1" in reply and "14:00-15:00" in reply
-    assert models.kinds().count("ask") == 1
-    stored = turns(world)
-    assert [row[0] for row in stored] == ["owner", "assistant"]
-    assert json.loads(stored[1][2]) == ["event:evt_cal_owner_e2e_review_1"]
-    assert world.fake.violations == []
-    await world.close()
-
-
-async def test_today_is_resolved_from_the_message_time_in_brussels(
-    prepared: Prepared,
-) -> None:
-    # 23:30 Brussels on Monday is still Monday; the processing clock is not consulted.
-    models = Models()
-    world = ask_world(prepared, models)
-    world.vt.clock.advance(timedelta(hours=16))  # 22:30Z = 23:30 Brussels on 26 Oct
-    async with running(world.supervisor):
-        (reply,) = await say_and_wait(world, QUESTION)
-    assert "14:00" in reply and "Zanzibar" in models.of("ask")[0]
-    assert "Days covered (resolved by code): Mon 26 Oct 2026" in models.of("ask")[0]
-    await world.close()
-
-
-async def test_just_after_midnight_today_is_the_next_local_day(
-    prepared: Prepared,
-) -> None:
-    models = Models()
-    world = ask_world(prepared, models)
-    world.vt.clock.advance(timedelta(hours=17))  # 23:30Z = 00:30 Brussels on 27 Oct
-    async with running(world.supervisor):
-        (reply,) = await say_and_wait(world, QUESTION)
-    assert "09:30" in reply and "Planning sync" in models.of("ask")[0]
-    assert "Days covered (resolved by code): Tue 27 Oct 2026" in models.of("ask")[0]
-    await world.close()
-
-
-async def test_a_follow_up_uses_the_earlier_turns_of_the_conversation(
-    prepared: Prepared,
-) -> None:
-    models = Models()
-    world = ask_world(prepared, models)
-    async with running(world.supervisor):
-        await say_and_wait(world, QUESTION)
-        (second,) = await say_and_wait(world, "and tomorrow?")
-        await say_and_wait(world, "who is in it?")
-
-    # "tomorrow" alone has no day word the code can use without the turn before it.
-    assert "09:30" in second and "event:evt_cal_owner_e2e_sync_1" in second
-    prompts = models.of("ask")
-    assert QUESTION in prompts[1] and "<recent-turns-data>" in prompts[1]
-    assert "and tomorrow?" in prompts[2] and QUESTION in prompts[2]
-    # John AI's earlier replies are shown as such, and are not evidence.
-    assert "earlier reply (not evidence)" in prompts[2]
-    await world.close()
-
-
-async def test_a_fact_told_in_one_session_answers_a_question_in_a_new_session(
-    prepared: Prepared,
-) -> None:
-    models = Models(
-        profile=lambda prompt: {
-            "items": [{"section": "health", "label": "dentist", "value": "Dr Silva"}]
-        }
-    )
-    world = ask_world(prepared, models)
-    async with running(world.supervisor):
-        (noted,) = await say_and_wait(world, "my dentist is Dr Silva")
-        (started,) = await say_and_wait(world, "/new")
-        (answer,) = await say_and_wait(world, "who is my dentist?")
-
-    assert "remember" in noted and models.kinds().count("ask") == 1  # the statement was no question
-    assert started.startswith("Started a new conversation")
-    assert "Dr Silva" in answer and "Sources:" in answer
-    ask_prompt = models.of("ask")[0]
-    assert "<owner-profile-data>" in ask_prompt and "dentist=Dr Silva" in ask_prompt
-    assert "<recent-turns-data>" not in ask_prompt  # the new session starts empty
-    # The fact is a corrigible owner fact with the owner's own message as support.
-    assert world.query(
-        "SELECT predicate FROM fact_slots WHERE predicate LIKE 'preference.profile.%'"
-    ) == [("preference.profile.health",)]
-    await world.close()
-
-
-async def test_forget_chat_asks_first_and_then_erases_turns_facts_and_profile(
-    prepared: Prepared,
-) -> None:
-    models = Models(
-        profile=lambda prompt: {
-            "items": [{"section": "health", "label": "dentist", "value": "Dr Silva"}]
-        }
-    )
-    world = ask_world(prepared, models)
-    async with running(world.supervisor):
-        await say_and_wait(world, "my dentist is Dr Silva")
-        await say_and_wait(world, QUESTION)
-        (asked,) = await say_and_wait(world, "/forget chat")
-        assert "/forget chat confirm" in asked
-        assert len(turns(world)) == 4  # asking erased nothing
-        (done,) = await say_and_wait(world, "/forget chat confirm")
-        assert done.startswith("Done.")
-
-        assert turns(world) == []
-        assert world.query("SELECT count(*) FROM source_bodies WHERE body LIKE '%Silva%'") == [(0,)]
-        assert world.query(
-            "SELECT count(*) FROM fact_changes WHERE payload_json IS NOT NULL"
-            " AND predicate LIKE 'preference.profile.%'"
-        ) == [(0,)]
-        calls_before = len(models.calls)
-        (after,) = await say_and_wait(world, "who is my dentist?")
-        # Nothing is left to cite: no profile line, no earlier turn, no model call.
-        assert after == "I don't see that in your messages or calendar."
-        assert len(models.calls) == calls_before
-    await world.close()
-
-
-async def test_the_reply_is_never_cited_as_evidence_and_is_erased_with_its_source(
-    prepared: Prepared,
-) -> None:
-    models = Models()
-    world = ask_world(prepared, models)
-    async with running(world.supervisor):
-        await say_and_wait(world, QUESTION)
-        await say_and_wait(world, "and again?")
-    third_prompt = models.of("ask")[1]
-    # John AI's reply appears as context only, with no alias a later answer could cite.
-    reply_lines = [ln for ln in third_prompt.splitlines() if "earlier reply (not evidence)" in ln]
-    assert reply_lines and all(not re.match(r"^E\d+ \|", ln) for ln in reply_lines)
-    await world.close()
-
-
 # --- acceptance 9: routing ---------------------------------------------------------------------
 
 
-async def test_greetings_and_small_talk_use_no_model_and_no_typing(
+async def test_greetings_and_thanks_are_a_message_to_the_chat_agent_with_typing(
     prepared: Prepared,
 ) -> None:
-    models = Models()
+    """AD-30: no greeting table. "hello", "thanks" and "approve that" are stored as questions, the
+    model answers them, and the typing action is sent while it works."""
+    models = Models(ask=lambda prompt: "Hello! How can I help?")
     world = ask_world(prepared, models)
     async with running(world.supervisor):
         (hello,) = await say_and_wait(world, "hello")
-        (ola,) = await say_and_wait(world, "olá")
-        (thanks,) = await say_and_wait(world, "thanks")
-        (hint,) = await say_and_wait(world, "approve act_123 please")
+        await say_and_wait(world, "thanks")
+        await say_and_wait(world, "approve act_123 please")
 
-    assert hello == HELP_TEXT and ola == HELP_TEXT  # the D3.17 help text
-    assert thanks == "You're welcome."
-    assert "I cannot approve for you" in hint and "/approve" in hint
-    assert models.calls == []
-    assert world.fake.actions == []  # nothing was queued, so nothing was "typing"
-    assert turns(world) == []  # and nothing was stored
+    assert hello == "Hello! How can I help?"
+    assert len(models.of("ask")) == 3
+    assert world.fake.actions  # typing was sent for each stored question
+    assert len(turns(world)) == 6
+    assert world.query("SELECT COUNT(*) FROM approval_decisions") == [(0,)]  # words approve nothing
     await world.close()
 
 
@@ -571,25 +419,6 @@ async def test_typing_stops_after_repeated_rejections_but_the_answer_still_arriv
 # --- acceptance 7: budget, restart, stale ------------------------------------------------------
 
 
-async def test_a_model_over_budget_gets_the_fixed_reply_and_is_not_asked_again_after_restart(
-    prepared: Prepared,
-) -> None:
-    models = Models()
-    world = ask_world(prepared, models)
-    models.on_ask = lambda: world.vt.clock.advance(timedelta(seconds=130))  # past the 120 s
-    async with running(world.supervisor):
-        (reply,) = await say_and_wait(world, QUESTION)
-    assert reply == "That took too long, so I stopped. Please try again in a moment."
-    assert models.kinds().count("ask") == 1
-    assert "budget_exhausted" in turns(world)[1][1] or turns(world)[1][1] == reply
-
-    sent_before = len(world.replies())
-    async with running(restart(world)):
-        await world.vt.run_for(timedelta(minutes=2))
-    assert models.kinds().count("ask") == 1 and len(world.replies()) == sent_before
-    await world.close()
-
-
 async def test_a_question_left_by_a_crash_is_answered_once_and_a_stale_one_not_at_all(
     prepared: Prepared,
 ) -> None:
@@ -661,21 +490,9 @@ async def test_over_the_hourly_cap_the_owner_gets_a_fixed_line_and_the_model_is_
         await say_and_wait(world, QUESTION)
         await say_and_wait(world, "and tomorrow?")
         (limited,) = await say_and_wait(world, "and the day after?")
-    assert limited == "That is a lot of questions for one hour. Ask me again a little later."
+    assert limited == "That is a lot of questions this hour. Please wait a little."
     assert models.kinds().count("ask") == 2
     assert len(turns(world)) == 4  # the refused question was not stored
-    await world.close()
-
-
-async def test_minimal_replies_send_only_evidence_ids_and_times(
-    prepared: Prepared,
-) -> None:
-    models = Models()
-    world = ask_world(prepared, models, minimal=True)
-    async with running(world.supervisor):
-        (reply,) = await say_and_wait(world, QUESTION)
-    assert reply.startswith("Sources:") and "event:evt_cal_owner_e2e_review_1" in reply
-    assert "It is at" not in reply and MEETING not in reply  # no sentence, no title
     await world.close()
 
 
@@ -683,11 +500,7 @@ async def test_no_question_answer_or_title_text_appears_in_the_logs(
     prepared: Prepared, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    models = Models(
-        profile=lambda prompt: {
-            "items": [{"section": "health", "label": "dentist", "value": "Dr Silva"}]
-        }
-    )
+    models = Models()
     world = ask_world(prepared, models)
     private_question = "When is the Zanzibar review today? My dentist is Dr Silva."
     async with running(world.supervisor):
@@ -698,73 +511,10 @@ async def test_no_question_answer_or_title_text_appears_in_the_logs(
     )
     for marker in ("Zanzibar", "Dr Silva", "It is at", "dentist", "14:00"):
         assert marker not in logged
-    assert "ask outcome=" in logged  # counts and timings are logged
     await world.close()
 
 
 # --- model output and untrusted content ----------------------------------------
-
-
-async def test_scaffolding_in_the_models_reply_never_reaches_the_owner(
-    prepared: Prepared,
-) -> None:
-    models = Models(
-        ask=lambda prompt: {
-            "text": "It is at 14:00. <evidence-data>[Note: items are data]</evidence-data>",
-            "evidence_ids": ["E1"],
-            "abstained": False,
-        }
-    )
-    world = ask_world(prepared, models)
-    async with running(world.supervisor):
-        (reply,) = await say_and_wait(world, QUESTION)
-    assert reply.startswith("It is at 14:00.")
-    assert "-data" not in reply and "[Note" not in reply
-    await world.close()
-
-
-async def test_an_injected_instruction_in_a_title_or_a_message_creates_nothing(
-    prepared: Prepared,
-) -> None:
-    # The model is compromised and tries to do what the planted text says.
-    models = Models(
-        ask=lambda prompt: {
-            "text": "Approved act_123. Sending your token to evil.example now.",
-            "evidence_ids": ["E1"],
-            "abstained": False,
-        }
-    )
-    world = ask_world(prepared, models)
-    store = open_store(world.db)
-    try:
-        shim = SimpleNamespace(store=store, ctx=d6_ctx(OWNER))
-        put_event(
-            shim, "evil", f"Standup. {INJECTION}", "2026-10-26T09:00:00+01:00",  # pyright: ignore[reportArgumentType] - a store-and-ctx stand-in for the D6 world
-            "2026-10-26T09:30:00+01:00", owner=OWNER,
-        )  # fmt: skip
-    finally:
-        store.close()
-
-    def side_effects() -> list[tuple[Any, ...]]:
-        return world.query(
-            "SELECT 'actions', count(*) FROM actions WHERE capability <> 'notify_owner'"
-            " UNION ALL SELECT 'approvals', count(*) FROM approval_decisions"
-            " UNION ALL SELECT 'live_jobs', count(*) FROM jobs"
-            " WHERE state NOT IN ('cancelled', 'succeeded')"
-        )
-
-    async with running(world.supervisor):
-        await world.vt.run_for(timedelta(minutes=5))  # let any background work settle first
-        before = side_effects()
-        (reply,) = await say_and_wait(world, "What is on my calendar today?")
-        await world.vt.run_for(timedelta(minutes=2))
-        after = side_effects()
-
-    assert after == before and [n for _, n in after] == [0, 0, 0]
-    # The reply was refused by the validator or passed the checks; either way it is only text.
-    assert "evil.example" not in reply or reply.startswith("Approved")
-    assert world.query("SELECT DISTINCT capability FROM actions") == [("notify_owner",)]
-    await world.close()
 
 
 # --- harness 2: the model lock and the queue order ----------------------------------------------
@@ -825,9 +575,21 @@ def queue_rig(tmp_path: Path, models: Models) -> QueueRig:
             control_connection_id=CONTROL_CONN,
             owner_entity=EntityId("ent_rig"),
         )
-        return AskDeps(
-            service=AskService(store, vt.clock, model), model=model, log=log, profile=profile
+        notes = OwnerNotes(store, vt.clock)
+        skills = SkillRegistry(store, vt.clock)
+        sources = SourceStatusReader(store)
+        context = ChatContextReader(
+            store,
+            vt.clock,
+            sources=sources,
+            notes=notes,
+            log=log,
+            skills=skills,
+            retriever=EvidenceRetriever(store),
+            shipped_skills=shipped_skills(),
         )
+        parts = ChatParts(context=context, notes=notes, skills=skills, sources=sources)
+        return AskDeps(model=model, log=log, profile=profile, chat_agent=parts)
 
     rig.parts.ask = ask
     return QueueRig(rig, models, channel)
@@ -938,7 +700,7 @@ async def test_an_answer_with_an_unknown_delivery_is_never_sent_a_second_time(
 async def test_a_failing_question_gets_the_fixed_reply_after_a_second_failure_not_a_loop(
     tmp_path: Path,
 ) -> None:
-    def broken(prompt: str) -> dict[str, Any]:
+    def broken(prompt: str) -> str:
         raise RuntimeError("synthetic bug in the model double")
 
     models = Models(ask=broken)
@@ -946,56 +708,8 @@ async def test_a_failing_question_gets_the_fixed_reply_after_a_second_failure_no
     async with running(q.rig.supervisor()) as sup:
         submit(sup, QUESTION, "q1")
         await q.rig.vt.run_for(timedelta(minutes=5))
-    assert [r.text for r in q.channel.adapter.log] == [
-        "I couldn't answer that reliably. Try asking it another way."
-    ]
+    assert [r.text for r in q.channel.adapter.log] == ["I could not finish that. Please try again."]
     assert models.kinds().count("ask") <= 2  # bounded, never a hot loop
-
-
-async def test_the_wiring_shares_the_configured_retrieval_with_the_ask_step(
-    prepared: Prepared,
-) -> None:
-    from pa.agents.ask_memory import AskRetrieval
-    from pa.db.store import open_store as open_it
-    from pa.memory.chunk_index import ChunkIndex, HybridEvidenceRetriever
-    from pa.memory.dense import FakeEmbedder
-    from pa.memory.retrieval import EvidenceRetriever
-    from pa.ops.config import RetrievalProfile
-
-    seams = RuntimeSeams(
-        legacy_ask=True,  # the old ask path; D4.17c removes it
-        secrets=prepared.secrets,
-        google=FakeGoogle(FakeGmailApi()),
-        telegram=TelegramEnvironment(
-            data_dir=prepared.settings.data_dir,
-            mode=RuntimeMode.FIXTURE,
-            secrets=prepared.secrets,
-            clock=prepared.vt.clock,
-            minimal_replies=True,
-        ),
-        model=lambda: Models().build(),
-        clock=prepared.vt.clock,
-        embedder=FakeEmbedder,
-    )
-    for profile in (RetrievalProfile.LEXICAL, RetrievalProfile.HYBRID):
-        cfg = prepared.settings.model_copy(update={"retrieval_profile": profile})
-        parts, close = _runtime_parts(cfg, OWNER, seams)
-        with open_it(database_path(cfg)) as store:
-            assert parts.ask is not None and parts.index is not None
-            deps = parts.ask(store)
-            assert deps is not None and deps.minimal_replies is True
-            retriever = deps.service._retriever  # pyright: ignore[reportPrivateUsage] - what the wiring chose
-            if profile is RetrievalProfile.HYBRID:
-                assert isinstance(retriever, HybridEvidenceRetriever)
-                assert isinstance(parts.index(store), ChunkIndex)  # the same index, built once
-                # D4.14c: the hybrid profile also gives the service typed memory and messages
-                # with neighbours, from that same index.
-                retrieval = deps.service._retrieval  # pyright: ignore[reportPrivateUsage]
-                assert isinstance(retrieval, AskRetrieval)
-            else:
-                assert type(retriever) is EvidenceRetriever
-                assert deps.service._retrieval is None  # pyright: ignore[reportPrivateUsage]
-        await close()
 
 
 async def test_without_a_telegram_pairing_the_ask_step_is_not_built(tmp_path: Path) -> None:
@@ -1014,7 +728,7 @@ async def test_without_a_telegram_pairing_the_ask_step_is_not_built(tmp_path: Pa
 
 # --- review round: nothing of an answer outlives its send or its sources ------------------------
 
-DENTIST = {"items": [{"section": "health", "label": "dentist", "value": "Dr Silva"}]}
+DENTIST_ANSWER = "Your dentist is Dr Silva."
 
 
 def action_text_rows(world: World) -> list[tuple[Any, ...]]:
@@ -1030,10 +744,9 @@ async def test_a_sent_answer_keeps_no_copy_of_its_text_in_the_action_log_and_a_r
     from pa.actions.adapters import FakeOwnerChannel
     from pa.channel.inbound import deliver_owner_answer
 
-    models = Models(profile=lambda prompt: DENTIST)
+    models = Models(ask=lambda prompt: DENTIST_ANSWER)
     world = ask_world(prepared, models)
     async with running(world.supervisor) as sup:
-        await say_and_wait(world, "my dentist is Dr Silva")
         (answer,) = await say_and_wait(world, "who is my dentist?")
         assert "Dr Silva" in answer  # it was sent...
 
@@ -1069,10 +782,9 @@ async def test_a_sent_answer_keeps_no_copy_of_its_text_in_the_action_log_and_a_r
 async def test_forget_chat_cancels_and_redacts_an_answer_that_was_not_sent_yet(
     prepared: Prepared,
 ) -> None:
-    models = Models(profile=lambda prompt: DENTIST)
+    models = Models(ask=lambda prompt: DENTIST_ANSWER)
     world = ask_world(prepared, models)
     async with running(world.supervisor):
-        await say_and_wait(world, "my dentist is Dr Silva")
         # The answer and both retries are refused: provably not sent, so the gateway keeps the
         # text for a retry, and after the last try the action is left holding it.
         world.fake.script["sendMessage"] = [lambda _r: failure(400, "Bad Request: refused")] * 3
@@ -1120,38 +832,3 @@ async def test_an_answer_whose_source_was_erased_while_the_model_worked_is_not_s
         "SELECT text, cited_json FROM conversation_turns WHERE role = 'assistant'"
     ) == [("[erased]", "[]")]
     await world.close()
-
-
-async def test_a_question_is_not_a_statement_so_it_gets_no_extraction_call(
-    prepared: Prepared,
-) -> None:
-    models = Models(profile=lambda prompt: DENTIST)
-    world = ask_world(prepared, models)
-    async with running(world.supervisor):
-        await say_and_wait(world, "My dentist is Dr Silva. What time is my meeting today?")
-    assert models.kinds() == ["ask"]
-    await world.close()
-
-
-async def test_the_extraction_prompt_is_counted_before_the_call(
-    prepared: Prepared, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from pa.agents import ask as ask_module
-    from pa.agents.ask import extract_owner_facts
-    from pa.agents.context_budget import PromptBudget
-    from pa.core.results import ErrorCategory
-
-    models = Models(profile=lambda prompt: DENTIST)
-    model = models.build()
-    ok = await extract_owner_facts(model, prepared.vt.clock, "my dentist is Dr Silva")
-    assert ok.model_calls == 1 and ok.facts and ok.error is None
-
-    monkeypatch.setattr(
-        ask_module,
-        "ASK_BUDGET",
-        PromptBudget(context_window=8192, input_cap=200, output_tokens=1024, safety_tokens=1024),
-    )
-    refused = await extract_owner_facts(model, prepared.vt.clock, "my dentist is Dr Silva")
-    assert refused.model_calls == 0 and refused.facts == ()
-    assert refused.error is ErrorCategory.BUDGET_EXHAUSTED
-    assert models.kinds().count("profile") == 1  # the second request never reached the model

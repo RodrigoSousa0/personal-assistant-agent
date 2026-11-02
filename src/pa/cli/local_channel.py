@@ -24,12 +24,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pa.actions.approvals import ApprovalService, ReissuedApproval
-from pa.agents.ask_text import no_conversation
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
+from pa.channel.conversation_text import no_conversation
 from pa.channel.inbound import HELP_TEXT
 from pa.channel.owner_router import (
     ConversationRequest,
@@ -56,7 +56,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.memory.feedback import FeedbackService
-from pa.skills.chat import ChatSkillCommands, ChatSkills
+from pa.skills.listing import SkillListing
 from pa.web.commands import ReplyKind as SitesReplyKind
 from pa.web.commands import SitesCaller, SitesService
 from pa.web.registry import SiteRegistry
@@ -81,6 +81,14 @@ class AskPort(Protocol):
     def available(self) -> bool: ...
 
     def answer(self, text: str) -> str: ...
+
+
+@runtime_checkable
+class ConfirmingAskPort(Protocol):
+    """An ask path that can put its pending confirmations to the owner at the terminal
+    (`pa.cli.lazy_ask.LazyCliAsk`); a fake without it asks nothing."""
+
+    def confirm_pending(self) -> list[str]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +141,7 @@ class LocalOwnerChannel:
         )
         # Every line is a fresh message, so replay protection has nothing to protect.
         self._router = OwnerRouter(self._config, InMemorySeenMessages(), clock)
-        self._skills = ChatSkillCommands(ChatSkills(store, clock))
+        self._skills = SkillListing(store, clock)
         self._handler = OwnerCommandHandler(
             ApprovalService(store),
             OwnerCommandServices(
@@ -171,7 +179,7 @@ class LocalOwnerChannel:
             if isinstance(routed, ConversationRequest):
                 return self._converse(routed)
             if isinstance(routed, SkillsRequest):
-                return LocalResult(self._skills.handle(self.ctx, routed.action, routed.name))
+                return LocalResult(self._skills.render(self.ctx))
             if isinstance(routed, SitesRequest):
                 return self._sites_request(routed)
             if isinstance(routed, OwnerQuestion):
@@ -208,6 +216,12 @@ class LocalOwnerChannel:
             )
         text = self._conversation.handle(self.ctx, request.action)
         return LocalResult(text, kind=ReplyKind.CONVERSATION)
+
+    def confirm_pending(self) -> list[str]:
+        """Put the confirmations the last answer asked for to the owner (a `y/N` prompt) and
+        return the line of each. Called by the caller after it has shown the answer."""
+        ask = self._ask
+        return ask.confirm_pending() if isinstance(ask, ConfirmingAskPort) else []
 
     def _question(self, text: str) -> str:
         if self._ask is None or not self._ask.available:

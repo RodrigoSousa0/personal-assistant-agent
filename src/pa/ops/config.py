@@ -151,6 +151,14 @@ class Settings(BaseSettings):
         "fixed line and the model is not called. Commands and greetings do not count.",
     )
 
+    propose_calendar_moves: bool = Field(
+        default=True,
+        description="`john run` proposes the calendar move its schedule repair computed for a "
+        "clashing meeting (personal mode; AD-30 12.2). The move still waits for the owner: one "
+        "tap on Confirm, or the typed /approve line. Set false to keep preparing tasks without "
+        "ever proposing a change to the calendar.",
+    )
+
     retrieval_profile: RetrievalProfile = Field(
         default=RetrievalProfile.LEXICAL,
         description="lexical (the default and the reference) or hybrid (lexical plus the dense "

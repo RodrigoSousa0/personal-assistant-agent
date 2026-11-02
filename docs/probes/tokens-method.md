@@ -1,6 +1,6 @@
 # Token estimator probe: method (S0a, AD-30 section 4)
 
-`pa probe tokens --out docs/probes` compares the application's token estimate with the prompt
+`john probe tokens --out docs/probes` compares the application's token estimate with the prompt
 token count Ollama reports. It needs the real model, so only the integration owner runs it. This
 file describes the method; it holds no results. The report the probe writes is dated
 (`tokens-<date>.json`) and describes one machine at one moment.

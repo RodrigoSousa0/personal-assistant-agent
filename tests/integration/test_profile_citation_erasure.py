@@ -17,12 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from pa.agents.ask import AskOutcome, AskService
 from pa.agents.ask_memory import AskRetrieval
 from pa.db.retention import erase_event_body
 from pa.memory.conversation import Turn
 from pa.memory.owner_profile import OwnerProfile
-from tests.integration.ask_support import Script, answer
 from tests.integration.memory_support import CONTROL_CONN, MemWorld, build_mem_world
 
 pytestmark = pytest.mark.anyio
@@ -59,18 +57,16 @@ class Stated:
     async def reply(self) -> Turn:
         w = self.w
         question = w.chat.say("who looks after my teeth?")
-        script = Script([lambda prompt: answer(ANSWER_TEXT, "E1")])
-        svc = AskService(
-            w.store,
-            w.chat.clock,
-            script.model,
-            retrieval=AskRetrieval(w.store, w.chat.clock, memory=w.memory),
+        # What a chat turn cites: the refs of the items its retrieval put in front of the model.
+        retrieval = AskRetrieval(w.store, w.chat.clock, memory=w.memory)
+        found = retrieval.memory_items(
+            w.ctx,
+            question.text,
+            sent_at=w.chat.clock.now() + timedelta(minutes=1),
+            connection_ids=w.scope,
         )
-        reply = await svc.ask(
-            w.ctx, question.text, sent_at=w.chat.clock.now() + timedelta(minutes=1)
-        )
-        assert reply.outcome is AskOutcome.ANSWERED
-        self.cited = tuple(dict.fromkeys(reply.stored_refs))
+        assert found
+        self.cited = tuple(dict.fromkeys(ref for item in found for ref in (item.ref, *item.also)))
         assert w.chat.log.record_reply(w.ctx, question, ANSWER_TEXT, cited=self.cited)
         with w.store.writer.transaction() as conn:
             conn.execute(

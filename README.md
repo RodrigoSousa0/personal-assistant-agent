@@ -125,7 +125,7 @@ ollama create pa-qwen3.5-4b:8k -f models/Modelfile
 uv run john doctor --load    # must end with "Everything checks out."
 ```
 
-`pa doctor` checks Python, the Europe/Brussels time-zone data (Windows needs the
+`john doctor` checks Python, the Europe/Brussels time-zone data (Windows needs the
 `tzdata` package), the SQLite engine Python loaded (FTS5, WAL, foreign keys, the
 WAL-reset fix), the data directory, that Ollama listens on loopback, that the
 agent model exists with `num_ctx 8192` and, with `--load`, that it actually runs
@@ -133,7 +133,7 @@ with an 8192-token context fully on the GPU. Ollama falls back to a 4k context o
 GPUs under 24 GB unless the Modelfile sets it, and the OpenAI-compatible API
 cannot change that per request.
 
-`pa probe runtime|context|thinking --out docs/probes` records versions, context
+`john probe runtime|context|thinking --out docs/probes` records versions, context
 fit and the cost of thinking as JSON evidence; the findings are summarised in
 [docs/probes/results.md](docs/probes/results.md). Most important: Ollama
 silently truncates prompts above the context size, so the application counts
@@ -181,10 +181,10 @@ developer machine.
 ## Synthetic fixture replay
 
 ```powershell
-uv run pa fixture run --db "$env:TEMP\pa-christmas-demo.db"
-uv run pa doctor --load
-uv run pa fixture run --triage --db "$env:TEMP\pa-christmas-demo.db"
-uv run pa fixture run --triage --cancel --db "$env:TEMP\pa-christmas-demo.db"
+uv run john fixture run --db "$env:TEMP\pa-christmas-demo.db"
+uv run john doctor --load
+uv run john fixture run --triage --db "$env:TEMP\pa-christmas-demo.db"
+uv run john fixture run --triage --cancel --db "$env:TEMP\pa-christmas-demo.db"
 ```
 
 The first command stays offline. `--triage` explicitly selects the local Ollama model and
@@ -234,7 +234,7 @@ Setting up the harness on a new machine:
    (your own permission overrides), Claude Code's per-user memory, any skills you
    write for your own accounts or habits, `.env`, and the data directory. Add your
    own there; do not commit them.
-5. Only one session runs `-m local_model` or `pa probe` at a time, since the GPU is
+5. Only one session runs `-m local_model` or `john probe` at a time, since the GPU is
    shared.
 
 ## Layout

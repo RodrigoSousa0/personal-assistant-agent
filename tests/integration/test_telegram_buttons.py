@@ -544,7 +544,9 @@ def test_a_typed_yes_in_a_reply_to_a_confirmation_approves_nothing(rig: TapRig) 
     reply = rig.say("yes", reply_to_message={"message_id": FIRST_MESSAGE_ID})
     rig.poll()
 
-    assert calendar_creates(rig) == 0 and not stored(rig, reply)
+    # AD-30: "yes" is text for the chat agent, stored as a question like any other (D4.17c); it
+    # confirms nothing, because only the button token or the exact line does.
+    assert calendar_creates(rig) == 0 and stored(rig, reply)
     assert action_state(rig.w.store, proposed.proposal.action_id) == "awaiting_approval"
 
 

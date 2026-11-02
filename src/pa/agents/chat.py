@@ -48,12 +48,15 @@ from pydantic_ai.usage import UsageLimits
 
 from pa.agents.agent_template import AgentTemplate, john_template
 from pa.agents.chat_context import fenced, local_text, strip_special
-from pa.agents.chat_state import ConfirmationRequest, TurnState
+from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
+from pa.agents.chat_state import TurnState
 from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.llm import is_guarded_model
 from pa.agents.role_tools import ChargedChatModel, ChatBudget
 from pa.agents.roles import CHAT
+from pa.channel.confirmations import ConfirmationRequest
+from pa.channel.fallback_text import FALLBACK, fallback
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
@@ -76,35 +79,6 @@ class ChatOutcome(StrEnum):
     BUDGET_EXHAUSTED = "budget_exhausted"
     UNRELIABLE = "unreliable"
     MODEL_UNAVAILABLE = "model_unavailable"
-
-
-# What code says when the model could not. English and Portuguese, keyed by the transport's
-# language; any other language gets English (AD-30 11.7). The result lines are never translated.
-FALLBACK: dict[str, dict[str, str]] = {
-    "en": {
-        "unreliable": "I could not finish that. Please try again.",
-        "budget": "That took too long, so I stopped. Please try again.",
-        "unavailable": "I cannot reach the language model right now. Please try again.",
-        "empty": "(no answer)",
-        "minimal": "Your reply is ready. Run `john` to read it.",
-        "too_long": "That message is too long. Please shorten it.",
-        "rate": "That is a lot of questions this hour. Please wait a little.",
-    },
-    "pt": {
-        "unreliable": "Não consegui terminar isso. Tenta outra vez.",
-        "budget": "Demorou demasiado, por isso parei. Tenta outra vez.",
-        "unavailable": "Não consigo falar com o modelo agora. Tenta outra vez.",
-        "empty": "(sem resposta)",
-        "minimal": "A tua resposta está pronta. Corre `john` para a ler.",
-        "too_long": "Essa mensagem é demasiado longa. Encurta-a, por favor.",
-        "rate": "São muitas perguntas esta hora. Espera um pouco.",
-    },
-}
-
-
-def fallback(key: str, language: str | None) -> str:
-    catalog = FALLBACK.get((language or "en").lower().split("-")[0], FALLBACK["en"])
-    return catalog[key]
 
 
 # --- a tool call that arrives as text (Hermes Agent tool_call_parsers, MIT) ----------
@@ -142,7 +116,8 @@ def parse_text_calls(text: str) -> list[TextCall]:
         if not isinstance(data, dict):
             continue
         name, arguments = data.get("name"), data.get("arguments", {})
-        if isinstance(name, str) and name in TOOL_NAMES and isinstance(arguments, dict):
+        known = name in TOOL_NAMES or name in SKILL_TOOL_NAMES
+        if isinstance(name, str) and known and isinstance(arguments, dict):
             calls.append(TextCall(name, arguments))
     return calls
 
@@ -217,7 +192,9 @@ def build_agent(
 ) -> Agent[ToolDeps, str]:
     """One agent: free text out, the template as instructions, the closed list of core tools.
     Effect and edit tools are not retried on invalid arguments (`retries=0`); read tools once."""
-    tools = core_tools(edits=edits)
+    # The core tools, and the tools of the shipped skills: those are hidden from the request
+    # until the model has read their skill in the turn (`pa.agents.chat_flights.skill_gate`).
+    tools = [*core_tools(edits=edits), *skill_tools(edits=edits)]
     by_name = {tool.name: tool for tool in tools}
     agent: Agent[ToolDeps, str] = Agent(
         model,
@@ -253,8 +230,11 @@ async def check_answer(
         )
     for call in parse_text_calls(output)[:1]:
         tool = tools.get(call.name)
-        if tool is None or call.name not in READ_TOOLS:
+        if tool is None or call.name not in READ_TOOLS | SKILL_READ_TOOLS:
             break
+        skill = SKILL_OF.get(call.name)
+        if skill is not None and skill not in state.loaded_skills:
+            break  # its skill was not read in this turn: the tool is not offered
         try:
             validated = tool.function_schema.validator.validate_python(call.arguments)
         except Exception:  # invalid arguments are never run

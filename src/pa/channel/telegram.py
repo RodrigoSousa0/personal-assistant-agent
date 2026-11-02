@@ -1942,6 +1942,11 @@ class TelegramChannel:
     def adapter(self) -> TelegramOwnerChannel:
         return self._adapter
 
+    def language_of(self, provider_message_id: str) -> str:
+        """The language the sender's app reported for one message (`pa.ops.runtime.LanguagePort`),
+        English when it is unknown, forgotten or the process restarted."""
+        return self.languages.lookup(provider_message_id)
+
     def send_typing(self) -> bool:
         """One "typing..." action to the paired chat, best effort (blocking; see
         `TypingIndicator`). The supervisor repeats it while a question is being answered."""
@@ -2101,6 +2106,7 @@ def build_telegram_channel(
     if ask_per_hour is not None:
         conversation, profile = conversation_services(store, ctx, env.clock, connection_id)
         typing = TypingIndicator(client, binding.chat_id)
+    languages = TransportLanguages()
     taps = ButtonTapHandler(
         ctx=ctx,
         store=store,
@@ -2124,9 +2130,9 @@ def build_telegram_channel(
         ask_per_hour=DEFAULT_ASK_PER_HOUR if ask_per_hour is None else ask_per_hour,
         sites=sites,
         taps=taps,
+        language_of=languages.lookup,
     )
     files = TelegramFiles(env.data_dir, binding.bot_id)
-    languages = TransportLanguages()
     poller = TelegramPoller(
         client=client,
         binding=binding,

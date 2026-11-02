@@ -29,6 +29,17 @@ BANNED_MODULES = (
     "pa.agents.ask_text",
     "pa.memory.notes",
     "pa.skills.chat",
+    # Added with D4.17c/d: the modules the chat path gained or kept under new names. Not
+    # `pa.channel.conversation_text`: it is the wording of the slash commands /new and /forget,
+    # which `pa.channel.commands` (driven by the evaluation harness) shares with the chat.
+    "pa.agents.evidence",
+    "pa.agents.prepared_offers",
+    "pa.agents.shipped_skills",
+    "pa.channel.confirmations",
+    "pa.channel.tap_handler",
+    "pa.channel.fallback_text",
+    "pa.skills.listing",
+    "pa.ops.ask_compose",
 )
 # Prefixes for modules that do not exist yet (`pa.agents.chat*` is the future chat agent).
 BANNED_PREFIXES = ("pa.agents.chat", "pa.agents.ask", "pa.channel.chat")

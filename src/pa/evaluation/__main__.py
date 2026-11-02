@@ -1,8 +1,12 @@
-"""`python -m pa.evaluation validate <dir>`, `dev-report <workdir>` and `run <workdir>`."""
+"""`john eval validate <dir>`, `dev-report <workdir>` and `run <workdir>` (and the other
+evaluation commands). `john eval` starts this module in its own process and names itself in
+`PA_EVAL_PROG`, so a usage message shows what the person typed; `python -m pa.evaluation ...` is
+the same entry for the gold custodian's scripts. The runtime never imports this package."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -21,6 +25,8 @@ from pa.evaluation.sut_freeze import add_sut_commands
 if TYPE_CHECKING:
     from pa.evaluation.manifest import CaseGold
 
+PROG = "python -m pa.evaluation"
+PROG_ENV = "PA_EVAL_PROG"  # set by `john eval` (pa.cli.developer.PROG_ENV)
 MANIFEST_FILE = "manifests.json"
 SOURCES_DIR = "sources"
 CONDITIONS = (
@@ -116,11 +122,11 @@ def dev_report(
     return 0
 
 
-def _build_parser(*, scoring: bool) -> argparse.ArgumentParser:
+def _build_parser(*, scoring: bool, prog: str | None = None) -> argparse.ArgumentParser:
     """The command line. The `run` command executes the assistant, so a process started with it
     gets a parser that registers only `run`: the scoring commands live in modules that import the
     gold store, the verifiers and the splits, and those never enter that process (plan 15.1)."""
-    parser = argparse.ArgumentParser(prog="python -m pa.evaluation")
+    parser = argparse.ArgumentParser(prog=prog or os.environ.get(PROG_ENV) or PROG)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run", help="replay development cases through the real pipeline (no gold is read)"
@@ -149,9 +155,10 @@ def _build_parser(*, scoring: bool) -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    """Run one evaluation command. `prog` is the name a usage message shows."""
     words = list(sys.argv[1:] if argv is None else argv)
-    args = _build_parser(scoring=words[:1] != ["run"]).parse_args(words)
+    args = _build_parser(scoring=words[:1] != ["run"], prog=prog).parse_args(words)
     try:
         handler = getattr(args, "handler", None)
         if handler is not None:
