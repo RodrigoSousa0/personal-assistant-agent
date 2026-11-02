@@ -364,7 +364,10 @@ def test_a_legacy_line_cannot_follow_a_chained_one(install: Install) -> None:
 
 
 def _append_worker(path: str, key_hex: str, tag: str, count: int) -> None:
-    manifest = DeletionManifest(Path(path), bytes.fromhex(key_hex))
+    # The test proves one contiguous sequence, not the 10 s production wait: two processes that
+    # take the lock fifty times each can starve one another past 10 s on a loaded Windows runner
+    # (2 Nov: `source_unavailable` from the waiting process), so the workers wait longer.
+    manifest = DeletionManifest(Path(path), bytes.fromhex(key_hex), lock_timeout_s=120.0)
     for index in range(count):
         manifest.record_connection_forgotten("owner_a", f"conn_{tag}_{index}", NOW)
 
