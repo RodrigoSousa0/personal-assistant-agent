@@ -240,7 +240,7 @@ async def test_after_a_refused_write_every_calendar_write_is_blocked_and_a_read_
             "I could not add it.",
         ]
     )
-    result = await rig.turn(script, "add lunch on the 4th at 1pm")
+    result = await rig.turn(script, "add lunch on 4 November at 1pm")
     assert "error: known_not_sent" in script.shown[1]
     for seen in script.shown[2:5]:
         assert seen.endswith(BLOCKED)
