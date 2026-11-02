@@ -457,26 +457,66 @@ own forget or erase; the assistant just never uses them again.
   ETag). All become `invalid_item` rows; the rest of the page publishes. An item whose own ID is
   unusable as an ID (a Gmail listing ID, a Calendar ID outside letters, digits, `_` and `-`)
   cannot name a row and still fails the page.
+- **Two kinds of row that are not poison (D3.20b).** `/status` and `john status` count them
+  apart from "quarantined" / "unreadable items". A *rebuild-cap gap* is the `over_size` row whose
+  provider ID starts with `coverage:` and reads "older mail not ingested (rebuild cap reached)".
+  An *unapplied delete* is a row whose revision starts with `delete-rejected:`: a Calendar
+  cancelled event or a WhatsApp revoke the adapter could not read. The delete did not happen, so
+  what it would have removed may still be in use; it reads "N delete(s) could not be applied" and
+  is the first thing the source line shows. Both prefixes are built by code from identifiers
+  only (`COVERAGE_GAP_PREFIX`, `DELETE_REJECT_PREFIX` in `db/sync.py`); no new reason and no
+  migration was needed.
 - **A rebuild that meets the batch cap (D3.20b).** Gmail stops fetching at 10,000 messages or the
   byte cap, publishes what fits with the history anchor as the cursor, and records one
   `over_size` row (`coverage:rebuild-cap`) so the gap shows in `/status`; the next run is an
-  incremental replay, not a second full fetch. Calendar rebuilds list from 90 days before the
-  batch began (`timeMin`, never sent with a sync token).
+  incremental replay, not a second full fetch. A page that is already full of rejected items
+  keeps the gap row and drops the overflow from the end.
+- **Calendar `timeMin`: what the 90-day bound does and does not cover (D3.20b).** A rebuild lists
+  events that end after the batch's start minus 90 days, with recurring series expanded
+  (`singleEvents=true`). It is therefore not a complete history: an event, or an occurrence of a
+  series, that ended earlier is not ingested, and nothing records that it was left out (unlike
+  Gmail, there is no gap row). Later changes arrive through the sync token the bounded listing
+  issues, and the request that uses it carries no bound. Not verified against Google: whether a
+  change to an event outside the original window is delivered by that token. The bound comes from
+  the batch (`created_at`), so every page of a listing repeats it; an upgrade does not rebuild an
+  existing cursor, and a batch that was staging across the upgrade may meet one `400` on its
+  page token and recover through the 24-hour age-out below. No `timeMax` is sent, so how far an
+  endless series is expanded forward is still Google's choice (see "Recurring series").
 - **A refused request is not a revoked sign-in (D3.20b).** Only `invalid_grant`, "no Google
   consent is stored" and a credential that belongs to another account end a staged batch as
   revoked. A Google read that gets a 401 refreshes the token and asks once more (writes are never
   repeated); a 401 that survives, or a 403 that is not about quota, is still `permission_denied`
   but keeps the staged pages, so a rebuild resumes. 403 `quotaExceeded`, `dailyLimitExceeded`
-  and `backendError` are `rate_limited`. `channel/consent_notice.py` sends one fixed notice
-  naming `john onboard google` per episode once `permission_denied` was the last failure for
-  two runs; the supervisor's outbox pass must call `deliver_consent_notice` (not wired yet).
-- **Too many refused items stop the publication.** More than 50 quarantined in one publication,
-  or at least 5 and over a quarter of its events, is treated as a provider or adapter fault: the
-  batch is not published, the cursor stays, and `/status` shows `sync failing (invalid_input xN)`.
-  The batch is retried with backoff and fails the same way until the cause is fixed.
+  and `backendError` are `rate_limited`. A burst of reads that meet one stale token refreshes it
+  once (single flight); a late 401 for a token that was already replaced does not drop the new
+  one. `channel/consent_notice.py` sends, for each Google source whose last failure has been
+  `permission_denied` for two runs, one fixed notice that names the source (Gmail or Google
+  Calendar), says Google refused the sign-in or the access and gives `john onboard google`. It does
+  not say the sign-in expired: a 403 can also be "API not enabled" or "calendar no longer
+  shared". The episode is that connection's own: its id and the time of its last publication, so a
+  healthy Gmail cannot reset a failing Calendar and a second notice needs that source to publish
+  again first. The supervisor's outbox pass must call `deliver_consent_notice` (not wired yet).
+- **How long staged text lives after a refused request (D3.20b).** A kept batch keeps its staged
+  pages (event text) in `sync_staged_events`. The bound is the existing one: `recover` runs at the
+  start of every run and ends any open batch with no progress for `SYNC_STAGING_MAX_AGE` (24
+  hours), deleting its staged text; a batch that was ended, published or abandoned has none. While
+  `john run` is stopped nothing runs `recover`, so the text can outlast 24 hours until the next
+  start. Erasing a source event also removes its staged copy (migration 013 triggers). This was
+  left unchanged on purpose.
+- **Too many refused items stop the publication.** More than 50 refused by the store in one
+  publication, or at least 5 and over a quarter of its staged events, is treated as a provider
+  or adapter fault: the batch is not published, the cursor stays, and `/status` shows `sync
+  failing (invalid_input xN)`. The batch is retried with backoff and fails the same way until
+  the cause is fixed. Items an *adapter* set aside while staging do not count toward this (D3.20b):
+  six poison mails among fourteen good ones publish the fourteen and leave six open rows. They are
+  bounded only by `SYNC_BATCH_MAX_ITEMS` rows per batch, which fails the batch as
+  `budget_exhausted` while staging.
 - **Forget and erase.** Forgetting a connection deletes its quarantine and sync-state rows.
   Erasing an event deletes the quarantine row for the same revision, and any row of the same
-  provider object with the same content hash.
+  provider object with the same content hash. Rows an adapter set aside for the object (no hash,
+  a made-up revision such as `rejected:<seq>`) are deleted by provider ID in the same erase
+  transaction (`erase_event_body`), and a reject for an object the owner erased, in this database
+  or in the deletion manifest, leaves no row at all (D3.20b).
 - **Retry timing.** `source_sync_state` holds the last attempt and success, the last failure
   category, consecutive failures and `next_due_at`: 60 s doubling to a 1 h cap, each delay
   shortened by a random factor of 0.75 to 1. A success clears the failures. A run that loses a
