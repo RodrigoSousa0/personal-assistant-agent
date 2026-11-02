@@ -869,7 +869,13 @@ def _notice_text(
     run) and the typed flight options before its closing pointer to `/why`. Built from typed
     fields and fixed words only."""
     notes = _research_notes(ctx, store, research, obligation, publication)
-    base = render_prepared_notice(obligation, publication, approvals_asked=asked, notes=notes)
+    base = render_prepared_notice(
+        obligation,
+        publication,
+        approvals_asked=asked,
+        notes=notes,
+        date_known=not obligation.due.uncertain,
+    )
     lines = flight_lines(publication)
     if not lines:
         return base[:2000]

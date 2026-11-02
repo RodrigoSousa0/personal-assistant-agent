@@ -48,6 +48,8 @@ ANCHORS = {
     "leap": anchor_at(2028, 3, 1, 10, 0),
     "oct24": anchor_at(2026, 10, 24, 12, 0),
     "mar28": anchor_at(2026, 3, 28, 12, 0),
+    # A bridge that does not know the sender's zone (WhatsApp never does): a Wednesday, 10:00.
+    "wed_nozone": anchor_at(2026, 11, 4, 10, 0, None),
 }
 
 
@@ -167,6 +169,16 @@ CASES: list[tuple[str, str, str | None, str]] = [
     ("dia 20 de dezembro", "wed", None, "D 2026-12-20"),
     ("on the 20th of December", "wed", None, "D 2026-12-20"),
     ("20 de dezembro", "wed", None, "D 2026-12-20"),
+    # --- a source that does not know the zone (D6.8) ----------------------------------------
+    # A calendar date names the same day in any zone; a relative word or a clock time does not.
+    ("20 de dezembro", "wed_nozone", None, "D 2026-12-20"),
+    ("dia 20 de dezembro", "wed_nozone", "pt", "D 2026-12-20"),
+    ("2026-12-20", "wed_nozone", None, "D 2026-12-20"),
+    ("Friday 20 November", "wed_nozone", None, "D 2026-11-20"),
+    ("amanhã", "wed_nozone", None, "D? 2026-11-05 [zone_unknown]"),
+    ("sexta", "wed_nozone", None, "D? 2026-11-06 [zone_unknown]"),
+    ("20 de dezembro às 9h", "wed_nozone", None, "I? 2026-12-20T09:00+01:00 [zone_unknown]"),
+    ("dia 20", "wed_nozone", None, "D? 2026-11-20 [bare_day_of_month,zone_unknown]"),
     # --- times ----------------------------------------------------------------------------
     ("tomorrow at 9", "wed", None, "I? 2026-11-05T09:00+01:00 [am_pm_unspecified]"),
     ("tomorrow at 9am", "wed", None, "I 2026-11-05T09:00+01:00"),

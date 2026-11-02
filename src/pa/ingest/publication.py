@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 
 from pydantic import ValidationError
 
@@ -84,10 +85,20 @@ def seed_fixture_owner(
 class FactPublishingLinker:
     """Code-owned fact mapping; no extra inference, source-selected identity or effect."""
 
-    def __init__(self, store: Store, clock: Clock, owner_handle: str) -> None:
+    def __init__(
+        self,
+        store: Store,
+        clock: Clock,
+        owner_handle: str,
+        slot_subject: Callable[[TrustedContext], EntityId | None] | None = None,
+    ) -> None:
         self._store = store
         self._clock = clock
         self._owner_handle = owner_handle
+        # Where a trip's destination goes when the owner has not written in this source yet (an
+        # invitation they have only been sent), so there is no confirmed alias: the owner's own
+        # entity. A slot says where the trip is, not who the sender is, so it needs no alias.
+        self._slot_subject = slot_subject
         self._facts = FactService(store, clock)
         self._obligations = ObligationService(store)
         # Candidate facts not published because their label overlaps flagged text (D4.14b).
@@ -113,9 +124,11 @@ class FactPublishingLinker:
                 validate_evidence(conn, ctx, ref, connection_ids=(command.connection_id,))
             if command.intent is LinkIntent.UPSERT and (command.due.label is not None or slots):
                 subject = self._subject(conn, ctx, command.connection_id)
+                if subject is not None and command.due.label is not None:
+                    self._publish_candidate(conn, ctx, command, subject)
+                if subject is None and slots and self._slot_subject is not None:
+                    subject = self._slot_subject(ctx)
                 if subject is not None:
-                    if command.due.label is not None:
-                        self._publish_candidate(conn, ctx, command, subject)
                     for slot in slots:
                         if slot.evidence not in command.evidence:
                             raise PaError(

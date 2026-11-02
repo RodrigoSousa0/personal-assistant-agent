@@ -115,7 +115,9 @@ def reply(**fields: Any) -> str:
     return json.dumps(base | fields)
 
 
-async def triage(store: Store, *replies: str) -> list[Obligation]:
+async def triage(
+    store: Store, *replies: str, slot_subject: Any = None, seed_owner: bool = True
+) -> list[Obligation]:
     queue = list(replies)
 
     async def respond(messages: Any, info: Any) -> ModelResponse:
@@ -125,7 +127,8 @@ async def triage(store: Store, *replies: str) -> list[Obligation]:
         )
 
     clock = VirtualClock(SENT + timedelta(hours=2))
-    seed_fixture_owner(store, clock, ctx(), ConnectionId("conn_a"), HANDLE)
+    if seed_owner:
+        seed_fixture_owner(store, clock, ctx(), ConnectionId("conn_a"), HANDLE)
     await process_triage_jobs(
         ctx(),
         store,
@@ -134,7 +137,7 @@ async def triage(store: Store, *replies: str) -> list[Obligation]:
             model_name="synthetic-triage",
             profile={"supports_thinking": True, "supports_json_schema_output": True},
         ),
-        FactPublishingLinker(store, clock, HANDLE),
+        FactPublishingLinker(store, clock, HANDLE, slot_subject=slot_subject),
         frozenset({HANDLE}),
         clock,
         "triage_worker",
@@ -251,3 +254,42 @@ async def test_the_same_window_published_again_changes_nothing(store: Store) -> 
 def _facts(store: Store) -> list[Any]:
     with store.db.reader() as conn:
         return conn.execute("SELECT fact_id FROM fact_changes").fetchall()
+
+
+@pytest.mark.anyio
+async def test_an_invitation_the_owner_has_not_answered_still_keeps_its_destination(
+    store: Store,
+) -> None:
+    """No message of the owner's in this source, so no confirmed alias and no date fact; the trip
+    still has its destination, attached to the owner's own entity (`/accept` then researches it)."""
+    from pa.core.models import EntityKind
+    from pa.memory.identity import IdentityService
+
+    entity = IdentityService(store, VirtualClock(SENT)).create_entity(
+        ctx(), "Owner", kind=EntityKind.PERSON
+    )
+    add(store, 1, "Vens passar o Natal a Lisboa?", handle="contact_handle")
+    close_windows(store)
+    invited = reply(destination_quote="Lisboa", commitment="invited")
+    (obligation,) = await triage(
+        store, invited, slot_subject=lambda _ctx: entity.entity_id, seed_owner=False
+    )
+    assert obligation.state.value == "proposed"
+    assert read_slots(store, ctx(), obligation).destination == "LIS"
+    with store.db.reader() as conn:
+        subjects = {r[0] for r in conn.execute("SELECT subject_id FROM fact_changes")}
+        predicates = {r[0] for r in conn.execute("SELECT predicate FROM fact_changes")}
+    assert subjects == {entity.entity_id}
+    assert predicates == {"obligation.travel.destination"}  # no alias, so no date fact
+
+
+@pytest.mark.anyio
+async def test_without_a_fallback_subject_an_unanswered_invitation_has_no_slot(
+    store: Store,
+) -> None:
+    add(store, 1, "Vens passar o Natal a Lisboa?", handle="contact_handle")
+    close_windows(store)
+    (obligation,) = await triage(
+        store, reply(destination_quote="Lisboa", commitment="invited"), seed_owner=False
+    )
+    assert read_slots(store, ctx(), obligation).destination is None

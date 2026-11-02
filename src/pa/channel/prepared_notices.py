@@ -43,9 +43,15 @@ UNKNOWN_LABELS = {
 }
 
 
-def render_unknown(unknown: Sequence[str]) -> str:
+def render_unknown(unknown: Sequence[str], *, date_known: bool = False) -> str:
     """The open questions as a list of code-set labels, or "" when there are none. An entry that
-    is not a known label (the model may write its own) is counted, never shown."""
+    is not a known label (the model may write its own) is counted, never shown.
+
+    `date_known` says the obligation's own due is one certain date: the candidate fact that
+    carries the owner's words for it is still a label and stays "uncertain" as a fact, but the
+    date is no longer an open question."""
+    if date_known:
+        unknown = [u for u in unknown if not u.endswith(".when")]
     labels = list(dict.fromkeys(UNKNOWN_LABELS[u] for u in unknown if u in UNKNOWN_LABELS))
     other = sum(1 for u in unknown if u not in UNKNOWN_LABELS)
     if not labels and not other:
@@ -62,6 +68,7 @@ def render_prepared_notice(
     *,
     approvals_asked: int = 0,
     notes: Sequence[str] = (),
+    date_known: bool = False,
 ) -> str:
     """`notes` are code-written sentences from the caller (why a flight search was or was not
     made, where the options were read); the model's text is never among them."""
@@ -71,8 +78,9 @@ def render_prepared_notice(
         f"Prepared {obligation.kind.value} task {oid}: "
         f"{_STATUS_TEXT.get(result.status, 'preparation finished')}."
     ]
-    if result.unknown:
-        parts.append(render_unknown(result.unknown))
+    open_questions = render_unknown(result.unknown, date_known=date_known)
+    if open_questions:
+        parts.append(open_questions)
     if result.offers:
         parts.append(f"{len(result.offers)} option(s) found; nothing is booked.")
     parts.extend(notes)

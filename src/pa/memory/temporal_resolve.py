@@ -574,6 +574,18 @@ def _anchor_day(anchor: TemporalAnchor, zone_key: str) -> date | None:
     return None
 
 
+_CALENDAR_DATES = {"iso", "slash", "dots", "dm_text", "md_text"}
+
+
+def _zone_free(items: list[_Item]) -> bool:
+    """Whether the day is the same in any zone: a calendar date with its month ("20 de
+    dezembro", "2026-12-20"), alone. A word that is relative to the sender's day ("amanhã", a
+    weekday, a week) or a clock time depends on the zone, which a bridge may not know (WhatsApp
+    never does); the weekday of "Friday 20 November" is only a check on the date."""
+    kinds = {i.kind for i in items}
+    return bool(kinds & _CALENDAR_DATES) and not kinds - _CALENDAR_DATES - {"wd"}
+
+
 def _assemble(
     items: list[_Item],
     grammar: _Grammar,
@@ -586,10 +598,10 @@ def _assemble(
 ) -> ResolvedTime:
     span = _resolve_days(items, lang, today)
     reasons = list(span.reasons)
-    if zone_assumed:
+    clock = [i for i in items if i.kind in _CLOCK]
+    if zone_assumed and (clock or not _zone_free(items)):
         reasons.append(Reason.ZONE_UNKNOWN)
     zone = ZoneInfo(zone_key)
-    clock = [i for i in items if i.kind in _CLOCK]
     if clock:
         if span.is_window:
             raise _Refused(Reason.SPAN_WITH_TIME)
