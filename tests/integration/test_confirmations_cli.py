@@ -1,5 +1,5 @@
 """D4.17a: the same `ConfirmationRequest` on the terminal. A `y/N` prompt when a person can
-answer, and `Not done: needs confirmation` plus the `john` command when nobody can. Synthetic
+answer, and `Not done: needs your confirmation` plus the `john` command when nobody can. Synthetic
 data only.
 """
 
@@ -37,7 +37,7 @@ from tests.integration.d6_support import OWNER, action_state, count, rows
 from tests.integration.tap_support import TapRig, build_tap_rig
 
 CLI = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
-ADDED = f"Added: Dentist \u00b7 2026-10-30 15:00{EN_DASH}16:00 (Europe/Brussels)"
+ADDED = f"\u2705 Added: Dentist \u00b7 2026-10-30 15:00{EN_DASH}16:00"
 
 
 @pytest.fixture
@@ -103,7 +103,9 @@ def test_anything_but_y_or_yes_declines_and_sends_nothing(rig: TapRig, answer: s
 
     result = port.present(confirmation_request(proposed))
 
-    assert result.status is ConfirmationStatus.DECLINED and result.line == "Not done: declined"
+    assert (
+        result.status is ConfirmationStatus.DECLINED and result.line == "\u274c Not done: declined"
+    )
     assert rig.w.calendar.creates == 0
     assert action_state(rig.w.store, proposed.proposal.action_id) == "denied"
 
@@ -134,7 +136,7 @@ def test_without_a_terminal_nothing_is_asked_issued_or_changed(rig: TapRig) -> N
     result = port.present(confirmation_request(proposed))
 
     assert result.status is ConfirmationStatus.NOT_DONE
-    assert result.line.startswith("Not done: needs confirmation")
+    assert result.line.startswith("\u274c Not done: needs your confirmation")
     assert "`john`" in result.line  # the command to run, from the one place that names the program
     assert prompts == [] and rig.w.calendar.creates == 0
     assert count(rig.w.store, "confirmation_tokens") == 0
@@ -148,7 +150,7 @@ def test_without_a_calendar_writer_nothing_is_asked_or_issued(rig: TapRig) -> No
     result = port.present(confirmation_request(proposed))
 
     assert result.status is ConfirmationStatus.NOT_DONE
-    assert result.line == f"Not done: {ErrorCategory.SOURCE_UNAVAILABLE.value}"
+    assert result.line == "\u274c Not done: I cannot reach the service right now"
     assert prompts == [] and count(rig.w.store, "confirmation_tokens") == 0
 
 
@@ -159,7 +161,7 @@ def test_a_late_yes_is_refused_with_its_typed_reason(rig: TapRig) -> None:
     result = port.present(confirmation_request(proposed))
 
     assert result.status is ConfirmationStatus.NOT_DONE
-    assert result.line == f"Not done: {ErrorCategory.APPROVAL_EXPIRED.value}"
+    assert result.line == "\u274c Not done: the approval ran out of time"
     assert rig.w.calendar.creates == 0
 
 

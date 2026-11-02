@@ -57,7 +57,7 @@ from tests.integration.test_run_supervisor import inline
 pytestmark = pytest.mark.anyio
 CONTROL = telegram_connection_id(BOT_ID)
 FRIDAY = "2026-10-30"
-ADDED = f"Added: Lunch \u00b7 2026-10-30 13:00{EN_DASH}14:00 (Europe/Brussels)"
+ADDED = f"\u2705 Added: Lunch \u00b7 2026-10-30 13:00{EN_DASH}14:00"
 # Reading a trusted site's search taints the turn (third-party text may have entered it), so the
 # calendar write that follows asks for a tap. Nothing needs to be stored for that.
 TAINT = Call("search", {"q": "lunch", "scope": "sites"})
@@ -220,14 +220,16 @@ async def test_a_notice_that_could_not_be_shown_is_told_to_the_owner(
         def refuse(self: Any, request: Any) -> Any:
             from pa.channel.confirmations import ConfirmationResult, ConfirmationStatus
 
-            return ConfirmationResult(ConfirmationStatus.NOT_DONE, "Not done: known_not_sent")
+            return ConfirmationResult(
+                ConfirmationStatus.NOT_DONE, "\u274c Not done: not sent — nothing changed"
+            )
 
         runtime_module.TelegramConfirmations.present = refuse  # type: ignore[method-assign]
         try:
             replies = await say_and_wait(world, "add the lunch Ana proposed", replies=2)
         finally:
             runtime_module.TelegramConfirmations.present = original  # type: ignore[method-assign]
-    assert replies[1] == "Not done: known_not_sent"
+    assert replies[1] == "\u274c Not done: not sent — nothing changed"
     await world.close()
 
 
@@ -336,7 +338,7 @@ async def test_in_the_terminal_n_declines_and_sends_nothing(prepared: Prepared) 
     world = confirm_world(prepared, Script(ASKED))
     cli, _reply, lines = await terminal_turn(world, ["n"])
     try:
-        assert lines == ["Not done: declined"]
+        assert lines == ["\u274c Not done: declined"]
         assert calendar_of(world).creates == 0 and states(world) == ["denied"]
     finally:
         await anyio.to_thread.run_sync(cli.close)
@@ -347,7 +349,7 @@ async def test_in_the_terminal_without_a_tty_nothing_is_asked(prepared: Prepared
     world = confirm_world(prepared, Script(ASKED))
     cli, _reply, lines = await terminal_turn(world, ["y"], interactive=False)
     try:
-        assert len(lines) == 1 and lines[0].startswith("Not done: needs confirmation")
+        assert len(lines) == 1 and lines[0].startswith("\u274c Not done: needs your confirmation")
         assert "`john`" in lines[0]
         assert cli.prompts == [] and calendar_of(world).creates == 0
         assert states(world) == ["awaiting_approval"]

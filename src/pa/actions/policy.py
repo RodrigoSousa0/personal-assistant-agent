@@ -91,8 +91,11 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             verifier="owner_channel.accepted",
             arguments=frozenset({"template", "text"}),
             target_required=True,
-            # Up to three inline buttons, built by code (`pa.actions.notice_buttons`).
-            optional_arguments=frozenset({"buttons"}),
+            # Up to three inline buttons, built by code (`pa.actions.notice_buttons`), and the
+            # compact `format` of the text's styled spans (`pa.channel.owner_text`, D11.8). Both
+            # are part of the payload hash, so a stored or approved notice cannot gain style or
+            # buttons later. A malformed `format` is sent as plain text, never as a failure.
+            optional_arguments=frozenset({"buttons", "format"}),
         ),
         CapabilityId.CALENDAR_MOVE_EVENT: CapabilitySpec(
             capability=CapabilityId.CALENDAR_MOVE_EVENT,

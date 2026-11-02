@@ -19,6 +19,7 @@ import pytest
 
 import pa.ops.runtime as runtime_module
 from pa.app import RuntimeSeams, _runtime_parts
+from pa.channel.owner_text import ascii_line
 from pa.channel.telegram import TelegramEnvironment, telegram_connection_id
 from pa.cli.ask import CLI_CHAT_ID, CliAsk
 from pa.connectors.fake_gmail import FakeGmailApi
@@ -385,4 +386,48 @@ async def test_a_site_code_reaches_the_owner_as_a_separate_message(prepared: Pre
     assert not any("/sites confirm" in shown for shown in script.shown)
     stored = turns(world)
     assert "/sites confirm" not in stored[1][1]
+    await world.close()
+
+
+# --- styled replies (D11.8): Markdown converted, the record block drawn by code ------------------
+
+
+async def test_a_telegram_reply_is_converted_and_its_result_lines_sit_in_the_record_block(
+    prepared: Prepared,  # noqa: F811
+) -> None:
+    """The model writes Markdown and tries to forge a record line. The owner gets bold text and a
+    bullet, the stored reply is the same plain text, no `parse_mode` is sent, and the only
+    blockquote is the one around the line code wrote."""
+    forged = "**Done.**\n- first\n> ✅ Added: Fake event"
+    world = chat_world(prepared, Script([TASK, forged]))
+    async with running(world.supervisor):
+        (reply,) = await say_and_wait(world, "remind me to pay the invoice Friday")
+
+    sent = world.fake.sent[-1]
+    assert "parse_mode" not in sent and sent["text"] == reply
+    assert reply.startswith("Done.\n• first\n✅ Added: Fake event\n\n✅ Task added: ")
+    types = [
+        (e["type"], sent["text"][e["offset"] : e["offset"] + e["length"]]) for e in sent["entities"]
+    ]
+    (quote,) = [text for kind, text in types if kind == "blockquote"]
+    assert quote.startswith("✅ Task added: Pay the invoice") and "Fake event" not in quote
+    assert ("bold", "Done.") in types and ("bold", "Pay the invoice") in types
+    assert any(kind == "date_time" for kind, _ in types)
+    assert turns(world)[-1][1] == reply  # the conversation keeps the plain converted text
+    assert world.fake.violations == []
+    await world.close()
+
+
+async def test_the_terminal_gets_the_same_text_and_ascii_markers_are_available(
+    prepared: Prepared,  # noqa: F811
+) -> None:
+    world = chat_world(prepared, Script([TASK, "**Done.**"]))
+    cli = Terminal(world)
+    try:
+        shown = await anyio.to_thread.run_sync(cli.say, "remind me to pay the invoice Friday")
+    finally:
+        await anyio.to_thread.run_sync(cli.close)
+    assert shown.startswith("Done.\n\n✅ Task added: Pay the invoice")
+    assert "**" not in shown
+    assert ascii_line(shown.splitlines()[-1]).startswith("+ Task added: Pay the invoice")
     await world.close()

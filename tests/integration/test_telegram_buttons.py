@@ -108,7 +108,7 @@ def test_a_reminder_carries_done_later_and_why_with_short_opaque_tokens(rig: Tap
         tokens[k] for k in (KIND.DONE, KIND.LATER, KIND.WHY)
     ]
     assert all(len(b["callback_data"].encode()) <= 64 for b in row)
-    assert [b["text"] for b in row] == ["✓", "⏰", "?"]  # symbols, no words
+    assert [b["text"] for b in row] == ["\u2705", "\u23f0", "\u2139\ufe0f"]  # symbols, no words
     # No token carries the task, a hash or a nonce.
     assert all(rig.w.obligation_id not in t and "sha256" not in t for t in tokens.values())
 
@@ -343,7 +343,7 @@ def test_a_confirmation_is_shown_as_confirm_and_cancel_and_nothing_happens_befor
     result = rig.confirmations().present(confirmation_request(proposed))
 
     assert result.status is ConfirmationStatus.ASKED
-    assert result.line == f"Needs confirmation: {proposed.proposal.preview}"
+    assert result.line == f"\U0001f449 Needs confirmation: {proposed.proposal.preview}"
     assert rig.fake.sent[0]["text"] == proposed.proposal.preview
     tokens = rig.buttons_on()
     assert set(tokens) == {KIND.CONFIRM, KIND.CANCEL}
@@ -373,10 +373,7 @@ def test_confirm_dispatches_the_change_once_and_reports_the_code_line(rig: TapRi
 
     assert calendar_creates(rig) == 1
     assert action_state(rig.w.store, proposed.proposal.action_id) == "confirmed"
-    assert (
-        rig.fake.sent[-1]["text"]
-        == "Added: Dentist \u00b7 2026-10-30 15:00\u201316:00 (Europe/Brussels)"
-    )
+    assert rig.fake.sent[-1]["text"] == "\u2705 Added: Dentist \u00b7 2026-10-30 15:00\u201316:00"
     # The callback is answered first ("working"), once; the result follows as a message.
     assert answers(rig) == [WORKING] and rig.fake.keyboards == [removed_keyboard()]
 

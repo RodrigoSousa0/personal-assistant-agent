@@ -720,6 +720,8 @@ class _Composed:
     # A message for the owner alone (a one-use code), sent after the reply with `private_template`.
     private_text: str | None = None
     private_template: str | None = None
+    # The compact span list of `text` when it is sent as it is (`owner_text.encode_format`).
+    format: str | None = None
 
 
 class Supervisor:
@@ -786,7 +788,7 @@ class Supervisor:
         self._ask_wake = anyio.Event()
         self._facts_wake = anyio.Event()
         self._facts_state = PassState()
-        self._undelivered: dict[str, tuple[str, int, datetime, str | None]] = {}
+        self._undelivered: dict[str, tuple[str, int, datetime, str | None, str | None]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
         # take turns. Public so any model step takes the same `Supervisor.model_lock`.
@@ -1878,7 +1880,12 @@ class Supervisor:
             await blocking(lambda: deps.log.erase_reply(self._ask_ctx, turn))
             return
         await self._deliver(
-            channel, turn.provider_message_id or "", final.send_text or final.text, final.template
+            channel,
+            turn.provider_message_id or "",
+            final.send_text or final.text,
+            final.template,
+            # Style belongs to the stored text; a pointer sent in its place has none.
+            None if final.send_text else final.format,
         )
         if final.private_text:
             # Its own message with its own key: the code is never in the reply, the log or the
@@ -1923,6 +1930,7 @@ class Supervisor:
         message_id: str,
         text: str,
         template: str | None = None,
+        format: str | None = None,
     ) -> None:
         outcome = await self._parts.blocking(
             lambda: deliver_owner_answer(
@@ -1933,13 +1941,14 @@ class Supervisor:
                 provider_message_id=message_id,
                 text=text,
                 template=template or ANSWER_TEMPLATE,
+                format=format,
             )
         )
         if outcome is DispatchOutcome.KNOWN_NOT_SENT:
             # Provably not sent (the gateway retries these): keep the stored text, try again on
             # the next passes. An unknown outcome is never sent again.
             due = self._clock.now() + ASK_RETRY_DELAY
-            self._undelivered.setdefault(message_id, (text, 0, due, template))
+            self._undelivered.setdefault(message_id, (text, 0, due, template, format))
             self.health.fail("ask_delivery", "an answer was not delivered")
         elif outcome is DispatchOutcome.UNKNOWN:
             self.health.fail("ask_delivery", "an answer's delivery is unknown")
@@ -1954,7 +1963,7 @@ class Supervisor:
 
     async def _retry_undelivered(self, channel: OwnerChannelPort) -> None:
         now = self._clock.now()
-        for message_id, (text, tries, due, template) in list(self._undelivered.items()):
+        for message_id, (text, tries, due, template, format) in list(self._undelivered.items()):
             if due > now:
                 continue  # an outage is given time; not three tries in a row
             if tries + 1 >= ASK_DELIVERY_TRIES:
@@ -1965,8 +1974,9 @@ class Supervisor:
                 tries + 1,
                 now + ASK_RETRY_DELAY * (tries + 2),
                 template,
+                format,
             )
-            await self._deliver(channel, message_id, text, template)
+            await self._deliver(channel, message_id, text, template, format)
 
     async def _keep_typing(self, typing: TypingPort) -> None:
         while True:
@@ -2002,6 +2012,7 @@ class Supervisor:
             result.confirmations,
             result.private_text,
             result.template,
+            result.format,
         )
 
     def _chat_agent_for(self, deps: AskDeps, parts: ChatParts) -> ChatAgent:

@@ -156,7 +156,7 @@ def test_tool_markup_is_recognised_and_stripped_from_an_answer() -> None:
 
 
 def test_the_result_lines_are_kept_whole_and_the_text_gives_way() -> None:
-    lines = ["Added: Dentist · 2026-10-30 15:00-16:00 (Europe/Brussels)"]
+    lines = ["\u2705 Added: Dentist · 2026-10-30 15:00-16:00"]
     text = compose_text("word " * 2000, lines, "(none)")
     assert len(text) <= 4096 and text.endswith(lines[0]) and "…" in text
     assert compose_text("", lines, "(none)") == lines[0]

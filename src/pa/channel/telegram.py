@@ -20,8 +20,9 @@ Verified against core.telegram.org/bots/api and context7 on 27 October 2026 (see
   takes `chat_id`, `message_id` and a `reply_markup` (an `InlineKeyboardMarkup`), and an empty
   `inline_keyboard` removes the keyboard.
 - `sendMessage` takes `chat_id`, `text` (1 to 4096 characters after entity parsing),
-  `parse_mode` (never sent here), `entities` (offsets and lengths in UTF-16 code units; only one
-  `code` span, over the approval line), `link_preview_options` (`is_disabled`) and
+  `parse_mode` (never sent here), `entities` (offsets and lengths in UTF-16 code units; a closed
+  list of `bold`, `italic`, `code`, `date_time` with `unix_time` and `date_time_format`, and
+  `blockquote`), `link_preview_options` (`is_disabled`) and
   `reply_markup`; it returns the sent `Message`.
 - `setMyCommands` takes `commands` (name of 1 to 32 lowercase letters, digits or underscores; a
   description of 1 to 256 characters) and a `scope`; the menu here is the fixed `OWNER_MENU`,
@@ -50,8 +51,9 @@ Rules this module keeps:
   integration-owner decision): the "typing..." bubble while John AI
   answers a question. `setMyCommands` (D11.3a, integration-owner decision) is called by code
   with the fixed `OWNER_MENU` and nothing a person or a model wrote, at most once per start.
-  `sendMessage` may carry `entities` of type `code` over the code-authored approval line, never
-  `parse_mode`.
+  `sendMessage` may carry `entities` of five types, all computed by code from code-known offsets
+  (the approval line, and the `format` argument of a notice: `pa.channel.owner_text`), never
+  `parse_mode`, and never a link, mention, custom emoji, pre or spoiler.
 - The token lives in the keyring and nowhere else. The pairing binding (user, chat and bot IDs)
   is a keyring entry too.
 - An update from anything but the paired user in the paired private chat is dropped before its
@@ -123,6 +125,7 @@ from pa.channel.owner_router import (
     SeenMessageStore,
     StoredSentMessages,
 )
+from pa.channel.owner_text import decode_format, format_for, validate_entities
 from pa.channel.pairing_requests import (
     CODE_ALPHABET,
     GROUP_REPLY,
@@ -173,14 +176,16 @@ ALLOWED_METHODS = frozenset(
 )
 ALLOWED_UPDATES = ("message", "edited_message", "callback_query")
 # What a button shows. Fixed symbols, no words: the owner's language is not the code's to guess.
+# One distinct symbol per meaning (D11.8 B.7): the same tick no longer means done, accept and
+# confirm at once.
 BUTTON_LABELS: dict[ButtonKind, str] = {
-    ButtonKind.DONE: "\u2713",
-    ButtonKind.LATER: "\u23f0",
-    ButtonKind.WHY: "?",
-    ButtonKind.CONFIRM: "\u2713",
-    ButtonKind.CANCEL: "\u2717",
-    ButtonKind.ACCEPT: "\u2713",
-    ButtonKind.DISMISS: "\u2717",
+    ButtonKind.DONE: "\u2705",  # white heavy check mark
+    ButtonKind.LATER: "\u23f0",  # alarm clock
+    ButtonKind.WHY: "\u2139\ufe0f",  # information source
+    ButtonKind.CONFIRM: "\u2705",
+    ButtonKind.CANCEL: "\u2716\ufe0f",  # heavy multiplication x
+    ButtonKind.ACCEPT: "\U0001f44d",  # thumbs up
+    ButtonKind.DISMISS: "\U0001f5d1\ufe0f",  # wastebasket
 }
 MAX_CALLBACK_DATA_BYTES = 64  # Bot API limit for `callback_data`
 MAX_CALLBACK_ID_CHARS = 64
@@ -224,7 +229,6 @@ OFFSET_MAX_AGE = timedelta(hours=24)
 OFFSET_FUTURE_SKEW_S = 300
 COOLDOWN_CAP_S = 300  # the longest flood wait honoured, whatever `retry_after` says
 COOLDOWN_DEFAULT_S = 5  # when a 429 names no wait
-MAX_CODE_ENTITIES = 1  # the approval line is the only thing ever marked
 BLOCKED_NOTE = "John AI's bot is blocked in Telegram; unblock it there, then send any message"
 HOLD_COOLING = "Telegram asked John AI to slow down; nothing is sent until the wait is over"
 HOLD_BLOCKED = "the owner chat blocked the bot; nothing is sent until the owner writes again"
@@ -414,28 +418,35 @@ def approval_entities(text: str) -> list[dict[str, object]] | None:
 def _checked_entities(
     text: str, entities: Sequence[Mapping[str, object]]
 ) -> list[dict[str, object]]:
-    """Refuse anything but the one plain `code` span inside the text (no links, no mentions, no
-    other style). Raised before a request exists."""
-    units = _utf16_units(text)
-    checked: list[dict[str, object]] = []
-    for entity in entities:
-        offset, length = entity.get("offset"), entity.get("length")
-        if (
-            set(entity) != {"type", "offset", "length"}
-            or entity.get("type") != "code"
-            or not _is_int(offset)
-            or not _is_int(length)
-            or offset < 0
-            or length < 1
-            or offset + length > units
-        ):
-            break
-        checked.append({"type": "code", "offset": offset, "length": length})
-    if not checked or len(checked) != len(entities) or len(checked) > MAX_CODE_ENTITIES:
+    """Refuse anything outside the closed entity list of `owner_text` (bold, italic, code,
+    date_time, blockquote): no link, mention, custom emoji, pre or spoiler, no overlap that does
+    not nest, nothing outside the text, at most 64. Raised before a request exists."""
+    checked = [dict(entity) for entity in entities]
+    try:
+        validate_entities(checked, _utf16_units(text))
+    except ValueError:
         raise TelegramApiError(
-            ErrorCategory.INVALID_INPUT, "entities must be one code span inside the text"
-        )
+            ErrorCategory.INVALID_INPUT, "entities must be from the closed list, inside the text"
+        ) from None
     return checked
+
+
+def _format_entities(
+    original: str, outgoing: str, format_text: object
+) -> list[dict[str, object]] | None:
+    """The entities of a notice's `format` argument for the text actually sent, or None.
+
+    A style error is never a send failure: a malformed or stale `format` (the text was cut or
+    replaced after the spans were made) sends the content as plain text. Content first."""
+    if not isinstance(format_text, str):
+        return None
+    fitted = format_for(original, outgoing, format_text)
+    if fitted is None:
+        return None
+    try:
+        return decode_format(fitted, _utf16_units(outgoing))
+    except ValueError:
+        return None
 
 
 def keyboard(buttons: Sequence[NoticeButton]) -> dict[str, object]:
@@ -629,9 +640,10 @@ class TelegramClient:
         buttons: Sequence[NoticeButton] = (),
     ) -> SentMessage:
         """Plain text to the paired chat, previews off. `maybe_sent` on the error says whether
-        the outcome is unknown. `entities` may mark one `code` span (see `approval_entities`);
-        there is no `parse_mode`, so nothing in `text` is ever read as markup. `buttons` are the
-        code-built buttons of a notice (`keyboard`): fixed symbols over opaque tokens."""
+        the outcome is unknown. `entities` come from the closed list of `owner_text`
+        (see `_checked_entities`); there is no `parse_mode`, so nothing in `text` is ever read as
+        markup. `buttons` are the code-built buttons of a notice (`keyboard`): fixed symbols over
+        opaque tokens."""
         if self._owner_chat_id is None or chat_id != self._owner_chat_id:
             raise TelegramApiError(
                 ErrorCategory.PERMISSION_DENIED, "only the paired chat can be addressed"
@@ -1636,7 +1648,7 @@ class TelegramOwnerChannel:
         entities = (
             approval_entities(outgoing)
             if payload.arguments.get("template") == APPROVAL_TEMPLATE
-            else None
+            else _format_entities(text, outgoing, payload.arguments.get("format"))
         )
         try:
             buttons = buttons_of(payload)

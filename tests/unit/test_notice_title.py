@@ -63,14 +63,17 @@ def test_accept_and_dismiss_are_buttons_with_symbols_and_survive_the_argument_ro
     ]
     assert parse_buttons(encode_buttons(buttons)) == tuple(buttons)
     assert {kind: BUTTON_LABELS[kind] for kind in ButtonKind} == {
-        ButtonKind.DONE: "✓",
-        ButtonKind.LATER: "⏰",
-        ButtonKind.WHY: "?",
-        ButtonKind.CONFIRM: "✓",
-        ButtonKind.CANCEL: "✗",
-        ButtonKind.ACCEPT: "✓",
-        ButtonKind.DISMISS: "✗",
+        ButtonKind.DONE: "\u2705",
+        ButtonKind.LATER: "\u23f0",
+        ButtonKind.WHY: "\u2139\ufe0f",
+        ButtonKind.CONFIRM: "\u2705",
+        ButtonKind.CANCEL: "\u2716\ufe0f",
+        ButtonKind.ACCEPT: "\U0001f44d",
+        ButtonKind.DISMISS: "\U0001f5d1\ufe0f",
     }
+    # Six symbols for seven kinds: done and confirm share one on purpose (both finish
+    # something); accept, dismiss, cancel, why and later never share one.
+    assert len({BUTTON_LABELS[k] for k in ButtonKind}) == 6
 
 
 def test_an_outcome_can_leave_the_keyboard_as_it_is() -> None:

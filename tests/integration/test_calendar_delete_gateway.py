@@ -112,13 +112,8 @@ def test_the_payload_takes_etag_title_and_start_from_the_live_event(w: World) ->
         "title": "Dentist",
         "start": "2026-10-30T14:00:00.000000Z",
     }
-    assert (
-        render_delete_preview(prep.payload)
-        == "Delete: Dentist · 2026-10-30 15:00 (Europe/Brussels)"
-    )
-    assert render_delete_receipt(prep.payload) == (
-        "Deleted: Dentist · 2026-10-30 15:00 (Europe/Brussels)"
-    )
+    assert render_delete_preview(prep.payload) == "Delete: Dentist · 2026-10-30 15:00"
+    assert render_delete_receipt(prep.payload) == ("Deleted: Dentist · 2026-10-30 15:00")
 
 
 def test_an_event_with_guests_is_a_confirm_token_delete(w: World) -> None:
@@ -206,7 +201,7 @@ def test_an_untainted_owner_chat_delete_is_direct_confirmed_and_receipted(w: Wor
     proposed = propose_delete(w, prep)
     assert proposed.state is ActionState.READY
     assert proposed.proposal.approval_mode is ApprovalMode.DIRECT
-    assert proposed.proposal.preview == "Delete: Dentist · 2026-10-30 15:00 (Europe/Brussels)"
+    assert proposed.proposal.preview == "Delete: Dentist · 2026-10-30 15:00"
     action_id = proposed.proposal.action_id
     result = w.outbox.dispatch(CHAT, action_id, w.calendar, w.clock.now())
     assert result.outcome is DispatchOutcome.CONFIRMED

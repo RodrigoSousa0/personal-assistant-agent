@@ -10,8 +10,10 @@ import pytest
 from pa.actions.calendar_events import calendar_create_payload, calendar_delete_payload
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.channel.notifications import notify_owner_payload
+from pa.channel.owner_text import Mark, ascii_line
 from pa.channel.result_lines import (
     EN_DASH,
+    TASK_CHANGED_LINE,
     UNKNOWN_LINE,
     effect_line,
     event_span,
@@ -36,29 +38,33 @@ def create(start: datetime, end: datetime, title: str = "Dentist") -> ActionPayl
 def test_a_confirmed_create_is_added_with_a_compact_local_window() -> None:
     line = effect_line(create(FRIDAY, FRIDAY + timedelta(hours=1)), DispatchOutcome.CONFIRMED)
 
-    assert line == f"Added: Dentist {DOT} 2026-10-30 15:00{EN_DASH}16:00 (Europe/Brussels)"
+    # No zone: every owner time is Brussels. The title is bold and the date is a date entity.
+    assert line == f"\u2705 Added: Dentist {DOT} 2026-10-30 15:00{EN_DASH}16:00"
+    marks = {(span.mark, line[span.start : span.end]) for span in line.spans}
+    assert marks == {(Mark.STRONG, "Dentist"), (Mark.DATE, "2026-10-30")}
 
 
 def test_summer_and_winter_time_are_both_shown_in_brussels_wall_time() -> None:
     summer = datetime(2026, 7, 1, 7, 0, tzinfo=UTC)  # 09:00 CEST
-    assert event_span(summer, summer + timedelta(hours=2)) == (
-        f"2026-07-01 09:00{EN_DASH}11:00 (Europe/Brussels)"
-    )
+    assert event_span(summer, summer + timedelta(hours=2)) == f"2026-07-01 09:00{EN_DASH}11:00"
 
 
 def test_a_window_over_midnight_is_written_in_full_for_both_ends() -> None:
     start = datetime(2026, 10, 30, 22, 30, tzinfo=UTC)  # 23:30 CET
     span = event_span(start, start + timedelta(hours=2))
-    assert span == (
-        f"2026-10-30 23:30 (Europe/Brussels) {EN_DASH} 2026-10-31 01:30 (Europe/Brussels)"
-    )
+    assert span == f"2026-10-30 23:30 {EN_DASH} 2026-10-31 01:30"
 
 
 def test_the_hour_that_happens_twice_names_its_zone_on_both_ends() -> None:
     # 25 Oct 2026: 02:30 occurs as CEST (00:30Z) and again as CET (01:30Z).
     start = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
     assert event_span(start, start + timedelta(hours=1)) == (
-        f"2026-10-25 02:30 CEST (Europe/Brussels) {EN_DASH} 2026-10-25 02:30 CET (Europe/Brussels)"
+        f"2026-10-25 02:30 CEST {EN_DASH} 2026-10-25 02:30 CET"
+    )
+    # A window that ends in the repeated hour gets the abbreviation on that end only.
+    before = datetime(2026, 10, 24, 23, 30, tzinfo=UTC)  # 01:30 CEST
+    assert event_span(before, before + timedelta(hours=1)) == (
+        f"2026-10-25 01:30 {EN_DASH} 2026-10-25 02:30 CEST"
     )
 
 
@@ -72,7 +78,7 @@ def test_a_confirmed_delete_uses_the_receipt_line_of_the_payload() -> None:
         start=FRIDAY,
     )
     assert effect_line(payload, DispatchOutcome.CONFIRMED) == (
-        f"Deleted: Dentist {DOT} 2026-10-30 15:00 (Europe/Brussels)"
+        f"\u2705 Deleted: Dentist {DOT} 2026-10-30 15:00"
     )
 
 
@@ -94,7 +100,7 @@ def test_a_confirmed_move_names_the_new_window_and_no_title() -> None:
         policy_revision=POLICY_REVISION,
     )
     assert effect_line(payload, DispatchOutcome.CONFIRMED) == (
-        f"Moved: 2026-12-26 19:00{EN_DASH}21:00 (Europe/Brussels)"
+        f"\u2705 Moved: 2026-12-26 19:00{EN_DASH}21:00"
     )
 
 
@@ -102,7 +108,10 @@ def test_a_confirmed_move_names_the_new_window_and_no_title() -> None:
     ("outcome", "line"),
     [
         (DispatchOutcome.UNKNOWN, UNKNOWN_LINE),
-        (DispatchOutcome.KNOWN_NOT_SENT, "Not done: known_not_sent"),
+        (
+            DispatchOutcome.KNOWN_NOT_SENT,
+            "\u274c Not done: not sent \u2014 nothing changed",
+        ),
     ],
 )
 def test_an_effect_that_is_not_confirmed_never_says_it_happened(
@@ -111,7 +120,20 @@ def test_an_effect_that_is_not_confirmed_never_says_it_happened(
     text = effect_line(create(FRIDAY, FRIDAY + timedelta(hours=1)), outcome)
 
     assert text == line and "Added" not in text
-    assert UNKNOWN_LINE == "Unknown: check Google Calendar · not retried"
+    assert UNKNOWN_LINE == "\u26a0\ufe0f Unknown: check Google Calendar \u00b7 not retried"
+
+
+def test_the_words_follow_the_transport_language_and_the_marker_and_date_do_not() -> None:
+    payload = create(FRIDAY, FRIDAY + timedelta(hours=1))
+    portuguese = effect_line(payload, DispatchOutcome.CONFIRMED, "pt-PT")
+    english = effect_line(payload, DispatchOutcome.CONFIRMED, "en")
+    other = effect_line(payload, DispatchOutcome.CONFIRMED, "ja")  # not in the catalogue
+
+    assert portuguese == f"\u2705 Adicionado: Dentist {DOT} 2026-10-30 15:00{EN_DASH}16:00"
+    assert other == english  # English when the language is unknown
+    assert not_done("rate_limited", "pt") == (
+        "\u274c N\u00e3o feito: demasiadas altera\u00e7\u00f5es numa s\u00f3 mensagem"
+    )
 
 
 def test_a_payload_that_is_no_calendar_effect_has_no_line() -> None:
@@ -121,6 +143,21 @@ def test_a_payload_that_is_no_calendar_effect_has_no_line() -> None:
     assert caught.value.category is ErrorCategory.INVALID_INPUT
 
 
-def test_not_done_lines_carry_a_typed_reason_only() -> None:
-    assert not_done("needs confirmation") == "Not done: needs confirmation"
-    assert refusal_line(ErrorCategory.RATE_LIMITED) == "Not done: rate_limited"
+def test_not_done_lines_show_a_phrase_and_never_the_typed_category() -> None:
+    assert not_done("needs_confirmation") == "\u274c Not done: needs your confirmation"
+    assert refusal_line(ErrorCategory.RATE_LIMITED) == (
+        "\u274c Not done: too many changes in one message"
+    )
+    assert TASK_CHANGED_LINE == "\u274c Not done: the task changed \u2014 /tasks"
+    for category in ErrorCategory:
+        line = refusal_line(category)
+        assert category.value not in line, category  # the typed value stays in the logs
+        assert refusal_line(category, "pt") != line
+    # A key the catalogue does not know gets a generic phrase, never the key itself.
+    assert "made_up_reason" not in not_done("made_up_reason")
+
+
+def test_the_terminal_swaps_the_marker_emoji_for_ascii_and_touches_nothing_else() -> None:
+    assert ascii_line(not_done("rate_limited")).startswith("x Not done")
+    assert ascii_line(UNKNOWN_LINE).startswith("! Unknown")
+    assert ascii_line("Dentist at 15:00") == "Dentist at 15:00"

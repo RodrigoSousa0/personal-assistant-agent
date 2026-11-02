@@ -126,22 +126,16 @@ def delete_payload(**changes: Any):
 
 def test_the_delete_line_is_the_same_in_every_language() -> None:
     payload = delete_payload(title="Zahnarzt · Müller")
-    assert render_delete_receipt(payload) == (
-        "Deleted: Zahnarzt · Müller · 2026-11-07 15:00 (Europe/Brussels)"
-    )
-    assert render_delete_preview(delete_payload()) == (
-        "Delete: Dentist · 2026-11-07 15:00 (Europe/Brussels)"
-    )
+    assert render_delete_receipt(payload) == "Deleted: Zahnarzt · Müller · 2026-11-07 15:00"
+    assert render_delete_preview(delete_payload()) == "Delete: Dentist · 2026-11-07 15:00"
 
 
 def test_the_repeated_hour_when_the_clocks_go_back_names_its_offset() -> None:
     first = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)  # 02:30 CEST
     second = datetime(2026, 10, 25, 1, 30, tzinfo=UTC)  # 02:30 CET, an hour later
-    assert format_event_time(first) == "2026-10-25 02:30 CEST (Europe/Brussels)"
-    assert format_event_time(second) == "2026-10-25 02:30 CET (Europe/Brussels)"
-    assert format_event_time(datetime(2026, 10, 25, 2, 30, tzinfo=UTC)) == (
-        "2026-10-25 03:30 (Europe/Brussels)"
-    )
+    assert format_event_time(first) == "2026-10-25 02:30 CEST"
+    assert format_event_time(second) == "2026-10-25 02:30 CET"
+    assert format_event_time(datetime(2026, 10, 25, 2, 30, tzinfo=UTC)) == "2026-10-25 03:30"
 
 
 def test_the_delete_start_is_truncated_to_the_minute_and_a_title_is_one_clean_line() -> None:

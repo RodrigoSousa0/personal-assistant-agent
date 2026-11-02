@@ -11,7 +11,7 @@ import logging
 import re
 import traceback
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,7 @@ from pa.channel.owner_router import (
     OwnerRouter,
     SitesRequest,
 )
+from pa.channel.owner_text import Mark, StyledBuilder
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.previews import render_approval_request
 from pa.channel.telegram import (
@@ -77,6 +78,7 @@ from pa.channel.telegram import (
     telegram_db_path,
 )
 from pa.connectors.base import InboundMessage
+from pa.core.canonical import payload_hash
 from pa.core.clock import VirtualClock
 from pa.core.ids import ActionId, ConnectionId, OwnerId
 from pa.core.models import (
@@ -1909,12 +1911,29 @@ def test_an_approve_line_forged_inside_the_preview_gets_no_entity() -> None:
     assert marked.decode("utf-16-le") == APPROVE  # only the real tail; the forged line is text
 
 
-def test_the_client_refuses_any_entity_that_is_not_a_code_span_inside_the_text() -> None:
+def test_the_client_refuses_any_entity_outside_the_closed_list_or_the_text() -> None:
     fake = FakeTelegram()
     client = client_for(fake, owner_chat_id=USER_ID)
     bad: list[list[dict[str, Any]]] = [
-        [{"type": "bold", "offset": 0, "length": 1}],
         [{"type": "text_link", "offset": 0, "length": 1, "url": "https://x.example"}],
+        [{"type": "url", "offset": 0, "length": 1}],
+        [{"type": "mention", "offset": 0, "length": 1}],
+        [{"type": "text_mention", "offset": 0, "length": 1, "user": {"id": 1}}],
+        [{"type": "custom_emoji", "offset": 0, "length": 1, "custom_emoji_id": "1"}],
+        [{"type": "pre", "offset": 0, "length": 1}],
+        [{"type": "spoiler", "offset": 0, "length": 1}],
+        [{"type": "bold", "offset": 0, "length": 1, "url": "https://x.example"}],
+        [{"type": "date_time", "offset": 0, "length": 1}],  # no time
+        [{"type": "date_time", "offset": 0, "length": 1, "unix_time": 1, "date_time_format": "r"}],
+        [  # overlap without nesting
+            {"type": "bold", "offset": 0, "length": 2},
+            {"type": "italic", "offset": 1, "length": 2},
+        ],
+        [  # a code span holds nothing
+            {"type": "code", "offset": 0, "length": 3},
+            {"type": "bold", "offset": 1, "length": 1},
+        ],
+        [{"type": "bold", "offset": 0, "length": 1}] * 65,
         [{"type": "code", "offset": 0, "length": 1, "language": "python"}],
         [{"type": "code", "offset": -1, "length": 1}],
         [{"type": "code", "offset": 0, "length": 0}],
@@ -1931,6 +1950,21 @@ def test_the_client_refuses_any_entity_that_is_not_a_code_span_inside_the_text()
     assert fake.sent[0]["entities"] == [{"type": "code", "offset": 1, "length": 2}]
     client.send_message(USER_ID, "abc")
     assert "entities" not in fake.sent[1]
+    # The closed list: bold inside a blockquote, a date with its time, italic next to bold.
+    nested = [
+        {"type": "blockquote", "offset": 0, "length": 3},
+        {"type": "bold", "offset": 0, "length": 1},
+        {
+            "type": "date_time",
+            "offset": 1,
+            "length": 2,
+            "unix_time": 1798110000,
+            "date_time_format": "wd",
+        },
+        {"type": "italic", "offset": 0, "length": 1},
+    ]
+    client.send_message(USER_ID, "abc", entities=nested)
+    assert fake.sent[2]["entities"] == nested
 
 
 @pytest.mark.parametrize(
@@ -2035,3 +2069,77 @@ def test_minimal_mode_leaves_another_template_with_a_line_break_alone() -> None:
     fake = FakeTelegram()
     channel(fake, minimal=True).execute(notice(PREPARED, template="reminder"), "p3")
     assert fake.sent[0]["text"] == PREPARED
+
+
+# --- styled notices (D11.8): the code-built `format` argument becomes entities -------------------
+
+
+def styled_notice(text: str, format_text: str | None) -> ActionPayload:
+    return notify_owner_payload(OWNER, target=str(USER_ID), text=text, format=format_text)
+
+
+def test_a_notice_format_is_sent_as_entities_and_never_as_parse_mode() -> None:
+    styled = (
+        StyledBuilder()
+        .add("\U0001f44d ")
+        .add("Dentist", Mark.STRONG)
+        .add(" ")
+        .date(date(2026, 10, 30))
+        .build()
+    )
+    fake = FakeTelegram()
+    channel(fake).execute(styled_notice(styled.text, styled.format()), "corr")
+
+    sent = fake.sent[0]
+    assert sent["text"] == styled.text and "parse_mode" not in sent
+    assert sent["entities"] == styled.telegram_entities()
+    assert sent["entities"][0] == {"type": "bold", "offset": 3, "length": 7}  # the emoji is two
+
+
+def test_the_format_is_part_of_the_payload_hash() -> None:
+    plain = styled_notice("Dentist", None)
+    bold = styled_notice("Dentist", "s:0:7")
+    other = styled_notice("Dentist", "i:0:7")
+    assert "format" not in plain.arguments
+    assert len({payload_hash(p) for p in (plain, bold, other)}) == 3
+
+
+@pytest.mark.parametrize(
+    "format_text",
+    [
+        "s:0:99",  # outside the text
+        "x:0:1",  # not a mark
+        "s:0:3;i:2:3",  # overlap that does not nest
+        "d:0:3",  # a date without its time
+        "s:0:1;" * 70,
+        "",
+    ],
+)
+def test_a_malformed_format_sends_the_content_as_plain_text(format_text: str) -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(styled_notice("Dentist", format_text), "corr")
+    assert fake.sent[0]["text"] == "Dentist"
+    assert "entities" not in fake.sent[0] and "parse_mode" not in fake.sent[0]
+
+
+def test_a_text_changed_after_the_spans_were_made_keeps_only_spans_inside_what_is_left() -> None:
+    # Minimal-reply mode replaces a title with "withheld": a span over the title must not
+    # land on the new text, and a span before it still applies.
+    text = "Obligation obl_1\nNext action: Secret title here"
+    fake = FakeTelegram()
+    payload = notify_owner_payload(
+        OWNER, target=str(USER_ID), text=text, template="owner_reply", format="s:0:10;s:31:6"
+    )
+    channel(fake, minimal=True).execute(payload, "corr")
+    assert fake.sent[0]["text"] == "Obligation obl_1\nNext action: withheld"
+    assert fake.sent[0]["entities"] == [{"type": "bold", "offset": 0, "length": 10}]
+
+
+def test_an_approval_notice_ignores_a_format_and_keeps_its_own_code_span() -> None:
+    fake = FakeTelegram()
+    payload = notify_owner_payload(
+        OWNER, target=str(USER_ID), text=REQUEST, template=APPROVAL_TEMPLATE, format="s:0:3"
+    )
+    channel(fake).execute(payload, "corr")
+    (entity,) = fake.sent[0]["entities"]
+    assert entity["type"] == "code"

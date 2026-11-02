@@ -177,7 +177,7 @@ async def test_add_dentist_friday_3pm_is_created_directly_with_its_code_line(rig
     script = Script([create, "Done, it is in your calendar."])
     result = await rig.turn(script, "Add dentist Friday 3pm", message_id="m1")
     assert rig.world.calendar.creates == 1
-    assert result.text.endswith(f"Added: Dentist · 2026-10-30 15:00{DASH}16:00 (Europe/Brussels)")
+    assert result.text.endswith(f"\u2705 Added: Dentist · 2026-10-30 15:00{DASH}16:00")
     assert result.confirmations == ()
     assert action_rows(rig) == [("calendar_create_event", "confirmed", "direct")]
 
@@ -259,7 +259,7 @@ async def test_delete_it_after_a_read_uses_the_alias_the_turn_was_given(rig: Cha
     )
     result = await rig.turn(script, "delete the dentist")
     assert rig.world.calendar.deletes == 1
-    assert result.text.endswith("Deleted: Dentist · 2026-10-30 15:00 (Europe/Brussels)")
+    assert result.text.endswith("\u2705 Deleted: Dentist · 2026-10-30 15:00")
 
 
 @pytest.mark.parametrize("bad", ["E9", "e1", "E 1", "E1 ", "event:evt_dentist", "T1", ""])
@@ -272,7 +272,9 @@ async def test_a_ref_that_was_not_supplied_is_refused_and_nothing_is_deleted(
     script = Script([Call("calendar_delete", {"event": bad}), "ok"])
     result = await rig.turn(script, "delete it")
     assert "error: invalid_input" in script.shown[1]
-    assert rig.world.calendar.deletes == 0 and result.text.endswith("Not done: invalid_input")
+    assert rig.world.calendar.deletes == 0 and result.text.endswith(
+        "\u274c Not done: that was not valid"
+    )
 
 
 async def test_an_event_with_guests_asks_before_it_is_deleted(rig: ChatRig) -> None:
@@ -291,9 +293,7 @@ async def test_an_event_with_guests_asks_before_it_is_deleted(rig: ChatRig) -> N
     assert rig.world.calendar.deletes == 0
     assert "needs_confirmation" in script.shown[1]
     shown = [rig.env.actions.get(owner_ctx(), c.action_id) for c in result.confirmations]
-    assert [a.preview if a else None for a in shown] == [
-        "Delete: Team party · 2026-10-30 18:00 (Europe/Brussels)"
-    ]
+    assert [a.preview if a else None for a in shown] == ["Delete: Team party · 2026-10-30 18:00"]
     assert action_rows(rig)[0][1:] == ("awaiting_approval", "confirm_token")
 
 
@@ -339,7 +339,7 @@ async def test_a_fourth_write_in_one_turn_is_rate_limited(rig: ChatRig) -> None:
     script = Script([*steps, "that is all I could do"])
     result = await rig.turn(script, "add four events")
     assert rig.world.calendar.creates == 3
-    assert result.text.splitlines()[-1] == "Not done: rate_limited"
+    assert result.text.splitlines()[-1] == "\u274c Not done: too many changes in one message"
     assert "error: rate_limited" in script.shown[4]
 
 
@@ -357,7 +357,7 @@ async def test_the_twenty_first_write_in_a_day_is_rate_limited(rig: ChatRig) -> 
     )
     result = await rig.turn(last, "one more", message_id="m_last")
     assert rig.world.calendar.creates == 20
-    assert result.text.splitlines()[-1] == "Not done: rate_limited"
+    assert result.text.splitlines()[-1] == "\u274c Not done: too many changes in one message"
 
 
 # --- DST ----------------------------------------------------------------------------------------
@@ -370,7 +370,7 @@ async def test_the_hour_that_happens_twice_asks_and_writes_nothing(rig: ChatRig)
     result = await rig.turn(script, "add a call at 02:30")
     assert "error: ambiguous" in script.shown[1]
     assert rig.world.calendar.creates == 0 and action_rows(rig) == []
-    assert result.text.endswith("Not done: ambiguous")
+    assert result.text.endswith("\u274c Not done: more than one thing matches")
 
 
 async def test_the_hour_that_does_not_exist_is_refused(rig: ChatRig) -> None:
@@ -434,7 +434,7 @@ async def test_a_turn_that_read_third_party_text_cannot_write_memory(rig: ChatRi
     )
     result = await rig.turn(script, "what do the quarterly notes say?", message_event=source)
     assert rig.notes.list(owner_ctx()) == ()
-    assert result.text.endswith("Not done: permission_denied")
+    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
 
 
 async def test_forgetting_the_source_erases_a_note_derived_from_it(rig: ChatRig) -> None:
@@ -495,7 +495,10 @@ async def test_a_note_longer_than_a_statement_is_refused(rig: ChatRig) -> None:
     source = message_event(rig, "owner_pref")
     save = Call("memory", {"action": "save", "text": "x" * 400})
     result = await rig.turn(Script([save, "ok"]), "remember", message_event=source)
-    assert result.text.endswith("Not done: invalid_input") and rig.notes.list(owner_ctx()) == ()
+    assert (
+        result.text.endswith("\u274c Not done: that was not valid")
+        and rig.notes.list(owner_ctx()) == ()
+    )
 
 
 # --- 7. skills ----------------------------------------------------------------------------------
@@ -515,7 +518,7 @@ async def test_a_skill_that_declares_a_capability_is_refused(rig: ChatRig) -> No
     )
     result = await rig.turn(Script([sneaky, "ok"]), "make a skill", message_event=source)
     assert rig.skills.chat_skills(owner_ctx()) == ()
-    assert result.text.endswith("Not done: permission_denied")
+    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
 
 
 async def test_a_valid_chat_skill_is_listed_next_turn_and_viewing_it_adds_no_tool(
@@ -688,7 +691,7 @@ async def test_the_usage_limit_is_budget_exhausted(rig: ChatRig) -> None:
     assert result.outcome is ChatOutcome.BUDGET_EXHAUSTED
     assert script.calls <= 8
     assert result.text.startswith("That took too long")
-    assert "Added: Loop" in result.text  # the first create happened; the line survives
+    assert "\u2705 Added: Loop" in result.text  # the first create happened; the line survives
 
 
 async def test_after_a_model_failure_following_a_call_there_is_no_second_call(rig: ChatRig) -> None:
@@ -781,7 +784,7 @@ async def test_reply_and_code_lines_stay_within_4096_characters(rig: ChatRig) ->
     create = Call("calendar_create", {"title": "Dentist", "start": f"{FRIDAY}T15:00"})
     result = await rig.turn(Script([create, "word " * 3000]), "add it")
     assert len(result.text) <= 4096
-    assert result.text.endswith(f"Added: Dentist · 2026-10-30 15:00{DASH}16:00 (Europe/Brussels)")
+    assert result.text.endswith(f"\u2705 Added: Dentist · 2026-10-30 15:00{DASH}16:00")
 
 
 @pytest.mark.parametrize(

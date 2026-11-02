@@ -59,6 +59,8 @@ from pa.agents.role_tools import ChargedChatModel, ChatBudget
 from pa.agents.roles import CHAT
 from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.fallback_text import FALLBACK, fallback
+from pa.channel.owner_text import Styled, compose_blocks, markdown_to_styled
+from pa.channel.result_lines import not_done
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.ids import EventId
 from pa.core.models import EpisodeBudget, TrustedContext
@@ -165,6 +167,9 @@ class ChatResult:
     private_text: str | None = None
     template: str | None = None
     state: TurnState | None = field(default=None, repr=False)
+    # The compact span list of `text` (`owner_text.encode_format`) for the notice that carries it;
+    # None when nothing is styled. Not used with `send_text`, which is a different text.
+    format: str | None = None
 
 
 MAX_LANGUAGE_CHARS = 8
@@ -200,19 +205,36 @@ def render_lines(effects: list[str]) -> str:
     return "\n".join(effects)
 
 
-def compose_text(model_text: str, effects: list[str], empty: str) -> str:
-    """The model's text, then the result lines, within the 4,096-character limit. The lines are
-    the record, so they are kept whole and the model's text is shortened to make room."""
+def _clip_styled(styled: Styled, room: int) -> Styled:
+    """`styled` within `room` characters, cut with an ellipsis; a span the cut crosses is dropped
+    (half a bold word is worse than none)."""
+    if len(styled.text) <= room:
+        return styled
+    kept = styled.text[: max(0, room - 1)].rstrip()
+    spans = tuple(span for span in styled.spans if span.end <= len(kept))
+    return Styled(kept + "\u2026", spans)
+
+
+def compose_styled(model_text: str, effects: list[str], empty: str) -> Styled:
+    """The model's text styled from its Markdown, then the result lines inside the record block,
+    within the 4,096-character limit. The lines are the record, so they are kept whole and the
+    model's text is shortened to make room."""
     lines = render_lines(effects)
     text = model_text.strip()
     if not lines:
-        return text[:MAX_REPLY_CHARS] if text else empty
+        return _clip_styled(markdown_to_styled(text), MAX_REPLY_CHARS) if text else Styled(empty)
     room = MAX_REPLY_CHARS - len(lines) - 2
     if room <= 0:
-        return lines[:MAX_REPLY_CHARS]
-    if len(text) > room:
-        text = text[: max(0, room - 1)].rstrip() + "…"
-    return f"{text}\n\n{lines}" if text else lines
+        return Styled(lines[:MAX_REPLY_CHARS])
+    return compose_blocks(_clip_styled(markdown_to_styled(text), room), effects)
+
+
+def compose_text(
+    model_text: str, effects: list[str], empty: str, *, ascii_markers: bool = False
+) -> str:
+    """The same reply as plain text: the conversation log, the terminal and the model's context
+    keep this. `ascii_markers` is for a terminal that cannot draw the marker emoji."""
+    return compose_styled(model_text, effects, empty).plain(ascii_markers=ascii_markers)
 
 
 # --- the agent ----------------------------------------------------------------------------------
@@ -326,7 +348,9 @@ class ChatAgent:
         could not be built); after a model call every failure is a result, so a turn that already
         spent the model or changed something is never asked a second time."""
         env = self._env
-        state = TurnState(turn_id=turn_id, message_id=message_id, sent_at=sent_at)
+        state = TurnState(
+            turn_id=turn_id, message_id=message_id, sent_at=sent_at, language=language
+        )
         chat_budget = budget if budget is not None else ChatBudget(episode)
         pack = await env.blocking(
             lambda: env.context.build(
@@ -389,7 +413,7 @@ class ChatAgent:
         except UnexpectedModelBehavior:
             outcome = ChatOutcome.UNRELIABLE
             if not state.effects:
-                state.add_effect(f"Not done: {ErrorCategory.INVALID_INPUT.value}")
+                state.add_effect(not_done(ErrorCategory.INVALID_INPUT.value, language))
         except Exception as exc:  # a bug or a store fault
             if chat_budget.sent == 0:
                 raise  # nothing was asked of the model: the caller may retry
@@ -397,7 +421,8 @@ class ChatAgent:
             outcome = ChatOutcome.UNRELIABLE
         spent = max(0, round((self._clock.monotonic() - tick) * 1000))
         calls = chat_budget.episode.calls_used
-        text = self._text(outcome, model_text, state, language)
+        styled = self._styled(outcome, model_text, state, language)
+        text = styled.plain()
         final = chat_budget.episode
         plan: dict[str, object] = {
             "outcome": outcome.value,
@@ -429,18 +454,21 @@ class ChatAgent:
             private_text=private_text,
             template=state.private_template if private_text else None,
             state=state,
+            format=styled.format(),
         )
 
     @staticmethod
-    def _text(outcome: ChatOutcome, model_text: str, state: TurnState, language: str | None) -> str:
+    def _styled(
+        outcome: ChatOutcome, model_text: str, state: TurnState, language: str | None
+    ) -> Styled:
         if outcome is ChatOutcome.ANSWERED:
-            return compose_text(model_text, state.effects, fallback("empty", language))
+            return compose_styled(model_text, state.effects, fallback("empty", language))
         key = {
             ChatOutcome.BUDGET_EXHAUSTED: "budget",
             ChatOutcome.MODEL_UNAVAILABLE: "unavailable",
             ChatOutcome.UNRELIABLE: "unreliable",
         }[outcome]
-        return compose_text(fallback(key, language), state.effects, fallback(key, language))
+        return compose_styled(fallback(key, language), state.effects, fallback(key, language))
 
 
 __all__ = [
@@ -452,6 +480,7 @@ __all__ = [
     "TextCall",
     "build_agent",
     "check_answer",
+    "compose_styled",
     "compose_text",
     "diagnostics",
     "fallback",

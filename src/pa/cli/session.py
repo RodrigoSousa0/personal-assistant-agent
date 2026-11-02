@@ -26,10 +26,11 @@ from typing import Any
 
 from rich.text import Text
 
+from pa.channel.owner_text import ascii_line
 from pa.cli import screens, voice
 from pa.cli.local_channel import LocalOwnerChannel, LocalResult, ReplyKind
 from pa.cli.render import Marker, Ui, mask_id, short_id, strip_controls, t
-from pa.cli.theme import Role
+from pa.cli.theme import ASCII, Role
 from pa.cli.views import (
     InboxEntry,
     Resolved,
@@ -354,17 +355,18 @@ class Session:
         if result.kind is ReplyKind.QUESTION and not self._s.channel.can_ask:
             screens.draw_free_text(ui)
             return
+        plain = ui.glyphs is ASCII  # the marker emoji of a result line have ASCII twins
         for piece in result.text.splitlines():
             clean = strip_controls(piece).strip()
             if clean:
-                ui.line(clean)
+                ui.line(ascii_line(clean) if plain else clean)
         if result.kind is ReplyKind.QUESTION:
             # A change the answer asked the owner to confirm is put now, after the answer, as a
             # y/N prompt; what became of it is a code-written line.
             for line in self._s.channel.confirm_pending():
                 clean = strip_controls(line).strip()
                 if clean:
-                    ui.line(clean)
+                    ui.line(ascii_line(clean) if plain else clean)
         self._cache.at = -1.0  # a recorded session may have changed what completes
 
     def _forget(self, argument: str) -> None:

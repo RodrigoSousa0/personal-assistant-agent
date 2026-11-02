@@ -235,7 +235,15 @@ def test_the_keyboard_is_one_row_of_fixed_symbols_over_the_tokens() -> None:
     ]
     assert all(len(b["callback_data"].encode()) <= 64 for b in row)
     assert len({BUTTON_LABELS[ButtonKind.LATER], BUTTON_LABELS[ButtonKind.WHY]}) == 2
-    assert set(BUTTON_LABELS.values()) == {"\u2713", "\u23f0", "?", "\u2717"}  # no words
+    # Distinct symbols per meaning, no words (D11.8 B.7).
+    assert set(BUTTON_LABELS.values()) == {
+        "\u2705",
+        "\u23f0",
+        "\u2139\ufe0f",
+        "\u2716\ufe0f",
+        "\U0001f44d",
+        "\U0001f5d1\ufe0f",
+    }
 
 
 def test_a_keyboard_of_zero_or_four_buttons_is_refused() -> None:

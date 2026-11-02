@@ -59,6 +59,8 @@ from pa.core.ids import ConnectionId, ObligationId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
+    ArgumentName,
+    ArgumentValue,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
@@ -141,17 +143,22 @@ def notify_owner_payload(
     template: str = "reminder",
     obligation_id: ObligationId | None = None,
     obligation_revision: int | None = None,
+    format: str | None = None,
 ) -> ActionPayload:
     """The typed `notify_owner` payload. `target` is trusted configuration (the owner's own
-    control chat), never a value from a model or a source."""
+    control chat), never a value from a model or a source. `format` is the compact span list of
+    `owner_text.encode_format`, code-built; without it the payload is what it always was."""
     spec = spec_for(CapabilityId.NOTIFY_OWNER)
+    arguments: dict[ArgumentName, ArgumentValue] = {"template": template, "text": text}
+    if format:
+        arguments["format"] = format
     return ActionPayload(
         owner_id=owner_id,
         capability=CapabilityId.NOTIFY_OWNER,
         capability_version=spec.capability_version,
         payload_schema_version=spec.payload_schema_version,
         target=target,
-        arguments={"template": template, "text": text},
+        arguments=arguments,
         obligation_id=obligation_id,
         obligation_revision=obligation_revision,
         policy_revision=POLICY_REVISION,

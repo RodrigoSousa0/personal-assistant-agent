@@ -48,7 +48,6 @@ from pa.actions.calendar_events import (
     check_window,
     in_band,
     prepare_calendar_delete,
-    render_delete_receipt,
 )
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
@@ -62,8 +61,6 @@ from pa.agents.chat_context import (
     due_text,
     fenced,
     lexical_messages,
-    local,
-    local_text,
     strip_special,
     untrusted,
     waiting_actions,
@@ -79,6 +76,16 @@ from pa.channel.commands import (
 )
 from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.owner_router import OwnerChannelConfig
+from pa.channel.owner_text import Marker, RecordLine
+from pa.channel.result_lines import (
+    delete_line,
+    needs_confirmation_line,
+    not_done,
+    object_line,
+    task_added_line,
+    window_line,
+)
+from pa.channel.result_lines import unknown_line as unknown_line_for
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
@@ -120,7 +127,6 @@ MAX_READ_DAYS = 31
 MAX_RESULT_TOKENS = 600  # a tool result is clipped to whole lines within this
 MAX_LIST_TASKS = 20
 MAX_MEMORY_WRITES = 3
-ALREADY_SAVED = "Already saved"
 MAX_SEARCH_ITEMS = 6
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
 EARLIEST_YEAR = 2000
@@ -348,7 +354,7 @@ async def guarded(
             # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
             state.blocked.update(CALENDAR_WRITES)
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
-            state.add_effect(f"Not done: {category}")
+            state.add_effect(not_done(category, state.language))
         return f"error: {category} - {exc.failure.message}"
     state.trace(tool, None)
     return result
@@ -563,12 +569,12 @@ async def calendar_read(ctx: RunContext[ToolDeps], day: str, days: int = 7) -> s
     return await guarded(ctx, "calendar_read", args, body)
 
 
-def _preview_line(prefix: str, title: str, start: datetime, end: datetime) -> str:
-    """`Added: Dentist · 2026-11-07 15:00-16:00 (Europe/Brussels)` with an en dash between the
-    times, the same in every language."""
-    first, last = local(start), local(end)
-    until = f"{last:%H:%M}" if last.date() == first.date() else f"{last:%Y-%m-%d %H:%M}"
-    return f"{prefix}: {title} · {first:%Y-%m-%d %H:%M}{EN_DASH}{until} ({OWNER_TIMEZONE})"
+def _preview_line(
+    label_key: str, title: str | None, start: datetime, end: datetime, language: str | None
+) -> RecordLine:
+    """`✅ Added: Dentist · 2026-11-07 15:00-16:00`: the shared result line, so a direct write
+    and a tapped confirmation word one result the same way."""
+    return window_line(Marker.DONE, label_key, title, start, end, language)
 
 
 async def settle_calendar_action(
@@ -577,11 +583,12 @@ async def settle_calendar_action(
     adapter: CalendarPort,
     *,
     success_line: str,
-    unknown_line: str = "Unknown: check Google Calendar · not retried",
+    unknown_line: str | None = None,
 ) -> str:
     """Take a proposal to its end: dispatch a direct one, ask for the tap on a confirm-token one,
     and report a replayed one without sending it again. Returns the tool result for the model."""
     env, state = deps.env, deps.state
+    unknown = unknown_line or unknown_line_for(state.language)
     action_id = proposed.proposal.action_id
     current = proposed.state
     if current is ActionState.AWAITING_APPROVAL:
@@ -589,7 +596,7 @@ async def settle_calendar_action(
         # not here: nothing on the agent's side ever holds one, and the request is the action ID
         # alone, so what the transport shows is the preview stored with the action.
         state.confirmations.append(ConfirmationRequest(str(action_id)))
-        state.add_effect(f"Needs confirmation: {proposed.proposal.preview}")
+        state.add_effect(needs_confirmation_line(proposed.proposal.preview, state.language))
         return (
             "needs_confirmation: the owner is asked with a button; nothing has changed yet."
             " Do not call this tool again."
@@ -598,7 +605,7 @@ async def settle_calendar_action(
         state.add_effect(success_line)  # a replay of an effect that already happened
         return "ok: already done"
     if current in (ActionState.UNKNOWN, ActionState.DISPATCHING):
-        state.add_effect(unknown_line)
+        state.add_effect(unknown)
         raise PaError(
             ErrorCategory.UNKNOWN_AFTER_DISPATCH,
             "the outcome is unknown and is not retried; tell the owner to check the calendar",
@@ -610,7 +617,7 @@ async def settle_calendar_action(
         result = await env.blocking(lambda: env.outbox.dispatch(deps.ctx, action_id, adapter, now))
     except PaError as exc:
         if exc.category is ErrorCategory.VERIFIER_FAILED:
-            state.add_effect(unknown_line)
+            state.add_effect(unknown)
             raise PaError(
                 ErrorCategory.UNKNOWN_AFTER_DISPATCH, "sent, but the read-back check failed"
             ) from exc
@@ -619,7 +626,7 @@ async def settle_calendar_action(
         state.add_effect(success_line)
         return "ok: done"
     if result.outcome is DispatchOutcome.UNKNOWN:
-        state.add_effect(unknown_line)
+        state.add_effect(unknown)
         raise PaError(
             ErrorCategory.UNKNOWN_AFTER_DISPATCH,
             "the outcome is unknown and is not retried; tell the owner to check the calendar",
@@ -687,7 +694,7 @@ async def calendar_create(
                 turn_id=deps.state.turn_id,
             )
         )
-        line = _preview_line("Added", clean, first, last)
+        line = _preview_line("added", clean, first, last, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
     return await guarded(ctx, "calendar_create", args, body, effect=True)
@@ -758,7 +765,7 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
                 turn_id=deps.state.turn_id,
             )
         )
-        line = _preview_line("Moved", row.title, first, last)
+        line = _preview_line("moved", row.title, first, last, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
     return await guarded(ctx, "calendar_move", args, body, effect=True)
@@ -797,7 +804,7 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
             )
 
         proposed = await deps.env.blocking(prepare)
-        line = render_delete_receipt(proposed.proposal.payload)
+        line = delete_line(proposed.proposal.payload, deps.state.language)
         return await settle_calendar_action(deps, proposed, adapter, success_line=line)
 
     return await guarded(ctx, "calendar_delete", args, body, effect=True)
@@ -896,7 +903,7 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
         ref = f"obligation:{obligation.obligation_id}"
         alias = deps.state.alias_for(ref, f"due {due_text(obligation.due)} {untrusted(clean, 80)}")
         deps.state.supply(ref)
-        deps.state.add_effect(f"Task added: {clean} · due {due_text(obligation.due)}")
+        deps.state.add_effect(task_added_line(clean, obligation.due, deps.state.language))
         return f"ok: task {alias} {'created' if created.created else 'already existed'}"
 
     return await guarded(ctx, "task_create", args, body, effect=True)
@@ -930,7 +937,7 @@ async def _complete(deps: ToolDeps, obligation: Obligation) -> str:
             now=deps.env.clock.now(),
         )
     )
-    deps.state.add_effect(f"Task done: {done.title}")
+    deps.state.add_effect(object_line("task_done", done.title, deps.state.language))
     return "ok: marked done"
 
 
@@ -952,7 +959,14 @@ async def _snooze(deps: ToolDeps, obligation: Obligation, until: str) -> str:
             now=now,
         )
     )
-    deps.state.add_effect(f"Task snoozed: {obligation.title} · until {local_text(moved.run_at)}")
+    deps.state.add_effect(
+        object_line(
+            "task_snoozed",
+            obligation.title,
+            deps.state.language,
+            when=moved.run_at,
+        )
+    )
     return "ok: reminder moved"
 
 
@@ -969,7 +983,7 @@ async def _decide(deps: ToolDeps, obligation: Obligation, accept: bool) -> str:
             )
         )
         word = "accepted" if accept else "dismissed"
-        deps.state.add_effect(f"Task {word}: {decided.title}")
+        deps.state.add_effect(object_line(f"task_{word}", decided.title, deps.state.language))
         return f"ok: {word}"
     if not accept and is_owner_authored(obligation):
         cancelled = await deps.env.blocking(
@@ -980,7 +994,7 @@ async def _decide(deps: ToolDeps, obligation: Obligation, accept: bool) -> str:
                 now=now,
             )
         )
-        deps.state.add_effect(f"Task dismissed: {cancelled.title}")
+        deps.state.add_effect(object_line("task_dismissed", cancelled.title, deps.state.language))
         return "ok: dismissed"
     raise PaError(
         ErrorCategory.INVALID_INPUT, f"that task is {obligation.state.value}; nothing to decide"
@@ -1133,13 +1147,15 @@ async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None
         )
     )
     for gone in change.evicted:
-        state.add_effect(f"Forgot: {gone.text}")
+        state.add_effect(object_line("forgot", gone.text, state.language))
         state.unsupply(f"note:{gone.note_id}")
     ref = f"note:{change.note.note_id}"
     alias = state.alias_for(ref, untrusted(change.note.text, 80))
     state.supply(ref)
     # A call that changed nothing is not "Saved" (E6): the owner is told it was already there.
-    state.add_effect(f"{ALREADY_SAVED if change.unchanged else verb}: {change.note.text}")
+    state.add_effect(
+        object_line("already_saved" if change.unchanged else verb, change.note.text, state.language)
+    )
     return f"ok: {alias} {'already saved' if change.unchanged else 'saved'}"
 
 
@@ -1157,9 +1173,13 @@ async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
         )
     )
     for gone in change.evicted:
-        state.add_effect(f"Forgot: {gone.text}")
+        state.add_effect(object_line("forgot", gone.text, state.language))
         state.unsupply(f"note:{gone.note_id}")
-    state.add_effect(f"{ALREADY_SAVED if change.unchanged else 'Saved'}: {change.note.text}")
+    state.add_effect(
+        object_line(
+            "already_saved" if change.unchanged else "saved", change.note.text, state.language
+        )
+    )
     return "ok: already saved" if change.unchanged else "ok: updated"
 
 
@@ -1169,7 +1189,7 @@ async def _forget_note(deps: ToolDeps, note: str) -> str:
     gone = await env.blocking(
         lambda: env.notes.forget(deps.ctx, ref.partition(":")[2], turn_id=state.turn_id)
     )
-    state.add_effect(f"Forgot: {gone.text}")
+    state.add_effect(object_line("forgot", gone.text, state.language))
     # The note is gone, so this reply must not cite it: a reply that cites a note that no longer
     # exists is not live, and "forget that" would erase the answer that says it was forgotten.
     state.unsupply(ref)
@@ -1198,7 +1218,7 @@ async def memory(
             )
         if action in ("save", "profile"):
             kind = NoteKind.PROFILE if action == "profile" else NoteKind.NOTE
-            return await _write_note(deps, kind, text, None, "Saved")
+            return await _write_note(deps, kind, text, None, "saved")
         if action == "update":
             return await _update_note(deps, note, text)
         if action == "forget":
@@ -1228,7 +1248,7 @@ async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -
             derived_from=_derived(deps),
         )
     )
-    state.add_effect(f"Skill updated: {written.skill.name}")
+    state.add_effect(object_line("skill_updated", written.skill.name, state.language))
     return "ok: skill saved; it is listed in the next turn" + (
         " (unchanged)" if written.unchanged else ""
     )
@@ -1337,7 +1357,9 @@ async def _set_source(ctx: RunContext[ToolDeps], source: str, pause: bool) -> st
         await env.blocking(
             lambda: env.handler.set_connection_state(deps.ctx, found[0], target, env.clock.now())
         )
-        deps.state.add_effect(f"{'Paused' if pause else 'Resumed'}: {kind.value}")
+        deps.state.add_effect(
+            object_line("paused" if pause else "resumed", kind.value, deps.state.language)
+        )
         return "ok: done"
 
     return await guarded(
