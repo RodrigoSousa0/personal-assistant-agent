@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from pa.agents.handoff import owner_notes_source
 from pa.core.models import SpecialistPublication
 from pa.db.store import open_store
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.travel_preferences import TravelPreferences
+from pa.ops.notes_profile import owner_notes_source
 from pa.ops.prepare import PrepareDeps
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN
 from tests.integration.test_flight_preparation import (

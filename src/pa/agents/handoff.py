@@ -33,7 +33,6 @@ from pydantic import ValidationError
 
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.agents.context_builder import MAX_FACT_SLOTS
-from pa.core.canonical import content_hash as hash_content
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, EntityId, EventId, JobId
@@ -53,15 +52,12 @@ from pa.core.models import (
     SpecialistDomain,
     SpecialistHandoff,
     SpecialistPublication,
-    TrustedChannel,
     TrustedContext,
-    issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.memory.evidence import validate_evidence
-from pa.memory.notes import OwnerNotes
 from pa.memory.stopwords import STOP_WORDS, fold
 from pa.memory.travel_preferences import PREFERENCE_PREDICATES, TravelPreferences
 
@@ -73,7 +69,6 @@ __all__ = [
     "calendar_move_planner",
     "fact_queries",
     "history_query",
-    "owner_notes_source",
     "preference_queries",
     "request_key",
     "request_key_prefix",
@@ -186,32 +181,6 @@ def _domain(kind: ObligationKind) -> SpecialistDomain:
 
 
 ProfileSource = Callable[[TrustedContext], FrozenProfile | None]
-OWNER_NOTES_BUDGET_TOKENS = 160  # of the specialist's 3 KB read; the first thing trimmed
-OWNER_NOTES_MAX_CHARS = 400
-
-
-def owner_notes_source(notes: OwnerNotes) -> ProfileSource:
-    """The owner's profile and notes, rendered as whole entries within a small budget, as a pinned
-    `FrozenProfile` (D6.8). None while there is nothing to show or the text would not fit.
-
-    The worker that prepares a task is not an owner channel, but the notes are the owner's own
-    text and this is a read for the owner's own assistant, so the read is made under the CLI
-    channel of the same owner and mode, as the owner-alias confirmation is."""
-
-    def source(ctx: TrustedContext) -> FrozenProfile | None:
-        reader = issue_trusted_context(ctx.owner_id, TrustedChannel.CLI, ctx.mode)
-        rendered = notes.render_notes(reader, OWNER_NOTES_BUDGET_TOKENS)
-        text = rendered.text
-        if (
-            not (rendered.shown_profile or rendered.shown_notes)
-            or len(text) > OWNER_NOTES_MAX_CHARS
-        ):
-            return None
-        return FrozenProfile(
-            owner_id=ctx.owner_id, revision="notes", content=text, content_hash=hash_content(text)
-        )
-
-    return source
 
 
 class HandoffBuilder:

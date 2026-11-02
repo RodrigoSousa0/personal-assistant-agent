@@ -127,7 +127,7 @@ from pa.web.cli import add_sources_subcommands, run_sources_command
 from pa.web.commands import SitesService
 from pa.web.fetch import Fetcher, HttpxFetcher
 from pa.web.wiring import WebServices, build_sites_service, build_web_services
-from pa.workflows.approval import add_workflow_subcommands, fill_defaults, run_workflow_command
+from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
 if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pydantic_ai.models import Model
@@ -849,8 +849,8 @@ def _runtime_parts(
         # own. The calendar adapter exists (D4.15) and serves what the owner asks for in chat.
         # Flight research is the ladder over the registered sites; the supervisor binds it to
         # its store, index and cache (D5.6f).
-        from pa.agents.handoff import owner_notes_source
         from pa.memory.notes import OwnerNotes
+        from pa.ops.notes_profile import owner_notes_source
 
         return PrepareDeps(
             agent_model(),
@@ -993,9 +993,10 @@ def main(
     if args.command == "workflow":
         if args.db is None or args.owner is None:
             workflow_settings = load_settings(seams)
-            args = fill_defaults(
-                args, db=database_path(workflow_settings), owner=workflow_settings.run_owner
-            )
+            if args.db is None:
+                args.db = database_path(workflow_settings)
+            if args.owner is None:
+                args.owner = workflow_settings.run_owner
         return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
         return run_owner_cli(args, print)

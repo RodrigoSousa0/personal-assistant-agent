@@ -195,15 +195,6 @@ def add_workflow_subcommands(commands: argparse._SubParsersAction[argparse.Argum
             sub.add_argument("payload_hash", help="the payload hash `show` printed")
 
 
-def fill_defaults(args: argparse.Namespace, *, db: Path, owner: str | None) -> argparse.Namespace:
-    """The `--db` and `--owner` a verb was run without, from the settings."""
-    if args.db is None:
-        args.db = db
-    if args.owner is None:
-        args.owner = owner
-    return args
-
-
 def run_workflow_command(args: argparse.Namespace, out: Callable[[str], None]) -> int:
     """`pa workflow list|show|approve|retire`. Prints IDs, states and the approval page; never
     page text. Refusals print `<category>: <message>` and exit 1."""
