@@ -135,6 +135,24 @@ def render_candidate(stored: StoredWorkflow, origin: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def archive_state(stored: StoredWorkflow) -> str:
+    """Whether a version is live, waiting, or archived (retired, by the owner or the curator)."""
+    if stored.retired_at is not None:
+        return f"archived {stored.retired_at.date().isoformat()}"
+    return "awaiting approval" if stored.state.value == "candidate" else "active"
+
+
+def list_line(workflows: WorkflowStore, ctx: TrustedContext, stored: StoredWorkflow) -> str:
+    """One `list` line: IDs, states and the closed words of origin and archive state. Page text
+    never appears (an origin names step numbers, not names)."""
+    w = stored.workflow
+    origin = workflows.origin(ctx, w.workflow_id, w.version) or "authored or unknown"
+    return (
+        f"{w.workflow_id} version {w.version} {stored.state.value} {w.role.value} "
+        f"{w.task_family} {w.site_key} | origin: {origin} | {archive_state(stored)}"
+    )
+
+
 class WorkflowApprovals:
     def __init__(self, workflows: WorkflowStore, memory: WorkflowMemory) -> None:
         self._workflows = workflows
@@ -213,11 +231,7 @@ def run_workflow_command(args: argparse.Namespace, out: Callable[[str], None]) -
             match args.workflow_command:
                 case "list":
                     for stored in workflows.list_versions(ctx):
-                        w = stored.workflow
-                        out(
-                            f"{w.workflow_id} version {w.version} {stored.state.value} "
-                            f"{w.role.value} {w.task_family} {w.site_key}"
-                        )
+                        out(list_line(workflows, ctx, stored))
                 case "show":
                     out(approvals.show(ctx, args.workflow_id, args.version))
                 case "seed":

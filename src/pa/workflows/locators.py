@@ -112,10 +112,17 @@ def named_digest(snapshot: str) -> str:
     return content_hash(" ".join(snapshot.split()))
 
 
-async def fingerprint(target: Locator, *, structural: bool, timeout_ms: int) -> str | None:
-    """Fingerprint of the target region, or None when the snapshot cannot be taken."""
+async def observe(target: Locator, *, structural: bool, timeout_ms: int) -> tuple[str, str] | None:
+    """`(fingerprint, snapshot text)` of the target region, or None when the snapshot cannot be
+    taken. The text is what honing reads later (D5.6c); the caller decides whether to keep it."""
     try:
         snapshot = await target.first.aria_snapshot(timeout=timeout_ms)
     except Error:
         return None
-    return structural_digest(snapshot) if structural else named_digest(snapshot)
+    return (structural_digest(snapshot) if structural else named_digest(snapshot)), snapshot
+
+
+async def fingerprint(target: Locator, *, structural: bool, timeout_ms: int) -> str | None:
+    """Fingerprint of the target region, or None when the snapshot cannot be taken."""
+    seen = await observe(target, structural=structural, timeout_ms=timeout_ms)
+    return None if seen is None else seen[0]

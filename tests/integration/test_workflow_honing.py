@@ -21,37 +21,52 @@ from pydantic_ai.usage import RequestUsage
 from pa.core.clock import VirtualClock
 from pa.core.models import TrustedChannel
 from pa.core.results import ErrorCategory, PaError
+from pa.workflows.approval import WorkflowApprovals
 from pa.workflows.curator import Curator
 from pa.workflows.distill import LabelSession
 from pa.workflows.honing import (
     StepSnapshot,
     StepVerdict,
+    changed_lines,
+    direct_steps,
     heal,
     hone,
     offers_from,
     propose,
+    replay,
     same_shape,
     signals_from_runs,
+    snapshots_of,
 )
-from pa.workflows.locators import named_digest
+from pa.workflows.locators import named_digest, structural_digest
+from pa.workflows.memory import WorkflowMemory
 from pa.workflows.model import (
+    ClickStep,
     FillStep,
     FingerprintState,
+    Postcondition,
+    PostconditionKind,
+    SelectStep,
     StepOutcome,
+    WaitForStep,
     Workflow,
     WorkflowRole,
     WorkflowRunResult,
     WorkflowState,
     WorkflowStop,
 )
+from pa.workflows.store import StoredRegion
 from pa.workflows.trace import ElementOffer, LabelKind, LabelUsage
 from tests.integration.workflow_support import (
     OTHER,
     T0,
     Env,
     approve,
+    cookie_fragment,
+    css,
     ctx,
     make_env,
+    role,
     use_step,
     workflow_a,
     workflow_b,
@@ -395,3 +410,162 @@ def test_the_database_itself_refuses_to_delete_an_archived_workflow(env: Env) ->
 def test_the_curator_source_has_no_delete_statement() -> None:
     source = Path("src/pa/workflows/curator.py").read_text(encoding="utf-8").upper()
     assert "DELETE FROM" not in source
+
+
+# --- Healing beyond fill steps (D5.6c part 2) ----------------------------------------------------
+
+BUTTON = '- button "Search flights"\n'
+BUTTON_RENAMED = '- button "Find flights"\n'
+SELECT = '- combobox "Currency"\n'
+SELECT_RENAMED = '- combobox "Money"\n'
+RESULTS = '- table "Results":\n  - row "x"\n'
+RESULTS_MOVED = '- region "Results found":\n  - row "x"\n'
+
+
+def pinned_steps(workflow: Workflow, regions: dict[int, str]) -> Workflow:
+    steps = list(workflow.steps)
+    for index, text in regions.items():
+        step = steps[index]
+        digest = structural_digest(text) if step.op == "wait_for" else named_digest(text)
+        steps[index] = step.model_copy(update={"fingerprint": digest})
+    return workflow.model_copy(update={"steps": tuple(steps)})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("index", "before", "after", "pick", "slot", "role_name"),
+    [
+        (4, SELECT, SELECT_RENAMED, "Money", "select", "combobox"),
+        (5, BUTTON, BUTTON_RENAMED, "Find flights", "click", "button"),
+        (6, RESULTS, RESULTS_MOVED, "Results found", "wait_for", "region"),
+    ],
+)
+async def test_click_select_and_wait_for_steps_are_healed_with_offered_ids_only(
+    index: int, before: str, after: str, pick: str, slot: str, role_name: str
+) -> None:
+    workflow = pinned_steps(workflow_b(with_select=True), {index: before})
+    snaps = [StepSnapshot(index, after, baseline=before)]
+    labeller = Stub(pick)
+    outcome = await heal(workflow, hone(workflow, snaps), snaps, labeller)
+    assert outcome.candidate is not None and outcome.healed == (index,)
+    (kind, slots, offers) = labeller.seen[0]
+    assert kind is LabelKind.CONTROL and slots == [slot] and [o.sample for o in offers] == [pick]
+    new = outcome.candidate.steps[index]
+    assert isinstance(new, WaitForStep | FillStep | SelectStep | ClickStep)
+    ladder = new.postcondition.locators if isinstance(new, WaitForStep) else new.locators
+    assert (ladder[0].value, ladder[0].name) == (role_name, pick)
+    assert same_shape(workflow, outcome.candidate)
+    assert outcome.replay_failed == ()
+
+
+@pytest.mark.anyio
+async def test_a_count_postcondition_is_not_healed() -> None:
+    base = workflow_b()
+    count = WaitForStep(
+        postcondition=Postcondition(
+            kind=PostconditionKind.COUNT_AT_LEAST, locators=(role("table", "Results"),), count=2
+        )
+    )
+    workflow = pinned_steps(
+        base.model_copy(update={"steps": (*base.steps[:5], count, base.steps[6])}), {5: RESULTS}
+    )
+    snaps = [StepSnapshot(5, RESULTS_MOVED, baseline=RESULTS)]
+    labeller = Stub("Results found")
+    outcome = await heal(workflow, hone(workflow, snaps), snaps, labeller)
+    assert outcome.candidate is None and outcome.unhealed == (5,) and labeller.calls == 0
+
+
+# --- Replay before propose --------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_candidate_that_does_not_fit_the_stored_regions_is_not_proposed(env: Env) -> None:
+    # Step 1 drifted and is healed; step 2 also drifted but no signal named it, so the candidate
+    # would still carry a fingerprint its own stored region contradicts.
+    workflow = approve(env, pinned_b({1: FORM, 2: FORM}))
+    live = env.workflows.load_runnable(ctx(), workflow.workflow_id)
+    snaps = [
+        StepSnapshot(1, FORM_RENAMED, baseline=FORM),
+        StepSnapshot(2, FORM_RENAMED, baseline=FORM),
+    ]
+    plan = hone(workflow, snaps, only=frozenset({1}))
+    outcome = await heal(workflow, plan, snaps, Stub())
+    assert outcome.candidate is None and outcome.replay_failed == (2,)
+    assert outcome.failure is ErrorCategory.VERIFIER_FAILED
+    assert propose(env.workflows, ctx(), live, outcome) is None
+    assert len(env.workflows.versions(ctx(), workflow.workflow_id)) == 1
+
+
+def test_replay_checks_fingerprints_and_accessibility_rungs_only() -> None:
+    workflow = pinned_b({1: FORM})
+    assert replay(workflow, [StepSnapshot(1, FORM)]) == ()
+    assert replay(workflow, [StepSnapshot(1, FORM_RENAMED)]) == (1,)  # fingerprint contradicts it
+    unpinned = workflow_b()  # no fingerprint; the label rung says "From", the page says otherwise
+    assert replay(unpinned, [StepSnapshot(1, '- textbox "Origin airport"\n')]) == (1,)
+    css_only = unpinned.steps[1].model_copy(update={"locators": (css("input.origin"),)})
+    swapped = unpinned.model_copy(update={"steps": (unpinned.steps[0], css_only)})
+    assert replay(swapped, [StepSnapshot(1, '- textbox "Origin airport"\n')]) == ()
+
+
+# --- Stored regions to snapshots ------------------------------------------------------------
+
+
+def test_snapshots_use_the_newest_region_and_the_last_matching_one_as_baseline(env: Env) -> None:
+    workflow = approve(env, pinned_b({1: FORM}))
+    for run_id, text, state in (
+        ("r1", FORM, FingerprintState.MATCH),
+        ("r2", FORM_RENAMED, FingerprintState.DRIFT),
+        ("r3", FORM_RENAMED, FingerprintState.DRIFT),
+    ):
+        result = WorkflowRunResult(
+            run_id=run_id,
+            workflow_id=workflow.workflow_id,
+            version=1,
+            stop=WorkflowStop.COMPLETED,
+            started_at=env.clock.now(),
+            finished_at=env.clock.now(),
+        )
+        env.workflows.record_run(ctx(), result, {1: (text, state)})
+        env.clock.advance(timedelta(minutes=1))
+    regions = env.workflows.regions(ctx(), workflow.workflow_id, 1)
+    (snap,) = snapshots_of(workflow, regions)
+    assert (snap.step_index, snap.region, snap.baseline) == (1, FORM_RENAMED, FORM)
+    assert changed_lines(snap) == ('  - textbox "Origin airport"',)
+
+
+def test_positions_after_a_use_step_are_not_workflow_steps(env: Env) -> None:
+    fragment = approve(env, cookie_fragment())
+    base = workflow_b()
+    workflow = approve(
+        env,
+        base.model_copy(update={"steps": (base.steps[0], use_step(fragment), *base.steps[1:])}),
+    )
+    stored = [
+        StoredRegion("r", 0, FingerprintState.MATCH, FORM, env.clock.now()),
+        StoredRegion("r", 3, FingerprintState.MATCH, FORM, env.clock.now()),
+    ]
+    assert [s.step_index for s in snapshots_of(workflow, stored)] == [0]
+    assert direct_steps(workflow) == 1
+    drifted = StepOutcome(index=3, op="fill", fingerprint=FingerprintState.DRIFT)
+    _run(env, workflow, "x", [drifted])  # the flattened position 3 is not workflow step 3
+    runs = env.workflows.runs(ctx(), workflow.workflow_id)
+    assert signals_from_runs(workflow, runs).steps == frozenset()
+
+
+# --- Archiving refreshes workflow memory -----------------------------------------------------
+
+
+def test_archiving_removes_the_workflow_from_workflow_memory(env: Env) -> None:
+    memory = WorkflowMemory(env.store, env.workflows, env.clock)
+    approvals = WorkflowApprovals(env.workflows, memory)
+    workflow = workflow_a()
+    stored = env.workflows.save_candidate(ctx(), workflow)
+    approvals.approve(
+        ctx(channel=TrustedChannel.OWNER_CHAT), workflow.workflow_id, 1, stored.payload_hash
+    )
+    nominee = {"task_family": "flight_search", "site_key": "site_a", "phrase": "flights to Lisbon"}
+    assert [h.workflow_id for h in memory.search(ctx(), **nominee)] == [workflow.workflow_id]
+    env.clock.advance(timedelta(days=100))
+    report = Curator(env.workflows, env.clock, memory).sweep(ctx())
+    assert [a.workflow_id for a in report.archived] == [workflow.workflow_id]
+    assert memory.search(ctx(), **nominee) == ()

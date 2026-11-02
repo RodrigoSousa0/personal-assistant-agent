@@ -311,7 +311,9 @@ class WorkflowMemory:
         """Erase this owner's workflow chunks, text and vectors (`pa forget`); returns how many.
         The approved workflows stay in the store, so `sync` can index them again; this is the
         index's erasure, and retiring a workflow is the owner's own, separate act."""
-        return _erase(self._store, ctx, Corpus.WORKFLOW)
+        erased = _erase(self._store, ctx, Corpus.WORKFLOW)
+        _erase_snapshots(self._store, ctx)
+        return erased
 
 
 # --- The observation cache (D5.6e) -----------------------------------------------------------
@@ -412,6 +414,13 @@ def _erase(store: Store, ctx: TrustedContext, corpus: Corpus, prefix: str | None
     if deleted:
         store.writer.checkpoint()
     return deleted
+
+
+def _erase_snapshots(store: Store, ctx: TrustedContext) -> None:
+    """The regions that replays kept for honing (D5.6c) are page text; a forget empties them."""
+    with store.writer.transaction() as conn:
+        conn.execute("DELETE FROM workflow_step_snapshots WHERE owner_id = ?", (ctx.owner_id,))
+    store.writer.checkpoint()
 
 
 class ObservationCache:
@@ -541,4 +550,6 @@ class ObservationCache:
 
     def forget_all(self, ctx: TrustedContext) -> int:
         """Erase every observation of this owner, text and vectors (`pa forget`)."""
-        return _erase(self._store, ctx, Corpus.OBSERVATION)
+        erased = _erase(self._store, ctx, Corpus.OBSERVATION)
+        _erase_snapshots(self._store, ctx)  # the page regions behind an observation go with it
+        return erased

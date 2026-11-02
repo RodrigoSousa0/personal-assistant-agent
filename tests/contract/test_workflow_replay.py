@@ -422,3 +422,20 @@ async def test_a_first_page_that_never_loads_makes_publish_fail_with_the_cause(
     assert "observed 1 of 2 planned" in text and "stop=failed" in text
     assert "source_unavailable: the page did not load (timeout)" in text
     assert "0:goto:source_unavailable@" in text
+
+
+async def test_a_run_keeps_the_accessibility_region_of_each_target_but_not_of_a_result_list(
+    tmp_path: Path,
+) -> None:
+    """D5.6c: honing reads these later. Fill, click and wait_for targets are kept, the result
+    list (data, not a target) is not."""
+    env = make_env(tmp_path)
+    async with env.browser:
+        b, _ = await publish(env, workflow_b(), sites.site_b())
+        result = await run(env, b, sites.site_b())
+    assert result.stop is WorkflowStop.COMPLETED, describe_run(result, env.browser)
+    kept = {r.step_index: r for r in env.workflows.regions(ctx(), b.workflow_id, b.version)}
+    ops = {o.index: o.op for o in result.steps}
+    assert {i for i, op in ops.items() if op in {"fill", "click", "wait_for"}} == set(kept)
+    assert all(r.region.strip() for r in kept.values())
+    assert not any(ops[i] in {"goto", "extract_list"} for i in kept)

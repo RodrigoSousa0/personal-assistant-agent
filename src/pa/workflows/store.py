@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -25,6 +26,7 @@ from pa.db.codec import from_text, opt_from_text, to_text
 from pa.db.store import Store
 from pa.memory.evidence import require_owner_channel
 from pa.workflows.model import (
+    FingerprintState,
     LadderOutcomeKind,
     LadderRecord,
     Rung,
@@ -112,6 +114,30 @@ class StoredDiscovery:
     candidate_hash: str | None
 
 
+MAX_SNAPSHOT_BYTES = 20_000  # the table's own check; a larger region is not kept
+MAX_SNAPSHOT_LINES = 300
+SNAPSHOT_RUNS_KEPT = 20  # newest runs per workflow version that keep their regions
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRegion:
+    """One step's region as a run saw it. `fingerprint_state` says whether it matched the
+    version's fingerprint then, so the last matching region is the baseline for what changed."""
+
+    run_id: str
+    step_index: int
+    fingerprint_state: FingerprintState
+    region: str
+    captured_at: datetime
+
+
+def _keepable(region: str) -> bool:
+    return (
+        0 < len(region.encode("utf-8")) <= MAX_SNAPSHOT_BYTES
+        and region.count("\n") < MAX_SNAPSHOT_LINES
+    )
+
+
 class WorkflowStore:
     def __init__(self, store: Store, clock: Clock) -> None:
         self._store = store
@@ -197,7 +223,52 @@ class WorkflowStore:
                 " AND workflow_id = ? AND version = ?",
                 (now, ctx.owner_id, workflow_id, version),
             )
+            # The replaced versions are retired and never honed again: their regions go.
+            conn.execute(
+                "DELETE FROM workflow_step_snapshots WHERE owner_id = ? AND workflow_id = ?"
+                " AND version < ?",
+                (ctx.owner_id, workflow_id, version),
+            )
         return self._must_get(ctx, workflow_id, version)
+
+    def erase_snapshots(self, ctx: TrustedContext, workflow_id: str | None = None) -> int:
+        """Delete the stored regions of one workflow, or of all this owner's workflows. The runs
+        and versions stay (they are the audit trail and hold no page text). Returns the count."""
+        _require_trusted(ctx)
+        with self._store.writer.transaction() as conn:
+            if workflow_id is None:
+                done = conn.execute(
+                    "DELETE FROM workflow_step_snapshots WHERE owner_id = ?", (ctx.owner_id,)
+                )
+            else:
+                done = conn.execute(
+                    "DELETE FROM workflow_step_snapshots WHERE owner_id = ? AND workflow_id = ?",
+                    (ctx.owner_id, workflow_id),
+                )
+        return done.rowcount
+
+    def regions(
+        self, ctx: TrustedContext, workflow_id: str, version: int
+    ) -> tuple[StoredRegion, ...]:
+        """The kept regions of one version, oldest first."""
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT run_id, step_index, fingerprint_state, region, captured_at"
+                " FROM workflow_step_snapshots WHERE owner_id = ? AND workflow_id = ?"
+                " AND version = ? ORDER BY captured_at, rowid",
+                (ctx.owner_id, workflow_id, version),
+            ).fetchall()
+        return tuple(
+            StoredRegion(
+                r["run_id"],
+                r["step_index"],
+                FingerprintState(r["fingerprint_state"]),
+                r["region"],
+                from_text(r["captured_at"]),
+            )
+            for r in rows
+        )
 
     def retire(self, ctx: TrustedContext, workflow_id: str, version: int) -> None:
         require_owner_channel(ctx)
@@ -212,6 +283,7 @@ class WorkflowStore:
                 " AND workflow_id = ? AND version = ?",
                 (to_text(self._clock.now()), ctx.owner_id, workflow_id, version),
             )
+            _drop_snapshots(conn, ctx.owner_id, workflow_id, version)
 
     def archive_idle(
         self, ctx: TrustedContext, workflow_id: str, version: int, *, cutoff: datetime
@@ -257,9 +329,18 @@ class WorkflowStore:
                 " AND workflow_id = ? AND version = ?",
                 (now, ctx.owner_id, workflow_id, version),
             )
+            _drop_snapshots(conn, ctx.owner_id, workflow_id, version)
         return verdict
 
-    def record_run(self, ctx: TrustedContext, result: WorkflowRunResult) -> None:
+    def record_run(
+        self,
+        ctx: TrustedContext,
+        result: WorkflowRunResult,
+        regions: Mapping[int, tuple[str, FingerprintState]] | None = None,
+    ) -> None:
+        """Record a run and, in the same transaction, the regions its steps acted on. A region
+        over the size cap is skipped (honing then sees no snapshot for that step), and only the
+        newest `SNAPSHOT_RUNS_KEPT` runs of a version keep theirs."""
         _require_trusted(ctx)
         with self._store.writer.transaction() as conn:
             conn.execute(
@@ -285,6 +366,44 @@ class WorkflowStore:
                     canonical_json(result.steps).decode("utf-8"),
                 ),
             )
+            kept = {
+                index: item
+                for index, item in (regions or {}).items()
+                if _keepable(item[0]) and item[1] is not FingerprintState.NOT_APPLICABLE
+            }
+            for index, (region, state) in sorted(kept.items()):
+                conn.execute(
+                    "INSERT INTO workflow_step_snapshots (owner_id, run_id, step_index,"
+                    " workflow_id, version, fingerprint_state, region, captured_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        ctx.owner_id,
+                        result.run_id,
+                        index,
+                        result.workflow_id,
+                        result.version,
+                        state.value,
+                        region,
+                        to_text(result.finished_at),
+                    ),
+                )
+            if kept:
+                conn.execute(
+                    "DELETE FROM workflow_step_snapshots WHERE owner_id = ? AND workflow_id = ?"
+                    " AND version = ? AND run_id NOT IN (SELECT run_id FROM ("
+                    "SELECT run_id, max(captured_at) AS at FROM workflow_step_snapshots"
+                    " WHERE owner_id = ? AND workflow_id = ? AND version = ?"
+                    " GROUP BY run_id ORDER BY at DESC, rowid DESC LIMIT ?))",
+                    (
+                        ctx.owner_id,
+                        result.workflow_id,
+                        result.version,
+                        ctx.owner_id,
+                        result.workflow_id,
+                        result.version,
+                        SNAPSHOT_RUNS_KEPT,
+                    ),
+                )
 
     # --- reads --------------------------------------------------------------------------------
 
@@ -488,10 +607,61 @@ class WorkflowStore:
                 ),
             )
 
-    def origin(self, ctx: TrustedContext, workflow_id: str, version: int) -> str | None:
-        """Where a version came from, for the approval page: a rung 2 re-parameterisation (with
-        its source), or a discovery. None for a hand-authored or older version."""
+    def record_origin(
+        self,
+        ctx: TrustedContext,
+        workflow_id: str,
+        version: int,
+        healed_steps: tuple[int, ...],
+    ) -> None:
+        """Note that this candidate was made by honing: 'healed' (with the steps that were
+        re-labelled) or 'honed' (tightened only). Written once; a second call changes nothing."""
         _require_trusted(ctx)
+        text = ",".join(str(index) for index in healed_steps)
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO workflow_candidate_origins (owner_id, workflow_id, version,"
+                " origin, healed_steps, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    ctx.owner_id,
+                    workflow_id,
+                    version,
+                    "healed" if healed_steps else "honed",
+                    text,
+                    to_text(self._clock.now()),
+                ),
+            )
+
+    def honed_origin(
+        self, ctx: TrustedContext, workflow_id: str, version: int
+    ) -> tuple[str, tuple[int, ...]] | None:
+        """`("honed" | "healed", healed step indexes)` for a candidate honing made, else None."""
+        _require_trusted(ctx)
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT origin, healed_steps FROM workflow_candidate_origins WHERE owner_id = ?"
+                " AND workflow_id = ? AND version = ?",
+                (ctx.owner_id, workflow_id, version),
+            ).fetchone()
+        if row is None:
+            return None
+        steps = tuple(int(item) for item in row["healed_steps"].split(",") if item)
+        return row["origin"], steps
+
+    def origin(self, ctx: TrustedContext, workflow_id: str, version: int) -> str | None:
+        """Where a version came from, for the approval page: honing (with the healed steps), a
+        rung 2 re-parameterisation (with its source), or a discovery. None for a hand-authored
+        or older version."""
+        _require_trusted(ctx)
+        honed = self.honed_origin(ctx, workflow_id, version)
+        if honed is not None:
+            kind, steps = honed
+            stored = self.get(ctx, workflow_id, version)
+            parent = None if stored is None else stored.workflow.parent_version
+            if kind == "honed":
+                return f"honed from version {parent}: ladders and fingerprints tightened"
+            where = ", ".join(str(index + 1) for index in steps)
+            return f"healed from version {parent}: step {where} re-labelled after the page changed"
         with self._store.db.reader() as conn:
             derived = conn.execute(
                 "SELECT derived_from_id, derived_from_version FROM workflow_ladder_requests"
@@ -531,6 +701,17 @@ class WorkflowStore:
             (owner_id, workflow_id, version),
         ).fetchone()
         return row
+
+
+def _drop_snapshots(
+    conn: sqlite3.Connection, owner_id: OwnerId, workflow_id: str, version: int
+) -> None:
+    """A retired version is never honed again, so its regions (page text) go with it."""
+    conn.execute(
+        "DELETE FROM workflow_step_snapshots WHERE owner_id = ? AND workflow_id = ?"
+        " AND version = ?",
+        (owner_id, workflow_id, version),
+    )
 
 
 def _used_by_approved(conn: sqlite3.Connection, owner_id: OwnerId, fragment_id: str) -> bool:
