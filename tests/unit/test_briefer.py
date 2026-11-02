@@ -1,0 +1,86 @@
+"""D6.9: the briefer template, its role card and the pure parts of the briefing text (AD-32)."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from pa.agents.agent_template import load_template
+from pa.agents.roles import BRIEFER, ROLE_CARDS, RoleName
+from pa.channel.briefing import (
+    BRIEFER_TEMPLATE_FILE,
+    MAX_MESSAGE_CHARS,
+    BriefingDigest,
+    BriefingKind,
+    EventLine,
+    PendingLine,
+    ProblemLine,
+    TaskLine,
+    clean_message,
+    digest_prompt,
+    render_digest,
+)
+
+
+def test_the_briefer_card_names_the_templates_content_hash() -> None:
+    """Pinned: edit `briefer.agent.md` and this fails until the card carries the new version."""
+    template = load_template(BRIEFER_TEMPLATE_FILE)
+    assert template.prompt_version == BRIEFER.prompt_version
+    assert ROLE_CARDS[RoleName.BRIEFER] is BRIEFER
+
+
+def test_the_briefer_is_tool_free_thinking_off_and_one_call() -> None:
+    template = load_template(BRIEFER_TEMPLATE_FILE)
+    assert (template.name, template.role, template.tools) == ("briefer", "briefer", ())
+    assert BRIEFER.tool_calls_limit == 0 and BRIEFER.request_limit == 1
+    assert BRIEFER.thinking is False
+    assert BRIEFER.settings(timeout_s=30).get("thinking") is False
+
+
+def _digest(**changes: object) -> BriefingDigest:
+    base: dict[str, object] = {
+        "kind": BriefingKind.DAILY,
+        "day": date(2026, 10, 26),
+        "events": (EventLine("09:00-10:00", "Synthetic standup"),),
+        "due": (TaskLine("obl_1", "bill", "Pay the synthetic invoice", "2026-10-26"),),
+        "overdue": (TaskLine("obl_2", "other", "Old task", "2026-10-20"),),
+        "pending": (PendingLine("proposal", "obl_3", "Maybe a trip", 1),),
+        "problems": (ProblemLine("gmail", "sync failing (rate_limited x3)"),),
+    }
+    base.update(changes)
+    return BriefingDigest(**base)  # pyright: ignore[reportArgumentType] - built from the dict above
+
+
+def test_the_prompt_and_the_code_list_hold_every_section_in_order() -> None:
+    text = render_digest(_digest())
+    order = [text.index(h) for h in ("Calendar:", "Due today:", "Overdue:", "Waiting for you:")]
+    assert order == sorted(order)
+    assert text.index("Sources:") > order[-1]
+    assert "09:00-10:00 Synthetic standup" in text
+    assert "obl_1 [bill] Pay the synthetic invoice (due 2026-10-26)" in text
+    assert "proposal obl_3: Maybe a trip" in text
+    assert "gmail: sync failing (rate_limited x3)" in text
+    assert text == digest_prompt(_digest())  # the fallback is the model's own input, fixed words
+
+
+def test_a_digest_with_nothing_in_it_is_empty_and_a_full_one_is_not() -> None:
+    assert BriefingDigest(BriefingKind.DAILY, date(2026, 10, 26)).is_empty
+    assert not _digest().is_empty
+    assert not BriefingDigest(
+        BriefingKind.DAILY, date(2026, 10, 26), problems=(ProblemLine("x", "paused"),)
+    ).is_empty
+
+
+def test_the_weekly_headings_say_this_week() -> None:
+    text = digest_prompt(_digest(kind=BriefingKind.WEEKLY))
+    assert "Due this week:" in text and "Due today:" not in text
+
+
+def test_the_code_list_is_capped_not_dropped() -> None:
+    many = tuple(TaskLine(f"obl_{n}", "other", "T" * 80, "2026-10-26") for n in range(12))
+    text = render_digest(_digest(due=many, overdue=many))
+    assert len(text) <= MAX_MESSAGE_CHARS
+    assert text.startswith("Briefing: daily")
+
+
+def test_model_text_keeps_newlines_and_loses_hidden_characters() -> None:
+    assert clean_message("Good morning‮\n\n- one​\r\n- two  ") == "Good morning\n\n- one\n- two"

@@ -71,6 +71,7 @@ from pa.agents.chat import ChatAgent, fallback
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
+from pa.channel.briefing import BriefingOutcome, deliver_briefing
 from pa.channel.confirmations import (
     ConfirmationPort,
     ConfirmationRequest,
@@ -81,6 +82,7 @@ from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
+from pa.channel.quiet_hours import QuietHours, QuietHoursAdapter
 from pa.channel.telegram import TelegramApiError
 from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
 from pa.connectors.calendar import CALENDAR_PROVIDER
@@ -210,6 +212,7 @@ WEB_HEALTH = "web_sites"
 WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model lock on its own
 TRIAGE_LEASE = timedelta(minutes=3)
 TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachable
+BRIEFING_TICK_S = 60.0  # how often the briefing step asks whether a briefing is owed
 DIGEST_IDLE_S = 30.0  # the digest pass when no processed window is waiting
 RETENTION_INTERVAL_S = 60.0  # how often processed message text that is due is dropped
 CHANNEL_OPEN_RETRY_S = 60.0  # the owner channel not paired yet: look for a pairing this often
@@ -351,6 +354,16 @@ class TriageDeps:
 
 
 @dataclass(frozen=True, slots=True)
+class BriefingDeps:
+    """The morning briefing and the Sunday review (D6.9). `model` is the guarded local model the
+    briefer template runs on; None sends the code-rendered list."""
+
+    model: Model | None = None
+    daily: bool = True
+    weekly: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class RetentionDeps:
     """Process, then forget (D3.21, AD-31): which providers' message text is dropped after how
     long (`rules`), which providers' windows are digested first (`digest_providers`), and how to
@@ -415,6 +428,12 @@ class RuntimeParts:
     # enough (D3.21). None leaves both off: no text is ever dropped, which is what the tests
     # that count every model call or read stored text rely on.
     retention: Callable[[Store], RetentionDeps | None] | None = None
+    # Quiet hours (D6.9): non-urgent owner notices wait for the end of the window. None is off,
+    # which the tests that count every message at a fixed time rely on; the real wiring reads
+    # `PA_QUIET_START` and `PA_QUIET_END`.
+    quiet_hours: QuietHours | None = None
+    # The morning briefing and weekly review. Needs the owner channel; None leaves both off.
+    briefing: Callable[[Store], BriefingDeps | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -753,6 +772,7 @@ class Supervisor:
         # must not be late. Set in `_start` and after each admission.
         self._window_hold_until: datetime | None = None
         self._ask: AskDeps | None = None
+        self._briefing: BriefingDeps | None = None
         self._sites: SitesService | None = None
         self._web: WebServices | None = None
         self._chat_agent: ChatAgent | None = None
@@ -884,6 +904,8 @@ class Supervisor:
             self._bind_research(store)
         if self._parts.ask is not None:
             self._ask = self._parts.ask(store)
+        if self._parts.briefing is not None:
+            self._briefing = self._parts.briefing(store)
         if self._parts.sites is not None:
             self._sites = self._parts.sites(store)
         if self._parts.web is not None:
@@ -1013,6 +1035,8 @@ class Supervisor:
             return
         self._channel_tasks_started = True
         tg.start_soon(self._forever, "outbox", self._outbox_step)
+        if self._briefing is not None:
+            tg.start_soon(self._forever, "briefing", self._briefing_step)
         if self._prepare is not None:
             tg.start_soon(self._forever, "prepare", self._prepare_step)
         if self._ask is not None:
@@ -1630,7 +1654,7 @@ class Supervisor:
                 self._ctx,
                 self.store,
                 deps,
-                channel.adapter,
+                self._notice_adapter(channel),
                 self._clock,
                 self._prepare_state,
                 blocking=self._parts.blocking,
@@ -1644,7 +1668,7 @@ class Supervisor:
                 "prepare",
                 f"{self._prepare_failures} preparation(s) ended in a typed failure since start",
             )
-        elif report.notices_failed or report.effects_refused:
+        elif (report.notices_failed and not self._in_quiet_hours()) or report.effects_refused:
             self.health.fail("prepare", "a notice or proposal was not delivered")
         elif not self._prepare_failures:
             self.health.ok("prepare")
@@ -2147,7 +2171,12 @@ class Supervisor:
         with self._work():
             report = await self._parts.blocking(
                 lambda: deliver_due_reminders(
-                    ctx, store, channel.adapter, self._clock, REMINDER_WORKER
+                    ctx,
+                    store,
+                    channel.adapter,
+                    self._clock,
+                    REMINDER_WORKER,
+                    self._parts.quiet_hours,
                 )
             )
             await self._parts.blocking(self._reconcile_unknown)
@@ -2155,11 +2184,15 @@ class Supervisor:
             fresh = NewTaskReport()
             if self._parts.announce_new_tasks:
                 fresh = await self._parts.blocking(
-                    lambda: deliver_new_task_notices(ctx, store, channel.adapter, self._clock)
+                    lambda: deliver_new_task_notices(
+                        ctx, store, self._notice_adapter(channel), self._clock
+                    )
                 )
             # One notice per refused Google source and failure episode (D3.20b).
             await self._parts.blocking(
-                lambda: deliver_consent_notice(ctx, store, channel.adapter, self._clock)
+                lambda: deliver_consent_notice(
+                    ctx, store, self._notice_adapter(channel), self._clock
+                )
             )
             # Then what the owner approved: dispatched once through the Outbox, verified, and
             # the obligation closes only on its receipt.
@@ -2186,6 +2219,41 @@ class Supervisor:
         else:
             self.health.ok("outbox")
         return float(self._settings.run_outbox_tick_s)
+
+    def _in_quiet_hours(self) -> bool:
+        quiet = self._parts.quiet_hours
+        return quiet is not None and quiet.contains(self._clock.now())
+
+    def _notice_adapter(self, channel: OwnerChannelPort) -> OwnerChannelAdapter:
+        """The channel as a notice that can wait sees it: held during quiet hours (D6.9). The
+        unknown-outcome reconciliation and the owner's own replies use the plain adapter."""
+        quiet = self._parts.quiet_hours
+        if quiet is None:
+            return channel.adapter
+        return QuietHoursAdapter(channel.adapter, quiet, self._clock.now)
+
+    async def _briefing_step(self) -> float:
+        """The morning briefing and the Sunday review: at most one of each per local day, sent
+        when due. A failed pass is looked at again next tick; the intent key keeps it to one."""
+        deps, channel = _need(self._briefing), _need(self._channel)
+        with self._work():
+            report = await deliver_briefing(
+                self._ctx,
+                self.store,
+                channel.adapter,
+                self._clock,
+                quiet=self._parts.quiet_hours,
+                daily=deps.daily,
+                weekly=deps.weekly,
+                model=deps.model,
+                model_lock=self.model_lock,
+                blocking=self._parts.blocking,
+            )
+        if report.outcome is BriefingOutcome.FAILED:
+            self.health.fail("briefing", "the briefing was not delivered")
+        else:
+            self.health.ok("briefing")
+        return BRIEFING_TICK_S
 
     async def _note_calendar_health(self) -> None:
         """A standing, content-free line while calendar changes are off for an owner who has a
