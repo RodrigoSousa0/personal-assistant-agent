@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import importlib
 import inspect
 import json
@@ -466,9 +465,23 @@ async def test_message_edit_revoke_and_history_are_logged_in_order_without_text(
 def test_the_log_has_no_column_that_could_hold_text(tmp_path: Path) -> None:
     log = BridgeLog(log_path(tmp_path))
     columns = {row[1] for row in log._conn.execute("PRAGMA table_info(bridge_log)")}
+    # A probe log drops the text of a row that carries it: the table has nowhere to put it.
+    log.append(
+        LogRow(
+            LogKind.MESSAGE,
+            Origin.LIVE,
+            NOW,
+            chat_ref="chat_x",
+            sender_ref="snd_x",
+            message_ref="msg_x",
+            sent_at=NOW,
+            text=MARKER,
+        )
+    )
     log.close()
     assert not columns & {"text", "body", "content", "message", "caption"}
-    assert "text" not in {f.name for f in dataclasses.fields(LogRow)}
+    assert MARKER.encode() not in log_path(tmp_path).read_bytes()
+    assert MARKER not in repr(LogRow(LogKind.MESSAGE, Origin.LIVE, NOW, text=MARKER))
 
 
 @pytest.mark.anyio
@@ -807,14 +820,14 @@ async def test_a_recovered_session_clears_its_failure(tmp_path: Path) -> None:
     bridge.close()
 
 
-# --- 6: live mode is refused -------------------------------------------------------------------
+# --- 6: text mode needs the storage gate -------------------------------------------------------
 
 
-def test_live_mode_is_refused_until_personal_admission_exists(tmp_path: Path) -> None:
+def test_text_mode_is_refused_unless_the_storage_gate_passed(tmp_path: Path) -> None:
     with pytest.raises(PaError) as caught:
-        make_bridge(tmp_path, mode=BridgeMode.LIVE)
+        make_bridge(tmp_path, mode=BridgeMode.TEXT)
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
-    assert "personal admission" in str(caught.value)
+    assert "storage gate" in str(caught.value)
     assert not log_path(tmp_path).exists()  # refused before a log was created
 
 
@@ -1251,7 +1264,7 @@ def test_history_parsing_gives_counts_and_times_and_skips_unusable_entries() -> 
     assert parsed.detail["messages"] == 2 and parsed.detail["conversations"] == 2
     assert parsed.detail["sync_type"] == "RECENT"
     assert [m.message_id for m in parsed.messages] == ["H1", "H3"]
-    assert all(m.text == "" for m in parsed.messages)  # history text is never even carried
+    assert MARKER not in json.dumps(parsed.detail)  # the sync record is counts and times only
 
 
 @pytest.mark.anyio
