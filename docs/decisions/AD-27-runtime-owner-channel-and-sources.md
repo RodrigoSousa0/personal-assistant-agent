@@ -9,6 +9,20 @@
   - H-6 (deletes invalidate dependents);
   - AD-16 (deletion manifest).
 
+**AD-30 / AD-31 note (2 November 2026).** Three statements below are amended; the rest stands.
+- **Chat routing.** The owner channel hands every non-command turn to one tool-calling chat agent
+  (AD-30 section 2) instead of regex and phrase routing. Slash commands, IDs and button callbacks
+  stay code-parsed.
+- **Approvals.** "Approvals stay typed commands" no longer holds for every case. A calendar create,
+  move or delete asked for in an authenticated owner chat turn runs directly; a turn that read
+  third-party text, or a delete of an event with guests, asks with one Yes/No button. John AI's own
+  background proposals ask with a Yes/No button that maps to the exact action ID, payload hash and
+  nonce. The typed `/approve` line keeps working (AD-30 sections 5.2 and 12.2).
+- **WhatsApp storage.** "Read-only source" and "selected chats" are amended by AD-31: every chat on
+  the paired account is read in full and processed, and the raw text is dropped after
+  `PA_CHAT_BODY_DAYS` (default 7 days). Metadata-only bridge storage is retired. The owner can
+  exclude a chat. Telegram stays the control channel (the paused D3.19 self-chat brief is unaffected).
+
 ## Owner decisions (26 October)
 
 1. **Control channel.**
