@@ -77,10 +77,17 @@ def sent(w: World) -> list[str]:
     return [record.text for record in w.channel.log]
 
 
-def test_the_notice_is_fixed_text_that_names_the_fix_and_nothing_else() -> None:
-    text = render_consent_notice()
-    assert "john onboard google" in text
-    assert "\n" not in text and len(text) < 120
+@pytest.mark.parametrize(
+    ("provider", "name"), [("gmail", "Gmail"), ("google_calendar", "Calendar")]
+)
+def test_the_notice_names_the_source_and_the_fix_and_claims_no_cause(
+    provider: str, name: str
+) -> None:
+    text = render_consent_notice(provider)
+    assert name in text and "john onboard google" in text and "refused" in text
+    # A 403 can also be "API not enabled" or "calendar no longer shared": it must not say expired.
+    assert "expire" not in text.lower() and "revoke" not in text.lower()
+    assert "\n" not in text and len(text) < 140
 
 
 def test_two_refused_runs_in_a_row_send_one_notice(w: World) -> None:
@@ -89,7 +96,7 @@ def test_two_refused_runs_in_a_row_send_one_notice(w: World) -> None:
     report = send(w)
 
     assert (report.affected, report.delivered) == (1, 1)
-    assert sent(w) == [render_consent_notice()]
+    assert sent(w) == [render_consent_notice("gmail")]
     (action,) = rows(w.store, "SELECT state, capability, payload_json FROM actions")
     assert (action["state"], action["capability"]) == ("confirmed", "notify_owner")
     assert CONSENT_NOTICE_TEMPLATE in action["payload_json"]
@@ -133,13 +140,45 @@ def test_the_same_episode_is_announced_once_however_often_the_pass_runs(w: World
     assert len(rows(w.store, "SELECT 1 FROM actions")) == 1
 
 
-def test_mail_and_calendar_refused_together_are_one_notice(w: World) -> None:
+def test_each_failing_source_gets_its_own_notice_naming_it(w: World) -> None:
     fail(w, MAIL, ErrorCategory.PERMISSION_DENIED, 2)
     fail(w, CALENDAR, ErrorCategory.PERMISSION_DENIED, 2)
     report = send(w)
-    assert (report.affected, report.delivered) == (2, 1)
+    assert (report.affected, report.delivered) == (2, 2)
     assert send(w).delivered == 0
-    assert len(sent(w)) == 1
+    assert sorted(sent(w)) == sorted(
+        [render_consent_notice("gmail"), render_consent_notice("google_calendar")]
+    )
+
+
+def test_a_healthy_source_never_resets_a_failing_one(w: World) -> None:
+    """Calendar keeps being refused while Gmail publishes every five minutes for a day. The
+    episode is the failing connection's own, so the owner hears about Calendar exactly once."""
+    fail(w, CALENDAR, ErrorCategory.PERMISSION_DENIED, 2)
+    assert send(w).delivered == 1
+    for step in range(288):  # a day of five-minute Gmail runs
+        at = T0 + timedelta(minutes=5 * (step + 1))
+        succeed(w, MAIL, version=step + 1, minutes=5 * (step + 1))
+        w.store.sync.record_sync_failure(
+            w.ctx, CALENDAR, FINGERPRINT, at, ErrorCategory.PERMISSION_DENIED, RNG
+        )
+        if step % 12 == 0:
+            send(w)
+    assert send(w).delivered == 0
+    assert sent(w) == [render_consent_notice("google_calendar")]
+    assert len(rows(w.store, "SELECT 1 FROM actions")) == 1
+
+
+def test_a_failing_source_is_not_announced_because_another_one_was_the_first_to_fail(
+    w: World,
+) -> None:
+    """Mail recovers while Calendar is still refused: Calendar is not announced a second time."""
+    fail(w, MAIL, ErrorCategory.PERMISSION_DENIED, 2)
+    fail(w, CALENDAR, ErrorCategory.PERMISSION_DENIED, 2)
+    assert send(w).delivered == 2
+    succeed(w, MAIL, version=2, minutes=30)
+    assert send(w).delivered == 0
+    assert len(sent(w)) == 2
 
 
 def test_a_source_that_syncs_again_makes_the_next_loss_a_new_episode(w: World) -> None:
@@ -148,6 +187,7 @@ def test_a_source_that_syncs_again_makes_the_next_loss_a_new_episode(w: World) -
 
     succeed(w, MAIL, version=2, minutes=30)  # the owner signed in again
     assert send(w).affected == 0
+    assert send(w).delivered == 0
 
     for n in range(2):  # and it was refused again later
         w.store.sync.record_sync_failure(

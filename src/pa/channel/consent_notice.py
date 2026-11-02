@@ -1,22 +1,27 @@
-"""The owner is told once when Google keeps refusing the saved sign-in (D3.20b S4).
+"""The owner is told once when Google keeps refusing one source (D3.20b S4).
 
 `john status` already says "Google no longer accepts the saved sign-in" after a failed run, but
 nothing reaches the owner who is not looking, and the connection stays active while the hourly
 retry goes on. This module sends one fixed notice through the ordinary effects gateway
-(`ActionService` proposes it, `Outbox` dispatches it, the receipt verifier checks it) when a Google
-source's last failure has been `permission_denied` for `CONSENT_FAILURE_RUNS` runs in a row.
+(`ActionService` proposes it, `Outbox` dispatches it, the receipt verifier checks it) for each
+Google source whose last failure has been `permission_denied` for `CONSENT_FAILURE_RUNS` runs in a
+row.
 
 Nothing here reads a provider, opens a model call or decides anything about an obligation. The
-text is fixed: it names the command that fixes the problem and nothing the provider, a message or
-an account said. It is not translated, so it is the same for every owner.
+text is fixed: it names the source (Gmail or Calendar), says that Google refused the sign-in or
+the access, and gives the command that renews the sign-in. It does not say the sign-in expired: a
+403 can also mean the API is not enabled or the calendar is no longer shared. It names nothing the
+provider, a message or an account said, and it is not translated.
 
-Once per episode. The intent key is `google_consent:<time of the last healthy Google sync>`. While
-the failures last that time does not move, so a later pass proposes the same intent, finds it
-already settled and sends nothing. A Google source that syncs again moves the time, so the next
-loss of consent is a new episode and is announced again. If one source recovers while another
-still fails, the time moves and the one that still fails is announced once more; that is rare and
-correct, since it is a different situation. A notice that is `ready` or `known_not_sent` is
-retried (at most `MAX_ATTEMPTS`, by the gateway), and an `unknown` outcome is never sent again.
+Once per episode and per source. The intent key is `google_consent:<connection id>:<time of that
+connection's last successful publication>`. While its failures last that time does not move, so a
+later pass proposes the same intent, finds it already settled and sends nothing; a healthy Gmail
+that syncs every five minutes cannot reset a failing Calendar, because each connection is keyed on
+its own history. A source that publishes again moves its own time, so its next refusal is a new
+episode and is announced again. A source that never published is keyed `never`. A run that only
+made progress (a rebuild still staging) does not move the time, so a refusal that follows it
+belongs to the same episode. A notice that is `ready` or `known_not_sent` is retried (at most
+`MAX_ATTEMPTS`, by the gateway), and an `unknown` outcome is never sent again.
 
 Wiring (not done here, because `ops/runtime.py` belongs to another slice): call
 `deliver_consent_notice(ctx, store, channel.adapter, clock)` from the supervisor's outbox pass,
@@ -48,20 +53,20 @@ from pa.ops.install import owner_command
 CONSENT_NOTICE_TEMPLATE = "google_consent"
 # Runs in a row. One failed run is a hiccup (a clock, a stale token); two is a pattern.
 CONSENT_FAILURE_RUNS = 2
-GOOGLE_PROVIDERS = ("gmail", "google_calendar")
+# Connections announced by one pass at most: a few Google sources exist, and a bound keeps a
+# corrupt state from becoming a stream of messages.
+MAX_PER_PASS = 5
+# The name the owner knows each source by. Fixed text, never taken from the provider.
+SOURCE_NAMES = {"gmail": "Gmail", "google_calendar": "Google Calendar"}
 
-# Two providers, so two placeholders (kept literal: no SQL is built from text).
 _AFFECTED = (
-    "SELECT COUNT(*) FROM source_sync_state s JOIN connections c"
+    "SELECT c.connection_id, c.provider, MAX(s.last_success_at) AS last_success"
+    " FROM source_sync_state s JOIN connections c"
     " ON c.owner_id = s.owner_id AND c.connection_id = s.connection_id"
     " WHERE s.owner_id = ? AND c.provider IN (?, ?) AND c.state = ?"
-    " AND s.last_failure_category = ? AND s.consecutive_failures >= ?"
-)
-# The last time any Google source synced cleanly: the episode's identity.
-_LAST_HEALTHY = (
-    "SELECT MAX(s.last_success_at) FROM source_sync_state s JOIN connections c"
-    " ON c.owner_id = s.owner_id AND c.connection_id = s.connection_id"
-    " WHERE s.owner_id = ? AND c.provider IN (?, ?) AND c.state <> ?"
+    " GROUP BY c.connection_id, c.provider"
+    " HAVING SUM(s.last_failure_category = ? AND s.consecutive_failures >= ?) > 0"
+    " ORDER BY c.connection_id LIMIT ?"
 )
 
 
@@ -81,54 +86,68 @@ class ConsentNoticeReport:
     held: bool = False
 
 
-def render_consent_notice() -> str:
-    """The one message. A fixed sentence and the command, nothing the provider said."""
-    return f"Google sign-in expired. Run {owner_command('onboard', 'google')} to sign in again."
+def render_consent_notice(provider: str) -> str:
+    """The one message for a source: its name, what happened and the command. Nothing the
+    provider said, and no claim about why."""
+    name = SOURCE_NAMES[provider]
+    return (
+        f"Google refused the sign-in or access for {name}. "
+        f"Run {owner_command('onboard', 'google')} to sign in again."
+    )
 
 
 def deliver_consent_notice(
     ctx: TrustedContext, store: Store, adapter: OwnerChannelAdapter, clock: Clock
 ) -> ConsentNoticeReport:
-    """Send the notice when a Google source has been refused for `CONSENT_FAILURE_RUNS` runs, at
-    most once per episode. Blocking: call it from a worker thread."""
+    """Send the notice for each Google source refused for `CONSENT_FAILURE_RUNS` runs, once per
+    episode. Blocking: call it from a worker thread."""
     if store.recovery.is_recovering():
         return ConsentNoticeReport(skipped_recovery=True)  # nothing is sent during a fence
     with store.db.reader() as conn:
-        affected = int(
-            conn.execute(
-                _AFFECTED,
-                (
-                    ctx.owner_id,
-                    *GOOGLE_PROVIDERS,
-                    ConnectionState.ACTIVE.value,
-                    ErrorCategory.PERMISSION_DENIED.value,
-                    CONSENT_FAILURE_RUNS,
-                ),
-            ).fetchone()[0]
-        )
-        if not affected:
-            return ConsentNoticeReport()
-        healthy = conn.execute(
-            _LAST_HEALTHY, (ctx.owner_id, *GOOGLE_PROVIDERS, ConnectionState.FORGOTTEN.value)
-        ).fetchone()[0]
+        found = conn.execute(
+            _AFFECTED,
+            (
+                ctx.owner_id,
+                *SOURCE_NAMES,
+                ConnectionState.ACTIVE.value,
+                ErrorCategory.PERMISSION_DENIED.value,
+                CONSENT_FAILURE_RUNS,
+                MAX_PER_PASS,
+            ),
+        ).fetchall()
+    if not found:
+        return ConsentNoticeReport()
     if send_hold(adapter) is not None:
-        return ConsentNoticeReport(affected=affected, held=True)
+        return ConsentNoticeReport(affected=len(found), held=True)
     now = clock.now()
-    payload = notify_owner_payload(
-        ctx.owner_id,
-        target=adapter.chat_id,
-        text=render_consent_notice(),
-        template=CONSENT_NOTICE_TEMPLATE,
-    )
-    intent_key = f"{CONSENT_NOTICE_TEMPLATE}:{healthy if healthy is not None else 'never'}"
-    outcome, category = _send(ctx, store, adapter, payload, intent_key, now)
+    counts = {"delivered": 0, "unknown": 0, "known_not_sent": 0, "deferred": 0, "failed": 0}
+    for row in found:
+        payload = notify_owner_payload(
+            ctx.owner_id,
+            target=adapter.chat_id,
+            text=render_consent_notice(row["provider"]),
+            template=CONSENT_NOTICE_TEMPLATE,
+        )
+        last_success = row["last_success"] if row["last_success"] is not None else "never"
+        intent_key = f"{CONSENT_NOTICE_TEMPLATE}:{row['connection_id']}:{last_success}"
+        outcome, category = _send(ctx, store, adapter, payload, intent_key, now)
+        if outcome is DispatchOutcome.CONFIRMED:
+            counts["delivered"] += 1
+        elif outcome is DispatchOutcome.UNKNOWN:
+            counts["unknown"] += 1
+        elif outcome is DispatchOutcome.KNOWN_NOT_SENT:
+            counts["known_not_sent"] += 1
+        elif category in _DEFERRED:
+            counts["deferred"] += 1
+        elif category is not None:
+            counts["failed"] += 1
     return ConsentNoticeReport(
-        affected=affected,
-        delivered=int(outcome is DispatchOutcome.CONFIRMED),
-        unknown=int(outcome is DispatchOutcome.UNKNOWN),
-        known_not_sent=int(outcome is DispatchOutcome.KNOWN_NOT_SENT),
-        deferred=int(category in _DEFERRED),
-        failed=int(category is not None and category not in _DEFERRED),
+        affected=len(found),
+        delivered=counts["delivered"],
+        unknown=counts["unknown"],
+        known_not_sent=counts["known_not_sent"],
+        deferred=counts["deferred"],
+        failed=counts["failed"],
     )
 
 
