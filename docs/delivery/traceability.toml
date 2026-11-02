@@ -286,8 +286,10 @@ gap = "fixture-only: discovery of a registered fixture site (read-only GETs, rou
 
 [tasks."D5.6c"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"
-status = "not_started"
-gap = "honing on snapshots, drift healing of changed regions, signal-driven refinement and the curator"
+status = "partial"
+code = ["src/pa/workflows/honing.py", "src/pa/workflows/curator.py", "src/pa/workflows/store.py"]
+tests = ["tests/integration/test_workflow_honing.py", "tests/policy/test_workflow_learning_boundaries.py"]
+gap = "offline, on stored accessibility-snapshot text, no browser and no live site: honing (reorders ladder rungs the snapshot confirms, records a missing fingerprint, never drops a rung), drift healing of a changed fill-step region through the quarantined labeller (offered IDs only; link-like or unfit page names are dropped before the labeller; the healed workflow must equal its parent except for locators and fingerprints; all or nothing), signal-driven choice of steps from recorded runs (drift, fallback rung, failed step), candidates stored as the next version and activated only by the existing owner approval by payload hash (a candidate honed from a no-longer-live version is stale_revision), and a curator that retires unused or stale approved workflows, abandoned candidates and unused fragments, never deletes (store.archive_idle re-judges inside the transaction; the table trigger forbids a delete). NOT DONE: nothing captures the snapshots yet (the interpreter does not store a region per step, so a caller must supply them); healing covers fill steps only (click, select, wait_for, assert need a label kind the labeller does not have, and extract_list needs DOM analysis, not an accessibility snapshot); no replay of the candidate against the snapshots before approval beyond the shape and fingerprint checks, and no read-only live dry run; no scheduled job calls the curator or the honing flow and no CLI verb shows candidates' origin; duplicate merging and the read-only health checks of AD-25 item 6 are not built; the curator thresholds (90 days, 30 days) are unmeasured defaults; a worker context may archive (take capability away) but never approve; the Hermes pattern is followed from its description, no code was copied"
 
 [tasks."D5.6d"]
 decision = "docs/decisions/AD-26-retrieval-and-workflow-memory.md"

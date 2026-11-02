@@ -51,7 +51,16 @@ REPLAY = {
     "offload.py",
     "bundled.py",
 }
-LEARNING = {"discovery.py", "distill.py", "trace.py", "ladder.py", "memory.py", "approval.py"}
+LEARNING = {
+    "discovery.py",
+    "distill.py",
+    "trace.py",
+    "ladder.py",
+    "memory.py",
+    "approval.py",
+    "honing.py",
+    "curator.py",
+}
 MODULES = sorted(p for p in PACKAGE.glob("*.py") if p.name in LEARNING)
 
 FORBIDDEN_IMPORTS = {
