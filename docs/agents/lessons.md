@@ -125,3 +125,9 @@ The full integration suite takes about 30 minutes in the cloud container. Agents
 - **While building a slice:** run ruff, format, pyright (Linux and `--pythonplatform Windows`), unit, policy, contract and recovery, plus only the integration files that touch your change (`-k` or explicit paths).
 - **The full integration suite runs once,** in the integration owner's merge gate.
 - **For any command over about 2 minutes:** start it in the background and wait for its one completion notice. Never poll it.
+
+## Read-only agents never switch the main checkout (2 Nov 2026)
+
+On 2 Nov a read-only review agent ran `git checkout <commit>` in the orchestrator's checkout while a full gate was running there. The gate then tested a mix of two branches and reported a false failure. So:
+- **Review agents run in their own worktree** (`isolation: worktree`) or read with `git show <rev>:<path>` and `git diff`, never `git checkout`.
+- **The orchestrator's checkout** belongs to the merge gate alone.
