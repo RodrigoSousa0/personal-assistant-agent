@@ -1,17 +1,48 @@
-"""Erasure of source bodies and the retention smoke test (uses the existing schema only).
+"""Erasure and retention of source bodies, and the retention smoke test (existing schema only).
 
-Erasing an event deletes its text from `source_bodies` and marks the event row `erased`; the row
+**Erasure** deletes an event's text from `source_bodies` and marks the event row `erased`; the row
 stays as a tombstone so identity, dedup and job history keep working and a redelivery of the same
 revision is still recognised as a duplicate instead of bringing the text back. Bodies are stored
 once per (owner, content hash), so the text goes only when no other retained event of that owner
-shares it. This is not the full deletion manifest across derivative stores (D4/D11).
+shares it. The `erased` mark also fires the triggers that remove everything derived from the
+event (chunks, facts, aliases, obligation text, notes). This is not the full deletion manifest
+across derivative stores (D4/D11).
+
+**Retention** (D3.21, AD-31) drops only the text. `drop_processed_bodies` deletes the body of a
+message that was processed and is older than its provider's grace period, and leaves the event
+row `retained`, with its IDs, hashes, sender and time, and everything derived from it: chunks,
+facts, obligations and notes. A retained event with no body row is how "text no longer kept" is
+recorded, so no schema or core type changes; `dropped_text_notes` reads it back.
+
+*Processed* means two things are both finished, computed from stored rows on every pass so a
+crash between processing and deletion needs no repair:
+
+* its triage: it was routed, and either needs no model (a calendar change, a skipped duplicate)
+  or its window closed and the window's job reached a final state (a failed triage is final: the
+  text must not wait for ever for a retry that will not come), or its own job was cancelled;
+* its digest (chat providers only): the window's digest run is completed, or failed
+  `MAX_DIGEST_ATTEMPTS` times (D3.21, the AD-31 clarification: the chat is input, its information
+  is kept as digest notes, so the text must not go before they exist);
+* its chunking: it has chunks, or it can never be chunked (blank or oversized text, a connection
+  that is not active, a retracted message).
+
+The grace period counts from when the text was stored (`observed_at`); a message that was still
+waiting after that is dropped as soon as both steps finish. The chunk text is kept: it is the
+derived, searchable memory (erasure still removes it).
+
+For a chat provider (`drop_chunks`) the raw-text chunks of the message go with its body, with
+their FTS rows and vectors: after the grace period a chat is searchable only through what was
+extracted from it. Within the grace period the raw text stays searchable.
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import tempfile
-from datetime import UTC, datetime
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pa.core.canonical import content_hash
@@ -32,6 +63,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import event_from_row, to_text
 from pa.db.staged_research import research_event_ids
 from pa.db.store import Store, open_store
 
@@ -96,6 +128,258 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
                 ctx.owner_id, ConnectionId(connection_id), provider_id, revision, stamp
             )
     return removed > 0
+
+
+def erase_chat(
+    store: Store, ctx: TrustedContext, connection_id: ConnectionId, resource_id: str
+) -> int:
+    """Erase every retained message of one chat: the owner's "forget this chat".
+
+    Each event goes through `erase_event_body`, so the text (if retention has not already
+    dropped it), the chunks, facts, aliases, notes and the obligation text derived from the chat
+    all go, whether or not the bodies were dropped first. Returns how many events were still
+    retained; repeating it returns 0. Only the named connection's chat is touched."""
+    with store.db.reader() as conn:
+        ids = [
+            EventId(row["event_id"])
+            for row in conn.execute(
+                "SELECT event_id FROM source_events WHERE owner_id = ? AND connection_id = ?"
+                " AND resource_id = ? AND retention = ? ORDER BY seq",
+                (ctx.owner_id, connection_id, resource_id, RetentionState.RETAINED.value),
+            )
+        ]
+    erased = 0
+    for event_id in ids:
+        event = store.events.get_event(ctx, event_id)
+        if event is None or event.retention is RetentionState.ERASED:
+            continue  # an earlier call erased this revision with its siblings
+        erase_event_body(store, ctx, event_id)
+        erased += 1
+    return erased
+
+
+# --- retention (D3.21, AD-31) ------------------------------------------------------------------
+
+# Events the application staged or the owner typed are not provider text: observed web pages have
+# their own lifetime (the observation cache) and owner commands are never indexed.
+_STAGED_PREFIXES = ("pa_research:*", "owner_command:*")
+_ASCII_SPACE = "' ' || char(9) || char(10) || char(11) || char(12) || char(13)"
+
+# Failed digest runs after which a window counts as digested: a window the model cannot read must
+# not hold its text for ever.
+MAX_DIGEST_ATTEMPTS = 3
+# A digest run that read only part of its window (the rest did not fit the budget) is completed
+# but records this prefix as its stage. It does not count as digested: the messages that never
+# reached the model keep their text.
+PARTIAL_STAGE = "partial:"
+_VERSION = re.compile(r"[A-Za-z0-9._-]{1,80}")
+
+
+def digest_done_sql(window: str, version: str) -> str:
+    """SQL for "the digest of window `window` (a table alias) is finished". The version is a
+    code constant (the template hash) and is checked before it is written into the text."""
+    if _VERSION.fullmatch(version) is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the digest prompt version is malformed")
+    runs = (
+        f"FROM runs d WHERE d.owner_id = {window}.owner_id AND d.window_id = {window}.window_id"
+        f" AND d.prompt_version = '{version}'"
+    )
+    return (
+        f"(EXISTS (SELECT 1 {runs} AND d.status = 'completed'"
+        f" AND COALESCE(d.failure_stage, '') NOT LIKE '{PARTIAL_STAGE}%')"
+        f" OR (SELECT COUNT(*) {runs} AND d.status IN ('failed', 'budget_exhausted'))"
+        f" >= {MAX_DIGEST_ATTEMPTS})"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BodyRule:
+    """How long a provider's message text is kept after it was stored, and what else goes.
+
+    `digest_version`: a window must have a finished digest under this prompt version first.
+    `drop_chunks`: the raw-text chunks go with the body."""
+
+    days: int
+    digest_version: str | None = None
+    drop_chunks: bool = False
+
+
+# The event's triage has finished (or none will ever happen).
+def _triage_finished(digest_version: str | None) -> str:
+    # Only a window whose triage *succeeded* is digested (the digest follows a successful
+    # triage), so only a succeeded one waits for it: a failed or cancelled window would wait for
+    # a digest that never comes.
+    digested = (
+        ""
+        if digest_version is None
+        else f" AND (t.state <> 'succeeded' OR {digest_done_sql('w', digest_version)})"
+    )
+    return (
+        "EXISTS (SELECT 1 FROM event_routes r WHERE r.owner_id = e.owner_id"  # noqa: S608 - code-owned fragments, checked version
+        " AND r.event_id = e.event_id AND (r.route <> 'triage'"
+        # Its own intake job was cancelled (the connection moved on): it will not be triaged.
+        " OR EXISTS (SELECT 1 FROM jobs j WHERE j.owner_id = e.owner_id"
+        " AND j.kind = 'triage_source_event' AND j.source_event_id = e.event_id"
+        " AND j.state IN ('failed', 'cancelled'))"
+        # Its window closed and the window's job is in a final state. The job names the window's
+        # last event, so the join goes through the window's last position.
+        " OR EXISTS (SELECT 1 FROM window_events m"
+        " JOIN conversation_windows w ON w.owner_id = m.owner_id AND w.window_id = m.window_id"
+        " JOIN jobs t ON t.owner_id = w.owner_id AND t.kind = 'triage_window'"
+        " AND t.source_event_id = (SELECT x.event_id FROM window_events x"
+        " WHERE x.window_id = w.window_id ORDER BY x.position DESC LIMIT 1)"
+        " WHERE m.owner_id = e.owner_id AND m.event_id = e.event_id AND w.state = 'closed'"
+        f" AND t.state IN ('succeeded', 'failed', 'cancelled'){digested}))) "
+    )
+
+
+def _chunking_finished(max_chars: int, retracted: str) -> str:
+    """Chunks exist, or the text can never be chunked. The conditions mirror what
+    `ChunkIndex.index_missing_personal` selects, so a message it will still index is waited for."""
+    return (
+        "(EXISTS (SELECT 1 FROM retrieval_chunks c WHERE c.owner_id = e.owner_id"  # noqa: S608 - code-owned fragments and integers
+        " AND c.event_id = e.event_id)"
+        " OR NOT (k.state = 'active' AND k.generation = e.connection_generation"
+        f" AND k.provider_principal = e.provider_principal AND {retracted})"
+        f" OR e.event_kind = 'delete' OR length(b.body) NOT BETWEEN 1 AND {max_chars}"
+        f" OR instr(b.body, char(0)) > 0 OR trim(b.body, {_ASCII_SPACE}) = '')"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BodyDropReport:
+    """Counts only: `events` messages whose text went, `bodies` stored texts removed (identical
+    messages share one)."""
+
+    events: int
+    bodies: int
+
+
+@dataclass(frozen=True, slots=True)
+class DroppedText:
+    """What the owner is told about a message whose text retention dropped."""
+
+    observed_at: datetime
+    sender: str | None
+
+
+def drop_processed_bodies(
+    store: Store,
+    ctx: TrustedContext,
+    now: datetime,
+    rules: Mapping[str, BodyRule],
+    *,
+    limit: int = 500,
+) -> BodyDropReport:
+    """Drop the text of processed messages older than their provider's grace period.
+
+    `rules` maps a provider (`whatsapp`, `gmail`) to its `BodyRule`; a provider with no entry
+    keeps its text (the calendar's events are read from their text). Selection and
+    deletion share one transaction, so a message that is not processed cannot be caught by a
+    race, and a crash leaves either nothing or the whole batch dropped. Nothing is written to
+    the deletion manifest: this is retention, not erasure, and the derived items stay.
+
+    A stored text is shared by every message of the owner with the same words, so it goes only
+    when each of those messages is processed and due. The rest wait for a later pass."""
+    from pa.memory.chunk_index import MAX_SOURCE_CHARS, RETRACTED_EVENT  # cycle: memory imports db
+
+    if limit < 1:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the drop limit must be positive")
+    if any(rule.days < 0 for rule in rules.values()):
+        raise PaError(ErrorCategory.INVALID_INPUT, "a grace period cannot be negative")
+    chunked = _chunking_finished(MAX_SOURCE_CHARS, RETRACTED_EVENT)
+    skip_staged = " AND ".join("e.provider_id NOT GLOB ?" for _ in _STAGED_PREFIXES)
+    due: dict[str, set[str]] = {}  # content hash -> due event IDs
+    chunk_drop: set[str] = set()  # due events whose raw-text chunks go with the body
+    with store.writer.transaction() as conn:
+        for provider, rule in rules.items():
+            cutoff = to_text(now - timedelta(days=rule.days))
+            triaged = _triage_finished(rule.digest_version)
+            rows = conn.execute(
+                "SELECT e.event_id, e.content_hash FROM source_events e"  # noqa: S608 - code-owned fragments, bound values
+                " JOIN connections k ON k.owner_id = e.owner_id"
+                " AND k.connection_id = e.connection_id"
+                " JOIN source_bodies b ON b.owner_id = e.owner_id"
+                " AND b.content_hash = e.content_hash"
+                " WHERE e.owner_id = ? AND k.provider = ? AND e.retention = ?"
+                f" AND {skip_staged} AND e.observed_at <= ?"
+                f" AND {triaged} AND {chunked}"
+                " ORDER BY e.seq LIMIT ?",
+                (
+                    ctx.owner_id,
+                    provider,
+                    RetentionState.RETAINED.value,
+                    *_STAGED_PREFIXES,
+                    cutoff,
+                    limit,
+                ),
+            ).fetchall()
+            for row in rows:
+                due.setdefault(row["content_hash"], set()).add(row["event_id"])
+                if rule.drop_chunks:
+                    chunk_drop.add(row["event_id"])
+        events = bodies = 0
+        for digest, ready in due.items():
+            sharing = {
+                row["event_id"]
+                for row in conn.execute(
+                    "SELECT event_id FROM source_events WHERE owner_id = ? AND content_hash = ?"
+                    " AND retention = ?",
+                    (ctx.owner_id, digest, RetentionState.RETAINED.value),
+                )
+            }
+            if not sharing <= ready:
+                continue  # another message with these words is not processed or not due
+            bodies += conn.execute(
+                "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?",
+                (ctx.owner_id, digest),
+            ).rowcount
+            events += len(ready)
+            for event_id in ready & chunk_drop:
+                # The raw words of a chat message are not memory: their chunks go (the FTS rows by
+                # trigger, the vectors by cascade). A copy staged by a sync batch that is over
+                # goes too; one still staging belongs to its publication.
+                conn.execute(
+                    "DELETE FROM retrieval_chunks WHERE owner_id = ? AND event_id = ?"
+                    " AND corpus = 'personal'",
+                    (ctx.owner_id, event_id),
+                )
+            if chunk_drop & ready:
+                conn.execute(
+                    "DELETE FROM sync_staged_events WHERE owner_id = ? AND content_hash = ?"
+                    " AND batch_id IN (SELECT batch_id FROM sync_batches WHERE owner_id = ?"
+                    " AND state IN ('published', 'abandoned'))",
+                    (ctx.owner_id, digest, ctx.owner_id),
+                )
+    if bodies:
+        store.writer.checkpoint()  # secure_delete is on; the freed pages should not linger in WAL
+    return BodyDropReport(events=events, bodies=bodies)
+
+
+def dropped_text_notes(
+    store: Store, ctx: TrustedContext, event_ids: Sequence[EventId]
+) -> dict[EventId, DroppedText]:
+    """For each retained message among `event_ids` whose text retention dropped: when it was
+    sent (its own time when the source gave one) and by whom. A message that still has its text,
+    an unknown ID and an erased message are absent. Never an error."""
+    wanted = tuple(dict.fromkeys(event_ids))
+    found: dict[EventId, DroppedText] = {}
+    with store.db.reader() as conn:
+        for start in range(0, len(wanted), 500):
+            batch = wanted[start : start + 500]
+            marks = ", ".join("?" for _ in batch)
+            for row in conn.execute(
+                "SELECT e.* FROM source_events e LEFT JOIN source_bodies b"  # noqa: S608 - placeholders only
+                " ON b.owner_id = e.owner_id AND b.content_hash = e.content_hash"
+                f" WHERE e.owner_id = ? AND e.event_id IN ({marks}) AND e.retention = ?"
+                " AND e.event_kind <> 'delete' AND b.content_hash IS NULL",
+                (ctx.owner_id, *batch, RetentionState.RETAINED.value),
+            ):
+                event = event_from_row(row)
+                found[event.event_id] = DroppedText(
+                    observed_at=event.anchor.at or event.observed_at, sender=event.author_handle
+                )
+    return found
 
 
 def _staged_research_of(

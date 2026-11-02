@@ -36,6 +36,7 @@ from pa.cli.render import (
     safe_text,
 )
 from pa.cli.theme import UNICODE
+from pa.core.ids import EventId
 from pa.core.models import (
     ActionState,
     Obligation,
@@ -45,6 +46,7 @@ from pa.core.models import (
 )
 from pa.core.results import PaError
 from pa.db.codec import from_text, to_text
+from pa.db.retention import dropped_text_notes
 from pa.db.store import Store
 from pa.obligations.service import ObligationService, is_open
 from pa.ops.config import RetrievalProfile, Settings
@@ -202,6 +204,8 @@ class WhyView:
     waiting_on: tuple[tuple[str, str], ...]  # (action ID, state)
     titles_hidden: bool
     revision: int
+    # How many of the messages have no text any more (retention, AD-31); 0 for most.
+    texts_dropped: int = 0
 
 
 def build_why_view(
@@ -228,6 +232,7 @@ def build_why_view(
         waiting_on=tuple((str(a), s.value) for a, s in found),
         titles_hidden=minimal,
         revision=obligation.revision,
+        texts_dropped=len(dropped_text_notes(store, ctx, [EventId(e) for e in seen])),
     )
 
 
@@ -278,6 +283,7 @@ def why_to_json(view: WhyView) -> dict[str, object]:
         "next_step": None if view.titles_hidden else view.next_step,
         "waiting_on": [{"action": action, "state": state} for action, state in view.waiting_on],
         "revision": view.revision,
+        "texts_dropped": view.texts_dropped,
     }
 
 

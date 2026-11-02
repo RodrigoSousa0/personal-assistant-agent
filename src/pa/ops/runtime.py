@@ -105,8 +105,11 @@ from pa.core.models import (
 from pa.core.ports import ObligationLinker, SourceAdapter
 from pa.core.results import ErrorCategory, PaError
 from pa.db.connection import Database
+from pa.db.retention import BodyRule, drop_processed_bodies
 from pa.db.store import Store
 from pa.db.windows import WindowRepository
+from pa.ingest.chat_gate import ChatGate
+from pa.ingest.digest import DigestOutcome, digest_next_window
 from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
@@ -178,6 +181,8 @@ _LOG = logging.getLogger(__name__)
 # its messages are commands, so they must never be staged as source events.
 NON_SYNC_PROVIDERS = frozenset({"telegram"})
 _GOOGLE_PROVIDERS = frozenset({"gmail", CALENDAR_PROVIDER})
+# Providers whose adapters raise fixed sentences only (never source text): a failure may show one.
+_FIXED_TEXT_PROVIDERS = _GOOGLE_PROVIDERS | {"whatsapp"}
 
 
 def is_non_sync_provider(provider: str) -> bool:
@@ -205,6 +210,8 @@ WEB_HEALTH = "web_sites"
 WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model lock on its own
 TRIAGE_LEASE = timedelta(minutes=3)
 TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachable
+DIGEST_IDLE_S = 30.0  # the digest pass when no processed window is waiting
+RETENTION_INTERVAL_S = 60.0  # how often processed message text that is due is dropped
 CHANNEL_OPEN_RETRY_S = 60.0  # the owner channel not paired yet: look for a pairing this often
 RETIRED_CHANNELS_KEPT = 3  # channels replaced by a reopen that stay open, unclosed, for a send
 CHANNEL_REOPEN_S = 300.0  # a rejected token: open the channel again this slowly (a fixed token
@@ -338,6 +345,20 @@ class TriageDeps:
     # A content-free standing note about the linker (for example "owner alias not confirmed"),
     # shown beside the health lines; None while there is nothing to say.
     note: Callable[[], str | None] | None = None
+    # Is a chat open to processing? The owner's exclusions, applied to text already staged
+    # (D3.21). None: every window is processed.
+    chat_gate: ChatGate | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionDeps:
+    """Process, then forget (D3.21, AD-31): which providers' message text is dropped after how
+    long (`rules`), which providers' windows are digested first (`digest_providers`), and how to
+    blank the bridge's transit copy of the text once the sync cursor passed it (`scrub_log`)."""
+
+    rules: Mapping[str, BodyRule]
+    digest_providers: frozenset[str] = frozenset()
+    scrub_log: Callable[[int], None] | None = None
 
 
 @dataclass(slots=True)
@@ -390,6 +411,10 @@ class RuntimeParts:
     # and the reference index. None (or a factory that returns None) leaves the task off, which is
     # what fixture mode and the tests that must not fetch anything rely on.
     web: Callable[[Store], WebServices | None] | None = None
+    # Digest the processed chat windows, then drop message text that was processed and is old
+    # enough (D3.21). None leaves both off: no text is ever dropped, which is what the tests
+    # that count every model call or read stored text rely on.
+    retention: Callable[[Store], RetentionDeps | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -643,8 +668,8 @@ def _detail(exc: BaseException, *, message: bool = False) -> str:
     """What a failure shows: a category or a class name. The fixed message of a Telegram client
     failure is added (it names the request and the exception class, which makes a DNS, proxy or
     firewall problem visible), and so is `message=True` for a caller that knows its errors carry
-    fixed text (the Google sync path); either way only if it passes `_safe_message`. Any other
-    message may carry source or provider content and is never shown."""
+    fixed text (the Google and WhatsApp sync paths); either way only if it passes `_safe_message`.
+    Any other message may carry source or provider content and is never shown."""
     if isinstance(exc, TelegramApiError) and exc.conflict:
         return "409 conflict: a webhook or another poller is using this bot"
     if isinstance(exc, PaError):
@@ -711,6 +736,7 @@ class Supervisor:
         self._tg: TaskGroup | None = None
         self._runner: SyncRunner | None = None
         self._triage: TriageDeps | None = None
+        self._retention: RetentionDeps | None = None
         self._index: ChunkIndex | None = None
         self._prepare: PrepareDeps | None = None
         self._research: FlightResearch | None = None  # the ladder, bound to this store (D5.6f)
@@ -844,6 +870,8 @@ class Supervisor:
             self._triage = self._parts.triage(store)
         if self._parts.index is not None:
             self._index = self._parts.index(store)
+        if self._parts.retention is not None:
+            self._retention = self._parts.retention(store)
         if self._parts.prepare is not None:
             self._prepare = self._parts.prepare(store)
             if self._index is not None:
@@ -1093,6 +1121,10 @@ class Supervisor:
                 self.health.note("triage", "not configured")
             if self._index is not None:
                 tg.start_soon(self._forever, "index", self._index_step)
+            if self._retention is not None:
+                if self._triage is not None and self._retention.digest_providers:
+                    tg.start_soon(self._forever, "digest", self._digest_step)
+                tg.start_soon(self._forever, "retention", self._retention_step)
             if self._channel is not None:
                 self._start_channel_tasks(tg)
             elif self._parts.owner_channel is not None:
@@ -1332,7 +1364,7 @@ class Supervisor:
                     retry,
                     exc.category,
                     name,
-                    detail=_detail(exc, message=provider in _GOOGLE_PROVIDERS),
+                    detail=_detail(exc, message=provider in _FIXED_TEXT_PROVIDERS),
                 )
                 return 0.0
             except Exception as exc:  # the runner types adapter failures; this is a store fault
@@ -1474,6 +1506,7 @@ class Supervisor:
                         TRIAGE_WORKER,
                         TRIAGE_LEASE,
                         limit=1,
+                        chat_gate=deps.chat_gate,
                     )
             if not taken:
                 break
@@ -1508,6 +1541,71 @@ class Supervisor:
         hold = self._window_hold_until is not None and self._clock.now() < self._window_hold_until
         await self._wait_for(wake, self._triage_idle.idle(idle, hold=hold))
         return 0.0
+
+    # --- digest and retention (D3.21) --------------------------------------------------------
+
+    async def _digest_step(self) -> float:
+        """Digest the oldest triaged chat window that has no digest yet: one model call under the
+        model lock, after a look for the owner's waiting question like every other model job."""
+        deps, retention = _need(self._triage), _need(self._retention)
+        await self._owner_first()
+        async with self.model_lock:
+            with self._work():
+                outcome = await digest_next_window(
+                    self._ctx,
+                    self.store,
+                    deps.model,
+                    self._clock,
+                    deps.owner_handles,
+                    retention.digest_providers,
+                    chat_gate=deps.chat_gate,
+                )
+        if outcome is DigestOutcome.UNAVAILABLE:
+            if not self.health.failing("digest"):
+                log_activity("run", "model_unavailable")
+            self.health.fail("digest", "model unavailable")
+            return TRIAGE_UNAVAILABLE_WAIT_S
+        self.health.ok("digest")
+        if outcome is DigestOutcome.NONE:
+            return DIGEST_IDLE_S
+        return 0.0
+
+    async def _retention_step(self) -> float:
+        """Drop the text of messages that were processed (triage, digest and indexing finished)
+        and are older than their provider's grace period, and blank the bridge's transit copy of
+        the text the sync cursor already passed. Content-free: only a count is logged."""
+        retention = _need(self._retention)
+        now = self._clock.now()
+
+        def run() -> int:
+            report = drop_processed_bodies(self.store, self._ctx, now, retention.rules)
+            if retention.scrub_log is not None:
+                token = self._whatsapp_cursor()
+                if token is not None:
+                    retention.scrub_log(token)
+            return report.bodies
+
+        with self._work():
+            dropped = await self._parts.blocking(run)
+        self.health.ok("retention")
+        if dropped:
+            log_activity("retention", "text_dropped", count=dropped)
+        return RETENTION_INTERVAL_S
+
+    def _whatsapp_cursor(self) -> int | None:
+        """The lowest published position of the owner's WhatsApp connections: everything up to it
+        is in the database, so the bridge's copy of that text is no longer needed."""
+        with self.store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT c.token FROM source_cursors c JOIN connections k"
+                " ON k.owner_id = c.owner_id AND k.connection_id = c.connection_id"
+                " WHERE c.owner_id = ? AND k.provider = 'whatsapp' AND c.coverage = 'complete'",
+                (self._ctx.owner_id,),
+            ).fetchall()
+        tokens = [
+            int(r["token"]) for r in rows if r["token"] is not None and r["token"].isdecimal()
+        ]
+        return min(tokens) if tokens else None
 
     # --- preparation ------------------------------------------------------------------------
 

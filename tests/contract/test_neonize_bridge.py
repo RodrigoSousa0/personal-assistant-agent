@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import importlib
 import inspect
 import json
@@ -466,9 +465,23 @@ async def test_message_edit_revoke_and_history_are_logged_in_order_without_text(
 def test_the_log_has_no_column_that_could_hold_text(tmp_path: Path) -> None:
     log = BridgeLog(log_path(tmp_path))
     columns = {row[1] for row in log._conn.execute("PRAGMA table_info(bridge_log)")}
+    # A probe log drops the text of a row that carries it: the table has nowhere to put it.
+    log.append(
+        LogRow(
+            LogKind.MESSAGE,
+            Origin.LIVE,
+            NOW,
+            chat_ref="chat_x",
+            sender_ref="snd_x",
+            message_ref="msg_x",
+            sent_at=NOW,
+            text=MARKER,
+        )
+    )
     log.close()
     assert not columns & {"text", "body", "content", "message", "caption"}
-    assert "text" not in {f.name for f in dataclasses.fields(LogRow)}
+    assert MARKER.encode() not in log_path(tmp_path).read_bytes()
+    assert MARKER not in repr(LogRow(LogKind.MESSAGE, Origin.LIVE, NOW, text=MARKER))
 
 
 @pytest.mark.anyio
@@ -807,14 +820,14 @@ async def test_a_recovered_session_clears_its_failure(tmp_path: Path) -> None:
     bridge.close()
 
 
-# --- 6: live mode is refused -------------------------------------------------------------------
+# --- 6: text mode needs the storage gate -------------------------------------------------------
 
 
-def test_live_mode_is_refused_until_personal_admission_exists(tmp_path: Path) -> None:
+def test_text_mode_is_refused_unless_the_storage_gate_passed(tmp_path: Path) -> None:
     with pytest.raises(PaError) as caught:
-        make_bridge(tmp_path, mode=BridgeMode.LIVE)
+        make_bridge(tmp_path, mode=BridgeMode.TEXT)
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
-    assert "personal admission" in str(caught.value)
+    assert "storage gate" in str(caught.value)
     assert not log_path(tmp_path).exists()  # refused before a log was created
 
 
@@ -1251,7 +1264,7 @@ def test_history_parsing_gives_counts_and_times_and_skips_unusable_entries() -> 
     assert parsed.detail["messages"] == 2 and parsed.detail["conversations"] == 2
     assert parsed.detail["sync_type"] == "RECENT"
     assert [m.message_id for m in parsed.messages] == ["H1", "H3"]
-    assert all(m.text == "" for m in parsed.messages)  # history text is never even carried
+    assert MARKER not in json.dumps(parsed.detail)  # the sync record is counts and times only
 
 
 @pytest.mark.anyio
@@ -1338,6 +1351,7 @@ async def test_pairing_shows_the_qr_and_prints_only_paired_and_a_hashed_identity
     assert lines[0] == "paired"
     assert re.fullmatch(r"account acct_[0-9a-f]{12}", lines[1])
     assert lines[2].startswith("history sync events: 1")
+    assert "drops the raw text" in lines[3] and "john sources" in lines[3]  # AD-31, in one sentence
     assert slept == [30]
     output = "\n".join(lines)
     assert MARKER not in output and ME_NUMBER not in output
@@ -1392,7 +1406,9 @@ def test_main_routes_the_whatsapp_commands(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("PA_DATA_DIR", str(tmp_path))
     seen: dict[str, object] = {}
 
-    def fake_pair(data_dir: Path, emit: Any, *, timeout_s: float, linger_s: float) -> int:
+    def fake_pair(
+        data_dir: Path, emit: Any, *, timeout_s: float, linger_s: float, settings: Any = None
+    ) -> int:
         seen["pair"] = (data_dir, timeout_s, linger_s)
         return 0
 
@@ -1691,3 +1707,68 @@ def test_an_unset_protocol_type_is_not_a_revoke_when_the_message_can_say_so() ->
 def test_the_neonize_version_is_a_string_or_none() -> None:
     version = neonize_version()
     assert version is None or re.fullmatch(r"\d+\.\d+\.\d+", version)
+
+
+# --- pairing respects the storage gate ---------------------------------------------------------
+
+
+def _pair_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: Any, admission: Any
+) -> dict[str, Any]:
+    """Run the pair command up to the construction of the bridge and report how it was built."""
+    import pa.connectors.neonize_bridge as bridge_module
+    import pa.ops.storage as storage_module
+
+    seen: dict[str, Any] = {}
+
+    def capture(**kwargs: Any) -> None:
+        seen.update(kwargs)
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "stopped at construction")
+
+    monkeypatch.setattr(bridge_module, "open_windows_secret_store", lambda: object())
+    monkeypatch.setattr(bridge_module, "load_or_create_hash_key", lambda store: b"k" * 32)
+    monkeypatch.setattr(bridge_module, "open_neonize", lambda path: (object(), object()))
+    monkeypatch.setattr(bridge_module, "NeonizeBridge", capture)
+    monkeypatch.setattr(storage_module, "require_personal_admission", admission)
+    lines: list[str] = []
+    code = run_whatsapp_pair_command(
+        tmp_path, lines.append, timeout_s=240, linger_s=0, settings=settings
+    )
+    assert code == 1 and "stopped at construction" in lines[0]
+    return seen
+
+
+def _settings(tmp_path: Path, mode: Any) -> Any:
+    from pa.ops.config import Settings
+
+    return Settings(_env_file=None, mode=mode, data_dir=tmp_path)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument
+
+
+def _admitted(settings: Any) -> None:
+    return None
+
+
+def _refused(settings: Any) -> None:
+    raise PaError(ErrorCategory.PERMISSION_DENIED, "personal mode refused")
+
+
+def test_pairing_never_writes_text_in_fixture_mode_or_without_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.core.models import RuntimeMode
+
+    for settings in (_settings(tmp_path, RuntimeMode.FIXTURE), None):
+        seen = _pair_with(tmp_path, monkeypatch, settings, _admitted)
+        assert seen["mode"] is BridgeMode.PROBE and seen["storage_checked"] is False
+
+
+def test_pairing_in_personal_mode_needs_the_admission_to_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa.core.models import RuntimeMode
+
+    settings = _settings(tmp_path, RuntimeMode.PERSONAL)
+    failed = _pair_with(tmp_path, monkeypatch, settings, _refused)
+    assert failed["mode"] is BridgeMode.PROBE and failed["storage_checked"] is False
+    passed = _pair_with(tmp_path, monkeypatch, settings, _admitted)
+    assert passed["mode"] is BridgeMode.TEXT and passed["storage_checked"] is True

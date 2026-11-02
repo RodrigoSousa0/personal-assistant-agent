@@ -44,7 +44,6 @@ HIDDEN_VERBS = frozenset(
         "connect",
         "workflow",
         "fixture",
-        "sources",
     }
 )
 
@@ -55,6 +54,7 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
     ("doctor", "", "Check this computer"),
     ("logs", "", "Recent activity: what ran and what changed"),
     ("pairing", "list | approve", "Approve the Telegram account that asked"),
+    ("sources", "[exclude|include]", "Which WhatsApp chats are read"),
     ("service", "<action>", "Windows autostart: install, status, uninstall"),
     ("update", "[--check]", "Update John AI to the newest version"),
     ("uninstall", "", "Remove John AI from this computer (your data stays)"),
@@ -145,7 +145,6 @@ _MISSING: dict[tuple[str, str], tuple[str, str]] = {
     ("pause", "source"): ("a source", "gmail, calendar, or a connection ID."),
     ("resume", "source"): ("a source", "gmail, calendar, or a connection ID."),
     ("forget", "what"): ("what to forget", "Say `john forget chat`."),
-    ("sources", "sources_command"): ("what to do", "john sites lists the web sites."),
     ("pairing", "pairing_command"): ("list or approve", "john pairing list shows who asked."),
     ("service", "service_command"): (
         "install, status or uninstall",

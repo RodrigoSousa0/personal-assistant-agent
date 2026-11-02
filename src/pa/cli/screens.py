@@ -308,6 +308,8 @@ def draw_why(ui: Ui, view: WhyView, now: datetime) -> None:
     evidence = plural(view.evidence_count, "message")
     if view.first_seen is not None:
         evidence += f", first seen {fmt_when(view.first_seen, now)}"
+    if view.texts_dropped:
+        evidence += f"; the text of {view.texts_dropped} is no longer kept"
     waiting: Text = t("nothing")
     if view.waiting_on:
         awaiting = all(state == "awaiting_approval" for _, state in view.waiting_on)

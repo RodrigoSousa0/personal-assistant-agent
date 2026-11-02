@@ -48,11 +48,13 @@ without a bridge epoch; a restart below the token is caught and rebuilt).
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol
 
 from pa.channel.owner_router import SentMessageLookup
@@ -110,6 +112,11 @@ class BridgeDisconnected(BridgeError):
     """The linked-device session is down; the bridge cannot be read until it reconnects."""
 
 
+class BridgeLoggedOut(BridgeDisconnected):
+    """The linked-device session was logged out, replaced or refused. The library does not
+    recover from it: the owner links the device again (`john whatsapp pair`), then restarts."""
+
+
 class BridgeEventKind(StrEnum):
     MESSAGE = "message"
     EDIT = "edit"
@@ -123,7 +130,9 @@ class BridgeEvent:
     `sent_at` is the time the original message was sent (an edit does not move it); it may be
     None only on a revoke, whose own time is not the message's. `sender_zone` is the sender's
     zone when the bridge knows it and is never defaulted. `text` is untrusted content and is
-    read only for a message or edit in a selected chat.
+    read only for a message or edit in a selected chat. `withheld` means the bridge holds no
+    text for this entry (a chat the owner excluded, a media-only message, text it no longer
+    keeps): the adapter moves past it, without reading `text`, and stages nothing.
     """
 
     seq: int
@@ -138,6 +147,7 @@ class BridgeEvent:
     edit_id: str | None = None
     forwarded: bool = False
     quoted_message_id: str | None = None
+    withheld: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +172,113 @@ class ChatBridge(Protocol):
         when events after `after_seq` were pruned (`after_seq + 1 < history_floor`) and
         `BridgeDisconnected` while the session is down."""
         ...
+
+
+# --- the owner's exclusions --------------------------------------------------------------------
+
+EXCLUSIONS_FILE_NAME = "excluded-chats.json"
+MAX_EXCLUSIONS_BYTES = 1024 * 1024  # a damaged or hostile file must not be read whole
+
+
+@dataclass(frozen=True, slots=True)
+class ExclusionRead:
+    """One read of the exclusions. `readable` is False when the file exists but cannot be
+    trusted (unreadable, malformed, over the cap): the caller must then withhold all text, since
+    it cannot tell which chats the owner excluded. `chats` is then the last good set."""
+
+    chats: frozenset[str]
+    readable: bool = True
+
+
+class ChatExclusions:
+    """The chats the owner said John AI must never read, as hashed chat references (never a
+    phone number or a name), kept in `<whatsapp folder>/excluded-chats.json`. Everything else is
+    read (AD-31). The file is re-read when its modification stamp or size changes, so a change
+    made by `john sources` while `john run` is up takes effect at the next read without a file
+    read per message. Only the owner's commands write it.
+
+    Fail closed: a file that exists but is unreadable or malformed does not mean "no exclusions".
+    `read()` says so (`readable=False`) and keeps the last good set in memory."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self._stamp: tuple[int, int] | None = None
+        self._last = ExclusionRead(frozenset())
+
+    @property
+    def path(self) -> Path:
+        return self.folder / EXCLUSIONS_FILE_NAME
+
+    def read(self) -> ExclusionRead:
+        try:
+            info = self.path.stat()
+        except FileNotFoundError:
+            self._stamp = None
+            self._last = ExclusionRead(frozenset())  # never written, or the owner removed it
+            return self._last
+        except OSError:
+            return ExclusionRead(self._last.chats, readable=False)
+        stamp = (info.st_mtime_ns, info.st_size)
+        if stamp == self._stamp:
+            return self._last
+        try:
+            with self.path.open("rb") as stream:
+                raw_bytes = stream.read(MAX_EXCLUSIONS_BYTES + 1)
+            if len(raw_bytes) > MAX_EXCLUSIONS_BYTES:
+                raise ValueError("too large")
+            data = json.loads(raw_bytes.decode("utf-8"))
+        except (OSError, ValueError):
+            return ExclusionRead(self._last.chats, readable=False)
+        raw = data.get("chats") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
+            return ExclusionRead(self._last.chats, readable=False)
+        self._stamp = stamp
+        self._last = ExclusionRead(
+            frozenset(item for item in raw if isinstance(item, str) and item)
+        )
+        return self._last
+
+    @property
+    def chats(self) -> frozenset[str]:
+        """The excluded chats (the last good set while the file cannot be read)."""
+        return self.read().chats
+
+    def write(self, chats: frozenset[str]) -> None:
+        payload = json.dumps({"chats": sorted(chats)})
+        if len(payload.encode("utf-8")) > MAX_EXCLUSIONS_BYTES:
+            raise PaError(ErrorCategory.INVALID_INPUT, "too many excluded chats to store")
+        self.folder.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_name(self.path.name + ".partial")
+        temporary.write_text(payload, encoding="utf-8")
+        temporary.replace(self.path)
+        self._stamp = None  # the next read checks the file it just wrote
+
+
+class ExcludingBridge:
+    """A `ChatBridge` that hands over no text for an excluded chat, whatever bridge is behind it.
+
+    The real bridge also avoids storing the text; this wrapper is the one place the exclusion is
+    enforced for every bridge, so a row logged before the owner excluded the chat is still not
+    read. The event stays in the page (the cursor must move past it) with `text=None`. When the
+    exclusions cannot be read, no text is handed over for this read: reading a chat the owner
+    excluded costs more than a message that is withheld because of a damaged file."""
+
+    def __init__(self, inner: ChatBridge, exclusions: ChatExclusions) -> None:
+        self._inner = inner
+        self._exclusions = exclusions
+
+    async def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
+        result = await self._inner.read(after_seq, limit)
+        state = self._exclusions.read()
+        if state.readable and not state.chats:
+            return result
+        events = tuple(
+            replace(event, text="", withheld=True)
+            if not state.readable or event.chat_id in state.chats
+            else event
+            for event in result.events
+        )
+        return replace(result, events=events)
 
 
 # --- normalization -----------------------------------------------------------------------------
@@ -272,7 +389,9 @@ class WhatsAppAdapter:
     """Satisfies `SourceAdapter` for one owner, one connection and a fixed set of chats.
 
     Built by trusted code: `principal` is the linked account's handle and `selected_chats` the
-    chat IDs the owner chose. Nothing in a message can add a chat to the selection.
+    chat IDs to read, or None for every chat the bridge holds text for (AD-31: all chats are
+    read; the owner's exclusions are applied where the bridge hands text over). Nothing in a
+    message can add a chat to a selection.
     """
 
     provider = WHATSAPP_PROVIDER
@@ -284,13 +403,17 @@ class WhatsAppAdapter:
         owner_id: OwnerId,
         connection_id: ConnectionId,
         principal: str,
-        selected_chats: Collection[str],
+        selected_chats: Collection[str] | None = None,
         sent_messages: SentMessageLookup,
         clock: Clock | None = None,
     ) -> None:
-        if not selected_chats:
+        if selected_chats is not None and not selected_chats:
             raise PaError(ErrorCategory.INVALID_INPUT, "a WhatsApp adapter needs selected chats")
-        self._selected = frozenset(_check_id(chat, "chat id") for chat in selected_chats)
+        self._selected = (
+            None
+            if selected_chats is None
+            else frozenset(_check_id(chat, "chat id") for chat in selected_chats)
+        )
         self._bridge = bridge
         self._owner_id = owner_id
         self._connection_id = connection_id
@@ -299,7 +422,8 @@ class WhatsAppAdapter:
         self._clock = clock or SystemClock()
 
     def query_fingerprint(self) -> str:
-        return payload_hash({"provider": WHATSAPP_PROVIDER, "chats": sorted(self._selected)})
+        chats = "all" if self._selected is None else sorted(self._selected)
+        return payload_hash({"provider": WHATSAPP_PROVIDER, "chats": chats})
 
     async def fetch_page(
         self, batch: SyncBatch, token: str | None, page: str | None
@@ -313,6 +437,11 @@ class WhatsAppAdapter:
             return await self._read_page(batch, after)
         except BridgeHistoryGone:
             return CursorExpired(provider_status=410)
+        except BridgeLoggedOut:
+            raise PaError(
+                ErrorCategory.SOURCE_UNAVAILABLE,
+                "WhatsApp was logged out; run john whatsapp pair, then start john run again",
+            ) from None
         except BridgeDisconnected:
             raise _unavailable("is disconnected") from None  # the cause can carry chat text
         except PaError:
@@ -367,10 +496,16 @@ class WhatsAppAdapter:
 
     def _staged(self, batch: SyncBatch, event: BridgeEvent) -> StagedEvent | RejectedItem | None:
         # Selection before content: nothing below reads `text` until the event is wanted.
-        if not isinstance(event.chat_id, str) or event.chat_id not in self._selected:
+        if not isinstance(event.chat_id, str) or (
+            self._selected is not None and event.chat_id not in self._selected
+        ):
             return None
         try:
             kind = BridgeEventKind(event.kind)
+            if event.withheld is True:
+                # Metadata only (an excluded chat, media, text already handed over): nothing to
+                # read and nothing to stage, a revoke in an excluded chat included.
+                return None
             message_id = _check_id(event.message_id, "message id")
             # An echo is the assistant's own send coming back, so it comes from the owner's linked
             # account: `from_me`, or the sender is the account itself (a bridge that misreports

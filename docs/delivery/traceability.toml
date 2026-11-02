@@ -717,6 +717,51 @@ tests = [
 ]
 gap = "AD-30 agent core (D4.17 sections 1 to 6): one Pydantic AI agent per owner turn over a shipped template, a context pack with coverage lines and short aliases, eleven core tools, TurnState (taint, provenance, result lines, robustness) and one compose path for Telegram, the john session and john ask, proven offline with a scripted model only; no real model has run (tests/local/test_chat_local.py is collected, `pa probe tools` offline parts are tested, both wait for the laptop), so tool-call reliability on Ollama /v1, reply language, the no-guess set and the measured token budgets are unverified. Measured with the S0a meter: template 390 of 400, tool schemas 1,997 of 2,000 (the 21 tools of the brief were merged into 11 to fit: task_update replaces complete, snooze and decide, memory replaces save, update, forget and profile, source_set replaces pause and resume, skill replaces view, create and update, flight_search is task_create, and tasks_list is search with scope tasks), pack at most 2,400 (1,370 in a store of 30 events and 12 notes). Left for D4.17a (Telegram buttons, callback routing, quoted-reply persistence, language_code capture, the CLI y/N prompt: ConfirmationRequest is a placeholder in agents/chat_state.py and Supervisor.language_for is a hook) and D4.17c (removal of the old ask, plain-action and chat-tools paths: they stay reachable behind RuntimeSeams.legacy_ask for their own tests until then) Update (D4.17c): the removal listed above is done, see D4.17c."
 
+[tasks."D3.21"]
+status = "partial"
+decision = "docs/decisions/AD-31-whatsapp-process-then-forget.md"
+code = [
+    "src/pa/connectors/neonize_bridge.py",
+    "src/pa/connectors/whatsapp.py",
+    "src/pa/db/retention.py",
+    "src/pa/db/migrations/030_chat_digest_notes.sql",
+    "src/pa/ingest/digest.py",
+    "src/pa/ingest/chat_gate.py",
+    "src/pa/ingest/triage_job.py",
+    "src/pa/agents/templates/digest.agent.md",
+    "src/pa/agents/agent_template.py",
+    "src/pa/agents/roles.py",
+    "src/pa/memory/digest.py",
+    "src/pa/memory/notes.py",
+    "src/pa/memory/evidence.py",
+    "src/pa/agents/context_builder.py",
+    "src/pa/ops/sources.py",
+    "src/pa/ops/onboarding.py",
+    "src/pa/ops/runtime.py",
+    "src/pa/ops/config.py",
+    "src/pa/app.py",
+    "src/pa/web/cli.py",
+    "src/pa/cli/parser.py",
+    "src/pa/cli/views.py",
+    "src/pa/cli/screens.py",
+    "src/pa/channel/commands.py",
+]
+tests = [
+    "tests/integration/test_body_retention.py",
+    "tests/integration/test_whatsapp_text_e2e.py",
+    "tests/integration/test_sources_command.py",
+    "tests/integration/test_migration_030.py",
+    "tests/integration/test_chat_digest_review.py",
+    "tests/integration/test_owner_notes.py",
+    "tests/integration/test_owner_commands.py",
+    "tests/integration/test_context_builder.py",
+    "tests/contract/test_neonize_bridge_text.py",
+    "tests/contract/test_neonize_bridge.py",
+    "tests/unit/test_digest.py",
+    "tests/local/test_digest_local.py",
+]
+gap = "Built and proven offline against a fake Neonize client, a fake bridge, a scripted digest and triage model and a virtual clock; never run against a real paired account or the real local model (tests/local/test_digest_local.py is collected, not run: the digest's wording on qwen3.5-4b, its latency and the Portuguese flagship over a real chat are unmeasured). Not built: the Telegram /sources command (a router command needs the CLI parity entries and overlaps D4.17c/d), digest items in the memory search index (D4.17 decides what renders), a lexical-profile search over digest items, and a guard that keeps the source text of an obligation that has not been prepared yet when PA_CHAT_BODY_DAYS=0. A window the digest could read only in part keeps its whole text until the owner erases the chat (no per-message hold). A chat excluded after its window was triaged but before its digest keeps that staged text until the owner forgets the chat. Gmail uses the same body drop (PA_MAIL_BODY_DAYS, default 90) without a digest and keeps its chunks."
+
 [tasks."D4.17d"]
 status = "partial"
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"

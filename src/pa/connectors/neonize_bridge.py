@@ -5,12 +5,15 @@ SQLite log, and exposes one more thing: the control-chat feed that `OwnerRouter`
 
 Two data paths leave the Neonize callbacks, and they never meet:
 
-* **The bridge log** (`<data_dir>/whatsapp/bridge-log.db`). In probe mode, the only mode that
-  exists, a row holds a sequence, the kind, keyed hashes of the chat, sender and message IDs,
-  `from_me` and the other transport flags, and times. The table has no text column, so message
-  text cannot reach the file by any code path; the callbacks do not even pass it to the log.
-  Personal mode is refused until the storage gate (D3.6), so storing text is a typed refusal,
-  not a switch.
+* **The bridge log** (`<data_dir>/whatsapp/bridge-log.db`). A row holds a sequence, the kind,
+  keyed hashes of the chat, sender and message IDs, `from_me` and the other transport flags, and
+  times. In *probe mode* the table has no text column, so message text cannot reach the file by
+  any code path. In *text mode* (D3.21, AD-31) it has one, and a row holds the message text of
+  every chat on the paired account except the chats the owner excluded (`ChatExclusions`), whose
+  rows are metadata only. Text mode is a typed refusal unless the caller states that the storage
+  gate passed (`storage_checked`, personal mode only). The log copy of the text is a transit
+  copy: `scrub_through` blanks it once the adapter's cursor has passed it, and the main
+  database's retention then governs the text (`pa.db.retention`).
 * **The control feed** (`control_messages()`). Messages from exactly one configured control chat
   are turned into `InboundMessage`s in memory and handed to the router. They are not logged,
   staged or stored here (AD-27); the router's replay keys are the only trace. The control chat
@@ -47,6 +50,7 @@ the expected behaviour, not yet confirmed, and it is probe evidence to confirm o
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import hmac
 import importlib
@@ -57,13 +61,14 @@ import math
 import secrets
 import sqlite3
 import sys
+import threading
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -75,20 +80,27 @@ from pa.connectors.whatsapp import (
     BridgeEventKind,
     BridgeEvents,
     BridgeHistoryGone,
+    BridgeLoggedOut,
+    ChatExclusions,
 )
 from pa.core.clock import Clock, SystemClock, ensure_utc
 from pa.core.ids import ConnectionId
+from pa.core.models import RuntimeMode
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.install import install_command
 from pa.ops.secrets import SecretStore, open_windows_secret_store
+
+if TYPE_CHECKING:
+    from pa.ops.config import Settings
 
 WHATSAPP_DIR_NAME = "whatsapp"
 SESSION_FILE_NAME = "session.db"
 LOG_FILE_NAME = "bridge-log.db"
 HASH_KEY_SECRET = "whatsapp_id_hash_key"  # noqa: S105  # pragma: allowlist secret  (keyring entry name)
 CLIENT_UUID = "pa-whatsapp"
-LOG_SCHEMA_VERSION = "1"
+LOG_SCHEMA_VERSIONS = {"probe": "1", "text": "2"}
 CONTROL_QUEUE_MAX = 1000
+LOG_KEEP = timedelta(days=30)  # how long the bridge log keeps metadata rows the adapter passed
 SENT_ID_MEMORY = 1024
 REPLY_MAX_CHARS = 4000
 REF_HEX_CHARS = 32
@@ -120,7 +132,7 @@ def log_path(data_dir: Path) -> Path:
 
 class BridgeMode(StrEnum):
     PROBE = "probe"  # log holds hashed IDs, flags and times; no text
-    LIVE = "live"  # would store text; refused until personal admission (D3.6)
+    TEXT = "text"  # log also holds message text (not of excluded chats); needs the storage gate
 
 
 class LogKind(StrEnum):
@@ -245,7 +257,8 @@ def _parse_stamp(text: str) -> datetime:
 
 @dataclass(frozen=True, slots=True)
 class LogRow:
-    """One row to append. There is deliberately no text field."""
+    """One row to append. `text` reaches the file only in text mode, and never for a chat the
+    owner excluded; a probe-mode log has no column for it."""
 
     kind: LogKind
     origin: Origin
@@ -262,6 +275,7 @@ class LogRow:
     sent_at: datetime | None = None
     time_source: TimeSource | None = None
     detail: dict[str, object] | None = None  # counts and times only
+    text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,11 +331,29 @@ CREATE TABLE bridge_log (
 CREATE INDEX bridge_log_message ON bridge_log (chat_ref, message_ref, kind);
 """
 
+_TEXT_COLUMN = "ALTER TABLE bridge_log ADD COLUMN text TEXT"
+
 _INSERT = (
     "INSERT INTO bridge_log (kind, origin, observed_at, chat_ref, sender_ref, message_ref,"
     " edit_ref, quoted_ref, from_me, forwarded, has_text, is_group, sent_at, time_source, detail)"
     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+
+
+_INSERT_TEXT = _INSERT.replace("detail)", "detail, text)").replace("?, ?, ?)", "?, ?, ?, ?)")
+
+
+def _locked[**P, R](method: Callable[P, R]) -> Callable[P, R]:
+    """Run a `BridgeLog` method under the log's lock: the event loop appends while a worker thread
+    reads (D3.21), and both share one connection."""
+
+    @functools.wraps(method)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        owner: Any = args[0]  # always the BridgeLog the method belongs to
+        with owner._lock:
+            return method(*args, **kwargs)
+
+    return run
 
 
 def _flag(value: bool | None) -> int | None:
@@ -332,36 +364,78 @@ class BridgeLog:
     """The append-only event log. One writer (this process); every append is one short
     transaction. The sequence never reuses a number, even after a prune."""
 
-    def __init__(self, path: Path, clock: Clock | None = None) -> None:
+    def __init__(
+        self, path: Path, clock: Clock | None = None, mode: BridgeMode | None = None
+    ) -> None:
+        """Open (or create) the log. `mode` None opens a log as it is (a new one is probe mode);
+        TEXT upgrades a probe log in place (its old rows hold no text and stay metadata only); PROBE
+        on a log that stores text is refused, so a probe never reads or rewrites owner text.
+
+        One connection, shared by the event loop (appends) and a worker thread (reads), with every
+        use under one lock."""
         self._clock = clock or SystemClock()
+        self._lock = threading.RLock()
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(path, isolation_level=None)
+        self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # A blanked or pruned text must not stay readable in freed pages or in the WAL.
+        self._conn.execute("PRAGMA secure_delete=ON")
         tables = {
             row[0]
             for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         if not tables:
-            self._create()
+            self._create(BridgeMode.TEXT if mode is BridgeMode.TEXT else BridgeMode.PROBE)
         elif "meta" not in tables or "bridge_log" not in tables:
             self._conn.close()
             raise PaError(ErrorCategory.INVALID_INPUT, "the bridge log file is not a bridge log")
         self._epoch = self._meta("epoch")
-        if self._meta("schema") != LOG_SCHEMA_VERSION or self._meta("mode") != BridgeMode.PROBE:
+        try:
+            stored = BridgeMode(self._meta("mode"))
+        except ValueError:
+            stored = None
+        if stored is None or self._meta("schema") != LOG_SCHEMA_VERSIONS[stored.value]:
             self._conn.close()
             raise PaError(ErrorCategory.INVALID_INPUT, "the bridge log has another schema or mode")
+        if stored is BridgeMode.TEXT and mode is BridgeMode.PROBE:
+            self._conn.close()
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "this bridge log stores message text; no probe"
+            )
+        if stored is BridgeMode.PROBE and mode is BridgeMode.TEXT:
+            self._upgrade_to_text()
+            stored = BridgeMode.TEXT
+        self._mode = stored
 
-    def _create(self) -> None:
+    @property
+    def mode(self) -> BridgeMode:
+        return self._mode
+
+    def _upgrade_to_text(self) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(_TEXT_COLUMN)
+                for key, value in (("schema", LOG_SCHEMA_VERSIONS["text"]), ("mode", "text")):
+                    self._conn.execute("UPDATE meta SET value = ? WHERE key = ?", (value, key))
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _create(self, mode: BridgeMode) -> None:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             for statement in _SCHEMA.strip().split(";\n"):
                 if statement.strip():
                     self._conn.execute(statement)
+            if mode is BridgeMode.TEXT:
+                self._conn.execute(_TEXT_COLUMN)
             for key, value in (
-                ("schema", LOG_SCHEMA_VERSION),
-                ("mode", BridgeMode.PROBE.value),
+                ("schema", LOG_SCHEMA_VERSIONS[mode.value]),
+                ("mode", mode.value),
                 ("epoch", secrets.token_hex(8)),
                 ("floor", "1"),
                 ("created_at", _stamp(self._clock.now())),
@@ -386,7 +460,8 @@ class BridgeLog:
 
     @property
     def history_floor(self) -> int:
-        return int(self._meta("floor"))
+        with self._lock:
+            return int(self._meta("floor"))
 
     def close(self) -> None:
         self._conn.close()
@@ -396,14 +471,16 @@ class BridgeLog:
     def append(self, row: LogRow) -> int:
         return self.append_many([row])[-1]
 
+    @_locked
     def append_many(self, rows: Sequence[LogRow]) -> list[int]:
         """All rows in one transaction, so a history sync is all in or all out."""
         seqs: list[int] = []
         self._conn.execute("BEGIN IMMEDIATE")
         try:
+            text_mode = self._mode is BridgeMode.TEXT
             for row in rows:
                 cursor = self._conn.execute(
-                    _INSERT,
+                    _INSERT_TEXT if text_mode else _INSERT,
                     (
                         row.kind.value,
                         row.origin.value,
@@ -420,6 +497,7 @@ class BridgeLog:
                         None if row.sent_at is None else _stamp(row.sent_at),
                         None if row.time_source is None else row.time_source.value,
                         None if row.detail is None else json.dumps(row.detail, sort_keys=True),
+                        *((row.text,) if text_mode else ()),
                     ),
                 )
                 if cursor.lastrowid is None:
@@ -431,6 +509,7 @@ class BridgeLog:
         self._conn.execute("COMMIT")
         return seqs
 
+    @_locked
     def prune_through(self, seq: int) -> None:
         """Drop every row up to and including `seq`; a reader behind it gets
         `BridgeHistoryGone`. The floor only moves forward."""
@@ -448,8 +527,57 @@ class BridgeLog:
             raise
         self._conn.execute("COMMIT")
 
+    @_locked
+    def scrub_through(self, seq: int) -> int:
+        """Blank the text of every row up to `seq`: the transit copy is not needed once the
+        adapter's cursor passed it. The rows stay as metadata. Returns how many were blanked."""
+        if self._mode is not BridgeMode.TEXT:
+            return 0
+        cursor = self._conn.execute(
+            "UPDATE bridge_log SET text = NULL WHERE seq <= ? AND text IS NOT NULL", (seq,)
+        )
+        self._truncate_wal()
+        return cursor.rowcount
+
+    @_locked
+    def scrub_chat(self, chat_ref: str) -> int:
+        """Blank the text of every row of one chat: the owner excluded it."""
+        if self._mode is not BridgeMode.TEXT:
+            return 0
+        cursor = self._conn.execute(
+            "UPDATE bridge_log SET text = NULL WHERE chat_ref = ? AND text IS NOT NULL",
+            (chat_ref,),
+        )
+        self._truncate_wal()
+        return cursor.rowcount
+
+    @_locked
+    def prune_consumed(self, through_seq: int, older_than: datetime) -> int:
+        """Delete the rows the adapter already passed (`seq <= through_seq`) that were logged
+        before `older_than`: the log is a transit buffer, not an archive (r8 N3). The tally of
+        recent chats that `john sources` shows is built from the rows that stay. Returns how
+        many rows went."""
+        row = self._conn.execute(
+            "SELECT MAX(seq) FROM bridge_log WHERE seq <= ? AND observed_at < ?",
+            (through_seq, _stamp(older_than)),
+        ).fetchone()
+        if row[0] is None:
+            return 0
+        before = self._conn.execute("SELECT COUNT(*) FROM bridge_log").fetchone()[0]
+        self.prune_through(int(row[0]))
+        self._truncate_wal()
+        return int(before - self._conn.execute("SELECT COUNT(*) FROM bridge_log").fetchone()[0])
+
+    def _truncate_wal(self) -> None:
+        """Fold the WAL into the file and empty it, so a blanked text is gone from both. Best
+        effort: a reader holding the WAL leaves it for the next checkpoint (SQLite reports busy
+        in the result row, not as an error)."""
+        if self._mode is BridgeMode.TEXT:
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     # --- reading -----------------------------------------------------------------------------
 
+    @_locked
     def last_allocated_seq(self) -> int:
         """The highest sequence ever allocated (any kind): a probe's starting point."""
         row = self._conn.execute(
@@ -457,6 +585,7 @@ class BridgeLog:
         ).fetchone()
         return 0 if row is None else int(row[0])
 
+    @_locked
     def original_sent_at(self, chat_ref: str, message_ref: str) -> datetime | None:
         row = self._conn.execute(
             "SELECT sent_at FROM bridge_log WHERE chat_ref = ? AND message_ref = ?"
@@ -465,6 +594,7 @@ class BridgeLog:
         ).fetchone()
         return None if row is None else _parse_stamp(row[0])
 
+    @_locked
     def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
         floor = self.history_floor
         if after_seq is not None and after_seq + 1 < floor:
@@ -480,11 +610,12 @@ class BridgeLog:
             (start, limit),
         ).fetchall()
         return BridgeEvents(
-            events=tuple(_to_bridge_event(row) for row in rows),
+            events=tuple(_to_bridge_event(row, self._mode) for row in rows),
             last_seq=last_seq,
             history_floor=floor,
         )
 
+    @_locked
     def summary(self, since_seq: int = 0) -> LogSummary:
         conn = self._conn
         counts = conn.execute(
@@ -545,8 +676,18 @@ class BridgeLog:
         )
 
 
-def _to_bridge_event(row: sqlite3.Row) -> BridgeEvent:
+def _row_text(row: sqlite3.Row, mode: BridgeMode, kind: BridgeEventKind) -> str | None:
+    """The row's text; "" for a revoke or a probe row, which never had any; None where a text log
+    keeps none (excluded, media only, already handed over)."""
+    if mode is BridgeMode.PROBE or kind is BridgeEventKind.REVOKE:
+        return ""
+    value = row["text"]
+    return value if isinstance(value, str) else None
+
+
+def _to_bridge_event(row: sqlite3.Row, mode: BridgeMode = BridgeMode.PROBE) -> BridgeEvent:
     kind = _TO_BRIDGE_KIND[LogKind(row["kind"])]
+    text = _row_text(row, mode, kind)
     needed = (row["chat_ref"], row["sender_ref"], row["message_ref"])
     if not all(needed) or (kind is not BridgeEventKind.REVOKE and row["sent_at"] is None):
         raise BridgeError("the bridge log holds an incomplete row")
@@ -558,7 +699,10 @@ def _to_bridge_event(row: sqlite3.Row) -> BridgeEvent:
         sender_handle=row["sender_ref"],
         from_me=bool(row["from_me"]),
         sent_at=None if row["sent_at"] is None else _parse_stamp(row["sent_at"]),
-        text="",  # probe mode: the log has no text
+        # A probe log has no text and never did, so its entries read as empty text. A text log
+        # holds None where no text is kept (excluded, media only, already handed over).
+        text=text or "",
+        withheld=text is None,
         edit_id=row["edit_ref"],
         forwarded=bool(row["forwarded"]),
         quoted_message_id=row["quoted_ref"],
@@ -797,8 +941,9 @@ class ParsedHistory:
 
 
 def parse_history_event(event: Any, own_jid: str) -> ParsedHistory:
-    """The messages of one history-sync chunk, as metadata only. `own_jid` names the owner's
-    account, which history does not give as the sender of the owner's own messages."""
+    """The messages of one history-sync chunk. The text rides along on each message; the bridge
+    decides whether the log may keep it. `own_jid` names the owner's account, which history does
+    not give as the sender of the owner's own messages."""
     data = _sub(event, "Data")
     if data is None:
         raise ValueError("history sync without data")
@@ -845,6 +990,7 @@ def parse_history_event(event: Any, own_jid: str) -> ParsedHistory:
                     quoted,
                     bool(text),
                     _epoch(_get(web, "messageTimestamp")),
+                    text=text,
                 )
             )
     stamps = [m.event_at for m in parsed if m.event_at is not None]
@@ -907,6 +1053,8 @@ class ReadOnlyClient:
     def is_connected(self) -> bool:
         return bool(self._client.is_connected)
 
+
+_LINK_LOST = frozenset({"logged_out", "stream_replaced", "not_paired"})
 
 _QUIET_LOGGERS = (
     "neonize",
@@ -1012,14 +1160,16 @@ class NeonizeBridge:
         control_chat: ControlChat | None = None,
         selected_chats: Collection[str] = (),
         mode: BridgeMode = BridgeMode.PROBE,
+        storage_checked: bool = False,
+        exclusions: ChatExclusions | None = None,
         control_replies_enabled: bool = False,
         clock: Clock | None = None,
         jid_factory: Callable[[str], Any] | None = None,
     ) -> None:
-        if mode is not BridgeMode.PROBE:
+        if mode is BridgeMode.TEXT and not storage_checked:
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED,
-                "live mode stores message text and is refused until personal admission (D3.6)",
+                "text mode stores message text and is refused until the storage gate passed",
             )
         self._control_ids: frozenset[str] = frozenset()
         self._control: ControlChat | None = None
@@ -1046,7 +1196,8 @@ class NeonizeBridge:
         # The raw client is kept only to send to the control chat, and only when enabled.
         self._reply_client = client if control_replies_enabled else None
         self._jid_factory = jid_factory or _neonize_jid
-        self._log = BridgeLog(log_path(data_dir), self._clock)
+        self._log = BridgeLog(log_path(data_dir), self._clock, mode)
+        self._exclusions = exclusions
         self._connected = False
         self._started = False
         self._ready = asyncio.Event()
@@ -1111,9 +1262,23 @@ class NeonizeBridge:
             raise PaError(ErrorCategory.INVALID_INPUT, "read limit must be a positive integer")
         if self._fault is not None:
             raise BridgeError(f"the bridge log could not be written ({self._fault})")
+        if self._failure in _LINK_LOST:
+            # The library does not recover from these: say so, every time, instead of retrying.
+            raise BridgeLoggedOut
         if not self.is_connected:
             raise BridgeDisconnected
-        return self._log.read(after_seq, limit)
+        # SQLite on a worker thread, so a large page never stalls the event loop (r8 N3).
+        return await asyncio.to_thread(self._log.read, after_seq, limit)
+
+    def scrub_through(self, seq: int) -> int:
+        """Blank the transit copy of the text up to the adapter's cursor `seq`, and delete the
+        rows that are also a month old."""
+        blanked = self._log.scrub_through(seq)
+        self._log.prune_consumed(seq, self._clock.now() - LOG_KEEP)
+        return blanked
+
+    def excluded_chat_refs(self) -> frozenset[str]:
+        return frozenset() if self._exclusions is None else self._exclusions.chats
 
     # --- lifecycle ---------------------------------------------------------------------------
 
@@ -1292,6 +1457,7 @@ class NeonizeBridge:
             is_group=parsed.is_group,
             sent_at=sent_at,
             time_source=source,
+            text=self._text_to_keep(parsed, chat_ref),
         )
 
     def _history_row(self, parsed: ParsedMessage, now: datetime) -> LogRow:
@@ -1309,7 +1475,21 @@ class NeonizeBridge:
             is_group=parsed.is_group,
             sent_at=parsed.event_at or now,
             time_source=TimeSource.PROVIDER if parsed.event_at else TimeSource.OBSERVED,
+            text=self._text_to_keep(parsed, self._hasher.chat(parsed.chat)),
         )
+
+    def _text_to_keep(self, parsed: ParsedMessage, chat_ref: str) -> str | None:
+        """The text the log may hold for this message: only in text mode, only when there is
+        text, and never for a chat the owner excluded (its rows are metadata only)."""
+        if (
+            self._log.mode is not BridgeMode.TEXT
+            or not parsed.text
+            or parsed.kind is LogKind.REVOKE
+        ):
+            return None
+        if self._exclusions is not None and chat_ref in self._exclusions.chats:
+            return None
+        return parsed.text
 
     def _append(self, row: LogRow) -> None:
         self._append_all([row])
@@ -1416,6 +1596,100 @@ class NeonizeBridge:
         return SentReply(provider_id, control.chat_id, self._connection_id, self._clock.now())
 
 
+# --- the live bridge of `john run` -------------------------------------------------------------
+
+
+class LiveWhatsAppBridge:
+    """The `ChatBridge` that `john run` reads: a text-mode `NeonizeBridge` over the paired
+    session, started lazily on the first read (the connect needs the running event loop).
+
+    A session the library lost (logged out, replaced, never paired) is *not* retried: the bridge
+    stays down and every read raises `BridgeLoggedOut`, which the adapter turns into one status
+    line with the fix (`john whatsapp pair`, then start `john run` again). Any other failure to
+    start (a timeout) is a plain `BridgeDisconnected`, so the supervisor's own backoff shows it
+    and tries again later. Nothing here sends: the bridge is built without replies."""
+
+    def __init__(self, data_dir: Path, secrets: SecretStore, clock: Clock | None = None) -> None:
+        self._data_dir = data_dir
+        self._secrets = secrets
+        self._clock = clock or SystemClock()
+        self._bridge: NeonizeBridge | None = None
+        self._lost = False
+        self._starting = asyncio.Lock()
+
+    @property
+    def bridge(self) -> NeonizeBridge | None:
+        return self._bridge
+
+    async def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
+        if self._lost:
+            raise BridgeLoggedOut
+        bridge = await self._started()
+        return await bridge.read(after_seq, limit)
+
+    async def _started(self) -> NeonizeBridge:
+        async with self._starting:
+            if self._bridge is not None:
+                return self._bridge
+            try:
+                client, classes = open_neonize(session_path(self._data_dir))
+                bridge = NeonizeBridge(
+                    data_dir=self._data_dir,
+                    client=client,
+                    events=classes,
+                    hasher=IdHasher(load_or_create_hash_key(self._secrets)),
+                    connection_id=ConnectionId("conn_whatsapp_live"),
+                    mode=BridgeMode.TEXT,
+                    storage_checked=True,  # only personal mode builds this supplier
+                    exclusions=ChatExclusions(whatsapp_dir(self._data_dir)),
+                    clock=self._clock,
+                )
+            except PaError as exc:
+                raise BridgeDisconnected from exc
+            try:
+                await bridge.start()
+            except PaError:
+                failure = bridge.failure
+                await bridge.stop()
+                bridge.close()
+                if failure in _LINK_LOST:
+                    self._lost = True  # the library does not recover; the owner links again
+                    raise BridgeLoggedOut from None
+                raise BridgeDisconnected from None
+            self._bridge = bridge
+            return bridge
+
+    def scrub_through(self, seq: int) -> None:
+        if self._bridge is not None:
+            self._bridge.scrub_through(seq)
+
+    async def aclose(self) -> None:
+        bridge, self._bridge = self._bridge, None
+        if bridge is not None:
+            await bridge.stop()
+            bridge.close()
+
+
+class WhatsAppBridgeSupplier:
+    """What `register_real_sources` calls for a bridge: the live bridge once a session exists
+    (`john whatsapp pair` wrote `session.db`), None before, so an unpaired install reports the
+    source as "not ready" and nothing connects."""
+
+    def __init__(self, data_dir: Path, secrets: SecretStore, clock: Clock | None = None) -> None:
+        self._data_dir = data_dir
+        self._live = LiveWhatsAppBridge(data_dir, secrets, clock)
+
+    @property
+    def live(self) -> LiveWhatsAppBridge:
+        return self._live
+
+    def __call__(self) -> LiveWhatsAppBridge | None:
+        return self._live if session_path(self._data_dir).is_file() else None
+
+    async def aclose(self) -> None:
+        await self._live.aclose()
+
+
 # --- pairing ---------------------------------------------------------------------------------
 
 
@@ -1451,7 +1725,14 @@ async def pair_account(
         emit(f"account {short_ref(account)}" if account else "account identity not available")
         await sleep(linger_s)
         summary = bridge.log.summary()
-        emit(f"history sync events: {len(summary.history_syncs)} (no message text is stored)")
+        emit(
+            f"history sync events: {len(summary.history_syncs)} (message text is kept only "
+            "until it was processed)"
+        )
+        emit(
+            "John AI reads all your chats, processes them and drops the raw text after "
+            "PA_CHAT_BODY_DAYS days (7 by default); john sources excludes a chat."
+        )
     except PaError as exc:
         emit(str(exc))
         return 1
@@ -1470,8 +1751,28 @@ def _check_seconds(flag: str, value: float, bounds: tuple[float, float]) -> None
         raise PaError(ErrorCategory.INVALID_INPUT, f"{flag} must be between {low:g} and {high:g}")
 
 
+def _pairing_mode(settings: Settings | None) -> tuple[BridgeMode, bool]:
+    """Pairing may write message text only after the same storage gate the live bridge needs:
+    personal mode and a passed admission. Anything else (fixture mode, a failed gate, no
+    settings) pairs in probe mode, which never stores text."""
+    if settings is None or settings.mode is not RuntimeMode.PERSONAL:
+        return BridgeMode.PROBE, False
+    from pa.ops.storage import require_personal_admission
+
+    try:
+        require_personal_admission(settings)
+    except PaError:
+        return BridgeMode.PROBE, False
+    return BridgeMode.TEXT, True
+
+
 def run_whatsapp_pair_command(
-    data_dir: Path, emit: Callable[[str], None], *, timeout_s: float, linger_s: float
+    data_dir: Path,
+    emit: Callable[[str], None],
+    *,
+    timeout_s: float,
+    linger_s: float,
+    settings: Settings | None = None,
 ) -> int:
     """`pa whatsapp pair`: show the QR, wait for the link, print "paired" and the hashed account.
 
@@ -1486,12 +1787,16 @@ def run_whatsapp_pair_command(
         ensure_outside_repository(data_dir)
         key = load_or_create_hash_key(open_windows_secret_store())
         client, classes = open_neonize(session_path(data_dir))
+        mode, checked = _pairing_mode(settings)
         bridge = NeonizeBridge(
             data_dir=data_dir,
             client=client,
             events=classes,
             hasher=IdHasher(key),
             connection_id=ConnectionId("conn_whatsapp_probe"),
+            mode=mode,
+            storage_checked=checked,
+            exclusions=ChatExclusions(whatsapp_dir(data_dir)),
         )
     except PaError as exc:
         emit(str(exc))

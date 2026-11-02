@@ -364,7 +364,10 @@ class ContextBuilder:
         event_id: EventId,
         *,
         bounded: bool = True,
+        text_dropped_ok: bool = False,
     ) -> sqlite3.Row | None:
+        """The source row when the source is in scope. A message whose text retention dropped
+        (D3.21) is in scope as support for a fact (`text_dropped_ok`), never as text to quote."""
         row = conn.execute(
             "SELECT e.connection_id, e.observed_at, e.retention, e.connection_generation,"
             " e.provider_principal, c.state, c.generation, c.provider_principal AS principal,"
@@ -387,9 +390,13 @@ class ContextBuilder:
             or row["connection_generation"] != row["generation"]
             or row["provider_principal"] != row["principal"]
             or row["observed_at"] > to_text(request.cutoff)
-            or row["chars"] is None
+            or (row["chars"] is None and not text_dropped_ok)
             or row["chars"] == 0
-            or (bounded and (row["chars"] > 16384 or row["bytes"] > 65536 or row["has_nul"]))
+            or (
+                bounded
+                and row["chars"] is not None
+                and (row["chars"] > 16384 or row["bytes"] > 65536 or row["has_nul"])
+            )
         ):
             return None
         return row
@@ -533,11 +540,17 @@ class ContextBuilder:
                     continue
                 try:
                     for ref in assertion.evidence:
-                        if self._eligible_source(conn, ctx, request, ref.source_event_id) is None:
+                        if (
+                            self._eligible_source(
+                                conn, ctx, request, ref.source_event_id, text_dropped_ok=True
+                            )
+                            is None
+                        ):
                             raise PaError(
                                 ErrorCategory.SOURCE_UNAVAILABLE, "fact support is outside scope"
                             )
-                        validate_evidence(conn, ctx, ref)
+                        # A fact outlives the text it was read from (retention, AD-31).
+                        validate_evidence(conn, ctx, ref, text_dropped_ok=True)
                 except PaError:
                     continue
                 allowed.append(assertion)

@@ -44,6 +44,7 @@ from pa.connectors.fake_gmail import FAKE_BASE_MS, FakeGmailApi
 from pa.connectors.fake_whatsapp import FakeChatBridge
 from pa.connectors.google_auth import PRINCIPAL_KEY
 from pa.connectors.neonize_bridge import whatsapp_dir
+from pa.connectors.whatsapp import ChatExclusions
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
     ActionPayload,
@@ -66,7 +67,6 @@ from pa.ops.prepare import PrepareDeps
 from pa.ops.run_status import read_run_status, read_run_view
 from pa.ops.runtime import RuntimeParts, Supervisor, database_path
 from pa.ops.secrets import SecretStore
-from pa.ops.sources import ChatSelection
 from tests.integration.telegram_support import (
     BOT_ID,
     OTHER_USER_ID,
@@ -233,6 +233,8 @@ def start_world(
     real_model: bool = False,
     specialist: Callable[[Any, Any], ModelResponse] | None = None,
     planners: tuple[EffectPlanner, ...] = (),
+    model: FunctionModel | None = None,
+    retention: bool | None = None,
     calendar: FakeCalendar | None = None,
     production_prepare: bool = False,
     research: Any = None,
@@ -262,7 +264,7 @@ def start_world(
             parts=[TextPart(text)], usage=RequestUsage(input_tokens=300, output_tokens=60)
         )
 
-    model = FunctionModel(
+    model = model or FunctionModel(
         respond,
         model_name="synthetic-triage",
         profile={"supports_thinking": True, "supports_json_schema_output": True},
@@ -279,6 +281,7 @@ def start_world(
         settings,
         OWNER,
         RuntimeSeams(
+            retention=retention,
             secrets=secrets,
             google=FakeGoogle(gmail),
             telegram=env,
@@ -479,8 +482,8 @@ async def test_a_source_without_consent_is_shown_as_not_ready_and_never_called(
 
 # --- 4. WhatsApp through the bridge seam; the control channel is never a source ----------------
 
-CHAT_SELECTED = "chat_selected_0001"
-CHAT_OTHER = "chat_not_selected_0002"
+CHAT_SELECTED = "chat_read_0001"
+CHAT_OTHER = "chat_excluded_0002"
 
 
 def register_whatsapp(settings: Any) -> None:
@@ -498,7 +501,8 @@ def register_whatsapp(settings: Any) -> None:
             ),
             START,
         )
-    ChatSelection(whatsapp_dir(settings.data_dir)).write(frozenset({CHAT_SELECTED}))
+    # Every chat is read (AD-31); the owner said never to read this one.
+    ChatExclusions(whatsapp_dir(settings.data_dir)).write(frozenset({CHAT_OTHER}))
 
 
 @pytest.fixture
@@ -521,7 +525,7 @@ def bridgeless_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 @pytest.mark.anyio
-async def test_a_selected_whatsapp_chat_reaches_triage_and_another_chat_does_not(
+async def test_a_whatsapp_chat_reaches_triage_and_an_excluded_chat_is_never_read(
     whatsapp_world: World,
 ) -> None:
     world = whatsapp_world

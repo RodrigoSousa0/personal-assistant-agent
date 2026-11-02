@@ -136,6 +136,18 @@ class Settings(BaseSettings):
     run_shutdown_grace_s: PositiveFloat = Field(
         default=10.0, description="How long in-flight work may finish after a stop request."
     )
+    chat_body_days: NonNegativeInt = Field(
+        default=7,
+        le=3650,
+        description="WhatsApp message text is read in full, processed, and its raw text dropped "
+        "this many days after it was stored (never before triage and indexing finished). 0 drops "
+        "it as soon as it is processed. What was derived from it stays (AD-31).",
+    )
+    mail_body_days: NonNegativeInt = Field(
+        default=90,
+        le=3650,
+        description="The same for Gmail message text. The calendar's event text is never dropped.",
+    )
 
     new_task_notices_per_hour: PositiveInt = Field(
         default=10,

@@ -1,7 +1,7 @@
 # Setting up your own assistant (Windows 11)
 
 This guide takes you from a fresh clone to a running assistant that reads **your** Gmail and
-Calendar (and, later, selected WhatsApp chats), triages them on a local model and tells you what it
+Calendar and WhatsApp chats), triages them on a local model and tells you what it
 found through **your** Telegram bot. Every account, token and ID below is yours: nothing personal
 is in this repository, and nothing leaves your machine except calls to Google, Telegram and (for
 WhatsApp) the linked-device connection. Placeholders look like `<your-...>`; replace them with your
@@ -297,6 +297,24 @@ to receive the history WhatsApp sends once, right after linking. Do not interrup
 up, send one message from the linked phone to any chat so the assistant can tell which messages
 are yours.
 
+**What John AI does with your chats (AD-31).** It reads *all* your chats, groups included, processes
+them (it notices tasks, keeps who people are and what is planned, and what you prefer) and then drops
+the raw text after `PA_CHAT_BODY_DAYS` days (7 by default; `0` drops it as soon as it was processed).
+What it learned stays; the text does not. Until then the text sits on disk in the protected data
+folder, like your mail does. `john sources` lists the chats it reads and excludes one:
+
+```powershell
+john sources                          # the chats, as hashed references
+john sources exclude <chat-ref>       # never read this chat again
+john sources exclude <chat-ref> --forget   # ... and erase what was already read from it
+john sources include <chat-ref>       # read it again
+```
+
+An excluded chat keeps metadata only (no text is stored for it). Gmail text is dropped the same way
+after `PA_MAIL_BODY_DAYS` days (90 by default); the calendar's event text is never dropped.
+Pairing again after an older probe-only pairing is needed once: history WhatsApp sent then carried no
+text, and it is only sent right after linking.
+
 ## 6. Prepare the instance and connect your sources (by hand)
 
 `john onboard instance` and `john onboard telegram` do the setup, the pairing and the
@@ -328,16 +346,18 @@ john connect google_calendar
 john connect telegram
 ```
 
-For WhatsApp, list the chats the bridge saw (hashed references, no names or numbers), then pick the
-ones to read:
+For WhatsApp every chat is read. List the chats the bridge saw (hashed references, no names or
+numbers) with `john sources`, or exclude or include one:
 
 ```powershell
 john connect whatsapp --list
-john connect whatsapp --chat <chat-ref-from-the-list>
+john connect whatsapp --remove <chat-ref-from-the-list>   # same as: john sources exclude
+john connect whatsapp --chat <chat-ref-from-the-list>     # same as: john sources include
 ```
 
-Take a chat off the selection again with `john connect whatsapp --remove <chat-ref-from-the-list>`.
-This stops future reads only: messages already ingested stay in the database until you erase them, and erasure goes through the forget path (section 11), not through `--remove`.
+Excluding stops future reads and blanks the text the bridge logged for that chat. Messages already
+ingested stay (their text is dropped on schedule, what was learned stays) until you erase them with
+`john sources exclude <chat-ref> --forget`, which also removes what was derived only from that chat.
 
 Each `connect` prints the connection ID and an **owner alias** state. The alias ties your own
 handle on that source (your mailbox address, your WhatsApp sender reference) to your owner entity,
@@ -662,10 +682,13 @@ john workflow seed flights --approve    # the same, and your yes to exactly that
   calendar change you ask for in the chat (above) is sent through the live Google writer once you
   have consented to calendar changes. The prepared next-step text is stored; no command shows it
   yet.
-- **WhatsApp as a source is not live yet.** `john whatsapp pair`, `john connect whatsapp --list` and
-  `--chat` work, but the bridge that exists today records only hashed IDs and flags, never message
-  text, so `john run` reports the WhatsApp source as "not ready". A text-carrying bridge mode needs a
-  separate decision (it stores message text on disk) and is not part of this guide.
+- **WhatsApp is read in full (D3.21, AD-31).** `john run` reads every chat of the paired account
+  except the ones you excluded (`john sources`). A logged-out session shows one status line
+  ("WhatsApp was logged out; run john whatsapp pair, then start john run again") and is not retried
+  until you link again. Not covered: media, reactions and group membership events. In the default
+  lexical search profile old chats are found through what was learned (tasks, facts, the digest),
+  not through their text; `PA_RETRIEVAL_PROFILE=hybrid` keeps text searchable within the grace period
+  too.
 - A `john forget` command does not exist yet. Section 11 lists how to remove your data by hand.
 
 ## 9. Troubleshooting
@@ -713,7 +736,7 @@ Data folder `%LOCALAPPDATA%\personal-assistant-agent` (outside the repository):
 | `pa.db.run-status.json` | the supervisor's health lines (no content) |
 | `deletion-manifest.jsonl` | keyed hashes of what you erased, so it cannot come back from a backup |
 | `backups\` | the last seven daily backups |
-| `whatsapp\session.db`, `whatsapp\bridge-log.db`, `whatsapp\selected-chats.json` | the linked-device session, the hashed log and your chat selection |
+| `whatsapp\session.db`, `whatsapp\bridge-log.db`, `whatsapp\excluded-chats.json` | the linked-device session, the hashed log (message text only in transit, blanked once read into the database) and the chats you excluded |
 | `telegram\` | the update offset and the bot username |
 | `probes\` | read-only probe reports (no content, no account) |
 
