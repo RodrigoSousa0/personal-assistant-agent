@@ -92,22 +92,25 @@ intend to keep; never restore a backup that predates an erasure (plan 24.7).
   `paused` stores lessons but neither reviews nor activates. `disable` is allowed from an owner
   channel in `paused` or missing policy.
 - Action-bearing procedures are activated only by the owner's own consent from an owner
-  channel (`/skills enable`, D4.15: see "Chat tools and skills"); a learned or imported
-  procedure still fails closed.
+  channel. Since D4.17c nothing mints that consent (`/skills enable` and `disable`, the matching
+  `john skills` verbs and the onboarding step are gone; the chat agent's skills are text-only
+  notes), so an
+  effect skill cannot be switched on at all until an owner surface for it returns; a learned or
+  imported procedure still fails closed.
 - Episodes pin exact versions; an activation affects later episodes only. Known limitation: an
   episode that pinned nothing is remembered only in process memory (a schema follow-up).
 - `LearningService.reconcile_feedback(ctx)` records lessons a crashed feedback hook missed.
 
 ## What is not operational yet
 
-(Partly superseded by the `pa run` and D3.14 sections below.) No live source adapter (WhatsApp,
+(Partly superseded by the `john run` and D3.14 sections below.) No live source adapter (WhatsApp,
 Gmail, Calendar, Leho, bank), no real owner-channel transport,
 no scheduler process, no backup/restore drill, no recovery generation (H-10), no personal-mode
 admission on any machine. See the handoff table in `docs/delivery/status.md`.
 
 ## Google read-only probe (owner steps, D1.4)
 
-`pa probe gmail` and `pa probe calendar` read your own mailbox and calendar once, count and
+`john probe gmail` and `john probe calendar` read your own mailbox and calendar once, count and
 measure, and print a report with no content in it. They need a Google Cloud OAuth client that you
 create in **your own** project; nothing account-specific is stored in this repository. Everything
 below uses placeholders: the client, the tokens and your address exist only in the Windows
@@ -124,7 +127,7 @@ passes, so the probes store no message or event text anywhere.
    characters of the ID):
 
    ```powershell
-   uv run pa google import-client <path-to-client_secret.json>
+   uv run john google import-client <path-to-client_secret.json>
    ```
 
    Delete the downloaded file afterwards.
@@ -133,7 +136,7 @@ passes, so the probes store no message or event text anywhere.
    prints the granted scopes and the first access-token expiry, never a token:
 
    ```powershell
-   uv run pa google consent
+   uv run john google consent
    ```
 
    It refuses, and stores nothing, if Google grants anything other than exactly the two read
@@ -143,8 +146,8 @@ passes, so the probes store no message or event text anywhere.
 7. Run the probes (no Ollama or GPU involved):
 
    ```powershell
-   uv run pa probe gmail
-   uv run pa probe calendar
+   uv run john probe gmail
+   uv run john probe calendar
    ```
 
    A successful run writes its JSON report to `<data_dir>/probes` (outside the repository) and
@@ -162,7 +165,7 @@ Calendar issues its sync token only on the last page, so a long calendar reports
 `incremental_token_obtained: false` with `last_page_reached: false`; that is not a failure.
 
 Expected failures, all typed and without response bodies: `permission_denied` with "consent
-expired or revoked; run pa google consent" (also what a Testing-status project causes after about
+expired or revoked; run john google consent" (also what a Testing-status project causes after about
 seven days, because Google then expires the refresh token); `rate_limited`; `source_unavailable`.
 Nothing retries on its own. To revoke access, remove the app in your Google account and delete the
 four `google_*` entries for service `personal-assistant-agent` in the Credential Manager.
@@ -239,10 +242,10 @@ Needs the optional extra and the spare number's phone in hand:
 
 ```powershell
 uv sync --locked --extra whatsapp
-uv run pa whatsapp pair
+uv run john whatsapp pair
 ```
 
-1. `pa whatsapp pair` draws a QR code in the terminal. On the phone: WhatsApp, Linked devices,
+1. `john whatsapp pair` draws a QR code in the terminal. On the phone: WhatsApp, Linked devices,
    Link a device, scan it. Use the **spare test number**, never the personal one.
 2. It prints `paired` and a hashed account reference (`acct_...`, never a phone number), then
    stays up for `--linger-seconds` (default 60). WhatsApp sends the initial history right after
@@ -255,13 +258,13 @@ uv run pa whatsapp pair
 4. Run the probe with the phone nearby:
 
    ```powershell
-   uv run pa probe whatsapp --minutes 30
+   uv run john probe whatsapp --minutes 30
    ```
 
    During the window: send a few known messages to the test number from another phone (note how
    many), edit and delete one, and toggle the laptop's network off and on once. The probe is
    passive, so a reconnect only shows up if you cause one. It never starts a pairing: without a
-   session it says to run `pa whatsapp pair`.
+   session it says to run `john whatsapp pair`.
 
 What the report holds (written to `<data_dir>/probes`, outside the repository; an `--out` inside
 the working tree is refused): connection, disconnection and reconnect events with times; the
@@ -273,7 +276,7 @@ with what you sent); the bridge epoch. Hashes are keyed HMACs with a secret in t
 they cannot be turned back into numbers by trying numbers.
 
 Expected failures, typed and without provider text: `source_unavailable` with
-`not_paired` (the session needs a QR: run `pa whatsapp pair`), `logged_out` (the device was
+`not_paired` (the session needs a QR: run `john whatsapp pair`), `logged_out` (the device was
 removed on the phone), `stream_replaced` (the account was opened elsewhere), or a connect
 timeout.
 
@@ -425,8 +428,8 @@ own forget or erase; the assistant just never uses them again.
   recorded in `event_routes` as `calendar` with the outcome as the reason.
 - **After upgrading a database that already held deletes.** The migration hides the older
   revisions but cannot flag obligations or cancel actions. `reapply_retractions` does that and
-  is safe to repeat. Nothing calls it yet: the `pa run` supervisor is to call it at startup
-  and `pa doctor` as a one-off.
+  is safe to repeat. Nothing calls it yet: the `john run` supervisor is to call it at startup
+  and `john doctor` as a one-off.
 - **A rebuild after a lost label.** A rebuild lists a message with its current labels as
   revision 1, which equals the stored original, so a message hidden by a label loss stays
   hidden until its label is next added again. This errs on the safe side.
@@ -520,22 +523,22 @@ own forget or erase; the assistant just never uses them again.
 - **Retry timing.** `source_sync_state` holds the last attempt and success, the last failure
   category, consecutive failures and `next_due_at`: 60 s doubling to a 1 h cap, each delay
   shortened by a random factor of 0.75 to 1. A success clears the failures. A run that loses a
-  race to another run records the attempt only. The `pa run` supervisor (D3.7) will read
+  race to another run records the attempt only. The `john run` supervisor (D3.7) will read
   `next_due_at`; nothing reads it yet.
 - **An over-cap rebuild** (more than 10,000 items or 100 MiB staged) fails with
   `budget_exhausted`, the cursor stays `rebuild_required` and nothing is truncated. Narrowing
   the scope is an explicit configuration change.
 
-## `pa run`: the runtime supervisor (D3.7, fixture mode)
+## `john run`: the runtime supervisor (D3.7, fixture mode)
 
-`pa run` is the one long-running process. It holds the instance lock for its database, so a second
-`pa run`, `pa backup restore` or `pa sync --now` is refused while it runs ("pa run is active; it
+`john run` is the one long-running process. It holds the instance lock for its database, so a second
+`john run`, `john backup restore` or `john sync --now` is refused while it runs ("john run is active; it
 will sync on its own" for the last). It reads its owner from `PA_RUN_OWNER` (or `--owner`) and its
 database from `PA_DATA_DIR` and `PA_MODE` (or `--db`); `PA_RUN_*` settings tune the intervals.
 
 Start-up order: settings; in personal mode a `--db` outside the data directory is refused (the
 storage gate and the manifest key belong to that directory), then personal mode is refused unless
-`pa doctor`'s storage checks pass (both before anything is touched; fixture mode leaves `--db`
+`john doctor`'s storage checks pass (both before anything is touched; fixture mode leaves `--db`
 free); the instance lock; the store opened with the deletion manifest;
 `synchronise_on_open` (the manifest is applied before the identity check and before any loop);
 `verify_identity` (a restored or copied database enters recovery: sync keeps running, notices
@@ -582,10 +585,10 @@ at an `await`, never inside a write transaction, so a cancelled sync slice publi
 the next run resumes its staged batch. Blocking calls (Telegram HTTP, a backup, a notice send) run
 in worker threads and cannot be interrupted: a stop waits for the one in flight.
 
-If building the owner channel fails at start (a paused pairing, a keyring error), `pa run` goes on
+If building the owner channel fails at start (a paused pairing, a keyring error), `john run` goes on
 without it and shows `owner_channel: failing (<category>)`.
 
-`pa sync --now <connection>` runs one foreground pass and needs the same adapter.
+`john sync --now <connection>` runs one foreground pass and needs the same adapter.
 
 ### Not built yet, and known limits (owner steps or later slices)
 
@@ -596,18 +599,18 @@ without it and shows `owner_channel: failing (<category>)`.
 - **Restart behaviour.** A restart runs nothing before the persisted last attempt plus the
   interval, and resumes a staged batch after the retry delay. There is no catch-up of a missed
   schedule beyond that. `reapply_retractions` at start-up is part B of D3.14.
-- **A stale run-status file after a crash** keeps `state: running`; `/status` and `pa status`
+- **A stale run-status file after a crash** keeps `state: running`; `/status` and `john status`
   believe it only while the instance lock is held (D3.14).
-- **Other writers that bypass the lock:** `pa telegram run`, the owner CLI verbs (`pa inbox`,
-  `pa approve`, ...) and `pa backup create` open the database without the instance lock. Do not
-  run them against a database `pa run` has open until they take it too.
-- **The wrong-account check** at `pa connect` and at run time is in (D3.14, see below); the check
+- **Other writers that bypass the lock:** `john telegram run`, the owner CLI verbs (`john inbox`,
+  `john approve`, ...) and `john backup create` open the database without the instance lock. Do not
+  run them against a database `john run` has open until they take it too.
+- **The wrong-account check** at `john connect` and at run time is in (D3.14, see below); the check
   inside consent and inside `set_connection_state` is D2.9's.
 - **A first real run on the owner's machine** (owner steps). Autostart is `john service` (D11.3c, below).
 - **Deferred from the re-review:**
   - A provider-name denylist cannot separate roles. A future WhatsApp control chat needs a role
     marker on the connection, not a provider name (today only `telegram`, matched after
-    `strip().casefold()`, is kept out of sync, also by `pa sync --now`).
+    `strip().casefold()`, is kept out of sync, also by `john sync --now`).
   - A hung provider call holds a sync concurrency slot, so adapters must carry their own timeouts.
   - Between the data-directory check and the open, a junction swap could redirect the path; this
     needs local write access to the data directory.
@@ -721,7 +724,7 @@ john run --owner <owner>
 projection, unchanged) or `hybrid` (the chunk index's lexical lane plus a dense lane, fused by
 Reciprocal Rank Fusion). Anything else is refused at start-up. `ContextBuilder` takes
 `retrieval_profile` and `chunks` (a `ChunkIndex` built with a `DenseIndex`); the hybrid profile
-without them is `invalid_input`. `pa run` passes the setting to the specialist's builder since
+without them is `invalid_input`. `john run` passes the setting to the specialist's builder since
 D4.13 (section at the end of this file); `agents/output_gate.py` only re-validates a selection and
 retrieves nothing. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed-text`)
 `PA_EMBED_QUERY_TIMEOUT_S` (default 5) and `PA_DENSE_MIN_COSINE` (default 0.2, see below).
@@ -931,7 +934,7 @@ triage job.
   (`permission_denied`, "consent again as a new connection"). Forgetting erased the connection's
   sources and its sync position; a new consent is a new connection with its own ID and a rebuild.
 - **Re-consent by another account is refused.**
-  `pa google consent [--db <pa.db> --owner <id>]` reads the account from Gmail's
+  `john google consent [--db <pa.db> --owner <id>]` reads the account from Gmail's
   `users.getProfile` with the fresh access token and compares it, before storing anything, with
   every account on record: the owner's live (not forgotten) Gmail and Calendar connections in
   the database, and `google_principal` beside the stored credential in the Credential Manager.
@@ -958,7 +961,7 @@ triage job.
   a grant is discarded, because a credential without its account on record would let any
   account in. Without `--db` the stale principal keeps refusing, which is the safe direction;
   deleting the five `google_*` entries for service `personal-assistant-agent` (the fifth is
-  `google_principal`) is the manual way. `pa whatsapp pair` does not touch a
+  `google_principal`) is the manual way. `john whatsapp pair` does not touch a
   connection record in this code; the supervisor (D3.7) that re-pairs must pass the verified
   account to `set_connection_state` the same way.
 - **Erasure survives a re-consent under a new connection ID.** Besides the connection-keyed
@@ -1030,19 +1033,19 @@ triage job.
   which proceeds with a warning. After `--accept-lost-protection` (a replaced key) earlier
   sidecars fail their MAC too, so both flags are needed. Verifying on a machine that has no key
   cannot authenticate a sidecar and is refused the same way. The flag is
-  `pa backup verify <backup>.db --accept-unauthenticated` and
-  `pa backup restore <backup>.db --db <pa.db> --accept-unauthenticated`.
+  `john backup verify <backup>.db --accept-unauthenticated` and
+  `john backup restore <backup>.db --db <pa.db> --accept-unauthenticated`.
 
 ## Renewing an approval and effects on paused connections (D6.6)
 
-**`pa reissue --db <file> --owner <owner> <action_id>`** gives you a new approve line when the old
+**`john reissue --db <file> --owner <owner> <action_id>`** gives you a new approve line when the old
 one is gone. The database keeps only the SHA-256 of the one-use nonce, and the approval-request
 notice that held the clear value is redacted once it was sent, so a lost line cannot be read back.
 
 - It works only for an action still `awaiting_approval` and inside its window. A new nonce is
   drawn, a fresh 10-minute window starts from now, and the previous nonce stops working at once.
   The command prints `Approve: /approve <action_id> <payload_hash> <nonce>` one time; copy it
-  into `pa approve` (the nonce stays in your shell history, as with any `pa approve`).
+  into `john approve` (the nonce stays in your shell history, as with any `john approve`).
 - The action's content and payload hash do not change. Past its window an action is closed
   (`approval_expired`), not renewed: the assistant proposes again with current data.
 - It is refused for any other state (`permission_denied`), for an unknown or another owner's
@@ -1051,7 +1054,7 @@ notice that held the clear value is redacted once it was sent, so a lost line ca
 - Each reissue writes one `approval_reissues` row: who (owner, channel `cli`), when, and the hash
   of the nonce it replaced. A clear nonce is never stored.
 - There is no chat command, no tool and no model path for it; only the CLI can reissue.
-- `pa inbox` points to `pa reissue <action_id>` when it cannot show an approve line.
+- `john inbox` points to `john reissue <action_id>` when it cannot show an approve line.
 - Reissue can be repeated without a limit (it is CLI-only and each one kills the previous nonce);
   the audit table shows every one.
 
@@ -1079,7 +1082,7 @@ dispatched as before.
   no attempt recorded):
   - a connection that is not active, or is held by recovery, is transient: the action keeps its
     state (`ready`), so it dispatches after the connection resumes or the hold is released. After
-    a restore, release the target connection with `pa recovery release connection <id>` as well as
+    a restore, release the target connection with `john recovery release connection <id>` as well as
     the obligation and its source connection;
   - a generation mismatch is permanent (the consent can never match again): the claim closes the
     action as `cancelled` with `connection_unavailable`, for `ready` and `known_not_sent` alike, so
@@ -1114,7 +1117,7 @@ dispatched as before.
   encodes them, code infers the template, loads it once more to check that it shows the same
   region, and distils a single `goto`. A site whose results never reach the URL keeps the click
   path (`goto`, `fill`, `click`, `wait_for`, `extract_list`).
-- **Page text is data, and is checked before it is used.** A test ID, class, id, label or button name that looks like a link or host (including internationalised hosts and decomposed spellings) is never stored as a locator and never shown to the labeller; an element carrying such an attribute is not offered. Each refusal is counted in `locators_flagged` on the trace. `pa workflow show` quotes every locator value, caps it at 40 characters and labels it `[page text]`.
+- **Page text is data, and is checked before it is used.** A test ID, class, id, label or button name that looks like a link or host (including internationalised hosts and decomposed spellings) is never stored as a locator and never shown to the labeller; an element carrying such an attribute is not offered. Each refusal is counted in `locators_flagged` on the trace. `john workflow show` quotes every locator value, caps it at 40 characters and labels it `[page text]`.
 - **The labeller.** It sees a short list of elements that code offered, each with an ID that code
   made up and a capped sample value with links and host names removed. It returns one offered ID
   per slot. It runs with thinking off, no tools and its own budget, at most three calls per
@@ -1128,7 +1131,7 @@ dispatched as before.
   locator values (a test ID, a class, a button name) are in the candidate workflow row that you
   approve. `workflow_ladder_requests` holds one cost line per request: rungs tried, the rung that
   ended it, model calls, tokens, milliseconds, outcome, and a hash and length of your phrase.
-- **Commands.** `pa workflow list|show|approve|retire --db <file> --owner <id>`. `show <id>
+- **Commands.** `john workflow list|show|approve|retire --db <file> --owner <id>`. `show <id>
   <version>` prints the hosts, path templates, outbound typed fields, any `stop_before_effect`
   step, the steps and the payload hash. `approve <id> <version> <payload_hash>` approves only that
   hash. `show` lists, for each record field, the element it is read from (`provider <- test_id "provider" [page text]`), whether each step's page region was fingerprinted (`fingerprint: none (unproven)` otherwise), and where the version came from (a discovery trace, or the workflow a rung 2 candidate was copied from, "not yet tested on this site"). Approval is refused (`stale_revision`) for a version lower than the newest one approved, and approving a version retires every older candidate. A different hash is refused (`verifier_failed`), a version that is no longer a candidate is
@@ -1154,7 +1157,7 @@ dispatched as before.
 
 ## Runnable assistant, part B (D3.14b)
 
-What `pa run` gained after part A. Earlier sections that call these "part B" or "for the D3.14 part
+What `john run` gained after part A. Earlier sections that call these "part B" or "for the D3.14 part
 B slice" are superseded by this one.
 
 - **Intake honours erasure.** `EventRepository.is_listed_forgotten` asks the deletion manifest
@@ -1191,21 +1194,21 @@ B slice" are superseded by this one.
   - A `ready` or provably unsent notice is retried (three attempts), an `unknown` one never is,
     nothing is sent during a recovery fence, and a paused control connection defers it.
 - **Retrieval profile.** `agents/prompt_compiler.py` copies `retrieval_profile` into its trace. With
-  `PA_RETRIEVAL_PROFILE=hybrid`, `pa run` builds one `DenseIndex(min_cosine=PA_DENSE_MIN_COSINE)`
+  `PA_RETRIEVAL_PROFILE=hybrid`, `john run` builds one `DenseIndex(min_cosine=PA_DENSE_MIN_COSINE)`
   inside a `ChunkIndex(embed_on_index=False)`; the lexical default builds nothing. The supervisor's
   `index` task chunks what sync published (`index_missing_personal`, at most four batches) and calls
   `embed_pending` once per pass, then waits 30 seconds when idle. A missing embedding model or a
   stopped Ollama shows `index_missing_personal: degraded, lexical only ...` (a note, never a
   failure) and clears when vectors exist. Not wired yet: `NextStepService` and `output_gate` still
-  build the lexical `ContextBuilder`, so no model-facing search uses the dense lane in `pa run`.
+  build the lexical `ContextBuilder`, so no model-facing search uses the dense lane in `john run`.
 - **Planner and calendar.** `seed_d5_workflow(..., calendar_busy=True)` (the only handoff builder in
   `src`) adds `calendar_busy` to the tool scope; the runtime binds it to the handoff's owner. No
-  code path in `pa run` builds a specialist handoff yet, so this is exercised in fixture runs only
+  code path in `john run` builds a specialist handoff yet, so this is exercised in fixture runs only
   (`tests/integration/test_planner_calendar.py`: a trip over a busy slot reads as a busy day).
 - **Calendar patches.** `CalendarEvent.updated` outside 1970 to 2200 is unknown (`None`) instead
   of an `OverflowError` that failed the page; `project_event_in` swallows only `PaError`,
   `ValueError` and `OverflowError` from a body, so a defect rolls the transaction back.
-- **Still not wired in `pa run`:** proposing a calendar move and dispatching an approved action.
+- **Still not wired in `john run`:** proposing a calendar move and dispatching an approved action.
   The approval round trip is proven end to end in `tests/integration/test_end_to_end.py`, with the
   test acting as the planner and the dispatcher.
 
@@ -1303,7 +1306,7 @@ B slice" are superseded by this one.
   `new_task_overflow` and no obligation, so the receipt and reconcile paths treat it like any
   notice. A channel that keeps refusing it gets at most three dispatch attempts of the line per
   hour; the count and the first waiting obligation come from one read. The cap is read from the
-  environment on each pass; `pa run` passes nothing.
+  environment on each pass; `john run` passes nothing.
 - **The replay `PaError` no longer chains browser text.** It is raised after the `except` block,
   so its `__context__` and `__cause__` are empty. This supersedes the "known and deferred" note in
   the learned-workflows section above.
@@ -1365,7 +1368,7 @@ this is stored and replayed with the publication.
 need a learned procedure to be supplied:
 
 ```powershell
-uv run python -m pa.evaluation run <workdir> --manifests ... --sources ... `
+uv run john eval run <workdir> --manifests ... --sources ... `
     --learned-procedure <owner-a.json> --learned-procedure <owner-b.json>
 ```
 
@@ -1381,7 +1384,7 @@ to `build_report(runs=...)`: its own default otherwise only knows whether the se
 `tests/local/test_procedure_local.py` (`-m local_model`, orchestrator only) runs two owners'
 procedures on the real model and expects two different, code-computed slots.
 
-## `pa run` prepares and proposes (D6.7)
+## `john run` prepares and proposes (D6.7)
 
 - **What runs.** A `prepare` task beside triage. It takes one active obligation revision of the
   trusted owner that has no preparation and no recorded failed attempt, builds the specialist
@@ -1519,16 +1522,16 @@ scripted console) prove it; it has not been run against Telegram.
   `request_guard.usage_unverified_count()` (health counter `usage_unverified`; surfacing it in the
   health lines belongs to `ops/runtime.py`, not done here). Offline test models are not judged.
 
-- **`pa doctor` checks the lexical indexes.** For `evidence_fts`, `retrieval_chunks_fts` and (when
+- **`john doctor` checks the lexical indexes.** For `evidence_fts`, `retrieval_chunks_fts` and (when
   the table exists) `conversation_turns_fts` it runs FTS5 `integrity-check` against the content
-  table. A drifted index is a `fail` row naming `pa doctor --fix`. `pa doctor --fix` rebuilds that
-  index from its content table under the instance lock, so it is refused while `pa run` is running
+  table. A drifted index is a `fail` row naming `john doctor --fix`. `john doctor --fix` rebuilds that
+  index from its content table under the instance lock, so it is refused while `john run` is running
   and changes nothing in the canonical tables. A database that does not exist yet is skipped.
 
 ## The dense lane in preparation, and retrieval quality (D4.13)
 
 - **The switch.** With `PA_RETRIEVAL_PROFILE=hybrid` (the supervisor carries the configured
-  profile to the prepare task; an index under the lexical setting is unused), `pa run` builds one `ChunkIndex` with its
+  profile to the prepare task; an index under the lexical setting is unused), `john run` builds one `ChunkIndex` with its
   `DenseIndex` (as before, for the index pass) and gives the same object to the prepare task:
   `NextStepService(retrieval_profile=hybrid, chunks=...)` selects the specialist's history
   through the fused search. `lexical` (the default) builds nothing and changes no request byte.
@@ -1572,7 +1575,7 @@ scripted console) prove it; it has not been run against Telegram.
   re-scanning every chunk for every batch of 50.
 - **Not done here** (audit items 5 to 15): the dense lane still scans only the newest 8,192
   vectors (about 2.6 s per query at 50,000 messages); source time in retrieval; calibrated token
-  admission; FTS integrity in `pa doctor`; the scale evaluation.
+  admission; FTS integrity in `john doctor`; the scale evaluation.
 
 ## Retrieval at scale, neighbours and scan flags (D4.14b, phase 1)
 
@@ -1720,7 +1723,7 @@ scripted console) prove it; it has not been run against Telegram.
     last sync, with the owner's own entity so the profile subject check holds; a failure is logged
     (category only) and tried again, never raised. `NextStepService` gets the owner entity too.
 
-## Ask John AI: free-text questions in the control chat (D4.11)
+## Ask John AI: free-text questions in the control chat (D4.11; the answer path is D4.17b)
 
 - **Who is asked.** Plain words from the paired owner in the private control chat. Slash commands
   are unchanged; forwarded, quoted, edited, third-party and group messages are never processed;
@@ -1729,39 +1732,35 @@ scripted console) prove it; it has not been run against Telegram.
   that"), not a question.
 - **Two halves.** The inbound loop (the poller's thread) only submits: it stores the question
   (`ConversationLog.record_owner_message`, idempotent; a redelivered question is neither stored
-  nor answered twice), sends one `sendChatAction` `typing` and returns. Greetings, thanks and
-  requests to *do* something are answered there with fixed text, no model and nothing stored.
-  The supervisor's ask step finds stored questions without a reply (`unanswered`, at most ten
-  minutes old: a longer outage gives no late answer) and answers the oldest one. The poller step
-  wakes it after every batch of updates; otherwise it looks every 30 s.
+  nor answered twice), sends one `sendChatAction` `typing` and returns. Since D4.17c there is no
+  small-talk table, approval hint or language detector in front of it: a greeting, a thanks or
+  "approve that" is a question like any other, and the chat agent answers it. The only text
+  code writes without the model is a fixed line for a structural refusal (too long, over the
+  hourly cap, a stale question, a failed turn; `channel/fallback_text.py`, English and
+  Portuguese). The supervisor's ask step finds stored questions without a reply (`unanswered`, at
+  most ten minutes old: a longer outage gives no late answer) and answers the oldest one through
+  the chat agent (`ops/ask_compose.answer_chat`). The poller step wakes it after every batch of
+  updates; otherwise it looks every 30 s.
 - **One GPU job at a time.** The ask step takes `Supervisor.model_lock`, like triage and
   preparation. A question never runs beside them. Triage and preparation wait (re-checking every
   half second, at most 20 s per pass) while a fresh question is unanswered, so a question is
   served before the next background job starts. A job already holding the lock is not
   interrupted: a long triage drain or a 120 s preparation still delays an answer (known; the
   drain would need a per-job yield in `process_triage_jobs`).
-- **One episode per question**: at most 8 model calls and 120 s, thinking off. What the owner
-  says about themself is extracted first (only first-person, non-question sentences; a value
-  must appear verbatim in the message; stored as `preference.profile.<section>` owner facts with
-  the owner's message as support). A pure statement gets "Got it, I'll remember that" and no
-  second call. A message with a question mark, or one that opens with a question word, is a
-  question: it is not mined for facts (no extraction call), so a fact stated in the same message
-  as a question is not kept; state it on its own. The extraction request is counted (schema
-  included) before the call, like every request.
+- **One episode per question**: at most 8 model calls and 120 s. What the owner says about
+  themself is kept by the model through the `memory` tool (notes and profile lines, with history
+  and size caps); there is no extraction call and no first-person or question-word check.
 - **Staleness and the day.** A question the transport says was sent more than ten minutes
   before the bot saw it gets one fixed line ("I was offline when you asked ... ask again"), is
   not stored and is not answered; otherwise the turn is dated by the transport's send time
   (clamped to now), and "today" is read against that day, not the processing day. The ask step
   also drops a stored question older than ten minutes silently.
-- **What John AI may write.** A time in an answer must be one the cited item shows: for a calendar
-  event or a task only the time built from its start, end or due fields counts (never a time in
-  its title), for a message or something the owner said any time that text states. Times are
-  read as `HH:MM`, `2 pm`, `14h30` and `14.00`; a 4-digit `1400` is not recognised (it collides
-  with years). The answer may not contain a link or address (after NFKC folding: any `word.word`
-  whose last label is 2 to 24 letters, a scheme, `www.`, an IPv4 address, `t.me`), nor an
-  `event:`, `obligation:` or `fact:` reference, because code writes the "Sources" lines. The
-  fence-tag scrub folds fullwidth and spaced spellings (`< /evidence-data>`, tags with
-  attributes) before matching.
+- **What John AI may write.** The model writes the reply; code checks structure only. A fact it
+  cites is an alias (`E1`, `T2`, `N3`) of an item the context pack or a tool showed it, and code
+  writes the reference lines under the reply. A reply that names an alias it was not given is
+  refused. There are no time, link or wording checks on the reply (AD-30 section 2): what makes
+  untrusted text safe is that it is fenced and quoted as data, that a turn which read it cannot
+  change anything without a code-issued confirmation, and that every effect is a typed proposal.
 - **Reply path.** The reply is stored (`record_reply`, with what it cited) before it is sent, then
   sent through the `notify_owner` effects path with the intent key of the question's transport
   message, so a retry or restart never sends it twice. A provably unsent answer is retried
@@ -1769,9 +1768,8 @@ scripted console) prove it; it has not been run against Telegram.
   confirmed or unknown the action drops its payload and preview (outbox, like the approval
   request); only the hash stays, so a replayed proposal finds the row and sends nothing. If a
   source the answer cites is erased while the model works, the stored reply becomes the
-  placeholder and nothing is sent. A budget, model-unavailable or
-  unreliable outcome has a fixed reply and is stored like any other, so the question is not
-  asked again after a restart.
+  placeholder and nothing is sent. A budget, model-unavailable or unreliable outcome has a fixed
+  reply and is stored like any other, so the question is not asked again after a restart.
 - **Typing.** `sendChatAction` is the fifth Bot API method, with `{chat_id, action: "typing"}`
   only and only to the paired chat. The supervisor repeats it every four seconds while a question
   waits for the model. A failure is ignored and never retried; after three refused answers in a
@@ -1784,18 +1782,17 @@ scripted console) prove it; it has not been run against Telegram.
   sent; one that is still unsent (`known_not_sent`, after a failed send) is cancelled and
   redacted by the same triggers and by `/forget chat confirm`, which also checkpoints the WAL.
   Other notices (`owner_reply`, reminders) are unchanged and keep their text.
-- **Logs** carry counts and timings only (`ask outcome=... calls=... ms=...`); never a question,
-  an answer or a title.
+- **Logs** carry categories, counts and timings only; never a question, an answer or a title
+  (`test_no_question_answer_or_title_text_appears_in_the_logs` plants marker words and checks).
 - **Limits.** The hourly question cap is in memory (a restart starts a new window). With the
-  hybrid retrieval profile the query embedding runs inside the ask call and can block the event
+  hybrid retrieval profile the query embedding runs inside the turn and can block the event
   loop for up to `PA_EMBED_QUERY_TIMEOUT_S`. Conversation turns are matched lexically only.
   `/stop` (cancel a running question) is not built. Known and recorded in the traceability
-  map: the labels in an answer are not verbatim-checked against the cited item; a retraction
-  does not redact a reply that cites only an obligation; the FTS statistics of the turn index
-  are shared; "received" is ingestion time for the events; the typing action is sent inline in
-  the poller thread, the delivery attempt counter is in memory, and a stale question is dropped
-  silently; `plan_json` does not record the model version; the owner CLI needs its own
-  connection for `OwnerProfile`.
+  map: a retraction does not redact a reply that cites only an obligation; the FTS statistics of
+  the turn index are shared; "received" is ingestion time for the events; the typing action is
+  sent inline in the poller thread, the delivery attempt counter is in memory, and a stale
+  question is dropped silently; `plan_json` does not record the model version; the owner CLI
+  needs its own connection for `OwnerProfile`.
 
 ## The John AI command line (D11.2)
 
@@ -1811,21 +1808,19 @@ the same name. (The older program name still starts the same entry, for develope
   the router's own grammar tables and fails when `john` cannot reach one (no verb in
   `pa.cli.program.OWNER_COMMAND_VERBS`, no session command, no sample), so a slice that adds a
   command to the router adds it to the CLI in the same change.
-- **Free text and plain-language actions** take the same path as `john run`: `pa.cli.ask.CliAsk`
-  uses the quick fixed replies, the hourly cap, `plain_action` (the one function the supervisor
-  also calls for D4.12: the intent role, the cue checks, `NlActions` built with
-  `channel=TrustedChannel.CLI`, so an approval request shows its exact line in the terminal only
-  and never goes to Telegram), owner-fact extraction, the `ASK_*` context sizes, `AskService`,
-  `render_reply` and the minimal-replies switch, built by `pa.app.cli_ask_deps` from the same
-  `_runtime_parts` wiring. It needs a Telegram pairing (the conversation memory lives on the
-  bot's control connection, which is the only connection `OwnerProfile` accepts); without one a
-  question gets the help text.
-- **Compose first, store once.** The answer is composed before anything is stored, and the
-  question and its reply are written together in ONE transaction
-  (`ConversationLog.record_exchange`), so a crash leaves nothing for `john run` to answer. The one
-  exception is an owner statement of facts, which must cite the stored message: it stores first,
-  and any failure after that gives the question the fixed "unreliable" reply
-  (`CliAsk._settle`). `john run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
+- **Free text** takes the same path as `john run`: `pa.cli.ask.CliAsk` stores the question on
+  the control connection, runs the chat agent through the one compose path (`answer_chat`; the
+  agent is built from `ChatParts` by `pa.app.cli_ask_deps`, from the same `_runtime_parts`
+  wiring), stores the reply with what it cited and applies the hourly cap. There is no
+  small-talk table and no plain-action step: the model decides, code checks structure. A change
+  the agent asks the owner to confirm is put to them as a `y/N` prompt after the reply
+  (`CliAsk.confirm_pending`, `CliConfirmations`). It needs a Telegram pairing (the conversation
+  memory lives on the bot's control connection, which is the only connection `OwnerProfile`
+  accepts); without one a question gets the help text.
+- **Store first, settle always.** The question is stored before the agent runs, because the turn
+  needs its ID, session and event before the first tool call. Any failure after that gives the
+  question the fixed "unreliable" reply (`CliAsk._settle_chat`), so nothing stays unanswered.
+  `john run` also ignores the terminal chat (`CLI_CHAT_ID`, filtered in
   `ConversationLog.unanswered(exclude_chats=...)` from `Supervisor._fresh_questions`), so it never
   answers or sends a terminal question to Telegram.
 - **One process runs the model.** While `john run` holds the instance lock the terminal answers
@@ -1863,155 +1858,65 @@ the same name. (The older program name still starts the same entry, for develope
   `tasks`, `why` and `inbox`, and prefixes of an ID work like the session's. `.env` is read from
   the data directory, then the current folder.
 
-## Plain-language actions (D4.12)
+## Plain-language actions (D4.12; replaced in D4.17c)
 
-The owner can tell John AI what to do in the control chat. The loop still only stores the message
+The owner can still tell John AI what to do in the control chat, but no classifier, cue-word gate
+or label check sits between the message and the model any more. The loop only stores the message
 (like a question, so the same hourly cap and the same redelivery protection apply); the
-supervisor's ask step then does the work, inside the question's episode (at most 8 model calls
-and 120 s, shared with the answer if the message turns out to be a question).
+supervisor's ask step runs the chat agent, whose tools do the work inside the question's episode
+(at most 8 model calls and 120 s).
 
-- **Order of work.** (1) A message with no action word costs no extra call. (2) With an action
-  word, the `intent` role (one call, thinking off, no tools, no repair; the card is in
-  `agents/roles.py`, the prompt version `intent-v1`) sees only the owner's one message and
-  returns a record: the label (`question`, `create_task`, `decide_task`, `complete_task`,
-  `correct`, `pause`, `resume`, `calendar_change`, `unsupported`) and phrases copied from the
-  message. (3) Code drops any phrase that is not in the message, and a missing needed field or
-  an `ambiguous` flag becomes one fixed clarifying question. (4) A `question`, or an answer that
-  is unusable (malformed, over the size limit, model unavailable, budget spent), goes on to the
-  ordinary ask path unchanged; its own fixed hint says what John AI cannot do.
-- **Times and targets are code's.** `temporal_resolve` works from the message's own send time in
-  Europe/Brussels. A bare hour from 07 to 12 for a reminder ("Friday at 10") is read as that hour
-  and the reply states it; any other doubt (3 without am or pm, the repeated hour on 25 October
-  2026, a time already past, no time at all) is a question. Targets are the owner's own
-  obligations in an allowed state, found by a typed ID, an ordinal against the last `/tasks`
-  listing (kept in memory for 30 minutes and forgotten on restart), title words, the task John AI's
-  last reply was about, or the one candidate; otherwise John AI lists the candidates by ID.
-- **Owner-local actions run at once**, through the commands' own services: a new task is
-  `ObligationService.create_owner_authored` (kind `other`, active, its reminder derived in the
-  same transaction, evidence the owner's own words stored as a cancelled-triage owner-command
-  event, creation key from the transport message ID so a redelivery adds nothing); accept and
-  dismiss are `decide_proposed` with its erased-source refusal; dismiss of a task the owner
-  created is `cancel_owner_authored` (the undo of "remind me"); done is `complete_by_owner` (the
-  owner's command is the closing proof, receipt `owner_done:<hash of the message ID>`); a
-  correction is the `/correct` path; pause and resume are the `/pause` and `/resume` path, with
-  the control connection refused. `/done <id>` is the strict command for the same step and is in
-  `/help`.
-- **External effects are proposals.** A calendar move reads the event from the owner's own
-  calendar projection (a stored, retained event of the owner, an active connection), takes its
-  provider ID, calendar ID and ETag from the stored row, keeps the event's length, and calls
-  `ActionService.propose` with an intent key naming the message and the ETag. The reply is the
-  approval request with its `/approve` line. The conversation log keeps the reply without the
-  nonce (the nonce is shown once; a repeat of the same message says it is already prepared and
-  how to `/deny` it). Creating an event is a chat tool since D4.15 (see "Chat tools and
-  skills"); there is no capability to message anyone or to pay, so those requests are
-  answered "I can't do that from chat yet".
-- **Labels are checked against the owner's words.** The model's `decision`, `ordinal` and
-  intent are not trusted on their own: accept or dismiss needs an accept or dismiss word that
-  agrees (not negated, no opposite one), an ordinal is kept only if the message says that number,
-  done, a correction, pause and resume need their own words (English and Portuguese lists in
-  `agents/intent.py`). Without them John AI asks one question and changes nothing. An ordinal and
-  title words that name different tasks, or several tasks named by John AI's last replies, are a
-  question listing the IDs; a lone candidate is acted on only if the message says "that", "it",
-  "esse" or the like. After dismiss and done the reply points at `/tasks` and promises no undo.
-- **Agreeing is not approving.** "yes", "ok do it", "yes please", "sim, faz isso" and the like are
-  the router's AMBIGUOUS refusal, which says to send the exact `/approve` line. "approve ..."
-  and "deny ..." in other words get the fixed refusal and never reach a model.
-- **Logs** carry counts only. The plan stored with John AI's reply holds the outcome name
-  (`created`, `decided`, `move_proposed`, `which`, `clarify_*`, `refused_*`, ...) and the number of
-  model calls. A reply that names a task is dropped if that task's source is later erased.
+- **What was removed.** The `intent` and `tool_slots` roles, the word lists of `agents/intent.py`,
+  the `plain_action` function and `channel/nl_actions.py`. Their jobs are the chat agent's tools:
+  `task_create`, `task_update` (accept, dismiss, done, snooze), `memory` (corrections and owner
+  notes), `source_set` (pause and resume), the calendar tools and `site_add`.
+- **Times and targets are code's.** A tool takes the model's text and code resolves it:
+  `temporal_resolve` works from the message's own send time in Europe/Brussels, and a doubtful
+  time (3 without am or pm, the repeated hour on 25 October 2026, a time already past) is refused
+  with a typed reason the model then asks about. Targets are the owner's own obligations, found by
+  an alias or ID the context pack or a tool result gave the model; an ID the model made up is
+  refused.
+- **Owner-local actions run at once** in an authenticated owner turn that read no third-party
+  text, through the commands' own services: a new task is `ObligationService.create_owner_authored`
+  (creation key from the transport message ID, so a redelivery adds nothing), accept and dismiss
+  are `decide_proposed`, done is `complete_by_owner`. A turn that read third-party text (a search
+  hit, an email) needs a code-issued confirmation first (AD-30 5.2).
+- **External effects are proposals** (typed `ActionProposal`, exact one-use approval, atomic
+  dispatch, read-back receipt). A calendar create, move or delete asked for in an authenticated
+  owner turn runs directly; see "The John AI chat agent".
+- **Agreeing is not approving.** "yes" and "approve that" are text for the model. The router
+  still refuses a bare confirmation as a command; only the exact `/approve` line, a button tap or
+  a confirmation code approves.
 - **Limits.** A crash between an action and the stored reply repeats the action on the retry; the
-  creation key, the compare-and-set and the proposal's intent key make that harmless, but the
-  second reply says "already" (and a move's nonce is not shown again; `/deny` and ask again). The
-  classifier's word gate is a fixed list in `agents/intent.py`; a request without one of its words
-  is treated as a question. `/snooze` is not built. The 10-phrase
-  accuracy test (`tests/local/test_intent_local.py`) must be run on the laptop; its confusion
-  table prints with `-s`.
+  creation key, the compare-and-set and the proposal's intent key make that harmless. `/snooze`
+  works as a command and as `task_update`. The accuracy of the real local model on these tools is
+  measured on the laptop with `tests/local/test_chat_local.py` and `john probe tools`.
 
 
-## Chat tools and skills: calendar changes from the chat (D4.15; AD-28)
+## Chat tools and skills: calendar changes from the chat (D4.15; AD-28; replaced in D4.17c)
 
-The owner can ask John AI in plain words to add or move a calendar event, look at a day, list
-tasks or note a flight search. Each of these is a **tool** (a typed handler in code) with one
-built-in **skill** (a `SKILL.md` file) that teaches the local model how to fill the tool's text
-slots. The model never holds a tool, a secret or a permission; see AD-28 for the reasoning.
+The owner asks John AI in plain words to add or move a calendar event, look at a day or list
+tasks. Since D4.17c each of these is a **tool of the chat agent** (a typed handler in code,
+`agents/chat_tools.py`); the older route (a word gate, an intent call, a slot call and five
+shipped skills tied to tools by name) is gone. The model never holds a secret or a permission;
+see AD-28 and AD-30.
 
-### The tools
+- **Skills are text.** A skill is a note of how to do something, stored by the owner's chat
+  (`skill` tool: view, create, update) or shipped with the program
+  (`src/pa/agents/templates/skills/<name>/SKILL.md`, today `flight-search`). A skill never adds a
+  tool, a slot or a capability. A shipped skill is read on demand (`skill` view), which loads its
+  tools for that turn only (progressive disclosure, see "Flight options in chat").
+- **`/skills` lists them.** `/skills` (Telegram), `john skills` and the session's `/skills` print
+  the shipped and the stored skills with their state, read-only (`skills/listing.py`). There is
+  no `/skills enable` or `/skills disable`: a text skill needs no consent, and an effect skill
+  cannot be switched on (see the notes on the skill registry).
+- **The calendar tools** keep their old guards: the time is resolved in code from the message's
+  own timestamp and zone, the calendar, connection and event IDs come from trusted state, and an
+  event with guests needs a code-issued confirmation to delete.
 
-| Skill (= tool name) | Kind | The model fills | Code resolves |
-|---|---|---|---|
-| `calendar-create-event` | effect | `title`, `when_text`, `duration_text` | the time (D4.10, from the message's own timestamp and zone), the calendar (`primary`), the connection, the event ID, the preview |
-| `calendar-move-event` | effect | `when_text`, `old_when_text`, `day_text`, `target_text` | the event (from the stored calendar projection), its ETag, the new window |
-| `agenda-lookup` | read | `day_text` | the day, the owner's own events |
-| `task-list` | read | nothing | the same list `/tasks` shows |
-| `flight-search` | read (records a task) | `destination_text`, `when_text` | an owner-authored task (kind `other`) |
+### The calendar writer in `john run`
 
-An *effect* tool ends as an `ActionProposal` (preview, exact one-use `/approve` line, atomic
-dispatch, read-back receipt); a *read* tool answers and creates no action. `flight-search` only
-records the task: the D6.7 preparation picks up tasks that have a linked source window and a
-triage job, which an owner-authored task has not, so nothing is searched, booked or paid. The reply
-says so.
-
-### What happens to one message
-
-1. **Word gate (no model).** The message is classified only if it holds an action word of D4.12
-   or a cue word of a skill that is *on*. A skill that is off costs nothing.
-2. **Call 1: the intent classifier, now also the skill selector.** The same single call that
-   labels a task command (`create_task`, `decide_task`, ...) also sees the active skills as one
-   line each (`name: summary`) inside a `<skills-data>` fence and may answer `tool_request` with
-   one `skill` name. A task command is therefore still exactly **one** call. A name that is not
-   among the skills offered for this message changes nothing (one clarifying question).
-   `calendar_change` ("move my 3pm to 4pm") is routed to `calendar-move-event` when chat tools
-   are wired; if that skill is off, John AI says it is off and points to `/skills`.
-3. **Call 2: the slot call (only for a tool request).** The role `tool_slots` (prompt version
-   `tool-slots-v1`, thinking off, no tools, 256 output tokens, one request, no repair) sees the
-   skill's procedure in a `<procedure-data>` fence and the owner's message in an
-   `<owner-message-data>` fence, and returns the tool's slots as typed JSON. A tool request is
-   therefore exactly **two** calls of the episode's eight.
-4. **Code.** Every phrase must be whole words of the owner's message, at least two characters
-   (otherwise it is dropped);
-   times are resolved by `resolve_time` anchored at the message's own sent time, and a repeated
-   or skipped wall hour (25 October 2026) is a question; the calendar, connection and event ID
-   come from trusted state; the proposal is built and stored. The reply is the preview, the exact
-   `/approve` line and a sentence saying that a changed request is a new message.
-5. Both prompts are counted before the call (at most 6,144 input tokens) and the role cards are in
-   `agents/roles.py`.
-
-### Skills are data; the owner switches them on
-
-- The five files live in `src/pa/skills/builtin/<name>/SKILL.md`, written in the strict subset the
-  skill reader accepts (six front-matter keys, plain prose, English and Portuguese examples). Every
-  file has `family: chat-tools` and `preconditions: tentative=true,false` (the format has no
-  "no preconditions" form; this one is satisfied by every message).
-- A skill is tied to its tool **by name, in code** (`agents/chat_slots.py`). A file whose name is
-  not a tool, or whose family differs, is refused; a skill can never add a tool, a slot or a
-  capability. Validation (`skills/chat.py`) calls no model: plain prose, the name is a tool, every
-  slot is named in the body, the manifest names the tool's capability and no other, the body fits.
-- `/skills` (Telegram), `john skills` and `john`'s `/skills` list the skills; `/skills enable
-  <name>` stores, validates and activates the shipped version; `/skills disable <name>` switches
-  it off. Names are lowercase words joined by hyphens or the command is refused. Activating an
-  *effect* skill is the owner's consent: the registry accepts it only with a typed `OwnerConsent`
-  (made by `ChatSkills.enable` and nowhere else, naming the owner and the skill) from an owner
-  channel (Telegram owner chat, the CLI, fixture mode); the worker, the learning path and an
-  imported blueprint can never activate one.
-- `/skills` never writes the learning policy. The registry lets an owner-consented activation of
-  exactly the shipped skill (name, version and content hash of the packaged file) through without
-  the `development` mode, so a fresh database has no `skill_learning_policy` row after enable and
-  disable. A `paused` or `frozen` policy still refuses it, and every check that can fail (the text
-  checks, a different skill stored under the shipped name and version) runs before the first write.
-  A different skill stored under a shipped name and version is named plainly ("A different skill
-  with the name ... is stored") and nothing is changed.
-- The chat offers a stored skill only if it is exactly the shipped one (name, version and content
-  hash), so a learned or imported version with the same name and another body is never offered,
-  never pinned into a prompt and adds no cue word.
-- For an *effect* tool the code also requires a word of that tool's own in the owner's message
-  (`CHAT_TOOLS[skill].cues`) before it accepts the model's choice, so "list my tasks tomorrow at
-  5pm" cannot become a calendar event whatever the model picked.
-- A newer shipped version (after an upgrade) shows as "a newer version is shipped" in `/skills`;
-  `/skills enable` again moves to it. An episode keeps the version it started with.
-
-### The calendar writer in `pa run`
-
-- In personal mode `pa run` registers one `LiveCalendarAdapter` for `calendar_create_event` and
+- In personal mode `john run` registers one `LiveCalendarAdapter` for `calendar_create_event` and
   `calendar_move_event`. It decides again on every call from the owner's own state: the stored
   grant holds a calendar write scope, exactly one **active** Google Calendar connection exists,
   the keyring's account is the one that connection was made for, and the action row belongs to the
@@ -2029,43 +1934,36 @@ says so.
   positions, triggers and indexes are kept; policy revision 2 expires any action still pending
   from revision 1.
 
-### Adding a tool and its skill
+### Adding a tool to the chat agent
 
 A new tool is a code change (and a review), never a skill upload:
 
-1. **Slots.** In `agents/chat_slots.py` add a `Record` with short text fields (at most 120
-   characters) and an `ambiguous` flag, and one `_tool(...)` entry in `CHAT_TOOLS`: the id, the
-   skill name, the cue words (folded, English and Portuguese), a one-line summary and, for an
-   effect, its `CapabilityId`.
+1. **Tool.** In `agents/chat_tools.py` add the handler and its row in the tool table. Validate each
+   argument by type and range; resolve times and targets in code; take IDs only from aliases and
+   results the model was shown. Either answer, or call a service that owns the rule
+   (`ActionService.propose`, `ObligationService`, ...). Nothing from the model may be an ID it
+   was not given, a calendar, a recipient or a URL.
 2. **Capability (effect tools only).** The integration owner adds the enum member, the policy
    spec, the preview, the adapter and the receipt verifier, and a migration if a CHECK lists
-   capabilities (see AD-28 for the create). A read tool needs none.
-3. **Handler.** In `channel/chat_tools.py` add the handler: validate each slot against the owner's
-   message, resolve times and targets in code, and either answer or call `ActionService.propose`.
-   Nothing from the model may be an ID, a calendar, a recipient or a URL.
-4. **Skill.** Write `src/pa/skills/builtin/<name>/SKILL.md` with the same name: when it applies
-   and when not, how to fill each slot (copy the owner's words, never compute), what to leave
-   empty and what never to do. Name every slot field in the body (validation checks it) and keep
-   it under 4 KiB.
-5. **Tests.** Add the tool to `tests/integration/test_chat_tools.py` (success, ambiguity, injection
-   and, for an effect, the proposal and the refusal without consent), `test_chat_skills.py`
-   (the file validates and is tied by name) and `tests/unit/test_chat_slots.py`.
-6. **Parity.** The tool goes through the shared `plain_action`, so Telegram and the John AI session
-   get it together; `tests/integration/test_chat_parity.py` compares the two.
-7. **Docs.** A row in the tools table above, the skills table in `docs/setup.md`, and AD-28.
+   capabilities. A read tool needs none.
+3. **Budget.** The tool schemas share the 2,000-token core budget; a tool that does not fit goes
+   behind a shipped skill (`templates/skills/<name>/SKILL.md`, loaded by `skill view <name>`), as
+   `flight_search` and `offers` did. `tests/unit/test_chat_budgets.py` measures it.
+4. **Tests.** Success, ambiguity, injection and taint (a turn that read third-party text), and for
+   an effect the proposal and the refusal. Policy: the module joins `CHAT_MODULES` in
+   `tests/policy/test_chat_boundaries.py`, so it may not match wording.
+5. **Parity.** There is one compose path (`answer_chat`), so Telegram and the John AI session get
+   the tool together; `tests/integration/test_chat_compose.py` runs both.
+6. **Docs.** A row in the tool table of "The John AI chat agent", the skills note in
+   `docs/setup.md`, and AD-28 or AD-30 when the rule changes.
 
 ### Limits
 
-- With no skill on, a request such as "add dentist Friday at 3pm" is not taken as a tool request:
-  the classifier (if the word gate lets the message through) sees no skills, and the message is a
-  question or one clarifying question whose text mentions `/skills`.
-- The classifier and slot filler were exercised with a scripted model only; the accuracy of the
-  real local model on tool requests has not been measured (a laptop run of
-  `tests/local/test_intent_local.py` extended with tool phrases is still to do).
-- No live Google Calendar call was made in this slice. The request shapes are proven against
-  `httpx.MockTransport`; the first real create is an owner step.
-- `flight-search` records a task only (see above). There is no capability to delete an event, to
-  invite anyone, to message anyone or to pay.
+- The chat agent and its tools were exercised with a scripted model only; the accuracy of the real
+  local model on tool calls has not been measured (`tests/local/test_chat_local.py` and
+  `john probe tools` are the laptop run).
+- There is no capability to delete an event with guests without a confirmation, to invite
+  anyone, to message anyone or to pay.
 
 ## Telegram transport hardening (D11.3a)
 
@@ -2073,11 +1971,11 @@ The Telegram control channel (`src/pa/channel/telegram.py`) now survives what a 
 
 - **Stale update offset.** `telegram/offset` is `<bot_id>:<update_id>:<written_at>`. Telegram keeps an unconfirmed update for at most 24 hours and numbers updates anew after a quiet week, so an offset older than 24 hours (or dated more than 5 minutes in the future, or written without a time by an earlier version) is read as absent and `getUpdates` starts without `offset`. Replay protection does not depend on it: the router's durable seen-store refuses a message it already handled, including a re-delivered `/approve`. The first poll after an upgrade therefore starts from the beginning of Telegram's 24 hour window.
 - **Flood wait.** A 429 `retry_after` starts a cooldown on the owner adapter (monotonic clock, capped at 300 s, 5 s when Telegram names none). `Outbox` asks the adapter (`SendHold.hold_reason`) before it claims an attempt, so while the wait lasts there is no attempt row, no state change and no HTTP call; the action is sent when the wait is over. `deliver_due_reminders` and `deliver_new_task_notices` return `held=True` without leasing or proposing anything. A 429 on `getUpdates` still sleeps in the poller. `unknown` is still never retried.
-- **Approval line.** The `/approve ...` command of an approval request is sent as one `code` entity (tap to copy), in UTF-16 units. Whether to mark anything is a decision of the code that rendered the request, not a guess on outgoing text: the entity is computed only for a notice whose template is `approval_request` (`prepared_notices.APPROVAL_TEMPLATE`, set by the preparation step and by nothing a model, a source or a reminder can influence), and then only over the code-authored last three lines (`Valid until ...`, `Approve:`, `Deny:` for the same action). A model answer, an `owner_reply` or a reminder that ends in the same lines (a title can) gets no entity, and neither does a line forged earlier in a preview. The plain-language reply that prepares a calendar move (`nl_actions.py`) is sent as an `owner_answer` and so gets no entity yet; giving it one needs the template to travel with `NlReply` (a change in `nl_actions.py`, `inbound.py` and the supervisor). There is no `parse_mode`; the client refuses any entity that is not one plain `code` span inside the text.
-- **Command menu.** `setMyCommands` is the sixth allowed Bot API method. It sends the fixed `OWNER_MENU` (13 commands, each described as John AI's; 14 since D11.3b added `/snooze`), scoped to the paired chat, once per channel object: `TelegramChannel.prepare` runs it after `getMe` and `deleteWebhook`, which `pa run` and `pa telegram run` do once per start. A failure is logged by category and ignored. The table lives in `telegram.py`; the contract tests fail when a menu command is not accepted by the router grammar, when an argument-less router command is missing, or when a menu command has no `john` verb. `/start` (Telegram's own) and `/forget` (destructive) are deliberately not listed. It is not sent by `pa onboard`/`john onboard` (`ops/onboard.py` is outside this slice); the first `pa run` sends it.
-- **Classification.** HTTP 404 with Telegram's own error body (JSON with `ok: false`) on a bot method is a rejected token like 401, and a confirmed 404 is terminal: the poller stops and `pa run` shows one `owner_channel: stopped: permission_denied` line until it is restarted. A 404 with any other body (empty, HTML, JSON without `ok: false`) came from something between this computer and Telegram (a proxy, a captive portal, a CDN): it is an outage (`source_unavailable`, nothing sent) and gets the normal backoff. HTTP 403 "bot was blocked by the user" marks the owner chat dead: nothing is attempted (the same hold as the flood wait) and `pa run` shows `John AI's bot is blocked in Telegram; unblock it there, then send any message` on the `owner_channel` health line until the owner writes again (or a send is confirmed). Another 403 is not treated as blocked. A failure of any kind inside one update is counted and logged by class name only; that update is still confirmed, so one poison update cannot stall the channel. The one exception is `sqlite3.OperationalError` (database locked or busy): it is raised before the offset is written, so Telegram hands the batch over again (what was already handled is refused by the seen-store, never answered twice); `pa run` restarts the poller with backoff and `pa telegram run` backs off and polls again. A new message from the owner ends the blocked-bot hold only when the router sees it for the first time (after the owner, forward, quote, edit and replay checks, before the reply is sent); a redelivered, forwarded or edited message, or one from a stranger, does not. Reconnect backoff gains up to 10 percent jitter and never loses time.
+- **Approval line.** The `/approve ...` command of an approval request is sent as one `code` entity (tap to copy), in UTF-16 units. Whether to mark anything is a decision of the code that rendered the request, not a guess on outgoing text: the entity is computed only for a notice whose template is `approval_request` (`prepared_notices.APPROVAL_TEMPLATE`, set by the preparation step and by nothing a model, a source or a reminder can influence), and then only over the code-authored last three lines (`Valid until ...`, `Approve:`, `Deny:` for the same action). A model answer, an `owner_reply` or a reminder that ends in the same lines (a title can) gets no entity, and neither does a line forged earlier in a preview. A calendar change the chat agent proposes is sent as an `owner_answer` and so gets no entity; the one-tap proposals of D4.17d are sent with Confirm and Cancel buttons instead. There is no `parse_mode`; the client refuses any entity that is not one plain `code` span inside the text.
+- **Command menu.** `setMyCommands` is the sixth allowed Bot API method. It sends the fixed `OWNER_MENU` (13 commands, each described as John AI's; 14 since D11.3b added `/snooze`), scoped to the paired chat, once per channel object: `TelegramChannel.prepare` runs it after `getMe` and `deleteWebhook`, which `john run` and `john telegram run` do once per start. A failure is logged by category and ignored. The table lives in `telegram.py`; the contract tests fail when a menu command is not accepted by the router grammar, when an argument-less router command is missing, or when a menu command has no `john` verb. `/start` (Telegram's own) and `/forget` (destructive) are deliberately not listed. It is not sent by `john onboard`/`john onboard` (`ops/onboard.py` is outside this slice); the first `john run` sends it.
+- **Classification.** HTTP 404 with Telegram's own error body (JSON with `ok: false`) on a bot method is a rejected token like 401, and a confirmed 404 is terminal: the poller stops and `john run` shows one `owner_channel: stopped: permission_denied` line until it is restarted. A 404 with any other body (empty, HTML, JSON without `ok: false`) came from something between this computer and Telegram (a proxy, a captive portal, a CDN): it is an outage (`source_unavailable`, nothing sent) and gets the normal backoff. HTTP 403 "bot was blocked by the user" marks the owner chat dead: nothing is attempted (the same hold as the flood wait) and `john run` shows `John AI's bot is blocked in Telegram; unblock it there, then send any message` on the `owner_channel` health line until the owner writes again (or a send is confirmed). Another 403 is not treated as blocked. A failure of any kind inside one update is counted and logged by class name only; that update is still confirmed, so one poison update cannot stall the channel. The one exception is `sqlite3.OperationalError` (database locked or busy): it is raised before the offset is written, so Telegram hands the batch over again (what was already handled is refused by the seen-store, never answered twice); `john run` restarts the poller with backoff and `john telegram run` backs off and polls again. A new message from the owner ends the blocked-bot hold only when the router sees it for the first time (after the owner, forward, quote, edit and replay checks, before the reply is sent); a redelivered, forwarded or edited message, or one from a stranger, does not. Reconnect backoff gains up to 10 percent jitter and never loses time.
 - **Content-free.** None of the new logs or health lines carries the token, a URL, a chat or account number or message text; they name a class or a category.
-- **Limits.** The dead-target flag and the cooldown live in memory: a restart forgets them and the first send probes again (a 403 marks it dead at once, a 429 costs one attempt). The blocked-bot line shows only while `pa run` is up; `pa telegram status` and `john status` do not read it. A 403 from `getUpdates` is not expected and is treated like any transient failure.
+- **Limits.** The dead-target flag and the cooldown live in memory: a restart forgets them and the first send probes again (a 403 marks it dead at once, a 429 costs one attempt). The blocked-bot line shows only while `john run` is up; `john telegram status` and `john status` do not read it. A 403 from `getUpdates` is not expected and is treated like any transient failure.
 
 ### Bare commands from the menu (D11.3a, review fix)
 
@@ -2177,16 +2075,16 @@ was run against the live Bot API.
 
 ## Workflow memory by meaning and the observation cache (D5.6e)
 
-Two pieces of AD-26 that were designed but not wired. Offline only (fake embedder, synthetic sites); the ladder is not yet called from `pa run`, so nothing below changes what the owner sees today.
+Two pieces of AD-26 that were designed but not wired. Offline only (fake embedder, synthetic sites); the ladder is not yet called from `john run`, so nothing below changes what the owner sees today.
 
-- **Workflows found by meaning.** `WorkflowMemory(store, workflows, clock, chunks=...)` takes the process's shared `ChunkIndex`. Under `PA_RETRIEVAL_PROFILE=hybrid` that index has its dense lane, so a request in other words still nominates the approved workflow (`Supervisor.workflow_memory(workflows)` builds it from the supervisor's own index; under the lexical profile that index is None and the memory is keyword-only, as before). The dense lane embeds up to 24 words of the request (family, site, then the owner's words); the lexical lane still sees the first 8, so the lexical half of the fusion is today's search. Lexical stays the reference: with no dense index, with the embedder down, or with no vectors built yet, the result is exactly what `ChunkIndex.search` returns (the test pins ids and scores captured before the change). The supervisor's index pass embeds workflow and observation chunks along with the messages, so a workflow approved by `pa workflow approve` (which has no embedder) gets its vector on the next pass.
+- **Workflows found by meaning.** `WorkflowMemory(store, workflows, clock, chunks=...)` takes the process's shared `ChunkIndex`. Under `PA_RETRIEVAL_PROFILE=hybrid` that index has its dense lane, so a request in other words still nominates the approved workflow (`Supervisor.workflow_memory(workflows)` builds it from the supervisor's own index; under the lexical profile that index is None and the memory is keyword-only, as before). The dense lane embeds up to 24 words of the request (family, site, then the owner's words); the lexical lane still sees the first 8, so the lexical half of the fusion is today's search. Lexical stays the reference: with no dense index, with the embedder down, or with no vectors built yet, the result is exactly what `ChunkIndex.search` returns (the test pins ids and scores captured before the change). The supervisor's index pass embeds workflow and observation chunks along with the messages, so a workflow approved by `john workflow approve` (which has no embedder) gets its vector on the next pass.
 - **Retrieval only nominates.** The ladder still loads each nominee from the store and runs only an approved version of the owner's, of the same family and site. A nominee of another family is never replayed or re-parameterised. Unapproved, retired and other-owner workflows are not in the owner's corpus.
 - **Limit.** The typed family is always part of the query, so within one family the lexical lane already nominates every workflow of it; the dense lane changes the order, and it nominates across families (a request whose family the lexicon does not know). The word "trip" is in the flight family's lexicon, so the offline test uses "holiday in Portugal" for a request that shares no word with the description.
 - **Observation cache.** A replay that returns typed offers leaves them in corpus `observation`, one chunk per record (canonical JSON), keyed by the hash of the typed request (family, site and the `FlightSearch`; the owner's words are not part of it). An identical typed request within the time to live is served from there with no browser run: `LadderOutcome.cached` is true, `rung` is None, `rungs_tried` is empty, `observed_note` says when the offers were seen, not when they were asked for, in Brussels time and the owner's calendar day: "observed at 14:05" today, "observed yesterday at 23:50", or "observed Mon 26 Oct 23:50" when older. After the time to live the request runs again and the new observation replaces the old one. The cache is not a rung and writes no `workflow_ladder_requests` row, because the record's rung vocabulary is fixed by migration 021 (a row for cache hits needs a schema change; ask the integration owner). It is served only while an approved workflow of that family and site still exists, and only a completed read is stored: a failed, empty or already-expired run is not, and neither is a run that stopped before an effect (it is still served, just not kept).
 - **Times to live (settings).** `PA_OBSERVATION_TTL_OFFERS_MIN` (30, flight offers), `PA_OBSERVATION_TTL_PRICES_MIN` (30, prices and availability), `PA_OBSERVATION_TTL_DEADLINES_H` (24) and `PA_OBSERVATION_TTL_HOURS_H` (24, opening hours). Offers and prices are minutes (1 to 10,080), deadlines and hours are hours (1 to 168). Only flight offers are produced today; the other kinds are for the readers that come later.
 - **Purge.** Reads never return an expired row, and a row is served only while both its stored expiry and the current setting counted from when it was seen allow it (shortening a setting takes effect at once; lengthening one does not revive a row). Every `store` first purges the owner's expired observations, so they do not wait for the daily pass. The supervisor's prune pass (once per `PA_RUN_PRUNE_INTERVAL_H`, with the owner channel) also deletes the owner's expired observations; their vectors go with them (foreign-key cascade) and the WAL is checkpointed. A purge failure is logged by class and tried again next period.
 - **Untrusted.** An observation is observed data: it has no source event, so it is never returned by the personal evidence retrievers (lexical or hybrid) and no fact can name it as support (`validate_evidence` reads `source_events` only). A stored row that was changed, cut short, given an extra field or left incomplete is a miss, never an answer: every read re-validates each chunk as the typed record and compares its canonical form.
-- **Erasure.** `ObservationCache.forget_all(ctx)` and `WorkflowMemory.forget_all(ctx)` delete the owner's chunks of that corpus with their vectors and nobody else's. Neither is called from a command yet: wiring them into `pa forget` (which today only erases the conversation) is in `src/pa/cli/`, outside this slice. `WorkflowMemory.sync` re-indexes the approved workflows after a forget; retiring a workflow stays the owner's separate act.
+- **Erasure.** `ObservationCache.forget_all(ctx)` and `WorkflowMemory.forget_all(ctx)` delete the owner's chunks of that corpus with their vectors and nobody else's. Neither is called from a command yet: wiring them into `john forget` (which today only erases the conversation) is in `src/pa/cli/`, outside this slice. `WorkflowMemory.sync` re-indexes the approved workflows after a forget; retiring a workflow stays the owner's separate act.
 
 ## Flight research for the owner's flight tasks, and erasure of the derived corpora (D5.6f)
 
@@ -2200,7 +2098,7 @@ Two pieces of AD-26 that were designed but not wired. Offline only (fake embedde
 - **Owner-authored trigger.** `ObligationService.ensure_owner_trigger(ctx, obligation_id, now)` gives the task the chain a preparation reads: one closed window holding only the owner's task event, a `created` link, and a **cancelled** `TRIAGE_WINDOW` job under the window's dedupe key (no worker can lease it, so triage never reads the owner's task). Idempotent, one transaction, no model or network call. It writes nothing for a task whose message was erased or whose evidence reference does not match its event. `NextStepService._job` is unchanged: it re-checks the same chain.
 - **Fixed on the way.** `create_owner_authored` named the owner-task event in the task's evidence with the time the *message* was received, but stored the event with the time it was *handled*, and evidence validation compares the two. Whenever they differed (always, in a real chat) the evidence failed validation (`source_unavailable`, "support is outside bounded context"), so an owner-authored task could not have been prepared. The reference now carries the stored event's `observed_at`; the message time stays in the event's anchor. Tasks made before this change keep the old reference: `ensure_owner_trigger` leaves them alone (no model call, no failure recorded).
 - **Off the event loop.** `WorkflowLadder` and `WorkflowInterpreter` take a `blocking` runner (default: a worker thread; the supervisor passes its own, so tests stay virtual). The cache lookup and write, the nominee search (a loopback embedding request under the hybrid profile), the ladder record, the interpreter's store reads and its run record all go through it; only the browser stays on the loop. Tests record the thread of each call, with a control that proves the spy sees the loop thread when the runner is inline.
-- **Erasure.** The `workflow` and `observation` chunks carry no event and no connection (migration 016), so the triggers that erase a forgotten connection's messages never reached them. Now: `ConnectionRepository.set_connection_state(..., FORGOTTEN)` deletes the owner's `workflow` and `observation` chunks in the same transaction (vectors by cascade, full-text rows by trigger, then the existing checkpoint), and so does the manifest reapply on open and restore, which forgets through that method. `erase_event_body` deletes the owner's `observation` chunks (a cache that costs one browser run to rebuild) and leaves the workflow index, which holds code-owned text no message produced. Another owner's rows are never touched. The approved workflows stay in the store: the supervisor indexes them again at start (`WorkflowMemory.sync`), so after a forget the next start finds them. `WorkflowMemory.forget_all` and `ObservationCache.forget_all` remain for an explicit owner wipe. There is still no `pa forget` command.
+- **Erasure.** The `workflow` and `observation` chunks carry no event and no connection (migration 016), so the triggers that erase a forgotten connection's messages never reached them. Now: `ConnectionRepository.set_connection_state(..., FORGOTTEN)` deletes the owner's `workflow` and `observation` chunks in the same transaction (vectors by cascade, full-text rows by trigger, then the existing checkpoint), and so does the manifest reapply on open and restore, which forgets through that method. `erase_event_body` deletes the owner's `observation` chunks (a cache that costs one browser run to rebuild) and leaves the workflow index, which holds code-owned text no message produced. Another owner's rows are never touched. The approved workflows stay in the store: the supervisor indexes them again at start (`WorkflowMemory.sync`), so after a forget the next start finds them. `WorkflowMemory.forget_all` and `ObservationCache.forget_all` remain for an explicit owner wipe. There is still no `john forget` command.
 - **Known limits.** (1) The staged search and read are source events of the task's connection, so they reach the personal index and the ask step as messages (provider prefix `pa_research:`, guarded from triage, scanned and flagged like any message, not hidden from search); the specialist's browser pin requires an event. (2) The place lexicon is small and closed. (3) The departure airport is a setting; nothing writes `preference.travel.departure_airport` yet. (4) A cache hit writes no `workflow_ladder_requests` row (migration 021's rung vocabulary). (5) The replay was exercised with a counting stand-in here; the real-browser path is the D5.6b/c tests that need Edge. (6) The D4.15 chat reply for a flight request still says "I can't search for flights from chat yet" (`src/pa/channel/chat_tools.py` belongs to another slice); the exact replacement text is in the D5.6f report.
 
 ### D5.6f security-review fixes
@@ -2340,10 +2238,10 @@ web (`tests/web_support.FakeWeb`, no socket) and the real SQLite store; no live 
   code outlives its send. The router matches the whole line (one-space separators, a
   prefix starts with `/`, no control or bidi character), only from the paired owner in the control chat,
   and never for a forwarded, quoted, edited, deleted or replayed message.
-- **Plain words.** The intent role (`intent-v3`) can label a message `add_site`. The label stands
-  only with an add word and a site word that the owner wrote; the address is found by code
+- **Plain words.** The chat agent's `site_add` tool proposes a site. The address is found by code
   (`urls.addresses_in`) in the owner's own words, exactly one, never taken from the model. The reply is
-  the `/sites add` proposal; nothing is confirmed by a sentence.
+  the `/sites add` proposal; nothing is confirmed by a sentence, only by the owner's own
+  `/sites confirm` line.
 - **Refresh task** (in `john run`). `Supervisor._web_step` (every `PA_WEB_REFRESH_TICK_S`, default 300 s) refreshes the
   sites that are due, one after the other, purges expired pages and reports counts only in the
   `web_sites` health line. It starts only when the wiring gives it a fetcher: the real
@@ -2453,7 +2351,7 @@ Telegram or the CLI yet.
 - **System-under-test freeze** (`pa.evaluation.freeze.SutFreeze`): prompt-text hashes of the five
   evaluation roles, tool-schema hashes, the retrieval configuration, the model name and digest
   (filled on the laptop) and the policy revision. `require_sut_freeze(frozen, live)` refuses a run
-  whose live values differ; `python -m pa.evaluation freeze-sut` writes the record and `run` checks
+  whose live values differ; `john eval freeze-sut` writes the record and `run` checks
   it (see the fix-round notes below). The orchestrator produces `sut_freeze.json` beside the split
   freezes.
 
@@ -2490,7 +2388,7 @@ Telegram or the CLI yet.
   characters, so re-proposing the same notice gives the same payload hash. `find_by_button` takes
   the chat's connection and the time, looks only at delivered, unexpired, unredacted notices and
   answers `ambiguous` when two notices hold one token.
-- **The system-under-test freeze is checked at the start of a run.** `python -m pa.evaluation
+- **The system-under-test freeze is checked at the start of a run.** `john eval
   freeze-sut --out sut_freeze.json --model-digest <digest from ollama on the laptop>` writes it;
   `run --sut-freeze FILE --model-digest <digest>` holds the run against it before the first model
   call. Without a file a development run prints a warning and a promotion, pilot or final run is
@@ -2508,12 +2406,12 @@ The admission guard and the chat-role renderers count estimated **tokens**, not 
 - **Where.** The text rules are in `src/pa/core/tokens.py` (stdlib only, so skills and memory modules may import it) with the word table `core/token_words.py`. `src/pa/agents/tokens.py` adds whole requests (messages, tool calls, tool and output schemas, template overhead), `estimate_request` for Pydantic AI messages and tool definitions, and the calibration. `request_guard.py` counts the parsed wire body with it before transport and judges the provider's reply against it.
 - **The bound.** Qwen's tokenizer is byte-level BPE, so a string never costs more tokens than it has UTF-8 bytes (after NFC, which makes a few characters longer: U+0344, the Devanagari nukta letters, Tibetan and musical symbols). Everything is charged at its byte length unless it is on a short safe list measured against the real Qwen3.5-4B and Qwen3-4B tokenizers: ASCII and Latin words (a bounded letter run of at most 24 letters with a vowel, no run of five consonants or vowels, plain case: `0.62 * letters + 0.5` tokens, one token for the 2,355 words of `token_words.py`, a single space before one free), and, once a string holds 24 of them, Cyrillic, Greek, Arabic, Hebrew, Thai, Devanagari, CJK ideographs, kana and Hangul at a per-character weight. Digits, newlines, punctuation, white space runs, hex, base64, IDs, camelCase, emoji, rare scripts, combining marks, bidirectional and control characters are all charged by their bytes.
 - **Measured.** `tests/unit/token_fixtures/qwen_token_counts.json` holds 52 synthetic texts with their real counts from both tokenizers (offline, 1 November 2026; the tokenizer is not a dependency and not shipped). The estimate is at or above the real count for every one, and for every code point from U+0000 to U+10FFFF (single, tripled, in a word, after a space, before a newline) and several thousand random mixed strings in the dev harness. Prose of the Latin-script languages is charged about 2 times its real count, markdown and punctuation-heavy text about 2 times, non-Latin prose 1.4 to 3.3 times, and a long identifier or hex string about its bytes. A 10 KB plain-English prompt is admitted; 10 KB of markdown is about 5,200 to 6,200 estimated tokens.
-- **Calibration.** After each call the guard compares `prompt_eval_count` with the estimate (`Calibration.observe`). A shortfall raises the factor of the safe-list class that carries it in memory at once, up to 2.0 (the template framing up to 1.5), and never past the class's byte count. The file `token_calibration.json` in the data folder changes only after three consistent shortfalls in a row (the smallest of the three is written) or when the owner adopts a probe report (`pa probe tokens --apply-calibration`). The file is read with a 4 KiB cap, only if it is a regular file (no symlink, directory or pipe), with every parse error caught, and a counts-only warning when it is ignored. It is written inside the lock, fsynced before the rename and the temporary file never outlives the call. `john doctor` shows the stored factors (a warning when any is raised) and `john doctor --reset-calibration` deletes the file.
+- **Calibration.** After each call the guard compares `prompt_eval_count` with the estimate (`Calibration.observe`). A shortfall raises the factor of the safe-list class that carries it in memory at once, up to 2.0 (the template framing up to 1.5), and never past the class's byte count. The file `token_calibration.json` in the data folder changes only after three consistent shortfalls in a row (the smallest of the three is written) or when the owner adopts a probe report (`john probe tokens --apply-calibration`). The file is read with a 4 KiB cap, only if it is a regular file (no symlink, directory or pipe), with every parse error caught, and a counts-only warning when it is ignored. It is written inside the lock, fsynced before the rename and the temporary file never outlives the call. `john doctor` shows the stored factors (a warning when any is raised) and `john doctor --reset-calibration` deletes the file.
 - **The silent cut.** A reply whose reported prompt is within 8 of 4,098 (`num_ctx / 2 + 2`) is refused as a cut **whatever the estimate was**: Ollama evaluated only the tail of a prompt above the window, so the request cost more than 8,192 tokens and the reply was written without its start. It also counts as a calibration event (lower bound 8,193) and in `usage_health()["suspected_cuts"]`. A reply over the input cap or over the window with its output is refused and counted in `over_budget`.
 - **Looser than before.** Non-ASCII triage windows and other texts that the byte guard refused (three bytes for one CJK character that costs about 2.2 tokens) can now pass the wire guard. Triage itself still selects by the old byte rule, so what it fits and what it drops are unchanged (`test_triage_selection_pinned.py`); the guard is behind it and never refuses a request the byte guard admitted (`test_token_meter_guard.py`, and the specialist's recorded requests in `test_procedure_injection.py`). A request with NFC-expanding text is charged for the longer form, which can exceed its bytes plus framing and is still admitted when under the cap.
 - **The frozen paths.** `ingest/triage_fit.py`, `ingest/triage.py`, `agents/runtime.py` and `agents/context_builder.py` keep the byte rule because evaluation conditions B0 to B3 and C0 run through them (AD-30 section 8). The policy test lists them and fails for a new bytes-as-tokens estimate anywhere else; the estimator has two homes, `core/tokens.py` and `agents/tokens.py`.
 - **The prompt compiler is deterministic.** `prompt_compiler` packs with the starting weights (`tokens.BASELINE`), never the persisted calibration, so the same context always packs the same way (`test_the_prompt_compiler_packs_the_same_whatever_this_machine_has_learned`). Its trace costs are tokens: `PromptCost.bytes` was renamed `tokens`, and a trace saved under the old name still validates.
-- **Not verified.** The template overheads (8 a message, 48 a request, 160 with tools, 12 a tool call) and whether a native output schema is part of Ollama's prompt are guesses until `pa probe tokens` runs on the laptop (method: `docs/probes/tokens-method.md`). Calibration is the backstop for both.
+- **Not verified.** The template overheads (8 a message, 48 a request, 160 with tools, 12 a tool call) and whether a native output schema is part of Ollama's prompt are guesses until `john probe tokens` runs on the laptop (method: `docs/probes/tokens-method.md`). Calibration is the backstop for both.
 
 ## The John AI chat agent (D4.17b; AD-30)
 
@@ -2523,14 +2421,15 @@ decides whether to answer, read or change something. No regex, keyword list or p
 what the owner or the model wrote; code checks argument types and ranges, the provenance of IDs, the
 per-turn and per-day limits and the token budget.
 
-Not yet gone, and stated plainly: the old planner, plain-action and chat-tools modules are still in
-the tree for their own tests (`RuntimeSeams.legacy_ask`, which no module under `src/` sets;
-`tests/policy/test_chat_boundaries.py` checks it), and the Telegram inbound step
-(`channel/inbound.py`) still runs its small-talk table, its approval hint and its language
-detector before a question is stored. Those phrase lists are reachable from a Telegram message
-today. They only choose a fixed reply ("thanks", "approve that" and the like) and never have an
-effect: nothing is changed, sent or approved by them. D4.17c removes them. The `john` session and
-`john ask` skip them already.
+Gone since D4.17c: the old planner, the plain-action and chat-tools modules, the intent and
+slot roles, `RuntimeSeams.legacy_ask`, and the Telegram inbound step's small-talk table, approval
+hint and language detector. A greeting, a thanks or "approve that" in Telegram is stored as a
+question and answered by the agent; the only fixed text is for a structural refusal
+(`channel/fallback_text.py`). `tests/policy/test_chat_boundaries.py` pins the removal: the old
+modules and names must not exist anywhere under `src/pa`, and no module of the chat path or the
+inbound question path may import `re`, `fnmatch` or `difflib` or hold a phrase list. The one
+allowlist is the slash-command grammar (`owner_router`, `bare_commands`), whose every pattern must
+start with `/`.
 
 ### What the model is given
 
@@ -2603,11 +2502,11 @@ NSA project. Recorded in AD-30 section 11, item 10.
 | Left for tool results | at least 1,000 | 1,357 with a full 2,400-token pack |
 
 `tests/unit/test_chat_budgets.py` fails when any of these grows past its limit. The meter is
-conservative; `pa probe tokens` calibrates it on the laptop.
+conservative; `john probe tokens` calibrates it on the laptop.
 
 ### Checking tool calling on the laptop
 
-`uv run pa probe tools --out docs/probes` (integration owner, GPU) measures, on synthetic prompts,
+`uv run john probe tools --out docs/probes` (integration owner, GPU) measures, on synthetic prompts,
 how often a request that needs a tool comes back as a structured call on Ollama's `/v1` route
 compared with the native `/api/chat`, whether `reasoning_effort: "none"` turns thinking off and
 whether `parallel_tool_calls: false` is honoured. `tests/local/test_chat_local.py` is the real-model
@@ -2616,7 +2515,7 @@ date accuracy); run it with `uv run pytest -m local_model tests/local/test_chat_
 
 ### Known limits
 
-The first real-model run of the whole chat path is still the laptop's (`pa probe tools`, `pytest -m
+The first real-model run of the whole chat path is still the laptop's (`john probe tools`, `pytest -m
 local_model tests/local/test_chat_local.py`). Nothing in this section has run against a live
 Telegram bot.
 

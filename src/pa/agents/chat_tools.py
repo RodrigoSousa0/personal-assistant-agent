@@ -52,7 +52,6 @@ from pa.actions.calendar_events import (
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
-from pa.agents.ask import EvidenceItem, EvidenceKind, Retriever
 from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import ReferenceReader
 from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
@@ -69,6 +68,7 @@ from pa.agents.chat_context import (
     waiting_actions,
 )
 from pa.agents.chat_state import TurnState
+from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
 from pa.agents.shipped_skills import ShippedSkill, shipped_names, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (

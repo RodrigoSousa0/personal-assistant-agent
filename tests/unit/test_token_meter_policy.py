@@ -34,9 +34,7 @@ ESTIMATOR_HOMES = frozenset({"core/tokens.py", "agents/tokens.py"})
 # modules that must use the shared estimator, because they render or admit a model request
 RENDERERS = (
     "agents/request_guard.py",
-    "agents/ask.py",
-    "agents/intent.py",
-    "agents/tool_slots.py",
+    "agents/chat_context.py",
     "agents/prompt_compiler.py",
     "skills/learning.py",
     "workflows/distill.py",

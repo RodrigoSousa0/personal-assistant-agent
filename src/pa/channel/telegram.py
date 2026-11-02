@@ -2087,6 +2087,7 @@ def build_telegram_channel(
     if ask_per_hour is not None:
         conversation, profile = conversation_services(store, ctx, env.clock, connection_id)
         typing = TypingIndicator(client, binding.chat_id)
+    languages = TransportLanguages()
     taps = ButtonTapHandler(
         ctx=ctx,
         store=store,
@@ -2110,9 +2111,9 @@ def build_telegram_channel(
         ask_per_hour=DEFAULT_ASK_PER_HOUR if ask_per_hour is None else ask_per_hour,
         sites=sites,
         taps=taps,
+        language_of=languages.lookup,
     )
     files = TelegramFiles(env.data_dir, binding.bot_id)
-    languages = TransportLanguages()
     poller = TelegramPoller(
         client=client,
         binding=binding,

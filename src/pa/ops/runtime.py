@@ -50,7 +50,7 @@ import random
 import signal
 import sqlite3
 import sys
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -65,18 +65,9 @@ from pydantic_ai.models import Model
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.agents.ask import (
-    AskOutcome,
-    AskService,
-    OwnerFact,
-    extract_owner_facts,
-    owner_statements,
-)
-from pa.agents.ask_text import detect_language, fixed, looks_like_question
 from pa.agents.chat import ChatAgent, fallback
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
-from pa.channel.chat_tools import ChatTools
 from pa.channel.confirmations import (
     ConfirmationPort,
     ConfirmationRequest,
@@ -86,11 +77,8 @@ from pa.channel.confirmations import (
 from pa.channel.consent_notice import deliver_consent_notice
 from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
-from pa.channel.nl_actions import NlActions
 from pa.channel.notifications import deliver_due_reminders
-from pa.channel.plain_action import plain_action
 from pa.channel.telegram import TelegramApiError
-from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ActionId, ConnectionId, EntityId, EpisodeId, OwnerId, new_id
@@ -117,11 +105,11 @@ from pa.ingest.retraction import reapply_retractions
 from pa.ingest.triage_job import process_triage_jobs
 from pa.memory.chunk_index import ChunkIndex
 from pa.memory.chunks import Corpus
-from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange, Turn
+from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Turn
 from pa.memory.dense import EmbedReport
 from pa.memory.memory_index import MemoryIndex
 from pa.memory.owner_profile import OwnerProfile
-from pa.ops.ask_compose import ChatParts, answer_chat, answer_question, recent_exchanges
+from pa.ops.ask_compose import ChatParts, answer_chat
 from pa.ops.backup import create_backup, instance_lock, list_backups
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import (
@@ -284,32 +272,20 @@ class BlockedPort(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class ChatWiring:
-    """What the owner's chat tools (D4.15) need from the real wiring: why the calendar cannot be
-    changed right now (no write consent, the account changed), as owner-facing text or None.
-    Absent from `AskDeps` means no chat tools: a plain request is then answered as before."""
-
-    calendar_problem: Callable[[], str | None] | None = None
-    calendar_provider: str = CALENDAR_PROVIDER
-
-
-@dataclass(frozen=True, slots=True)
 class AskDeps:
-    """What the ask step needs (D4.11). `model` is the guarded local model, the same one triage
-    uses; `service` answers one question; `log` and `profile` are the conversation memory.
-    `minimal_replies` is `PA_TELEGRAM_MINIMAL_REPLIES`: only evidence IDs and times are sent."""
+    """What the ask step needs (D4.11, AD-30). `model` is the guarded local model, the same one
+    triage uses; `chat_agent` is the static half of the chat agent's wiring (the context reader,
+    the notes, the skills, the retrieval and the calendar adapter), from which each transport
+    builds its `ChatAgent`; `log` and `profile` are the conversation memory (`profile` is kept for
+    what `/forget chat` erases). `minimal_replies` is `PA_TELEGRAM_MINIMAL_REPLIES`: a reply that
+    supplied personal data sends only a pointer."""
 
-    service: AskService
     model: Model
     log: ConversationLog
     profile: OwnerProfile
+    chat_agent: ChatParts
     minimal_replies: bool = False
     stale_after: timedelta = ASK_STALE_AFTER
-    chat: ChatWiring | None = None
-    # The chat agent (AD-30, D4.17b). When present every owner turn takes the one chat-agent path;
-    # without it (a test, or a build without the agent) the questions of D4.11 are answered as
-    # before. D4.17c removes the old path.
-    chat_agent: ChatParts | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -682,8 +658,6 @@ class Supervisor:
         self._ask: AskDeps | None = None
         self._sites: SitesService | None = None
         self._web: WebServices | None = None
-        self._nl: NlActions | None = None
-        self._chat: ChatTools | None = None
         self._chat_agent: ChatAgent | None = None
         # The transport language of a stored question (Telegram `from.language_code`), for the
         # fixed texts code writes itself. `_start` binds it to the channel's own map when the
@@ -1414,12 +1388,9 @@ class Supervisor:
                 raise failure  # the loop's backoff retries the same question once
             # After a model call the question is never asked again: the model has run (and a tool
             # may have changed something), so the owner gets the fixed line instead.
-            fixed_text = (
-                fallback("unreliable", self.language_for(turn))
-                if deps.chat_agent is not None
-                else fixed("unreliable", detect_language(turn.text))
+            composed = _Composed(
+                fallback("unreliable", self.language_for(turn)), (), {"outcome": "unreliable"}
             )
-            composed = _Composed(fixed_text, (), {"outcome": AskOutcome.UNRELIABLE.value})
         final = composed
         # Record first, then send: a crash between the two loses one answer (the owner asks
         # again) but can never ask the model the same question a second time.
@@ -1533,58 +1504,15 @@ class Supervisor:
             await self._parts.blocking(typing.send_typing)
 
     async def _compose(self, deps: AskDeps, turn: Turn, budget: ChatBudget) -> _Composed:
-        """The text to send for one question, and what it was built from. The model runs here,
-        under the lock; every database read and write is its own short call in a worker, so no
-        transaction is open across the model."""
-        if deps.chat_agent is not None:
-            return await self._chat_turn(deps, turn, budget)
-        blocking = self._parts.blocking
-        ctx = self._ask_ctx
-        language = detect_language(turn.text)
-        episode = budget.episode
-        async with self.model_lock:
-            # A request to do something ("remind me to ...", "accept that task", "move my 3pm") is
-            # classified first (D4.12); a question, or no usable classification, goes on to ask.
-            acted, episode = await self._plain_action(deps, turn, episode)
-            if acted is not None:
-                return acted
-            # What the owner says about themself is kept first, so the answer to a mixed message
-            # ("my dentist is Dr Silva, when is my appointment?") already knows it.
-            noted = False
-            # A question is not a statement about the owner: no extraction call for it.
-            if owner_statements(turn.text) and not looks_like_question(turn.text):
-                extracted = await extract_owner_facts(
-                    deps.model, self._clock, turn.text, episode=episode
-                )
-                episode = extracted.episode or episode
-                if extracted.facts:
-                    recorded = await blocking(
-                        lambda: self._record_facts(deps, turn, extracted.facts)
-                    )
-                    noted = recorded
-            if noted:
-                return _Composed(
-                    fixed("noted", language),
-                    (),
-                    {"outcome": "noted", "model_calls": episode.calls_used},
-                )
-            answered = await answer_question(
-                deps,
-                ctx,
-                turn.text,
-                sent_at=turn.created_at,
-                session_id=turn.session_id,
-                before_seq=turn.seq,
-                question_event=turn.event_id,
-                episode=episode,
-                blocking=blocking,
-            )
-        return _Composed(answered.text, answered.cited, answered.plan)
+        """The text to send for one question, and what it was built from: one turn of the chat
+        agent, under the model lock. Every database read and write is its own short call in a
+        worker, so no transaction is open across the model."""
+        return await self._chat_turn(deps, turn, budget)
 
     async def _chat_turn(self, deps: AskDeps, turn: Turn, budget: ChatBudget) -> _Composed:
         """One owner turn through the chat agent (AD-30): the same path the `john` session takes.
         The question is already stored, so the turn has its ID before the first tool call."""
-        parts = _need(deps.chat_agent)
+        parts = deps.chat_agent
         agent = self._chat_agent_for(deps, parts)
         async with self.model_lock:
             result = await answer_chat(
@@ -1627,88 +1555,6 @@ class Supervisor:
                 sites=self._sites,
             )
         return self._chat_agent
-
-    async def _plain_action(
-        self, deps: AskDeps, turn: Turn, episode: EpisodeBudget
-    ) -> tuple[_Composed | None, EpisodeBudget]:
-        """Do what the owner's own message asked, or say what is missing (D4.12): the shared
-        `plain_action`, which the John AI CLI calls too. Only a stored question of the paired
-        owner gets here (the loop stores nothing else)."""
-        actions = self._nl_actions(deps)
-        if actions is None:
-            return None, episode
-        outcome, episode = await plain_action(
-            deps.model,
-            self._clock,
-            actions,
-            self._ask_ctx,
-            turn,
-            episode,
-            blocking=self._parts.blocking,
-            recent=lambda: self._ask_ctx_recent(deps, turn),
-            chat=self._chat_tools(deps, actions),
-        )
-        if outcome is None:
-            return None, episode
-        composed = _Composed(
-            outcome.log_text, outcome.cited, outcome.plan, outcome.send_text, outcome.template
-        )
-        return composed, episode
-
-    def _ask_ctx_recent(self, deps: AskDeps, turn: Turn) -> tuple[Exchange, ...]:
-        return recent_exchanges(deps, self._ask_ctx, turn.session_id, turn.seq)
-
-    def _chat_tools(self, deps: AskDeps, actions: NlActions) -> ChatTools | None:
-        """The owner's chat tools, built once over the same `NlActions`; None when the wiring
-        has none (a test or a mode that does not offer them)."""
-        if deps.chat is None:
-            return None
-        if self._chat is None:
-            self._chat = ChatTools(
-                self.store,
-                self._clock,
-                actions,
-                calendar_problem=deps.chat.calendar_problem,
-                calendar_provider=deps.chat.calendar_provider,
-            )
-        return self._chat
-
-    def _nl_actions(self, deps: AskDeps) -> NlActions | None:
-        """The plain-language actions for the paired control chat, built once from the channel's
-        trusted configuration (never from a message). None while there is no owner channel."""
-        channel = self._channel
-        if channel is None:
-            return None
-        if self._nl is None:
-            from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
-
-            adapter = channel.adapter
-            entity = find_owner_entity(self.store, self._ask_ctx)
-            self._nl = NlActions(
-                self.store,
-                self._clock,
-                owner_id=self._ask_ctx.owner_id,
-                control_connection_id=ConnectionId(adapter.connection_id),
-                control_chat_id=adapter.chat_id,
-                owner_entity=entity if entity is not None else EntityId("no_owner_entity_yet"),
-                minimal=deps.minimal_replies,
-                sites=self._sites,
-            )
-        return self._nl
-
-    def _record_facts(self, deps: AskDeps, turn: Turn, facts: Sequence[OwnerFact]) -> bool:
-        if turn.event_id is None:
-            return False
-        try:
-            update = deps.profile.record(
-                self._ask_ctx, turn.event_id, [(f.section, f.label, f.value) for f in facts]
-            )
-        except PaError as exc:
-            _LOG.info("owner facts not recorded (%s)", exc.category.value)
-            return False
-        return bool(update.facts)
-
-    # --- retrieval index --------------------------------------------------------------------
 
     async def _index_step(self) -> float:
         """Chunk what sync published and give each chunk a vector (hybrid profile only).

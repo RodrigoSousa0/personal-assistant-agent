@@ -51,12 +51,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from pa.agents.ask import EvidenceItem, EvidenceKind, Retriever, message_stamp
 from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import question_terms
 from pa.agents.ask_sources import CONNECT_COMMANDS, SourceKind, SourceState, SourceStatusReader
 from pa.agents.ask_text import clean_text
 from pa.agents.chat_state import AliasEntry, TurnState, aliases_from_plan
+from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever, message_stamp
 from pa.agents.prepared_offers import prepared_task_ids
 from pa.agents.shipped_skills import ShippedSkill
 from pa.agents.tokens import estimate_tokens

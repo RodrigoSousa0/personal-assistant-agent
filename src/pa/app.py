@@ -133,7 +133,6 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pydantic_ai.models import Model
     from pydantic_ai.models.ollama import OllamaModel
 
-    from pa.agents.ask import AskService, Retriever
     from pa.agents.ask_memory import AskRetrieval
     from pa.agents.ask_reference import ReferenceReader
     from pa.agents.ask_sources import SourceStatusReader
@@ -148,7 +147,6 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.ops.move_planner import lazy_calendar_move_planner
     from pa.ops.runtime import (
         AskDeps,
-        ChatWiring,
         PrepareDeps,
         RuntimeParts,
         Supervisor,
@@ -166,8 +164,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
 _LAZY: dict[str, tuple[str, str]] = {
     "Model": ("pydantic_ai.models", "Model"),
     "OllamaModel": ("pydantic_ai.models.ollama", "OllamaModel"),
-    "AskService": ("pa.agents.ask", "AskService"),
-    "Retriever": ("pa.agents.ask", "Retriever"),
+    "Retriever": ("pa.agents.evidence", "Retriever"),
     "AskRetrieval": ("pa.agents.ask_memory", "AskRetrieval"),
     "ReferenceReader": ("pa.agents.ask_reference", "ReferenceReader"),
     "SourceStatusReader": ("pa.agents.ask_sources", "SourceStatusReader"),
@@ -181,7 +178,6 @@ _LAZY: dict[str, tuple[str, str]] = {
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
     "lazy_calendar_move_planner": ("pa.ops.move_planner", "lazy_calendar_move_planner"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
-    "ChatWiring": ("pa.ops.runtime", "ChatWiring"),
     "LiveCalendarAdapter": ("pa.connectors.calendar_write", "LiveCalendarAdapter"),
     "PrepareDeps": ("pa.ops.runtime", "PrepareDeps"),
     "RuntimeParts": ("pa.ops.runtime", "RuntimeParts"),
@@ -274,6 +270,13 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
     )
     probe.add_argument("--model-4k", help="the 4k-context model of the contexts probe")
     probe.add_argument("--model-8k", help="the 8k-context model of the contexts probe")
+
+    # `eval` is dispatched in `main` before this parser runs (the harness owns the rest of the
+    # line); it is registered so the verb is listed, checked and completed like any other.
+    evaluation = commands.add_parser(
+        "eval", help="run the evaluation harness (developers)", add_help=False
+    )
+    evaluation.add_argument("eval_args", nargs=argparse.REMAINDER, metavar="<command> ...")
 
     google = commands.add_parser("google", help="Google sign-in for the read-only probes")
     google_commands = google.add_subparsers(dest="google_command", required=True)
@@ -648,9 +651,6 @@ class RuntimeSeams:
     # What the trusted-site refresh reads with (D5.7). None: the real httpx fetcher in personal
     # mode, and no refresh at all in fixture mode, which never reads the live web.
     web_fetcher: Fetcher | None = None
-    # True: build the old ask path (D4.11, D4.12, D4.15) instead of the chat agent. Only the tests
-    # of that path set it; D4.17c removes the path and this switch with it.
-    legacy_ask: bool = False
     # The calendar the chat agent reads and writes and a confirmed change is sent through. None:
     # the real Google adapter in personal mode and no calendar writer in fixture mode. A test hands
     # in the fake calendar, which is the one way to have a writer in fixture mode.
@@ -803,12 +803,10 @@ def _runtime_parts(
             return None
         model = agent_model()
         lexical = EvidenceRetriever(store)
-        retriever: Retriever = lexical
         shared = index(store)
         hybrid: HybridEvidenceRetriever | None = None
         if shared is not None and shared.dense is not None:
             hybrid = HybridEvidenceRetriever(store, shared, lexical)
-            retriever = hybrid
         ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         log, profile = conversation_services(
             store, ctx, clock, telegram_connection_id(binding.bot_id)
@@ -857,19 +855,11 @@ def _runtime_parts(
             calendar_problem=None if live_calendar is None else live_calendar.problem,
         )
         return AskDeps(
-            service=AskService(
-                store, clock, model, retriever=retriever, retrieval=retrieval, reference=reference
-            ),
             model=model,
             log=log,
             profile=profile,
-            chat_agent=None if seams.legacy_ask else chat_agent,
+            chat_agent=chat_agent,
             minimal_replies=minimal_replies_setting(env),
-            # Chat tools exist where a calendar writer does: personal mode. Fixture mode keeps
-            # the plain-language actions of D4.12 only, since it never writes a real calendar.
-            chat=None
-            if live_calendar is None
-            else ChatWiring(calendar_problem=live_calendar.problem),
         )
 
     async def close() -> None:
@@ -1030,7 +1020,15 @@ def main(
     seams = seams or ProgramSeams()
     if seams.ask_deps is None:
         seams.ask_deps = cli_ask_deps
-    args = build_parser(prog).parse_args(argv)
+    words = list(sys.argv[1:] if argv is None else argv)
+    if words[:1] == ["eval"]:
+        # Everything after `eval` is the harness's own command line, `--help` included (argparse's
+        # REMAINDER does not take a leading option). It runs in its own process: the runtime
+        # never imports the evaluation package.
+        from pa.cli.developer import run_evaluation
+
+        return run_evaluation(words[1:], prog)
+    args = build_parser(prog).parse_args(words)
     if args.command in SCREEN_OWNER_VERBS and args.db is None and args.owner is None:
         # The designed screens. With an explicit database or owner the old plain text stays.
         return run_program_command(args, load_settings(seams), prog=prog, seams=seams) or 0

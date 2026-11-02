@@ -25,7 +25,6 @@ is no tool that does.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -55,8 +54,12 @@ from pa.obligations.service import is_owner_authored
 SKILL = "flight-search"
 MAX_SHOWN_OFFERS = 5
 MAX_DESTINATION_CHARS = 60
-_SAFE_PROVIDER = re.compile(r"[^A-Za-z0-9 ]+")
-_NOT_WORD = re.compile(r"\s+")
+
+
+def _safe_provider(name: str) -> str:
+    """Letters, digits and spaces of page text, nothing else (structure, not wording)."""
+    return "".join(c for c in name if (c.isascii() and c.isalnum()) or c == " ")
+
 
 PrepareFn = Callable[[RunContext[ToolDeps], ToolDefinition], Awaitable[ToolDefinition | None]]
 
@@ -150,7 +153,7 @@ def create_flight_task(deps: ToolDeps, request: FlightRequest, seq: int) -> Flig
 
 
 def _request(deps: ToolDeps, destination: str, day_text: str, return_text: str) -> FlightRequest:
-    place = _NOT_WORD.sub(" ", destination).strip()
+    place = " ".join(destination.split())
     if not 2 <= len(place) <= MAX_DESTINATION_CHARS:
         raise PaError(ErrorCategory.INVALID_INPUT, "destination is the place, 2 to 60 characters")
     day = parse_day(day_text, "date")
@@ -210,7 +213,7 @@ def _money(option: FlightOption) -> str:
 def offer_line(number: int, option: FlightOption) -> str:
     """One typed option: airports, owner-zone times, stops, price and when it was observed. The
     provider is page text, so only letters, digits and spaces of it are kept."""
-    provider = _SAFE_PROVIDER.sub("", option.provider).strip()[:24] or "airline"
+    provider = _safe_provider(option.provider).strip()[:24] or "airline"
     stops = "direct" if option.stops == 0 else f"{option.stops} stop(s)"
     return (
         f"{number}. {provider}, {option.departure_airport} to {option.arrival_airport},"

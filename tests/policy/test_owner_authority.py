@@ -40,7 +40,6 @@ ALLOWED_MODULES: dict[str, str] = {
     "confirmation, from the paired owner's own chat (D4.17a)",
     "channel/confirmations.py": "puts a confirmation to the owner: the Telegram buttons and the "
     "terminal y/N prompt issue, consume and decline it (D4.17a)",
-    "channel/chat_tools.py": "the chat tools that propose calendar changes (D4.15, D4.17)",
     "agents/chat_tools.py": "the D4.17 chat agent's tool functions",
     "agents/chat.py": "the D4.17 chat agent",
     "cli/ask.py": "the owner's `john ask` (D4.17)",

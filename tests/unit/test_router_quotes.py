@@ -81,8 +81,9 @@ def test_the_bare_number_and_the_chat_form_both_name_the_sent_message() -> None:
     assert quoted_provider_id(CHAT, "9001") == SENT_ID == quoted_provider_id(CHAT, SENT_ID)
 
 
-def test_a_greeting_in_a_reply_is_still_the_fixed_help() -> None:
-    assert isinstance(router(Sent(SENT_ID)).route(reply("hello")), HelpRequest)
+def test_a_greeting_in_a_reply_is_a_message_to_the_chat_agent() -> None:
+    assert isinstance(router(Sent(SENT_ID)).route(reply("hello")), OwnerQuestion)
+    assert isinstance(router(Sent(SENT_ID)).route(reply("  ")), HelpRequest)
 
 
 @pytest.mark.parametrize(
@@ -106,10 +107,11 @@ def test_everything_else_in_a_reply_is_refused(case: dict[str, Any]) -> None:
     assert caught.value.category is ErrorCategory.PERMISSION_DENIED
 
 
-def test_a_typed_yes_in_a_reply_approves_nothing() -> None:
-    with pytest.raises(PaError) as caught:
-        router(Sent(SENT_ID)).route(reply("yes"))
-    assert caught.value.category is ErrorCategory.AMBIGUOUS
+def test_a_typed_yes_in_a_reply_is_a_message_not_a_decision() -> None:
+    """Words decide nothing (AD-30): the router returns a question for the agent, which has no
+    tool that approves; the exact line or a tap is the only approval."""
+    routed = router(Sent(SENT_ID)).route(reply("yes"))
+    assert isinstance(routed, OwnerQuestion)
 
 
 def test_a_router_that_cannot_tell_what_john_ai_sent_refuses_every_quote() -> None:

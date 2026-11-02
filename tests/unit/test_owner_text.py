@@ -271,3 +271,38 @@ def test_no_pinned_screen_says_uv_or_pa() -> None:
     assert snapshots
     for path in snapshots:
         assert not leaks(path.read_text(encoding="utf-8")), path.name
+
+
+# --- the developer docs say john too (D4.17c) ----------------------------------------------------
+# `pa` is a hidden alias and `python -m pa.evaluation` a module entry for scripts: every document a
+# person or a developer reads names `john <verb>` and `john eval`. This reads the whole file,
+# developer blocks included, and checks `pa <verb>` forms only (`uv run pytest` stays: it is the
+# developer's test runner, and `pa-qwen3.5-4b:8k` is a model name, not a command).
+MODULE_ENTRY = re.compile(r"python -m pa\.evaluation\b")
+JOHN_DOCS = (
+    ROOT / "README.md",
+    ROOT / "docs" / "setup.md",
+    ROOT / "docs" / "operations.md",
+    *sorted((ROOT / "docs" / "probes").glob("*.md")),
+)
+
+
+def alias_forms(text: str) -> list[str]:
+    found = [m.group(0) for m in pa_verb_pattern().finditer(text)]
+    return found + [m.group(0) for m in MODULE_ENTRY.finditer(text)]
+
+
+@pytest.mark.parametrize("path", JOHN_DOCS, ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_no_document_tells_anyone_to_type_the_hidden_alias_or_the_module_entry(path: Path) -> None:
+    hits = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        hits += [f"{number}: {hit!r} in {line.strip()[:80]!r}" for hit in alias_forms(line)]
+    assert not hits, "write `john <verb>` / `john eval`:\n" + "\n".join(hits)
+
+
+def test_the_alias_guard_catches_a_probe_and_an_evaluation_but_not_a_model_name() -> None:
+    assert alias_forms("uv run pa probe tokens") == ["pa probe"]
+    assert alias_forms("uv run python -m pa.evaluation validate x") == ["python -m pa.evaluation"]
+    assert alias_forms("john eval validate x; john probe tools") == []
+    assert alias_forms("the model pa-qwen3.5-4b:8k and a pa is here") == []
+    assert verbs() >= {"probe", "eval"}  # both are real verbs of the parser, so both are matched

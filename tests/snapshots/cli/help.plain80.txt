@@ -15,7 +15,7 @@ Teach and control
   /correct <text>        Tell John AI something it got wrong
   /pause <source>        Stop reading a source, for example gmail
   /resume <source>       Start reading it again
-  /skills                Skills John AI can use; turn one on or off
+  /skills                The skills John AI has
   /sites                 Web sites John AI may read: list, add, remove
   /new                   Start a new conversation
   /forget chat           Erase our conversation

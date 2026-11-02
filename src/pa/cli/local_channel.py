@@ -27,9 +27,9 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from pa.actions.approvals import ApprovalService, ReissuedApproval
-from pa.agents.ask_text import no_conversation
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.commands import ConversationCommands, OwnerCommandHandler, OwnerCommandServices
+from pa.channel.conversation_text import no_conversation
 from pa.channel.inbound import HELP_TEXT
 from pa.channel.owner_router import (
     ConversationRequest,
@@ -56,7 +56,7 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.memory.conversation import CLI_CHAT_ID
 from pa.memory.feedback import FeedbackService
-from pa.skills.chat import ChatSkillCommands, ChatSkills
+from pa.skills.listing import SkillListing
 from pa.web.commands import ReplyKind as SitesReplyKind
 from pa.web.commands import SitesCaller, SitesService
 from pa.web.registry import SiteRegistry
@@ -141,7 +141,7 @@ class LocalOwnerChannel:
         )
         # Every line is a fresh message, so replay protection has nothing to protect.
         self._router = OwnerRouter(self._config, InMemorySeenMessages(), clock)
-        self._skills = ChatSkillCommands(ChatSkills(store, clock))
+        self._skills = SkillListing(store, clock)
         self._handler = OwnerCommandHandler(
             ApprovalService(store),
             OwnerCommandServices(
@@ -179,7 +179,7 @@ class LocalOwnerChannel:
             if isinstance(routed, ConversationRequest):
                 return self._converse(routed)
             if isinstance(routed, SkillsRequest):
-                return LocalResult(self._skills.handle(self.ctx, routed.action, routed.name))
+                return LocalResult(self._skills.render(self.ctx))
             if isinstance(routed, SitesRequest):
                 return self._sites_request(routed)
             if isinstance(routed, OwnerQuestion):

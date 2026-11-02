@@ -88,9 +88,6 @@ class ScriptedConsole:
     kinds: list[tuple[str, str]] = field(default_factory=list)  # (kind, text) of every `say`
     countdowns: list[int] = field(default_factory=list)
     on_ask: Callable[[str], None] | None = None  # a test's hook: the world reacts to a question
-    # The answer to "Let John AI use <skill>?" when nobody scripted one: the advanced flow ends in
-    # the skills section, which the older tests of the other sections do not care about.
-    skills_reply: bool = False
 
     def say(self, text: str, *, kind: str = "text") -> None:
         self.kinds.append((kind, text))
@@ -110,8 +107,6 @@ class ScriptedConsole:
 
     def confirm(self, prompt: str, *, default: bool = True) -> bool:
         self.prompts.append(prompt)
-        if prompt.startswith("Let John AI use ") and not self.confirms:
-            return self.skills_reply
         assert self.confirms, f"unexpected question: {prompt}"
         return self.confirms.pop(0)
 
@@ -940,7 +935,6 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
         "telegram",
         "model",
         "google",
-        "skills",
         "next",
     ]
     assert before["settings"].next_action == "john onboard settings"
@@ -1136,7 +1130,6 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "telegram",
         "model",
         "google",
-        "skills",
         "autostart",
         "whatsapp",
         "next",
