@@ -38,7 +38,7 @@ import argparse
 import asyncio
 import hashlib
 import sqlite3
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
@@ -56,7 +56,7 @@ from pa.connectors.google_auth import (
     PRINCIPAL_KEY,
     check_reconsent_principal,
 )
-from pa.connectors.neonize_bridge import BridgeLog, log_path, short_ref, whatsapp_dir
+from pa.connectors.neonize_bridge import BridgeLog, log_path
 from pa.connectors.whatsapp import WHATSAPP_PROVIDER
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
@@ -85,11 +85,12 @@ from pa.ops.paths import RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.sources import (
     GOOGLE_SECRETS,
-    ChatSelection,
     HttpGoogleApis,
     SourceRegistry,
+    chat_rows,
     credential_digest,
     record_connected_credential,
+    set_chat_excluded,
 )
 from pa.ops.storage import StorageGuard, ensure_private_directory
 
@@ -538,26 +539,17 @@ def _scan_own_sender(log: BridgeLog) -> str:
     return next(iter(found))
 
 
-def _whatsapp_chats(log: BridgeLog) -> dict[str, tuple[bool, int]]:
-    """chat reference -> (is a group, events logged), busiest first."""
-    return {t.chat_ref: (t.is_group, t.total) for t in log.summary().chats}
-
-
 def list_whatsapp_chats(data_dir: Path) -> tuple[str, ...]:
-    """The lines `pa connect whatsapp --list` prints: short reference, kind and count. Hashed
-    references only: the log holds no names, numbers or text."""
-    log = _open_bridge_log(data_dir)
-    try:
-        chats = _whatsapp_chats(log)
-    finally:
-        log.close()
-    if not chats:
+    """The lines `john connect whatsapp --list` and `john sources` print: short reference, kind
+    and count, and "(excluded)" for a chat the owner said never to read. Hashed references only:
+    the log holds no names and no numbers."""
+    rows = chat_rows(data_dir)
+    if not rows:
         return ("the bridge log has seen no chat yet",)
-    selected = ChatSelection.read(whatsapp_dir(data_dir)).chats
     return tuple(
-        f"{short_ref(ref)}  {'group' if group else 'chat'}  {total} events"
-        f"{'  (selected)' if ref in selected else ''}"
-        for ref, (group, total) in chats.items()
+        f"{row.short}  {'group' if row.is_group else 'chat'}  {row.events} events"
+        f"{'  (excluded: never read)' if row.excluded else ''}"
+        for row in rows
     )
 
 
@@ -570,23 +562,6 @@ def _open_bridge_log(data_dir: Path) -> BridgeLog:
     return BridgeLog(path)
 
 
-def _resolve_chats(
-    known: Iterable[str], wanted: Sequence[str], flag: str = "--chat"
-) -> frozenset[str]:
-    chosen: set[str] = set()
-    refs = tuple(known)
-    for text in wanted:
-        needle = text.strip()
-        matches = [ref for ref in refs if needle and (ref == needle or short_ref(ref) == needle)]
-        if len(matches) != 1:
-            raise PaError(
-                ErrorCategory.INVALID_INPUT if not matches else ErrorCategory.AMBIGUOUS,
-                f"a {flag} value does not match exactly one chat; run john connect whatsapp --list",
-            )
-        chosen.add(matches[0])
-    return frozenset(chosen)
-
-
 def _connect_whatsapp(
     store: Store,
     ctx: TrustedContext,
@@ -595,27 +570,26 @@ def _connect_whatsapp(
     chats: Sequence[str],
     remove: Sequence[str] = (),
 ) -> tuple[Connection, bool, tuple[str, ...]]:
-    folder = whatsapp_dir(data_dir)
-    current = ChatSelection.read(folder).chats
+    """Register the WhatsApp connection. Every chat is read (AD-31), so `--chat` means "read this
+    chat again" (it undoes an exclusion) and `--remove` means "never read this chat"; the same
+    toggles are `john sources include|exclude`."""
     log = _open_bridge_log(data_dir)
     try:
         sender = _scan_own_sender(log)
-        known = _whatsapp_chats(log)
-        selected = _resolve_chats(known, chats)
-        # A chat the log no longer lists (pruned) can still be taken off the selection.
-        removed = _resolve_chats({*known, *current}, remove, "--remove")
     finally:
         log.close()
+    for wanted in chats:
+        set_chat_excluded(data_dir, wanted, False)
+    for wanted in remove:
+        set_chat_excluded(data_dir, wanted, True)
     connection, created = _register(
         store, ctx, WHATSAPP_PROVIDER, sender, now, check_same_whatsapp_account
     )
-    keep = (current | selected) - removed
-    if keep != current:
-        ChatSelection(folder).write(keep)
+    excluded = sum(1 for row in chat_rows(data_dir) if row.excluded)
     detail = (
-        f"{len(keep)} chat(s) selected"
-        if keep
-        else "no chat selected: pass --chat <ref>; nothing is read until one is",
+        "every chat is read in full; the text is dropped after it was processed "
+        "(john sources lists the chats and excludes one)"
+        + (f"; {excluded} excluded" if excluded else ""),
         "read-only: nothing is ever sent to a chat",
     )
     return connection, created, detail

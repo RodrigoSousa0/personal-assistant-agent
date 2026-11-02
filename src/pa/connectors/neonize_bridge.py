@@ -65,7 +65,7 @@ import threading
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -96,6 +96,7 @@ HASH_KEY_SECRET = "whatsapp_id_hash_key"  # noqa: S105  # pragma: allowlist secr
 CLIENT_UUID = "pa-whatsapp"
 LOG_SCHEMA_VERSIONS = {"probe": "1", "text": "2"}
 CONTROL_QUEUE_MAX = 1000
+LOG_KEEP = timedelta(days=30)  # how long the bridge log keeps metadata rows the adapter passed
 SENT_ID_MEMORY = 1024
 REPLY_MAX_CHARS = 4000
 REF_HEX_CHARS = 32
@@ -541,6 +542,22 @@ class BridgeLog:
             (chat_ref,),
         )
         return cursor.rowcount
+
+    @_locked
+    def prune_consumed(self, through_seq: int, older_than: datetime) -> int:
+        """Delete the rows the adapter already passed (`seq <= through_seq`) that were logged
+        before `older_than`: the log is a transit buffer, not an archive (r8 N3). The tally of
+        recent chats that `john sources` shows is built from the rows that stay. Returns how
+        many rows went."""
+        row = self._conn.execute(
+            "SELECT MAX(seq) FROM bridge_log WHERE seq <= ? AND observed_at < ?",
+            (through_seq, _stamp(older_than)),
+        ).fetchone()
+        if row[0] is None:
+            return 0
+        before = self._conn.execute("SELECT COUNT(*) FROM bridge_log").fetchone()[0]
+        self.prune_through(int(row[0]))
+        return int(before - self._conn.execute("SELECT COUNT(*) FROM bridge_log").fetchone()[0])
 
     # --- reading -----------------------------------------------------------------------------
 
@@ -1238,8 +1255,11 @@ class NeonizeBridge:
         return await asyncio.to_thread(self._log.read, after_seq, limit)
 
     def scrub_through(self, seq: int) -> int:
-        """Blank the transit copy of the text up to the adapter's cursor `seq`."""
-        return self._log.scrub_through(seq)
+        """Blank the transit copy of the text up to the adapter's cursor `seq`, and delete the
+        rows that are also a month old."""
+        blanked = self._log.scrub_through(seq)
+        self._log.prune_consumed(seq, self._clock.now() - LOG_KEEP)
+        return blanked
 
     def excluded_chat_refs(self) -> frozenset[str]:
         return frozenset() if self._exclusions is None else self._exclusions.chats
@@ -1558,6 +1578,100 @@ class NeonizeBridge:
             )
         self._sent_ids.append(provider_id)
         return SentReply(provider_id, control.chat_id, self._connection_id, self._clock.now())
+
+
+# --- the live bridge of `john run` -------------------------------------------------------------
+
+
+class LiveWhatsAppBridge:
+    """The `ChatBridge` that `john run` reads: a text-mode `NeonizeBridge` over the paired
+    session, started lazily on the first read (the connect needs the running event loop).
+
+    A session the library lost (logged out, replaced, never paired) is *not* retried: the bridge
+    stays down and every read raises `BridgeLoggedOut`, which the adapter turns into one status
+    line with the fix (`john whatsapp pair`, then start `john run` again). Any other failure to
+    start (a timeout) is a plain `BridgeDisconnected`, so the supervisor's own backoff shows it
+    and tries again later. Nothing here sends: the bridge is built without replies."""
+
+    def __init__(self, data_dir: Path, secrets: SecretStore, clock: Clock | None = None) -> None:
+        self._data_dir = data_dir
+        self._secrets = secrets
+        self._clock = clock or SystemClock()
+        self._bridge: NeonizeBridge | None = None
+        self._lost = False
+        self._starting = asyncio.Lock()
+
+    @property
+    def bridge(self) -> NeonizeBridge | None:
+        return self._bridge
+
+    async def read(self, after_seq: int | None, limit: int) -> BridgeEvents:
+        if self._lost:
+            raise BridgeLoggedOut
+        bridge = await self._started()
+        return await bridge.read(after_seq, limit)
+
+    async def _started(self) -> NeonizeBridge:
+        async with self._starting:
+            if self._bridge is not None:
+                return self._bridge
+            try:
+                client, classes = open_neonize(session_path(self._data_dir))
+                bridge = NeonizeBridge(
+                    data_dir=self._data_dir,
+                    client=client,
+                    events=classes,
+                    hasher=IdHasher(load_or_create_hash_key(self._secrets)),
+                    connection_id=ConnectionId("conn_whatsapp_live"),
+                    mode=BridgeMode.TEXT,
+                    storage_checked=True,  # only personal mode builds this supplier
+                    exclusions=ChatExclusions(whatsapp_dir(self._data_dir)),
+                    clock=self._clock,
+                )
+            except PaError as exc:
+                raise BridgeDisconnected from exc
+            try:
+                await bridge.start()
+            except PaError:
+                failure = bridge.failure
+                await bridge.stop()
+                bridge.close()
+                if failure in _LINK_LOST:
+                    self._lost = True  # the library does not recover; the owner links again
+                    raise BridgeLoggedOut from None
+                raise BridgeDisconnected from None
+            self._bridge = bridge
+            return bridge
+
+    def scrub_through(self, seq: int) -> None:
+        if self._bridge is not None:
+            self._bridge.scrub_through(seq)
+
+    async def aclose(self) -> None:
+        bridge, self._bridge = self._bridge, None
+        if bridge is not None:
+            await bridge.stop()
+            bridge.close()
+
+
+class WhatsAppBridgeSupplier:
+    """What `register_real_sources` calls for a bridge: the live bridge once a session exists
+    (`john whatsapp pair` wrote `session.db`), None before, so an unpaired install reports the
+    source as "not ready" and nothing connects."""
+
+    def __init__(self, data_dir: Path, secrets: SecretStore, clock: Clock | None = None) -> None:
+        self._data_dir = data_dir
+        self._live = LiveWhatsAppBridge(data_dir, secrets, clock)
+
+    @property
+    def live(self) -> LiveWhatsAppBridge:
+        return self._live
+
+    def __call__(self) -> LiveWhatsAppBridge | None:
+        return self._live if session_path(self._data_dir).is_file() else None
+
+    async def aclose(self) -> None:
+        await self._live.aclose()
 
 
 # --- pairing ---------------------------------------------------------------------------------

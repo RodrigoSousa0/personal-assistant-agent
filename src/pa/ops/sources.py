@@ -18,20 +18,19 @@ and a consent, so a fresh install runs, shows the source as not ready and never 
 adapter's principal is the connection's stored `provider_principal`, which `pa connect` set from
 the account the provider itself named.
 
-WhatsApp is read from a `ChatBridge` supplied by a callable and the chat selection the owner made
-with `pa connect whatsapp` (hashed chat references, stored beside the bridge log). With no bridge,
-no selection or no store the slot is not ready. The WhatsApp bridge that exists today (the Neonize
-probe-mode log) stores no message text, so the production bridge supplier answers None until a
-text-carrying bridge mode exists; the factory and its tests use the fake bridge.
+WhatsApp is read from a `ChatBridge` supplied by a callable. Every chat on the paired account is
+read, groups included (D3.21, AD-31); the owner's exclusions (`ChatExclusions`, hashed chat
+references stored beside the bridge log, changed with `john sources`) are applied where the
+bridge hands text over. With no bridge or no store the slot is not ready. The production supplier
+is `pa.connectors.neonize_bridge.WhatsAppBridgeSupplier`; tests use the fake bridge.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Protocol
@@ -52,7 +51,14 @@ from pa.connectors.google_auth import (
     build_google_client,
     check_reconsent_principal,
 )
-from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge, WhatsAppAdapter
+from pa.connectors.neonize_bridge import BridgeLog, log_path, short_ref, whatsapp_dir
+from pa.connectors.whatsapp import (
+    WHATSAPP_PROVIDER,
+    ChatBridge,
+    ChatExclusions,
+    ExcludingBridge,
+    WhatsAppAdapter,
+)
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
@@ -71,28 +77,26 @@ from pa.ops.secrets import SecretStore
 __all__ = [
     "GOOGLE_SECRETS",
     "KNOWN_PROVIDERS",
-    "MAX_SELECTION_BYTES",
-    "SELECTION_FILE_NAME",
-    "ChatSelection",
+    "ChatRow",
     "CredentialMismatch",
     "GoogleApis",
     "HttpGoogleApis",
     "SourceFactory",
     "SourceRegistry",
     "StoreHolder",
+    "chat_rows",
     "credential_digest",
     "google_account_matches",
     "record_connected_credential",
     "register_real_sources",
     "requires_secrets",
+    "set_chat_excluded",
 ]
 
 # What must be in the keyring before a Google source can be built: the client the owner imported
 # and the refresh token consent stored. Presence only; the values are never kept here.
 GOOGLE_SECRETS = (CLIENT_ID_KEY, CLIENT_SECRET_KEY, REFRESH_TOKEN_KEY)
 CALENDAR_ID = "primary"
-SELECTION_FILE_NAME = "selected-chats.json"
-MAX_SELECTION_BYTES = 64 * 1024  # a damaged or hostile file must not be read whole
 # One entry per connection: a SHA-256 of the refresh token that was stored when `pa connect`
 # verified the account. The keyring holds a single Google credential for every connection, so
 # this is how a connection notices that the credential was replaced by another account's.
@@ -364,37 +368,71 @@ class StoreHolder:
 
 
 @dataclass(frozen=True, slots=True)
-class ChatSelection:
-    """The chats the owner chose for WhatsApp, as hashed chat references (never a phone number or
-    a name), kept in `<data_dir>/whatsapp/selected-chats.json`. Only `pa connect` writes it."""
+class ChatRow:
+    """One chat the bridge saw, as the owner sees it in `john sources`: a hashed reference (the
+    log holds no name and no number), whether it is a group, how many messages it logged and
+    whether the owner excluded it."""
 
-    folder: Path
-    chats: frozenset[str] = field(default_factory=frozenset)
+    ref: str
+    short: str
+    is_group: bool
+    events: int
+    excluded: bool
 
-    @property
-    def path(self) -> Path:
-        return self.folder / SELECTION_FILE_NAME
 
-    @classmethod
-    def read(cls, folder: Path) -> ChatSelection:
+def _open_log(data_dir: Path) -> BridgeLog:
+    path = log_path(data_dir)
+    if not path.is_file():
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE, "no WhatsApp bridge log; run john whatsapp pair first"
+        )
+    return BridgeLog(path)
+
+
+def chat_rows(data_dir: Path) -> tuple[ChatRow, ...]:
+    """Every chat in the bridge log, busiest first, plus a chat the owner excluded that the log
+    no longer lists (it can still be included again)."""
+    folder = whatsapp_dir(data_dir)
+    excluded = ChatExclusions(folder).chats
+    log = _open_log(data_dir)
+    try:
+        seen = {t.chat_ref: (t.is_group, t.total) for t in log.summary().chats}
+    finally:
+        log.close()
+    rows = [
+        ChatRow(ref, short_ref(ref), group, total, ref in excluded)
+        for ref, (group, total) in seen.items()
+    ]
+    rows += [ChatRow(ref, short_ref(ref), False, 0, True) for ref in sorted(excluded - seen.keys())]
+    return tuple(rows)
+
+
+def set_chat_excluded(data_dir: Path, wanted: str, excluded: bool) -> ChatRow:
+    """Exclude a chat ("never read") or read it again. `wanted` is a reference or its short form
+    and must name exactly one chat. Excluding also blanks the text already logged for the chat;
+    what was read and stored earlier is erased with "forget this chat", which is a separate act.
+    Nothing a message says can call this: it runs from the owner's commands only."""
+    needle = wanted.strip()
+    matches = [
+        row for row in chat_rows(data_dir) if needle and (row.ref == needle or row.short == needle)
+    ]
+    if len(matches) != 1:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT if not matches else ErrorCategory.AMBIGUOUS,
+            "that does not name exactly one chat; john sources lists them "
+            "(john connect whatsapp --list too)",
+        )
+    row = matches[0]
+    store = ChatExclusions(whatsapp_dir(data_dir))
+    current = store.chats
+    store.write(current | {row.ref} if excluded else current - {row.ref})
+    if excluded:
+        log = _open_log(data_dir)
         try:
-            with (folder / SELECTION_FILE_NAME).open("rb") as stream:
-                raw_bytes = stream.read(MAX_SELECTION_BYTES + 1)
-            if len(raw_bytes) > MAX_SELECTION_BYTES:
-                return cls(folder)  # too large to be ours: no selection
-            data = json.loads(raw_bytes.decode("utf-8"))
-        except (OSError, ValueError):
-            return cls(folder)
-        raw = data.get("chats") if isinstance(data, dict) else None
-        if not isinstance(raw, list):
-            return cls(folder)
-        return cls(folder, frozenset(item for item in raw if isinstance(item, str) and item))
-
-    def write(self, chats: frozenset[str]) -> None:
-        self.folder.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + ".partial")
-        temporary.write_text(json.dumps({"chats": sorted(chats)}), encoding="utf-8")
-        temporary.replace(self.path)
+            log.scrub_chat(row.ref)
+        finally:
+            log.close()
+    return ChatRow(row.ref, row.short, row.is_group, row.events, excluded)
 
 
 def _whatsapp_factory(
@@ -405,18 +443,16 @@ def _whatsapp_factory(
     clock: Clock,
 ) -> SourceFactory:
     def build(connection: Connection) -> SourceAdapter | None:
-        # Read on every build, so a later `pa connect whatsapp --chat` is picked up when the
-        # supervisor next discovers the connection.
-        chats = ChatSelection.read(selection_folder).chats
         source = bridge()
-        if not chats or source is None or holder.store is None:
+        if source is None or holder.store is None:
             return None
+        # Every chat is read; the owner's exclusions are re-read on every page, so `john sources`
+        # takes effect while `john run` is up.
         return WhatsAppAdapter(
-            source,
+            ExcludingBridge(source, ChatExclusions(selection_folder)),
             owner_id=connection.owner_id,
             connection_id=connection.connection_id,
             principal=connection.provider_principal,
-            selected_chats=chats,
             sent_messages=StoredSentMessages(holder.store, owner),
             clock=clock,
         )

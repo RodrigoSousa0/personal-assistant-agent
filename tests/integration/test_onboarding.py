@@ -46,6 +46,7 @@ from pa.connectors.neonize_bridge import (
     short_ref,
     whatsapp_dir,
 )
+from pa.connectors.whatsapp import EXCLUSIONS_FILE_NAME
 from pa.core.canonical import content_hash
 from pa.core.clock import VirtualClock
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
@@ -91,10 +92,7 @@ from pa.ops.runtime import STATUS_FILE_SUFFIX, RuntimeHealth, database_path
 from pa.ops.secrets import SecretStore
 from pa.ops.sources import (
     GOOGLE_SECRETS,
-    MAX_SELECTION_BYTES,
-    SELECTION_FILE_NAME,
     TOKEN_HASH_PREFIX,
-    ChatSelection,
     GoogleApis,
     google_account_matches,
 )
@@ -576,7 +574,7 @@ def test_the_real_source_registry_builds_adapters_only_from_the_keyring_and_call
     assert gmail is not None and gmail.provider == "gmail" and hasattr(gmail, "coverage_start")
     calendar = ready.build(connection("google_calendar"))
     assert calendar is not None and calendar.provider == "google_calendar"
-    assert ready.build(connection("whatsapp")) is None  # no bridge, no selection, no store
+    assert ready.build(connection("whatsapp")) is None  # no bridge and no store
 
     empty = registry_for(memory_secrets())
     assert empty.build(connection("gmail")) is None
@@ -584,7 +582,7 @@ def test_the_real_source_registry_builds_adapters_only_from_the_keyring_and_call
     assert empty.build(connection("telegram")) is None  # the control channel has no slot
 
 
-# --- WhatsApp: list, select, principal --------------------------------------------------------
+# --- WhatsApp: list, exclude, principal --------------------------------------------------------
 
 HASHER = IdHasher(b"synthetic-key-for-tests-0123456789")
 OWN = HASHER.sender("own-jid")
@@ -643,22 +641,20 @@ def test_whatsapp_list_shows_hashed_references_only(rig: Rig) -> None:
     assert rows(rig.db, "SELECT COUNT(*) FROM connections") == [(0,)]  # listing registers nothing
 
 
-def test_whatsapp_connect_registers_the_account_and_stores_the_selection(rig: Rig) -> None:
+def test_whatsapp_connect_registers_the_account_and_reads_every_chat(rig: Rig) -> None:
     set_up(rig)
     seed_bridge_log(rig)
 
-    code, out = rig.run("connect", "whatsapp", "--chat", short_ref(FAMILY_CHAT))
+    code, out = rig.run("connect", "whatsapp")
 
     assert code == 0, out
     assert rows(rig.db, "SELECT provider, provider_principal FROM connections") == [
         ("whatsapp", OWN)
     ]
-    selection = whatsapp_dir(rig.settings.data_dir) / SELECTION_FILE_NAME
-    assert FAMILY_CHAT in selection.read_text(encoding="utf-8")
-    assert WORK_CHAT not in selection.read_text(encoding="utf-8")
-    assert "read-only" in out and "owner alias: pending" in out
+    assert not (whatsapp_dir(rig.settings.data_dir) / EXCLUSIONS_FILE_NAME).exists()
+    assert "every chat is read" in out and "read-only" in out and "owner alias: pending" in out
     _, listed = rig.run("connect", "whatsapp", "--list")
-    assert "(selected)" in listed
+    assert "excluded" not in listed
 
 
 def test_whatsapp_connect_refuses_a_chat_the_bridge_never_saw(rig: Rig) -> None:
@@ -1118,17 +1114,6 @@ def test_a_state_that_is_not_text_is_no_state(status_rig: StatusRig) -> None:
 # --- P8: capped reads ---------------------------------------------------------------------------
 
 
-def test_an_oversized_selection_file_is_no_selection(tmp_path: Path) -> None:
-    folder = tmp_path / "wa"
-    ChatSelection(folder).write(frozenset({"chat_a"}))
-    assert ChatSelection.read(folder).chats == {"chat_a"}
-    (folder / "selected-chats.json").write_text(
-        json.dumps({"chats": ["chat_a"], "pad": "x" * MAX_SELECTION_BYTES}), encoding="utf-8"
-    )
-
-    assert ChatSelection.read(folder).chats == frozenset()
-
-
 def test_an_oversized_status_file_is_not_read(tmp_path: Path) -> None:
     db = tmp_path / "pa.db"
     path = db.with_name(db.name + STATUS_FILE_SUFFIX)
@@ -1264,23 +1249,22 @@ def test_the_alias_note_clears_once_the_alias_is_confirmed(
 # --- P6: deselecting a WhatsApp chat ---------------------------------------------------------
 
 
-def test_a_whatsapp_chat_can_be_taken_off_the_selection(rig: Rig) -> None:
+def test_a_whatsapp_chat_can_be_excluded_and_read_again(rig: Rig) -> None:
     set_up(rig)
     seed_bridge_log(rig)
-    rig.run("connect", "whatsapp", "--chat", short_ref(FAMILY_CHAT), "--chat", short_ref(WORK_CHAT))
-    selection = whatsapp_dir(rig.settings.data_dir) / SELECTION_FILE_NAME
-    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == sorted(
-        [FAMILY_CHAT, WORK_CHAT]
-    )
+    exclusions = whatsapp_dir(rig.settings.data_dir) / EXCLUSIONS_FILE_NAME
 
     code, out = rig.run("connect", "whatsapp", "--remove", short_ref(WORK_CHAT))
 
-    assert code == 0 and "1 chat(s) selected" in out
-    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == [FAMILY_CHAT]
+    assert code == 0 and "1 excluded" in out
+    assert json.loads(exclusions.read_text(encoding="utf-8"))["chats"] == [WORK_CHAT]
+    _, listed = rig.run("connect", "whatsapp", "--list")
+    assert "excluded" in listed.split(short_ref(WORK_CHAT))[1].splitlines()[0]
     assert rig.run("connect", "whatsapp", "--remove", "chat_000000000000")[0] == 1
-    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == [FAMILY_CHAT]
-    assert rig.run("connect", "whatsapp", "--remove", short_ref(FAMILY_CHAT))[0] == 0
-    assert json.loads(selection.read_text(encoding="utf-8"))["chats"] == []
+    assert json.loads(exclusions.read_text(encoding="utf-8"))["chats"] == [WORK_CHAT]
+
+    assert rig.run("connect", "whatsapp", "--chat", short_ref(WORK_CHAT))[0] == 0
+    assert json.loads(exclusions.read_text(encoding="utf-8"))["chats"] == []
 
 
 def test_remove_is_whatsapp_only(rig: Rig) -> None:

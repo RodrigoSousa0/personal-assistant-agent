@@ -56,8 +56,9 @@ from pa.cli.program import (
     run_program_command,
 )
 from pa.connectors.fixture_chat import load_fixture, normalise
-from pa.connectors.neonize_bridge import whatsapp_dir
-from pa.connectors.whatsapp import ChatBridge
+from pa.connectors.gmail import GMAIL_PROVIDER
+from pa.connectors.neonize_bridge import WhatsAppBridgeSupplier, whatsapp_dir
+from pa.connectors.whatsapp import WHATSAPP_PROVIDER, ChatBridge
 from pa.core.clock import Clock, ModelReplayClock, SystemClock, VirtualClock
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
@@ -73,6 +74,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.retention import BodyRule
 from pa.db.runs import RunRepository
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
@@ -142,6 +144,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.chat_context import ChatContextReader
     from pa.agents.llm import build_agent_model
     from pa.connectors.calendar_write import LiveCalendarAdapter
+    from pa.ingest.digest import digest_prompt_version
     from pa.ingest.triage_job import process_triage_jobs
     from pa.memory.notes import OwnerNotes
     from pa.ops.ask_compose import ChatParts, john_md_reader
@@ -149,6 +152,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
         AskDeps,
         ChatWiring,
         PrepareDeps,
+        RetentionDeps,
         RuntimeParts,
         Supervisor,
         TriageDeps,
@@ -176,7 +180,9 @@ _LAZY: dict[str, tuple[str, str]] = {
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
     "john_md_reader": ("pa.ops.ask_compose", "john_md_reader"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
+    "digest_prompt_version": ("pa.ingest.digest", "digest_prompt_version"),
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
+    "RetentionDeps": ("pa.ops.runtime", "RetentionDeps"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
     "ChatWiring": ("pa.ops.runtime", "ChatWiring"),
     "LiveCalendarAdapter": ("pa.connectors.calendar_write", "LiveCalendarAdapter"),
@@ -648,6 +654,9 @@ class RuntimeSeams:
     # True: build the old ask path (D4.11, D4.12, D4.15) instead of the chat agent. Only the tests
     # of that path set it; D4.17c removes the path and this switch with it.
     legacy_ask: bool = False
+    # Digest chat windows and drop processed message text (D3.21, AD-31). None: on in personal
+    # mode, off in fixture mode; a test that exercises retention sets True.
+    retention: bool | None = None
 
 
 def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
@@ -664,10 +673,6 @@ def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> Re
         browser=lambda: FixtureBrowser(profile, clock),
         home_airport=settings.home_airport,
     )
-
-
-def _no_bridge() -> ChatBridge | None:
-    return None
 
 
 def _runtime_parts(
@@ -696,8 +701,13 @@ def _runtime_parts(
     if google is None and personal:
         google = HttpGoogleApis(secrets, clock=clock)
     bridge = seams.whatsapp_bridge
+    live_whatsapp: WhatsAppBridgeSupplier | None = None
     if bridge is None and personal:
-        bridge = _no_bridge  # the slot exists and reports not ready until a bridge does
+        # The real bridge of the paired account (None, so "not ready", until `john whatsapp pair`
+        # wrote a session). It reads every chat but the ones the owner excluded (D3.21).
+        live_whatsapp = WhatsAppBridgeSupplier(settings.data_dir, secrets, clock)
+        bridge = live_whatsapp
+    keep_text = (seams.retention if seams.retention is not None else personal) is True
     models: list[Model] = []
     extra = frozenset(h.strip() for h in settings.run_owner_handles.split(",") if h.strip())
     holder = StoreHolder()
@@ -733,7 +743,13 @@ def _runtime_parts(
         to embed, so its health lines can say whether vectors are missing. One index is built
         and shared with the ask step's retriever."""
         if settings.retrieval_profile is not RetrievalProfile.HYBRID:
-            return None
+            # Dropping processed message text needs the text chunked first: a chunk-only index
+            # (no dense lane, no embedding) runs for that, and stays unused by search.
+            if not keep_text:
+                return None
+            if not chunks:
+                chunks.append(ChunkIndex(store, None, embed_on_index=False))
+            return chunks[0]
         if chunks:
             return chunks[0]
         embedder = (
@@ -879,6 +895,25 @@ def _runtime_parts(
             await google.aclose()
         for fetcher in fetchers:
             await fetcher.aclose()
+        if live_whatsapp is not None:
+            await live_whatsapp.aclose()
+
+    def retention(store: Store) -> RetentionDeps | None:
+        del store
+        if not keep_text:
+            return None
+        return RetentionDeps(
+            rules={
+                WHATSAPP_PROVIDER: BodyRule(
+                    settings.chat_body_days,
+                    digest_version=digest_prompt_version(),
+                    drop_chunks=True,
+                ),
+                GMAIL_PROVIDER: BodyRule(settings.mail_body_days),
+            },
+            digest_providers=frozenset({WHATSAPP_PROVIDER}),
+            scrub_log=None if live_whatsapp is None else live_whatsapp.live.scrub_through,
+        )
 
     def prepare(store: Store) -> PrepareDeps:
         # No planner yet: a preparation is stored and announced but proposes no effect on its
@@ -912,6 +947,7 @@ def _runtime_parts(
         index=index,
         sites=sites,
         web=web,
+        retention=retention,
     )
     return parts, close
 

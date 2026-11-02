@@ -57,8 +57,8 @@ WORDS_EXCLUDED = "ex5-excluded-private-words"
 
 
 class NoEchoes:
-    def find(self, connection_id: str, chat_id: str, provider_message_id: str) -> bool:
-        return False
+    def find(self, connection_id: str, chat_id: str, provider_message_id: str) -> None:
+        return None
 
 
 def text_bridge(tmp_path: Path, **kwargs):  # type: ignore[no-untyped-def] # test helper
