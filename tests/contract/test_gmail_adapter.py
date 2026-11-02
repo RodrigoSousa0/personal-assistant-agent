@@ -18,6 +18,7 @@ import pytest
 from pa.connectors.fake_gmail import FAKE_NOW_MS, FakeGmailApi
 from pa.connectors.gmail import (
     GMAIL_BODY_MAX_BYTES,
+    GMAIL_COVERAGE_GAP_ID,
     GMAIL_TRUNCATION_MARKER,
     REVISION_ADDED,
     REVISION_DELETED,
@@ -37,6 +38,8 @@ from pa.core.canonical import content_hash, payload_hash
 from pa.core.clock import VirtualClock
 from pa.core.ids import BatchId, ConnectionId, OwnerId, new_id
 from pa.core.models import (
+    SYNC_BATCH_MAX_BYTES,
+    SYNC_BATCH_MAX_ITEMS,
     AnchorProvenance,
     BatchState,
     CursorExpired,
@@ -49,6 +52,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import staged_size
 
 OWNER = OwnerId("owner_gmail")
 CONN = ConnectionId("conn_gmail")
@@ -1367,3 +1371,106 @@ async def test_a_history_page_of_only_label_changes_that_repeats_its_token_is_an
     with pytest.raises(PaError) as err:
         await fetch(adapter, "1500", first.next_page)
     assert err.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+# --- D3.20b S2: a rebuild that meets the batch cap finishes instead of looping --------------------
+
+
+def capped_adapter(api: FakeGmailApi, *, items: int, size: int | None = None) -> GmailAdapter:
+    return GmailAdapter(
+        api,
+        owner_id=OWNER,
+        connection_id=CONN,
+        mailbox=MAILBOX,
+        clock=VirtualClock(NOW),
+        batch_max_items=items,
+        batch_max_bytes=size if size is not None else SYNC_BATCH_MAX_BYTES,
+    )
+
+
+def batch_at(items: int, size: int = 0) -> SyncBatch:
+    return make_batch().model_copy(update={"staged_items": items, "staged_bytes": size})
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_that_reaches_the_item_cap_finishes_at_the_anchor_with_a_gap() -> None:
+    """Over the cap the batch used to be abandoned (`budget_exhausted`) and the next run fetched
+    every message again, hourly. It now stops listing, publishes what fits and keeps the anchor, so
+    the incremental run that follows replays only what changed after the rebuild began."""
+    api = FakeGmailApi(page_size=3)
+    for i in range(8):
+        api.add_message(f"m{i}")
+    adapter = capped_adapter(api, items=5)
+
+    first = await adapter.fetch_page(batch_at(0), None, None)
+    assert isinstance(first, ProviderPage)
+    assert len(first.items) == 3 and first.next_page is not None and first.rejected == ()
+    second = await adapter.fetch_page(batch_at(3), None, first.next_page)
+    assert isinstance(second, ProviderPage)
+
+    assert [i.event.provider_id for i in second.items] == ["m3", "m4"]  # only what fits
+    assert second.next_page is None and second.final_token == str(api.history_id)  # the anchor
+    (gap,) = second.rejected
+    assert gap.reason is QuarantineReason.OVER_SIZE and gap.content_hash is None
+    assert gap.provider_id == GMAIL_COVERAGE_GAP_ID
+    assert sorted(api.get_calls) == ["m0", "m1", "m2", "m3", "m4"]  # the rest is never fetched
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_that_fills_the_cap_exactly_with_nothing_left_has_no_gap() -> None:
+    api = FakeGmailApi(page_size=3)
+    for i in range(5):
+        api.add_message(f"m{i}")
+    adapter = capped_adapter(api, items=5)
+    first = await adapter.fetch_page(batch_at(0), None, None)
+    assert isinstance(first, ProviderPage)
+    second = await adapter.fetch_page(batch_at(3), None, first.next_page)
+    assert isinstance(second, ProviderPage)
+    assert len(second.items) == 2 and second.final_token is not None and second.rejected == ()
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_whose_page_ends_exactly_at_the_cap_with_more_listed_finishes_there() -> (
+    None
+):
+    api = FakeGmailApi(page_size=3)
+    for i in range(7):
+        api.add_message(f"m{i}")
+    adapter = capped_adapter(api, items=3)
+    page = await adapter.fetch_page(batch_at(0), None, None)
+    assert isinstance(page, ProviderPage)
+    assert len(page.items) == 3 and page.next_page is None and page.final_token is not None
+    assert [r.provider_id for r in page.rejected] == [GMAIL_COVERAGE_GAP_ID]
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_that_reaches_the_byte_cap_finishes_with_a_gap() -> None:
+    api = FakeGmailApi(page_size=10)
+    for i in range(6):
+        api.add_message(f"m{i}", body="x" * 400)
+    adapter = capped_adapter(api, items=100, size=2_500)  # a message stages about 1,000 bytes
+    page = await adapter.fetch_page(batch_at(0), None, None)
+    assert isinstance(page, ProviderPage)
+    assert 0 < len(page.items) < 6
+    assert sum(staged_size(i.body, i.event) for i in page.items) <= 2_500
+    assert page.next_page is None and page.final_token is not None
+    assert [r.provider_id for r in page.rejected] == [GMAIL_COVERAGE_GAP_ID]
+
+
+@pytest.mark.anyio
+async def test_an_incremental_page_is_not_cut_by_the_rebuild_cap() -> None:
+    api = FakeGmailApi()
+    for i in range(4):
+        api.add_message(f"m{i}")
+    page = await capped_adapter(api, items=2).fetch_page(batch_at(0), "1000", None)
+    assert isinstance(page, ProviderPage)
+    assert len(page.items) == 4 and page.rejected == ()
+
+
+def test_the_default_caps_are_the_stores_caps() -> None:
+    """If the adapter and the store disagreed, the store would still abandon the batch."""
+    adapter = make_adapter(FakeGmailApi())
+    assert (adapter.batch_max_items, adapter.batch_max_bytes) == (
+        SYNC_BATCH_MAX_ITEMS,
+        SYNC_BATCH_MAX_BYTES,
+    )

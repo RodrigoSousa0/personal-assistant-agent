@@ -72,6 +72,17 @@ QUARANTINE_BREAKER_MIN = 5
 QUARANTINE_BREAKER_SHARE_DENOMINATOR = 4
 
 
+def _size_of(body: str, event_json: str) -> int:
+    return len(body.encode("utf-8")) + len(event_json.encode("utf-8"))
+
+
+def staged_size(body: str, event: SourceEvent) -> int:
+    """The bytes one staged item counts against `SYNC_BATCH_MAX_BYTES`. An adapter that wants to
+    stop a rebuild at the cap, instead of having the batch abandoned, measures with this, so the
+    two can never disagree about what fits (D3.20b S2)."""
+    return _size_of(body, event.model_dump_json())
+
+
 class SyncRepository:
     def __init__(self, db: Database, events: EventRepository) -> None:
         self._db = db
@@ -248,7 +259,7 @@ class SyncRepository:
                         suppressed += 1
                         continue
                     event_json = event.model_dump_json()
-                    added_bytes += len(item.body.encode("utf-8")) + len(event_json.encode("utf-8"))
+                    added_bytes += _size_of(item.body, event_json)
                     rows.append(
                         (batch.staged_items + len(rows), event.content_hash, event_json, item.body)
                     )

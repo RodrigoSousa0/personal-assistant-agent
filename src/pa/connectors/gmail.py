@@ -45,6 +45,8 @@ from pa.core.canonical import content_hash, payload_hash, stable_key
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import ConnectionId, EventId, OwnerId
 from pa.core.models import (
+    SYNC_BATCH_MAX_BYTES,
+    SYNC_BATCH_MAX_ITEMS,
     SYNC_PAGE_MAX_ITEMS,
     AnchorProvenance,
     CursorExpired,
@@ -60,8 +62,15 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import staged_size
 
 GMAIL_PROVIDER = "gmail"
+# The one quarantine row that records "mail older than what was ingested exists": a rebuild that
+# met the batch cap stopped listing here (newest mail comes first) and published what fit. It names
+# no message, so it is content-free; its reason is `over_size`, a staging limit. It is never
+# released, because no real event shares its ID, so the gap stays visible in the sync state.
+GMAIL_COVERAGE_GAP_ID = "coverage:rebuild-cap"
+GMAIL_COVERAGE_GAP_REVISION = "rebuild-cap"
 GMAIL_BODY_MAX_BYTES = 64 * 1024
 GMAIL_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"
 # Gmail messages are immutable, so an added message has one revision. A deletion is its own
@@ -343,6 +352,8 @@ class GmailAdapter:
         exclude_categories: Sequence[str] = DEFAULT_EXCLUDE_CATEGORIES,
         concurrency: int = DEFAULT_CONCURRENCY,
         clock: Clock | None = None,
+        batch_max_items: int = SYNC_BATCH_MAX_ITEMS,
+        batch_max_bytes: int = SYNC_BATCH_MAX_BYTES,
     ) -> None:
         if not labels:
             raise PaError(ErrorCategory.INVALID_INPUT, "a Gmail adapter needs a label filter")
@@ -368,6 +379,11 @@ class GmailAdapter:
         self._excluded = tuple(sorted(set(exclude_categories)))
         self._concurrency = concurrency
         self._clock = clock or SystemClock()
+        if batch_max_items < 1 or batch_max_bytes < 1:
+            raise PaError(ErrorCategory.INVALID_INPUT, "gmail batch caps must be positive")
+        # The store's caps by default. A rebuild stops here instead of running into them.
+        self.batch_max_items = batch_max_items
+        self.batch_max_bytes = batch_max_bytes
 
     def query_fingerprint(self) -> str:
         """Window and exclusions are part of what was synced, so changing them must not reuse a
@@ -432,13 +448,41 @@ class GmailAdapter:
         # Replay starts from the first listing's historyId: changes made while the listing runs
         # are picked up by the next incremental run, and a replayed message is a duplicate.
         anchor = position.anchor or _check_history_id(listing.history_id)
-        refs = self._unique(self._checked(listing.messages))
-        items, rejected = await self._staged_added(batch, self._in_labels(refs))
+        refs = self._in_labels(self._unique(self._checked(listing.messages)))
+        # The batch cap (D3.20b S2). Over it the store abandons the batch and the next run fetches
+        # every message again, every cycle. The listing is newest first, so stopping at the cap
+        # keeps the newest mail: nothing beyond it is fetched, the page ends at the anchor (the
+        # incremental run that follows replays what changed after the rebuild began) and one
+        # quarantine row records that older mail was not ingested.
+        room = max(self.batch_max_items - batch.staged_items, 0)
+        capped = len(refs) > room
+        items, rejected = await self._staged_added(batch, refs[:room])
+        items, over_bytes = self._within_bytes(batch, items)
+        total = batch.staged_items + len(items)  # rejected items are not staged rows
+        capped = capped or over_bytes or (upcoming is not None and total >= self.batch_max_items)
+        if capped:
+            gap = RejectedItem(
+                provider_id=GMAIL_COVERAGE_GAP_ID,
+                revision=GMAIL_COVERAGE_GAP_REVISION,
+                reason=QuarantineReason.OVER_SIZE,
+            )
+            return ProviderPage(items=items, final_token=anchor, rejected=(*rejected, gap))
         if upcoming is None:
             return ProviderPage(items=items, final_token=anchor, rejected=rejected)
         return ProviderPage(
             items=items, next_page=_Position(anchor, 0, upcoming).encode(), rejected=rejected
         )
+
+    def _within_bytes(
+        self, batch: SyncBatch, items: tuple[StagedEvent, ...]
+    ) -> tuple[tuple[StagedEvent, ...], bool]:
+        """The leading items whose size fits the batch's byte budget, and whether any was cut."""
+        used = batch.staged_bytes
+        for index, item in enumerate(items):
+            used += staged_size(item.body, item.event)
+            if used > self.batch_max_bytes:
+                return items[:index], True
+        return items, False
 
     # --- incremental: replay history from the cursor's historyId ---------------------------
 
