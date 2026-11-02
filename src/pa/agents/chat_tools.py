@@ -11,9 +11,10 @@ from the model.
 Calendar writes. `calendar_create`, `calendar_move` and `calendar_delete` propose with
 `origin=owner_chat`, this turn's `turn_id` and `tainted` (set by code when third-party text was
 rendered or returned in this turn). Policy revision 3 then makes the action direct (dispatched
-here at once, receipt-checked by the gateway) or a confirm-token action: the tool issues the
-one-use token, records a `ConfirmationRequest` for the transport to show as a button, and returns
-"needs confirmation" to the model. The model never confirms, never sees the token, and a delete of
+here at once, receipt-checked by the gateway) or a confirm-token action: the tool
+records a `ConfirmationRequest` (the action ID) for the transport to show as a button or a y/N
+prompt (`pa.channel.confirmations` mints the one-use token there), and returns "needs
+confirmation" to the model. The model never confirms, never sees the token, and a delete of
 an event with guests asks first (the live read, `prepare_calendar_delete`, fails closed).
 
 Result lines. After every effect or edit the tool records one language-neutral line on the turn
@@ -29,7 +30,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Protocol
@@ -45,14 +47,12 @@ from pa.actions.calendar_events import (
     calendar_create_payload,
     check_window,
     in_band,
-    parse_create,
     prepare_calendar_delete,
     render_delete_receipt,
 )
 from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
-from pa.agents.ask import EvidenceItem, EvidenceKind, Retriever
 from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import ReferenceReader
 from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
@@ -68,25 +68,31 @@ from pa.agents.chat_context import (
     untrusted,
     waiting_actions,
 )
-from pa.agents.chat_state import ConfirmationRequest, TurnState
+from pa.agents.chat_state import TurnState
+from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever
+from pa.agents.shipped_skills import ShippedSkill, shipped_names, shipped_skill
 from pa.agents.tokens import estimate_tokens
 from pa.channel.commands import (
     TASK_LISTINGS,
     OwnerCommandHandler,
     OwnerCommandServices,
 )
+from pa.channel.confirmations import ConfirmationRequest
 from pa.channel.owner_router import OwnerChannelConfig
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
+    AnchorProvenance,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
     Obligation,
     ObligationState,
     ProposalOrigin,
+    TemporalAnchor,
+    TemporalPrecision,
     TimeWindow,
     TrustedContext,
 )
@@ -98,6 +104,7 @@ from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.memory.temporal_resolve import ResolvedPrecision, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
 from pa.skills.registry import SkillRegistry
@@ -198,16 +205,22 @@ class ToolDeps:
 # --- time -------------------------------------------------------------------------------------
 
 
-def parse_when(text: str, *, label: str = "time") -> datetime:
+def parse_when(text: str, *, label: str = "time", sent_at: datetime | None = None) -> datetime:
     """An ISO 8601 date-time as aware UTC. A time with an offset is taken as written. A time
     without one is the owner's wall time in Europe/Brussels: on the hour that happens twice when
     the clocks go back it is `ambiguous` (ask which offset), and on the hour that does not exist
-    when they go forward it is `invalid_input`. The year is range-checked before any arithmetic."""
+    when they go forward it is `invalid_input`. The year is range-checked before any arithmetic.
+
+    With `sent_at`, a value that is not ISO is read as the owner's own words ("Friday 15:00") and
+    resolved in code against the message's time, never the model's arithmetic: measured 2 Nov,
+    the 4B model mapped "Friday" to the wrong row of the date table in 3 of 4 runs."""
     if not isinstance(text, str) or not text.strip():
         raise PaError(ErrorCategory.INVALID_INPUT, f"the {label} is an ISO 8601 date and time")
     try:
         parsed = datetime.fromisoformat(text.strip())
     except ValueError as exc:
+        if sent_at is not None:
+            return _from_owner_words(text, sent_at, label)
         raise PaError(
             ErrorCategory.INVALID_INPUT, f"the {label} must look like 2026-11-07T15:00"
         ) from exc
@@ -230,6 +243,34 @@ def parse_when(text: str, *, label: str = "time") -> datetime:
             "write it with its offset, +02:00 or +01:00",
         )
     return in_band(first)
+
+
+def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
+    """A day and time in the owner's words, resolved by the deterministic resolver (D4.10) from
+    the message's own time. Only a certain instant is used; anything else asks the owner."""
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.TRANSPORT_RECEIVED,
+        at=sent_at,
+        zone=OWNER_TIMEZONE,
+    )
+    # The writer is the owner, in Brussels: "10:00" is the 24-hour clock, and "for 1 hour" is a
+    # length, not a second time (both opt-ins; triage leaves them off).
+    found = resolve_time(
+        text.strip(), anchor, owner_zone=OWNER_TIMEZONE, assume_24h=True, skip_duration=True
+    )
+    if found.resolved and found.precision is ResolvedPrecision.INSTANT and found.start is not None:
+        if not found.certain:
+            raise PaError(
+                ErrorCategory.AMBIGUOUS, f"the {label} is unclear: ask the owner which day and time"
+            )
+        return in_band(found.start)
+    if found.resolved:
+        raise PaError(ErrorCategory.INVALID_INPUT, f"the {label} needs a time of day: ask owner")
+    raise PaError(
+        ErrorCategory.INVALID_INPUT,
+        f"the {label} must look like 2026-11-07T15:00 or the owner's words, e.g. Friday 15:00",
+    )
 
 
 def parse_day(text: str, label: str) -> date:
@@ -278,7 +319,7 @@ async def guarded(
     state = ctx.deps.state
     state.tool_calls += 1
     if tool in state.blocked:
-        return "error: blocked - this tool failed three times the same way this turn; stop"
+        return "error: blocked - not again this turn; tell the owner what happened and ask"
     try:
         return await body()
     except PaError as exc:
@@ -288,12 +329,80 @@ async def guarded(
             # The calendar may or may not have taken it. Nothing more is sent to it this turn, not
             # even the same call again: the owner is told to look (AD-30 5.2, never retried).
             state.blocked.update(CALENDAR_TOOLS)
+        if exc.category is ErrorCategory.KNOWN_NOT_SENT and tool in CALENDAR_WRITES:
+            # The calendar refused it. Trying again is the owner's call, not the model's: measured
+            # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
+            state.blocked.update(CALENDAR_WRITES)
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
             state.add_effect(f"Not done: {category}")
         return f"error: {category} - {exc.failure.message}"
 
 
 CALENDAR_TOOLS = frozenset({"calendar_read", "calendar_create", "calendar_move", "calendar_delete"})
+CALENDAR_WRITES = CALENDAR_TOOLS - {"calendar_read"}
+
+
+def owner_time(deps: ToolDeps, label: str = "start") -> datetime | None:
+    """The one certain time the owner's own message names, or None.
+
+    Code, not the model, turns "Friday 3pm" into a date (the D4.10 resolver, from the message's
+    own time). Measured 2 Nov, the 4B model took the second Friday of the date table in most runs
+    and kept repeating it when told the right value. When the owner's words give exactly one
+    certain time, that time is used; the code line shows it to the owner, so nothing is hidden.
+    A message with no time or several leaves the model's value as given.
+
+    A message the resolver finds unclear (`ambiguous`, for example the hour that happens twice)
+    is not guessed: the error goes to the tool's caller, so the owner is asked. Falling back to
+    the model's own date arithmetic there was the wrong-Friday bug again. The zone is always the
+    owner's: the message is the owner's own, so there is no sender zone to consider here.
+
+    One time serves one write of its kind. Once an event (`start`) or a task (`due`) has used
+    it, later writes of that kind in the turn use their own values: a message that names one time
+    can date one event and one task, not two events."""
+    if label in deps.state.owner_time_used:
+        return None
+    try:
+        found = _from_owner_words(deps.message, deps.state.sent_at, label)
+    except PaError as exc:
+        if exc.category is ErrorCategory.AMBIGUOUS:
+            raise
+        return None
+    # Claimed before the write's first await, so two calls of one model reply cannot both use it.
+    deps.state.owner_time_used.add(label)
+    return found
+
+
+@contextmanager
+def owner_time_claim(deps: ToolDeps, label: str) -> Iterator[datetime | None]:
+    """`owner_time`, given back when the write fails: nothing was made, so the model's retry (after
+    a bad end, say) must not fall back to its own date arithmetic."""
+    claimed = owner_time(deps, label)
+    try:
+        yield claimed
+    except PaError:
+        if claimed is not None:
+            deps.state.owner_time_used.discard(label)
+        raise
+
+
+def end_for_owner_start(
+    deps: ToolDeps, start: str, end: str, owner_start: datetime
+) -> datetime | None:
+    """The end of an event whose start the owner's words replaced, or None for the default length.
+
+    The model's end belongs to the model's start, so it keeps its length: it moves by the same
+    distance. If the model's start cannot be read, the end stays as written when it makes a valid
+    event with the new start, and is dropped otherwise."""
+    last = parse_when(end, label="end")
+    try:
+        model_start = parse_when(start, label="start", sent_at=deps.state.sent_at)
+    except PaError:
+        try:
+            check_window(owner_start, last)
+        except PaError:
+            return None
+        return last
+    return last + (owner_start - model_start)
 
 
 def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
@@ -460,9 +569,10 @@ async def settle_calendar_action(
     action_id = proposed.proposal.action_id
     current = proposed.state
     if current is ActionState.AWAITING_APPROVAL:
-        # The token is minted when the transport shows the buttons (`open_confirmation`), not
-        # here: nothing on the agent's side ever holds one.
-        state.confirmations.append(ConfirmationRequest(action_id, proposed.proposal.preview))
+        # The token is minted when the transport shows the buttons (`pa.channel.confirmations`),
+        # not here: nothing on the agent's side ever holds one, and the request is the action ID
+        # alone, so what the transport shows is the preview stored with the action.
+        state.confirmations.append(ConfirmationRequest(str(action_id)))
         state.add_effect(f"Needs confirmation: {proposed.proposal.preview}")
         return (
             "needs_confirmation: the owner is asked with a button; nothing has changed yet."
@@ -516,10 +626,20 @@ async def calendar_create(
 
     async def body() -> str:
         adapter, connection = calendar_ready(deps)
-        first = parse_when(start, label="start")
+        with owner_time_claim(deps, "start") as claimed:
+            return await create_with(adapter, connection, claimed)
+
+    async def create_with(
+        adapter: CalendarPort, connection: ConnectionId, claimed: datetime | None
+    ) -> str:
+        first = claimed or parse_when(start, label="start", sent_at=deps.state.sent_at)
+        last: datetime | None = None
         if end:
-            last = parse_when(end, label="end")
-        else:
+            if claimed is not None:
+                last = end_for_owner_start(deps, start, end, claimed)
+            else:
+                last = parse_when(end, label="end")
+        if last is None:
             length = minutes or DEFAULT_DURATION_MINUTES
             if type(length) is not int or not 5 <= length <= 720:
                 raise PaError(ErrorCategory.INVALID_INPUT, "minutes is 5 to 720")
@@ -586,7 +706,7 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
         adapter, connection = calendar_ready(deps)
         ref = deps.state.resolve(event, "event")
         row = await deps.env.blocking(lambda: read_event(deps, ref))
-        first = parse_when(start, label="start")
+        first = parse_when(start, label="start", sent_at=deps.state.sent_at)
         last = parse_when(end, label="end") if end else first + (row.end - row.start)
         check_window(first, last)
         now = deps.env.clock.now()
@@ -667,78 +787,35 @@ async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
     return await guarded(ctx, "calendar_delete", args, body, effect=True)
 
 
-def _result_line(action_capability: CapabilityId, payload: ActionPayload) -> str:
-    """The code line for an action that was confirmed and sent, from its stored payload."""
-    if action_capability is CapabilityId.CALENDAR_DELETE_EVENT:
-        return render_delete_receipt(payload)
-    if action_capability is CapabilityId.CALENDAR_CREATE_EVENT:
-        made = parse_create(payload)
-        return _preview_line("Added", made.title, made.start, made.end)
-    start = datetime.fromisoformat(str(payload.arguments["start"]))
-    end = datetime.fromisoformat(str(payload.arguments["end"]))
-    first, last = local(start), local(end)
-    return f"Moved: {first:%Y-%m-%d %H:%M}{EN_DASH}{last:%H:%M} ({OWNER_TIMEZONE})"
-
-
-async def open_confirmation(env: ChatEnv, ctx: TrustedContext, request: ConfirmationRequest) -> str:
-    """Mint the one-use token for the Yes/No buttons of `request` (the transport calls this when it
-    shows them). The token is bound to the action, its payload hash, the owner and the channel,
-    expires after ten minutes and is spent once. The model never sees it."""
-    now = env.clock.now()
-    return await env.blocking(lambda: env.approvals.issue_confirmation(ctx, request.action_id, now))
-
-
-async def settle_confirmation(
-    env: ChatEnv,
-    ctx: TrustedContext,
-    request: ConfirmationRequest,
-    token_id: str,
-    *,
-    approve: bool,
-) -> str:
-    """The owner answered a confirmation (a Yes or No button, or the terminal's y/N): spend the
-    one-use token and, on Yes, send the action through the gateway once. Returns the code line
-    to show. Every refusal is a typed `PaError` from the approval service and sends nothing: a
-    token of another owner or channel, a token already used, an expired one."""
-    now = env.clock.now()
-    if not approve:
-        await env.blocking(lambda: env.approvals.decline_confirmation(ctx, token_id, now))
-        return f"Declined: {request.preview}"
-    await env.blocking(lambda: env.approvals.consume_confirmation(ctx, token_id, now))
-    stored = await env.blocking(lambda: env.actions.get(ctx, request.action_id))
-    adapter = env.calendar
-    payload = None if stored is None else stored.payload
-    if stored is None or payload is None or adapter is None:
-        return f"Not done: {ErrorCategory.SOURCE_UNAVAILABLE.value}"
-    try:
-        result = await env.blocking(
-            lambda: env.outbox.dispatch(ctx, stored.action_id, adapter, env.clock.now())
-        )
-    except PaError as exc:
-        if exc.category is ErrorCategory.VERIFIER_FAILED:
-            return "Unknown: check Google Calendar · not retried"
-        return f"Not done: {exc.category.value}"
-    if result.outcome is DispatchOutcome.CONFIRMED:
-        return _result_line(stored.capability, payload)
-    if result.outcome is DispatchOutcome.UNKNOWN:
-        return "Unknown: check Google Calendar · not retried"
-    return f"Not done: {ErrorCategory.KNOWN_NOT_SENT.value}"
-
-
 # --- tasks ------------------------------------------------------------------------------------
 
 
-def _task_due(text: str | None) -> TimeWindow:
-    """A task's due from an ISO date (a whole local day) or date-time; no due is an undated task."""
+def _is_iso(text: str) -> bool:
+    """Whether `text` is an ISO 8601 date or date-time, as opposed to the owner's words."""
+    try:
+        datetime.fromisoformat(text.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def _due_at(moment: datetime) -> TimeWindow:
+    """The window of a due that falls at one instant. Every instant a due is built from, whether
+    the model wrote it as ISO or the owner's words gave it, goes through here (range-checked)."""
+    return TimeWindow(end=in_band(moment), zone=OWNER_TIMEZONE, uncertain=False)
+
+
+def _task_due(text: str | None, sent_at: datetime | None = None) -> TimeWindow:
+    """A task's due from an ISO date (a whole local day) or date-time; no due is an undated task.
+    With `sent_at`, a value that is not ISO is read as the owner's words, as `parse_when` does."""
     if text is None or not text.strip():
         return TimeWindow(uncertain=True)
     stripped = text.strip()
-    if len(stripped) <= 10:
+    if _is_iso(stripped) and len(stripped) <= 10:
         day = parse_day(stripped, "due")
         end = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=_ZONE)
         return TimeWindow(end=end.astimezone(UTC), zone=OWNER_TIMEZONE, uncertain=False)
-    moment = parse_when(stripped, label="due")
-    return TimeWindow(end=moment, zone=OWNER_TIMEZONE, uncertain=False)
+    return _due_at(parse_when(stripped, label="due", sent_at=sent_at))
 
 
 def _open_tasks(deps: ToolDeps) -> tuple[list[str], bool]:
@@ -771,7 +848,17 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
 
     async def body() -> str:
         edits_required(deps)
-        window = _task_due(due)
+        if due and not _is_iso(due):
+            with owner_time_claim(deps, "due") as owner_due:
+                window = (
+                    _due_at(owner_due)
+                    if owner_due is not None
+                    else _task_due(due, deps.state.sent_at)
+                )
+                return await create(window)
+        return await create(_task_due(due, deps.state.sent_at))
+
+    async def create(window: TimeWindow) -> str:
         clean = " ".join(title.split())
         if not clean or len(clean) > 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
@@ -1110,6 +1197,10 @@ def _skill_md(name: str, description: str, body: str) -> str:
 
 async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -> str:
     edits_required(deps)
+    if name in shipped_names():
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED, "that name belongs to a skill that ships with John AI"
+        )
     env, state = deps.env, deps.state
     written = await env.blocking(
         lambda: env.skills.write_chat_skill(
@@ -1126,7 +1217,20 @@ async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -
     )
 
 
+def _view_shipped_skill(deps: ToolDeps, shipped: ShippedSkill) -> str:
+    """The text of a skill that ships with John AI, and the tools it offers for the rest of this
+    turn (progressive disclosure: they are not in the prompt until now). The text is package data,
+    so it is not fenced as untrusted and does not taint the turn."""
+    deps.state.loaded_skills.add(shipped.name)
+    return (
+        f"Skill {shipped.name}:\n{shipped.body}\nTools now available: {', '.join(shipped.tools)}."
+    )
+
+
 async def _view_skill(deps: ToolDeps, name: str) -> str:
+    shipped = shipped_skill(name)
+    if shipped is not None:
+        return _view_shipped_skill(deps, shipped)
     held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
     if held is None:
         raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
@@ -1266,10 +1370,10 @@ _READ = 1
 _EDIT = 0
 _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
     ("calendar_read", calendar_read, "List events from day (YYYY-MM-DD).", _READ),
-    ("calendar_create", calendar_create, "Add event (ISO local start).", _EDIT),
+    ("calendar_create", calendar_create, "Add timed event (start).", _EDIT),
     ("calendar_move", calendar_move, "Move E# to a new start.", _EDIT),
     ("calendar_delete", calendar_delete, "Delete E#.", _EDIT),
-    ("task_create", task_create, "Add a task (due: ISO).", _EDIT),
+    ("task_create", task_create, "Add untimed to-do (due).", _EDIT),
     ("task_update", task_update, "Act on task T#.", _EDIT),
     ("search", search, "Search messages, memory, sites, tasks.", _READ),
     ("memory", memory, "Remember or forget.", _EDIT),
@@ -1327,7 +1431,5 @@ __all__ = [
     "ChatEnv",
     "ToolDeps",
     "core_tools",
-    "open_confirmation",
     "parse_when",
-    "settle_confirmation",
 ]

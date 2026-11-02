@@ -10,7 +10,6 @@ tabs, no new hosts, step and navigation limits.
 from __future__ import annotations
 
 import ast
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -714,16 +713,27 @@ async def test_the_browser_launch_is_not_charged_to_the_active_time_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     original = driver.FixtureBrowser._start
-    # The cap must leave room for the three page steps themselves, which take several seconds on
-    # a hosted Windows runner and took 3.8 s on a laptop running other suites (27 Oct); the launch
-    # delay only has to exceed it.
-    cap = 10.0 if os.environ.get("CI", "").lower() == "true" else 6.0
+    # The cap must leave room for the page steps themselves, and their time depends on the machine:
+    # 3.8 s on a laptop running other suites (27 Oct), about 22 s on a loaded hosted Windows runner
+    # (2 Nov). A fixed cap failed there, so the cap is measured: one unpatched run (launch
+    # included, so it over-counts the steps), doubled. The launch delay only has to exceed the cap.
+    (tmp_path / "measure").mkdir()
+    (tmp_path / "run").mkdir()
+    first = make_env(tmp_path / "measure")
+    approve(first, workflow_a())
+    started = anyio.current_time()
+    async with first.browser:
+        warm = await first.interpreter.run(
+            ctx(), "flights_a", SEARCH, browser=first.browser, site=sites.site_a()
+        )
+    assert warm.stop is WorkflowStop.COMPLETED
+    cap = max(6.0, 2.0 * (anyio.current_time() - started))
 
     async def slow_start(self: driver.FixtureBrowser, workflow: Any) -> Any:
         await anyio.sleep(cap + 0.5)  # longer than the cap
         return await original(self, workflow)
 
-    env = make_env(tmp_path)
+    env = make_env(tmp_path / "run")
     approve(env, workflow_a())
     monkeypatch.setattr(driver, "_ACTIVE_TIMEOUT_SECONDS", cap)
     monkeypatch.setattr(driver.FixtureBrowser, "_start", slow_start)

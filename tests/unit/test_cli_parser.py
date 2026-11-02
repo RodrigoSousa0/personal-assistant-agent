@@ -19,7 +19,7 @@ def registered(prog: str) -> set[str]:
     return set(sub.choices)
 
 
-def test_the_help_lists_every_verb_a_person_uses_and_no_developer_verb() -> None:
+def test_the_help_lists_every_verb_a_person_uses_and_no_plumbing_verb() -> None:
     listed = {verb for _, rows in help_rows() for verb, _, _ in rows}
     verbs = registered("john")
     assert listed <= verbs, f"help names a verb that does not exist: {listed - verbs}"
@@ -99,3 +99,76 @@ def test_a_developer_verb_is_not_suggested_to_a_john_user(
     with pytest.raises(SystemExit):
         app.main(["fixtur"], prog="pa")
     assert 'Did you mean "fixture"?' in capsys.readouterr().err
+
+
+# --- developer commands under john (D4.17c) -------------------------------------------------------
+
+
+def test_probe_and_eval_are_a_developer_section_of_the_help_not_hidden() -> None:
+    assert "probe" not in HIDDEN_VERBS and "eval" not in HIDDEN_VERBS
+    groups = dict(help_rows())
+    assert [verb for verb, _, _ in groups["Developer"]] == ["probe", "eval"]
+    assert list(groups)[-1] == "Developer"  # after the person's own groups
+    text = john_help()
+    head, _, developer = text.partition("\nDeveloper\n")
+    assert "probe" not in head and "eval" not in head  # not mixed into the groups above
+    for name in ("tokens", "tools", "runtime", "context", "thinking"):
+        assert name in developer.split("Options")[0]
+    assert max(len(line) for line in text.splitlines()) <= 80 and text.isascii()
+
+
+def test_john_eval_hands_the_rest_of_the_line_to_the_harness_in_its_own_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import sys
+
+    from pa.cli import developer
+
+    seen: list[tuple[list[str], str | None]] = []
+
+    def fake_run(command: list[str], *, env: dict[str, str], check: bool) -> object:
+        assert check is False
+        seen.append((command, env.get(developer.PROG_ENV)))
+        return type("Done", (), {"returncode": 7})()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert app.main(["eval", "run", "work", "--json", "--limit", "2"], prog="john") == 7
+    assert app.main(["eval", "--help"], prog="john") == 7  # `--help` is the harness's too
+    assert app.main(["eval", "validate", "sim/development"], prog="pa") == 7  # `pa` is an alias
+    module = [sys.executable, "-m", "pa.evaluation"]
+    assert seen == [
+        ([*module, "run", "work", "--json", "--limit", "2"], "john eval"),
+        ([*module, "--help"], "john eval"),
+        ([*module, "validate", "sim/development"], "pa eval"),
+    ]
+
+
+def test_john_eval_really_starts_the_harness_and_it_names_john(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    assert app.main(["eval", "--help"], prog="john") == 0
+    out = capfd.readouterr().out
+    assert out.startswith("usage: john eval ")
+    for command in ("run", "validate", "dev-report", "freeze-sut", "timeline"):
+        assert command in out
+    assert "python -m" not in out
+    assert app.main(["eval", "nonsense"], prog="john") == 2  # the harness's usage error
+
+
+def test_the_harness_keeps_its_module_entry_and_a_run_process_stays_free_of_scoring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pa.cli.developer import PROG_ENV
+    from pa.evaluation.__main__ import PROG, _build_parser
+    from pa.evaluation.__main__ import PROG_ENV as HARNESS_ENV
+
+    assert HARNESS_ENV == PROG_ENV  # one name on both sides of the process boundary
+    monkeypatch.delenv(PROG_ENV, raising=False)
+    assert PROG == "python -m pa.evaluation"
+    assert _build_parser(scoring=True).prog == PROG
+    monkeypatch.setenv(PROG_ENV, "john eval")
+    assert _build_parser(scoring=True).prog == "john eval"
+    parser = _build_parser(scoring=False)
+    (sub,) = (a for a in parser._actions if isinstance(a, argparse._SubParsersAction))  # pyright: ignore[reportPrivateUsage] - the registered commands
+    assert "validate" not in sub.choices and "run" in sub.choices

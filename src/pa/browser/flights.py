@@ -13,6 +13,11 @@ from pa.core.results import ErrorCategory, PaError
 _DEPARTURE_ZONES = {"BRU": "Europe/Brussels", "LIS": "Europe/Lisbon"}
 
 
+def supported_departures() -> frozenset[str]:
+    """The airports a search can start from: the ones whose zone the day check knows."""
+    return frozenset(_DEPARTURE_ZONES)
+
+
 def rank_offers(
     request: FlightSearch, offers: tuple[FlightOption, ...]
 ) -> tuple[FlightOption, ...]:

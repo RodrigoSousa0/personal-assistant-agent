@@ -265,10 +265,12 @@ class OwnerConsent:
 
     Like `TrustedContext` it is not a Pydantic model, so no validator can build one from model
     output or source JSON, and its constructor refuses anything but `issue_owner_consent`. That
-    function is called from one place, `ChatSkills.enable`, which only the router-handled
-    `/skills enable`, the John AI CLI verb and the onboarding section reach
-    (`tests/policy/test_skill_boundaries.py` pins it). It names the owner and the skill, so a
-    consent given for one skill is no consent for another."""
+    function is called from no module since D4.17c removed `ChatSkills.enable` (the
+    `/skills enable` command, the John AI CLI verb and the onboarding section): chat skills are
+    text-only notes of the agent now, and no effect skill can be switched on until an owner
+    surface for it returns (`tests/policy/test_skill_boundaries.py` pins that nothing else mints
+    one). It names the owner and the skill, so a consent given for one skill is no consent for
+    another."""
 
     owner_id: OwnerId
     skill: str

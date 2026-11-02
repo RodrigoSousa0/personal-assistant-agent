@@ -40,7 +40,6 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
-from pa.agents.ask_text import is_greeting
 from pa.channel.reply_context import quoted_provider_id
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
@@ -49,7 +48,6 @@ from pa.core.models import OwnerCommand, OwnerCommandKind, TrustedChannel
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
-from pa.skills.chat import SkillsAction
 
 _ID = r"[A-Za-z0-9_.-]{1,128}"
 _NONCE = r"[A-Za-z0-9_-]{8,128}"
@@ -119,15 +117,9 @@ _CONVERSATION_GRAMMAR: tuple[tuple[ConversationAction, re.Pattern[str]], ...] = 
     (ConversationAction.FORGET_CONFIRM, re.compile(r"/forget chat confirm")),
 )
 
-# `/skills`, `/skills enable <name>` and `/skills disable <name>` (D4.15): the owner's list and
-# switches for the chat skills. A skill name is lowercase words joined by hyphens, as the strict
-# SKILL.md reader requires; anything else is the "did not understand" refusal.
-_SKILL_NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
-_SKILLS_GRAMMAR: tuple[tuple[SkillsAction, re.Pattern[str]], ...] = (
-    (SkillsAction.LIST, re.compile(r"/skills")),
-    (SkillsAction.ENABLE, re.compile(rf"/skills enable (?P<name>{_SKILL_NAME})")),
-    (SkillsAction.DISABLE, re.compile(rf"/skills disable (?P<name>{_SKILL_NAME})")),
-)
+# `/skills` lists the skills John AI has (D4.17c). It takes no argument: the old `enable` and
+# `disable` switches are gone with the consent gate they belonged to (AD-30 11.3).
+_SKILLS = re.compile(r"/skills")
 
 
 class SitesAction(StrEnum):
@@ -157,33 +149,6 @@ _SITES_GRAMMAR: tuple[tuple[SitesAction, re.Pattern[str]], ...] = (
         re.compile(r"/sites confirm (?P<code>[A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4})"),
     ),
     (SitesAction.REFRESH, re.compile(r"/sites refresh(?: (?P<host>\S{1,253}))?")),
-)
-
-# The words that make an agreeing phrase read as consent ("do it" alone is not one).
-_APPROVING_WORDS = frozenset(
-    {"yes", "y", "yep", "yeah", "sure", "sim", "ok", "okay", "approve", "approved", "confirm",
-     "confirmed", "aprovo", "aprovado", "claro", "go", "ahead", "faz", "pode"}
-)  # fmt: skip
-
-_BARE_CONFIRMATIONS = frozenset(
-    {
-        "yes",
-        "y",
-        "yep",
-        "yeah",
-        "sure",
-        "sim",
-        "ok",
-        "okay",
-        "approve",
-        "approved",
-        "confirm",
-        "confirmed",
-        "go ahead",
-        "do it",
-        "aprovo",
-        "aprovado",
-    }
 )
 
 
@@ -255,11 +220,8 @@ class ConversationRequest:
 
 @dataclass(frozen=True, slots=True)
 class SkillsRequest:
-    """The owner sent `/skills [enable|disable <name>]`. The name is the only thing the text
-    supplies, and code looks it up in the closed list of chat skills."""
+    """The owner sent `/skills`: the list of the skills John AI has."""
 
-    action: SkillsAction
-    name: str | None
     message: InboundMessage
 
 
@@ -381,35 +343,6 @@ def _is_malformed_command(text: str) -> bool:
     return False
 
 
-# Words that only agree with something. "yes do it" and "ok go ahead please" say nothing about
-# which action, so they are as empty as "yes" (D4.12): an owner who types them after a prepared
-# change is told the exact line to send, and nothing is approved.
-_AGREEING_WORDS = frozenset(
-    {
-        "yes", "y", "yep", "yeah", "sure", "sim", "ok", "okay", "approve", "approved", "confirm",
-        "confirmed", "go", "ahead", "do", "it", "please", "pf", "por", "favor", "aprovo",
-        "aprovado", "faz", "isso", "pode", "ser", "claro", "that", "this", "now",
-    }
-)  # fmt: skip
-_MAX_AGREEING_WORDS = 6
-
-
-def _is_bare_confirmation(text: str) -> bool:
-    kept = "".join(
-        " " if ch.isspace() else ch
-        for ch in text.casefold()
-        if not unicodedata.category(ch).startswith(("P", "S"))
-    )
-    words = kept.split()
-    if " ".join(words) in _BARE_CONFIRMATIONS:
-        return True
-    return (
-        0 < len(words) <= _MAX_AGREEING_WORDS
-        and all(word in _AGREEING_WORDS for word in words)
-        and any(word in _APPROVING_WORDS for word in words)
-    )
-
-
 class OwnerRouter:
     def __init__(
         self,
@@ -527,10 +460,8 @@ class OwnerRouter:
             if conversation_pattern.fullmatch(message.text):
                 return ConversationRequest(action, message)
 
-        for skills_action, skills_pattern in _SKILLS_GRAMMAR:
-            matched = skills_pattern.fullmatch(message.text)
-            if matched is not None:
-                return SkillsRequest(skills_action, matched.groupdict().get("name"), message)
+        if _SKILLS.fullmatch(message.text):
+            return SkillsRequest(message)
 
         for sites_action, sites_pattern in _SITES_GRAMMAR:
             if sites_pattern.fullmatch(message.text) is None:
@@ -548,14 +479,11 @@ class OwnerRouter:
         return self._plain_words(message)
 
     def _plain_words(self, message: InboundMessage) -> HelpRequest | OwnerQuestion:
-        if _is_bare_confirmation(message.text):
-            raise PaError(
-                ErrorCategory.AMBIGUOUS,
-                "a bare confirmation approves nothing; send /approve with the exact action ID, "
-                "payload hash and nonce shown in the preview",
-            )
-        if not message.text.strip() or is_greeting(message.text):
-            # "hello" is the first thing a new user types: the fixed help text, no model.
+        """Plain words from the owner are a message to the chat agent (AD-30): "hello", "yes" and
+        "approve that" included. The router reads no wording. Nothing a word can say approves
+        anything, because the agent has no tool that approves or confirms: an approval is the
+        exact `/approve` line or a tap, both structure. Only empty text gets the help text."""
+        if not message.text.strip():
             return HelpRequest(message)
         return OwnerQuestion(message)
 

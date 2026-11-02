@@ -397,44 +397,42 @@ never a message or a title. Then, in your Telegram chat with the bot:
    later message that changes the task is a new revision and is prepared again; a repeat is not.
    Preparing is not acting: nothing is booked, sent or changed.
 7. Ask John AI something in plain words, for example "What time is my meeting today?" or "What do I
-   still owe Ana?". The bot shows "typing..." and answers in one or two sentences with the
-   evidence it used (`event:<id>`, `obligation:<id>`; `/why <id>` shows the source). If your data
-   does not contain the answer it says so; it never guesses. Tell it something about yourself
-   ("my dentist is Dr Silva") and it remembers it as a fact you can correct or erase; `/new`
+   still owe Ana?". The bot shows "typing..." and answers in one or two sentences, in the language you wrote
+   in, and names the sources it used (`/why <id>` shows one). If your data does not contain the
+   answer it says so; it never guesses. Tell it something about yourself ("my dentist is Dr
+   Silva") and it can keep it as a note you can correct or erase; `/new`
    starts a fresh conversation (what you said before is still remembered), `/forget chat` asks and
    `/forget chat confirm` erases the conversation, what you told it and the profile built from
-   it. A greeting such as "hello" gets the help text. At most `PA_ASK_RATE_PER_HOUR` (default 20)
-   questions an hour are answered (requests to act, below, count against the same cap); set
-   `PA_TELEGRAM_MINIMAL_REPLIES=true` to receive only the evidence IDs and times.
-8. Tell John AI what to do in plain words, in English or Portuguese:
+   it. A greeting such as "hello" is a message like any other: John AI answers it. At most
+   `PA_ASK_RATE_PER_HOUR` (default 20) messages an hour are answered (requests to act, below,
+   count against the same cap); set `PA_TELEGRAM_MINIMAL_REPLIES=true` to receive only a pointer
+   when a reply would carry personal data.
+8. Tell John AI what to do in plain words, in any language it can read:
    - "remind me to call the dentist Friday at 10" makes a task of your own with a reminder; the
      reply names it, shows the time John AI understood (Brussels time, worked out from when you
      sent the message) and its ID. `/dismiss <id>` takes it back.
-   - After `/tasks`, "accept that task", "dismiss the second one" (the second line you were
-     just shown) or "mark the report as done" do what the commands `/accept`, `/dismiss` and
-     `/done <id>` do. If John AI cannot tell which task you mean it asks and lists the candidates.
-   - "move my 3pm to 4pm" does not move anything. John AI finds the event in your own calendar and
-     replies with an approval request; the move happens only after you send the exact
-     `/approve ...` line it shows. A plain "yes" or "ok do it" approves nothing and John AI says so.
+   - After `/tasks`, "accept that task", "dismiss the second one" or "mark the report as done" do
+     what `/accept`, `/dismiss` and `/done <id>` do. If John AI cannot tell which task you mean it
+     asks. It only acts on a task it was shown, never on an ID it made up.
+   - "add dentist Friday at 3pm" adds the event to your primary calendar at once when you ask in
+     your own chat; "move my 3pm to 4pm" moves it; "delete it" deletes it (an event with guests
+     asks for a one-use code first). A change that came from text other people wrote (an email, a
+     web page the chat read this turn) never runs on its own: John AI asks you to confirm. The
+     time is worked out from when you sent the message, in Brussels time, and John AI asks when a
+     time is unclear (for example the repeated 02:30 on 25 October 2026).
    - "pause the calendar" and "resume the calendar" pause and resume that source (never the
      Telegram chat you are talking on). A correction in plain words is recorded like `/correct`.
-   - **Calendar changes and other tools** are skills, off until you switch them on (see
-     "Calendar changes and skills" below). With `calendar-create-event` on, "add dentist Friday at
-     3pm" (or "marca dentista sexta às 15h") answers with a preview of the event and the exact
-     `/approve ...` line; nothing is written to your calendar until you send that line, once. The
-     time is worked out from when you sent the message, in Brussels time, and John AI asks
-     when a time is unclear (for example the repeated 02:30 on 25 October 2026). To change the
-     request, send a new message; a prepared event is never edited in place.
    - "What do I have on Friday?" and "what are my tasks" answer from your own data and change
-     nothing. "Find me a flight to Lisbon in December" only notes a task of your own; it does not
-     search, book or pay yet (a flight search for a task you wrote yourself is not built).
-   - Anything else ("book a flight", "send Ana a message") gets "I can't do that from chat yet".
-     If John AI is unsure what you meant it asks one short question and changes nothing. A message
+     nothing. "Find me a flight to Lisbon in December" makes a flight task, and John AI shows the
+     options it prepared (`offers`); it never books or pays, and the booking stays open.
+   - A request that needs a one-time code or your exact approval line (an effect a background task
+     prepared, for example) arrives as a message with Confirm and Cancel buttons; `/approve ...`
+     still works, and a tap after you already typed it is answered with a cross and does nothing.
+   - If John AI is unsure what you meant it asks one short question and changes nothing. A message
      from anyone else, a forwarded or edited message, or text inside an email or a calendar title
      never starts any of this.
-   - Accept, dismiss and done cannot be taken back; John AI's reply says so by pointing at `/tasks`
-     for the new state. It acts on a lone candidate only when you point at it ("that task",
-     "it"), and it asks when its last reply named several tasks.
+   - Accept, dismiss and done cannot be taken back; John AI's reply points at `/tasks` for the new
+     state.
    - The titles of tasks you create this way are kept in the task and in its owner-command
      event. `/forget chat` does not erase them; use the erase path in `docs/operations.md`
      ("Erasure and forget") for that.
@@ -484,25 +482,18 @@ Other commands in the chat: `/done <task-id>` (finish an active task), `/snooze 
 assistant (a calendar event added or moved) is only ever sent after you approve the exact action ID, payload hash
 and one-time code that the approval request shows. Saying "yes" never approves anything.
 
-**Calendar changes and skills.** What John AI can do in plain words is a list of skills, and each
-one is off until you switch it on, in the chat or in the John AI session (`john skills`):
-
-| Skill | What it does | Changes something? |
-|---|---|---|
-| `calendar-create-event` | adds an event to your primary calendar | yes: waits for your exact `/approve` line |
-| `calendar-move-event` | moves one of your events | yes: waits for your exact `/approve` line |
-| `agenda-lookup` | shows what is in your calendar on a day | no |
-| `task-list` | lists your open tasks | no |
-| `flight-search` | notes a flight search as a task of your own | no (it records a task) |
-
-`/skills` lists them with their state; `/skills enable calendar-create-event` turns one on and
-`/skills disable calendar-create-event` turns it off. Switching on a skill that changes your
-calendar is your consent to that skill; every single change still needs your exact approval line.
-`john onboard --flow advanced` asks about each skill in turn. A skill works only once calendar
-changes are allowed by Google too: run `john google consent` (section 5.1, step 6) and accept
-the calendar scope. Until then John AI answers a calendar request with that one instruction and
-prepares nothing. `john doctor` shows the state as "calendar changes", and `john status` shows a
-line while changes are off for a connected calendar.
+**Calendar changes and skills.** What John AI can do in plain words is not a list you switch on:
+you say it, and John AI decides which of its tools to use. It can add, move or delete one of your
+calendar events (an event with guests asks you to confirm the delete with a one-use code), list a
+day or your tasks, note something you want it to remember, and search flights for a trip. Every
+change that leaves the assistant still needs you: asking in your own chat runs a calendar change
+directly, but a change that came from something other people wrote (an email, a web page) waits
+for your confirmation, and a flight is never booked. `/skills` lists the notes John AI keeps about
+how to do things; it is read-only, and there is nothing to switch on or off. A calendar change
+works only once calendar changes are allowed by Google too: run `john google consent` (section
+5.1, step 6) and accept the calendar scope. Until then John AI tells you that, and prepares
+nothing. `john doctor` shows the state as "calendar changes", and `john status` shows a line while
+changes are off for a connected calendar.
 
 **Trusted web sites.** John AI reads no web page unless you registered the site. Registered
 sites are its default web source; an open web search happens only when you ask for one. You manage
@@ -567,12 +558,13 @@ confirm` line. An action that changes something outside the assistant still need
 prompt, and starting or stopping `john run` stays on this computer.
 
 Plain-language requests ("remind me to call the dentist Friday at 10", "mark that as done") from
-the terminal go through the same classifier, the same checks and the same exact-approval rule as
-in Telegram (they are one function, `plain_action`). Only one process runs the model at a time:
+the terminal go through the same chat agent, the same checks and the same approval rules as in
+Telegram (one compose path); a change John AI wants you to confirm is asked as a `y/N` question
+after its reply. Only one process runs the model at a time:
 while `john run` is up, a question typed in the terminal is answered with "John AI is running, so
 ask on Telegram, or stop `john run` to ask here."; two terminals share a lock, and the second is
-told to ask again in a moment. A question typed here is stored and answered in one step, together
-with its reply, so `john run` never answers it a second time. The hourly cap on questions
+told to ask again in a moment. A question typed here is stored, answered and settled in this process, and `john run` skips
+the terminal chat, so it never answers it a second time. The hourly cap on questions
 (`PA_ASK_RATE_PER_HOUR`) counts the questions from Telegram and from the terminal together, from
 the stored conversation; the Telegram poller also keeps its own count in memory, which a restart
 resets.
@@ -645,6 +637,33 @@ Autostart is for Windows only. On Linux use a systemd user service, and on macOS
 that runs `john run`; or keep `john run` open in a terminal. `john service` refuses on those systems and
 says so.
 
+### 7.3 Flight search for a trip (optional; synthetic site only)
+
+John AI can look up **one-way** flight options for a trip it noticed in a chat you selected, or one
+you asked for in plain words, and tell you the options in one message. It never books, pays or logs
+in. **This is your standing consent to read a travel site, and it is off until you turn it on**
+(`PA_RESEARCH_ENABLED=true`, or the question in `john onboard travel`). What it reads is the
+synthetic flight site that ships with John AI, with typed search fields only (two airports and a
+day); no real travel site is contacted.
+
+```
+john onboard travel --flow advanced     # asks for your home airport and for the consent above
+john workflow seed flights              # stores the bundled flight workflow and shows what approval covers
+john workflow seed flights --approve    # the same, and your yes to exactly that page
+```
+
+- The **home airport** is one John AI can search from (`BRU` or `LIS` today). It is written as your own
+  preference (the setting `PA_HOME_AIRPORT` stays as a fallback) and is refused at once if it is not
+  supported. A trip's own origin, when a chat names one, wins over it.
+- You can also state a price limit and a limit on stops; they narrow the search and the options.
+- A trip is searched only when it has a destination John AI knows (a closed list of cities), one
+  certain day and an active state (accept an invitation with `/accept` first). Otherwise the
+  prepared message says what is missing, in fixed words.
+- The message lists the options with ISO dates and times in Brussels time, says they are one-way
+  and unconfirmed, and names the site to book on. Options that clash with your calendar are left out;
+  only a connected calendar that is fully synced lets John AI call the rest free.
+- Discovery of new workflows is off: John AI replays a workflow you approved, or says there is none.
+
 ## 8. What works today, and what does not yet
 
 - Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to
@@ -654,12 +673,15 @@ says so.
   as degraded in the status lines). `john run` builds the index in the background either way only
   when the profile is `hybrid`.
 - `john run` prepares the next step of each active task once per revision and, when a preparation
-  yields a calendar move, asks you to approve that exact move; after your `/approve` it sends it
-  once and closes a meeting only on the verified receipt. This is proven in the test-suite against
-  a fake calendar. In personal mode the preparation step still has no planner, so a real run
-  prepares and announces but proposes no move by itself; a calendar change you ask for in the
-  chat (above) is sent through the live Google writer once you have consented to calendar changes.
-  The prepared next-step text is stored; no command shows it yet.
+  yields a calendar move for a clashing meeting, asks you about that exact move with one notice that
+  has a Confirm and a Cancel button (the typed `/approve ...` line in the message above it works
+  too). A tap sends it once and closes a meeting only on the verified receipt; whichever of the tap
+  and the typed line comes second changes nothing. This is on by default in personal mode.
+  `PA_PROPOSE_CALENDAR_MOVES=false` in `.env` keeps John AI preparing tasks without ever proposing a
+  calendar change by itself. The flow is proven in the test-suite against a fake calendar; a
+  calendar change you ask for in the chat (above) is sent through the live Google writer once you
+  have consented to calendar changes. The prepared next-step text is stored; no command shows it
+  yet.
 - **WhatsApp is read in full (D3.21, AD-31).** `john run` reads every chat of the paired account
   except the ones you excluded (`john sources`). A logged-out session shows one status line
   ("WhatsApp was logged out; run john whatsapp pair, then start john run again") and is not retried

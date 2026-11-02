@@ -109,6 +109,10 @@ _specs.update(
 )
 _specs.update(
     {
+        # The destination and origin of one trip, an airport code looked up in code from a quote
+        # that was verified word for word (D6.8). The text constraint keeps anything else out.
+        "obligation.travel.destination": PredicateSpec((str,), constraint="airport"),
+        "obligation.travel.origin": PredicateSpec((str,), constraint="airport"),
         "preference.travel.max_price": PredicateSpec((Money,)),
         "preference.travel.max_stops": PredicateSpec((str,), constraint="stops"),
         "preference.travel.departure_airport": PredicateSpec(

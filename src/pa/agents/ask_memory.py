@@ -24,23 +24,21 @@ Nothing here writes, enqueues or calls a model.
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from pa.agents.ask import (
+from pa.agents.ask_text import quote
+from pa.agents.evidence import (
     MAX_LINE_CHARS,
-    DayWindow,
     EvidenceItem,
     EvidenceKind,
     RetrievedMessages,
-    _task_item,  # pyright: ignore[reportPrivateUsage]  # one rendering of a task for every route
     message_stamp,
+    task_item,
 )
-from pa.agents.ask_text import fold, quote
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EventId
 from pa.core.models import (
@@ -52,7 +50,6 @@ from pa.core.models import (
 )
 from pa.core.results import PaError
 from pa.db.store import Store
-from pa.memory.calendar_projection import local_day_start
 from pa.memory.chunk_index import HybridEvidenceRetriever, anchor_source_at
 from pa.memory.flags import event_flags
 from pa.memory.ingest_scan import ScanFlag
@@ -68,74 +65,6 @@ MAX_MESSAGE_ITEMS = 5
 MAX_NEIGHBOUR_ITEMS = 4
 _BRUSSELS = ZoneInfo(OWNER_TIMEZONE)
 _RELATION = {-2: "two before", -1: "just before", 1: "just after", 2: "two after"}
-
-
-# --- days in the past -----------------------------------------------------------------------------
-#
-# `temporal_resolve` reads deadlines, so it refuses a day that has already passed ("last Tuesday")
-# for the obligations it serves. A question about the past needs exactly those days, to search the
-# messages sent then. A reading that could mean two days is widened to cover both and says so.
-
-_WEEKDAYS = {
-    "monday": 0, "segunda": 0, "tuesday": 1, "terca": 1, "wednesday": 2, "quarta": 2,
-    "thursday": 3, "quinta": 3, "friday": 4, "sexta": 4, "saturday": 5, "sabado": 5,
-    "sunday": 6, "domingo": 6,
-}  # fmt: skip
-_NAMES = "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
-_LAST_WEEKDAY = re.compile(
-    rf"\b(?:last\s+({_NAMES})|({_NAMES})(?:\s+feira)?\s+passad[ao]|"
-    rf"na\s+({_NAMES})(?:\s+feira)?\s+passad[ao])\b"
-)
-_LAST_WEEK = re.compile(r"\b(?:last\s+week|semana\s+passada|na\s+semana\s+passada)\b")
-_DAY_BEFORE_YESTERDAY = re.compile(r"\b(?:day\s+before\s+yesterday|anteontem)\b")
-
-
-def _window(first: date, last: date, reasons: tuple[str, ...] = ()) -> DayWindow:
-    """The local days `first` through `last` (inclusive) as a resolved window."""
-    start, end = local_day_start(first), local_day_start(last + timedelta(days=1))
-    one = f"{first:%a} {first.day} {first:%b %Y}"
-    label = (
-        one
-        if first == last
-        else (f"{first:%a} {first.day} {first:%b} - {last:%a} {last.day} {last:%b %Y}")
-    )
-    return DayWindow(start, end, label, resolved=True, reasons=reasons)
-
-
-def resolve_past_days(question: str, sent_at: datetime) -> DayWindow | None:
-    """The past days a question names ("last Tuesday", "terça passada", "last week",
-    "anteontem"), resolved in Europe/Brussels against the time the question was sent; None when it
-    names none. "Last Tuesday" is the most recent Tuesday before the day of the question; when
-    that Tuesday is in the same calendar week as the question, the previous week's Tuesday is a
-    fair reading too, so the window covers both days and carries the reason
-    `last_weekday_ambiguous`."""
-    try:
-        sent = ensure_utc(sent_at)
-        # A sent time is a transport's claim. Outside these years the date arithmetic below (and
-        # the day boundaries) would overflow or leave the supported range; there is no answer.
-        if not PAST_DAYS_EARLIEST_YEAR <= sent.year <= PAST_DAYS_LATEST_YEAR:
-            return None
-        return _past_window(fold(question), sent.astimezone(_BRUSSELS).date())
-    except (OverflowError, ValueError, PaError):
-        return None
-
-
-def _past_window(text: str, today: date) -> DayWindow | None:
-    found = _LAST_WEEKDAY.search(text)
-    if found is not None:
-        weekday = _WEEKDAYS[next(g for g in found.groups() if g)]
-        nearest = today - timedelta(days=(today.weekday() - weekday) % 7 or 7)
-        in_this_week = nearest.isocalendar()[:2] == today.isocalendar()[:2]
-        if in_this_week:
-            return _window(nearest - timedelta(days=7), nearest, ("last_weekday_ambiguous",))
-        return _window(nearest, nearest)
-    if _LAST_WEEK.search(text):
-        monday = today - timedelta(days=today.weekday() + 7)
-        return _window(monday, monday + timedelta(days=6))
-    if _DAY_BEFORE_YESTERDAY.search(text):
-        day = today - timedelta(days=2)
-        return _window(day, day)
-    return None
 
 
 def _one_line(text: str) -> str:
@@ -169,7 +98,7 @@ def memory_item(record: MemoryRecord, flags: Sequence[ScanFlag] = ()) -> Evidenc
     also = tuple(f"event:{event}" for event in record.supports[:MAX_ALSO_REFS])
     note = _flag_note(flags)
     if record.kind is MemoryKind.OBLIGATION and record.obligation is not None:
-        task = _task_item(record.obligation)
+        task = task_item(record.obligation)
         return replace(task, line=task.line + note, also=also)
     if record.kind is MemoryKind.FACT and record.predicate is not None:
         subject = quote(record.label, 60)
@@ -259,33 +188,6 @@ class AskRetrieval:
 
     # --- messages ---------------------------------------------------------------------------
 
-    def past_days(self, question: str, sent_at: datetime) -> DayWindow | None:
-        """The past days a question names, for a caller that has none of its own (see
-        `resolve_past_days`)."""
-        return resolve_past_days(question, sent_at)
-
-    def message_items(
-        self,
-        ctx: TrustedContext,
-        query: str,
-        *,
-        sent_at: datetime,
-        connection_ids: tuple[ConnectionId, ...],
-        window: DayWindow | None = None,
-        exclude: Sequence[EventId] = (),
-        limit: int = MAX_MESSAGE_ITEMS,
-    ) -> list[EvidenceItem]:
-        """The items of `message_search`, without the completeness."""
-        return self.message_search(
-            ctx,
-            query,
-            sent_at=sent_at,
-            connection_ids=connection_ids,
-            window=window,
-            exclude=exclude,
-            limit=limit,
-        ).items
-
     def message_search(
         self,
         ctx: TrustedContext,
@@ -293,35 +195,15 @@ class AskRetrieval:
         *,
         sent_at: datetime,
         connection_ids: tuple[ConnectionId, ...],
-        window: DayWindow | None = None,
         exclude: Sequence[EventId] = (),
         limit: int = MAX_MESSAGE_ITEMS,
     ) -> RetrievedMessages:
-        """Messages that answer `query`: the hits, then their neighbours. `window` is the day
-        range the question named (only a resolved one narrows the search, by the message's own
-        time); `exclude` are events shown anyway.
-
-        A window that contains the moment of the question ("today", "this week") may hold only a
-        few messages. When it yields fewer than half the slots the rest are filled with the best
-        hits from before the window, each labelled "sent before <window>", so a thin day does not
-        leave the answer thin. `complete` says the search(es) ran to a complete index status."""
+        """Messages that answer `query`: the hits, then their neighbours. `exclude` are events
+        shown anyway. `complete` says the search ran to a complete index status."""
         if self._messages is None or not connection_ids:
             return RetrievedMessages([], complete=False)
-        ranged = window is not None and window.resolved
-        source_range = (window.start, window.end) if window is not None and ranged else None
-        first = self._search(ctx, query, sent_at, connection_ids, source_range, exclude, limit)
-        if (
-            window is None
-            or source_range is None
-            or window.end <= ensure_utc(sent_at)  # a past day is strict; see AskService
-            or first.hits >= -(-limit // 2)
-        ):
-            return RetrievedMessages(first.items, first.complete)
-        shown = [*exclude, *first.events]
-        rest = self._search(
-            ctx, query, sent_at, connection_ids, None, shown, limit - first.hits, before=window
-        )
-        return RetrievedMessages([*first.items, *rest.items], first.complete and rest.complete)
+        found = self._search(ctx, query, sent_at, connection_ids, exclude, limit)
+        return RetrievedMessages(found.items, found.complete)
 
     def _search(
         self,
@@ -329,14 +211,10 @@ class AskRetrieval:
         query: str,
         sent_at: datetime,
         connection_ids: tuple[ConnectionId, ...],
-        source_range: tuple[datetime, datetime] | None,
         exclude: Sequence[EventId],
         limit: int,
-        *,
-        before: DayWindow | None = None,
     ) -> _Found:
-        """One hybrid search, as items. With `before`, only hits sent before that window are kept
-        (and no neighbours), each labelled as such."""
+        """One hybrid search, as items: the hits and up to four neighbours of the same chat."""
         if self._messages is None:
             return _Found([], (), 0, complete=False)
         try:
@@ -349,9 +227,9 @@ class AskRetrieval:
                     limit=max(1, limit),
                     excerpt_chars=MAX_LINE_CHARS,
                 ),
-                neighbours=before is None,
+                neighbours=True,
                 exclude=exclude,
-                source_range=source_range,
+                source_range=None,
             )
             hit_flags = event_flags(
                 self._store, ctx, [e.evidence.source_event_id for e in found.result.excerpts]
@@ -366,16 +244,7 @@ class AskRetrieval:
             if excerpt.event_kind is EventKind.CALENDAR_CHANGE:
                 continue  # the agenda reads calendar events, with their times checked
             event_id = excerpt.evidence.source_event_id
-            if before is not None:
-                instant = anchor_source_at(excerpt.anchor)
-                if event_id in exclude or instant is None or instant >= before.start:
-                    continue
-            item = self._message(
-                excerpt,
-                flags=hit_flags.get(event_id, ()),
-                label="message",
-                before=before.label if before is not None else None,
-            )
+            item = self._message(excerpt, flags=hit_flags.get(event_id, ()), label="message")
             if item.ref in items:
                 continue
             items[item.ref] = item
@@ -386,8 +255,6 @@ class AskRetrieval:
             ref = f"event:{near.excerpt.evidence.source_event_id}"
             if ref in items or shown >= MAX_NEIGHBOUR_ITEMS:
                 continue
-            if source_range is not None and not _within(near.excerpt, source_range):
-                continue  # a named day scopes the neighbours too, not only the hits
             items[ref] = self._neighbour(near, hit_when.get(near.next_to))
             shown += 1
         events = tuple(EventId(ref.removeprefix("event:")) for ref in items)
@@ -401,18 +268,11 @@ class AskRetrieval:
 
     @staticmethod
     def _message(
-        excerpt: EvidenceExcerpt,
-        *,
-        flags: Sequence[ScanFlag],
-        label: str,
-        before: str | None = None,
+        excerpt: EvidenceExcerpt, *, flags: Sequence[ScanFlag], label: str
     ) -> EvidenceItem:
         """A message line. The time is the one the message gives for itself (its anchor) when it
-        has one, and the ingestion time otherwise. A message added to fill a thin window says
-        which window it was sent before."""
+        has one, and the ingestion time otherwise."""
         stamp, when = message_stamp(excerpt.anchor, excerpt.evidence.observed_at)
-        if before is not None:
-            stamp = f"sent before {before} ({when})"
         text = quote(excerpt.text, MAX_LINE_CHARS)
         line = f"{label} | {stamp} | text: {text}{_flag_note(flags)}"
         return EvidenceItem(

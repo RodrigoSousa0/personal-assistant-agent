@@ -269,6 +269,15 @@ def check_calendar_changes(secrets: SecretStore) -> Check:
     return Check("calendar changes", Status.WARN, "needs consent")
 
 
+def check_home_airport(settings: Settings) -> Check | None:
+    """A configured home airport that flight search cannot start from. A WARN, with the command
+    that fixes it; no row at all while the setting is fine or unset."""
+    problem = settings.home_airport_problem
+    if problem is None:
+        return None
+    return Check("home airport", Status.WARN, problem)
+
+
 def check_autostart(host: ServiceHost | None = None) -> Check | None:
     """Is John AI set to start when you sign in (D11.3c)? Windows only: elsewhere there is nothing
     to check, so there is no row. Not installed is a choice, not a problem, so it is a skip (never
@@ -560,6 +569,9 @@ def run_checks(
     if secrets is not None:
         checks.append(check_calendar_changes(secrets))
     checks.append(check_token_calibration(settings, reset=reset_calibration))
+    airport = check_home_airport(settings)
+    if airport is not None:
+        checks.append(airport)
     autostart = check_autostart(service)
     if autostart is not None:
         checks.append(autostart)
@@ -594,6 +606,7 @@ BASE_MODEL = "qwen3.5:4b"  # the FROM line of models/Modelfile
 
 _CREATE = "`ollama create {model} -f models/Modelfile`"
 _FIXES: dict[str, str] = {
+    "home airport": "Run `john onboard travel`: it asks for an airport John AI can search from.",
     "python": "John AI needs Python 3.12. Run `{installer}` again: it finds or installs it.",
     "time zone": "Run `{installer}` again: it reinstalls the time-zone data.",
     "sqlite": "Install a newer Python 3.12 (this one's SQLite is too old), then run `{installer}` "

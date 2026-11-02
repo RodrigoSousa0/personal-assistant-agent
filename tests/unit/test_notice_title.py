@@ -8,6 +8,7 @@ import locale
 import pytest
 
 from pa.actions.notice_buttons import ButtonKind, NoticeButton, encode_buttons, parse_buttons
+from pa.channel import transport_language
 from pa.channel.button_tap import TapAnswer, TapOutcome
 from pa.channel.confirmations import yes_answers
 from pa.channel.previews import MAX_NOTICE_TITLE_CHARS, TITLE_PREFIX, notice_title
@@ -77,6 +78,18 @@ def test_an_outcome_can_leave_the_keyboard_as_it_is() -> None:
     assert TapOutcome(TapAnswer.NO, None).remaining is None  # None: no edit at all
 
 
+LOCALE_VARIABLES = ("LC_ALL", "LC_MESSAGES", "LANG")
+
+
+@pytest.fixture
+def bare_locale(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """No environment variable and no Windows user locale: only what a test puts back counts."""
+    for variable in LOCALE_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(transport_language, "_windows_locale", lambda: None)
+    return monkeypatch
+
+
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
@@ -91,18 +104,61 @@ def test_an_outcome_can_leave_the_keyboard_as_it_is() -> None:
     ],
 )
 def test_the_terminal_language_is_the_locales_primary_language(
-    monkeypatch: pytest.MonkeyPatch, name: str | None, expected: str
+    bare_locale: pytest.MonkeyPatch, name: str | None, expected: str
 ) -> None:
-    monkeypatch.setattr(locale, "getlocale", lambda *_a, **_k: (name, "UTF-8"))
+    bare_locale.setattr(locale, "getlocale", lambda *_a, **_k: (name, "UTF-8"))
     assert cli_language() == expected
 
 
-def test_an_unreadable_locale_is_english(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unreadable_locale_is_english(bare_locale: pytest.MonkeyPatch) -> None:
     def broken(*_a: object, **_k: object) -> tuple[str, str]:
         raise ValueError("unknown locale")
 
-    monkeypatch.setattr(locale, "getlocale", broken)
+    bare_locale.setattr(locale, "getlocale", broken)
     assert cli_language() == "en"
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "expected"),
+    [
+        ("LANG", "pt_PT.UTF-8", "pt"),
+        ("LANG", "de_DE.UTF-8@euro", "de"),
+        ("LC_MESSAGES", "fr_FR", "fr"),
+        ("LC_ALL", "es_ES.UTF-8", "es"),
+        ("LANG", "C.UTF-8", "en"),
+        ("LANG", "POSIX", "en"),
+    ],
+)
+def test_the_environment_is_read_when_the_locale_module_names_no_language(
+    bare_locale: pytest.MonkeyPatch, variable: str, value: str, expected: str
+) -> None:
+    """The one terminal reader also covers what `john ask` used to read on its own: the POSIX
+    variables, when `locale.getlocale()` gives no language tag."""
+    bare_locale.setattr(locale, "getlocale", lambda *_a, **_k: (None, None))
+    bare_locale.setenv(variable, value)
+    assert cli_language() == expected
+
+
+def test_lc_all_wins_over_lang(bare_locale: pytest.MonkeyPatch) -> None:
+    bare_locale.setattr(locale, "getlocale", lambda *_a, **_k: (None, None))
+    bare_locale.setenv("LANG", "de_DE.UTF-8")
+    bare_locale.setenv("LC_ALL", "nl_NL.UTF-8")
+    assert cli_language() == "nl"
+
+
+def test_the_windows_user_locale_is_the_last_resort(bare_locale: pytest.MonkeyPatch) -> None:
+    """Python on Windows names the locale `Portuguese_Portugal`, which is no language tag; the
+    user's own locale name (`pt-PT`) is."""
+    bare_locale.setattr(locale, "getlocale", lambda *_a, **_k: ("Portuguese_Portugal", "1252"))
+    bare_locale.setattr(transport_language, "_windows_locale", lambda: "pt")
+    assert cli_language() == "pt"
+
+
+def test_there_is_one_terminal_locale_reader() -> None:
+    """The session and `john ask` share `cli_language`; `pa.cli.ask` has no reader of its own."""
+    import pa.cli.ask as ask_module
+
+    assert not hasattr(ask_module, "os_language")
 
 
 def test_the_yes_table_is_small_and_english_is_the_default() -> None:

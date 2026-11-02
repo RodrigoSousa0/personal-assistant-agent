@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from pa.agents.chat_slots import CHAT_TOOLS
 from pa.ops import onboard, service
 from pa.ops.onboard import StepState, section_names
 from tests.integration.test_onboard import ScriptedConsole, World, fresh_answers, make_world
@@ -68,7 +67,7 @@ def windows_world(
 def advanced_answers(autostart: bool) -> dict[str, Any]:
     """Google asks for a client file (left empty: that optional section stays to do), every skill
     is declined, and autostart gets the last answer."""
-    return {"asks": [""], "confirms": [False] * len(CHAT_TOOLS) + [autostart]}
+    return {"asks": [""], "confirms": [autostart]}
 
 
 # --- the section --------------------------------------------------------------------------------
@@ -153,7 +152,7 @@ def test_the_check_follows_the_task(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         "not installed (optional)",
     )
     assert before.next_action == "john onboard autostart"
-    assert [s.name for s in onboard._status_of(ctx)][-2:] == ["skills", "autostart"]
+    assert [s.name for s in onboard._status_of(ctx)][-2:] == ["travel", "autostart"]
 
     assert world.run(flow="advanced") == 0
     after = onboard._autostart_check(ctx)
@@ -215,7 +214,7 @@ def test_a_foreign_task_named_john_ai_is_not_autostart_and_is_not_replaced(
 
 def test_off_windows_the_advanced_flow_leaves_the_section_out(tmp_path: Path) -> None:
     world = set_up_world(tmp_path)  # no service seam: the default, non-Windows host
-    console = world.new_console(asks=[""], confirms=[False] * len(CHAT_TOOLS))
+    console = world.new_console(asks=[""], confirms=[])
 
     assert world.run(flow="advanced") == 0, console.text
 

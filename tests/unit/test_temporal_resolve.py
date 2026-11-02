@@ -18,6 +18,7 @@ from pa.core.models import AnchorProvenance, TemporalAnchor, TemporalPrecision
 from pa.memory.temporal_resolve import (
     MAX_QUOTE_CHARS,
     YEAR_BOUND,
+    Reason,
     ResolvedPrecision,
     ResolvedTime,
     resolve_time,
@@ -48,6 +49,8 @@ ANCHORS = {
     "leap": anchor_at(2028, 3, 1, 10, 0),
     "oct24": anchor_at(2026, 10, 24, 12, 0),
     "mar28": anchor_at(2026, 3, 28, 12, 0),
+    # A bridge that does not know the sender's zone (WhatsApp never does): a Wednesday, 10:00.
+    "wed_nozone": anchor_at(2026, 11, 4, 10, 0, None),
 }
 
 
@@ -154,13 +157,29 @@ CASES: list[tuple[str, str, str | None, str]] = [
     ("29 February", "wed", None, "D 2028-02-29"),
     ("29 February", "leap", None, "X invalid_date"),
     # --- day of the month -----------------------------------------------------------------
-    ("by the 3rd", "wed", None, "D 2026-12-03 +dl"),
-    ("dia 3", "wed", None, "D 2026-12-03"),
-    ("dia 4", "wed", None, "D? 2026-11-04 [same_day_of_month]"),
-    ("até dia 15", "wed", None, "D 2026-11-15 +dl"),
-    ("dia 31", "wed", None, "D 2026-12-31"),
-    ("the 5th", "wed", None, "D 2026-11-05"),
-    ("no dia 20", "wed", None, "D 2026-11-20"),
+    # A day with no month is a guess at which month (D6.8): never certain, so a trip is not
+    # searched on the next 20th by accident. With the month spelt out it stays certain.
+    ("by the 3rd", "wed", None, "D? 2026-12-03 [bare_day_of_month] +dl"),
+    ("dia 3", "wed", None, "D? 2026-12-03 [bare_day_of_month]"),
+    ("dia 4", "wed", None, "D? 2026-11-04 [bare_day_of_month,same_day_of_month]"),
+    ("até dia 15", "wed", None, "D? 2026-11-15 [bare_day_of_month] +dl"),
+    ("dia 31", "wed", None, "D? 2026-12-31 [bare_day_of_month]"),
+    ("the 5th", "wed", None, "D? 2026-11-05 [bare_day_of_month]"),
+    ("no dia 20", "wed", None, "D? 2026-11-20 [bare_day_of_month]"),
+    ("on the 20th", "wed", None, "D? 2026-11-20 [bare_day_of_month]"),
+    ("dia 20 de dezembro", "wed", None, "D 2026-12-20"),
+    ("on the 20th of December", "wed", None, "D 2026-12-20"),
+    ("20 de dezembro", "wed", None, "D 2026-12-20"),
+    # --- a source that does not know the zone (D6.8) ----------------------------------------
+    # A calendar date names the same day in any zone; a relative word or a clock time does not.
+    ("20 de dezembro", "wed_nozone", None, "D 2026-12-20"),
+    ("dia 20 de dezembro", "wed_nozone", "pt", "D 2026-12-20"),
+    ("2026-12-20", "wed_nozone", None, "D 2026-12-20"),
+    ("Friday 20 November", "wed_nozone", None, "D 2026-11-20"),
+    ("amanhã", "wed_nozone", None, "D? 2026-11-05 [zone_unknown]"),
+    ("sexta", "wed_nozone", None, "D? 2026-11-06 [zone_unknown]"),
+    ("20 de dezembro às 9h", "wed_nozone", None, "I? 2026-12-20T09:00+01:00 [zone_unknown]"),
+    ("dia 20", "wed_nozone", None, "D? 2026-11-20 [bare_day_of_month,zone_unknown]"),
     # --- times ----------------------------------------------------------------------------
     ("tomorrow at 9", "wed", None, "I? 2026-11-05T09:00+01:00 [am_pm_unspecified]"),
     ("tomorrow at 9am", "wed", None, "I 2026-11-05T09:00+01:00"),
@@ -622,3 +641,94 @@ def test_the_module_source_never_names_a_clock() -> None:
         if isinstance(node, ast.Attribute) and node.attr in {"now", "today", "utcnow", "time"}
     }
     assert not called, f"the resolver must not read the clock: {called}"
+
+
+@pytest.mark.parametrize(
+    ("quote", "sent", "year"),
+    [
+        ("31 de dezembro", (2026, 12, 31, 23, 30), 2027),  # already 1 Jan in Brussels
+        ("25 de dezembro", (2026, 12, 25, 23, 30), 2027),  # already the 26th in Brussels
+        ("25 de dezembro", (2026, 12, 24, 23, 30), 2026),  # the eve in UTC, the day in Brussels
+        ("1 de janeiro", (2026, 12, 31, 23, 30), 2027),
+    ],
+)
+def test_a_date_with_no_year_next_to_the_anchors_utc_day_is_uncertain_when_the_zone_is_unknown(
+    quote: str, sent: tuple[int, int, int, int, int], year: int
+) -> None:
+    """D6.8: the owner's zone stands in for an unknown one, so a date one day from the anchor's UTC
+    date may belong to the year before or after: it must not be taken as certain."""
+    at = datetime(*sent, tzinfo=UTC)
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+        at=at,
+        zone=None,
+    )
+    result = resolve_time(quote, anchor)
+    assert result.resolved and not result.certain
+    assert Reason.ZONE_UNKNOWN in result.reasons
+    assert result.start_day is not None and result.start_day.year == year
+
+
+def test_the_same_dates_with_a_known_zone_stay_certain() -> None:
+    at = datetime(2026, 12, 31, 23, 30, tzinfo=UTC)
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.PROVIDER_TIMESTAMP,
+        at=at,
+        zone="Europe/Lisbon",
+    )
+    result = resolve_time("31 de dezembro", anchor)
+    assert result.certain and result.start_day == date(2026, 12, 31)
+
+
+# --- D4.17e: opt-ins for the owner's own chat (24-hour times, durations) ----------------------
+
+
+def reasons_of(
+    quote: str, *, assume_24h: bool = False, skip_duration: bool = False
+) -> tuple[Reason, ...]:
+    found = resolve_time(quote, ANCHORS["wed"], assume_24h=assume_24h, skip_duration=skip_duration)
+    return found.reasons
+
+
+def test_by_default_a_colon_time_with_no_marker_is_still_am_pm_unspecified() -> None:
+    """Triage and the evaluated temporal path do not pass the opt-in, so nothing changes there."""
+    assert reasons_of("Friday 10:00") == (Reason.AM_PM_UNSPECIFIED,)
+    assert reasons_of("Friday at 10:00") == (Reason.AM_PM_UNSPECIFIED,)
+
+
+def test_assume_24h_reads_a_two_digit_colon_hour_as_24_hour_and_certain() -> None:
+    found = resolve_time("Friday 10:00", ANCHORS["wed"], assume_24h=True)
+    assert found.certain and found.start == datetime(2026, 11, 6, 9, 0, tzinfo=UTC)
+    assert resolve_time("Friday at 10:00", ANCHORS["wed"], assume_24h=True).certain
+
+
+def test_assume_24h_leaves_a_one_digit_hour_and_a_marker_as_they_were() -> None:
+    """ "3:00" stays a question (3 in the night or the afternoon); a marker still decides."""
+    assert reasons_of("Friday 3:00", assume_24h=True) == (Reason.AM_PM_UNSPECIFIED,)
+    found = resolve_time("Friday 3pm", ANCHORS["wed"], assume_24h=True)
+    assert found.certain and found.start == datetime(2026, 11, 6, 14, 0, tzinfo=UTC)
+    assert resolve_time("Friday 15:00", ANCHORS["wed"], assume_24h=True).certain
+
+
+def test_by_default_a_duration_makes_the_number_unparsed() -> None:
+    assert reasons_of("dentist Friday 3pm for 1 hour") == (Reason.UNPARSED_NUMBER,)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "dentist Friday 3pm for 1 hour",
+        "dentist Friday 3pm for 90 minutes",
+        "dentist Friday 3pm, 45 min",
+        "dentista sexta as 15h por 2 horas",
+    ],
+)
+def test_skip_duration_does_not_count_a_length_as_a_second_time(quote: str) -> None:
+    assert resolve_time(quote, ANCHORS["wed"], skip_duration=True).certain
+
+
+@pytest.mark.parametrize("quote", ["dentist Friday 3pm room 5", "dentist Friday 20"])
+def test_skip_duration_still_flags_a_number_that_is_not_a_length(quote: str) -> None:
+    assert reasons_of(quote, skip_duration=True) == (Reason.UNPARSED_NUMBER,)

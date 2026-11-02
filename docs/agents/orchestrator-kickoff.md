@@ -148,3 +148,34 @@ contradicts itself or the code; the calibration point is reached.
    changes in the repository handoff for Rodrigo to reconcile with the authored plan. Never
    claim the vault or manifest was synchronized without checking its sources; never copy
    slice briefs or the ledger into the wiki.
+
+## Token budget (Rodrigo, 2 November 2026: "I'm spending too much")
+
+These rules come first; where an older rule in this file or in a brief asks for more work, these win.
+
+**Models and effort**
+- **Use the project agents.** Build and review work goes to the project subagents, which run on Sonnet (`slice-implementer`, `slice-reviewer`, `security-reviewer`, `test-architect`, `plan-reviewer`). Lookups go to `repo-scout` and `api-verifier`, which run on Haiku.
+- **Never use `general-purpose` or a fork for slice work:** they run on the orchestrator's model.
+- **Effort is medium,** except for `security-reviewer`, which stays high because it reviews identity, effects, erasure and injection.
+
+**Briefs and context**
+- **Keep a brief to about 60 lines.** Point at sections, not whole files: "AD-30 §5.2", "lines 120-180 of X", or a `grep` for a function. Never write "read all of" a large file such as the D11.7 design (1,762 lines), AD-30 or the plan bundle.
+- **One agent, one task.** Do not resume a finished agent with `SendMessage` for a second large job: a resumed agent re-reads its whole history on every turn. A small follow-up (one fix) may resume; anything bigger gets a fresh agent with a short brief.
+- **At most three agents at once.**
+
+**Tests**
+- **While building,** run lint, format, pyright (Linux and Windows), unit, policy, contract, recovery and the integration files for the change.
+- **The full integration suite (about 30 minutes)** runs once, in the orchestrator's merge gate.
+- **For any command over about 2 minutes,** run it in the background and wait for the single completion notice. No `sleep` or `until` polling.
+- **Mutation proofs** cover only security- or money-relevant tests, not every test.
+
+**Reviews**
+- **One review per slice,** combining security and acceptance, over `git diff <base>..<head>` only.
+- **No review for docs-only slices.**
+- **No re-review after a fix round** unless a fix touches identity, effects or erasure.
+
+**The orchestrator**
+- **No subscription to PR activity.** CodeRabbit edits and check-suite events woke the orchestrator many times an hour and cost a full-context turn each. The orchestrator checks CI once per push with `actions_list`.
+- **Batch messages to the laptop session** (also a large-context session). Use it for GPU and owner steps only.
+- **Start fresh when the context grows large.** After a context compaction, or once the context passes a few hundred thousand tokens, write a short handoff (state, running agents, next steps) into the scratchpad and start a new orchestrator session from it.
+- **Keep replies to Rodrigo short.**

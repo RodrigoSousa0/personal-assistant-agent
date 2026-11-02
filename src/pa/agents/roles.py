@@ -24,10 +24,6 @@ class RoleName(StrEnum):
     SPECIALIST = "specialist"
     SKILL_AUTHOR = "skill_author"
     LABELLER = "labeller"
-    ASK = "ask"
-    ASK_PROFILE = "ask_profile"
-    INTENT = "intent"
-    TOOL_SLOTS = "tool_slots"
     CHAT = "chat"
     DIGEST = "digest"
 
@@ -100,51 +96,13 @@ LABELLER = RoleCard(
     request_limit=1,
     tool_calls_limit=0,
 )
-ASK = RoleCard(
-    role=RoleName.ASK,
-    purpose="Tool-free grounded answer to one owner question over a code-built evidence context.",
-    prompt_version="ask-v2",
-    thinking=False,
-    max_output_tokens=384,  # a 600-character answer plus its citations and the JSON framing
-    request_limit=1,  # one call per attempt; the one structured repair is a separate attempt
-    tool_calls_limit=0,
-)
-ASK_PROFILE = RoleCard(
-    role=RoleName.ASK_PROFILE,
-    purpose="Tool-free extraction of facts the owner states about themselves in one message.",
-    prompt_version="ask-profile-v1",
-    thinking=False,
-    max_output_tokens=384,
-    request_limit=1,
-    tool_calls_limit=0,
-)
-INTENT = RoleCard(
-    role=RoleName.INTENT,
-    purpose="Tool-free classification of what the owner's own message asks John to do (D4.12).",
-    prompt_version="intent-v3",
-    thinking=False,
-    max_output_tokens=256,  # a flat record of nine short fields
-    request_limit=1,  # one call; a bad answer is never repaired, the message goes on to `ask`
-    tool_calls_limit=0,
-)
-TOOL_SLOTS = RoleCard(
-    role=RoleName.TOOL_SLOTS,
-    purpose="Tool-free filling of the text slots of one chat tool from the owner's message, "
-    "following one pinned built-in procedure (D4.15).",
-    prompt_version="tool-slots-v1",
-    thinking=False,
-    max_output_tokens=256,  # a flat record of at most five short fields
-    request_limit=1,  # one call; a bad answer is never repaired, the owner is asked instead
-    tool_calls_limit=0,
-)
-
 CHAT = RoleCard(
     role=RoleName.CHAT,
     purpose="The owner's chat agent: free text out, native tool calls, thinking off (AD-30). Its "
     "guidance is the shipped template `john.agent.md`.",
     # The template's content hash is its version; tests/unit/test_chat_template.py pins this
     # string against the file, so editing the template forces an edit here.
-    prompt_version="john-agent-ad690c14c78b",
+    prompt_version="john-agent-dec1d76752de",
     thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
     max_output_tokens=512,  # a reply plus one tool call; the budget keeps 1,024 in reserve
     request_limit=8,  # the episode's eight calls: tool rounds, re-asks and the final text
@@ -172,10 +130,6 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         SPECIALIST,
         SKILL_AUTHOR,
         LABELLER,
-        ASK,
-        ASK_PROFILE,
-        INTENT,
-        TOOL_SLOTS,
         CHAT,
         DIGEST,
     )

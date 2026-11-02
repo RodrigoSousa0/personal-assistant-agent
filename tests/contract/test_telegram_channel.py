@@ -2004,3 +2004,34 @@ def test_a_404_without_a_telegram_error_body_is_an_outage_not_a_bad_token(
         assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
         assert caught.value.maybe_sent is False and caught.value.blocked is False
         assert len(fake.requests) == 1
+
+
+# --- D6.8: the prepared notice in minimal-reply mode ---------------------------------------------
+
+PREPARED = (
+    "Prepared travel task obl_1: a first outline is ready, more context is needed.\n"
+    "Still open: calendar availability. 3 option(s) found; nothing is booked. "
+    "Options (one-way; observed 2026-10-26 07:31+01:00; availability not confirmed; "
+    "times in Europe/Brussels; nothing is booked): 1. Synthetic Air, BRU to LIS, "
+    "2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR. /why obl_1 shows the evidence."
+)
+
+
+def test_minimal_mode_sends_the_first_line_of_a_prepared_notice_only() -> None:
+    fake = FakeTelegram()
+    channel(fake, minimal=True).execute(notice(PREPARED, template="prepared"), "p1")
+    assert fake.sent[0]["text"] == (
+        "Prepared travel task obl_1: a first outline is ready, more context is needed."
+    )
+
+
+def test_the_full_mode_sends_the_whole_prepared_notice() -> None:
+    fake = FakeTelegram()
+    channel(fake).execute(notice(PREPARED, template="prepared"), "p2")
+    assert fake.sent[0]["text"] == PREPARED
+
+
+def test_minimal_mode_leaves_another_template_with_a_line_break_alone() -> None:
+    fake = FakeTelegram()
+    channel(fake, minimal=True).execute(notice(PREPARED, template="reminder"), "p3")
+    assert fake.sent[0]["text"] == PREPARED

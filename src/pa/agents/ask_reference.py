@@ -26,12 +26,11 @@ Nothing here writes, enqueues or calls a model, and nothing is logged.
 
 from __future__ import annotations
 
-import re
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 
-from pa.agents.ask import EvidenceItem, EvidenceKind
 from pa.agents.ask_text import fold, quote
+from pa.agents.evidence import EvidenceItem, EvidenceKind
 from pa.core.models import TrustedContext
 from pa.core.results import PaError
 from pa.db.store import Store
@@ -47,17 +46,48 @@ MAX_REFERENCE_CHARS = 320
 MAX_REFERENCE_TERMS = 8
 MAX_QUERY_CHARS = 256  # `ChunkQuery.query`
 REFERENCE_PREFIX = "reference:"
-_WORD = re.compile(r"[^\W_]{3,40}")
-# The header is `[reference | host | title | fetched 2026-10-28 Europe/Brussels]`; the fetch date is
-# its last field, written by code. The title is page text: it may say "fetched 2099-01-01" too, so
-# only the trailing field counts.
-_FETCHED = re.compile(r"\| fetched (\d{4}-\d{2}-\d{2})(?: [^|\]]{1,64})?\]\s*$")
+_WORD_MIN, _WORD_MAX = 3, 40
+_FETCHED_MARK = "| fetched "
+_FETCHED_ZONE_MAX = 64
+
+
+def _words(text: str) -> list[str]:
+    """Runs of letters and digits, three to forty characters (a split on every other character;
+    no pattern, so no wording is matched)."""
+    words: list[str] = []
+    run: list[str] = []
+    for char in [*text, " "]:
+        if char.isalnum():
+            run.append(char)
+            continue
+        if _WORD_MIN <= len(run) <= _WORD_MAX:
+            words.append("".join(run))
+        run.clear()
+    return words
+
+
+def fetched_date(header: str) -> date | None:
+    """The fetch date of `[reference | host | title | fetched 2026-10-28 Europe/Brussels]`: the
+    header's last field, written by code. The title is page text and may say "fetched 2099-01-01"
+    too, so only the trailing field counts. An ISO date or nothing."""
+    tail = header.rstrip()
+    start = tail.rfind(_FETCHED_MARK)
+    if not tail.endswith("]") or start < 0:
+        return None
+    field = tail[start + len(_FETCHED_MARK) : -1]
+    text, _, zone = field.partition(" ")
+    if "|" in field or "]" in field or len(zone) > _FETCHED_ZONE_MAX or len(text) != 10:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def question_terms(question: str) -> tuple[str, ...]:
     """The question's content words, folded, distinct, in order, at most eight and at most as
     long together as a search query may be."""
-    words = list(dict.fromkeys(_WORD.findall(fold(question))))
+    words = list(dict.fromkeys(_words(fold(question))))
     kept: list[str] = []
     used = 0
     for word in content_words(words)[:MAX_REFERENCE_TERMS]:
@@ -69,7 +99,7 @@ def question_terms(question: str) -> tuple[str, ...]:
 
 
 def _words_of(hit: ChunkHit) -> frozenset[str]:
-    return frozenset(_WORD.findall(fold(f"{hit.header} {hit.text}")))
+    return frozenset(_words(fold(f"{hit.header} {hit.text}")))
 
 
 def _flag_note(flags: tuple[ScanFlag, ...]) -> str:
@@ -82,8 +112,8 @@ def reference_item(hit: ChunkHit) -> EvidenceItem | None:
     ref = f"{REFERENCE_PREFIX}{hit.source_ref}"
     if len(ref) > MAX_CITED_CHARS:
         return None
-    fetched = _FETCHED.search(hit.header)
-    when = f"fetched {fetched.group(1)}" if fetched else "fetched, date unknown"
+    fetched = fetched_date(hit.header)
+    when = f"fetched {fetched.isoformat()}" if fetched else "fetched, date unknown"
     # The page's address is the owner's registered host plus a path the crawler canonicalised; the
     # text, the title in the header and the flags are the page's. The line says what it is.
     line = (

@@ -1,9 +1,9 @@
-"""D5.6f: the pure parts of flight research.
+"""D5.6f and D6.8: the pure parts of flight research.
 
-The destination and the day come from code, never from a model: a closed lexicon of place names
-and the task's resolved `due`. What cannot be completed gives no search. The notice lines show
-typed fields only, in the owner's zone, in fixed English names (not the host's locale), and the
-provider name (page text) is reduced to letters, digits and spaces. Synthetic data.
+The destination comes from a typed slot and the day from the task's resolved `due`, never from a
+title or a model. What cannot be completed gives no search. The notice lines show typed fields
+only, as ISO dates in the owner's zone (no weekday or month names), and the provider name (page
+text) is reduced to letters, digits and spaces. Synthetic data.
 """
 
 from __future__ import annotations
@@ -17,38 +17,9 @@ from pa.core.models import (
     Money,
     TimeWindow,
 )
-from pa.workflows.research import (
-    MAX_SHOWN_OFFERS,
-    destination_airport,
-    option_lines,
-    outbound_day,
-)
+from pa.workflows.research import MAX_SHOWN_OFFERS, option_lines, outbound_day
 
 TODAY = date(2026, 10, 28)
-PREFIX = "Find flights to "
-
-
-@pytest.mark.parametrize(
-    ("place", "code"),
-    [
-        ("Lisbon", "LIS"),
-        ("lisboa", "LIS"),
-        ("  LISBON  ", "LIS"),
-        ("Lisbon.", "LIS"),
-        ("Bruxelles", "BRU"),
-        ("São Paulo", None),  # not in the lexicon
-        ("Atlantis", None),
-        ("Lisbon and Porto", None),  # two places are not one search
-        ("", None),
-    ],
-)
-def test_the_destination_comes_from_a_closed_lexicon(place: str, code: str | None) -> None:
-    assert destination_airport(PREFIX + place) == code
-
-
-def test_only_the_title_the_skill_writes_names_a_destination() -> None:
-    assert destination_airport("Lisbon") is None
-    assert destination_airport("Remind me to find flights to Lisbon") is None
 
 
 @pytest.mark.parametrize(
@@ -156,29 +127,55 @@ NOW = datetime(2026, 10, 28, 9, 10, tzinfo=UTC)
 
 
 def test_no_options_give_no_lines() -> None:
-    assert option_lines([], NOW) == ""
+    assert option_lines([]) == ""
 
 
-def test_the_lines_show_typed_fields_in_the_owners_zone_with_fixed_english_names() -> None:
-    text = option_lines([option(0), option(1, stops=1, price=9905)], NOW)
+def test_the_lines_show_typed_fields_as_iso_dates_in_the_owners_zone() -> None:
+    text = option_lines([option(0), option(1, stops=1, price=9905)])
     assert text == (
-        "Options (observed at 10:00; availability not confirmed; times in Brussels time; "
-        "nothing is booked): "
-        "1. Synthetic Air, BRU to LIS, Sun 20 Dec 07:00 to 10:00, direct, 120.00 EUR. "
-        "2. Synthetic Air, BRU to LIS, Sun 20 Dec 07:30 to 10:30, 1 stop(s), 99.05 EUR."
+        "Options (one-way; observed 2026-10-28 10:00+01:00; availability not confirmed; "
+        "times in Europe/Brussels; nothing is booked): "
+        "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR. "
+        "2. Synthetic Air, BRU to LIS, 2026-12-20 07:30+01:00 to 10:30+01:00, 1 stop(s), "
+        "99.05 EUR."
     )
     assert "wire money" not in text  # fare rules are page text and stay out of the notice
 
 
 def test_at_most_three_options_are_listed() -> None:
-    text = option_lines([option(n) for n in range(5)], NOW)
+    text = option_lines([option(n) for n in range(5)])
     assert text.count(" Synthetic Air, ") == MAX_SHOWN_OFFERS == 3 and "4. " not in text
 
 
-def test_the_observed_time_is_the_oldest_and_names_the_day_when_it_is_not_today() -> None:
+def test_the_observed_time_is_the_oldest_and_always_carries_its_date() -> None:
     older = option(1, observed=datetime(2026, 10, 27, 22, 50, tzinfo=UTC))
-    text = option_lines([option(0), older], NOW)
-    assert "observed yesterday at 23:50" in text
+    text = option_lines([option(0), older])
+    assert "observed 2026-10-27 23:50+01:00" in text
+
+
+def test_the_text_has_no_weekday_or_month_names_whatever_the_language() -> None:
+    text = option_lines([option(n) for n in range(3)])
+    for name in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Dec", "Oct", "yesterday"):
+        assert name not in text
+
+
+def test_the_clock_change_is_told_by_the_offset_not_by_a_day_word() -> None:
+    """25 Oct 2026 02:30 happens twice; the two options differ by their offset."""
+    summer = option(0).model_copy(
+        update={
+            "departure_at": datetime(2026, 10, 25, 0, 30, tzinfo=UTC),
+            "arrival_at": datetime(2026, 10, 25, 3, 30, tzinfo=UTC),
+        }
+    )
+    winter = summer.model_copy(
+        update={
+            "offer_id": "FX-W",
+            "departure_at": datetime(2026, 10, 25, 1, 30, tzinfo=UTC),
+            "arrival_at": datetime(2026, 10, 25, 4, 30, tzinfo=UTC),
+        }
+    )
+    text = option_lines([summer, winter])
+    assert "2026-10-25 02:30+02:00" in text and "2026-10-25 02:30+01:00" in text
 
 
 @pytest.mark.parametrize(
@@ -196,7 +193,7 @@ def test_the_observed_time_is_the_oldest_and_names_the_day_when_it_is_not_today(
 def test_the_provider_name_is_reduced_to_letters_digits_and_spaces(
     provider: str, shown: str
 ) -> None:
-    text = option_lines([option(0, provider=provider)], NOW)
+    text = option_lines([option(0, provider=provider)])
     assert f"1. {shown}, BRU to LIS" in text
     name = text.split("1. ")[1].split(", BRU to LIS")[0]
     assert all(char.isalnum() or char == " " for char in name)

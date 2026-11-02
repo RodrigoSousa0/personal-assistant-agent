@@ -36,9 +36,10 @@ the booking stays open.
 ```powershell
 uv sync --locked                         # install exactly the lockfile
 uv run ruff check . ; uv run ruff format --check . ; uv run pyright ; uv run pytest
-uv run pa doctor --load                  # environment and model gate
+uv run john doctor --load                # environment and model gate
 uv run pytest -m local_model             # real local model (integration owner only, one at a time)
-uv run pa probe runtime|context|thinking --out docs/probes
+uv run john probe tokens|tools|runtime|context|thinking --out docs/probes
+uv run john eval validate sim/development     # evaluation commands (developer)
 ```
 
 ## Critical implementation rules

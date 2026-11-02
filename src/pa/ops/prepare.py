@@ -47,6 +47,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Protocol
+from urllib.parse import urlsplit
 
 import anyio
 from pydantic import ValidationError
@@ -56,15 +57,17 @@ from pydantic_ai.models import Model
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.policy import spec_for
-from pa.actions.proposals import ActionService
+from pa.actions.proposals import ActionService, ProposedAction
 from pa.agents.handoff import (
     EffectPlanner,
     HandoffBuilder,
     PlannedEffect,
+    ProfileSource,
     request_key,
     request_key_prefix,
 )
 from pa.agents.runtime import NextStepService
+from pa.channel.confirmations import TelegramConfirmations, confirmation_request
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
 from pa.channel.prepared_notices import (
     APPROVAL_TEMPLATE,
@@ -77,6 +80,7 @@ from pa.core.ids import ActionId, ConnectionId, EntityId, RunId, new_id
 from pa.core.models import (
     ActionState,
     ApprovalRule,
+    BrowserStop,
     CapabilityId,
     ContextCondition,
     DispatchOutcome,
@@ -94,15 +98,16 @@ from pa.db.obligations import ObligationRepository
 from pa.db.runs import EpisodeRepository, RunRepository
 from pa.db.store import Store
 from pa.memory.chunk_index import ChunkIndex
-from pa.obligations.service import ObligationService, is_open
+from pa.obligations.service import ObligationService, is_open, is_owner_authored
 from pa.ops.config import RetrievalProfile
 from pa.workflows.offload import run_in_worker
 from pa.workflows.research import (
+    KNOWN_EXPLANATIONS,
     FlightResearch,
     ResearchSetup,
     flight_lines,
-    is_flight_task,
     load_research,
+    search_phrase,
     stage_research,
     with_research,
 )
@@ -113,6 +118,7 @@ __all__ = [
     "DispatchReport",
     "PrepareDeps",
     "PrepareReport",
+    "close_obligation_on_tap",
     "dispatch_approved",
     "prepare_next",
 ]
@@ -168,6 +174,8 @@ class PrepareDeps:
     # nothing reads a site, so such a task is not prepared. The supervisor builds the reader from
     # this once the store is open (`FlightResearch`) and passes it to `prepare_next`.
     research: ResearchSetup | None = None
+    # The owner's profile and notes for a travel preparation (D6.8). None: none are passed.
+    profile_source: ProfileSource | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,7 +431,11 @@ def _propose_effect(
     except (PaError, ValidationError, ValueError):
         return False, True
     if proposed.state is not ActionState.AWAITING_APPROVAL or proposed.nonce is None:
-        # Linked to an earlier proposal (the nonce is shown once) or already settled.
+        # Linked to an earlier proposal (the nonce is shown once) or already settled. One still
+        # waiting may have lost its notice (a crash between the proposal and the send): its
+        # Confirm and Cancel buttons can be shown again, once, as the typed line cannot.
+        if proposed.state is ActionState.AWAITING_APPROVAL:
+            _show_buttons(ctx, store, adapter, clock, proposed)
         return False, False
     request = render_approval_request(
         action_id=proposed.proposal.action_id,
@@ -443,7 +455,26 @@ def _propose_effect(
         intent_key=f"approval-request:{proposed.proposal.action_id}",
         template=APPROVAL_TEMPLATE,
     )
+    # The same proposal as one notice with a Confirm and a Cancel button (AD-30 12.2). The typed
+    # line above keeps working; whichever answer comes second changes nothing. Best effort.
+    _show_buttons(ctx, store, adapter, clock, proposed)
     return sent, False
+
+
+def _show_buttons(
+    ctx: TrustedContext,
+    store: Store,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    proposed: ProposedAction,
+) -> None:
+    """Put the one-tap notice of a waiting proposal in front of the owner. Asking twice for one
+    action shows one notice (`TelegramConfirmations` is idempotent per action); a refusal is
+    typed and leaves the typed line as the way to answer."""
+    try:
+        TelegramConfirmations(ctx, store, adapter, clock).present(confirmation_request(proposed))
+    except PaError:
+        return
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,11 +513,20 @@ async def prepare_next(
     if research is not None:
         gave_up = await _research_phase(ctx, store, deps, research, clock, state, blocking)
     async with model_lock:
-        outcome = await _model_phase(ctx, store, deps, clock, state, research, blocking)
+        outcome = await _model_phase(
+            ctx,
+            store,
+            deps,
+            clock,
+            state,
+            research,
+            blocking,
+            owner_connections=(ConnectionId(adapter.connection_id),),
+        )
     if isinstance(outcome, PrepareReport):
         return replace(outcome, failed=outcome.failed + gave_up)
     prepared, skipped = outcome
-    finished = await blocking(lambda: _finish(ctx, store, deps, adapter, clock, prepared))
+    finished = await blocking(lambda: _finish(ctx, store, deps, adapter, clock, prepared, research))
     return PrepareReport(
         prepared=finished.prepared,
         replayed=finished.replayed,
@@ -551,6 +591,8 @@ def _ensure_trigger(
     """Give a flight task the chain a preparation reads. False after recording that the task has
     no usable trigger (a task made before the evidence reference matched its event, or one whose
     message was erased): it is marked once and not retried every few minutes. Blocking."""
+    if not is_owner_authored(obligation):
+        return True  # a task made from a source has its window and triage job already
     try:
         ObligationService(store).ensure_owner_trigger(ctx, obligation.obligation_id, clock.now())
     except PaError:
@@ -577,14 +619,18 @@ def _pick_research(
         if retry_at is not None and clock.now() < retry_at:
             continue
         obligation = obligations.get_obligation(ctx, obligation_id)
-        if obligation is None or obligation.revision != revision or not is_flight_task(obligation):
+        if (
+            obligation is None
+            or obligation.revision != revision
+            or not research.applies(ctx, obligation)
+        ):
             continue
         if _stored_publication(store, ctx, obligation) is not None:
             continue
         key = request_key(obligation, _attempts_used(store, ctx, obligation) + 1)
         if _claim_status(store, ctx, key) is not None:
             continue
-        search = research.plan(obligation, clock.now())
+        search = research.plan(ctx, obligation, clock.now())
         if search is None or load_research(store, ctx, obligation) is not None:
             continue
         if not _ensure_trigger(store, ctx, deps, clock, obligation):
@@ -623,7 +669,7 @@ async def _research_phase(
     if not await blocking(lambda: research.can_stage(ctx, obligation)):
         state.unservable[key] = clock.now() + UNSERVABLE_RETRY
         return given_up
-    done = await research.read(ctx, obligation.title, search)
+    done = await research.read(ctx, search_phrase(search), search, obligation)
     last = used + 1 >= MAX_RESEARCH_ATTEMPTS
 
     def counted() -> None:
@@ -667,9 +713,13 @@ async def _model_phase(
     state: PrepareState,
     research: FlightResearch | None = None,
     blocking: Blocking = run_in_worker,
+    *,
+    owner_connections: tuple[ConnectionId, ...] = (),
 ) -> PrepareReport | tuple[_Prepared, int]:
     obligations = ObligationRepository(store.db)
-    builder = HandoffBuilder(store, clock, condition=deps.condition)
+    builder = HandoffBuilder(
+        store, clock, condition=deps.condition, profile_source=deps.profile_source
+    )
     skipped = 0
     for obligation_id, revision in _candidates(ctx, store):
         retry_at = state.unservable.get((obligation_id, revision))
@@ -736,16 +786,19 @@ async def _model_phase(
             )  # fmt: skip
             return PrepareReport(failed=1, skipped=skipped)
         staged = None
-        flight = research is not None and is_flight_task(obligation)
+        flight = research is not None and await blocking(partial(research.applies, ctx, obligation))
         if research is not None and flight:
-            # The owner's own message is the trigger: give the task the chain a preparation
+            # An owner's own message is its trigger: give such a task the chain a preparation
             # reads (idempotent; no model, no network), then wait for its read to be stored.
             if not await blocking(partial(_ensure_trigger, store, ctx, deps, clock, obligation)):
                 return PrepareReport(failed=1, skipped=skipped)
             staged = await blocking(partial(load_research, store, ctx, obligation))
-            if staged is None and research.plan(obligation, clock.now()) is not None:
+            if (
+                staged is None
+                and await blocking(partial(research.plan, ctx, obligation, clock.now())) is not None
+            ):
                 continue  # its read comes first, in the research phase of this or the next pass
-        handoff = await blocking(partial(builder.build, ctx, obligation, attempt))
+        handoff = await blocking(partial(builder.build, ctx, obligation, attempt, research=flight))
         if handoff is not None and flight:
             handoff = with_research(handoff, staged)
         if handoff is None:
@@ -767,6 +820,9 @@ async def _model_phase(
                 chunks=deps.chunks,
                 owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
                 read_hosts=() if research is None else research.hosts,
+                # The owner's stated preferences live on the control chat, not the trigger's.
+                owner_connections=owner_connections,
+                profile_source=deps.profile_source,
             ).prepare(ctx, handoff, episode_key=key)
         except (PaError, AgentRunError, TimeoutError) as exc:
             stale = isinstance(exc, PaError) and exc.category is ErrorCategory.STALE_REVISION
@@ -790,6 +846,7 @@ def _finish(
     adapter: OwnerChannelAdapter,
     clock: Clock,
     prepared: _Prepared,
+    research: FlightResearch | None = None,
 ) -> PrepareReport:
     """Propose the planners' effects and send the one `prepared` notice. Blocking. A planner
     that raises is a refused effect, never a lost notice."""
@@ -812,7 +869,7 @@ def _finish(
         adapter,
         clock,
         obligation,
-        text=_notice_text(obligation, publication, asked),
+        text=_notice_text(ctx, store, research, obligation, publication, asked),
         intent_key=f"prepared:{obligation.obligation_id}:{obligation.revision}",
         template=PREPARED_TEMPLATE,
     )
@@ -825,17 +882,71 @@ def _finish(
     )
 
 
-def _notice_text(obligation: Obligation, publication: SpecialistPublication, asked: int) -> str:
-    """The channel's content-minimal notice, with the typed flight options (and when they were
-    observed) before its closing pointer to `/why`. Built from typed fields only."""
-    base = render_prepared_notice(obligation, publication, approvals_asked=asked)
+def _notice_text(
+    ctx: TrustedContext,
+    store: Store,
+    research: FlightResearch | None,
+    obligation: Obligation,
+    publication: SpecialistPublication,
+    asked: int,
+) -> str:
+    """The channel's content-minimal notice, with what the flight research did (or why it did not
+    run) and the typed flight options before its closing pointer to `/why`. Built from typed
+    fields and fixed words only."""
+    notes = _research_notes(ctx, store, research, obligation, publication)
+    base = render_prepared_notice(
+        obligation,
+        publication,
+        approvals_asked=asked,
+        notes=notes,
+        date_known=not obligation.due.uncertain,
+    )
     lines = flight_lines(publication)
     if not lines:
-        return base
+        return base[:2000]
     pointer = f" /why {obligation.obligation_id} shows the evidence."
     if not base.endswith(pointer):
         return f"{base} {lines}"[:2000]
     return f"{base.removesuffix(pointer)} {lines}{pointer}"[:2000]
+
+
+def _site_label(host: str | None) -> str:
+    """A registered host as the owner reads it. The synthetic sites of the repository live under
+    `.fixture.invalid`; the owner is told it is a demo site, not a place to book."""
+    if host is None:
+        return "the travel site"
+    return f"{host} (demo site)" if host.endswith(".fixture.invalid") else host
+
+
+def _research_notes(
+    ctx: TrustedContext,
+    store: Store,
+    research: FlightResearch | None,
+    obligation: Obligation,
+    publication: SpecialistPublication,
+) -> tuple[str, ...]:
+    """What the owner needs to act on a travel preparation, in words code wrote: why no search
+    was made, why a read gave nothing, or where the options were read and that booking is theirs.
+    The site is named by the registered host the application staged, never by a page or a model.
+    Dated by the preparation's own time, so a replayed notice reads the same."""
+    if research is None or not research.applies(ctx, obligation):
+        return ()
+    staged = load_research(store, ctx, obligation)
+    if staged is None:
+        problem = research.problem(ctx, obligation, publication.preparation.created_at)
+        return () if problem is None else (f"No flight search was made: {problem.value}.",)
+    browser = staged.browser
+    host = urlsplit(browser.page_url or "").hostname
+    site = _site_label(host) if host in research.hosts else "the travel site"
+    if browser.stop is not BrowserStop.COMPLETED:
+        why = browser.explanation if browser.explanation in KNOWN_EXPLANATIONS else None
+        return (f"No flight options from {site}: {why or 'the read did not finish.'}",)
+    notes = [f"Where to book: {site}; John AI books nothing."]
+    if browser.offers and not publication.result.offers:
+        notes.append(
+            f"{len(browser.offers)} option(s) were read but none fits your calendar or limits."
+        )
+    return tuple(notes)
 
 
 # --- dispatch after approval ------------------------------------------------------------------
@@ -914,6 +1025,27 @@ def dispatch_approved(
         ):
             counts["closed"] += 1
     return DispatchReport(**counts)
+
+
+def close_obligation_on_tap(
+    ctx: TrustedContext, store: Store, action_id: ActionId, now: datetime
+) -> bool:
+    """The obligation a proposal belongs to closes on the verified receipt of its dispatch, also
+    when the owner's tap on the Confirm button dispatched it and not `dispatch_approved` (D4.17d).
+    The same checks apply: the obligation is open and still at the revision the owner approved.
+    True when it closed. Blocking."""
+    stored = ActionService(store).get(ctx, action_id)
+    if stored is None or stored.obligation_id is None or stored.state is not ActionState.CONFIRMED:
+        return False
+    service = ObligationService(store)
+    current = service.get_obligation(ctx, stored.obligation_id)
+    if (
+        current is None
+        or not is_open(current.state)
+        or current.revision != stored.obligation_revision
+    ):
+        return False
+    return _close_on_receipt(ctx, store, service, stored.obligation_id, action_id, now)
 
 
 def _close_on_receipt(

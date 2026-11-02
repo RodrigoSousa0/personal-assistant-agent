@@ -13,6 +13,12 @@ module a `ConfirmationRequest`, and the transport shows it:
   from a script, a pipe) nothing is asked: the result is `Not done: needs confirmation` and the
   `john` command to run, and the change stays unconfirmed until it expires.
 
+**Background proposals (AD-30 12.2).** The same notice serves a proposal John AI made itself
+(the preparation's calendar move): an `exact` action is shown with the same Confirm and Cancel
+buttons, and its token comes from `ApprovalService.issue_proposal_button`. A tap is then the exact
+owner approval, recorded with a receipt that names the button; the typed `/approve` line keeps
+working beside it, and whichever comes second changes nothing.
+
 **The preview cannot be chosen by the caller.** `ConfirmationRequest` is the action ID and
 nothing else. Each transport reads the stored action, refuses one that is not waiting for the
 owner, and shows the preview that was stored with it (rendered by code from the payload the
@@ -60,6 +66,7 @@ from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
 from pa.core.models import (
     ActionState,
+    ApprovalMode,
     CapabilityId,
     DispatchOutcome,
     TrustedContext,
@@ -80,6 +87,7 @@ __all__ = [
     "ConfirmationStatus",
     "ConfirmedDispatch",
     "TelegramConfirmations",
+    "calendar_writers",
     "clean_preview",
     "confirmation_request",
     "dispatch_confirmed",
@@ -118,8 +126,10 @@ def clean_preview(text: str) -> str:
     return " ".join("".join(kept).split())
 
 
-def _waiting_preview(ctx: TrustedContext, store: Store, request: ConfirmationRequest) -> str:
-    """The stored preview of the action behind `request`, cleaned for display. Refuses (typed)
+def _waiting(
+    ctx: TrustedContext, store: Store, request: ConfirmationRequest
+) -> tuple[StoredAction, str]:
+    """The action behind `request` and its stored preview, cleaned for display. Refuses (typed)
     an unknown or other owner's action and one that is no longer waiting for the owner."""
     action = ActionService(store).get(ctx, ActionId(request.action_id))
     if action is None or action.state is not ActionState.AWAITING_APPROVAL or action.redacted:
@@ -133,7 +143,11 @@ def _waiting_preview(ctx: TrustedContext, store: Store, request: ConfirmationReq
     shown = clean_preview(text)
     if not shown:
         raise PaError(ErrorCategory.INVALID_INPUT, "the action has nothing to show")
-    return shown
+    return action, shown
+
+
+def _waiting_preview(ctx: TrustedContext, store: Store, request: ConfirmationRequest) -> str:
+    return _waiting(ctx, store, request)[1]
 
 
 class ConfirmationStatus(StrEnum):
@@ -253,14 +267,14 @@ class TelegramConfirmations:
         now = self._clock.now()
         intent_key = f"confirmation:{request.action_id}"
         try:
-            preview = _waiting_preview(self._ctx, self._store, request)
+            action, preview = _waiting(self._ctx, self._store, request)
             asked = ConfirmationResult(ConfirmationStatus.ASKED, f"Needs confirmation: {preview}")
             if send_hold(self._adapter) is not None:
                 return self._not_done(ErrorCategory.KNOWN_NOT_SENT)
             existing = self._existing(intent_key)
             if existing is not None:
                 return asked if existing else self._not_done(ErrorCategory.KNOWN_NOT_SENT)
-            token = self._approvals.issue_confirmation(self._ctx, request.action_id, now)
+            token = self._token_for(action, now)
             payload = with_buttons(
                 notify_owner_payload(
                     self._ctx.owner_id,
@@ -295,6 +309,14 @@ class TelegramConfirmations:
         # `unknown` may have reached the owner: the token stays valid and nothing is sent again.
         return asked
 
+    def _token_for(self, action: StoredAction, now: datetime) -> str:
+        """The one-use token for the Confirm button: the owner-chat write's confirmation, or the
+        button of a background (`exact`) proposal. The action's stored mode picks the entry point,
+        and each refuses the other mode."""
+        if action.approval_mode is ApprovalMode.EXACT:
+            return self._approvals.issue_proposal_button(self._ctx, action.action_id, now)
+        return self._approvals.issue_confirmation(self._ctx, action.action_id, now)
+
     def _existing(self, intent_key: str) -> bool | None:
         """None if no notice exists for the intent; True if one went out or may have; False if one
         exists that did not (the owner is not asked and nothing new is issued)."""
@@ -326,6 +348,18 @@ class TelegramConfirmations:
 
 
 # --- the terminal ------------------------------------------------------------------------------
+
+
+def calendar_writers(calendar: EffectAdapter | None) -> dict[CapabilityId, EffectAdapter]:
+    """The effect adapters a confirmed calendar change is sent through: one adapter for the three
+    calendar capabilities, or none (fixture mode never writes a real calendar)."""
+    if calendar is None:
+        return {}
+    return {
+        CapabilityId.CALENDAR_MOVE_EVENT: calendar,
+        CapabilityId.CALENDAR_CREATE_EVENT: calendar,
+        CapabilityId.CALENDAR_DELETE_EVENT: calendar,
+    }
 
 
 def stdin_is_interactive() -> bool:

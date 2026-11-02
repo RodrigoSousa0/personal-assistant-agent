@@ -7,6 +7,7 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Collection
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
@@ -17,22 +18,25 @@ from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.models import Model
 from pydantic_core import to_jsonable_python
 
-from pa.agents.context_builder import ContextBuilder, RetrievalProvenance
+from pa.agents.context_builder import OWNER_SCOPE_PREDICATES, ContextBuilder, RetrievalProvenance
+from pa.agents.handoff import ProfileSource
 from pa.agents.llm import is_guarded_model
 from pa.agents.request_guard import FRAMING_RESERVE, INPUT_LIMIT
-from pa.agents.research import RESEARCH_PREDICATES, evaluate_offers
+from pa.agents.research import RESEARCH_PREDICATES, CalendarCheck, evaluate_offers
 from pa.agents.role_tools import ActiveBudget, ChargedRoleModel
 from pa.agents.roles import ORCHESTRATOR, SPECIALIST
 from pa.core.canonical import canonical_json, payload_hash, stable_key
-from pa.core.clock import Clock
-from pa.core.ids import EntityId
+from pa.core.clock import Clock, to_owner_local
+from pa.core.ids import ConnectionId, EntityId
 from pa.core.models import (
     BrowserStop,
     ContextCondition,
     ContextSelection,
     EvidenceRef,
+    FactAuthority,
     FactQueryStatus,
     FactReceipt,
+    FlightOption,
     JobKind,
     Obligation,
     PreparationRequest,
@@ -55,11 +59,12 @@ from pa.db.codec import to_text
 from pa.db.runs import EpisodeRepository
 from pa.db.store import Store
 from pa.mcp_servers.context import PinnedContextToolset, make_context_server, specialist_payload
-from pa.memory.calendar_projection import CalendarProjection
+from pa.memory.calendar_projection import CalendarProjection, local_day_start
 from pa.memory.evidence import validate_evidence
 from pa.memory.facts import FactService
 from pa.memory.flags import FLAGGED_SOURCES_CONSTRAINT, event_flags, flag_labels, flagged_only
 from pa.memory.memory_index import MemoryIndex
+from pa.memory.travel_slots import DESTINATION_PREDICATE, ORIGIN_PREDICATE
 from pa.obligations.planning import repair_schedule
 from pa.obligations.preparations import PreparationService
 from pa.obligations.service import ObligationService
@@ -282,6 +287,9 @@ def recover_interrupted_specialist_claims(store: Store, ctx: TrustedContext) -> 
         return retired.rowcount
 
 
+TRIP_SLOT_PREDICATES = frozenset({DESTINATION_PREDICATE, ORIGIN_PREDICATE})
+
+
 class NextStepService:
     """`retrieval_profile` and `chunks` choose how the specialist's history evidence is selected
     (D4.13): `lexical` (the default) is the whole-message projection and changes nothing in any
@@ -300,6 +308,8 @@ class NextStepService:
         chunks: ChunkIndex | None = None,
         owner_entity: EntityId | None = None,
         read_hosts: Collection[str] = (),
+        owner_connections: Collection[ConnectionId] = (),
+        profile_source: ProfileSource | None = None,
     ) -> None:
         if not is_guarded_model(model):
             raise PaError(
@@ -310,16 +320,21 @@ class NextStepService:
         # never a handoff or model field): a flights read pinned to one of them is accepted next
         # to the fixture page, so a ladder read can reach the specialist (D5.6f).
         self.read_hosts = frozenset(read_hosts)
+        # The owner's profile and notes (D6.8): the handoff pinned their hash, this reads the
+        # text again and the builder refuses a text that no longer matches the pin.
+        self._profile_source = profile_source
+        self._owner_connections = tuple(owner_connections)
         self.procedures = procedures
         self.retrieval_profile = retrieval_profile
         # Raises `invalid_input` for a hybrid profile without a dense lane, at construction.
         self._builder = (
-            ContextBuilder(store, clock)
+            ContextBuilder(store, clock, owner_connections=tuple(owner_connections))
             if retrieval_profile is RetrievalProfile.LEXICAL
             else ContextBuilder(
                 store,
                 clock,
                 retrieval_profile=retrieval_profile,
+                owner_connections=tuple(owner_connections),
                 chunks=chunks,
                 # The hybrid profile also lets the question point at fact slots (D4.14b). The
                 # memory index is filled by the supervisor's index step; until it is, no slot is
@@ -698,14 +713,54 @@ class NextStepService:
             raise PaError(
                 ErrorCategory.BUDGET_EXHAUSTED, "specialist provenance exceeds draft bound"
             )
+        # The owner's own travel preferences are supported by their words on the control chat,
+        # not on the trigger's connection (D6.8): those refs, and only those, are checked against
+        # the owner's connections as well.
+        owner_refs = [
+            ref
+            for f in selection.facts
+            if f.predicate in OWNER_SCOPE_PREDICATES
+            for a in f.assertions
+            if a.authority is FactAuthority.OWNER
+            for ref in a.evidence
+        ]
+        widened = tuple(dict.fromkeys((*h.context.connection_ids, *self._owner_connections)))[:8]
         with self.store.db.reader() as conn:
             for ref in unique:
                 validate_evidence(
-                    conn, ctx, ref, connection_ids=h.context.connection_ids, observed_ok=True
+                    conn,
+                    ctx,
+                    ref,
+                    connection_ids=widened if ref in owner_refs else h.context.connection_ids,
+                    observed_ok=True,
                 )
                 if ref.observed_at > h.context.cutoff:
                     raise PaError(ErrorCategory.INVALID_INPUT, "specialist source exceeds cutoff")
         return unique, pins, repair, preference_not_met
+
+    def _calendar_check(
+        self, ctx: TrustedContext, offers: tuple[FlightOption, ...]
+    ) -> CalendarCheck | None:
+        """The owner's busy time over the days the offers span, from the calendar projection.
+
+        None when there are no offers or the projection cannot answer (an out-of-range window, a
+        store fault): nothing is then claimed about the calendar. `complete` needs a connected
+        calendar and a projection that left nothing out."""
+        if not offers:
+            return None
+        first = to_owner_local(min(o.departure_at for o in offers)).date()
+        last = to_owner_local(max(o.arrival_at for o in offers)).date()
+        projection = CalendarProjection(self.store.db)
+        try:
+            end = local_day_start(last + timedelta(days=1))
+            report = projection.busy(ctx, local_day_start(first), end)
+            synced = projection.sync_covers(ctx, end, self.clock.now())
+        except PaError:
+            return None
+        return CalendarCheck(
+            busy=tuple((slot.start, slot.end) for slot in report.slots),
+            complete=synced and report.coverage.complete,
+        )
 
     def _body(self, ctx: TrustedContext, event_id: Any) -> str:
         with self.store.db.reader() as conn:
@@ -942,13 +997,18 @@ class NextStepService:
         self, ctx: TrustedContext, h: SpecialistHandoff, episode: Any, active: ActiveBudget
     ) -> SpecialistPublication:
         episodes = EpisodeRepository(self.store.db)
+        pinned = (
+            self._profile_source(ctx)
+            if self._profile_source is not None and h.context.expected_profile_hash is not None
+            else None
+        )
         if self.retrieval_profile is RetrievalProfile.LEXICAL:
-            built, provenance = self._builder.build_with_provenance(ctx, h.context)
+            built, provenance = self._builder.build_with_provenance(ctx, h.context, pinned)
         else:
             # The query embedding is a loopback HTTP call (up to its own timeout): keep it off
             # the event loop that the owner channel shares.
             built, provenance = await to_thread.run_sync(
-                self._builder.build_with_provenance, ctx, h.context
+                self._builder.build_with_provenance, ctx, h.context, pinned
             )
         selection = built.selection
         procedure = self._procedure(ctx, h, episode.episode_id, selection.condition)
@@ -969,6 +1029,7 @@ class NextStepService:
             report_retrieval=self.retrieval_profile is RetrievalProfile.HYBRID,
             degraded=provenance.degraded,
             source_flags={event: flag_labels(found) for event, found in flags.items()},
+            owner_notes=None if selection.profile is None else selection.profile.content,
         )
         instructions = specialist_instructions(h.allowed_tool_ids)
         fixed = (
@@ -1086,7 +1147,11 @@ class NextStepService:
                     *(
                         f.predicate
                         for f in selection.facts
+                        # A trip's destination and origin are read per obligation, from the fact
+                        # that cites the obligation's own span; the slot itself holds every
+                        # trip's and is "uncertain" as soon as there are two.
                         if f.status is not FactQueryStatus.SUPPORTED
+                        and f.predicate not in TRIP_SLOT_PREDICATES
                     ),
                     *draft.unknown,
                 )
@@ -1109,7 +1174,10 @@ class NextStepService:
             if h.browser is not None and h.flight_search is not None:
                 if h.browser.stop is BrowserStop.COMPLETED:
                     offers, calendar_proven, missing = evaluate_offers(
-                        selection, h.flight_search, h.browser.offers
+                        selection,
+                        h.flight_search,
+                        h.browser.offers,
+                        self._calendar_check(ctx, h.browser.offers),
                     )
                     unknown = tuple(dict.fromkeys((*unknown, *missing)))[:8]
                     status = "proposed" if offers and calendar_proven else "needs_context"

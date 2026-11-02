@@ -7,6 +7,16 @@
 - **Implements:** backlog items D4.8, D4.9, D5.6a–c and D5.7 (decision-sourced entries in
   `docs/delivery/traceability.toml`).
 
+**AD-30 / AD-31 note (2 November 2026).** The retrieval core is unchanged; what calls it and what
+the `personal` corpus holds changed. AD-30 section 4: the chat agent's context pack always runs
+hybrid retrieval with the owner's message as the query, so no regex planner decides whether to
+search; other people's message bodies are not rendered in the pack, and reading them with `search`
+taints the turn. AD-31: raw chat text in the `personal` corpus lasts only until its processing
+window completes plus the grace period (`PA_CHAT_BODY_DAYS`), and its raw-text chunks are dropped
+with the body. What stays is typed digest items (`source=chat_digest`, untrusted), facts, tasks and
+owner notes, which keep their provenance. Retention expiry and erasure ("forget this chat") are
+separate paths; erasure still cascades to everything derived from the source.
+
 ## Research basis
 
 - **Agent Workflow Memory** ([Wang et al., ICML 2025](https://arxiv.org/abs/2409.07429)):

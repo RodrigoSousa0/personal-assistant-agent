@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 
 from pydantic import ValidationError
 
@@ -17,8 +18,10 @@ from pa.core.models import (
     FactDelta,
     FactOperation,
     LinkIntent,
+    LinkOutcome,
     LinkResult,
     ObligationLinkCommand,
+    ObligationState,
     RuntimeMode,
     TimeWindow,
     TrustedChannel,
@@ -31,6 +34,7 @@ from pa.memory.evidence import validate_evidence
 from pa.memory.facts import MAX_CONTEXT_FACT_BYTES, FactService
 from pa.memory.flags import is_owner_authored, label_overlaps_strong
 from pa.memory.identity import IdentityService
+from pa.memory.travel_slots import SlotFact, slots_of
 from pa.obligations.service import ObligationService
 
 logger = logging.getLogger(__name__)
@@ -83,18 +87,34 @@ def seed_fixture_owner(
 class FactPublishingLinker:
     """Code-owned fact mapping; no extra inference, source-selected identity or effect."""
 
-    def __init__(self, store: Store, clock: Clock, owner_handle: str) -> None:
+    def __init__(
+        self,
+        store: Store,
+        clock: Clock,
+        owner_handle: str,
+        slot_subject: Callable[[TrustedContext], EntityId | None] | None = None,
+    ) -> None:
         self._store = store
         self._clock = clock
         self._owner_handle = owner_handle
+        # Where a trip's destination goes when the owner has not written in this source yet (an
+        # invitation they have only been sent), so there is no confirmed alias: the owner's own
+        # entity. A slot says where the trip is, not who the sender is, so it needs no alias.
+        self._slot_subject = slot_subject
         self._facts = FactService(store, clock)
         self._obligations = ObligationService(store)
         # Candidate facts not published because their label overlaps flagged text (D4.14b).
         self.skipped_flagged = 0
 
     def create_or_link(self, ctx: TrustedContext, command: ObligationLinkCommand) -> LinkResult:
+        # Frozen records can be copied without validation: check the core record again, and keep
+        # the verified travel slots (a subclass the core record would refuse) beside it.
+        slots = slots_of(command)
         try:
-            command = ObligationLinkCommand.model_validate(command.model_dump())
+            command = ObligationLinkCommand.model_validate(
+                command.model_dump(exclude={"slots"} if slots else None)
+            )
+            slots = tuple(SlotFact.model_validate(slot.model_dump()) for slot in slots)
         except ValidationError as exc:
             raise PaError(ErrorCategory.INVALID_INPUT, "invalid publication command") from exc
         if ctx.owner_id != command.owner_id:
@@ -104,11 +124,35 @@ class FactPublishingLinker:
         with self._store.writer.transaction() as conn:
             for ref in command.evidence:
                 validate_evidence(conn, ctx, ref, connection_ids=(command.connection_id,))
-            if command.intent is LinkIntent.UPSERT and command.due.label is not None:
+            if (
+                command.intent is LinkIntent.UPSERT
+                and command.due.label is not None
+                and (subject := self._subject(conn, ctx, command.connection_id)) is not None
+            ):
+                self._publish_candidate(conn, ctx, command, subject)
+            result = self._obligations.create_or_link_in(conn, ctx, command)
+            # A trip's destination is set by whoever creates the trip or by the owner's own
+            # commitment (an ACTIVE command: triage only makes one from the owner's words). A
+            # proposed command that merely links to an existing trip, a third party's line, is
+            # never allowed to move it.
+            if (
+                slots
+                and command.intent is LinkIntent.UPSERT
+                and (
+                    result.outcome is LinkOutcome.CREATED or command.state is ObligationState.ACTIVE
+                )
+            ):
                 subject = self._subject(conn, ctx, command.connection_id)
+                if subject is None and self._slot_subject is not None:
+                    subject = self._slot_subject(ctx)
                 if subject is not None:
-                    self._publish_candidate(conn, ctx, command, subject)
-            return self._obligations.create_or_link_in(conn, ctx, command)
+                    for slot in slots:
+                        if slot.evidence not in command.evidence:
+                            raise PaError(
+                                ErrorCategory.INVALID_INPUT, "a travel slot cites no command span"
+                            )
+                        self._publish_slot(conn, ctx, command, subject, slot)
+            return result
 
     def _subject(
         self,
@@ -167,7 +211,67 @@ class FactPublishingLinker:
                 "candidate fact skipped: its label overlaps text that looks like instructions"
             )
             return
-        predicate = f"obligation.{command.kind.value}.when"
+        self._publish_fact(
+            conn,
+            ctx,
+            command,
+            subject,
+            f"obligation.{command.kind.value}.when",
+            TimeWindow(label=label, uncertain=True),
+            TimeWindow(uncertain=True),
+            refs,
+        )
+
+    def _publish_slot(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        command: ObligationLinkCommand,
+        subject: EntityId,
+        slot: SlotFact,
+    ) -> None:
+        """The destination or origin as a candidate fact about the owner. It cites the quote's
+        own span, and like the date label it is not published from text that looks like
+        instructions (D4.14b); the obligation itself still stands."""
+        ref = slot.evidence
+        row = conn.execute(
+            "SELECT b.body, e.provider_id FROM source_events e JOIN source_bodies b"
+            " ON b.owner_id=e.owner_id AND b.content_hash=e.content_hash"
+            " WHERE e.owner_id=? AND e.event_id=?",
+            (ctx.owner_id, ref.source_event_id),
+        ).fetchone()
+        if row is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "travel slot lacks an exact source span")
+        if not is_owner_authored(row[1]) and label_overlaps_strong(
+            row[0], ref.span_start, ref.span_end
+        ):
+            self.skipped_flagged += 1
+            logger.info("travel slot skipped: its quote overlaps text that looks like instructions")
+            return
+        self._publish_fact(
+            conn,
+            ctx,
+            command,
+            subject,
+            slot.predicate,
+            slot.code,
+            # In force from when it was said: a definite window makes the fact supported, so the
+            # specialist does not list a known place among the open questions.
+            TimeWindow(start=ref.observed_at, uncertain=False),
+            [ref],
+        )
+
+    def _publish_fact(
+        self,
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        command: ObligationLinkCommand,
+        subject: EntityId,
+        predicate: str,
+        value: TimeWindow | str,
+        effective: TimeWindow,
+        refs: list[EvidenceRef],
+    ) -> None:
         key = "triage-" + stable_key(command.window_id, subject, predicate).removeprefix("sha256:")
         prior = conn.execute(
             "SELECT erased,length(CAST(payload_json AS BLOB)) AS bytes,"
@@ -194,8 +298,8 @@ class FactPublishingLinker:
             subject_id=subject,
             predicate=predicate,
             operation=FactOperation.ASSERT,
-            value=TimeWindow(label=label, uncertain=True),
-            effective=TimeWindow(uncertain=True),
+            value=value,
+            effective=effective,
             observed_at=max(r.observed_at for r in refs),
             evidence=tuple(dict.fromkeys(refs)),
             authority=FactAuthority.CANDIDATE,

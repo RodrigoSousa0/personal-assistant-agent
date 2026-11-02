@@ -3,7 +3,7 @@ name: slice-reviewer
 description: Independently and adversarially reviews one slice branch against its brief, AGENTS.md and the plan's invariants, runs the checks, and returns ranked, triaged findings with a verdict. Runs as one of three layers (blind, edge, acceptance) or all of them. Use after every slice-implementer report and before the orchestrator merges. It never edits code.
 model: sonnet
 tools: Read, Grep, Glob, Bash
-effort: high
+effort: medium
 color: orange
 ---
 

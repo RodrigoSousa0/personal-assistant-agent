@@ -358,6 +358,13 @@ class Session:
             clean = strip_controls(piece).strip()
             if clean:
                 ui.line(clean)
+        if result.kind is ReplyKind.QUESTION:
+            # A change the answer asked the owner to confirm is put now, after the answer, as a
+            # y/N prompt; what became of it is a code-written line.
+            for line in self._s.channel.confirm_pending():
+                clean = strip_controls(line).strip()
+                if clean:
+                    ui.line(clean)
         self._cache.at = -1.0  # a recorded session may have changed what completes
 
     def _forget(self, argument: str) -> None:

@@ -3,8 +3,8 @@ a chat module through a NEW import.
 
 `test_evaluation_boundary.py` checks what `pa.evaluation` imports itself. The evaluated conditions
 also run code from the rest of `pa`, and some of that code already imports chat-side modules
-(the owner router, for one). Those edges exist today; they are listed below as the baseline and
-may only shrink. A new import, anywhere in what the evaluation package can reach, that lands on a
+(the owner router, once). Edges that exist are listed below as the baseline; it may only
+shrink. A new import, anywhere in what the evaluation package can reach, that lands on a
 chat module fails this test: either the import is wrong, or the module it sits in must stop being
 reachable from the evaluation, or a reviewer adds the edge here on purpose, in the same commit,
 with the reason.
@@ -24,19 +24,11 @@ from tests.policy.test_evaluation_boundary import is_chat_module
 SRC = Path(__file__).resolve().parents[2] / "src"
 ROOT = "pa.evaluation"
 
-# (importing module, chat module it imports) as of S0b. Shrink it, never grow it silently.
-# Reason for the current edges: the evaluation harness drives the real owner router for a
-# simulated owner's approval, and the router imports the chat-side helpers it shares with the
-# Telegram chat. None of these modules is run by an evaluated condition's model path.
-BASELINE: frozenset[tuple[str, str]] = frozenset(
-    {
-        # harness -> owner_router -> skills.chat (and, through it, agents.chat_slots)
-        ("pa.channel.owner_router", "pa.skills.chat"),
-        # harness -> owner_router / commands -> the fencing helper of the ask path
-        ("pa.channel.owner_router", "pa.agents.ask_text"),
-        ("pa.channel.commands", "pa.agents.ask_text"),
-    }
-)
+# (importing module, chat module it imports). Empty since D4.17c: the owner router no longer
+# imports the skills subsystem or the ask path's fencing helpers, so nothing the evaluation can
+# reach lands on a chat module. It may only stay empty: a new edge is either a wrong import or a
+# reviewer's deliberate entry here, in the same commit, with the reason.
+BASELINE: frozenset[tuple[str, str]] = frozenset()
 
 
 def module_name(path: Path) -> str:
@@ -112,7 +104,7 @@ def chat_edges() -> set[tuple[str, str]]:
 def test_the_graph_sees_the_evaluation_package_and_a_real_chat_module() -> None:
     graph, reachable = edges()
     assert "pa.evaluation.runner" in reachable and "pa.evaluation.sut_freeze" in reachable
-    assert "pa.skills.chat" in graph and "pa.memory.notes" in graph
+    assert "pa.agents.chat" in graph and "pa.memory.notes" in graph
     assert "pa.actions.policy" in reachable
 
 

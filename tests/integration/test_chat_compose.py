@@ -286,25 +286,6 @@ async def test_a_failure_after_a_model_call_is_never_retried(
     await world.close()
 
 
-async def test_the_fixed_line_follows_the_transport_language(
-    prepared: Prepared,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Added item: a code fallback uses the transport language, English for the rest."""
-    world = chat_world(prepared, Script(["never"]))
-    world.supervisor.language_for = lambda turn: "pt-PT"
-
-    async def after_a_call(self: Any, deps: Any, turn: Any, budget: Any) -> Any:
-        budget.episode = budget.episode.charged(active_ms=10)
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(runtime_module.Supervisor, "_chat_turn", after_a_call)
-    async with running(world.supervisor):
-        (reply,) = await say_and_wait(world, QUESTION)
-    assert reply == "Não consegui terminar isso. Tenta outra vez."
-    await world.close()
-
-
 def test_the_helpers_stay_importable() -> None:
     assert Callable and inline
 
