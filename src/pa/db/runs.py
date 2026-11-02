@@ -135,6 +135,28 @@ class EpisodeRepository:
         with self._db.writer.transaction() as conn:
             self.save_in(conn, ctx, budget, now)
 
+    @staticmethod
+    def release_call_in(
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        episode_id: EpisodeId,
+        now: datetime,
+        *,
+        repair: bool = False,
+    ) -> None:
+        """Give back one reserved call whose request never left this machine (a refused
+        connection). `save_in` forbids counters that move backwards because a charge is a fact;
+        this is the one exception, and it exists only for a call that provably reached nothing.
+        Active time is untouched: the caller never charged any for it."""
+        cursor = conn.execute(
+            "UPDATE episodes SET calls_used = calls_used - 1, repairs_used = repairs_used - ?,"
+            " updated_at = ? WHERE owner_id = ? AND episode_id = ? AND calls_used >= 1"
+            " AND repairs_used >= ?",
+            (int(repair), to_text(now), ctx.owner_id, episode_id, int(repair)),
+        )
+        if cursor.rowcount != 1:
+            raise PaError(ErrorCategory.STALE_REVISION, "no reserved call to give back")
+
 
 @dataclass(frozen=True, slots=True)
 class RecordedRun:

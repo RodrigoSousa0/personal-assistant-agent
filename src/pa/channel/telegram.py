@@ -1731,6 +1731,21 @@ class TelegramChannel:
         """One long poll and its batch (blocking, so run it in a worker thread)."""
         return self.poller.poll_once(timeout_s)
 
+    def poll_counts(self) -> dict[str, int]:
+        """What the poller could not handle since it was built, as counts: `errors` (updates
+        that raised) and one entry per reason an update was dropped. A replay the router
+        already knew (`already_handled`) is not a drop. Never content."""
+        stats = self.poller.stats
+        counts = {"errors": stats.loop_errors}
+        counts.update(
+            {
+                reason.value: n
+                for reason, n in stats.dropped.items()
+                if n and reason is not DropReason.ALREADY_HANDLED
+            }
+        )
+        return counts
+
     def prune_receipts(self, now: datetime) -> int:
         return self._loop.prune_receipts(now)
 

@@ -32,6 +32,7 @@ from pa.channel.owner_router import (
     SourceContent,
 )
 from pa.channel.telegram import (
+    TOKEN_KEY,
     TelegramEnvironment,
     add_telegram_subcommands,
     conversation_services,
@@ -848,6 +849,8 @@ def _runtime_parts(
         owner_channel=lambda store: open_telegram_channel(
             store, env, owner, ask_per_hour=settings.ask_rate_per_hour, sites=sites(store)
         ),
+        # Presence only: tells "no bot token" from "no pairing" in the line `john run` prints.
+        telegram_configured=lambda: env.secret_store().get(TOKEN_KEY) is not None,
         ask=ask,
         effect_adapters=effect_adapters,
         calendar_health=None if calendar is None else calendar.health,
@@ -874,7 +877,10 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
         return 1
 
     async def serve() -> None:
-        supervisor = Supervisor(settings, parts, owner=OwnerId(owner), db_path=args.db)
+        # `announce` prints the one line that says why Telegram is off, right after "started".
+        supervisor = Supervisor(
+            settings, parts, owner=OwnerId(owner), db_path=args.db, announce=print
+        )
         restore = install_stop_signals(supervisor)
         logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
         try:

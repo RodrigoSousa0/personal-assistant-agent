@@ -393,6 +393,43 @@ class SyncRepository:
             for row in in_flight:
                 self._abandon_in(conn, ctx, BatchId(row["batch_id"]), stamp)
 
+    def prune_batches(self, ctx: TrustedContext, older_than: datetime) -> int:
+        """Delete finished batches (published or abandoned) last touched before `older_than`.
+
+        Every run leaves a row, an empty one included, so the table grows by hundreds a day.
+        Kept: every open batch (recovery owns those), every row newer than the cutoff, and for
+        each connection and query the newest finished row and the newest published one (the
+        record of the last publication). Staged text is already gone from finished batches.
+        Returns how many rows were deleted."""
+        cutoff = to_text(older_than)
+        with self._db.writer.transaction() as conn:
+            cursor = conn.execute(
+                "DELETE FROM sync_batches WHERE owner_id = ? AND state NOT IN (?, ?)"
+                " AND updated_at < ? AND batch_id NOT IN ("
+                "  SELECT batch_id FROM ("
+                "   SELECT batch_id, ROW_NUMBER() OVER (PARTITION BY connection_id,"
+                "    query_fingerprint ORDER BY updated_at DESC, rowid DESC) AS newest,"
+                "   state FROM sync_batches WHERE owner_id = ? AND state NOT IN (?, ?)"
+                "  ) WHERE newest = 1"
+                "  UNION"
+                "  SELECT batch_id FROM ("
+                "   SELECT batch_id, ROW_NUMBER() OVER (PARTITION BY connection_id,"
+                "    query_fingerprint ORDER BY updated_at DESC, rowid DESC) AS newest"
+                "   FROM sync_batches WHERE owner_id = ? AND state = ?"
+                "  ) WHERE newest = 1"
+                " )",
+                (
+                    ctx.owner_id,
+                    *_OPEN,
+                    cutoff,
+                    ctx.owner_id,
+                    *_OPEN,
+                    ctx.owner_id,
+                    BatchState.PUBLISHED.value,
+                ),
+            )
+        return cursor.rowcount
+
     def recover(self, ctx: TrustedContext, now: datetime, max_age: timedelta) -> int:
         """Startup pass: abandon open batches whose connection moved to another generation or
         left ACTIVE, and those with no activity (`updated_at`) for longer than `max_age`.

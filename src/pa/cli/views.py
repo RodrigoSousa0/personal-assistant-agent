@@ -52,6 +52,7 @@ from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host, checks_t
 from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
+from pa.ops.sources import SourceRegistry
 
 MAX_OPEN_SHOWN = 10  # as `OwnerCommandHandler`
 MAX_PROPOSED_SHOWN = 5
@@ -60,6 +61,8 @@ QUIET_AFTER = timedelta(minutes=3)
 OLLAMA_PROBE_TIMEOUT_S = 2.0
 EXPIRY_NOTE = "expired without an answer"
 MIN_PREFIX = 4  # characters of an ID the owner must type before a prefix resolves
+STALE_INTERVALS = 3  # a source older than this many of its own intervals is stale
+POLL_STALE_AFTER = timedelta(minutes=3)  # the poller writes its stamp after every long poll
 
 Kind = Literal["health", "decision", "info"]
 
@@ -354,6 +357,9 @@ class SourceInfo:
     sync_failures: int = 0
     last_failure: str | None = None
     generation: int = 0
+    # How often the supervisor reads this source (seconds); None when unknown. A source that has
+    # not published for several of these while `john run` is up is stale.
+    interval_s: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +379,9 @@ class TelegramInfo:
     last_poll_at: datetime | None = None
     token_rejected: bool = False
     conflict: bool = False
+    # The detail of any other failing `owner_channel` line the supervisor wrote (a failed open, a
+    # network error): a category or class name and a fixed, secret-free sentence, never content.
+    channel_problem: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -561,7 +570,9 @@ def _model_rows(i: StatusInputs, compact: bool) -> list[VRow]:
 _SERVICE = {"gmail": "Google", "google_calendar": "Google"}
 
 
-def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> VRow:
+def _source_row(
+    source: SourceInfo, now: datetime, compact: bool, name: str, *, supervised: bool = False
+) -> VRow:
     service = _SERVICE.get(source.provider, name)
     verbose = f"{source.connection_id}, generation {source.generation}"
     area = f"source:{source.provider}"
@@ -637,6 +648,25 @@ def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> 
             area=area,
             code="unreadable_items",
         )
+    if (
+        supervised
+        and source.interval_s is not None
+        and source.last_published_at is not None
+        and now - source.last_published_at > timedelta(seconds=source.interval_s * STALE_INTERVALS)
+    ):
+        # Nothing failed on record, yet nothing published for several intervals: the supervisor
+        # never built an adapter, or its task is stuck. Say so instead of a green "last read".
+        return VRow(
+            Marker.ATTENTION,
+            name,
+            f"last read {fmt_ago(source.last_published_at, now)}, expected about every "
+            f"{_every(source.interval_s)}",
+            ("`john logs`",),
+            verbose,
+            detail_compact=f"last read {fmt_ago(source.last_published_at, now)}",
+            area=area,
+            code="stale",
+        )
     if source.last_published_at is None:
         return VRow(
             Marker.SKIPPED,
@@ -655,6 +685,14 @@ def _source_row(source: SourceInfo, now: datetime, compact: bool, name: str) -> 
         area=area,
         code="ok",
     )
+
+
+def _every(seconds: int) -> str:
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600} h"
+    if seconds % 60 == 0:
+        return f"{seconds // 60} min"
+    return f"{seconds} s"
 
 
 def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
@@ -696,12 +734,138 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             area="telegram",
             code="not_paired",
         )
+    if info.channel_problem is not None:
+        return VRow(
+            Marker.ATTENTION,
+            bot,
+            f"John AI cannot use the channel ({info.channel_problem})",
+            ("`john telegram status`",),
+            area="telegram",
+            code="channel_failing",
+        )
+    if i.runtime.running:
+        # The poller stamps the file after every long poll, so a silent minute or two is normal
+        # and several are not: a channel that never opened, or a task that died, looks like this.
+        if info.last_poll_at is None:
+            return VRow(
+                Marker.ATTENTION,
+                bot,
+                "John AI is running but has not polled Telegram yet",
+                ("`john telegram status`",),
+                area="telegram",
+                code="poll_stale",
+            )
+        if i.now - info.last_poll_at > POLL_STALE_AFTER:
+            return VRow(
+                Marker.ATTENTION,
+                bot,
+                f"paired with {mask(info.user_id)}, last poll {fmt_ago(info.last_poll_at, i.now)}",
+                ("`john telegram status`",),
+                detail_compact=f"last poll {fmt_ago(info.last_poll_at, i.now)}",
+                area="telegram",
+                code="poll_stale",
+            )
     poll = ""
     if info.last_poll_at is not None:
         poll = f", last poll {fmt_ago(info.last_poll_at, i.now)}"
     return VRow(
         Marker.DONE, bot, f"paired with {mask(info.user_id)}{poll}", area="telegram", code="ok"
     )
+
+
+# --- the supervisor's own health lines ---------------------------------------------------------
+
+_FAILING = re.compile(
+    r"^(?P<name>\S+?): failing \((?P<detail>.*) x(?P<count>\d+), (?:never ok|last ok .+)\)$"
+)
+_NOTE = re.compile(r"^(?P<name>\S+?): (?P<note>.+)$")
+_NOT_READY = "not ready: "
+
+# Components of `RuntimeHealth` that get a row of their own when they fail. The others have a
+# row elsewhere (`owner_channel` is the Telegram row, `index_missing_personal` the Model block)
+# or are standing notes, not faults.
+_COMPONENT_LABELS = {
+    "triage": "Reading new messages",
+    "ask": "Answering questions",
+    "ask_delivery": "Sending answers",
+    "outbox": "Sending reminders",
+    "prepare": "Preparing next steps",
+    "backup": "Backups",
+    "prune": "Clean-up",
+    "sync": "Finding sources",
+}
+
+
+def _health_item(line: str) -> tuple[str, bool, str] | None:
+    """`(name, failing, detail)` from a `RuntimeHealth.status_lines` line, or None. The detail of
+    a failing line is what the supervisor gave (a category, a class, a fixed sentence); of a note,
+    its text."""
+    failing = _FAILING.match(line)
+    if failing is not None:
+        return failing["name"], True, failing["detail"]
+    note = _NOTE.match(line)
+    return None if note is None else (note["name"], False, note["note"])
+
+
+def _source_fix(provider: str) -> str:
+    if provider in {"gmail", "google_calendar"}:
+        return "`john onboard google`"
+    if provider == "whatsapp":
+        return "`john whatsapp pair`"
+    return "`john logs`"
+
+
+def _not_ready_text(reason: str) -> str:
+    if reason.startswith("no adapter"):
+        return "not set up on this computer yet"
+    if "not this connection" in reason:
+        return "the saved sign-in belongs to another account"
+    return reason
+
+
+def _runtime_line_rows(
+    lines: Sequence[str], skip_providers: frozenset[str] = frozenset()
+) -> list[VRow]:
+    """An ATTENTION row for each failing component and each source the supervisor could not
+    build. A sync line is left out when the Sources block already shows that source as a problem
+    (it reads the same failure from the database)."""
+    rows: list[VRow] = []
+    for line in lines:
+        item = _health_item(line)
+        if item is None:
+            continue
+        name, failing, detail = item
+        if name.startswith("sync:"):
+            provider = name.split(":")[1]
+            if provider in skip_providers or not (failing or detail.startswith(_NOT_READY)):
+                continue
+            rows.append(
+                VRow(
+                    Marker.ATTENTION,
+                    voice.source_name(provider),
+                    f"failing: {detail}"
+                    if failing
+                    else _not_ready_text(detail.removeprefix(_NOT_READY)),
+                    (_source_fix(provider),),
+                    area="runtime",
+                    code="component_failing" if failing else "not_ready",
+                )
+            )
+            continue
+        label = _COMPONENT_LABELS.get(name)
+        if label is None or not failing:
+            continue
+        rows.append(
+            VRow(
+                Marker.ATTENTION,
+                label,
+                f"failing: {detail}",
+                ("`john logs`",),
+                area="runtime",
+                code="component_failing",
+            )
+        )
+    return rows
 
 
 def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
@@ -769,7 +933,11 @@ def build_status_view(
     blocks never reorder; a problem is found by its marker and by the verdict."""
     shown = [s for s in i.sources if s.provider != "telegram"]
     names = voice.number_duplicates([voice.source_name(s.provider) for s in shown])
-    sources = [_source_row(s, i.now, compact, n) for s, n in zip(shown, names, strict=True)]
+    sources = [
+        _source_row(s, i.now, compact, n, supervised=i.runtime.running)
+        for s, n in zip(shown, names, strict=True)
+    ]
+    already = frozenset(s.provider for s, row in zip(shown, sources, strict=True) if row.is_problem)
     if not sources:
         sources = [
             VRow(
@@ -783,7 +951,10 @@ def build_status_view(
             )
         ]
     blocks = (
-        ("Runtime", (_runtime_row(i, compact),)),
+        (
+            "Runtime",
+            (_runtime_row(i, compact), *_runtime_line_rows(i.runtime.lines, already)),
+        ),
         ("Model", tuple(_model_rows(i, compact))),
         ("Sources", tuple(sources)),
         ("Telegram", (_telegram_row(i, mask),)),
@@ -948,14 +1119,27 @@ def gather_telegram_info(
         except ValueError:
             last_poll = None
     channel = next((line for line in health_lines if line.startswith("owner_channel:")), "")
+    token_rejected = "stopped: permission_denied" in channel
+    conflict = "409 conflict" in channel
+    problem: str | None = None
+    item = _health_item(channel) if channel else None
+    if item is not None and item[1] and not token_rejected and not conflict:
+        # Any other failing line (a failed open, a network error): shown as written, so the
+        # owner and a bug report both see the cause without a log.
+        problem = item[2]
     return TelegramInfo(
         configured=configured,
         bot_username=files.read_bot_username(),
         user_id=user_id,
         last_poll_at=last_poll,
-        token_rejected="stopped: permission_denied" in channel,
-        conflict="409 conflict" in channel,
+        token_rejected=token_rejected,
+        conflict=conflict,
+        channel_problem=problem,
     )
+
+
+def _interval_s(registry: SourceRegistry, provider: str) -> int:
+    return int(registry.interval(provider).total_seconds())
 
 
 def gather_status_inputs(
@@ -985,6 +1169,7 @@ def gather_status_inputs(
             (ctx.owner_id, ActionState.UNKNOWN.value),
         ).fetchall()
     health = runtime.lines
+    registry = SourceRegistry(settings)
     return StatusInputs(
         mode=settings.mode.value,
         owner=ctx.owner_id,
@@ -1002,6 +1187,7 @@ def gather_status_inputs(
                 sync_failures=c.sync_failures,
                 last_failure=None if c.last_failure is None else c.last_failure.value,
                 generation=c.generation,
+                interval_s=_interval_s(registry, providers.get(c.connection_id, "source")),
             )
             for c in snapshot.connections
         ),

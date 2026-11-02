@@ -19,6 +19,7 @@ from pa import app
 from pa.core.models import Commitment, ObligationKind, TriageExtraction
 from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import EpisodeRepository
+from tests.integration.d6_support import ProcessDied
 
 
 def rows(path: Path, query: str) -> list[tuple[object, ...]]:
@@ -253,12 +254,13 @@ def test_cli_restart_stops_an_attempt_without_persisted_output(
 
     def interrupted_save(self: EpisodeRepository, *args: Any, **kwargs: Any) -> None:
         if len(calls) == 2:
-            raise RuntimeError("synthetic crash before accounting")
+            # The process dying, not a bug: a BaseException passes the unexpected-error handler.
+            raise ProcessDied("synthetic crash before accounting")
         original_save(self, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(EpisodeRepository, "save", interrupted_save)
-        with pytest.raises(RuntimeError, match="synthetic crash"):
+        with pytest.raises(ProcessDied, match="synthetic crash"):
             app.main(args)
     assert len(calls) == 2
     counters = rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes")

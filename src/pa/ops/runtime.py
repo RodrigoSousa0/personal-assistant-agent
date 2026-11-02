@@ -47,6 +47,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import signal
 import sqlite3
 import sys
@@ -54,6 +55,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -88,6 +90,7 @@ from pa.core.models import (
     ConnectionState,
     DispatchOutcome,
     EpisodeBudget,
+    Job,
     JobState,
     PublishReceipt,
     RuntimeMode,
@@ -120,6 +123,7 @@ from pa.ops.deletion_manifest import (
     synchronise_on_open,
 )
 from pa.ops.doctor import Status, check_admission
+from pa.ops.install import owner_command
 from pa.ops.logging import log_activity
 from pa.ops.paths import DB_FILE_NAME, RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
 from pa.ops.prepare import (
@@ -144,8 +148,10 @@ __all__ = [
     "RUN_ACTIVE_MESSAGE",
     "AskDeps",
     "BlockingRunner",
+    "ChannelState",
     "InstanceBusy",
     "OwnerChannelPort",
+    "PollCountsPort",
     "PrepareDeps",
     "RuntimeHealth",
     "RuntimeParts",
@@ -167,6 +173,7 @@ _LOG = logging.getLogger(__name__)
 # Providers that are never a sync source. The Telegram connection is the control channel:
 # its messages are commands, so they must never be staged as source events.
 NON_SYNC_PROVIDERS = frozenset({"telegram"})
+_GOOGLE_PROVIDERS = frozenset({"gmail", CALENDAR_PROVIDER})
 
 
 def is_non_sync_provider(provider: str) -> bool:
@@ -189,9 +196,17 @@ RECONCILE_CAP_S = 3600.0
 INDEX_IDLE_S = 30.0  # the index pass when nothing was indexed or embedded the last time
 INDEX_BATCHES = 4  # chunking batches (up to MAX_INDEX_BATCH events each) in one pass
 INDEX_HEALTH = "index_missing_personal"
+UPDATES_HEALTH = "channel_updates"
 WEB_HEALTH = "web_sites"
 WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model lock on its own
 TRIAGE_LEASE = timedelta(minutes=3)
+TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachable
+CHANNEL_OPEN_RETRY_S = 60.0  # the owner channel not paired yet: look for a pairing this often
+CHANNEL_REOPEN_S = 300.0  # a rejected token: open the channel again this slowly (a fixed token
+# works without a restart; a wrong one costs one request every five minutes)
+SYNC_BATCH_KEEP = timedelta(days=30)  # finished sync batches older than this are pruned
+EXPIRED_REPLY_WINDOW = timedelta(days=1)  # a question older than this gets no late apology
+EXPIRED_REPLY_BATCH = 20  # expired questions answered with one message
 _WINDOW_HOLD = timedelta(milliseconds=WindowLimits().max_age_ms)  # a window is open at most this
 REMINDER_WORKER = "pa_run_reminders"
 EVENT_WORKER = "pa_run_events"
@@ -256,11 +271,29 @@ class TypingPort(Protocol):
 
 
 @runtime_checkable
+class PollCountsPort(Protocol):
+    """An owner channel that counts what its poller could not handle (`TelegramChannel`):
+    `errors` (updates that raised) and one entry per reason an update was dropped. Counts only,
+    never content; shown on the `channel_updates` health line."""
+
+    def poll_counts(self) -> Mapping[str, int]: ...
+
+
+@runtime_checkable
 class BlockedPort(Protocol):
     """An owner channel that knows the owner blocked the bot (`TelegramChannel`, D11.3a). Optional:
     its fixed sentence is shown on the `owner_channel` health line until the owner writes again."""
 
     def blocked_note(self) -> str | None: ...
+
+
+class ChannelState(StrEnum):
+    """Where the owner channel stands, for the line `john run` prints after it starts."""
+
+    OPEN = "open"
+    NOT_CONFIGURED = "not_configured"  # no factory, or no bot token stored
+    NOT_PAIRED = "not_paired"  # a token, but no paired owner chat yet
+    FAILED = "failed"  # the factory raised; the supervisor keeps trying
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,6 +341,9 @@ class RuntimeParts:
     guard: StorageGuard | None = None  # None: the production storage checks
     triage: Callable[[Store], TriageDeps] | None = None
     owner_channel: Callable[[Store], OwnerChannelPort | None] | None = None
+    # Is a bot token stored? Tells "not configured" from "not paired" when the factory returns
+    # None. None: the answer is not known and the state is "not paired".
+    telegram_configured: Callable[[], bool] | None = None
     effect_adapters: Mapping[CapabilityId, EffectAdapter] = field(default_factory=dict)
     # Why calendar changes are off right now (no consent, the account changed), or None; read each
     # outbox tick for the health lines. None: no calendar writer in this wiring.
@@ -577,12 +613,32 @@ def _backoff(failures: int) -> float:
     return min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** max(0, min(failures - 1, 20)))
 
 
-def _detail(exc: BaseException) -> str:
-    """What a failure shows: a category or a class name, never the message (it may carry
-    source or provider content)."""
+# A message may be shown only if it is plainly a short sentence of ordinary words: no URL, query
+# string, path, quote or newline, and no run of letters and digits long enough to be a token. The
+# clients' own messages are fixed text; this check is the backstop if one ever is not.
+_SAFE_MESSAGE = re.compile(r"[A-Za-z0-9 ().,;-]{1,160}")
+_TOKEN_LIKE = re.compile(r"[A-Za-z0-9_-]{24,}")
+
+
+def _safe_message(message: str) -> str | None:
+    if _SAFE_MESSAGE.fullmatch(message) is None or _TOKEN_LIKE.search(message):
+        return None
+    return message
+
+
+def _detail(exc: BaseException, *, message: bool = False) -> str:
+    """What a failure shows: a category or a class name. The fixed message of a Telegram client
+    failure is added (it names the request and the exception class, which makes a DNS, proxy or
+    firewall problem visible), and so is `message=True` for a caller that knows its errors carry
+    fixed text (the Google sync path); either way only if it passes `_safe_message`. Any other
+    message may carry source or provider content and is never shown."""
     if isinstance(exc, TelegramApiError) and exc.conflict:
         return "409 conflict: a webhook or another poller is using this bot"
     if isinstance(exc, PaError):
+        if message or isinstance(exc, TelegramApiError):
+            shown = _safe_message(exc.failure.message)
+            if shown is not None:
+                return f"{exc.category.value}: {shown}"
         return exc.category.value
     return type(exc).__name__
 
@@ -614,7 +670,9 @@ class Supervisor:
         *,
         owner: OwnerId,
         db_path: Path | None = None,
+        announce: Callable[[str], None] | None = None,
     ) -> None:
+        self._announce = announce
         self._settings = settings
         self._parts = parts
         self._clock = parts.clock
@@ -663,6 +721,12 @@ class Supervisor:
         # take turns. Public so any model step takes the same `Supervisor.model_lock`.
         self.model_lock = anyio.Lock()
         self._channel: OwnerChannelPort | None = None
+        self.channel_state = ChannelState.NOT_CONFIGURED
+        self._channel_failure: str | None = None  # the category of a failed open
+        self._channel_failing_logged = False  # `channel_failing` is logged once per streak
+        self._channel_tasks_started = False
+        self._poll_stopped = False  # the poller met a rejected token and waits to open again
+        self._owned_channels: list[OwnerChannelPort] = []
         self._sync_tasks: set[ConnectionId] = set()
         # Health and log labels: `provider:<ordinal>`, never the connection ID (for the Telegram
         # control connection that ID carries the bot ID).
@@ -771,17 +835,151 @@ class Supervisor:
             self._sites = self._parts.sites(store)
         if self._parts.web is not None:
             self._web = self._parts.web(store)
-        if self._parts.owner_channel is not None:
-            try:
-                self._channel = self._parts.owner_channel(store)
-            except Exception as exc:  # a paused pairing or a keyring fault must not stop pa run
-                _LOG.warning("the owner channel could not be opened (%s)", type(exc).__name__)
-                self.health.fail("owner_channel", _detail(exc))
-                self._channel = None
-            if self._channel is not None:
-                stack.callback(self._channel.close)
+        # Channels are closed with the store, whenever they were opened (a failed start is
+        # retried while the supervisor runs).
+        stack.callback(self._close_channels)
+        try:
+            opened = self._build_channel()
+        except Exception as exc:  # a paused pairing or a keyring fault must not stop pa run
+            self._channel_open_failed(exc)
+        else:
+            self._channel_opened(opened)
         self.health.set_state("running")
         log_activity("run", "started")
+
+    # --- the owner channel: open, retry, replace ----------------------------------------------
+
+    def _build_channel(self) -> OwnerChannelPort | None:
+        """Call the factory (blocking: it reads the keyring and the database). Raises what it
+        raises; None means no pairing."""
+        factory = self._parts.owner_channel
+        return None if factory is None else factory(self.store)
+
+    def _channel_opened(self, channel: OwnerChannelPort | None) -> None:
+        """Record the outcome of an open that did not raise: a channel, or the reason there is
+        none (no factory, no token, no pairing)."""
+        if channel is not None:
+            self._channel = channel
+            self._owned_channels.append(channel)
+            self.channel_state = ChannelState.OPEN
+            self._channel_failure = None
+            self._channel_failing_logged = False
+            self.health.clear("owner_channel")
+            return
+        if self._parts.owner_channel is None:
+            configured = False
+        else:
+            try:
+                check = self._parts.telegram_configured
+                configured = check is None or check()
+            except Exception:  # an unreadable keyring says nothing: assume a token is stored
+                configured = True
+        if configured:
+            self.channel_state = ChannelState.NOT_PAIRED
+            self.health.note("owner_channel", "not paired")
+        else:
+            self.channel_state = ChannelState.NOT_CONFIGURED
+            self.health.note("owner_channel", "not configured")
+
+    def _channel_open_failed(self, exc: Exception) -> None:
+        """The factory raised. The detail is shown like any failure's; the retry is the caller's
+        (`_start` leaves it to the open task, which `_forever` backs off)."""
+        _LOG.warning("the owner channel could not be opened (%s)", type(exc).__name__)
+        self.channel_state = ChannelState.FAILED
+        self._channel_failure = (
+            exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+        )
+        self.health.fail("owner_channel", _detail(exc))
+        self._log_channel_failing()
+
+    def _log_channel_failing(self) -> None:
+        if not self._channel_failing_logged:
+            self._channel_failing_logged = True
+            log_activity("run", "channel_failing")
+
+    def _close_channels(self) -> None:
+        channels, self._owned_channels = self._owned_channels, []
+        for channel in channels:
+            channel.close()
+
+    def _announcement(self) -> str | None:
+        """The one line `john run` prints after "started" when Telegram is not working, with the
+        command that fixes it; None when the channel is open."""
+        onboard = owner_command("onboard", "telegram")
+        match self.channel_state:
+            case ChannelState.OPEN:
+                return None
+            case ChannelState.NOT_CONFIGURED:
+                return (
+                    f"Telegram not configured: John AI answers only in the terminal. Fix: {onboard}"
+                )
+            case ChannelState.NOT_PAIRED:
+                return f"Telegram not paired: John AI answers only in the terminal. Fix: {onboard}"
+            case ChannelState.FAILED:
+                return (
+                    f"Telegram failed to open: {self._channel_failure}. John AI keeps trying. "
+                    f"Fix: {owner_command('telegram', 'status')}"
+                )
+
+    async def _open_channel_step(self) -> float | None:
+        """Open the owner channel again after a start that had none, and start the tasks that
+        need it. Ends (returns None) once it is open. A raised failure goes to `_forever`, which
+        shows it and backs off; no pairing yet is checked again every minute."""
+        if self._channel is not None:
+            return None
+        try:
+            opened = await self._parts.blocking(self._build_channel)
+        except Exception as exc:
+            self.channel_state = ChannelState.FAILED
+            self._channel_failure = (
+                exc.category.value if isinstance(exc, PaError) else type(exc).__name__
+            )
+            raise
+        self._channel_opened(opened)
+        if self._channel is None:
+            return CHANNEL_OPEN_RETRY_S
+        # Whatever waited for the channel says so no more.
+        self.health.clear("prepare")
+        self.health.clear("ask")
+        self._start_channel_tasks(_need(self._tg))
+        return None
+
+    def _start_channel_tasks(self, tg: TaskGroup) -> None:
+        if self._channel_tasks_started:
+            return
+        self._channel_tasks_started = True
+        tg.start_soon(self._forever, "outbox", self._outbox_step)
+        if self._prepare is not None:
+            tg.start_soon(self._forever, "prepare", self._prepare_step)
+        if self._ask is not None:
+            tg.start_soon(self._forever, "ask", self._ask_step)
+        tg.start_soon(self._forever, "owner_channel", self._poller_step)
+
+    async def _reopen_channel(self) -> bool:
+        """After a rejected token: read the keyring and build the channel again, so a token the
+        owner fixed works without a restart. The old channel is closed once the new one exists."""
+        try:
+            opened = await self._parts.blocking(self._build_channel)
+        except Exception as exc:
+            self.health.fail("owner_channel", "stopped: " + _detail(exc))
+            return False
+        if opened is None:
+            self.health.fail("owner_channel", "stopped: not paired")
+            return False
+        old = self._channel
+        self._channel = opened
+        if opened is not old:
+            self._owned_channels.append(opened)
+            if old is not None:
+                if old in self._owned_channels:
+                    self._owned_channels.remove(old)
+                old.close()
+        # The plain-language actions hold the old pairing's chat; build them again from the new.
+        self._nl = None
+        self._chat = None
+        self._prepared = False
+        self._poll_stopped = False
+        return True
 
     def _bind_research(self, store: Store) -> None:
         """Build the flight research over this process's store and cache. It holds no embedder:
@@ -829,24 +1027,24 @@ class Supervisor:
             if self._index is not None:
                 tg.start_soon(self._forever, "index", self._index_step)
             if self._channel is not None:
-                tg.start_soon(self._forever, "outbox", self._outbox_step)
+                self._start_channel_tasks(tg)
+            elif self._parts.owner_channel is not None:
+                # No channel yet (no pairing, or a start that failed): look again while serving.
+                tg.start_soon(self._forever, "owner_channel", self._open_channel_step)
                 if self._prepare is not None:
-                    tg.start_soon(self._forever, "prepare", self._prepare_step)
+                    self.health.note("prepare", "waiting for the owner channel")
                 if self._ask is not None:
-                    tg.start_soon(self._forever, "ask", self._ask_step)
-                tg.start_soon(self._forever, "owner_channel", self._poller_step)
-                tg.start_soon(self._forever, "prune", self._prune_step)
-            elif not self.health.failing("owner_channel"):
-                self.health.note("owner_channel", "not configured")
-            if self._prepare is not None and self._channel is None:
-                self.health.note("prepare", "waiting for the owner channel")
-            if self._ask is not None and self._channel is None:
-                self.health.note("ask", "waiting for the owner channel")
+                    self.health.note("ask", "waiting for the owner channel")
+            # Not tied to the channel: sync batches and observations grow with or without one.
+            tg.start_soon(self._forever, "prune", self._prune_step)
             if self._web is not None:
                 tg.start_soon(self._forever, "web", self._web_step)
             tg.start_soon(self._forever, "backup", self._backup_step)
             tg.start_soon(self._forever, "heartbeat", self._heartbeat_step)
             self.started.set()
+            line = self._announcement()
+            if line is not None and self._announce is not None:
+                self._announce(line)
             try:
                 await self._stop.wait()
             finally:
@@ -895,7 +1093,7 @@ class Supervisor:
                 failures += 1
                 _LOG.warning("%s failed (%s)", name, type(exc).__name__)
                 if name == "owner_channel" and failures == 1:
-                    log_activity("run", "channel_failing")
+                    self._log_channel_failing()
                 self.health.fail(name, _detail(exc))
                 delay = _backoff(failures)
             if delay is None:
@@ -1057,8 +1255,17 @@ class Supervisor:
                 )
                 return 0.0
             except PaError as exc:
+                # The Google clients' messages are fixed text ("gmail api answered HTTP 503");
+                # shown only for those providers and only if they pass the plain-sentence check.
                 self._note_failed_run(
-                    connection_id, fingerprint, task, now, retry, exc.category, name
+                    connection_id,
+                    fingerprint,
+                    task,
+                    now,
+                    retry,
+                    exc.category,
+                    name,
+                    detail=_detail(exc, message=provider in _GOOGLE_PROVIDERS),
                 )
                 return 0.0
             except Exception as exc:  # the runner types adapter failures; this is a store fault
@@ -1169,7 +1376,6 @@ class Supervisor:
         idle = float(self._settings.run_triage_idle_s)
         # A fresh event before the look, so events published after the look still wake the wait.
         wake = self._triage_wake = anyio.Event()
-        await self._owner_first()
         with self._work():
             now = self._clock.now()
             # Idempotent: also covers a crash between a publication and its job creation.
@@ -1181,20 +1387,41 @@ class Supervisor:
             if admitted:
                 self._window_hold_until = now + _WINDOW_HOLD
             windows.close_due_windows(ctx, now, WindowLimits())
-            # One job at a time: this call is the only triage caller and drains serially, and
-            # it takes the model lock so a preparation never runs beside it.
+        # One job per lock hold, and a look for the owner's waiting question before each: a
+        # backlog of hundreds of windows (a first mailbox read) would otherwise keep every
+        # question behind it, since the lock is first come, first served. This is the only
+        # triage caller, so the jobs still run one at a time.
+        done: list[Job] = []
+        unavailable = False
+        while not self._stopping:
+            await self._owner_first()
             async with self.model_lock:
-                done = await process_triage_jobs(
-                    ctx,
-                    store,
-                    deps.model,
-                    deps.linker,
-                    deps.owner_handles,
-                    self._clock,
-                    TRIAGE_WORKER,
-                    TRIAGE_LEASE,
-                )
-        self.health.ok("triage")
+                with self._work():
+                    taken = await process_triage_jobs(
+                        ctx,
+                        store,
+                        deps.model,
+                        deps.linker,
+                        deps.owner_handles,
+                        self._clock,
+                        TRIAGE_WORKER,
+                        TRIAGE_LEASE,
+                        limit=1,
+                    )
+            if not taken:
+                break
+            if taken[0].state is JobState.PENDING:
+                # The local model refused the connection: the job went back behind a backoff and
+                # the rest of the backlog would meet the same closed door.
+                unavailable = True
+                break
+            done.extend(taken)
+        if unavailable:
+            if not self.health.failing("triage"):
+                log_activity("run", "model_unavailable")
+            self.health.fail("triage", "model unavailable")
+        else:
+            self.health.ok("triage")
         for job in done:
             log_activity(
                 "job", "finished" if job.state is JobState.SUCCEEDED else "failed", ref=job.job_id
@@ -1204,10 +1431,12 @@ class Supervisor:
             self.health.clear("owner_alias")
         else:
             self.health.note("owner_alias", remark)
+        if done:
+            self._prepare_wake.set()  # a triaged window may have made or changed a task
+        if unavailable:
+            return TRIAGE_UNAVAILABLE_WAIT_S
         if created or admitted or done:
             self._triage_idle.busy()
-            if done:
-                self._prepare_wake.set()  # a triaged window may have made or changed a task
             return 0.0
         hold = self._window_hold_until is not None and self._clock.now() < self._window_hold_until
         await self._wait_for(wake, self._triage_idle.idle(idle, hold=hold))
@@ -1334,6 +1563,7 @@ class Supervisor:
             return ASK_IDLE_S  # like reminders and notices, held back during a recovery fence
         with self._work():
             await self._retry_undelivered(channel)
+            await self._answer_expired(deps, channel)
             pending = await self._parts.blocking(lambda: self._fresh_questions(deps, 1))
             if pending:
                 await self._answer(deps, channel, pending[0])
@@ -1342,6 +1572,36 @@ class Supervisor:
             return 0.0
         await self._wait_for_question(wake)
         return 0.0
+
+    async def _answer_expired(self, deps: AskDeps, channel: OwnerChannelPort) -> None:
+        """Questions too old to answer (the machine slept, or the model work ahead of them took
+        too long) used to vanish without a word. One fixed reply says so for all of them: no
+        model, and the reply is stored first, so a restart cannot send it twice. Only the last
+        day's questions are apologised for, and never the terminal's own (`CLI_CHAT_ID`)."""
+        now = self._clock.now()
+        blocking = self._parts.blocking
+        expired = await blocking(
+            lambda: deps.log.expired_unanswered(
+                self._ask_ctx,
+                before=now - deps.stale_after,
+                since=now - EXPIRED_REPLY_WINDOW,
+                limit=EXPIRED_REPLY_BATCH,
+                exclude_chats=(CLI_CHAT_ID,),
+            )
+        )
+        if not expired:
+            return
+        text = fixed("offline", detect_language(expired[-1].text))
+        sent = [
+            await blocking(
+                lambda turn=turn: deps.log.record_reply(
+                    self._ask_ctx, turn, text, plan={"outcome": "expired"}
+                )
+            )
+            for turn in expired
+        ]
+        if any(reply is not None for reply in sent):
+            await self._deliver(channel, expired[-1].provider_message_id or "", text)
 
     async def _answer(self, deps: AskDeps, channel: OwnerChannelPort, turn: Turn) -> None:
         blocking = self._parts.blocking
@@ -1578,18 +1838,27 @@ class Supervisor:
         """Chunk what sync published and give each chunk a vector (hybrid profile only).
 
         Bounded: at most `INDEX_BATCHES` chunking batches and one `embed_pending` call (itself
-        capped) per pass, then a pause unless there was work. Both run in a worker thread with no
-        transaction open across the embedder, which is a network call. Missing vectors are a
-        degraded state shown in the health lines, never a failure: search stays lexical until the
-        embedding model answers."""
+        capped) per pass, then a pause unless there was work. Chunking needs no model, so it runs
+        in a worker thread with no lock. Embedding is a GPU job like any other: it waits for a
+        waiting owner question (`_owner_first`), takes the model lock, and then runs in a worker
+        thread with no transaction open across the embedder, which is a network call. Missing
+        vectors are a degraded state shown in the health lines, never a failure: search stays
+        lexical until the embedding model answers."""
         index = _need(self._index)
         with self._work():
-            indexed, report = await self._parts.blocking(lambda: self._index_pass(index))
+            indexed = await self._parts.blocking(lambda: self._chunk_pass(index))
+        report: EmbedReport | None = None
+        dense = index.dense
+        if dense is not None:
+            await self._owner_first()
+            async with self.model_lock:
+                with self._work():
+                    report = await self._parts.blocking(lambda: dense.embed_pending(self._ctx))
         self._record_index_health(report)
         embedded = 0 if report is None else report.embedded
         return 0.0 if (indexed or embedded) else INDEX_IDLE_S
 
-    def _index_pass(self, index: ChunkIndex) -> tuple[int, EmbedReport | None]:
+    def _chunk_pass(self, index: ChunkIndex) -> int:
         indexed = 0
         for _ in range(INDEX_BATCHES):
             done = index.index_missing_personal(self._ctx)
@@ -1599,8 +1868,7 @@ class Supervisor:
         # The memory index is derived and best effort; the embedding of the messages just chunked
         # never waits on it (`_sync_memory` keeps its own failures to itself).
         self._sync_memory(index)
-        dense = index.dense
-        return indexed, None if dense is None else dense.embed_pending(self._ctx)
+        return indexed
 
     def _sync_memory(self, index: ChunkIndex) -> None:
         """Keep the `memory` corpus in step with the owner's facts, obligations and profile lines
@@ -1799,7 +2067,9 @@ class Supervisor:
 
     # --- owner channel ----------------------------------------------------------------------
 
-    async def _poller_step(self) -> float | None:
+    async def _poller_step(self) -> float:
+        if self._poll_stopped and not await self._reopen_channel():
+            return CHANNEL_REOPEN_S
         channel = _need(self._channel)
         timeout = self._settings.run_telegram_poll_timeout_s
         try:
@@ -1815,11 +2085,15 @@ class Supervisor:
                 self.wake_model_work()  # a command (/accept, an edit) may have changed a task
         except PaError as exc:  # a TelegramApiError, or the wrong-bot check in `prepare`
             if exc.category is ErrorCategory.PERMISSION_DENIED:
-                # A rejected token or the wrong bot never recovers by retrying; the rest of
-                # `pa run` goes on and the owner sees why the channel is silent.
+                # A rejected token or the wrong bot does not recover by polling again. The rest
+                # of `pa run` goes on and the owner sees why the channel is silent; every few
+                # minutes the channel is opened again from the keyring, so a token the owner
+                # fixed works without a restart.
                 self.health.fail("owner_channel", "stopped: " + _detail(exc))
-                log_activity("run", "channel_stopped")
-                return None
+                if not self._poll_stopped:
+                    log_activity("run", "channel_stopped")
+                self._poll_stopped = True
+                return CHANNEL_REOPEN_S
             if exc.category is ErrorCategory.RATE_LIMITED:
                 self.health.fail("owner_channel", _detail(exc))
                 retry_after = exc.retry_after if isinstance(exc, TelegramApiError) else None
@@ -1828,17 +2102,49 @@ class Supervisor:
         blocked = channel.blocked_note() if isinstance(channel, BlockedPort) else None
         if blocked is None:
             self.health.ok("owner_channel")
+            self._channel_failing_logged = False
         else:
             self.health.fail("owner_channel", blocked)  # the poll works; delivery does not
+        if isinstance(channel, PollCountsPort):
+            self._note_poll_counts(channel.poll_counts())
         return max(0.0, self._parts.poll_gap_s - (self._clock.monotonic() - started))
 
+    def _note_poll_counts(self, counts: Mapping[str, int]) -> None:
+        """What the poller could not handle, as counts: updates that raised and updates dropped
+        by reason. Silent drops (a voice message, another account) were visible nowhere."""
+        errors = counts.get("errors", 0)
+        dropped = {k: v for k, v in counts.items() if k != "errors" and v}
+        if not errors and not dropped:
+            self.health.clear(UPDATES_HEALTH)
+            return
+        reasons = ", ".join(f"{k} {v}" for k, v in sorted(dropped.items()))
+        self.health.note(
+            UPDATES_HEALTH,
+            f"{errors} could not be handled, {sum(dropped.values())} dropped"
+            + (f" ({reasons})" if reasons else "")
+            + " since start",
+        )
+
     async def _prune_step(self) -> float:
-        channel = _need(self._channel)
-        channel.prune_receipts(self._clock.now())
+        """The periodic clean-up. It runs whether or not an owner channel exists: the channel
+        only has receipts to prune, and the rest grows regardless. Source events and bodies are
+        not pruned here (their retention is its own decision, AD-31)."""
+        channel = self._channel
+        if channel is not None:
+            channel.prune_receipts(self._clock.now())
         with self._work():
             await self._parts.blocking(self._purge_observations)
+            await self._parts.blocking(self._prune_sync_batches)
         self.health.ok("prune")
         return self._settings.run_prune_interval_h * 3600.0
+
+    def _prune_sync_batches(self) -> None:
+        """Finished sync batches (a row per run, empty runs included) older than
+        `SYNC_BATCH_KEEP`, keeping the newest of each connection and query. A fault is raised,
+        so the failure shows in the health lines and the next try follows the loop's backoff."""
+        removed = self.store.sync.prune_batches(self._ctx, self._clock.now() - SYNC_BATCH_KEEP)
+        if removed:
+            _LOG.info("old sync batches pruned: %d", removed)
 
     def _purge_observations(self) -> None:
         """Delete expired observations with their vectors. Reads never return an expired row, so

@@ -495,19 +495,35 @@ What runs:
   Telegram control connection is never a sync source, so owner commands cannot become source
   events. Health lines name a source `provider:<ordinal>`, never its connection ID (the Telegram
   one carries the bot ID).
-- **Triage**, one job at a time, sleeping when none is due.
+- **Triage**, one job at a time, sleeping when none is due. It holds the model lock for one job and
+  looks for a waiting owner question before the next, so a long backlog (a first mailbox read)
+  never keeps a question waiting for the whole drain. A connection the local model refused (not
+  running yet, wrong port) never reached it: the call is given back, the job returns to pending
+  behind a backoff (1 minute, doubling to 16) and the drain stops; the `triage` line reads
+  `failing (model unavailable ...)`. A failure that reached the model (an HTTP status, a timeout, a
+  dropped answer) still ends the job, and nothing is asked twice for the same input.
 - **Reminders and notices** every 30 s through the Outbox; an `unknown` action is never sent again
   and is only reconciled from exactly one matching provider record, asked again with a doubling
   delay.
 - **Owner channel**: the Telegram poller in a worker thread (poll length `PA_RUN_TELEGRAM_POLL_TIMEOUT_S`,
-  5 s). Any failure restarts it with backoff; a 409 (another poller or a webhook) is shown; a
-  rejected token stops only the poller.
+  5 s). Any failure restarts it with backoff; a 409 (another poller or a webhook) is shown. A
+  start with no channel (no token, no pairing, a paused connection, a keyring fault) is retried
+  by the supervisor itself: the poller, outbox, ask and prepare tasks start when it opens, and
+  `john run` prints one line after `started` saying why Telegram is off and which `john` command
+  fixes it. A rejected token stops only the poller; the channel is opened again from the keyring
+  every five minutes, so a fixed token works without a restart. The `channel_updates` line counts
+  updates the poller could not handle and updates it dropped by reason (counts only).
 - **Backups** every `PA_RUN_BACKUP_INTERVAL_H` (24), keeping `PA_RUN_BACKUP_KEEP` (7), scheduled from
   the newest backup's timestamp so a restart does not repeat one. A failure is shown and retried
   an hour later; it never stops anything.
-- **Receipt prune** once per `PA_RUN_PRUNE_INTERVAL_H` (24).
+- **Prune** once per `PA_RUN_PRUNE_INTERVAL_H` (24), with or without an owner channel: owner
+  channel receipts, expired observations, and finished sync batches older than 30 days (the newest
+  per connection and query, and the last publication, stay). Source events and bodies are not
+  pruned here.
 
-Health is content-free (a category or an exception class name, never a message). The supervisor
+Health is content-free: a category or an exception class name, plus the fixed message of a
+Telegram client failure or a Google sync failure when it is a plain sentence (letters, digits and
+basic punctuation, no URL, query string or token-like run); any other message is never shown. The supervisor
 keeps it in `RuntimeHealth.status_lines()` and in `<database>.run-status.json` beside the
 database (state `running` or `stopped`, plus the lines). `/status` shows them (D3.14): see
 [`/status` runtime line](#onboarding-real-sources-and-status-health-d314-part-a).
@@ -2011,7 +2027,7 @@ The Telegram control channel (`src/pa/channel/telegram.py`) now survives what a 
 - **Flood wait.** A 429 `retry_after` starts a cooldown on the owner adapter (monotonic clock, capped at 300 s, 5 s when Telegram names none). `Outbox` asks the adapter (`SendHold.hold_reason`) before it claims an attempt, so while the wait lasts there is no attempt row, no state change and no HTTP call; the action is sent when the wait is over. `deliver_due_reminders` and `deliver_new_task_notices` return `held=True` without leasing or proposing anything. A 429 on `getUpdates` still sleeps in the poller. `unknown` is still never retried.
 - **Approval line.** The `/approve ...` command of an approval request is sent as one `code` entity (tap to copy), in UTF-16 units. Whether to mark anything is a decision of the code that rendered the request, not a guess on outgoing text: the entity is computed only for a notice whose template is `approval_request` (`prepared_notices.APPROVAL_TEMPLATE`, set by the preparation step and by nothing a model, a source or a reminder can influence), and then only over the code-authored last three lines (`Valid until ...`, `Approve:`, `Deny:` for the same action). A model answer, an `owner_reply` or a reminder that ends in the same lines (a title can) gets no entity, and neither does a line forged earlier in a preview. The plain-language reply that prepares a calendar move (`nl_actions.py`) is sent as an `owner_answer` and so gets no entity yet; giving it one needs the template to travel with `NlReply` (a change in `nl_actions.py`, `inbound.py` and the supervisor). There is no `parse_mode`; the client refuses any entity that is not one plain `code` span inside the text.
 - **Command menu.** `setMyCommands` is the sixth allowed Bot API method. It sends the fixed `OWNER_MENU` (13 commands, each described as John AI's; 14 since D11.3b added `/snooze`), scoped to the paired chat, once per channel object: `TelegramChannel.prepare` runs it after `getMe` and `deleteWebhook`, which `pa run` and `pa telegram run` do once per start. A failure is logged by category and ignored. The table lives in `telegram.py`; the contract tests fail when a menu command is not accepted by the router grammar, when an argument-less router command is missing, or when a menu command has no `john` verb. `/start` (Telegram's own) and `/forget` (destructive) are deliberately not listed. It is not sent by `pa onboard`/`john onboard` (`ops/onboard.py` is outside this slice); the first `pa run` sends it.
-- **Classification.** HTTP 404 with Telegram's own error body (JSON with `ok: false`) on a bot method is a rejected token like 401, and a confirmed 404 is terminal: the poller stops and `pa run` shows one `owner_channel: stopped: permission_denied` line until it is restarted. A 404 with any other body (empty, HTML, JSON without `ok: false`) came from something between this computer and Telegram (a proxy, a captive portal, a CDN): it is an outage (`source_unavailable`, nothing sent) and gets the normal backoff. HTTP 403 "bot was blocked by the user" marks the owner chat dead: nothing is attempted (the same hold as the flood wait) and `pa run` shows `John AI's bot is blocked in Telegram; unblock it there, then send any message` on the `owner_channel` health line until the owner writes again (or a send is confirmed). Another 403 is not treated as blocked. A failure of any kind inside one update is counted and logged by class name only; that update is still confirmed, so one poison update cannot stall the channel. The one exception is `sqlite3.OperationalError` (database locked or busy): it is raised before the offset is written, so Telegram hands the batch over again (what was already handled is refused by the seen-store, never answered twice); `pa run` restarts the poller with backoff and `pa telegram run` backs off and polls again. A new message from the owner ends the blocked-bot hold only when the router sees it for the first time (after the owner, forward, quote, edit and replay checks, before the reply is sent); a redelivered, forwarded or edited message, or one from a stranger, does not. Reconnect backoff gains up to 10 percent jitter and never loses time.
+- **Classification.** HTTP 404 with Telegram's own error body (JSON with `ok: false`) on a bot method is a rejected token like 401, and a confirmed 404 is terminal: the poller stops and `pa run` shows one `owner_channel: stopped: permission_denied` line until the five-minute reopening finds a working token (D3.20a; before that it needed a restart). A 404 with any other body (empty, HTML, JSON without `ok: false`) came from something between this computer and Telegram (a proxy, a captive portal, a CDN): it is an outage (`source_unavailable`, nothing sent) and gets the normal backoff. HTTP 403 "bot was blocked by the user" marks the owner chat dead: nothing is attempted (the same hold as the flood wait) and `pa run` shows `John AI's bot is blocked in Telegram; unblock it there, then send any message` on the `owner_channel` health line until the owner writes again (or a send is confirmed). Another 403 is not treated as blocked. A failure of any kind inside one update is counted and logged by class name only; that update is still confirmed, so one poison update cannot stall the channel. The one exception is `sqlite3.OperationalError` (database locked or busy): it is raised before the offset is written, so Telegram hands the batch over again (what was already handled is refused by the seen-store, never answered twice); `pa run` restarts the poller with backoff and `pa telegram run` backs off and polls again. A new message from the owner ends the blocked-bot hold only when the router sees it for the first time (after the owner, forward, quote, edit and replay checks, before the reply is sent); a redelivered, forwarded or edited message, or one from a stranger, does not. Reconnect backoff gains up to 10 percent jitter and never loses time.
 - **Content-free.** None of the new logs or health lines carries the token, a URL, a chat or account number or message text; they name a class or a category.
 - **Limits.** The dead-target flag and the cooldown live in memory: a restart forgets them and the first send probes again (a 403 marks it dead at once, a 429 costs one attempt). The blocked-bot line shows only while `pa run` is up; `pa telegram status` and `john status` do not read it. A 403 from `getUpdates` is not expected and is treated like any transient failure.
 
