@@ -699,6 +699,42 @@ async def test_an_invalid_event_page_is_typed_and_does_not_quote_event_text() ->
     assert EVENT_MARKER not in str(caught.value)
 
 
+async def test_one_unparseable_event_is_a_rejected_item_not_a_failed_page() -> None:
+    """D3.20b B4: a single event whose dates do not parse used to fail the whole page, so the
+    calendar stopped syncing on it for good. It carries an ID and an ETag, which is all a
+    quarantine row needs, and the page's other events are read."""
+    body = calendar_listing()
+    items = body["items"]
+    assert isinstance(items, list)
+    items.append(
+        {
+            "id": "broken1",
+            "etag": '"9001"',
+            "status": "confirmed",
+            "summary": SUMMARY_MARKER,
+            "start": {"dateTime": "next tuesday"},
+            "end": {"dateTime": "2026-12-24T22:00:00+01:00"},
+        }
+    )
+    api, _, _ = calendar_api(lambda r: httpx.Response(200, json=body))
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    assert [e.id for e in page.items] == [EVENT_MARKER, "cancelled1", "allday1"]
+    (rejected,) = page.rejected
+    assert (rejected.provider_id, rejected.revision) == ("broken1", '"9001"')
+    assert rejected.reason.value == "invalid_item"
+    assert SUMMARY_MARKER not in repr(page.rejected) and "tuesday" not in repr(page.rejected)
+
+
+async def test_a_provider_cannot_smuggle_a_rejected_list_through_the_page_json() -> None:
+    body = calendar_listing()
+    body["rejected"] = [
+        {"provider_id": "owner_command:x", "revision": "1", "reason": "invalid_item"}
+    ]
+    api, _, _ = calendar_api(lambda r: httpx.Response(200, json=body))
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    assert page.rejected == ()
+
+
 async def test_a_calendar_redirect_is_not_followed() -> None:
     api, _, recorder = calendar_api(
         lambda r: httpx.Response(307, headers={"Location": "https://evil.example.test/x"})

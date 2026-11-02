@@ -323,3 +323,34 @@ async def test_each_calendar_has_its_own_cursor(store: Store, runner: SyncRunner
     assert first.cursor.query_fingerprint != second.cursor.query_fingerprint
     assert (first.cursor.version, second.cursor.version) == (1, 1)  # neither advanced the other
     assert other.calls[0].sync_token is None  # a fresh calendar starts with a full listing
+
+
+# --- D3.20b B4: one poison event does not stop the calendar --------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "poison",
+    [{"status": "SECRET-STATUS"}, {"recurring_event_id": "series"}],
+    ids=["unknown status", "exception without original start"],
+)
+async def test_one_poison_event_is_quarantined_and_the_good_ones_publish(
+    store: Store, runner: SyncRunner, poison: dict[str, object]
+) -> None:
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("good1"))
+    api.put(event("bad", **poison))
+    api.put(event("good2"))
+    adapter = adapter_for(api)
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (2, 1)
+    assert sorted(e.provider_id for e in stored(store)) == ["good1", "good2"]
+    (row,) = store.sync.list_quarantine(CTX, CONN)
+    assert (row.provider_id, row.reason.value) == ("bad", "invalid_item")
+    assert "SECRET" not in row.model_dump_json()
+    cursor = store.sync.get_cursor(CTX, CONN, adapter.query_fingerprint())
+    assert cursor is not None and cursor.coverage is CursorCoverage.COMPLETE
+    state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
+    assert state is not None and (state.consecutive_failures, state.quarantined_count) == (0, 1)

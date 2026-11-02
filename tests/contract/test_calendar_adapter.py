@@ -183,12 +183,17 @@ async def test_a_tentative_event_keeps_its_status() -> None:
 
 
 @pytest.mark.anyio
-async def test_an_unknown_status_is_invalid_input() -> None:
-    api = FakeCalendarApi()
+async def test_an_unknown_status_is_rejected_and_the_events_around_it_are_staged() -> None:
+    """D3.20b B4: it used to raise, so one such event stopped the whole calendar."""
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("e0"))
     api.put(event("e1", status="weird"))
-    with pytest.raises(PaError) as err:
-        await adapter_for(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    api.put(event("e2"))
+    page = await fetch(api)
+    assert [s.event.provider_id for s in page.items] == ["e0", "e2"]
+    (rejected,) = page.rejected
+    assert (rejected.provider_id, rejected.reason.value) == ("e1", "invalid_item")
+    assert rejected.revision == api.get("e1").etag
 
 
 # --- recurring series and occurrence identity -------------------------------------------------
@@ -271,12 +276,13 @@ async def test_an_all_day_exception_is_keyed_by_its_original_date_as_written() -
 
 
 @pytest.mark.anyio
-async def test_an_exception_without_its_original_start_has_no_identity_and_is_invalid() -> None:
-    api = FakeCalendarApi()
+async def test_an_exception_without_its_original_start_has_no_identity_and_is_rejected() -> None:
+    api = FakeCalendarApi(page_size=10)
     api.put(event("x_1", recurring_event_id="x"))
-    with pytest.raises(PaError) as err:
-        await adapter_for(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    api.put(event("fine"))
+    page = await fetch(api)
+    assert [s.event.provider_id for s in page.items] == ["fine"]
+    assert [r.provider_id for r in page.rejected] == ["x_1"]
 
 
 def test_a_calendar_time_is_a_date_time_or_a_date_never_both_and_never_a_zoned_date() -> None:
@@ -614,13 +620,12 @@ def test_calendar_times_accept_strict_forms(payload: dict[str, str]) -> None:
 
 
 @pytest.mark.anyio
-async def test_an_unknown_status_message_does_not_echo_the_provider_value() -> None:
+async def test_a_rejected_unknown_status_does_not_echo_the_provider_value() -> None:
     api = FakeCalendarApi()
     api.put(event("e1", status="SECRET-STATUS-TEXT"))
-    with pytest.raises(PaError) as err:
-        await adapter_for(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert "SECRET" not in str(err.value)
+    page = await fetch(api)
+    assert len(page.rejected) == 1
+    assert "SECRET" not in repr(page)
 
 
 @pytest.mark.parametrize(
