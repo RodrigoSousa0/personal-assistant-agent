@@ -68,8 +68,49 @@ def test_owner_time_asks_when_the_owners_words_are_uncertain_and_never_guesses()
 def test_owner_time_is_spent_once_per_turn() -> None:
     deps = deps_for("add dentist Friday 3pm")
     assert owner_time(deps) is not None
-    assert deps.state.owner_time_spent
+    assert "start" in deps.state.owner_time_used
     assert owner_time(deps) is None
+
+
+def test_the_owners_time_is_spent_once_for_an_event_and_once_for_a_task_due() -> None:
+    """One single-time message may drive a calendar create and a task: the two are separate."""
+    deps = deps_for("Friday 3pm dentist, and a to-do to bring the forms by then")
+    assert owner_time(deps, "start") is not None
+    assert owner_time(deps, "start") is None
+    assert owner_time(deps, "due") == datetime(2026, 11, 6, 14, 0, tzinfo=UTC)
+    assert owner_time(deps, "due") is None
+
+
+# --- 1b. 24-hour times and lengths in the owner's message -------------------------------------
+
+
+@pytest.mark.parametrize("message", ["dentist Friday 10:00", "dentist Friday at 10:00"])
+def test_a_24_hour_time_in_the_owners_message_is_certain(message: str) -> None:
+    assert owner_time(deps_for(message)) == datetime(2026, 11, 6, 9, 0, tzinfo=UTC)
+
+
+def test_a_one_digit_colon_hour_with_no_marker_still_asks() -> None:
+    assert category_of(lambda: owner_time(deps_for("dentist Friday 3:00"))) is (
+        ErrorCategory.AMBIGUOUS
+    )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "add dentist Friday 3pm for 1 hour",
+        "dentist Friday 3pm for 90 minutes",
+        "dentista sexta às 15h por 2 horas",
+    ],
+)
+def test_a_length_in_the_message_is_not_a_second_time(message: str) -> None:
+    assert owner_time(deps_for(message)) == datetime(2026, 11, 6, 14, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("message", ["dentist Friday 3pm room 5", "dentist Friday 3pm 2 people"])
+def test_a_number_that_is_not_a_length_still_asks(message: str) -> None:
+    """The resolver cannot say what the number means, so the tool asks the owner."""
+    assert category_of(lambda: owner_time(deps_for(message))) is ErrorCategory.AMBIGUOUS
 
 
 # --- 2. parse_when with sent_at ---------------------------------------------------------------
@@ -77,6 +118,15 @@ def test_owner_time_is_spent_once_per_turn() -> None:
 
 def test_a_value_in_the_owners_words_is_resolved_from_the_message_time() -> None:
     assert parse_when("Friday 15:00", sent_at=MON_2_NOV) == datetime(2026, 11, 6, 14, 0, tzinfo=UTC)
+
+
+def test_a_24_hour_value_in_words_is_resolved_without_asking() -> None:
+    assert parse_when("Saturday 10:00", sent_at=MON_2_NOV) == datetime(
+        2026, 11, 7, 9, 0, tzinfo=UTC
+    )
+    assert category_of(lambda: parse_when("Saturday 3:00", sent_at=MON_2_NOV)) is (
+        ErrorCategory.AMBIGUOUS
+    )
 
 
 def test_iso_is_read_as_iso_even_with_sent_at() -> None:

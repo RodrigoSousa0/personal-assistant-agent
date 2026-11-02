@@ -49,6 +49,12 @@ MAX_RELATIVE_DAYS = 366
 ANCHOR_EARLIEST = datetime(1900, 1, 1, tzinfo=UTC)
 ANCHOR_LATEST = datetime(2200, 12, 31, 23, 59, 59, tzinfo=UTC)
 _DIGIT = re.compile(r"\d", re.ASCII)
+# A length ("for 90 minutes", "por 2 horas"), only looked for when a caller opts in with
+# `skip_duration`: its number is not a second time, so it must not leave the result unsure.
+_DURATION = re.compile(
+    r"(?<![\w:/.-])\d{1,3}(?:[.,]\d{1,2})?\s*(?:hours?|hrs?|minutes?|mins?|horas?|minutos?)(?!\w)",
+    re.ASCII,
+)
 
 
 class ResolvedPrecision(StrEnum):
@@ -478,12 +484,19 @@ def resolve_time(
     *,
     owner_zone: str = OWNER_TIMEZONE,
     lang: str | None = None,
+    assume_24h: bool = False,
+    skip_duration: bool = False,
 ) -> ResolvedTime:
     """Resolve `quote`, said in a message anchored at `anchor`, to an instant, day or window.
 
     `lang` ("en" or "pt") narrows the vocabulary; None accepts both. The sender's zone defines
     the calendar day and the wall time; an unknown zone falls back to `owner_zone` and the
     result is marked uncertain. Never raises for any text.
+
+    Two opt-ins serve the owner's own chat, where the writer is known and in Brussels; triage and
+    the evaluated path leave them off. `assume_24h` reads a colon time written with a two-digit
+    hour and no am/pm ("10:00") as 24-hour, so it is certain; "3:00" still asks. `skip_duration`
+    does not count the number of a length ("for 90 minutes") as an unparsed number.
     """
     check_zone(owner_zone)
     if lang is not None and lang not in _LANGS:
@@ -502,7 +515,7 @@ def resolve_time(
     if not _anchor_in_range(anchor):
         return _unresolved(Reason.ANCHOR_OUT_OF_RANGE, zone_key)
     try:
-        return _resolve(text, anchor, zone_key, lang)
+        return _resolve(text, anchor, zone_key, lang, assume_24h, skip_duration)
     except (OverflowError, ValueError):  # backstop: date arithmetic at an edge of the calendar
         return _unresolved(Reason.ANCHOR_OUT_OF_RANGE, zone_key)
 
@@ -528,7 +541,14 @@ def _anchor_in_range(anchor: TemporalAnchor) -> bool:
     return True  # an unknown anchor is refused later, as unknown
 
 
-def _resolve(text: str, anchor: TemporalAnchor, zone_key: str, lang: str | None) -> ResolvedTime:
+def _resolve(
+    text: str,
+    anchor: TemporalAnchor,
+    zone_key: str,
+    lang: str | None,
+    assume_24h: bool,
+    skip_duration: bool,
+) -> ResolvedTime:
     today = _anchor_day(anchor, zone_key)
     if today is None:
         return _unresolved(Reason.ANCHOR_UNKNOWN, zone_key)
@@ -551,13 +571,15 @@ def _resolve(text: str, anchor: TemporalAnchor, zone_key: str, lang: str | None)
         if grammar.before_after.search(rest):
             raise _Refused(Reason.BEFORE_AFTER_UNSUPPORTED)
         result = _assemble(
-            items, grammar, lang, today, zone_key, deadline, anchor.zone is None, parts
+            items, grammar, lang, today, zone_key, deadline, anchor.zone is None, parts, assume_24h
         )
     except _Refused as refusal:
         return _unresolved(refusal.reason, zone_key, parts=parts if items else ())
     span = result.span
     if span is None:  # unreachable: a resolved value has at least one part
         return _unresolved(Reason.NO_TEMPORAL_EXPRESSION, zone_key)
+    if skip_duration:
+        rest = _DURATION.sub(" ", rest)
     if _DIGIT.search(rest) and Reason.UNPARSED_NUMBER not in result.reasons:
         # A number the grammar did not consume ("Friday 20") may change the meaning.
         result = replace(result, reasons=(*result.reasons, Reason.UNPARSED_NUMBER))
@@ -581,6 +603,7 @@ def _assemble(
     deadline: bool,
     zone_assumed: bool,
     parts: tuple[Part, ...],
+    assume_24h: bool,
 ) -> ResolvedTime:
     span = _resolve_days(items, lang, today)
     reasons = list(span.reasons)
@@ -591,9 +614,9 @@ def _assemble(
     if clock:
         if span.is_window:
             raise _Refused(Reason.SPAN_WITH_TIME)
-        if len({_wall_time(c, lang)[0] for c in clock}) > 1:
+        if len({_wall_time(c, lang, assume_24h)[0] for c in clock}) > 1:
             raise _Refused(Reason.MULTIPLE_TIMES)
-        wall, time_reasons = _wall_time(clock[0], lang)
+        wall, time_reasons = _wall_time(clock[0], lang, assume_24h)
         instant, clock_reasons = _instant(span.start, wall, zone)
         return ResolvedTime(
             resolved=True,
@@ -797,7 +820,7 @@ def _span(item: _Item, today: date) -> _Span:
 # --- clock times and daylight saving --------------------------------------------------------------
 
 
-def _wall_time(item: _Item, lang: str | None) -> tuple[time, list[Reason]]:
+def _wall_time(item: _Item, lang: str | None, assume_24h: bool) -> tuple[time, list[Reason]]:
     hour, minute, second, ampm, style24, raw = item.data
     if raw == "midnight":
         return time(0, 0), [Reason.MIDNIGHT_AMBIGUOUS]
@@ -810,9 +833,16 @@ def _wall_time(item: _Item, lang: str | None) -> tuple[time, list[Reason]]:
         hour = hour % 12 + (12 if str(ampm).startswith("p") else 0)
     elif hour > 23:
         raise _Refused(Reason.INVALID_TIME)
-    elif 1 <= hour <= 12 and not (style24 or lang == "pt"):
+    elif 1 <= hour <= 12 and not (
+        style24 or lang == "pt" or (assume_24h and _two_digit_colon(item))
+    ):
         reasons.append(Reason.AM_PM_UNSPECIFIED)
     return time(hour, minute, second), reasons
+
+
+def _two_digit_colon(item: _Item) -> bool:
+    """A time written `HH:MM` with a two-digit hour: in Brussels that is the 24-hour clock."""
+    return item.kind == "t_colon" and len(str(item.data[5])) == 2
 
 
 def _instant(day: date, wall: time, zone: ZoneInfo) -> tuple[datetime, list[Reason]]:

@@ -140,6 +140,61 @@ async def test_a_failed_first_create_leaves_the_owners_time_for_the_retry(rig: C
     assert "Added: Dentist · 2026-11-06 15:00" in result.text
 
 
+async def test_a_24_hour_time_in_the_owners_message_creates_without_asking(rig: ChatRig) -> None:
+    script = Script([create("Dentist", "2026-11-13T15:00"), "ok"])
+    result = await rig.turn(script, "dentist Friday 10:00", sent_at=MON_2_NOV)
+    assert last_line(result.text).startswith("Added: Dentist · 2026-11-06 10:00")
+    assert "2026-11-06T09:00:00.000000Z" in str(rig.rows("SELECT payload_json FROM actions")[0][0])
+
+
+async def test_a_length_in_the_message_does_not_make_the_create_ask(rig: ChatRig) -> None:
+    script = Script([create("Dentist", "2026-11-13T15:00"), "ok"])
+    result = await rig.turn(script, "add dentist Friday 3pm for 1 hour", sent_at=MON_2_NOV)
+    assert last_line(result.text).startswith("Added: Dentist · 2026-11-06 15:00")
+
+
+async def test_a_model_end_keeps_its_length_when_the_owners_start_replaces_the_start(
+    rig: ChatRig,
+) -> None:
+    """The model wrote Friday-week-2 15:00 to 16:00; the owner said Friday: this Friday 15:00 to
+    16:00, not a 169-hour event."""
+    script = Script([create("Dentist", "2026-11-13T15:00", end="2026-11-13T16:00"), "ok"])
+    result = await rig.turn(script, "add dentist Friday 3pm", sent_at=MON_2_NOV)
+    assert last_line(result.text) == (
+        f"Added: Dentist · 2026-11-06 15:00{DASH}16:00 (Europe/Brussels)"
+    )
+
+
+async def test_a_model_end_with_an_unreadable_start_is_kept_if_it_fits_the_new_start(
+    rig: ChatRig,
+) -> None:
+    script = Script([create("Dentist", "sometime", end="2026-11-06T17:30"), "ok"])
+    result = await rig.turn(script, "add dentist Friday 3pm", sent_at=MON_2_NOV)
+    assert last_line(result.text).startswith(f"Added: Dentist · 2026-11-06 15:00{DASH}17:30")
+
+
+async def test_a_model_end_that_does_not_fit_the_owners_start_gives_the_default_length(
+    rig: ChatRig,
+) -> None:
+    script = Script([create("Dentist", "sometime", end="2026-11-13T16:00"), "ok"])
+    result = await rig.turn(script, "add dentist Friday 3pm", sent_at=MON_2_NOV)
+    assert last_line(result.text).startswith(f"Added: Dentist · 2026-11-06 15:00{DASH}16:00")
+
+
+async def test_one_single_time_message_can_date_an_event_and_a_task(rig: ChatRig) -> None:
+    script = Script(
+        [
+            create("Dentist", "2026-11-13T15:00"),
+            Call("task_create", {"title": "Bring the forms", "due": "then"}),
+            "ok",
+        ]
+    )
+    message = "Friday 3pm dentist, and add a to-do to bring the forms by then"
+    result = await rig.turn(script, message, sent_at=MON_2_NOV)
+    assert "Added: Dentist · 2026-11-06 15:00" in result.text
+    assert "Task added: Bring the forms · due 2026-11-06 15:00" in result.text
+
+
 # --- 2. calendar_move reads words ---------------------------------------------------------------
 
 
@@ -149,6 +204,13 @@ async def test_calendar_move_resolves_the_owners_words(rig: ChatRig) -> None:
     result = await rig.turn(script, "move the dentist to Saturday 10am", sent_at=MON_26_OCT)
     assert last_line(result.text).startswith("Moved: Dentist · 2026-10-31 10:00")
     assert rig.world.calendar.moves == 1
+
+
+async def test_calendar_move_takes_a_24_hour_time_without_asking(rig: ChatRig) -> None:
+    dentist(rig)
+    script = Script([move_dentist("Saturday 10:00"), "ok"])
+    result = await rig.turn(script, "move the dentist to Saturday 10:00", sent_at=MON_26_OCT)
+    assert last_line(result.text).startswith("Moved: Dentist · 2026-10-31 10:00")
 
 
 async def test_calendar_move_asks_when_the_words_are_unclear_or_have_no_time(rig: ChatRig) -> None:

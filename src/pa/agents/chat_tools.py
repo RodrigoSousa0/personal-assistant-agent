@@ -29,7 +29,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Protocol
@@ -251,7 +252,11 @@ def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
         at=sent_at,
         zone=OWNER_TIMEZONE,
     )
-    found = resolve_time(text.strip(), anchor, owner_zone=OWNER_TIMEZONE)
+    # The writer is the owner, in Brussels: "10:00" is the 24-hour clock, and "for 1 hour" is a
+    # length, not a second time (both opt-ins; triage leaves them off).
+    found = resolve_time(
+        text.strip(), anchor, owner_zone=OWNER_TIMEZONE, assume_24h=True, skip_duration=True
+    )
     if found.resolved and found.precision is ResolvedPrecision.INSTANT and found.start is not None:
         if not found.certain:
             raise PaError(
@@ -349,9 +354,10 @@ def owner_time(deps: ToolDeps, label: str = "start") -> datetime | None:
     the model's own date arithmetic there was the wrong-Friday bug again. The zone is always the
     owner's: the message is the owner's own, so there is no sender zone to consider here.
 
-    One time serves one write. Once a write has used it (`owner_time_spent`), later writes in the
-    turn use their own values; a message that names one time cannot date two events."""
-    if deps.state.owner_time_spent:
+    One time serves one write of its kind. Once an event (`start`) or a task (`due`) has used
+    it, later writes of that kind in the turn use their own values: a message that names one time
+    can date one event and one task, not two events."""
+    if label in deps.state.owner_time_used:
         return None
     try:
         found = _from_owner_words(deps.message, deps.state.sent_at, label)
@@ -360,8 +366,41 @@ def owner_time(deps: ToolDeps, label: str = "start") -> datetime | None:
             raise
         return None
     # Claimed before the write's first await, so two calls of one model reply cannot both use it.
-    deps.state.owner_time_spent = True
+    deps.state.owner_time_used.add(label)
     return found
+
+
+@contextmanager
+def owner_time_claim(deps: ToolDeps, label: str) -> Iterator[datetime | None]:
+    """`owner_time`, given back when the write fails: nothing was made, so the model's retry (after
+    a bad end, say) must not fall back to its own date arithmetic."""
+    claimed = owner_time(deps, label)
+    try:
+        yield claimed
+    except PaError:
+        if claimed is not None:
+            deps.state.owner_time_used.discard(label)
+        raise
+
+
+def end_for_owner_start(
+    deps: ToolDeps, start: str, end: str, owner_start: datetime
+) -> datetime | None:
+    """The end of an event whose start the owner's words replaced, or None for the default length.
+
+    The model's end belongs to the model's start, so it keeps its length: it moves by the same
+    distance. If the model's start cannot be read, the end stays as written when it makes a valid
+    event with the new start, and is dropped otherwise."""
+    last = parse_when(end, label="end")
+    try:
+        model_start = parse_when(start, label="start", sent_at=deps.state.sent_at)
+    except PaError:
+        try:
+            check_window(owner_start, last)
+        except PaError:
+            return None
+        return last
+    return last + (owner_start - model_start)
 
 
 def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
@@ -584,23 +623,20 @@ async def calendar_create(
 
     async def body() -> str:
         adapter, connection = calendar_ready(deps)
-        claimed = owner_time(deps)
-        try:
+        with owner_time_claim(deps, "start") as claimed:
             return await create_with(adapter, connection, claimed)
-        except PaError:
-            if claimed is not None:
-                # The write failed, so the owner's time is still unused: the model's retry (after
-                # a bad end, say) must not fall back to its own date arithmetic.
-                deps.state.owner_time_spent = False
-            raise
 
     async def create_with(
         adapter: CalendarPort, connection: ConnectionId, claimed: datetime | None
     ) -> str:
         first = claimed or parse_when(start, label="start", sent_at=deps.state.sent_at)
+        last: datetime | None = None
         if end:
-            last = parse_when(end, label="end")
-        else:
+            if claimed is not None:
+                last = end_for_owner_start(deps, start, end, claimed)
+            else:
+                last = parse_when(end, label="end")
+        if last is None:
             length = minutes or DEFAULT_DURATION_MINUTES
             if type(length) is not int or not 5 <= length <= 720:
                 raise PaError(ErrorCategory.INVALID_INPUT, "minutes is 5 to 720")
@@ -867,8 +903,17 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
 
     async def body() -> str:
         edits_required(deps)
-        owner_due = owner_time(deps, "due") if due and not _is_iso(due) else None
-        window = _due_at(owner_due) if owner_due is not None else _task_due(due, deps.state.sent_at)
+        if due and not _is_iso(due):
+            with owner_time_claim(deps, "due") as owner_due:
+                window = (
+                    _due_at(owner_due)
+                    if owner_due is not None
+                    else _task_due(due, deps.state.sent_at)
+                )
+                return await create(window)
+        return await create(_task_due(due, deps.state.sent_at))
+
+    async def create(window: TimeWindow) -> str:
         clean = " ".join(title.split())
         if not clean or len(clean) > 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
