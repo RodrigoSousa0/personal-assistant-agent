@@ -208,6 +208,14 @@ async def test_a_malformed_answer_is_typed_and_sent_once(content: bytes) -> None
     assert caught.value.reason is TavilyFailure.MALFORMED and len(wire.requests) == 1
 
 
+async def test_a_deeply_nested_body_under_the_cap_is_malformed_not_a_crash() -> None:
+    nested = b"[" * 100_000 + b"]" * 100_000  # 200 KB, under the 256 KiB cap
+    wire = Wire(lambda request: reply(200, nested))
+    with pytest.raises(TavilyError) as caught:
+        await wire.client().search(QUERY)
+    assert caught.value.reason is TavilyFailure.MALFORMED and len(wire.requests) == 1
+
+
 async def test_a_hit_without_a_text_url_is_malformed() -> None:
     bad = {"results": [{"title": "T", "url": None, "content": "C"}]}
     with pytest.raises(TavilyError) as caught:

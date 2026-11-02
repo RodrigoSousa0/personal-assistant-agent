@@ -21,7 +21,7 @@ number, a title, a host and a snippet, and `web_read` takes the number. The tabl
 
 **Limits.** Per owner 5 searches an hour and 20 a day (settings), counted when the call is made so
 that a failing call still costs one; per turn 2 searches and 2 reads. The owner counters live in
-this object, so they start again when the process restarts.
+this object: they are soft limits that start again when the process (`john run`) restarts.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -51,6 +51,7 @@ SKILL_NAME = "web-search"
 MAX_QUERY_CHARS = 200
 MAX_RAW_QUERY_CHARS = 1000  # cut before the patterns run, so a huge query costs no CPU
 MIN_PHONE_DIGITS = 7
+OVERLAP_CHARS = 20  # a run this long, copied from private text, keeps the query home
 TITLE_CHARS = 120
 SNIPPET_CHARS = 240
 PAGE_CHARS = 2000
@@ -116,6 +117,9 @@ def scrub_query(text: str) -> str:
     """The query as it may leave this computer: control characters gone, e-mail addresses, IBANs
     and phone-or-card digit runs removed, spaces collapsed, at most 200 characters.
 
+    The integration owner approved this shape-only regex on 2 Nov 2026 as a data-loss guard on
+    identifiers, not as a routing rule.
+
     `invalid_input` when nothing is left. A date such as 2026-10-30 is kept: it is a date shape,
     not a number that identifies a person."""
     cleaned = "".join(
@@ -131,6 +135,30 @@ def scrub_query(text: str) -> str:
             "the query is empty once personal data is removed; write it with general words",
         )
     return cleaned
+
+
+def _norm(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def check_overlap(query: str, private_texts: Iterable[str], owner_text: str) -> None:
+    """`permission_denied` when the query holds a run of `OVERLAP_CHARS` or more characters that
+    appears in this turn's context pack or tool results (`private_texts`) and not in the owner's
+    own message. A character-run match after NFKC, casefolding and whitespace collapsing: it reads
+    no wording. It stops a model from copying a calendar title, a note or a message into a query
+    that leaves the computer; the owner's own words may go."""
+    q = _norm(query)
+    if len(q) < OVERLAP_CHARS:
+        return
+    own = _norm(owner_text)
+    corpus = "\n".join(_norm(t) for t in private_texts)
+    for i in range(len(q) - OVERLAP_CHARS + 1):
+        run = q[i : i + OVERLAP_CHARS]
+        if run in corpus and run not in own:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "the query repeats text from the owner's own data; write it in general words",
+            )
 
 
 # --- the hits -----------------------------------------------------------------------------------
@@ -314,6 +342,7 @@ def build_web_search(
 __all__ = [
     "KEY_NAME",
     "MAX_QUERY_CHARS",
+    "OVERLAP_CHARS",
     "PER_TURN_READS",
     "PER_TURN_SEARCHES",
     "SKILL_NAME",
@@ -323,6 +352,7 @@ __all__ = [
     "WebSearch",
     "WebSearchState",
     "build_web_search",
+    "check_overlap",
     "clean_text",
     "numbered_hits",
     "read_key",

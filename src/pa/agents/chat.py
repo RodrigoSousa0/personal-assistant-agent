@@ -340,6 +340,7 @@ class ChatAgent:
                 language=language,
             )
         )
+        state.see(pack.text)
         prompt = (
             f"{pack.text}\n\n"
             f"Message from the owner (sent {local_text(sent_at)} {OWNER_TIMEZONE}):\n"

@@ -211,7 +211,7 @@ class TavilyClient:
                 raise TavilyError(TavilyFailure.OVERSIZE)
         try:
             decoded = json.loads(bytes(body))
-        except ValueError:  # includes bad UTF-8 and bad JSON
+        except (ValueError, RecursionError):  # bad UTF-8 or JSON, or nesting past the stack
             raise TavilyError(TavilyFailure.MALFORMED) from None
         return _hits(decoded)
 

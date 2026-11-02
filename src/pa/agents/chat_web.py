@@ -44,7 +44,14 @@ from pa.agents.chat_tools import (
 from pa.agents.shipped_skills import ShippedSkill
 from pa.core.results import ErrorCategory, PaError
 from pa.ops.setup_steps import fix_copy
-from pa.web.search import SKILL_NAME, WebHit, WebSearch, WebSearchState, scrub_query
+from pa.web.search import (
+    SKILL_NAME,
+    WebHit,
+    WebSearch,
+    WebSearchState,
+    check_overlap,
+    scrub_query,
+)
 
 SKILL = SKILL_NAME
 SEARCH_COUNTER = "web_search"
@@ -97,7 +104,14 @@ async def web_search(ctx: RunContext[ToolDeps], query: str) -> str:
                 ErrorCategory.BUDGET_EXHAUSTED,
                 f"{web.limits.per_turn_searches} web searches already made this turn",
             )
+        if state.tainted_beyond_web:
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED,
+                "this turn read other people's text; a web search would send it out. "
+                "Ask the owner to ask again in a new message",
+            )
         clean = scrub_query(query)
+        check_overlap(clean, state.seen_text, deps.message)
         web.reserve()  # the owner's hourly and daily caps; counted even if the call then fails
         state.next_seq(SEARCH_COUNTER)
         state.add_effect(f"Searched: {clean}")  # what left the machine, shown from code
@@ -105,7 +119,7 @@ async def web_search(ctx: RunContext[ToolDeps], query: str) -> str:
         state.web_hits = hits
         if not hits:
             return "no results; say so, and do not guess an answer"
-        state.taint("web search results are other people's text")
+        state.taint("web search results are other people's text", web_search=True)
         return data_block(deps, "web search", clip_lines(_hit_lines(hits)))
 
     return await guarded(ctx, "web_search", {"q": query}, body)
@@ -132,7 +146,7 @@ async def web_read(ctx: RunContext[ToolDeps], n: int) -> str:
             )
         state.next_seq(READ_COUNTER)
         page = await web.read(hit)
-        state.taint("a web page is other people's text")
+        state.taint("a web page is other people's text", web_search=True)
         state.add_effect(f"Read: {page.host}")
         title = strip_special(page.title or "")
         lines = [f"Page of hit {hit.number} ({page.host}){' - ' + title if title else ''}:"]

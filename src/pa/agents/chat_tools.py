@@ -311,6 +311,10 @@ def args_hash(args: dict[str, object]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+# The two web tools: their results are public web text, not the owner's data.
+WEB_TEXT_TOOLS = frozenset({"web_search", "web_read"})
+
+
 async def guarded(
     ctx: RunContext[ToolDeps],
     tool: str,
@@ -329,6 +333,8 @@ async def guarded(
         return "error: blocked - not again this turn; tell the owner what happened and ask"
     try:
         result = await body()
+        if tool not in WEB_TEXT_TOOLS:  # public web text is not private data
+            state.see(result)
     except PaError as exc:
         category = exc.category.value
         state.trace(tool, category)

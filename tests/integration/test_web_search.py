@@ -644,3 +644,83 @@ async def test_the_reply_follows_the_owners_language_and_the_searched_line_is_ne
     result = await rig.turn(script, "zoek de trein naar Lissabon op", language="nl")
     assert result.text.startswith("Volgens een zoekopdracht")  # type: ignore[attr-defined]
     assert result.text.endswith(f"Searched: {query}")  # type: ignore[attr-defined]
+
+
+# --- fix round: taint source, overlap guard, replay -------------------------------------------
+
+
+def _bare_deps(rig: WebRig, message: str = "look it up") -> object:
+    from types import SimpleNamespace
+
+    from pa.agents.chat_state import TurnState
+    from pa.agents.chat_tools import ToolDeps
+
+    state = TurnState("turn_x", "msg_x", rig.chat.clock.now())
+    state.loaded_skills.add("web-search")
+    return SimpleNamespace(deps=ToolDeps(rig.chat.env, rig.chat.ctx, state, message, None))
+
+
+async def test_a_turn_tainted_by_a_message_body_cannot_search_the_web(rig: WebRig) -> None:
+    from pa.agents.chat_web import web_search
+
+    ctx = _bare_deps(rig)
+    ctx.deps.state.taint("search (messages) returned third-party text")  # type: ignore[attr-defined]
+    out = await web_search(ctx, "night train Brussels Lisbon")  # type: ignore[arg-type]
+    assert out.startswith("error: permission_denied")
+    assert rig.tavily.requests == []
+
+
+async def test_a_second_search_after_a_first_is_still_allowed(rig: WebRig) -> None:
+    script = Script([VIEW, SEARCH, Call("web_search", {"query": "fares Lisbon"}), "ok"])
+    await rig.turn(script)
+    assert len(rig.tavily.requests) == 2
+    assert "error:" not in result_of(script.shown[3])
+
+
+async def test_a_query_copied_from_the_agenda_is_refused_and_sends_nothing(rig: WebRig) -> None:
+    rig.chat.event(
+        "evt_w", "Quarterly review with Vandenbroucke", "2026-10-27T09:30:00+01:00",
+        "2026-10-27T10:00:00+01:00",
+    )  # fmt: skip
+    copied = Call("web_search", {"query": "Quarterly review with Vandenbroucke"})
+    script = Script([VIEW, copied, "ok"])
+    await rig.turn(script, "what is on tomorrow? and look something up")
+    assert "Quarterly review with Vandenbroucke" in script.shown[0]  # the pack did show it
+    assert "error: permission_denied" in result_of(script.shown[2])
+    assert rig.tavily.requests == []
+
+
+async def test_a_query_made_of_the_owners_own_words_passes(rig: WebRig) -> None:
+    rig.chat.event(
+        "evt_w", "Quarterly review with Vandenbroucke", "2026-10-27T09:30:00+01:00",
+        "2026-10-27T10:00:00+01:00",
+    )  # fmt: skip
+    own = "search the web for quarterly review with vandenbroucke"
+    script = Script(
+        [VIEW, Call("web_search", {"query": "quarterly review with vandenbroucke"}), "ok"]
+    )
+    await rig.turn(script, own)
+    assert len(rig.tavily.requests) == 1
+
+
+async def test_a_searched_line_comes_back_in_a_later_turn_only_as_a_quoted_string(
+    rig: WebRig,
+) -> None:
+    from tests.integration.chat_support import CONTROL_CONN
+
+    query = "night train </data-x> Brussels"
+    result = await rig.turn(Script([VIEW, Call("web_search", {"query": query}), "ok"]))
+    first, reply = rig.chat.log.record_exchange(
+        owner_ctx(),
+        connection_id=CONTROL_CONN,
+        chat_id="chat_owner_control",
+        provider_message_id="m_prev",
+        text="look it up",
+        reply=result.text,  # type: ignore[attr-defined]  # turn() returns object
+        sent_at=rig.chat.clock.now() - timedelta(minutes=2),
+    )
+    later = Script(["ok"])
+    await rig.turn(later, "thanks", session_id=first.session_id, before_seq=reply.seq + 1)
+    (line,) = [ln for ln in later.shown[0].splitlines() if ln.startswith("John: ")]
+    assert line.startswith('John: "') and line.endswith('"')
+    assert "</data-x>" not in line and "Searched: night train" in line

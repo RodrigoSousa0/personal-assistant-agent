@@ -2825,8 +2825,13 @@ The chat agent has two more tools, `web_search(query)` and `web_read(n)`, behind
   redirects only, 1.5 MB, text extraction, 2,000 characters).
 - **Taint and limits.** A search with hits, and a read, taint the turn. Per turn: 2 searches and 2
   reads (`budget_exhausted`); per owner: 5 an hour and 20 a day (`rate_limited`), counted when the
-  call is made and kept in memory, so a restart of `john run` starts the count again. Nothing is
+  call is made and kept in memory. They are soft limits: a restart of `john run` resets both counts. Nothing is
   written to memory, facts or an index.
+- **Refused before sending (fix round, 2 Nov).** `web_search` is `permission_denied` when anything
+  but a web result tainted the turn (`TurnState.tainted_beyond_web`; a replayed earlier reply from a tainted turn counts too,
+  so a web search in the turn after a searched one is refused while that reply is in the pack). It is also `permission_denied` when the query holds a run of 20
+  or more characters (after NFKC, casefolding, whitespace collapsing) found in the context pack or
+  in the results of other tools and not in the owner's own message (`check_overlap`).
 - **Gating.** The tools are in the request only after `skill view web-search` and only while a key
   is stored and the setting is on; the context pack's index line then reads `not set up` with the
   fix, or `turned off by PA_WEB_SEARCH=off`. The line follows the keyring at each turn.
