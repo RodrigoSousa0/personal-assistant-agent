@@ -100,6 +100,7 @@ It runs these sections in order:
 | `telegram` | The bot token, the webhook, pairing, the connection and one setup message (below). |
 | `model` | Optional, in the advanced flow (or by name, `john onboard model`): checks that the local Ollama answers and has the model. If Ollama is not running it says so in one line and waits for you to start it (Enter retries, `skip` carries on). Telegram does not depend on it: a skipped model is listed as to do. |
 | `google` | Optional, in the advanced flow: asks for the path of the desktop OAuth client file you downloaded (section 5.1), stores it in the keyring, opens the Google consent in your browser and connects Gmail and Google Calendar. Each step is skipped when its result already exists, so a stopped run resumes. Not available in demo mode. |
+| `web` | Optional, by name only (`john onboard web`; a full run leaves it out): asks for your Tavily API key at a hidden prompt and stores it in the Credential Manager (section 7.4). The key is not checked until the first search. |
 | `autostart` | Optional, in the advanced flow, on Windows only (or by name, `john onboard autostart`): offers to start John AI when you sign in, with No as the default. A yes creates the same task as `john service install` (section 7.2). Quickstart never asks. |
 | `next` | A summary: the mode, the real paths of the settings file, the data folder and the database, a checklist, how to start (`john run`), which bot to message, and one command per section to change it later. |
 
@@ -664,6 +665,34 @@ john workflow seed flights --approve    # the same, and your yes to exactly that
   only a connected calendar that is fully synced lets John AI call the rest free.
 - Discovery of new workflows is off: John AI replays a workflow you approved, or says there is none.
 
+### 7.4 Web search when you ask (optional; one outbound host)
+
+John AI can look something up on the open web when you ask in the chat, and answer from the result
+with the site named (`[2] example.org`). **It is off until you store a Tavily API key**, and it never
+searches on its own account of a message someone else sent.
+
+```
+john onboard web      # asks for your Tavily key at a hidden prompt; stored in the Credential Manager
+john status           # the "Web search" line says on, off or not set up
+```
+
+- **One outbound host: `api.tavily.com`.** A search sends exactly two things there: the search
+  words and your key (as the `Authorization` header). Before sending, John AI removes e-mail
+  addresses, IBANs and phone or card number runs from the words, cuts them at 200 characters, and
+  shows you the result in the reply as `Searched: <words>`. It asks Tavily for no written answer
+  (`include_answer` is false) and sends no other data: no message, name, calendar or file. Tavily
+  has its own terms and keeps its own logs; the free plan is limited by Tavily.
+- **Reading a page.** For one result John AI may fetch the page itself, through the same public-address
+  and `robots.txt` rules as a trusted site (section 7). That request goes to the result's own site,
+  not to Tavily, and only when a snippet is not enough; it can never be an address you or the page
+  typed.
+- **Limits.** 2 searches and 2 page reads in one turn; 5 searches an hour and 20 a day
+  (`PA_WEB_SEARCH_PER_HOUR`, `PA_WEB_SEARCH_PER_DAY`), counted since `john run` started. A hit's
+  text is treated as other people's text: after a search John AI cannot save a note or change a
+  task in that turn, and a calendar change asks for a tap. Results are not stored.
+- **Off switch.** `PA_WEB_SEARCH=off` turns it off even with a key stored. Removing the key
+  (`Windows Credential Manager`, entry `tavily_api_key` of `personal-assistant-agent`) does the same.
+
 ## 8. What works today, and what does not yet
 
 - Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to
@@ -742,7 +771,8 @@ Data folder `%LOCALAPPDATA%\personal-assistant-agent` (outside the repository):
 
 Windows Credential Manager, service `personal-assistant-agent`: `google_client_id`,
 `google_client_secret`, `google_refresh_token`, `google_granted_scopes`, `telegram_bot_token`,
-`telegram_owner_binding`, `whatsapp_id_hash_key`, `deletion_manifest_key`.
+`telegram_owner_binding`, `whatsapp_id_hash_key`, `deletion_manifest_key`, and, if you set up web
+search (section 7.4), `tavily_api_key`.
 
 The local model runs on this machine through Ollama on `127.0.0.1`. No hosted model is used.
 

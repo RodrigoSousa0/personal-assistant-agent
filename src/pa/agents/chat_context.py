@@ -330,7 +330,7 @@ class ChatContextReader:
         retriever: Retriever | None = None,
         john_md: Callable[[], str | None] | None = None,
         skills: SkillRegistry | None = None,
-        shipped_skills: Sequence[ShippedSkill] = (),
+        shipped_skills: Sequence[ShippedSkill] | Callable[[], Sequence[ShippedSkill]] = (),
         count_tokens: Callable[[str], int] = estimate_tokens,
         budget: int = PACK_BUDGET,
     ) -> None:
@@ -343,7 +343,9 @@ class ChatContextReader:
         self._retriever = retriever
         self._john_md = john_md
         self._skills = skills
-        self._shipped = tuple(shipped_skills)
+        # A function, so an index line can follow the state of a feature (the `web-search` line
+        # says `not set up` until a key is stored) without restarting the process.
+        self._shipped = shipped_skills if callable(shipped_skills) else tuple(shipped_skills)
         self._count = count_tokens
         self._budget = budget
         self._agenda = AgendaReader(store.db)
@@ -825,7 +827,8 @@ class ChatContextReader:
         the `skill` tool (action view), and a shipped one adds its tools for the rest of the turn.
         A chat skill written in a tainted turn taints the turn that lists it."""
         draft = _Draft("skills")
-        shipped = [f"- {skill.index_line}" for skill in self._shipped]
+        listed = self._shipped() if callable(self._shipped) else self._shipped
+        shipped = [f"- {skill.index_line}" for skill in listed]
         written: list[str] = []
         tainted = False
         if self._skills is not None:

@@ -26,9 +26,13 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from pa.channel.confirmations import ConfirmationRequest
 from pa.core.results import ErrorCategory, PaError
+
+if TYPE_CHECKING:
+    from pa.web.search import WebHit
 
 MAX_CITED = 32  # `ConversationLog` caps a reply's reference list
 CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference"})
@@ -81,6 +85,9 @@ class TurnState:
     # certain time (`chat_tools.owner_time`) this turn. A message that names one time can date one
     # event and one task, not two events.
     owner_time_used: set[str] = field(default_factory=set)
+    # The numbered hits of this turn's latest web search (D5.8). The table, with each hit's
+    # address, is the code's: `web_read(n)` looks a number up here and nothing else.
+    web_hits: tuple[WebHit, ...] = ()
 
     # --- taint -----------------------------------------------------------------------------
 

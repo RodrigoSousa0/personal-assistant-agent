@@ -35,6 +35,7 @@ from pa.memory.conversation import Turn
 from pa.memory.notes import OwnerNotes
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SitesService
+from pa.web.search import WebSearch
 
 
 class Blocking(Protocol):
@@ -81,6 +82,7 @@ class ChatParts:
     calendar_problem: Callable[[], str | None] | None = None
     calendar_id: str = "primary"
     edits_enabled: bool = True
+    web: WebSearch | None = None
 
     def agent(
         self,
@@ -115,6 +117,7 @@ class ChatParts:
             calendar_id=self.calendar_id,
             sites=sites,
             edits_enabled=self.edits_enabled,
+            web=self.web,
         )
         return ChatAgent(model, clock, env)
 

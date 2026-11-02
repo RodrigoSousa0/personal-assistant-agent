@@ -2794,3 +2794,55 @@ finds the owner's one active calendar connection each time a preparation finishe
 connected after start-up is used from then on; with none, or with two, nothing is proposed. The
 move waits for the owner as above. Set it to `false` to keep preparing tasks without ever
 proposing a calendar change by itself. Fixture mode never proposes one.
+
+## Web search when the owner asks (D5.8; AD-30 6)
+
+The chat agent has two more tools, `web_search(query)` and `web_read(n)`, behind the shipped
+`web-search` skill (`src/pa/agents/templates/skills/web-search/SKILL.md`). Code: the client
+`pa.connectors.tavily`, the query guard, hit table and service `pa.web.search`, the tools
+`pa.agents.chat_web`. Setup: `john onboard web` (hidden prompt, keyring entry `tavily_api_key`);
+`john status` shows the "Web search" line; `PA_WEB_SEARCH=off`, `PA_WEB_SEARCH_PER_HOUR` (5) and
+`PA_WEB_SEARCH_PER_DAY` (20) are the settings.
+
+- **One host, no retries.** `https://api.tavily.com/search`, a constant of the client. `POST`,
+  bearer key, `search_depth=basic`, `max_results=5`, `include_answer=false`. Timeout 10 s, answer
+  capped at 256 KiB, no redirect, no proxy from the environment, no retry anywhere. Each failure
+  has its own reason (`TavilyFailure`): 401/403 unauthorized, 429/432/433 `rate_limited`, 5xx
+  server, 400 and other statuses rejected, timeout, network, content coding, oversize, malformed.
+  All but the rate limit and the rejected request are `source_unavailable`; messages are fixed text
+  with no key, query or body. Request and response shape checked against the Tavily REST reference
+  through context7 on 2 Nov 2026 (the reference carries no version number).
+- **The query guard** (`scrub_query`) strips e-mail addresses, IBANs and digit runs of seven or
+  more (phone and card numbers; a date such as 2026-10-30 stays), cuts at 200 characters and
+  refuses a query with nothing left (`invalid_input`). It is a data-loss guard on shapes, not
+  language routing: it is the one regular-expression module of the path and is allowlisted as such
+  in `tests/policy/test_web_search_boundaries.py`. It cannot find a name or an address; the skill
+  text tells the model to leave them out and the reply carries `Searched: <query>`.
+- **No URL reaches the model.** Hits are numbered 1 to 5 with title, host and a 240-character
+  snippet inside the turn's data fence; their addresses stay in `TurnState.web_hits`. `web_read(n)`
+  accepts a number of this turn's table only (`invalid_input` otherwise), reads robots.txt and the
+  page through the D5.7 crawler limited to one page (public addresses, address pinning, in-host
+  redirects only, 1.5 MB, text extraction, 2,000 characters).
+- **Taint and limits.** A search with hits, and a read, taint the turn. Per turn: 2 searches and 2
+  reads (`budget_exhausted`); per owner: 5 an hour and 20 a day (`rate_limited`), counted when the
+  call is made and kept in memory, so a restart of `john run` starts the count again. Nothing is
+  written to memory, facts or an index.
+- **Gating.** The tools are in the request only after `skill view web-search` and only while a key
+  is stored and the setting is on; the context pack's index line then reads `not set up` with the
+  fix, or `turned off by PA_WEB_SEARCH=off`. The line follows the keyring at each turn.
+
+Measured (S0a meter, `tests/unit/test_chat_budgets.py`):
+
+| Item | Tokens | Limit |
+|---|---|---|
+| Core tool schemas (unchanged) | 2,000 | 2,000 |
+| `web_search` and `web_read` schemas, once the skill is read | 262 | |
+| Skill text, as `skill view` returns it | 318 | |
+| Web skill, once read, in total | 580 | 600 |
+| Index line | 21 | |
+| Left for the owner's message and tool results, full 2,250-token pack, web skill read | 715 | at least 700 |
+
+Limits: no live Tavily call has been made (tests use `httpx.MockTransport`); the key shape is
+checked, not the key; the owner's hourly and daily counters are per process; a query is not checked
+against the owner's contact names or against text copied from personal data (AD-30 6 names only the
+stripping).

@@ -119,6 +119,7 @@ from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import ServiceHost
 from pa.ops.storage import StorageGuard
 from pa.web.commands import SitesService
+from pa.web.search import web_search_state
 from pa.web.wiring import build_sites_service
 
 if TYPE_CHECKING:  # annotations only: these modules pull in the model libraries
@@ -447,6 +448,7 @@ class World:
             telegram=telegram,
             env_path=self.env_path if self.env_path.is_file() else None,
             heartbeat=heartbeat,
+            web_search=web_search_state(self.settings.web_search, self.secrets),
         )
 
     def close(self) -> None:
