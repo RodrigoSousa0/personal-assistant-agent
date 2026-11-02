@@ -332,6 +332,11 @@ code = [
     "src/pa/workflows/research.py",
     "src/pa/workflows/bundled.py",
     "src/pa/workflows/approval.py",
+    "src/pa/obligations/flight_tasks.py",
+    "src/pa/db/staged_research.py",
+    "src/pa/db/retention.py",
+    "src/pa/channel/telegram.py",
+    "src/pa/ops/doctor.py",
     "src/pa/agents/research.py",
     "src/pa/agents/runtime.py",
     "src/pa/agents/handoff.py",
@@ -362,6 +367,9 @@ tests = [
     "tests/integration/test_research_wiring.py",
     "tests/integration/test_onboard_travel.py",
     "tests/integration/test_flagship_join.py",
+    "tests/unit/test_context_fit.py",
+    "tests/unit/test_prepared_notice.py",
+    "tests/contract/test_telegram_channel.py",
 ]
 gap = "offline: a Christmas chat through the fake WhatsApp bridge becomes a travel obligation with a typed destination slot (a fact looked up in code from the verified quote through the closed place table), the production prepare wiring reads one-way flights through the approved bundled workflow (only the browser replay is a stand-in), the offers are filtered against the calendar projection and the owner gets one language-neutral notice naming the open questions and where to book; invited, /accept, prepared is covered; research needs a typed slot, not a title; fixture mode approves the bundled workflow at start-up, personal mode needs `john workflow seed flights` and PA_RESEARCH_ENABLED (the standing consent, asked in `john onboard travel`); preferences have a typed writer and reach the search and the specialist; a bare day of the month is uncertain and a calendar date needs no zone. NOT DONE: finding 3 (the live WhatsApp bridge stores no text, a separate slice), finding 8 (the chat agent's offers tool, after D4.17), the once-per-day notice rule (docs/delivery/todo.md); round trips are not searched; the triage prompt is unchanged, so the real model's filling of destination_quote and origin_airport_quote on a message that names a place is not verified (laptop); the slot rides a subclass of the core command (a core field is the integration owner's); no real browser or Edge run; the resolver change should be re-run on the development families before the pilot freeze; security fix round: a trip is ACTIVE only on the owner's commitment and a proposed command that links publishes no slot (triage publication, evaluated); ContextBuilder._fit cuts specialist-pinned evidence last, ContextBuilder.owner_connections / OWNER_SCOPE_PREDICATES read the owner's preferences from the control chat and HandoffBuilder.preference_queries asks for them (specialist context, evaluated; all to be pinned at the freeze, no prompt or tool schema changed); calendar_proven needs a recent complete sync that reaches the trip; a year-less date next to the anchor's UTC day is uncertain without a zone; the owner-notes block holds owner-stated notes only"
 

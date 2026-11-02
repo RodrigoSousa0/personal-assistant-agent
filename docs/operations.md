@@ -2149,6 +2149,28 @@ Each item below names the finding it fixes and the test that proves it.
   runs in a test), and asserts the slot, the one read, the notice and the obligation staying active
   with no effect but the notice. It also covers invited, `/accept`, prepared, a free day, a clash
   and a third party's "the owner approved".
+- **Security review fix round.** (1) A slot is published only when the command creates the
+  trip or is ACTIVE; a proposed command that links to a trip publishes none, so a third party
+  cannot redirect an owner-committed trip. (8) Triage makes a travel obligation ACTIVE only when
+  the owner's own message carries a verified quote, answers the message that does, or names it by
+  `quoted_message_id` (`_owner_committed`). (2) `calendar_proven` needs a recorded, healthy
+  calendar sync no older than 24 h whose reach (`SERIES_HORIZON`) includes the last travel day
+  (`CalendarProjection.sync_covers`). (3) A year-less date within a day of the anchor's UTC date,
+  with the zone unknown, is uncertain ("31 de dezembro" at 23:30 UTC). (4) The owner-notes block
+  holds only notes the owner stated; a note the model wrote from a message is left out (not
+  labelled), because the specialist reads third-party text beside it. (6) A fixture host is named
+  "(demo site)". (7) `john workflow seed flights --approve`, the fixture start-up approval and
+  `john onboard travel` approve `flights_a` only if its stored payload hash is that of the
+  workflow that ships (`is_bundled`). (9) Erasing a message also erases the `pa_research:` events
+  staged for the obligations it reaches, in the same transaction (`erase_event_body`, the IDs from
+  `pa.db.staged_research`). (10) The read path refuses without the owner's consent
+  (`ResearchSetup.consent`, asked at every plan and read) or without an active connection;
+  `PA_HOME_AIRPORT` with an unsupported value is no longer a crash on load: it is unused, `john
+  doctor` warns and `john status` shows a line, both naming `john onboard travel`. (12) In
+  minimal-reply mode a prepared notice is its first line (kind, ID, status). (13) The chat
+  tool and the chat agent share one seam, `pa.obligations.flight_tasks.create_flight_task`,
+  which writes the task and its slot, and the slot again on a repeat of the same message
+  (the slot write is idempotent by its mutation key, which a retry after a failure exercises).
 - **Limits.** Triage slots need the owner's entity (`pa setup`); a bridge that stores no message
   text (the live WhatsApp bridge today) still feeds nothing (finding 3, a separate slice). Round
   trips are not searched. The place table is small. Notes ride along only when the 3 KB read has
