@@ -617,6 +617,33 @@ Autostart is for Windows only. On Linux use a systemd user service, and on macOS
 that runs `john run`; or keep `john run` open in a terminal. `john service` refuses on those systems and
 says so.
 
+### 7.3 Flight search for a trip (optional; synthetic site only)
+
+John AI can look up **one-way** flight options for a trip it noticed in a chat you selected, or one
+you asked for in plain words, and tell you the options in one message. It never books, pays or logs
+in. **This is your standing consent to read a travel site, and it is off until you turn it on**
+(`PA_RESEARCH_ENABLED=true`, or the question in `john onboard travel`). What it reads is the
+synthetic flight site that ships with John AI, with typed search fields only (two airports and a
+day); no real travel site is contacted.
+
+```
+john onboard travel --flow advanced     # asks for your home airport and for the consent above
+john workflow seed flights              # stores the bundled flight workflow and shows what approval covers
+john workflow seed flights --approve    # the same, and your yes to exactly that page
+```
+
+- The **home airport** is one John AI can search from (`BRU` or `LIS` today). It is written as your own
+  preference (the setting `PA_HOME_AIRPORT` stays as a fallback) and is refused at once if it is not
+  supported. A trip's own origin, when a chat names one, wins over it.
+- You can also state a price limit and a limit on stops; they narrow the search and the options.
+- A trip is searched only when it has a destination John AI knows (a closed list of cities), one
+  certain day and an active state (accept an invitation with `/accept` first). Otherwise the
+  prepared message says what is missing, in fixed words.
+- The message lists the options with ISO dates and times in Brussels time, says they are one-way
+  and unconfirmed, and names the site to book on. Options that clash with your calendar are left out;
+  only a connected calendar that is fully synced lets John AI call the rest free.
+- Discovery of new workflows is off: John AI replays a workflow you approved, or says there is none.
+
 ## 8. What works today, and what does not yet
 
 - Gmail and Calendar sync, triage, tasks, reminders and `/status`, `/tasks`, `/why` work end to

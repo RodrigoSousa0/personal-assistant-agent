@@ -19,6 +19,7 @@ from pa import app
 from pa.core.models import Commitment, ObligationKind, TriageExtraction
 from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import EpisodeRepository
+from tests.integration.d6_support import ProcessDied
 
 
 def rows(path: Path, query: str) -> list[tuple[object, ...]]:
@@ -225,11 +226,11 @@ def test_cli_restart_reuses_completed_output_after_crash_before_link(
     args = ["fixture", "run", "--triage", "--db", str(path)]
 
     def interrupted_link(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("synthetic crash before linking")
+        raise ProcessDied("synthetic crash before linking")  # the process dying, not a bug
 
     with monkeypatch.context() as patch:
         patch.setattr(app.ObligationService, "create_or_link_in", interrupted_link)
-        with pytest.raises(RuntimeError, match="synthetic crash"):
+        with pytest.raises(ProcessDied, match="synthetic crash"):
             app.main(args)
     assert len(calls) == 2
     assert rows(path, "SELECT COUNT(*) FROM obligations") == [(0,)]
@@ -253,12 +254,13 @@ def test_cli_restart_stops_an_attempt_without_persisted_output(
 
     def interrupted_save(self: EpisodeRepository, *args: Any, **kwargs: Any) -> None:
         if len(calls) == 2:
-            raise RuntimeError("synthetic crash before accounting")
+            # The process dying, not a bug: a BaseException passes the unexpected-error handler.
+            raise ProcessDied("synthetic crash before accounting")
         original_save(self, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(EpisodeRepository, "save", interrupted_save)
-        with pytest.raises(RuntimeError, match="synthetic crash"):
+        with pytest.raises(ProcessDied, match="synthetic crash"):
             app.main(args)
     assert len(calls) == 2
     counters = rows(path, "SELECT calls_used, repairs_used, active_ms_used FROM episodes")

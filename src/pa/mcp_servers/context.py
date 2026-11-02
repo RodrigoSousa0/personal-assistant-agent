@@ -41,6 +41,7 @@ def specialist_payload(
     degraded: bool = False,
     source_flags: Mapping[str, Sequence[str]] | None = None,
     limit: int | None = None,
+    owner_notes: str | None = None,
 ) -> dict[str, Any]:
     """The pinned snapshot the specialist reads, fitted to `limit` bytes.
 
@@ -59,7 +60,12 @@ def specialist_payload(
 
     `source_flags` are the ingestion-scan labels of the sources (D4.14b): a flagged source carries
     a `flags` list of them next to its text, so the specialist sees that this text looks like an
-    instruction. A clean source has no such key, so a context without flags is exactly as before."""
+    instruction. A clean source has no such key, so a context without flags is exactly as before.
+
+    `owner_notes` (D6.8) are the owner's own profile and notes, bounded text the owner wrote or
+    approved. They add one `owner_notes` key and are the first thing dropped when the payload does
+    not fit, without marking it trimmed, so evidence never gives way to them and a payload that
+    had to drop them is byte for byte the payload without them."""
     limit = PAYLOAD_LIMIT if limit is None else limit
     status = selection.history_index_status
     flagged = source_flags or {}
@@ -83,6 +89,7 @@ def specialist_payload(
         for f in selection.facts
     ]
     keep_sources, keep_facts, trimmed = len(sources), len(facts), False
+    notes = owner_notes if owner_notes else None
     while True:
         payload: dict[str, Any] = {
             "domain": domain,
@@ -93,8 +100,13 @@ def specialist_payload(
             payload["history_status"] = "none" if status is None else status.value
             payload["truncated"] = selection.truncated or trimmed
             payload["degraded"] = degraded
+        if notes is not None:
+            payload["owner_notes"] = notes
         if len(canonical_json(payload)) <= limit:
             return payload
+        if notes is not None:
+            notes = None
+            continue
         if keep_sources > len(selection.trigger):
             keep_sources -= 1
         elif keep_facts:

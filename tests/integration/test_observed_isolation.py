@@ -213,7 +213,17 @@ async def test_nothing_the_owner_or_a_model_derives_can_rest_on_observed_web_dat
             FactService(store, clock).apply(owner, delta)
         assert fact.value.category is ErrorCategory.PERMISSION_DENIED
         with store.db.reader() as conn:
-            assert conn.execute("SELECT count(*) FROM fact_changes").fetchone()[0] == 0
+            # The only fact is the task's own destination slot (D6.8), resting on the owner's
+            # words; nothing rests on the observed read.
+            assert (
+                conn.execute(
+                    "SELECT count(*) FROM fact_supports WHERE source_event_id = ?", (read_id,)
+                ).fetchone()[0]
+                == 0
+            )
+            assert conn.execute("SELECT predicate FROM fact_changes").fetchall()[0][0] == (
+                "obligation.travel.destination"
+            )
 
 
 async def test_under_the_hybrid_profile_the_preparation_still_pins_and_the_search_still_excludes(
@@ -230,7 +240,9 @@ async def test_under_the_hybrid_profile_the_preparation_still_pins_and_the_searc
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
-    assert "Options (observed at" in notice  # the pin was read by exact ID in the fused search
+    assert (
+        "Options (one-way; observed" in notice
+    )  # the pin was read by exact ID in the fused search
     with open_store(flight.rig.db) as store:
         ids = set(staged(store).values())
         chunks = index_of(store, clock)

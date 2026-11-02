@@ -193,7 +193,7 @@ These are copied or adapted from Hermes and OpenClaw, both MIT:
    - the D4.12 classifier and the D4.15 slot call.
 
    It also fixes the `runtime.py` retry after a model call.
-3. **D11.5 and D11.4,** as amended in `docs/slices/D11.4-setup-and-tools.md` and the D11.5 brief.
+3. **D11.5 and D11.4,** as amended in `docs/slices/D11.7-setup-and-tools.md` and the D11.5 brief. (Renamed on 2 November 2026: the repo's "D11.4 setup and tools" is D11.7 and its "D11.5 one-command installer" is D11.6; see `docs/decisions/README.md`.)
 4. **Follow-ups:**
    - role prompts to templates;
    - multilingual ingest dates;

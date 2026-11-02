@@ -1,0 +1,184 @@
+{
+  "arms": {
+    "native_think_false": [
+      {
+        "as_text": false,
+        "completion_tokens": 36,
+        "thinking_chars": 0,
+        "tool_calls": 1,
+        "valid_calls": 1
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 36,
+        "thinking_chars": 0,
+        "tool_calls": 1,
+        "valid_calls": 1
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 36,
+        "thinking_chars": 0,
+        "tool_calls": 1,
+        "valid_calls": 1
+      }
+    ],
+    "v1_effort_none": [
+      {
+        "as_text": false,
+        "completion_tokens": 36,
+        "thinking_chars": 0,
+        "tool_calls": 1,
+        "valid_calls": 1
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 36,
+        "thinking_chars": 0,
+        "tool_calls": 1,
+        "valid_calls": 1
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 36,
+        "thinking_chars": 0,
+        "tool_calls": 1,
+        "valid_calls": 1
+      }
+    ],
+    "v1_effort_unset": [
+      {
+        "as_text": false,
+        "completion_tokens": 111,
+        "thinking_chars": 269,
+        "tool_calls": 1,
+        "valid_calls": 1
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 111,
+        "thinking_chars": 269,
+        "tool_calls": 1,
+        "valid_calls": 1
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 111,
+        "thinking_chars": 269,
+        "tool_calls": 1,
+        "valid_calls": 1
+      }
+    ],
+    "v1_parallel_false": [
+      {
+        "as_text": false,
+        "completion_tokens": 72,
+        "thinking_chars": 0,
+        "tool_calls": 2,
+        "valid_calls": 2
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 72,
+        "thinking_chars": 0,
+        "tool_calls": 2,
+        "valid_calls": 2
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 72,
+        "thinking_chars": 0,
+        "tool_calls": 2,
+        "valid_calls": 2
+      }
+    ],
+    "v1_parallel_true": [
+      {
+        "as_text": false,
+        "completion_tokens": 72,
+        "thinking_chars": 0,
+        "tool_calls": 2,
+        "valid_calls": 2
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 72,
+        "thinking_chars": 0,
+        "tool_calls": 2,
+        "valid_calls": 2
+      },
+      {
+        "as_text": false,
+        "completion_tokens": 72,
+        "thinking_chars": 0,
+        "tool_calls": 2,
+        "valid_calls": 2
+      }
+    ]
+  },
+  "expected_num_ctx": 8192,
+  "findings": {
+    "native_structured_rate": "3/3",
+    "parallel_tool_calls_false_is_honoured": false,
+    "parallel_tool_calls_true_can_make_two": true,
+    "reasoning_effort_none_turns_thinking_off": true,
+    "v1_structured_rate": "3/3"
+  },
+  "inputs": "synthetic",
+  "model": "pa-qwen3.5-4b:8k",
+  "probe": "tools",
+  "recorded_at": "2026-11-02T13:21:41+00:00",
+  "route_under_test": "/v1/chat/completions",
+  "summary": {
+    "native_think_false": {
+      "as_text": 0,
+      "errors": 0,
+      "mean_completion_tokens": 36.0,
+      "more_than_one_call": 0,
+      "no_call": 0,
+      "runs": 3,
+      "structured_call": 3,
+      "thinking_runs": 0
+    },
+    "v1_effort_none": {
+      "as_text": 0,
+      "errors": 0,
+      "mean_completion_tokens": 36.0,
+      "more_than_one_call": 0,
+      "no_call": 0,
+      "runs": 3,
+      "structured_call": 3,
+      "thinking_runs": 0
+    },
+    "v1_effort_unset": {
+      "as_text": 0,
+      "errors": 0,
+      "mean_completion_tokens": 111.0,
+      "more_than_one_call": 0,
+      "no_call": 0,
+      "runs": 3,
+      "structured_call": 3,
+      "thinking_runs": 3
+    },
+    "v1_parallel_false": {
+      "as_text": 0,
+      "errors": 0,
+      "mean_completion_tokens": 72.0,
+      "more_than_one_call": 3,
+      "no_call": 0,
+      "runs": 3,
+      "structured_call": 3,
+      "thinking_runs": 0
+    },
+    "v1_parallel_true": {
+      "as_text": 0,
+      "errors": 0,
+      "mean_completion_tokens": 72.0,
+      "more_than_one_call": 3,
+      "no_call": 0,
+      "runs": 3,
+      "structured_call": 3,
+      "thinking_runs": 0
+    }
+  }
+}

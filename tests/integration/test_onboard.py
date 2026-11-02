@@ -88,6 +88,8 @@ class ScriptedConsole:
     kinds: list[tuple[str, str]] = field(default_factory=list)  # (kind, text) of every `say`
     countdowns: list[int] = field(default_factory=list)
     on_ask: Callable[[str], None] | None = None  # a test's hook: the world reacts to a question
+    travel: list[bool] = field(default_factory=list)  # consent, env line, workflow approval
+    in_travel: bool = False
 
     def say(self, text: str, *, kind: str = "text") -> None:
         self.kinds.append((kind, text))
@@ -97,6 +99,8 @@ class ScriptedConsole:
         self.prompts.append(prompt)
         if self.on_ask is not None:
             self.on_ask(prompt)
+        if prompt == "Home airport" and not self.asks:
+            return default or "BRU"  # the travel section (D6.8): an older test does not care
         assert self.asks, f"unexpected prompt: {prompt}"
         return self.asks.pop(0) or (default or "")
 
@@ -107,6 +111,16 @@ class ScriptedConsole:
 
     def confirm(self, prompt: str, *, default: bool = True) -> bool:
         self.prompts.append(prompt)
+        # The travel section (D6.8) has its own queue, so an older test that scripted the
+        # confirmations of another section is not shifted by it; unscripted, it answers no.
+        if prompt.startswith("Let John AI read flight prices"):
+            answer = self.travel.pop(0) if self.travel else False
+            self.in_travel = answer
+            return answer
+        if self.in_travel and (
+            prompt.startswith("Add this line to") or prompt.startswith("Approve the flight")
+        ):
+            return self.travel.pop(0) if self.travel else False
         assert self.confirms, f"unexpected question: {prompt}"
         return self.confirms.pop(0)
 
@@ -935,6 +949,7 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
         "telegram",
         "model",
         "google",
+        "travel",
         "next",
     ]
     assert before["settings"].next_action == "john onboard settings"
@@ -1130,6 +1145,7 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "telegram",
         "model",
         "google",
+        "travel",
         "autostart",
         "whatsapp",
         "next",

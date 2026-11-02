@@ -225,3 +225,47 @@ Capability fact from the same laptop run (D6.7 production prepare, research hand
 when available" as an order and called that tool, which was not offered; pydantic-ai rejected the
 unknown name and the revision ended as `verifier_failed`. The specialist instructions now name only
 the tools the handoff offers, and the failure has its own message.
+
+## Token meter and tool calling on the real model — 2 November 2026
+
+Measured on Rodrigo's laptop by the local integration-owner session at `006cfdb`, Ollama 0.40.13, `pa-qwen3.5-4b:8k`, with synthetic inputs. Raw data: `docs/probes/tokens-2026-11-02.json` and `docs/probes/tools-2026-11-02.json`.
+
+**Token meter** (`john probe tokens`, 22 cases, `/v1`, default weights, no calibration applied):
+- **No undercount in any case.** No errors, nothing over the input budget.
+- **The estimate over-counts by about 2x.** Actual tokens as a share of the estimate:
+
+  | Case | Plain text | With a tool schema |
+  |---|---|---|
+  | Overall (mean / max) | 0.516 / 0.705 | |
+  | Latin languages | 0.38–0.45 | 0.66–0.71 |
+  | Russian, Arabic, Japanese, Chinese | 0.26–0.32 | 0.57–0.64 |
+
+  The current guard therefore leaves about half the 6,144-token input budget unused. It errs in the safe direction.
+- **Tool schemas are prompt tokens.** Every case with tools reports far more prompt tokens than the same case without them.
+- **Suggested calibration factors: all 1.0.** Nothing needs raising.
+
+**Tool calling** (`john probe tools`, 3 runs per arm):
+- **Structured tool calls work on both endpoints.** `/v1` (the endpoint `OllamaModel` uses) and native `/api/chat` each got 3 of 3.
+- **No tool calls arrived as text, and 100% of arguments were valid.** OpenClaw's report that `/v1` "breaks tool calling" does not reproduce on this model and version.
+- **`reasoning_effort: "none"` on `/v1` really turns thinking off.** It gave 0 of 3 thinking runs and a mean of 36 completion tokens, against 3 of 3 thinking runs and 111 tokens with the setting unset. This matches native `think: false`.
+- **`parallel_tool_calls: false` is NOT honoured.** The model made 2 calls in one response in 3 of 3 runs either way. Code must keep handling several calls per response and enforce `tool_calls_limit` itself.
+
+**Chat agent** (`tests/local/test_chat_local.py`, D4.17b, two runs): 11 passed, 4 failed in both runs. One more case failed in the first run only.
+
+| Status | Case | What happened |
+|---|---|---|
+| Passed | "1+1" | One call, no tool. |
+| Passed | Meetings | Names the two events. |
+| Passed | "What did Ana say" | Searches, and the turn is tainted. |
+| Passed | "Delete it" after a read | Removes the event it was shown. |
+| Passed | "Remember aisle seats" | Saved as a statement. |
+| Passed | Reply language | English, Portuguese, French, German and Spanish. |
+| Failed | A joke | The model called a tool. |
+| Failed | "Add dentist Friday 3pm" | No calendar create. |
+| Failed | Reply language: Dutch | Answered in English. |
+| Failed | A refused calendar write | The model created a task instead and reported it as added. |
+| Failed (run 1 only) | No-guess dentist question | The model tried a tool with invalid input. |
+
+These are prompt and guidance problems for a 4B model, tracked as D4.17e (template tuning on the real model).
+
+**Other local suites:** `test_triage_live.py` 1 passed, `test_prepare_local.py` 1 passed.

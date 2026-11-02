@@ -32,6 +32,7 @@ from pa.channel.owner_router import (
     SourceContent,
 )
 from pa.channel.telegram import (
+    TOKEN_KEY,
     TelegramEnvironment,
     add_telegram_subcommands,
     conversation_services,
@@ -644,9 +645,11 @@ class RuntimeSeams:
     clock: Clock | None = None
     guard: StorageGuard | None = None
     embedder: Callable[[], Embedder] | None = None
-    # Flight research for the owner's flight tasks (D5.6f). None: the application's own choice,
-    # which is the synthetic fixture sites in fixture mode and nothing in personal mode (no site
-    # is admitted there, so a flight task is noted and not prepared).
+    # Flight research for the owner's travel tasks (D5.6f, D6.8). None: the application's own
+    # choice, which is the synthetic fixture sites in fixture mode, and in personal mode nothing
+    # unless the owner switched research on (`PA_RESEARCH_ENABLED`, the standing consent to read
+    # a travel site). The sites are always the repository's synthetic ones: no live site is
+    # admitted.
     research: ResearchSetup | None = None
     # What the trusted-site refresh reads with (D5.7). None: the real httpx fetcher in personal
     # mode, and no refresh at all in fixture mode, which never reads the live web.
@@ -658,18 +661,29 @@ class RuntimeSeams:
 
 
 def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
+    """The flight research the process runs, or None.
+
+    Fixture mode reads only the synthetic sites and approves the bundled workflow itself when the
+    process starts. Personal mode builds research only when the owner enabled it
+    (`PA_RESEARCH_ENABLED`): reading a travel site is a standing choice of theirs, made in
+    `john onboard travel` or the settings file, and no workflow is approved for them (they run
+    `john workflow seed flights`). Discovery of new workflows stays off in both."""
     if seams.research is not None:
         return seams.research
-    if settings.mode is not RuntimeMode.FIXTURE:
+    fixture = settings.mode is RuntimeMode.FIXTURE
+    if not fixture and not settings.research_enabled:
         return None
     from pa.browser.driver import FixtureBrowser
     from pa.workflows.research import ResearchSetup, fixture_sites
 
-    profile = settings.fixture_dir / "browser-profile"
+    folder = settings.fixture_dir if fixture else settings.data_dir
+    profile = folder / "browser-profile"
     return ResearchSetup(
         sites=fixture_sites(),
         browser=lambda: FixtureBrowser(profile, clock),
         home_airport=settings.home_airport,
+        seed_bundled=fixture,
+        consent=lambda: fixture or settings.research_enabled,
     )
 
 
@@ -880,13 +894,19 @@ def _runtime_parts(
         # waits for the owner. Fixture mode never writes a calendar, so it proposes none.
         # Flight research is the ladder over the registered sites; the supervisor binds it to
         # its store, index and cache (D5.6f).
+        from pa.memory.notes import OwnerNotes
+        from pa.ops.notes_profile import owner_notes_source
+
         planners = (
             (lazy_calendar_move_planner(store),)
             if personal and settings.propose_calendar_moves
             else ()
         )
         return PrepareDeps(
-            agent_model(), planners=planners, research=_research_setup(settings, clock, seams)
+            agent_model(),
+            planners=planners,
+            research=_research_setup(settings, clock, seams),
+            profile_source=owner_notes_source(OwnerNotes(store, clock)),
         )
 
     parts = RuntimeParts(
@@ -903,6 +923,8 @@ def _runtime_parts(
             sites=sites(store),
             effects=effect_adapters,
         ),
+        # Presence only: tells "no bot token" from "no pairing" in the line `john run` prints.
+        telegram_configured=lambda: env.secret_store().get(TOKEN_KEY) is not None,
         ask=ask,
         effect_adapters=effect_adapters,
         calendar_health=None if live_calendar is None else live_calendar.health,
@@ -929,7 +951,10 @@ def _run_runtime(args: argparse.Namespace, settings: Settings) -> int:
         return 1
 
     async def serve() -> None:
-        supervisor = Supervisor(settings, parts, owner=OwnerId(owner), db_path=args.db)
+        # `announce` prints the one line that says why Telegram is off, right after "started".
+        supervisor = Supervisor(
+            settings, parts, owner=OwnerId(owner), db_path=args.db, announce=print
+        )
         restore = install_stop_signals(supervisor)
         logging_handle = configure_logging(settings.data_dir)  # `john logs` reads this file
         try:
@@ -1035,6 +1060,12 @@ def main(
     if args.command == "recovery":
         return run_recovery(args)
     if args.command == "workflow":
+        if args.db is None or args.owner is None:
+            workflow_settings = load_settings(seams)
+            if args.db is None:
+                args.db = database_path(workflow_settings)
+            if args.owner is None:
+                args.owner = workflow_settings.run_owner
         return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
         return run_owner_cli(args, print)

@@ -234,10 +234,16 @@ def start_world(
     specialist: Callable[[Any, Any], ModelResponse] | None = None,
     planners: tuple[EffectPlanner, ...] = (),
     calendar: FakeCalendar | None = None,
+    production_prepare: bool = False,
+    research: Any = None,
 ) -> World:
     """`specialist` turns the next-step preparation on (D6.7): its calls, the ones that offer
     tools, go to it and everything else is triage. Without it the prepare task is off, so the
-    worlds that count every model call or message keep measuring what they always did."""
+    worlds that count every model call or message keep measuring what they always did.
+
+    `production_prepare` keeps the prepare task the application built (research, owner notes and
+    all) instead of replacing it with a bare one; `research` is then the browser stand-in the
+    seam hands to that wiring (D6.8)."""
     fake = FakeTelegram()
     prompts: list[str] = []
     queue = list(replies or [answer("confirmed")])
@@ -280,12 +286,14 @@ def start_world(
             whatsapp_bridge=None if bridge is None else (lambda: bridge),
             clock=vt.clock,
             calendar=calendar,  # the writer of a confirmed change, for the supervisor and the taps
+            research=research,
         ),
     )
     parts.sleep, parts.blocking, parts.rng = vt.sleep, inline, random.Random(7)  # noqa: S311 - seeded jitter for a test
-    parts.prepare = (
-        None if specialist is None else (lambda store: PrepareDeps(model, planners=planners))
-    )
+    if not production_prepare:
+        parts.prepare = (
+            None if specialist is None else (lambda store: PrepareDeps(model, planners=planners))
+        )
     parts.poll_gap_s = 60.0
     return World(vt, secrets, gmail, fake, prompts, parts, close, settings)
 

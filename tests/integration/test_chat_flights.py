@@ -10,7 +10,7 @@ D5.6f's chat test, which this slice retires together with the old slot path). Sy
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -26,6 +26,7 @@ from pa.core.models import (
     TrustedContext,
     issue_trusted_context,
 )
+from pa.memory.identity import IdentityService
 from pa.ops.prepare import PrepareDeps, PrepareReport, PrepareState, prepare_next
 from pa.workflows.memory import ObservationCache, WorkflowMemory
 from pa.workflows.research import ResearchServices, ResearchSetup
@@ -62,6 +63,12 @@ class Flights:
     def __init__(self, chat: ChatRig) -> None:
         self.chat = chat
         self.w = chat.world
+        # The destination slot is a fact about the owner's entity, which must exist in the store
+        # (D6.8); the rig's placeholder entity is not one.
+        entity = IdentityService(self.w.store, self.w.clock).create_entity(
+            chat.ctx, "Synthetic Owner"
+        )
+        chat.env.owner_entity = entity.entity_id
         self.replay = Replay(self.w.clock)
         self.model = PrepareModel()
         self.deps = PrepareDeps(self.model.build(), research=research_setup(self.replay))
@@ -229,15 +236,205 @@ async def test_a_search_that_cannot_be_prepared_is_refused_with_a_typed_reason(
     assert result.state is not None and result.state.effects == ["Not done: invalid_input"]
 
 
-async def test_the_seam_is_one_function() -> None:
-    """D6.8 replaces `create_flight_task`; nothing else in the tools builds the task."""
+async def test_the_tool_builds_no_task_itself_and_goes_through_the_one_seam() -> None:
+    """D6.8's `pa.obligations.flight_tasks.create_flight_task` writes the task and its slot;
+    nothing in the tools may build either (a second writer would skip the slot)."""
     import inspect
 
     import pa.agents.chat_flights as module
+    from pa.obligations import flight_tasks
 
     source = inspect.getsource(module)
-    assert source.count("create_owner_authored(") == 1
+    assert "create_owner_authored(" not in source and "record_owner_slots(" not in source
+    assert module.seam_create_flight_task is flight_tasks.create_flight_task
     assert "TODO" not in source and "FIXME" not in source
+
+
+# --- D6.8 ported: the typed slot, a retry, the seam ---------------------------------------------
+
+
+def slot_codes(rig: ChatRig) -> list[str]:
+    return [
+        r["code"]
+        for r in rig.rows(
+            "SELECT json_extract(payload_json, '$.value') AS code FROM fact_changes"
+            " WHERE predicate = 'obligation.travel.destination'"
+        )
+    ]
+
+
+async def test_flight_search_sets_the_destination_as_an_owner_slot_and_promises_no_booking(
+    flights: Flights,
+) -> None:
+    rig = flights.chat
+    script = Script([VIEW, SEARCH, "ok"])
+    await rig.turn(script, "flights to Lisbon Friday", message_id="m1")
+    (slot,) = rig.rows(
+        "SELECT predicate, json_extract(payload_json, '$.value') AS code,"
+        " json_extract(payload_json, '$.authority') AS authority FROM fact_changes"
+        " WHERE predicate = 'obligation.travel.destination'"
+    )
+    assert (slot["predicate"], slot["code"], slot["authority"]) == (
+        "obligation.travel.destination",
+        "LIS",
+        "owner",
+    )
+    assert "can't search" not in script.shown[2] and "nothing is booked" in script.shown[2]
+
+
+async def test_a_place_the_table_does_not_know_writes_no_task_and_no_slot(
+    flights: Flights,
+) -> None:
+    rig = flights.chat
+    script = Script(
+        [VIEW, Call("flight_search", {"destination": "Atlantis", "date": FRIDAY}), "ok"]
+    )
+    await rig.turn(script, "flights to Atlantis")
+    assert tasks(rig) == [] and slot_codes(rig) == []
+
+
+async def test_a_task_titled_like_a_flight_request_without_a_slot_is_not_searched(
+    flights: Flights,
+) -> None:
+    """The title prefix routed research until D6.8; now a task needs the typed slot."""
+    from datetime import date
+
+    from pa.core.models import TimeWindow
+    from pa.obligations.service import ObligationService
+
+    rig = flights.chat
+    now = rig.clock.now()
+    ObligationService(rig.world.store).create_owner_authored(
+        rig.ctx,
+        connection_id=rig.env.control_connection_id,
+        chat_id=rig.env.control_chat_id,
+        message_id="manual",
+        title="Find flights to Lisbon",
+        due=TimeWindow(start_day=date(2026, 10, 30), end_day=date(2026, 10, 30), uncertain=False),
+        at=now,
+        now=now,
+    )
+    report = await flights.prepare()
+    assert report.worked is False and flights.replay.runs == 0 and flights.model.calls == []
+
+
+async def test_the_same_message_again_prepares_nothing_new(flights: Flights) -> None:
+    rig = flights.chat
+    await rig.turn(Script([VIEW, SEARCH, "ok"]), "flights to Lisbon Friday", message_id="m1")
+    await flights.prepare()
+    calls, runs, notices = len(flights.model.calls), flights.replay.runs, len(flights.notices())
+    again = Script([VIEW, SEARCH, "ok"])
+    await rig.turn(again, "flights to Lisbon Friday", message_id="m1")
+    assert "already existed" in again.shown[2] and len(tasks(rig)) == 1
+    for _ in range(3):
+        assert (await flights.prepare()).worked is False
+    flights.state = PrepareState()  # a restart holds no memory
+    assert (await flights.prepare()).worked is False
+    assert (len(flights.model.calls), flights.replay.runs, len(flights.notices())) == (
+        calls,
+        runs,
+        notices,
+    )
+
+
+async def test_a_second_request_for_the_same_trip_in_a_new_message_uses_the_cache(
+    flights: Flights,
+) -> None:
+    rig = flights.chat
+    await rig.turn(Script([VIEW, SEARCH, "ok"]), "flights to Lisbon Friday", message_id="m1")
+    await flights.prepare()
+    rig.clock.advance(timedelta(minutes=10))
+    await rig.turn(Script([VIEW, SEARCH, "ok"]), "flights to Lisbon Friday", message_id="m2")
+    await flights.prepare()
+    first, second = flights.notices()
+    assert flights.replay.runs == 1  # the browser ran once for the two requests
+    assert first != second  # two tasks, two notices
+
+
+async def test_a_retry_after_a_failed_slot_write_completes_the_task_and_says_it_existed(
+    flights: Flights, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first attempt makes the task and then the slot write fails; the same message again
+    takes the already-existed branch and still writes the slot."""
+    from pa.core.results import ErrorCategory, PaError
+    from pa.obligations import flight_tasks
+
+    rig = flights.chat
+    real = flight_tasks.record_owner_slots
+    calls = {"n": 0}
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the database was busy")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(flight_tasks, "record_owner_slots", flaky)
+    first = Script([VIEW, SEARCH, "ok"])
+    await rig.turn(first, "flights to Lisbon Friday", message_id="m_retry")
+    assert "error" in first.shown[2]
+    assert len(tasks(rig)) == 1 and slot_codes(rig) == []  # the task exists, without its slot
+
+    again = Script([VIEW, SEARCH, "ok"])
+    await rig.turn(again, "flights to Lisbon Friday", message_id="m_retry")
+    assert "already existed" in again.shown[2]
+    assert slot_codes(rig) == ["LIS"]  # the duplicate branch completed the task
+    await rig.turn(Script([VIEW, SEARCH, "ok"]), "flights to Lisbon Friday", message_id="m_retry")
+    assert slot_codes(rig) == ["LIS"] and len(tasks(rig)) == 1  # a third time changes nothing
+    report = await flights.prepare()
+    assert report.prepared == 1 and flights.replay.runs == 1
+
+
+def _seam_args(rig: ChatRig, **over: Any) -> dict[str, Any]:
+    from datetime import date
+
+    args: dict[str, Any] = dict(
+        owner_entity=rig.env.owner_entity,
+        control_connection_id=rig.env.control_connection_id,
+        control_chat_id=rig.env.control_chat_id,
+        message_id="agent_turn_1",
+        destination_code="LIS",
+        day=date(2026, 12, 20),
+        title="Find flights to Lisbon",
+        at=WED,
+    )
+    args.update(over)
+    return args
+
+
+async def test_the_seam_makes_the_task_and_the_slot_once_and_the_day_it_built_is_searched(
+    flights: Flights,
+) -> None:
+    from pa.obligations.flight_tasks import create_flight_task
+
+    rig = flights.chat
+    made = create_flight_task(rig.world.store, rig.clock, rig.ctx, **_seam_args(rig))
+    assert made.created and slot_codes(rig) == ["LIS"]
+    again = create_flight_task(rig.world.store, rig.clock, rig.ctx, **_seam_args(rig))
+    assert not again.created and again.obligation.obligation_id == made.obligation.obligation_id
+    assert slot_codes(rig) == ["LIS"]
+    await flights.prepare()
+    (notice,) = flights.notices()
+    assert "2026-12-20 07:00+01:00" in notice
+
+
+async def test_the_seam_refuses_a_place_outside_the_table_and_a_non_owner_channel(
+    flights: Flights,
+) -> None:
+    from pa.core.results import ErrorCategory, PaError
+    from pa.obligations.flight_tasks import create_flight_task
+
+    rig = flights.chat
+    before = len(rig.rows("SELECT 1 FROM obligations"))
+    with pytest.raises(PaError) as unknown:
+        create_flight_task(
+            rig.world.store, rig.clock, rig.ctx, **_seam_args(rig, destination_code="XYZ")
+        )
+    assert unknown.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError) as denied:
+        create_flight_task(rig.world.store, rig.clock, worker(), **_seam_args(rig))
+    assert denied.value.category is ErrorCategory.PERMISSION_DENIED
+    assert len(rig.rows("SELECT 1 FROM obligations")) == before
 
 
 # --- the whole path: ask, prepare, read ---------------------------------------------------------
@@ -253,7 +450,10 @@ async def test_a_flight_request_leads_to_one_prepared_notice_and_the_model_can_r
     report = await flights.prepare()
     assert report.prepared == 1 and report.notices_failed == 0
     (notice,) = flights.notices()
-    assert "1. Synthetic Air, BRU to LIS, Fri 30 Oct 07:00 to 10:00, direct, 120.00 EUR." in notice
+    assert (
+        "1. Synthetic Air, BRU to LIS, 2026-10-30 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
+        in notice
+    )
     assert flights.replay.runs == 1 and len(flights.model.calls) == CALLS_PER_EPISODE
 
     # The pack: a count line and the alias of the task, never an option.

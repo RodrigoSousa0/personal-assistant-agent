@@ -10,6 +10,14 @@
 - **Context:** [plan review, sections 9–10](../delivery/plan-review-2026-10-26.md). The idea is
   close to Hermes Agent's skills learned from experience, adapted to this project's trust model.
 
+**AD-30 / AD-31 note (2 November 2026).** Nothing above changes. Two things around it do. Chat
+reaches a learned workflow only through the core `flight_search` tool of the AD-30 chat agent
+(AD-30 section 11.8); the model still chooses no URL and no site. The workflow approvals in point 4
+(hosts, path templates, outbound fields, effect steps) are not the calendar rule: AD-30's direct
+owner-chat calendar writes do not extend to workflows. And AD-30 section 6 adds read-only web search
+to chat (`web_search`, `web_read(n)`), which is separate from the owner-started discovery described
+here; the "open search only in discovery" sentence in the Amends line refers to workflow discovery.
+
 **Refined by [AD-26](AD-26-retrieval-and-workflow-memory.md):** workflows are found by retrieval
 from a `workflow` corpus (Agent Workflow Memory), prefer URL routes over click sequences (WALT),
 are read by a quarantined extractor so page text never changes control flow (CaMeL), and are

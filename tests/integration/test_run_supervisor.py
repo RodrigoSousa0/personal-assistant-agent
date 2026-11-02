@@ -880,10 +880,14 @@ async def test_a_rejected_token_stops_only_the_poller(tmp_path: Path) -> None:
     rig.parts.registry.register("fake_mail", lambda connection: mail)
 
     async with running(rig.supervisor(WORLD_OWNER)) as sup:
-        await rig.vt.run_for(timedelta(minutes=10))
+        # D3.20a: the channel is opened again every five minutes so a fixed token works without a
+        # restart; until then it is not polled with a token that cannot work.
+        await rig.vt.run_for(timedelta(minutes=4))
         lines = sup.health.status_lines()
+        polls = channel.polls
+        await rig.vt.run_for(timedelta(minutes=2))  # sync's second run falls after the five
 
-    assert channel.polls == 1  # never polled again with a token that cannot work
+    assert polls == 1
     assert any(
         "owner_channel" in ln and "stopped" in ln and "permission_denied" in ln for ln in lines
     )

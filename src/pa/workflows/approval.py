@@ -23,6 +23,7 @@ from pa.core.ids import OwnerId
 from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import open_store
+from pa.workflows.bundled import is_bundled, seed_bundled_flights
 from pa.workflows.memory import WorkflowMemory
 from pa.workflows.model import (
     AssertStep,
@@ -39,7 +40,8 @@ from pa.workflows.model import (
 )
 from pa.workflows.store import StoredWorkflow, WorkflowStore
 
-WORKFLOW_VERBS = ("list", "show", "approve", "retire")
+WORKFLOW_VERBS = ("list", "show", "approve", "retire", "seed")
+SEEDABLE = ("flights",)
 
 
 PAGE_TEXT_CHARS = 40
@@ -170,12 +172,23 @@ def add_workflow_subcommands(commands: argparse._SubParsersAction[argparse.Argum
         "show": "show the hosts, path templates, outbound fields and steps a version covers",
         "approve": "approve one candidate version by its exact payload hash",
         "retire": "retire a version so it can no longer run or be found",
+        "seed": "store the workflow that ships with John AI for the synthetic flight site "
+        "(a candidate; add --approve, or approve it by its hash)",
     }
     for verb in WORKFLOW_VERBS:
         sub = verbs.add_parser(verb, help=helps[verb])
-        sub.add_argument("--db", type=Path, required=True, help="SQLite file to use")
-        sub.add_argument("--owner", required=True, help="owner ID")
-        if verb != "list":
+        # Left out, they come from the settings (PA_RUN_OWNER and the default database), so the
+        # owner runs `john workflow seed flights` with nothing else to remember.
+        sub.add_argument("--db", type=Path, default=None, help="SQLite file to use")
+        sub.add_argument("--owner", default=None, help="owner ID")
+        if verb == "seed":
+            sub.add_argument("name", choices=SEEDABLE, help="which bundled workflow to store")
+            sub.add_argument(
+                "--approve",
+                action="store_true",
+                help="also approve it now: your own yes to the page this prints",
+            )
+        elif verb != "list":
             sub.add_argument("workflow_id", help="workflow ID")
             sub.add_argument("version", type=int, help="version number")
         if verb == "approve":
@@ -185,6 +198,9 @@ def add_workflow_subcommands(commands: argparse._SubParsersAction[argparse.Argum
 def run_workflow_command(args: argparse.Namespace, out: Callable[[str], None]) -> int:
     """`pa workflow list|show|approve|retire`. Prints IDs, states and the approval page; never
     page text. Refusals print `<category>: <message>` and exit 1."""
+    if not args.owner or args.db is None:
+        out("workflow: set PA_RUN_OWNER or pass --owner")
+        return 1
     ctx = issue_trusted_context(OwnerId(args.owner), TrustedChannel.CLI, RuntimeMode.FIXTURE)
     if not args.db.is_file():
         out("workflow: no database at that path; nothing was created")
@@ -204,6 +220,27 @@ def run_workflow_command(args: argparse.Namespace, out: Callable[[str], None]) -
                         )
                 case "show":
                     out(approvals.show(ctx, args.workflow_id, args.version))
+                case "seed":
+                    stored = seed_bundled_flights(workflows, ctx)
+                    out(render_candidate(stored, "ships with John AI; reads a synthetic site"))
+                    if not is_bundled(stored):
+                        out(
+                            f"note: the stored {stored.workflow.workflow_id} version "
+                            f"{stored.workflow.version} is not the workflow that ships with John "
+                            "AI; review it with `show`"
+                        )
+                        if args.approve:
+                            out("refused: --approve only approves the workflow that ships")
+                            return 1
+                    if stored.state.value == "candidate" and args.approve:
+                        done = approvals.approve(
+                            ctx, stored.workflow.workflow_id, stored.workflow.version,
+                            stored.payload_hash,
+                        )  # fmt: skip
+                        out(f"approved {stored.workflow.workflow_id} version "
+                            f"{stored.workflow.version} {done.payload_hash}")  # fmt: skip
+                    elif stored.state.value != "candidate":
+                        out(f"it is already {stored.state.value}; nothing changed")
                 case "approve":
                     done = approvals.approve(ctx, args.workflow_id, args.version, args.payload_hash)
                     out(f"approved {args.workflow_id} version {args.version} {done.payload_hash}")

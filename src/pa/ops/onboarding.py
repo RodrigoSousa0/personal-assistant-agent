@@ -287,7 +287,10 @@ class ProductionLinker:
         publisher = self._publishers.get(handle)
         if publisher is None:
             publisher = self._publishers[handle] = FactPublishingLinker(
-                self._store, self._clock, handle
+                self._store,
+                self._clock,
+                handle,
+                slot_subject=lambda ctx: find_owner_entity(self._store, ctx),
             )
         return publisher.create_or_link(ctx, command)
 

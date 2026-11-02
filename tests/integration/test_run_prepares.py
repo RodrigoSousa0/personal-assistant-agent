@@ -794,9 +794,11 @@ async def test_an_obligation_the_builder_could_not_serve_is_looked_at_again_late
     real_build = HandoffBuilder.build
     asked: list[int] = []
 
-    def build(self: HandoffBuilder, ctx: Any, obligation: Any, attempt: int = 1) -> Any:
+    def build(
+        self: HandoffBuilder, ctx: Any, obligation: Any, attempt: int = 1, **kwargs: Any
+    ) -> Any:
         asked.append(attempt)
-        return None if len(asked) == 1 else real_build(self, ctx, obligation, attempt)
+        return None if len(asked) == 1 else real_build(self, ctx, obligation, attempt, **kwargs)
 
     monkeypatch.setattr(HandoffBuilder, "build", build)
     scripted = Model()

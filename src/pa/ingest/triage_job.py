@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import sqlite3
 from collections.abc import Collection
 from datetime import timedelta
 
 from anyio import fail_after
 from pydantic_ai import Agent, NativeOutput
-from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelConnectionError,
+    ModelHTTPError,
+    UnexpectedModelBehavior,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
 
@@ -39,6 +46,60 @@ from pa.ingest.triage import (
     render_and_estimate,
 )
 from pa.ingest.triage_prompt import PROMPT_VERSION, SYSTEM_PROMPT
+
+_LOG = logging.getLogger(__name__)
+
+# A job whose model could not be reached waits this long, doubling with each attempt up to the
+# cap. `attempt` counts leases, so the first deferral waits the base.
+UNAVAILABLE_BACKOFF_BASE = timedelta(minutes=1)
+UNAVAILABLE_BACKOFF_CAP = timedelta(minutes=16)
+
+# Attempts (leases) a job may spend meeting a model that is not running: after this many it ends
+# as a failed window instead of waiting for ever. With the backoff capped at 16 minutes this is a
+# little over two hours of outage.
+UNAVAILABLE_MAX_ATTEMPTS = 12
+# Attempts after which a transient store fault (sqlite3.Error, OSError) stops being retried with
+# the lease and ends the job.
+TRANSIENT_MAX_ATTEMPTS = 3
+# Attempts after which any job is ended without more work: a process that dies in the same place
+# each time would otherwise lease it for ever.
+MAX_JOB_ATTEMPTS = 20
+
+
+def never_reached_model(exc: BaseException) -> bool:
+    """True when `exc` proves the prompt never left this machine, so the call is not a re-prompt.
+
+    Only a `ModelConnectionError` that the model library itself places in the `pool` (waiting for
+    a free local connection) or `connect` (opening the connection: refused, DNS) phase counts.
+    Every other stage (`write`, `read`), a transport error that names no stage, an HTTP status and
+    a timeout of the whole call may have reached the model, and stay failures."""
+    if isinstance(exc, ModelHTTPError) or not isinstance(exc, ModelConnectionError):
+        return False
+    return exc.phase in ("pool", "connect")
+
+
+def _retry_later(exc: Exception, job: Job) -> bool:
+    """A store or file-system fault that may pass: the job is left to its lease and tried again,
+    until it has used `TRANSIENT_MAX_ATTEMPTS`."""
+    return isinstance(exc, sqlite3.Error | OSError) and job.attempt < TRANSIENT_MAX_ATTEMPTS
+
+
+def _unexpected(exc: Exception, stage: str) -> tuple[Failure, RunStatus]:
+    """The content-free failure for an exception that is not a typed one. Only the class name is
+    logged: the message may quote the window."""
+    _LOG.warning("triage job ended on an unexpected error (%s) at %s", type(exc).__name__, stage)
+    failure = Failure(
+        category=ErrorCategory.INVALID_INPUT, message="triage could not process this window"
+    )
+    return failure, RunStatus.FAILED
+
+
+class _Reused(Exception):
+    """The window's answer is already stored: skip the model and go on to link and finish."""
+
+
+def _unavailable_wait(attempt: int) -> timedelta:
+    return min(UNAVAILABLE_BACKOFF_BASE * 2 ** max(0, attempt - 1), UNAVAILABLE_BACKOFF_CAP)
 
 
 def _sources(context: TriageContext) -> tuple[SourceEvent, ...]:
@@ -76,7 +137,12 @@ async def _process(
     notes: tuple[str, ...] = ()
     command = None
     lease_held = True
+    unreachable = False
     try:
+        if job.attempt > MAX_JOB_ATTEMPTS:
+            raise PaError(
+                ErrorCategory.BUDGET_EXHAUSTED, "triage job gave up after repeated attempts"
+            )
         if window is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "triage job has no owned closed window")
         context = build_triage_context(ctx, store, window, owner_handles)
@@ -91,9 +157,7 @@ async def _process(
             with store.writer.transaction() as conn:
                 runs.validate_in(conn, ctx, job.job_id, worker_id, clock.now(), _sources(context))
             command, _ = derive_command(context, cached.output, cached.outcome.started_at)
-            if command is not None:
-                linker.create_or_link(ctx, command)
-            return store.jobs.complete(ctx, job.job_id, worker_id, JobState.SUCCEEDED, clock.now())
+            raise _Reused
         stage = "recovery"
         if budget.calls_used > 0:
             # Missing terminal output leaves elapsed time and repair phase unrecoverable.
@@ -116,6 +180,7 @@ async def _process(
                 budget.check_call(repair=attempt > 0)
                 timeout = min(60.0, budget.remaining_ms / 1000)
                 stage = "publish"
+                before_call = budget
                 reserved = budget.charged(active_ms=0, repair=attempt > 0)
                 # Reserve before dispatch: a dead process must not erase an attempted call.
                 with store.writer.transaction() as conn:
@@ -141,13 +206,71 @@ async def _process(
                         raise PaError(
                             ErrorCategory.VERIFIER_FAILED, "triage output failed schema validation"
                         ) from None
+                except ModelAPIError as exc:
+                    # Only the very first call can be given back: after an earlier call reached
+                    # the model, recovery refuses a second prompt for the same input, so a
+                    # deferral would only end in a failure later. A job that has waited out
+                    # `UNAVAILABLE_MAX_ATTEMPTS` leases fails instead of waiting for ever.
+                    if (
+                        before_call.calls_used > 0
+                        or job.attempt > UNAVAILABLE_MAX_ATTEMPTS
+                        or not never_reached_model(exc)
+                    ):
+                        raise
+                    unreachable = True
                 finally:
                     usage.incr(call_usage)
-                    active_ms = max(0, math.ceil((clock.monotonic() - started) * 1000))
-                    budget = budget.model_copy(
-                        update={"active_ms_used": budget.active_ms_used + active_ms}
+                    if not unreachable:
+                        active_ms = max(0, math.ceil((clock.monotonic() - started) * 1000))
+                        budget = budget.model_copy(
+                            update={"active_ms_used": budget.active_ms_used + active_ms}
+                        )
+                        episodes.save(ctx, budget, clock.now())
+                if unreachable:
+                    now = clock.now()
+                    # One transaction: the call given back, a content-free trace that the model
+                    # was not reachable (so a repeat is visible) and the job back to pending.
+                    trace = RunOutcome(
+                        run_id=RunId(new_id("run")),
+                        episode_id=budget.episode_id,
+                        owner_id=ctx.owner_id,
+                        job_id=job.job_id,
+                        status=RunStatus.UNAVAILABLE,
+                        model_id=model.model_name,
+                        prompt_version=PROMPT_VERSION,
+                        model_calls=0,
+                        started_at=started_at,
+                        ended_at=now,
+                        estimated_input_tokens=estimate,
+                        input_tokens=0,
+                        output_tokens=0,
+                        failure=Failure(
+                            category=ErrorCategory.SOURCE_UNAVAILABLE,
+                            message="triage model was not reachable",
+                        ),
+                        failure_stage="model_unreachable",
                     )
-                    episodes.save(ctx, budget, clock.now())
+                    with store.writer.transaction() as conn:
+                        episodes.release_call_in(
+                            conn, ctx, budget.episode_id, reserved.calls_used, now
+                        )
+                        runs.record_in(
+                            conn,
+                            ctx,
+                            trace,
+                            before_call,
+                            window.window_id,
+                            None,
+                            worker_id=worker_id,
+                        )
+                        return store.jobs.defer_in(
+                            conn,
+                            ctx,
+                            job.job_id,
+                            worker_id,
+                            now + _unavailable_wait(job.attempt),
+                            now,
+                        )
                 if budget.remaining_ms == 0:
                     stage = "budget"
                     raise PaError(
@@ -187,6 +310,8 @@ async def _process(
             sources=_sources(context),
             keep_if_lease_lapsed=True,
         )
+    except _Reused:
+        pass  # the stored answer stands; `command` is its link command
     except (ModelAPIError, TimeoutError):
         failure = Failure(
             category=ErrorCategory.SOURCE_UNAVAILABLE, message="triage model is unavailable"
@@ -199,6 +324,31 @@ async def _process(
             if exc.category is ErrorCategory.BUDGET_EXHAUSTED
             else RunStatus.FAILED
         )
+    except Exception as exc:
+        # A bug, bad input or a store fault: without this the job stays leased and comes back
+        # every lease period with `attempt` growing for ever. A fault that may pass is left to
+        # the lease for a few attempts first.
+        if _retry_later(exc, job):
+            raise
+        failure, status = _unexpected(exc, stage)
+    if failure is None and command is not None and lease_held:
+        # The run (or the stored answer) is durable before the idempotent linker sees the
+        # command. A linker that raises must not wedge the queue: the job ends as a failed,
+        # content-free run, except for a fault that may pass, which the lease retries.
+        stage = "link"
+        try:
+            linker.create_or_link(ctx, command)
+        except PaError as exc:
+            failure = exc.failure
+            status = (
+                RunStatus.BUDGET_EXHAUSTED
+                if exc.category is ErrorCategory.BUDGET_EXHAUSTED
+                else RunStatus.FAILED
+            )
+        except Exception as exc:
+            if _retry_later(exc, job):
+                raise
+            failure, status = _unexpected(exc, stage)
     if failure is not None:
         outcome = RunOutcome(
             run_id=RunId(new_id("run")),
@@ -225,9 +375,6 @@ async def _process(
             None,
             worker_id=worker_id,
         )
-    elif command is not None and lease_held:
-        # The validated run is durable before the idempotent linker sees the command.
-        linker.create_or_link(ctx, command)
     return store.jobs.complete(
         ctx,
         job.job_id,
@@ -246,20 +393,28 @@ async def process_triage_jobs(
     clock: Clock,
     worker_id: str,
     lease_for: timedelta,
+    *,
+    limit: int | None = None,
 ) -> tuple[Job, ...]:
     """Drain only this owner's due triage-window jobs, serially; no tool/provider dispatch.
+
+    `limit` caps how many jobs one call takes, so a caller that holds the model lock can give it
+    back between jobs. A job whose model was never reached comes back as PENDING (deferred) and
+    ends the drain: the rest of the backlog would meet the same dead server.
 
     Only the guarded local model (request admission, no retries, no streaming) or an offline
     test model may run triage; a hand-built OllamaModel would skip the wire guard."""
     if not is_guarded_model(model):
         raise PaError(ErrorCategory.PERMISSION_DENIED, "triage requires the guarded local model")
     completed: list[Job] = []
-    while True:
+    while limit is None or len(completed) < limit:
         job = store.jobs.lease_next(
             ctx, worker_id, clock.now(), lease_for, kinds=(JobKind.TRIAGE_WINDOW,)
         )
         if job is None:
-            return tuple(completed)
-        completed.append(
-            await _process(ctx, store, model, linker, owner_handles, clock, worker_id, job)
-        )
+            break
+        done = await _process(ctx, store, model, linker, owner_handles, clock, worker_id, job)
+        completed.append(done)
+        if done.state is JobState.PENDING:
+            break
+    return tuple(completed)

@@ -1388,6 +1388,129 @@ def _calendar_changes_enabled(ctx: OnboardContext) -> bool:
         return False  # no secret store here: the consent hint is the useful thing to say
 
 
+# --- travel -----------------------------------------------------------------------------------
+
+TRAVEL_COMMAND = f"{ONBOARD} travel"
+
+
+def _departure_set(ctx: OnboardContext) -> str | None:
+    """The departure airport the owner stated, read from the database without opening it for
+    writing, or None before there is a database, an owner or a value."""
+    owner = ctx.settings.run_owner
+    db = ctx.db
+    if not owner or not db.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT json_extract(payload_json, '$.value') FROM fact_changes c"
+            " WHERE owner_id = ? AND predicate = ? AND erased = 0 AND operation = 'assert'"
+            " AND json_extract(payload_json, '$.authority') = 'owner'"
+            " AND NOT EXISTS (SELECT 1 FROM fact_supersessions s WHERE s.owner_id = c.owner_id"
+            " AND s.target_fact_id = c.fact_id) ORDER BY revision DESC LIMIT 1",
+            (owner, "preference.travel.departure_airport"),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return None if row is None or row[0] is None else str(row[0])
+
+
+def _travel_check(ctx: OnboardContext) -> SectionStatus:
+    code = _departure_set(ctx)
+    if code is None:
+        return SectionStatus("travel", False, "no home airport yet", TRAVEL_COMMAND, required=False)
+    return SectionStatus("travel", True, f"home airport {code}", required=False)
+
+
+def _travel_run(ctx: OnboardContext) -> str:
+    """Ask for the home airport (checked against the airports the research can start from), write
+    it as the owner's own preference, then ask for the standing consent to read a travel site and,
+    on a yes, for approval of the workflow that ships with John AI. Each is a question for the
+    owner; a run with no terminal asks nothing."""
+    from pa.channel.telegram import load_binding, telegram_connection_id
+    from pa.core.models import TrustedChannel, issue_trusted_context
+    from pa.db.store import open_store
+    from pa.memory.places import airport_for, supported_departure, supported_departure_codes
+    from pa.memory.travel_preferences import TravelPreferences
+    from pa.workflows.approval import WorkflowApprovals
+    from pa.workflows.bundled import is_bundled, seed_bundled_flights
+    from pa.workflows.memory import WorkflowMemory
+    from pa.workflows.store import WorkflowStore
+
+    console = ctx.console
+    if not _instance_check(ctx).done:
+        raise OnboardStop("the instance is not set up yet", ONBOARD_INSTANCE)
+    if not ctx.interactive:
+        raise OnboardStop("travel needs you at the keyboard", TRAVEL_COMMAND)
+    binding = load_binding(ctx.secret_store())
+    if binding is None:
+        raise OnboardStop("Telegram is not paired yet", ONBOARD_TELEGRAM)
+    owner_ctx = issue_trusted_context(ctx.owner, TrustedChannel.CLI, ctx.settings.mode)
+    supported = ", ".join(supported_departure_codes())
+    current = _departure_set(ctx)
+    if current is None:
+        code = _ask_valid(
+            ctx,
+            "Home airport",
+            ctx.settings.home_airport or supported_departure_codes()[0],
+            lambda text: (
+                airport_for(text) is not None and supported_departure(airport_for(text) or "")
+            ),
+            f"John AI can search from these airports: {supported}. Type one of them.",
+            TRAVEL_COMMAND,
+        )
+        with open_store(ctx.db, mode=ctx.settings.mode) as store:
+            TravelPreferences(
+                store,
+                ctx.clock,
+                control_connection_id=telegram_connection_id(binding.bot_id),
+                control_chat_id=str(binding.chat_id),
+            ).set_departure_airport(owner_ctx, code)
+        current = airport_for(code)
+        console.step("travel: home airport", StepState.DONE, current or "")
+    if ctx.settings.research_enabled:
+        return f"home airport {current}; flight search is on"
+    console.say(
+        "John AI can look up one-way flight prices for a trip it noticed. It reads only a travel "
+        "site that ships with it (a synthetic one, nothing real is contacted), searches with "
+        "typed fields only, never logs in, books or pays, and shows you the options.",
+        kind="hint",
+    )
+    if not console.confirm("Let John AI read flight prices when a trip needs it?", default=False):
+        console.say("Flight search stays off. Run john onboard travel to turn it on.", kind="hint")
+        return f"home airport {current}; flight search off"
+    _append_to_env(ctx, ["PA_RESEARCH_ENABLED=true"])
+    console.step("travel: flight search", StepState.DONE, "On")
+    clock = ctx.clock
+    with open_store(ctx.db, mode=ctx.settings.mode) as store:
+        workflows = WorkflowStore(store, clock)
+        stored = seed_bundled_flights(workflows, owner_ctx)
+        if stored.state.value == "candidate" and not is_bundled(stored):
+            console.say(
+                "A different flights_a is already stored, so the one that ships was not "
+                "approved. Review it with john workflow show flights_a 1.",
+                kind="hint",
+            )
+        elif stored.state.value == "candidate" and console.confirm(
+            "Approve the flight workflow that ships with John AI (it reads a synthetic site "
+            "and nothing else)?"
+        ):
+            WorkflowApprovals(workflows, WorkflowMemory(store, workflows, clock)).approve(
+                owner_ctx, stored.workflow.workflow_id, stored.workflow.version, stored.payload_hash
+            )
+            console.step("travel: flight workflow", StepState.DONE, "Approved")
+        elif stored.state.value == "candidate":
+            console.say(
+                "Not approved: john workflow seed flights --approve does it later.", kind="hint"
+            )
+    return f"home airport {current}; flight search on"
+
+
 # --- autostart --------------------------------------------------------------------------------
 
 AUTOSTART_QUESTION = "Start John AI automatically when you sign in to Windows?"
@@ -1457,6 +1580,7 @@ _LABELS = {
     "telegram": "Telegram",
     "model": "Model",
     "google": "Google",
+    "travel": "Travel",
     "autostart": "Autostart",
 }
 _TITLES = {
@@ -1466,6 +1590,7 @@ _TITLES = {
     "telegram": "Telegram",
     "model": "Model",
     "google": "Google",
+    "travel": "Flights",
     "autostart": "Autostart",
 }
 
@@ -1544,6 +1669,7 @@ _SECTIONS: list[Section] = [
     Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
     Section("model", "Local model", _model_check, _model_run, required=False, live=True),
     Section("google", "Gmail and Google Calendar", _google_check, _google_run, required=False),
+    Section("travel", "Home airport and flight search", _travel_check, _travel_run, required=False),
     Section(
         "autostart",
         "Start John AI when you sign in",
@@ -1557,7 +1683,7 @@ _SECTIONS: list[Section] = [
 # Sections a full run leaves out unless `--flow advanced` asks for them: Telegram does not depend
 # on the local model check, and Google needs the owner's own Google Cloud client. Naming one
 # (`john onboard model`) always runs it.
-ADVANCED_ONLY = frozenset({"model", "google", "autostart"})
+ADVANCED_ONLY = frozenset({"model", "google", "travel", "autostart"})
 FLOWS = ("quickstart", "advanced")
 NO_TERMINAL = "No terminal, so nothing was asked."
 

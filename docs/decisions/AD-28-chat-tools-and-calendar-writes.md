@@ -1,6 +1,30 @@
 # AD-28 — Chat tools and calendar writes: the model picks the tool, code owns every value
 
-- **Status:** proposed (draft by the D4.15 implementer; the integration owner finalises).
+> **Superseded in part by AD-30, 2 November 2026.** Sections 3 to 5 are adopted and shipped in
+> D4.15: the `calendar_create_event` capability, the live writer and the consent scope. Sections
+> 1, 2 and 6, and the "What stays forbidden" bullet on profile and skill edits, no longer hold
+> for owner chat. "No approval by prose" stays. What changed:
+>
+> - **Direct owner-chat writes.** A calendar create, move or delete requested in an authenticated
+>   owner chat turn runs directly, with no `/approve` line (AD-30 section 5.2). Only a turn that
+>   read third-party text, or the delete of an event with guests, asks first, with one Yes/No
+>   button. Proposals from the worker, triage, the specialist and schedule repair (and John AI's
+>   own background proposals) ask with a Yes/No button that maps to the exact action ID, payload
+>   hash and nonce (AD-30 section 12.2); the typed `/approve` line still works.
+> - **No consent gate.** The calendar effect skill no longer needs `/skills enable` and an
+>   `OwnerConsent`; the calendar tools are core tools whenever the write scope is granted
+>   (AD-30 section 11.3). Skills still add no tool.
+> - **No closed slot list.** The classifier plus `tool_slots` two-call design, the `CHAT_TOOLS`
+>   closed list of five and the "slot phrases must occur verbatim in the message" rule are
+>   replaced by one tool-calling chat agent whose tools take typed arguments that code validates
+>   (AD-30 sections 2 and 3). The model is guided by templates, not by cue words or phrase lists.
+> - **Model edits.** The model may write owner notes, profile lines and text-only chat skills
+>   within caps and with history (AD-30 section 5.1), which replaces "no profile edits" above.
+>
+> What stays: the `event_key` idempotence, the read-back receipt, `sendUpdates=none`, no
+> attendees, `unknown` never retried, and the narrow `calendar.events.owned` scope.
+
+- **Status:** partly superseded by AD-30; sections 3-5 adopted (shipped in D4.15).
 - **Owner request:** Rodrigo, 28 October 2026: "add it" (create a calendar event from chat),
   "Fix all limits", "The model should be able to create an event or interact with other tools
   from the chat".

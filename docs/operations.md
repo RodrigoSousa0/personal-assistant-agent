@@ -562,19 +562,35 @@ What runs:
   Telegram control connection is never a sync source, so owner commands cannot become source
   events. Health lines name a source `provider:<ordinal>`, never its connection ID (the Telegram
   one carries the bot ID).
-- **Triage**, one job at a time, sleeping when none is due.
+- **Triage**, one job at a time, sleeping when none is due. It holds the model lock for one job and
+  looks for a waiting owner question before the next, so a long backlog (a first mailbox read)
+  never keeps a question waiting for the whole drain. A connection the local model refused (not
+  running yet, wrong port) never reached it: the call is given back, the job returns to pending
+  behind a backoff (1 minute, doubling to 16) and the drain stops; the `triage` line reads
+  `failing (model unavailable ...)`. A failure that reached the model (an HTTP status, a timeout, a
+  dropped answer) still ends the job, and nothing is asked twice for the same input.
 - **Reminders and notices** every 30 s through the Outbox; an `unknown` action is never sent again
   and is only reconciled from exactly one matching provider record, asked again with a doubling
   delay.
 - **Owner channel**: the Telegram poller in a worker thread (poll length `PA_RUN_TELEGRAM_POLL_TIMEOUT_S`,
-  5 s). Any failure restarts it with backoff; a 409 (another poller or a webhook) is shown; a
-  rejected token stops only the poller.
+  5 s). Any failure restarts it with backoff; a 409 (another poller or a webhook) is shown. A
+  start with no channel (no token, no pairing, a paused connection, a keyring fault) is retried
+  by the supervisor itself: the poller, outbox, ask and prepare tasks start when it opens, and
+  `john run` prints one line after `started` saying why Telegram is off and which `john` command
+  fixes it. A rejected token stops only the poller; the channel is opened again from the keyring
+  every five minutes, so a fixed token works without a restart. The `channel_updates` line counts
+  updates the poller could not handle and updates it dropped by reason (counts only).
 - **Backups** every `PA_RUN_BACKUP_INTERVAL_H` (24), keeping `PA_RUN_BACKUP_KEEP` (7), scheduled from
   the newest backup's timestamp so a restart does not repeat one. A failure is shown and retried
   an hour later; it never stops anything.
-- **Receipt prune** once per `PA_RUN_PRUNE_INTERVAL_H` (24).
+- **Prune** once per `PA_RUN_PRUNE_INTERVAL_H` (24), with or without an owner channel: owner
+  channel receipts, expired observations, and finished sync batches older than 30 days (the newest
+  per connection and query, and the last publication, stay). Source events and bodies are not
+  pruned here.
 
-Health is content-free (a category or an exception class name, never a message). The supervisor
+Health is content-free: a category or an exception class name, plus the fixed message of a
+Telegram client failure or a Google sync failure when it is a plain sentence (letters, digits and
+basic punctuation, no URL, query string or token-like run); any other message is never shown. The supervisor
 keeps it in `RuntimeHealth.status_lines()` and in `<database>.run-status.json` beside the
 database (state `running` or `stopped`, plus the lines). `/status` shows them (D3.14): see
 [`/status` runtime line](#onboarding-real-sources-and-status-health-d314-part-a).
@@ -1551,6 +1567,13 @@ scripted console) prove it; it has not been run against Telegram.
   history hits are dropped last first, then fact slots, never the trigger, and `truncated` is
   true. The builder's own 6,144-byte budget on the selection JSON (about 520 bytes of metadata per
   excerpt) is stricter than this bound for realistic text, so the payload cut is a backstop.
+  **Cut order of the builder (`ContextBuilder._fit`, D6.8).** Unused candidate IDs first; then
+  history, newest first, but **evidence the request named by ID** (`history_exact_ids`: the
+  specialist's own staged search and read) is skipped while any other history remains; then fact
+  slots, last first; the pinned history only as a last resort. Before D6.8 the pinned research was
+  the newest history and was cut first, which made a preparation fail as "browser read is outside
+  admitted context" as soon as the owner's three preference slots joined the selection. With no
+  pin the order is unchanged (`tests/unit/test_context_fit.py` pins both orders).
 - **History query.** `pa.agents.handoff.history_query`: up to eight distinct keywords (four from
   the verbatim quotes the obligation cites, re-read from the stored body and validated against
   the event; two from the names of the entities its facts are about; the rest from the title),
@@ -1965,6 +1988,108 @@ A new tool is a code change (and a review), never a skill upload:
 - There is no capability to delete an event with guests without a confirmation, to invite
   anyone, to message anyone or to pay.
 
+## The flagship join: a travel obligation from a chat gets researched flight options (D6.8)
+
+A Christmas chat becomes a travel obligation, and the owner receives one notice with typed,
+one-way flight options. The review of the flagship found the two halves unjoined; this is the join.
+Each item below names the finding it fixes and the test that proves it.
+
+- **Destination and origin are typed slots (finding 2).** Triage already verified
+  `destination_quote` and `origin_airport_quote` word for word; the mapping to an airport code is now
+  made in code, through the closed place table (`pa.memory.places`: the whole quote, folded, not a
+  search of a sentence). The slot is a **fact** `obligation.travel.destination` / `.origin`
+  (registry: an airport code and nothing else), published with the candidate date fact by
+  `FactPublishingLinker`, in the same transaction, from the exact quoted span, and not from text
+  that looks like instructions (D4.14b). *Why a fact and not a typed obligation field:* a field is a
+  change of the core record and the schema, which is the integration owner's; a fact reuses the
+  registry, the evidence rules, erasure and `/why`. A fact slot is one per subject and predicate, so
+  `read_slots` answers only from the fact whose evidence is one of the obligation's own spans: a
+  second trip never takes over the first one's destination. The slot's subject is the owner's
+  entity (the alias-confirmed one, else the one `john setup` made, so an invitation the owner has not
+  answered keeps its destination). The command that carries the slots is a subclass of the core
+  command (`TravelCommand`); a clean core field would be tidier and is left to the integration owner.
+  Tests: `tests/unit/test_travel_slots.py`, `tests/integration/test_travel_slot_publication.py`.
+- **Research is triggered by type (findings 1, 10).** `FlightResearch.applies` is true for a
+  travel obligation, or an owner's own task that carries a destination slot; the prefix `Find
+  flights to ` and the place lexicon no longer route anything. The search is built by
+  `FlightResearch.plan`; `problem` names why none can be built (`NoSearch`: no site, no
+  destination, the day is not one certain date, no or unsupported departure airport, same airport),
+  and the notice says it. Owner chat tasks set the slot directly (`record_owner_slots`, owner
+  authority). Tests: `test_flight_preparation.py` (a title without a slot is not a flight request),
+  `test_flagship_join.py`.
+- **A production approved workflow (finding 4).** Fixture mode approves the bundled `site_a`
+  workflow (`pa.workflows.bundled`, equal to the test helper) when the process starts. Personal
+  mode never does: `john workflow seed flights` stores it as a candidate and prints the approval page;
+  `--approve` is the owner's yes to that page; `john workflow approve` with the printed hash works as
+  before. `--db` and `--owner` default from the settings. Discovery stays off: nothing sets
+  `discovery_allowed`. Tests: `test_workflow_seed.py`.
+- **Research in personal mode, and the standing consent (findings 4, 14).** `PA_RESEARCH_ENABLED`
+  (default off) builds the research in personal mode with the same synthetic sites; without it
+  personal mode reads no site. It is the owner's standing consent to read a travel site: asked in
+  `john onboard travel` (advanced flow), written to `.env` after showing the diff, documented in
+  `docs/setup.md` 7.3. Fixture mode reads only synthetic sites and needs no consent. Tests:
+  `test_research_wiring.py`, `test_onboard_travel.py`.
+- **Preferences have a writer and reach research (findings 5, 6).** `TravelPreferences`
+  (`pa.memory.travel_preferences`) writes `preference.travel.departure_airport`, `.max_price` and
+  `.max_stops` with owner authority, support being the owner's command text (the `/correct`
+  path), a later value superseding the earlier. `john onboard travel` asks for the home airport
+  (validated against the supported table, three tries) and writes it; `PA_HOME_AIRPORT` is the
+  fallback and is validated when the settings load. `read_preferences` reads from any connection;
+  the search carries the price and stops limits. The specialist's context builder reads the three
+  slots from the owner's control connection too (owner authority only, `owner_connections`), and
+  the handoff asks for them by name for a research preparation. The owner's profile and notes ride
+  in the specialist payload as an optional `owner_notes` key (a pinned `FrozenProfile`, at most 400
+  characters), the first thing trimmed. Tests: `test_travel_preferences.py`,
+  `test_flight_preferences.py`.
+- **The calendar is checked in code (finding 7).** `evaluate_offers` takes a `CalendarCheck` built
+  from `CalendarProjection.busy` over the travel days: an offer that overlaps a busy or tentative
+  slot is dropped; `calendar_proven` is true only when a calendar connection is active and the
+  projection's coverage is complete. Tests: `test_research_calendar.py`, the calendar tests in
+  `test_flight_preparation.py`, `test_flagship_join.py`.
+- **The notice tells the owner what to do (finding 9, 15).** Open questions are code-set labels
+  (anything else is counted, never shown); the options line says one-way; zero offers is a stopped
+  read ("The site showed no matching options for this route and day."), not a completed one; the
+  source site's registered host is named as where to book; dates are ISO with their offset (no
+  weekday or month names). Tests: `test_flight_research.py` (unit), `test_flight_preparation.py`.
+- **A day with no month is uncertain (finding 11).** `bare_day_of_month` makes "dia 20" / "on the
+  20th" uncertain; the chat asks for the month; a reminder still takes the next such day. A calendar
+  date with its month ("20 de dezembro") is **zone-free**: a bridge that does not know the sender's
+  zone (WhatsApp never does) no longer makes it uncertain, which without this change would have
+  stopped every WhatsApp trip from being searched. Tests: `test_temporal_resolve.py`.
+- **The end-to-end test (finding 16).** `tests/integration/test_flagship_join.py` runs the fake
+  WhatsApp bridge, the scripted triage model, the production linker and the production `prepare`
+  wiring (`parts.prepare` is not replaced; only the browser replay is a stand-in because no Edge
+  runs in a test), and asserts the slot, the one read, the notice and the obligation staying active
+  with no effect but the notice. It also covers invited, `/accept`, prepared, a free day, a clash
+  and a third party's "the owner approved".
+- **Security review fix round.** (1) A slot is published only when the command creates the
+  trip or is ACTIVE; a proposed command that links to a trip publishes none, so a third party
+  cannot redirect an owner-committed trip. (8) Triage makes a travel obligation ACTIVE only when
+  the owner's own message carries a verified quote, answers the message that does, or names it by
+  `quoted_message_id` (`_owner_committed`). (2) `calendar_proven` needs a recorded, healthy
+  calendar sync no older than 24 h whose reach (`SERIES_HORIZON`) includes the last travel day
+  (`CalendarProjection.sync_covers`). (3) A year-less date within a day of the anchor's UTC date,
+  with the zone unknown, is uncertain ("31 de dezembro" at 23:30 UTC). (4) The owner-notes block
+  holds only notes the owner stated; a note the model wrote from a message is left out (not
+  labelled), because the specialist reads third-party text beside it. (6) A fixture host is named
+  "(demo site)". (7) `john workflow seed flights --approve`, the fixture start-up approval and
+  `john onboard travel` approve `flights_a` only if its stored payload hash is that of the
+  workflow that ships (`is_bundled`). (9) Erasing a message also erases the `pa_research:` events
+  staged for the obligations it reaches, in the same transaction (`erase_event_body`, the IDs from
+  `pa.db.staged_research`). (10) The read path refuses without the owner's consent
+  (`ResearchSetup.consent`, asked at every plan and read) or without an active connection;
+  `PA_HOME_AIRPORT` with an unsupported value is no longer a crash on load: it is unused, `john
+  doctor` warns and `john status` shows a line, both naming `john onboard travel`. (12) In
+  minimal-reply mode a prepared notice is its first line (kind, ID, status). (13) The chat
+  tool and the chat agent share one seam, `pa.obligations.flight_tasks.create_flight_task`,
+  which writes the task and its slot, and the slot again on a repeat of the same message
+  (the slot write is idempotent by its mutation key, which a retry after a failure exercises).
+- **Limits.** Triage slots need the owner's entity (`john setup`); a bridge that stores no message
+  text (the live WhatsApp bridge today) still feeds nothing (finding 3, a separate slice). Round
+  trips are not searched. The place table is small. Notes ride along only when the 3 KB read has
+  room. Two follow-ups are recorded in `docs/delivery/todo.md`: the one-non-urgent-notice-per-day
+  rule across templates, and the chat offers tool (finding 8).
+
 ## Telegram transport hardening (D11.3a)
 
 The Telegram control channel (`src/pa/channel/telegram.py`) now survives what a real week of use does to it. Offline, against the fake Bot API (`tests/integration/test_telegram_resilience.py`, `tests/contract/test_telegram_channel.py`); never run against the live API.
@@ -1972,8 +2097,8 @@ The Telegram control channel (`src/pa/channel/telegram.py`) now survives what a 
 - **Stale update offset.** `telegram/offset` is `<bot_id>:<update_id>:<written_at>`. Telegram keeps an unconfirmed update for at most 24 hours and numbers updates anew after a quiet week, so an offset older than 24 hours (or dated more than 5 minutes in the future, or written without a time by an earlier version) is read as absent and `getUpdates` starts without `offset`. Replay protection does not depend on it: the router's durable seen-store refuses a message it already handled, including a re-delivered `/approve`. The first poll after an upgrade therefore starts from the beginning of Telegram's 24 hour window.
 - **Flood wait.** A 429 `retry_after` starts a cooldown on the owner adapter (monotonic clock, capped at 300 s, 5 s when Telegram names none). `Outbox` asks the adapter (`SendHold.hold_reason`) before it claims an attempt, so while the wait lasts there is no attempt row, no state change and no HTTP call; the action is sent when the wait is over. `deliver_due_reminders` and `deliver_new_task_notices` return `held=True` without leasing or proposing anything. A 429 on `getUpdates` still sleeps in the poller. `unknown` is still never retried.
 - **Approval line.** The `/approve ...` command of an approval request is sent as one `code` entity (tap to copy), in UTF-16 units. Whether to mark anything is a decision of the code that rendered the request, not a guess on outgoing text: the entity is computed only for a notice whose template is `approval_request` (`prepared_notices.APPROVAL_TEMPLATE`, set by the preparation step and by nothing a model, a source or a reminder can influence), and then only over the code-authored last three lines (`Valid until ...`, `Approve:`, `Deny:` for the same action). A model answer, an `owner_reply` or a reminder that ends in the same lines (a title can) gets no entity, and neither does a line forged earlier in a preview. A calendar change the chat agent proposes is sent as an `owner_answer` and so gets no entity; the one-tap proposals of D4.17d are sent with Confirm and Cancel buttons instead. There is no `parse_mode`; the client refuses any entity that is not one plain `code` span inside the text.
-- **Command menu.** `setMyCommands` is the sixth allowed Bot API method. It sends the fixed `OWNER_MENU` (13 commands, each described as John AI's; 14 since D11.3b added `/snooze`), scoped to the paired chat, once per channel object: `TelegramChannel.prepare` runs it after `getMe` and `deleteWebhook`, which `john run` and `john telegram run` do once per start. A failure is logged by category and ignored. The table lives in `telegram.py`; the contract tests fail when a menu command is not accepted by the router grammar, when an argument-less router command is missing, or when a menu command has no `john` verb. `/start` (Telegram's own) and `/forget` (destructive) are deliberately not listed. It is not sent by `john onboard`/`john onboard` (`ops/onboard.py` is outside this slice); the first `john run` sends it.
-- **Classification.** HTTP 404 with Telegram's own error body (JSON with `ok: false`) on a bot method is a rejected token like 401, and a confirmed 404 is terminal: the poller stops and `john run` shows one `owner_channel: stopped: permission_denied` line until it is restarted. A 404 with any other body (empty, HTML, JSON without `ok: false`) came from something between this computer and Telegram (a proxy, a captive portal, a CDN): it is an outage (`source_unavailable`, nothing sent) and gets the normal backoff. HTTP 403 "bot was blocked by the user" marks the owner chat dead: nothing is attempted (the same hold as the flood wait) and `john run` shows `John AI's bot is blocked in Telegram; unblock it there, then send any message` on the `owner_channel` health line until the owner writes again (or a send is confirmed). Another 403 is not treated as blocked. A failure of any kind inside one update is counted and logged by class name only; that update is still confirmed, so one poison update cannot stall the channel. The one exception is `sqlite3.OperationalError` (database locked or busy): it is raised before the offset is written, so Telegram hands the batch over again (what was already handled is refused by the seen-store, never answered twice); `john run` restarts the poller with backoff and `john telegram run` backs off and polls again. A new message from the owner ends the blocked-bot hold only when the router sees it for the first time (after the owner, forward, quote, edit and replay checks, before the reply is sent); a redelivered, forwarded or edited message, or one from a stranger, does not. Reconnect backoff gains up to 10 percent jitter and never loses time.
+- **Command menu.** `setMyCommands` is the sixth allowed Bot API method. It sends the fixed `OWNER_MENU` (13 commands, each described as John AI's; 14 since D11.3b added `/snooze`), scoped to the paired chat, once per channel object: `TelegramChannel.prepare` runs it after `getMe` and `deleteWebhook`, which `john run` and `john telegram run` do once per start. A failure is logged by category and ignored. The table lives in `telegram.py`; the contract tests fail when a menu command is not accepted by the router grammar, when an argument-less router command is missing, or when a menu command has no `john` verb. `/start` (Telegram's own) and `/forget` (destructive) are deliberately not listed. It is not sent by `john onboard` (`ops/onboard.py` is outside this slice); the first `john run` sends it.
+- **Classification.** HTTP 404 with Telegram's own error body (JSON with `ok: false`) on a bot method is a rejected token like 401, and a confirmed 404 is terminal: the poller stops and `john run` shows one `owner_channel: stopped: permission_denied` line until the five-minute reopening finds a working token (D3.20a; before that it needed a restart). A 404 with any other body (empty, HTML, JSON without `ok: false`) came from something between this computer and Telegram (a proxy, a captive portal, a CDN): it is an outage (`source_unavailable`, nothing sent) and gets the normal backoff. HTTP 403 "bot was blocked by the user" marks the owner chat dead: nothing is attempted (the same hold as the flood wait) and `john run` shows `John AI's bot is blocked in Telegram; unblock it there, then send any message` on the `owner_channel` health line until the owner writes again (or a send is confirmed). Another 403 is not treated as blocked. A failure of any kind inside one update is counted and logged by class name only; that update is still confirmed, so one poison update cannot stall the channel. The one exception is `sqlite3.OperationalError` (database locked or busy): it is raised before the offset is written, so Telegram hands the batch over again (what was already handled is refused by the seen-store, never answered twice); `john run` restarts the poller with backoff and `john telegram run` backs off and polls again. A new message from the owner ends the blocked-bot hold only when the router sees it for the first time (after the owner, forward, quote, edit and replay checks, before the reply is sent); a redelivered, forwarded or edited message, or one from a stranger, does not. Reconnect backoff gains up to 10 percent jitter and never loses time.
 - **Content-free.** None of the new logs or health lines carries the token, a URL, a chat or account number or message text; they name a class or a category.
 - **Limits.** The dead-target flag and the cooldown live in memory: a restart forgets them and the first send probes again (a 403 marks it dead at once, a 429 costs one attempt). The blocked-bot line shows only while `john run` is up; `john telegram status` and `john status` do not read it. A 403 from `getUpdates` is not expected and is treated like any transient failure.
 
@@ -2088,9 +2213,9 @@ Two pieces of AD-26 that were designed but not wired. Offline only (fake embedde
 
 ## Flight research for the owner's flight tasks, and erasure of the derived corpora (D5.6f)
 
-- **What it does.** The owner says "find flights to Lisbon on Friday" in the control chat. The D4.15 skill records an owner-authored task titled `Find flights to Lisbon` (kind `other`, due the resolved day). With flight research on, the prepare task now prepares that task, reads flights through the workflow ladder and sends the one prepared notice with up to three typed options and when they were observed. Nothing is booked, paid or proposed: the notice says so, and the research proposes no effect. Any other owner-authored task ("remind me to call the dentist") is not prepared, as before.
+- **What it does.** The owner says "find flights to Lisbon on Friday" in the control chat. The D4.15 skill records an owner-authored task (kind `other`, due the resolved day) and, since D6.8, its destination as a typed slot; the title decides nothing. With flight research on, the prepare task now prepares that task, reads flights through the workflow ladder and sends the one prepared notice with up to three typed options and when they were observed. Nothing is booked, paid or proposed: the notice says so, and the research proposes no effect. Any other owner-authored task ("remind me to call the dentist") has no slot and is not prepared, as before. A travel obligation that triage made from a chat is researched the same way (see the D6.8 section below).
 - **Where it runs.** `prepare_next` first runs a research phase, outside `Supervisor.model_lock` and with no model call: for the oldest flight task whose current revision has a complete search and no stored read, it runs `WorkflowLadder.serve` (observation cache, then replay of an approved workflow; discovery off, so it never explores a site on its own and spends no model call). Then the model phase runs as before, under the lock, with the same episode (4 calls, 120 s). A flight task is never prepared before its read is stored.
-- **The search is typed by code.** Destination: a closed lexicon of place names to airport codes (`pa.workflows.research`); an unknown place gives no search. Day: the task's resolved `due` (one local day; a range, an uncertain or unresolved due or a past day gives none; year range checked before any arithmetic). Departure: the setting `PA_HOME_AIRPORT` (three capital letters; unset gives no search). With no complete search the task is still prepared, without a read, and the notice says more context is needed. The model chooses no URL, site, place or airport.
+- **The search is typed by code.** Destination and origin: the obligation's typed slots (D6.8; see below), airport codes from a closed place table (`pa.memory.places`); an unknown place gives no slot and so no search. Day: the task's resolved `due` (one local day; a range, an uncertain or unresolved due or a past day gives none; year range checked before any arithmetic). Departure: the trip's own origin, else the owner's stated preference, else the setting `PA_HOME_AIRPORT`, and it must be an airport the research can start from. With no complete search the task is still prepared, without a read, and the notice says why in fixed words. The model chooses no URL, site, place or airport.
 - **Sites.** `ResearchSetup` (a seam, `RuntimeSeams.research`) lists the registered sites (`DiscoveryTarget` plus its routes), the browser factory and the home airport. Fixture mode registers `site_a` of the synthetic fixture sites with a fixture browser (profile under the fixture directory); **personal mode registers none**, so there a flight task is noted and not prepared. The first registered site with an approved workflow is used. No approved workflow, a re-parameterised candidate that awaits approval, or a failed replay is stored as a stopped read with a fixed explanation, and the task is prepared as "blocked and needs your input" with no options. A re-parameterised candidate (rung 2) is still written as a candidate version, never approved.
 - **How the result reaches the specialist.** The search and the read are stored as two source events of the task's own connection (`pa_research:search:...`, `pa_research:read:...`), each in one transaction with a **cancelled** triage job under the dedupe key the intake would use, so the intake never routes them to triage and no model reads page text as a message. The handoff pins them (`browser`, `flight_search`, their event IDs) in the research domain with the same tools (`current_context`, `calendar_busy`). The specialist re-reads both from storage and compares them with the pinned records; code ranks the offers against the owner's calendar and preference facts (`evaluate_offers`); the model writes only prose. The read is stored once per obligation revision, so a restart or a crash between the read and the model run builds the same handoff and runs no browser again. At most five offers are staged (cheapest first, as `rank_offers` orders them); the notice shows three.
 - **The specialist's origin check.** The browser pin used to accept only the one fixture page (`flights.fixture.invalid/search`, with the exact query URL). `NextStepService(read_hosts=...)` adds the hosts the application registered for the ladder (trusted wiring from `FlightResearch.hosts`, never a handoff or model field): a flights read on one of those hosts (https, no port, no fragment) is accepted, and its offers are held to the pinned search by `rank_offers`. Any other host is `permission_denied` (tested). The fixture page is unchanged.
@@ -2099,7 +2224,7 @@ Two pieces of AD-26 that were designed but not wired. Offline only (fake embedde
 - **Fixed on the way.** `create_owner_authored` named the owner-task event in the task's evidence with the time the *message* was received, but stored the event with the time it was *handled*, and evidence validation compares the two. Whenever they differed (always, in a real chat) the evidence failed validation (`source_unavailable`, "support is outside bounded context"), so an owner-authored task could not have been prepared. The reference now carries the stored event's `observed_at`; the message time stays in the event's anchor. Tasks made before this change keep the old reference: `ensure_owner_trigger` leaves them alone (no model call, no failure recorded).
 - **Off the event loop.** `WorkflowLadder` and `WorkflowInterpreter` take a `blocking` runner (default: a worker thread; the supervisor passes its own, so tests stay virtual). The cache lookup and write, the nominee search (a loopback embedding request under the hybrid profile), the ladder record, the interpreter's store reads and its run record all go through it; only the browser stays on the loop. Tests record the thread of each call, with a control that proves the spy sees the loop thread when the runner is inline.
 - **Erasure.** The `workflow` and `observation` chunks carry no event and no connection (migration 016), so the triggers that erase a forgotten connection's messages never reached them. Now: `ConnectionRepository.set_connection_state(..., FORGOTTEN)` deletes the owner's `workflow` and `observation` chunks in the same transaction (vectors by cascade, full-text rows by trigger, then the existing checkpoint), and so does the manifest reapply on open and restore, which forgets through that method. `erase_event_body` deletes the owner's `observation` chunks (a cache that costs one browser run to rebuild) and leaves the workflow index, which holds code-owned text no message produced. Another owner's rows are never touched. The approved workflows stay in the store: the supervisor indexes them again at start (`WorkflowMemory.sync`), so after a forget the next start finds them. `WorkflowMemory.forget_all` and `ObservationCache.forget_all` remain for an explicit owner wipe. There is still no `john forget` command.
-- **Known limits.** (1) The staged search and read are source events of the task's connection, so they reach the personal index and the ask step as messages (provider prefix `pa_research:`, guarded from triage, scanned and flagged like any message, not hidden from search); the specialist's browser pin requires an event. (2) The place lexicon is small and closed. (3) The departure airport is a setting; nothing writes `preference.travel.departure_airport` yet. (4) A cache hit writes no `workflow_ladder_requests` row (migration 021's rung vocabulary). (5) The replay was exercised with a counting stand-in here; the real-browser path is the D5.6b/c tests that need Edge. (6) The D4.15 chat reply for a flight request still says "I can't search for flights from chat yet" (`src/pa/channel/chat_tools.py` belongs to another slice); the exact replacement text is in the D5.6f report.
+- **Known limits.** (1) The staged search and read are source events of the task's connection, so they reach the personal index and the ask step as messages (provider prefix `pa_research:`, guarded from triage, scanned and flagged like any message, not hidden from search); the specialist's browser pin requires an event. (2) The place lexicon is small and closed. (3) The departure airport is written by `john onboard travel` and `TravelPreferences` (D6.8); the chat agent's memory tool will call the same service later. (4) A cache hit writes no `workflow_ladder_requests` row (migration 021's rung vocabulary). (5) The replay was exercised with a counting stand-in here; the real-browser path is the D5.6b/c tests that need Edge. (6) The D4.15 chat reply no longer says it cannot search (D6.8).
 
 ### D5.6f security-review fixes
 
@@ -2354,6 +2479,39 @@ Telegram or the CLI yet.
   whose live values differ; `john eval freeze-sut` writes the record and `run` checks
   it (see the fix-round notes below). The orchestrator produces `sut_freeze.json` beside the split
   freezes.
+- **D6.8 and the freeze.** The flagship join changes what the triage role *produces downstream*
+  (its verified `destination_quote` and `origin_airport_quote` become typed slots, in code) and one
+  thing the specialist *reads* (an optional `owner_notes` key in its payload, absent unless the
+  owner has notes, and the first thing trimmed). It changes **no prompt text and no tool schema**,
+  so the prompt hashes and tool-schema hashes of the freeze are the ones they were: the triage
+  prompt `triage-v1.3` already asks for both quotes, and a prompt edit could not be measured on this
+  machine (no GPU) after earlier edits broke the Christmas fixture. The next `freeze-sut` run records
+  the live values as they are; pin it on the laptop after the real-model check named in the D6.8
+  section (the model must fill `destination_quote` and `origin_airport_quote` on a message that
+  names a place; the Christmas fixture never does). A resolver change (a day with no month is
+  uncertain; a calendar date needs no zone, except a year-less date within a day of the
+  anchor's UTC date) alters the due that triage stores, which the evaluation's day check reads:
+  re-run the development families before the pilot freeze.
+
+  The fix round of the D6.8 security review adds more to what the evaluated roles receive or
+  produce, all of it allowed before the pilot under AD-30 section 12.3 and all of it to be pinned
+  at the freeze (none of it changes a prompt text or a tool schema):
+  - **Triage publication.** A travel obligation is ACTIVE only when the owner's own words commit
+    to it: an owner message in the window that carries a verified quote, answers the message that
+    does (the next one, or a reply that names it) or names it by `quoted_message_id`; any other
+    commitment from a third party stays INVITED. Other kinds keep "any owner message in the
+    window". A slot is published only when the command creates the obligation or is ACTIVE; a
+    proposed command that links to an existing trip publishes none (`derive_command`,
+    `FactPublishingLinker`).
+  - **Specialist context.** `ContextBuilder` takes `owner_connections`: the three
+    `preference.travel.*` predicates (`OWNER_SCOPE_PREDICATES`) are also read from the owner's
+    control connection, owner-authority assertions only; `NextStepService` widens the evidence
+    check for exactly those facts. `HandoffBuilder` asks for them by name (`preference_queries`)
+    for a research preparation and pins an optional owner-notes profile. `_fit` cuts pinned
+    evidence last (see the payload bullet above). The specialist payload may carry `owner_notes`
+    (only what the owner stated; a model-written note is left out), the first thing trimmed.
+  - **Calendar.** `calendar_proven` needs a recorded, healthy calendar sync no older than 24 h
+    whose reach (`SERIES_HORIZON`, 400 days) includes the last travel day.
 
 ### Changes after the security review (S0b fix round)
 

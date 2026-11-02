@@ -1,4 +1,4 @@
-"""D5.6f: `pa run` prepares the owner's own flight tasks through the workflow ladder.
+"""D5.6f and D6.8: `pa run` prepares flight tasks through the workflow ladder.
 
 The supervisor runs over a database that holds the owner's control connection, an approved
 workflow and flight tasks the owner made (`create_owner_authored`, the path the chat tool uses).
@@ -14,6 +14,7 @@ the episode budget and the context budget.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -35,6 +36,8 @@ from pa.browser.fixtures.sites import SITE_A_HOST
 from pa.core.clock import VirtualClock, to_owner_local
 from pa.core.ids import OwnerId
 from pa.core.models import (
+    ConnectionState,
+    EntityKind,
     FlightOption,
     FlightSearch,
     Money,
@@ -46,9 +49,13 @@ from pa.core.models import (
     TrustedContext,
     issue_trusted_context,
 )
+from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import EpisodeRepository
 from pa.db.store import open_store
+from pa.memory.identity import IdentityService
+from pa.memory.travel_slots import record_owner_slots
 from pa.obligations.service import ObligationService
+from pa.ops.onboarding import OWNER_ENTITY_NAME, find_owner_entity
 from pa.ops.prepare import PREPARE_PROMPT_VERSION, PrepareDeps
 from pa.workflows.interpreter import WorkflowInterpreter
 from pa.workflows.model import EffectKind, WorkflowRunResult, WorkflowStop
@@ -201,11 +208,17 @@ class Flight:
         return self.rig.supervisor(OWNER)
 
     def add_task(
-        self, title: str = TITLE, message: str = "m1", due: TimeWindow = DUE
+        self,
+        title: str = TITLE,
+        message: str = "m1",
+        due: TimeWindow = DUE,
+        destination: str | None = "LIS",
     ) -> Obligation:
+        """The owner's request, made the way the chat tool makes it: the task, and its
+        destination as a typed slot (None: no slot, so the task is not a flight request)."""
         now = self.rig.vt.clock.now()
         with open_store(self.rig.db) as store:
-            return (
+            task = (
                 ObligationService(store)
                 .create_owner_authored(
                     chat_ctx(),
@@ -219,6 +232,18 @@ class Flight:
                 )
                 .obligation
             )
+            if destination is not None:
+                entity = find_owner_entity(store, chat_ctx())
+                if entity is None:
+                    entity = (
+                        IdentityService(store, self.rig.vt.clock)
+                        .create_entity(chat_ctx(), OWNER_ENTITY_NAME, kind=EntityKind.PERSON)
+                        .entity_id
+                    )
+                record_owner_slots(
+                    store, self.rig.vt.clock, chat_ctx(), entity, task, destination=destination
+                )
+            return task
 
     def notices(self) -> list[str]:
         return prepared_notices(self.channel)
@@ -265,10 +290,16 @@ async def test_a_flight_task_twice_within_the_lifetime_runs_the_browser_once(
     assert flight.replay.runs == 1
     first = flight.notices()[0]
     assert (
-        "Options (observed at 10:00; availability not confirmed; times in "
-        "Brussels time; nothing is booked)" in first
+        "Options (one-way; observed 2026-10-28 10:00+01:00; availability not confirmed; times in "
+        "Europe/Brussels; nothing is booked)" in first
     )
-    assert "1. Synthetic Air, BRU to LIS, Sun 20 Dec 07:00 to 10:00, direct, 120.00 EUR." in first
+    assert (
+        "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
+        in first
+    )
+    # Where to book: the registered site's name, which code staged; the notice names no URL.
+    assert "Where to book: flights-a.fixture.invalid (demo site); John AI books nothing." in first
+    assert "http" not in first
 
     # Ten minutes later the owner asks for the same trip again, in a new message.
     flight.rig.vt.clock.advance(timedelta(minutes=10))
@@ -278,7 +309,7 @@ async def test_a_flight_task_twice_within_the_lifetime_runs_the_browser_once(
     assert flight.replay.runs == 1  # the browser did not run again
     second = flight.notices()[1]
     # The notice says when the offers were seen (10:00), not when they were asked for (10:10).
-    assert "Options (observed at 10:00;" in second and "observed at 10:10" not in second
+    assert "observed 2026-10-28 10:00+01:00;" in second and "10:10" not in second
     assert len(flight.model.calls) == 2 * CALLS_PER_EPISODE
     cached = query(
         flight.rig.db, "SELECT count(*) FROM retrieval_chunks WHERE corpus = 'observation'"
@@ -296,7 +327,9 @@ async def test_after_the_lifetime_the_request_runs_the_browser_again(tmp_path: P
     async with running(flight.supervisor()):
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    first, second = (f"observed at {to_owner_local(at):%H:%M}" for at in flight.replay.at)
+    first, second = (
+        f"observed {to_owner_local(at):%Y-%m-%d %H:%M}+01:00" for at in flight.replay.at
+    )
     assert first in flight.notices()[0] and second in flight.notices()[1]
     assert first != second  # the second notice is about the new read, not the old one
 
@@ -505,6 +538,11 @@ async def test_no_approved_workflow_gives_a_blocked_notice_with_no_options_and_n
     (notice,) = flight.notices()
     assert "preparation is blocked" in notice and "Options" not in notice
     assert flight.replay.runs == 0
+    # The owner is told in fixed words what happened and where, not left with "blocked".
+    assert (
+        "No flight options from flights-a.fixture.invalid (demo site): "
+        "No approved flight workflow could read options; none was searched." in notice
+    )
 
 
 @pytest.mark.parametrize("stop", [WorkflowStop.STOPPED_BEFORE_EFFECT])
@@ -521,22 +559,23 @@ async def test_a_run_that_stopped_before_an_effect_is_not_options(
 
 
 @pytest.mark.parametrize(
-    ("title", "home"),
+    ("destination", "home", "why"),
     [
-        ("Find flights to Atlantis", "BRU"),  # a place code does not know
-        (TITLE, None),  # no departure airport is configured
-        ("Find flights to Brussels", "BRU"),  # from where it already is
+        ("LIS", None, "no departure airport is set"),
+        ("BRU", "BRU", "the departure and destination are the same airport"),
+        ("LIS", "MAD", "the departure airport is not supported yet"),
     ],
 )
-async def test_without_a_complete_search_the_task_is_prepared_without_a_read(
-    tmp_path: Path, title: str, home: str | None
+async def test_without_a_complete_search_the_task_is_prepared_without_a_read_and_says_why(
+    tmp_path: Path, destination: str, home: str | None, why: str
 ) -> None:
     flight = await flight_world(tmp_path, home=home)
-    flight.add_task(title=title)
+    flight.add_task(destination=destination)
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
     assert "more context is needed" in notice and "Options" not in notice
+    assert f"No flight search was made: {why}." in notice
     assert flight.replay.runs == 0
 
 
@@ -552,11 +591,16 @@ async def test_a_range_or_an_uncertain_day_is_not_searched(tmp_path: Path) -> No
     assert flight.replay.runs == 0
 
 
-async def test_an_owner_task_that_is_not_a_flight_request_is_still_not_prepared(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "title", ["Call the dentist", "Find flights to Lisbon", "Find flights to Atlantis"]
+)
+async def test_an_owner_task_without_a_destination_slot_is_not_a_flight_request(
+    tmp_path: Path, title: str
 ) -> None:
+    """The title decides nothing (D6.8): a task is a flight request when it carries a destination
+    slot, so even the old "Find flights to Lisbon" title, with no slot, is an ordinary task."""
     flight = await flight_world(tmp_path)
-    flight.add_task(title="Call the dentist", message="m_dentist")
+    flight.add_task(title=title, message="m_dentist", destination=None)
     async with running(flight.supervisor()):
         await flight.rig.vt.run_for(timedelta(minutes=10))
     assert flight.model.calls == [] and flight.notices() == []
@@ -625,7 +669,8 @@ async def test_a_hostile_provider_name_cannot_put_text_or_links_in_the_notice(
         await flight.until_notices(1)
     (notice,) = flight.notices()
     assert "evil" not in notice and "http" not in notice and "/approve" not in notice
-    assert "Options (observed at 10:00" in notice and "BRU to LIS" in notice
+    assert "Options (one-way; observed 2026-10-28 10:00+01:00" in notice
+    assert "BRU to LIS" in notice
 
 
 async def test_the_staged_search_and_read_never_reach_triage(tmp_path: Path) -> None:
@@ -735,7 +780,7 @@ async def test_after_a_forget_the_next_start_finds_the_approved_workflow_and_rea
     async with running(flight.supervisor()):
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    assert "Options (observed at" in flight.notices()[1]
+    assert "Options (one-way; observed" in flight.notices()[1]
 
 
 # --- a connection that cannot take the staged events -----------------------------------------
@@ -795,3 +840,216 @@ async def test_staged_research_that_was_erased_is_not_written_again_or_pinned(
         with pytest.raises(PaError) as caught:
             stage_research(store, ctx, task, search, stopped, now)
         assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+# --- D6.8: the owner's calendar is checked in code, so a clash is dropped and a free day proven --
+
+
+def busy(
+    flight: Flight,
+    start: str,
+    end: str,
+    *,
+    key: str = "ev1",
+    synced_ago: timedelta | None = timedelta(minutes=5),
+) -> None:
+    """A calendar event, and (unless `synced_ago` is None) the successful sync that delivered it."""
+    from tests.integration.test_calendar_specialist import mark_synced, put_calendar
+
+    with open_store(flight.rig.db) as store:
+        put_calendar(store, OWNER, "conn_calendar", key, start, end)
+        if synced_ago is not None:
+            mark_synced(store, OWNER, "conn_calendar", flight.rig.vt.clock.now() - synced_ago)
+
+
+async def test_without_a_connected_calendar_the_options_are_not_called_free(
+    tmp_path: Path,
+) -> None:
+    flight = await flight_world(tmp_path)
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "more context is needed" in notice
+    assert "Still open: calendar availability." in notice
+    assert "3 option(s) found" in notice  # shown, but not claimed to fit the owner's time
+
+
+async def test_a_connected_calendar_with_a_free_day_lets_the_options_stand_as_proven(
+    tmp_path: Path,
+) -> None:
+    flight = await flight_world(tmp_path)
+    busy(flight, "2026-12-21T07:30:00+00:00", "2026-12-21T08:30:00+00:00")  # the day after
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "a next step is ready to review" in notice and "3 option(s) found" in notice
+    assert "Still open" not in notice
+    (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
+    assert json.loads(row[0])["result"]["status"] == "proposed"
+
+
+async def test_an_offer_that_clashes_with_a_calendar_event_is_dropped(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    # 09:15-09:45 UTC overlaps the second and third flights (landing 09:30 and 10:00), not the
+    # first (landing 09:00).
+    busy(flight, "2026-12-20T09:15:00+00:00", "2026-12-20T09:45:00+00:00")
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "1 option(s) found" in notice
+    assert "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00" in notice
+    assert "2. " not in notice
+    (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
+    assert [o["offer_id"] for o in json.loads(row[0])["result"]["offers"]] == ["FX-100"]
+
+
+async def test_when_every_offer_clashes_the_notice_says_so_and_lists_none(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    busy(flight, "2026-12-20T05:00:00+00:00", "2026-12-20T20:00:00+00:00")
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "3 option(s) were read but none fits your calendar or limits." in notice
+    assert "Options (" not in notice and "option(s) found" not in notice
+
+
+# --- D6.8: a read that found nothing is a stopped read, not a completed one --------------------
+
+
+async def test_a_site_that_shows_no_option_is_a_stopped_read_none_found(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    flight.replay.count = 0
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert (
+        "No flight options from flights-a.fixture.invalid (demo site): "
+        "The site showed no matching options for this route and day." in notice
+    )
+    assert "preparation is blocked" in notice and "Options (" not in notice
+    (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
+    assert json.loads(row[0])["result"]["offers"] == []
+    read = query(
+        flight.rig.db,
+        "SELECT b.body FROM source_events e JOIN source_bodies b ON b.content_hash = e.content_hash"
+        " WHERE e.provider_id LIKE 'pa_research:read:%'",
+    )[0][0]
+    assert json.loads(read)["stop"] == "source_unavailable"  # typed, not "completed" with nothing
+    assert flight.replay.runs == 1  # and it is not retried: the answer was "none"
+
+
+async def test_offers_for_another_day_are_none_found_too(tmp_path: Path) -> None:
+    """What the site returned is held to the search: offers that are not for the asked route and
+    day are dropped, and an empty remainder is the same stopped read."""
+    flight = await flight_world(tmp_path)
+    original = flight.replay.offers
+
+    def wrong_day(search: FlightSearch) -> tuple[FlightOption, ...]:
+        return original(search.model_copy(update={"outbound_date": date(2026, 12, 25)}))
+
+    flight.replay.offers = wrong_day  # type: ignore[method-assign]  # reason: a stand-in for a site
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    assert "The site showed no matching options" in flight.notices()[0]
+
+
+# --- D6.8 fix round: a free day is proven only by a recent, complete sync that reaches the trip -
+
+
+@pytest.mark.parametrize(
+    ("synced_ago", "why"),
+    [
+        (None, "a connected calendar that never synced"),
+        (timedelta(hours=25), "a sync older than a day"),
+    ],
+)
+async def test_a_calendar_without_a_recent_sync_never_proves_the_day_free(
+    tmp_path: Path, synced_ago: timedelta | None, why: str
+) -> None:
+    flight = await flight_world(tmp_path)
+    busy(
+        flight,
+        "2026-12-21T07:30:00+00:00",  # the day after the trip: the 20th looks free
+        "2026-12-21T08:30:00+00:00",
+        synced_ago=synced_ago,
+    )
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "more context is needed" in notice, why
+    assert "Still open: calendar availability." in notice, why
+    assert "3 option(s) found" in notice  # shown, but not called free
+
+
+async def test_a_trip_beyond_the_range_the_sync_reaches_is_not_proven_free(tmp_path: Path) -> None:
+    """A sync reaches `SERIES_HORIZON` (400 days) past itself; a trip further out is unseen."""
+    flight = await flight_world(tmp_path)
+    far = DUE.model_copy(update={"start_day": date(2028, 1, 20), "end_day": date(2028, 1, 20)})
+    busy(flight, "2028-01-21T07:30:00+00:00", "2028-01-21T08:30:00+00:00")
+    flight.add_task(due=far)
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "Still open: calendar availability." in notice
+
+
+# --- D6.8 fix round: the owner's consent and an active connection, at every read ---------------
+
+
+async def test_switching_research_off_stops_the_search_and_says_so(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    off = dataclasses.replace(research_setup(flight.replay), consent=lambda: False)
+    flight.rig.parts.prepare = lambda store: PrepareDeps(flight.model.build(), research=off)
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "No flight search was made: flight search is switched off." in notice
+    assert flight.replay.runs == 0
+
+
+async def test_the_read_itself_refuses_without_consent_whoever_calls_it(tmp_path: Path) -> None:
+    """Planning checks the consent, and so does the read: a caller that skipped the plan still
+    cannot open the browser."""
+    from pa.workflows.memory import ObservationCache, WorkflowMemory
+    from pa.workflows.research import ResearchServices
+
+    flight = await flight_world(tmp_path)
+    task = flight.add_task()
+    clock = flight.rig.vt.clock
+    search = FlightSearch(departure_airport="BRU", arrival_airport="LIS", outbound_date=OUTBOUND)
+
+    async def inline[T](fn: Callable[[], T]) -> T:
+        return fn()
+
+    with open_store(flight.rig.db) as store:
+        workflows = WorkflowStore(store, clock)
+        services = ResearchServices(
+            store,
+            clock,
+            workflows,
+            WorkflowMemory(store, workflows, clock),
+            ObservationCache(store, clock),
+            blocking=inline,
+        )
+        denied = dataclasses.replace(research_setup(flight.replay), consent=lambda: False)
+        with pytest.raises(PaError) as refused:
+            await denied.build(services).read(worker_ctx(), "flights", search, task)
+        assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+        assert flight.replay.runs == 0
+        # Consent given, but the task's connection is no longer active: no read either.
+        store.connections.set_connection_state(
+            worker_ctx(), CONTROL_CONN, ConnectionState.PAUSED, clock.now()
+        )
+        allowed = research_setup(flight.replay).build(services)
+        with pytest.raises(PaError) as paused:
+            await allowed.read(worker_ctx(), "flights", search, task)
+        assert paused.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+        assert flight.replay.runs == 0

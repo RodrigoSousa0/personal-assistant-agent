@@ -31,7 +31,6 @@ from pa.ops.config import RetrievalProfile
 from pa.ops.prepare import MAX_RESEARCH_ATTEMPTS, PREPARE_PROMPT_VERSION
 from pa.ops.runtime import run_in_thread
 from pa.workflows.memory import WorkflowMemory
-from pa.workflows.research import is_flight_task
 from pa.workflows.store import WorkflowStore
 from tests.integration.d6_support import CONTROL_CONN
 from tests.integration.test_flight_preparation import (
@@ -81,7 +80,7 @@ async def test_a_browser_fault_is_not_stored_and_the_next_try_gives_options(tmp_
         await flight.rig.vt.run_for(RETRY)
         await flight.until_notices(1)
     assert flight.replay.runs == 2
-    assert "Options (observed at" in flight.notices()[0]  # and not a "blocked" notice
+    assert "Options (one-way; observed" in flight.notices()[0]  # and not a "blocked" notice
     assert attempts(flight) == 1
 
 
@@ -100,7 +99,7 @@ async def test_no_approved_workflow_yet_is_retried_and_options_follow_the_approv
     flight.rig.vt.clock.advance(RETRY)
     async with running(flight.supervisor()):
         await flight.until_notices(1)
-    assert "Options (observed at" in flight.notices()[0]
+    assert "Options (one-way; observed" in flight.notices()[0]
     assert flight.replay.runs == 1
 
 
@@ -142,7 +141,7 @@ async def test_a_workflow_index_a_forget_emptied_is_rebuilt_without_a_restart(
         flight.add_task(message="m2")
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    assert "Options (observed at" in flight.notices()[1]  # the replay rung found its workflow
+    assert "Options (one-way; observed" in flight.notices()[1]  # the replay rung found its workflow
 
 
 # --- F3: nothing is read that could not be kept ----------------------------------------------
@@ -286,7 +285,7 @@ async def test_the_model_phase_store_work_and_the_index_pass_run_off_the_event_l
 async def test_a_legacy_owner_task_is_marked_once_and_not_retried_for_ever(tmp_path: Path) -> None:
     flight = await flight_world(tmp_path)
     task = flight.add_task()
-    assert is_flight_task(task)
+    assert task.kind.value == "other" and task.evidence  # an owner's task with a slot
     with open_store(flight.rig.db) as store, store.writer.transaction() as conn:
         # A task made before the evidence reference matched its event.
         conn.execute(

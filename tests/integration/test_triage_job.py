@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai._model_errors import connection_error  # pyright: ignore[reportPrivateUsage] - the library's own phase mapper builds the errors its clients raise
+from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError, ModelTimeoutError
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models import override_allow_model_requests
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
@@ -34,14 +39,23 @@ from pa.core.models import (
     TrustedContext,
     issue_trusted_context,
 )
+from pa.core.results import PaError
 from pa.db.retention import erase_event_body
 from pa.db.runs import EpisodeRepository, RunRepository, episode_id_for_job
 from pa.db.store import Store, open_store
 from pa.db.windows import WindowRepository
+from pa.ingest import triage_job
 from pa.ingest.triage import build_triage_context, fit_context
-from pa.ingest.triage_job import process_triage_jobs
+from pa.ingest.triage_job import (
+    MAX_JOB_ATTEMPTS,
+    TRANSIENT_MAX_ATTEMPTS,
+    UNAVAILABLE_MAX_ATTEMPTS,
+    never_reached_model,
+    process_triage_jobs,
+)
 from pa.ingest.triage_prompt import render_user_prompt
 from pa.obligations.service import ObligationService
+from tests.integration.d6_support import ProcessDied
 
 T0 = datetime(2026, 10, 24, 17, 2, tzinfo=UTC)
 OWNER = OwnerId("owner_a")
@@ -53,15 +67,21 @@ def ctx(owner: OwnerId = OWNER) -> TrustedContext:
 
 
 class Linker:
-    def __init__(self, crash: bool = False) -> None:
+    """`crash` models the process dying after the run was stored (a BaseException, which no
+    handler may swallow); `fail` is an ordinary exception the linker raises."""
+
+    def __init__(self, crash: bool = False, fail: Exception | None = None) -> None:
         self.commands: list[ObligationLinkCommand] = []
         self.crash = crash
+        self.fail = fail
 
     def create_or_link(self, ctx: TrustedContext, command: ObligationLinkCommand) -> LinkResult:
         assert ctx.owner_id == command.owner_id
         self.commands.append(command)
         if self.crash:
-            raise RuntimeError("synthetic crash before job completion")
+            raise ProcessDied("synthetic crash before job completion")
+        if self.fail is not None:
+            raise self.fail
         return LinkResult(outcome=LinkOutcome.NO_MATCH)
 
 
@@ -145,6 +165,7 @@ async def run(
     clock: VirtualClock | None = None,
     linker: Any = None,
     during: Callable[[], None] | None = None,
+    limit: int | None = None,
 ) -> tuple[Any, Any, list[Any]]:
     clock = clock or VirtualClock(T0 + timedelta(hours=1))
     linker = linker or Linker()
@@ -175,6 +196,7 @@ async def run(
         clock,
         "triage_worker",
         timedelta(minutes=5),
+        limit=limit,
     )
     return jobs, linker, calls
 
@@ -261,7 +283,9 @@ async def test_persisted_exhausted_episode_prevents_request(store: Store) -> Non
 
 
 @pytest.mark.anyio
-async def test_http_failure_is_not_retried_and_active_time_is_charged(store: Store) -> None:
+async def test_a_failure_that_reached_the_model_ends_the_job_and_is_charged(store: Store) -> None:
+    """An HTTP status means the model read the prompt: the job ends, the call stays charged and
+    nothing is asked a second time (AGENTS.md: the worker never re-prompts for unchanged input)."""
     add(store, "Sim Natal", handle="owner_handle")
     jobs, linker, calls = await run(
         store, [ModelHTTPError(503, "synthetic-triage", "private provider detail")]
@@ -272,6 +296,384 @@ async def test_http_failure_is_not_retried_and_active_time_is_charged(store: Sto
     assert "private provider detail" not in record.outcome.model_dump_json()
     budget = EpisodeRepository(store.db).get(ctx(), record.outcome.episode_id)
     assert budget is not None and budget.active_ms_used == 125 and budget.calls_used == 1
+
+
+def dropped_mid_answer() -> ModelConnectionError:
+    """The socket opened and the prompt was written; the answer never finished."""
+    error = ModelConnectionError("synthetic-triage", "Connection error.", phase="read")
+    error.__cause__ = httpx.ReadError("reset by peer")
+    return error
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ModelTimeoutError("synthetic-triage", "Request timed out."),
+        dropped_mid_answer(),
+        TimeoutError(),
+    ],
+    ids=["model_timeout", "dropped_mid_answer", "episode_timeout"],
+)
+async def test_a_connection_that_was_used_still_ends_the_job(
+    store: Store, failure: Exception
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    jobs, _, calls = await run(store, [failure])
+    assert len(calls) == 1 and jobs[0].state is JobState.FAILED
+    budget = EpisodeRepository(store.db).get(ctx(), records(store)[0].outcome.episode_id)
+    assert budget is not None and budget.calls_used == 1
+
+
+def refused() -> ModelConnectionError:
+    error = ModelConnectionError("synthetic-triage", "Connection error.", phase="connect")
+    error.__cause__ = httpx.ConnectError("connection refused")
+    return error
+
+
+@pytest.mark.anyio
+async def test_a_model_that_was_never_reached_defers_the_job_and_stops_the_drain(
+    store: Store,
+) -> None:
+    """B2: a refused connection never reached the model, so it is not a re-prompt. The call is
+    given back, the job goes back to pending behind a backoff and the rest of the backlog is not
+    tried against a dead server."""
+    add(store, "Sim Natal", handle="owner_handle")
+    add(store, "Vens cá no Natal?", 10, chat="chat_b")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    jobs, linker, calls = await run(store, [refused()], clock=clock)
+    assert len(calls) == 1  # the second window was not even tried
+    assert [j.state for j in jobs] == [JobState.PENDING]
+    first = jobs[0]
+    assert first.run_at > clock.now() and first.lease_owner is None and first.lease_until is None
+    assert not linker.commands
+    # A deferral leaves a content-free trace, so a repeat is visible; it is no failed window.
+    (trace,) = records(store)
+    assert trace.outcome.status == "unavailable" and trace.outcome.model_calls == 0
+    assert trace.outcome.failure is not None
+    assert trace.outcome.failure.category == "source_unavailable"
+    assert trace.outcome.failure_stage == "model_unreachable"
+    assert trace.outcome.input_tokens == 0 and trace.outcome.output_tokens == 0
+    assert trace.outcome.job_id == first.job_id
+    budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(first.job_id))
+    assert budget is not None
+    assert (budget.calls_used, budget.repairs_used, budget.active_ms_used) == (0, 0, 0)
+    states = sorted(j.state.value for j in store.jobs.list_jobs(ctx()))
+    assert states == ["pending", "pending"]
+
+    # The deferred window waits out its backoff; the other one is still due and is read.
+    only, _, early = await run(store, [answer("none")], clock=clock)
+    assert len(early) == 1 and [j.state for j in only] == [JobState.SUCCEEDED]
+    waiting = store.jobs.get_job(ctx(), first.job_id)
+    assert waiting is not None and waiting.state is JobState.PENDING
+
+    # The model is back and the backoff has passed: the same window is read once, with a fresh
+    # budget.
+    later = VirtualClock(first.run_at + timedelta(seconds=1))
+    done, _, calls = await run(store, [answer("none")], clock=later)
+    assert [j.job_id for j in done] == [first.job_id] and done[0].state is JobState.SUCCEEDED
+    assert len(calls) == 1 and len(records(store)) == 3  # the trace and two readings
+    budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(first.job_id))
+    assert budget is not None and budget.calls_used == 1
+
+
+@pytest.mark.anyio
+async def test_the_backoff_grows_with_each_deferral_and_is_capped(store: Store) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    waits: list[timedelta] = []
+    job_id = store.jobs.list_jobs(ctx())[0].job_id
+    for _ in range(8):
+        jobs, _, _ = await run(store, [refused()], clock=clock)
+        waits.append(jobs[0].run_at - clock.now())
+        clock.advance(waits[-1] + timedelta(seconds=1))
+    assert waits[0] < waits[1] < waits[2]
+    assert max(waits) == waits[-1] <= timedelta(minutes=16)
+    budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(job_id))
+    assert budget is not None and budget.calls_used == 0
+
+
+def transport_error(cause: BaseException, *, timeout: bool = False) -> ModelConnectionError:
+    """What the model client raises for `cause`: the library's own mapper, which sets `phase`."""
+    return connection_error("synthetic-triage", "Connection error.", cause, timeout=timeout)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cause", "sent"),
+    [
+        (httpx.ConnectError("x"), False),
+        (httpx.ConnectTimeout("x"), False),
+        (httpx.PoolTimeout("x"), False),
+        (httpx.ReadError("x"), True),
+        (httpx.RemoteProtocolError("x"), True),
+        (httpx.ReadTimeout("x"), True),
+        (httpx.WriteTimeout("x"), True),
+        (httpx.CloseError("x"), True),
+        (httpx.DecodingError("x"), True),
+        (httpx.LocalProtocolError("x"), True),
+        (httpx.ProtocolError("x"), True),
+        (httpx.NetworkError("x"), True),
+        (httpx.ProxyError("x"), True),
+        (ConnectionResetError("x"), True),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, BaseException) else str(value),
+)
+async def test_the_librarys_phase_decides_whether_the_prompt_was_sent(
+    store: Store, cause: BaseException, sent: bool
+) -> None:
+    """The library names the stage of the request that failed: only `pool` and `connect` mean
+    nothing was written. No stage is treated as sent."""
+    error = transport_error(cause, timeout=isinstance(cause, httpx.TimeoutException))
+    assert never_reached_model(error) is (not sent)
+    add(store, "Sim Natal", handle="owner_handle")
+    jobs, _, calls = await run(store, [error])
+    assert len(calls) == 1
+    assert jobs[0].state is (JobState.FAILED if sent else JobState.PENDING)
+
+
+def test_an_http_error_and_a_non_model_error_never_count_as_unsent() -> None:
+    assert never_reached_model(ModelHTTPError(503, "synthetic-triage", "x")) is False
+    assert never_reached_model(ConnectionRefusedError()) is False
+    bare = ModelConnectionError("synthetic-triage", "x")  # no phase: the transport did not say
+    assert never_reached_model(bare) is False
+
+
+@pytest.mark.anyio
+async def test_a_job_that_keeps_meeting_a_dead_model_ends_after_the_attempt_cap(
+    store: Store,
+) -> None:
+    """The refund is bounded: after UNAVAILABLE_MAX_ATTEMPTS leases the job fails with
+    source_unavailable instead of waiting for ever, and every deferral left a trace."""
+    add(store, "Sim Natal", handle="owner_handle")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    last: Any = None
+    for _ in range(UNAVAILABLE_MAX_ATTEMPTS + 3):
+        jobs, _, _ = await run(store, [refused()], clock=clock)
+        if not jobs:
+            break
+        last = jobs[0]
+        clock.advance(timedelta(hours=1))
+        if last.state is not JobState.PENDING:
+            break
+    assert last is not None and last.state is JobState.FAILED
+    assert last.attempt == UNAVAILABLE_MAX_ATTEMPTS + 1
+    traces = [r for r in records(store) if r.outcome.status == "unavailable"]
+    assert len(traces) == UNAVAILABLE_MAX_ATTEMPTS
+    final = records(store)[-1].outcome
+    assert final.status == "failed" and final.failure is not None
+    assert final.failure.category == "source_unavailable"
+
+
+def test_the_refund_only_gives_back_the_call_that_was_reserved(store: Store) -> None:
+    """`release_call_in` is a compare-and-set on the reserved count: a counter that moved on is
+    not decremented."""
+    add(store, "Sim Natal", handle="owner_handle")
+    job = store.jobs.list_jobs(ctx())[0]
+    repo = EpisodeRepository(store.db)
+    budget = repo.get_or_create(ctx(), job.job_id, T0)
+    repo.save(ctx(), budget.charged(active_ms=0), T0)  # calls_used = 1
+    with pytest.raises(PaError) as stale, store.writer.transaction() as conn:
+        repo.release_call_in(conn, ctx(), budget.episode_id, 2, T0)  # wrong reserved value
+    assert stale.value.category.value == "stale_revision"
+    after = repo.get(ctx(), budget.episode_id)
+    assert after is not None and after.calls_used == 1
+    with store.writer.transaction() as conn:
+        repo.release_call_in(conn, ctx(), budget.episode_id, 1, T0)
+    after = repo.get(ctx(), budget.episode_id)
+    assert after is not None and after.calls_used == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["fresh", "reused"])
+async def test_a_linker_that_raises_cannot_wedge_the_queue(store: Store, path: str) -> None:
+    """S3: an exception from the linker (here an OverflowError, as from a date far outside the
+    supported range) ends the job as a failed, content-free run on the fresh path and the reuse
+    path alike; nothing stays leased."""
+    add(store, "Sim Natal", handle="owner_handle")
+    add(store, "Vens cá no Natal?", 10, chat="chat_b", handle="owner_handle")
+    broken = Linker(fail=OverflowError("year 9999 private detail"))
+    if path == "reused":
+        # Store the answers with a linker that works, then put the jobs back to leasable so the
+        # second pass takes the stored-answer path.
+        await run(store, [answer()])
+        with store.writer.transaction() as conn:
+            conn.execute(
+                "UPDATE jobs SET state = 'pending', lease_owner = NULL, lease_until = NULL"
+            )
+    jobs, _, calls = await run(store, [answer()], linker=broken)
+    assert [j.state for j in jobs] == [JobState.FAILED, JobState.FAILED]
+    assert all(j.lease_owner is None for j in jobs)
+    failed = [r.outcome for r in records(store) if r.outcome.status == "failed"]
+    assert len(failed) == 2 and all(o.failure_stage == "link" for o in failed)
+    assert "private detail" not in " ".join(o.model_dump_json() for o in failed)
+    if path == "reused":
+        assert len(calls) == 0  # nothing was asked a second time
+    again, _, _ = await run(store, [answer()])
+    assert again == ()  # nothing is leased any more
+
+
+@pytest.mark.anyio
+async def test_a_store_fault_in_the_linker_is_retried_then_ends_the_job(store: Store) -> None:
+    """S4: a transient fault (sqlite3.Error, OSError) is retried with the lease while the attempt
+    count is under the cap, then ends the job."""
+    add(store, "Sim Natal", handle="owner_handle")
+    broken = Linker(fail=sqlite3.OperationalError("database is locked"))
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    for _ in range(TRANSIENT_MAX_ATTEMPTS - 1):
+        with pytest.raises(sqlite3.OperationalError):
+            await run(store, [answer()], linker=broken, clock=clock)
+        clock.advance(timedelta(minutes=6))  # the lease lapses; the job comes back
+    jobs, _, _ = await run(store, [answer()], linker=broken, clock=clock)
+    assert [j.state for j in jobs] == [JobState.FAILED]
+    assert jobs[0].attempt == TRANSIENT_MAX_ATTEMPTS
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fault", [sqlite3.OperationalError("locked"), OSError("disk")])
+async def test_a_transient_store_fault_before_the_model_is_retried_not_failed(
+    store: Store, monkeypatch: pytest.MonkeyPatch, fault: Exception
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    state = {"raise": True}
+    original = triage_job.build_triage_context
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        if state["raise"]:
+            raise fault
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(triage_job, "build_triage_context", flaky)
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    with pytest.raises(type(fault)):
+        await run(store, [answer("none")], clock=clock)
+    assert store.jobs.list_jobs(ctx())[0].state is JobState.LEASED  # not failed
+    state["raise"] = False
+    clock.advance(timedelta(minutes=6))
+    jobs, _, calls = await run(store, [answer("none")], clock=clock)
+    assert [j.state for j in jobs] == [JobState.SUCCEEDED] and len(calls) == 1
+
+
+@pytest.mark.anyio
+async def test_a_transient_store_fault_ends_the_job_once_the_retries_are_used(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    with store.writer.transaction() as conn:
+        conn.execute("UPDATE jobs SET attempt = ?", (TRANSIENT_MAX_ATTEMPTS - 1,))
+
+    def locked(*args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(triage_job, "build_triage_context", locked)
+    jobs, _, calls = await run(store, [answer()])  # this lease is the last allowed attempt
+    assert not calls and jobs[0].state is JobState.FAILED
+    assert jobs[0].attempt == TRANSIENT_MAX_ATTEMPTS
+
+
+@pytest.mark.anyio
+async def test_a_job_leased_too_many_times_is_ended_without_a_model_call(store: Store) -> None:
+    """An attempt cap for any job that keeps failing before it completes (a process that dies in
+    the same place each time)."""
+    add(store, "Sim Natal", handle="owner_handle")
+    with store.writer.transaction() as conn:
+        conn.execute("UPDATE jobs SET attempt = ?", (MAX_JOB_ATTEMPTS,))
+    jobs, _, calls = await run(store, [answer()])  # leasing makes it MAX + 1
+    assert not calls and jobs[0].state is JobState.FAILED
+    final = records(store)[-1].outcome
+    assert final.status == "budget_exhausted" and final.failure is not None
+    assert final.failure.category == "budget_exhausted"
+
+
+@pytest.mark.anyio
+async def test_a_refused_repair_call_is_a_failure_not_a_deferral(store: Store) -> None:
+    """The first call reached the model; a retry after it would be a second prompt for the same
+    input, which recovery refuses, so the job ends instead of waiting for a refusal."""
+    add(store, "Sim Natal", handle="owner_handle")
+    jobs, _, calls = await run(store, ["{}", refused()])
+    assert len(calls) == 2 and jobs[0].state is JobState.FAILED
+    budget = EpisodeRepository(store.db).get(ctx(), records(store)[0].outcome.episode_id)
+    assert budget is not None and budget.calls_used == 2
+
+
+@pytest.mark.anyio
+async def test_the_real_local_model_client_reports_a_closed_port_as_never_reached(
+    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The classification reads the real client's error chain (a vendored httpx), not only the
+    synthetic one above."""
+    import socket
+
+    from pa.agents import llm
+    from pa.ops.config import Settings
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]  # closed again on exit: connecting is refused
+    monkeypatch.setattr(llm, "bind_calibration", lambda settings: None)
+    settings = Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue] - a runtime-only pydantic-settings argument
+        data_dir=tmp_path,
+        ollama_url=f"http://127.0.0.1:{port}",
+    )
+    model = llm.build_agent_model(settings)
+    add(store, "Sim Natal", handle="owner_handle")
+    clock = VirtualClock(T0 + timedelta(hours=1))
+    # The suite forbids model requests; this one is refused by the closed loopback port.
+    with override_allow_model_requests(True):
+        jobs = await process_triage_jobs(
+            ctx(),
+            store,
+            model,
+            Linker(),
+            frozenset({"owner_handle"}),
+            clock,
+            "w",
+            timedelta(minutes=5),
+        )
+    await model.client.close()
+    assert [j.state for j in jobs] == [JobState.PENDING]
+    budget = EpisodeRepository(store.db).get(ctx(), episode_id_for_job(jobs[0].job_id))
+    assert budget is not None and budget.calls_used == 0
+
+
+@pytest.mark.anyio
+async def test_limit_one_leases_a_single_job(store: Store) -> None:
+    add(store, "Sim Natal", handle="owner_handle")
+    add(store, "Vens cá no Natal?", 10, chat="chat_b")
+    jobs, _, calls = await run(store, [answer("none")], limit=1)
+    assert len(jobs) == 1 and len(calls) == 1
+    assert sorted(j.state.value for j in store.jobs.list_jobs(ctx())) == ["pending", "succeeded"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [ValueError("private note"), KeyError("private note")])
+async def test_an_unexpected_error_before_the_model_ends_the_job_and_leaves_no_lease(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+) -> None:
+    """S9: a bug or a store fault in the context step used to leave the job leased and re-leased
+    every few minutes with `attempt` growing for ever."""
+    add(store, "Sim Natal", handle="owner_handle")
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(triage_job, "build_triage_context", broken)
+    caplog.set_level(logging.WARNING)
+    jobs, linker, calls = await run(store, [answer()])
+    assert not calls and not linker.commands
+    assert jobs[0].state is JobState.FAILED and jobs[0].lease_owner is None
+    record = records(store)[0]
+    assert record.outcome.status == "failed" and record.outcome.failure is not None
+    assert "private note" not in record.outcome.model_dump_json()
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert type(error).__name__ in logged and "private note" not in logged
+    # Nothing is leased any more: a second pass finds no work.
+    again, _, calls = await run(store, [answer()])
+    assert again == () and not calls
 
 
 @pytest.mark.anyio
@@ -288,7 +690,7 @@ async def test_oversize_new_window_never_calls_model(store: Store) -> None:
 async def test_crash_after_recording_reuses_output_and_same_command(store: Store) -> None:
     add(store, "Sim Natal", handle="owner_handle")
     linker = Linker(crash=True)
-    with pytest.raises(RuntimeError, match="synthetic crash"):
+    with pytest.raises(ProcessDied, match="synthetic crash"):
         await run(store, [answer()], linker=linker)
     clock = VirtualClock(T0 + timedelta(hours=2))
     _, recovered, calls = await run(store, [answer("none")], clock=clock)
@@ -581,11 +983,12 @@ async def test_interrupted_elapsed_charge_fails_closed_after_re_lease(
     linker = Linker()
 
     def interrupted_save(*args: Any, **kwargs: Any) -> None:
-        raise RuntimeError("synthetic interruption before elapsed-time persistence")
+        # The process dying, not a bug: a BaseException passes the unexpected-error handler.
+        raise ProcessDied("synthetic interruption before elapsed-time persistence")
 
     with monkeypatch.context() as patch:
         patch.setattr(EpisodeRepository, "save", interrupted_save)
-        with pytest.raises(RuntimeError, match="synthetic interruption"):
+        with pytest.raises(ProcessDied, match="synthetic interruption"):
             await run(
                 store,
                 [answer()],
@@ -914,7 +1317,7 @@ async def test_a_triage_job_never_lists_every_window(
 
     monkeypatch.setattr(WindowRepository, "list_windows", forbidden)
     crashing = Linker(crash=True)
-    with pytest.raises(RuntimeError, match="synthetic crash"):
+    with pytest.raises(ProcessDied, match="synthetic crash"):
         await run(store, [answer()], linker=crashing)  # first path: window, lead-in, model call
     _, recovered, calls = await run(
         store, [answer("none")], clock=VirtualClock(T0 + timedelta(hours=2))
