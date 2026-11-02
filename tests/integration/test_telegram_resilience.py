@@ -666,10 +666,11 @@ async def test_a_404_from_the_bot_api_stops_the_poller_like_a_401_with_one_healt
     rig, _, channel = world_rig(tmp_path, script=[caught.value])
 
     async with running(rig.supervisor(WORLD_OWNER)) as sup:
-        await rig.vt.run_for(timedelta(minutes=10))
+        # D3.20a: the channel is opened again every five minutes, so look before that.
+        await rig.vt.run_for(timedelta(minutes=4))
         lines = [ln for ln in sup.health.status_lines() if ln.startswith("owner_channel")]
 
-    assert channel.polls == 1  # never polled again with a token Telegram does not know
+    assert channel.polls == 1  # not polled again with a token Telegram does not know
     assert len(lines) == 1 and "stopped" in lines[0] and "permission_denied" in lines[0]
 
 

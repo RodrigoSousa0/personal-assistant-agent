@@ -329,6 +329,40 @@ class JobRepository:
             row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
         return job_from_row(row)
 
+    @staticmethod
+    def defer_in(
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        job_id: JobId,
+        worker_id: str,
+        run_at: datetime,
+        now: datetime,
+    ) -> Job:
+        """Hand a leased job back as pending, due at `run_at`, for work that could not start (the
+        local model was not reachable). Same compare-and-set as `complete`: only the unexpired
+        lease holder may do it, otherwise STALE_REVISION. The attempt count stays, so the caller
+        can scale its backoff by it. Runs in the caller's transaction so the job and the
+        budget it gives back move together."""
+        cursor = conn.execute(
+            "UPDATE jobs SET state = ?, lease_owner = NULL, lease_until = NULL, run_at = ?"
+            " WHERE job_id = ? AND owner_id = ? AND state = ? AND lease_owner = ?"
+            " AND lease_until > ?",
+            (
+                JobState.PENDING.value,
+                to_text(run_at),
+                job_id,
+                ctx.owner_id,
+                JobState.LEASED.value,
+                worker_id,
+                to_text(now),
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise PaError(ErrorCategory.STALE_REVISION, "job is not leased to this worker any more")
+        return job_from_row(
+            conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        )
+
     # --- reads -----------------------------------------------------------------------------
 
     def get_job(self, ctx: TrustedContext, job_id: JobId) -> Job | None:

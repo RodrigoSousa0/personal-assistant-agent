@@ -531,6 +531,41 @@ class ConversationLog:
             ).fetchall()
         return tuple(_turn(r) for r in rows)
 
+    def expired_unanswered(
+        self,
+        ctx: TrustedContext,
+        *,
+        before: datetime,
+        since: datetime,
+        limit: int = MAX_UNANSWERED,
+        exclude_chats: tuple[str, ...] = (),
+    ) -> tuple[Turn, ...]:
+        """Owner turns with no reply that are too old to answer (older than `before`) but not
+        older than `since`, oldest first: the questions `unanswered` no longer offers, which the
+        supervisor apologises for once instead of leaving them in silence. The turns stay in
+        the log; a reply makes them answered. `exclude_chats` is as for `unanswered`."""
+        marks = ", ".join("?" for _ in exclude_chats)
+        skip = (
+            " AND NOT EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"  # noqa: S608  # only "?" marks are interpolated
+            f" AND e.event_id = o.event_id AND e.resource_id IN ({marks}))"
+            if exclude_chats
+            else ""
+        )
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM conversation_turns o WHERE o.owner_id = ? AND o.role = 'owner'"  # noqa: S608  # `skip` holds only "?" marks
+                " AND o.created_at < ? AND o.created_at >= ? AND NOT EXISTS (SELECT 1 FROM"
+                f" conversation_turns r WHERE r.reply_to_seq = o.seq){skip} ORDER BY o.seq LIMIT ?",
+                (
+                    ctx.owner_id,
+                    to_text(before),
+                    to_text(since),
+                    *exclude_chats,
+                    max(0, min(limit, MAX_UNANSWERED)),
+                ),
+            ).fetchall()
+        return tuple(_turn(r) for r in rows)
+
     def owner_questions_since(self, ctx: TrustedContext, since: datetime) -> int:
         """How many questions the owner asked since `since`, in any channel: the hourly cap that
         `pa run` and the John AI CLI share through the database."""
