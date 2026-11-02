@@ -155,6 +155,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.ops.runtime import (
         AskDeps,
         BriefingDeps,
+        HoningDeps,
         PrepareDeps,
         RetentionDeps,
         RuntimeParts,
@@ -191,6 +192,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "lazy_calendar_move_planner": ("pa.ops.move_planner", "lazy_calendar_move_planner"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
     "BriefingDeps": ("pa.ops.runtime", "BriefingDeps"),
+    "HoningDeps": ("pa.ops.runtime", "HoningDeps"),
     "LiveCalendarAdapter": ("pa.connectors.calendar_write", "LiveCalendarAdapter"),
     "PrepareDeps": ("pa.ops.runtime", "PrepareDeps"),
     "RuntimeParts": ("pa.ops.runtime", "RuntimeParts"),
@@ -1014,6 +1016,13 @@ def _runtime_parts(
                 model=agent_model(), daily=settings.briefing, weekly=settings.weekly_review
             )
             if settings.briefing or settings.weekly_review
+            else None
+        ),
+        # Honing and the curator (D5.6c): personal mode only (the supervisor checks it again),
+        # sharing the one local model; candidates are stored and announced, never activated.
+        honing=(
+            (lambda store: HoningDeps(model=agent_model()))
+            if settings.mode is RuntimeMode.PERSONAL
             else None
         ),
         index=index,

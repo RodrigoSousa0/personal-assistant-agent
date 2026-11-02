@@ -447,6 +447,8 @@ def _erase_group(
         "DELETE FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'observation'",
         (ctx.owner_id,),
     )
+    # The accessibility regions that replays kept for honing are page text of the same kind.
+    conn.execute("DELETE FROM workflow_step_snapshots WHERE owner_id = ?", (ctx.owner_id,))
     removed = 0
     for body_hash in {g["content_hash"] for g in group}:
         removed += conn.execute(

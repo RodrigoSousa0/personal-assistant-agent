@@ -11,8 +11,10 @@ and the task come from the stored notice.
 | done    | completes the notice's task (`OwnerCommandHandler.decide`, the `/done` path)    |
 | later   | moves the task's reminder to the next digest hour (`LATER_LEAD` ahead at least) |
 | why     | sends the same evidence text `/why` shows                                       |
-| accept  | keeps an invited task (`OwnerCommandHandler.decide`, the `/accept` path)        |
-| dismiss | drops an invited task (the `/dismiss` path)                                     |
+| accept  | keeps an invited task (`OwnerCommandHandler.decide`, the `/accept` path); on a  |
+|         | workflow notice, approves the candidate's exact stored payload hash (D5.6c)     |
+| dismiss | drops an invited task (the `/dismiss` path); on a workflow notice, retires the  |
+|         | candidate                                                                       |
 | confirm | `consume_confirmation`, then the outbox dispatch, then the code-written line    |
 | cancel  | `decline_confirmation` of the confirmation the notice carries                   |
 
@@ -64,6 +66,7 @@ from pa.channel.owner_router import (
     OwnerChannelConfig,
 )
 from pa.channel.result_lines import TASK_CHANGED_LINE
+from pa.channel.workflow_notices import matches, parse_workflow_ref
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.models import (
     ActionState,
@@ -79,6 +82,10 @@ from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.obligations.reminders import next_digest_time, snooze_reminder
 from pa.obligations.service import ObligationService
+from pa.workflows.approval import WorkflowApprovals
+from pa.workflows.memory import WorkflowMemory
+from pa.workflows.model import WorkflowState
+from pa.workflows.store import WorkflowStore
 
 # "Later" moves a reminder to the next morning digest hour (the time a due-day reminder already
 # follows), but never sooner than this from now: a tap at 07:30 is not told again at 08:00.
@@ -270,7 +277,11 @@ class ButtonTapHandler:
     def _decide(
         self, tap: ButtonTap, notice: StoredAction, kind: ButtonKind, now: datetime
     ) -> TapOutcome:
-        """Accept or dismiss an invited task: the same service as `/accept` and `/dismiss`."""
+        """Accept or dismiss an invited task: the same service as `/accept` and `/dismiss`. A
+        workflow notice (`task_ref` of the form `wf:...`) is decided by `_decide_workflow`."""
+        workflow = parse_workflow_ref(notice.task_ref)
+        if workflow is not None:
+            return self._decide_workflow(kind, workflow)
         task = notice.task_ref
         if task is None:
             return TapOutcome(TapAnswer.NO)
@@ -284,6 +295,37 @@ class ButtonTapHandler:
         )
         decided = self._handler.decide(self._ctx, decision, now)
         return TapOutcome(TapAnswer.OK if decided.executed else TapAnswer.NO)
+
+    def _decide_workflow(self, kind: ButtonKind, ref: tuple[str, int, str]) -> TapOutcome:
+        """Accept approves exactly the stored payload hash of the candidate the notice named;
+        dismiss retires it. Anything else (the candidate changed, was decided already, or does
+        not exist) changes nothing. The owner is the tap's transport; no text is read."""
+        workflows = WorkflowStore(self._store, self._clock)
+        stored = workflows.get(self._ctx, ref[0], ref[1])
+        if (
+            stored is None
+            or stored.state is not WorkflowState.CANDIDATE
+            or not matches(stored, ref)
+        ):
+            return TapOutcome(TapAnswer.NO)
+        approvals = WorkflowApprovals(
+            workflows, WorkflowMemory(self._store, workflows, self._clock)
+        )
+        try:
+            if kind is ButtonKind.ACCEPT:
+                parent = stored.workflow.parent_version
+                live = None if parent is None else workflows.get(self._ctx, ref[0], parent)
+                if live is None or live.state is not WorkflowState.APPROVED:
+                    return TapOutcome(TapAnswer.NO)  # honed from a version that is no longer live
+                approvals.approve(self._ctx, ref[0], ref[1], stored.payload_hash)
+            else:
+                # Only a candidate: a version approved since the notice was read stays approved.
+                approvals.retire(self._ctx, ref[0], ref[1], expected_state=WorkflowState.CANDIDATE)
+        except PaError as exc:
+            if exc.category is ErrorCategory.STALE_REVISION:
+                return TapOutcome(TapAnswer.NO)
+            raise
+        return TapOutcome(TapAnswer.OK)
 
     def _later(self, tap: ButtonTap, notice: StoredAction, now: datetime) -> TapOutcome:
         task = notice.task_ref

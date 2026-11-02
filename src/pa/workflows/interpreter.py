@@ -188,6 +188,9 @@ class _Run:
         self.effect: EffectKind | None = None
         self.rung_hits = [0] * RUNG_COUNT
         self.drift: list[int] = []
+        # Step position -> (accessibility region, fingerprint state), for honing (D5.6c). Kept
+        # apart from the outcomes, which hold no page text.
+        self.regions: dict[int, tuple[str, FingerprintState]] = {}
 
 
 class WorkflowInterpreter:
@@ -254,7 +257,7 @@ class WorkflowInterpreter:
                 now=self._clock.now(),
                 observed=False,
             )
-        await self._off(lambda: self._store.record_run(ctx, result))
+        await self._off(lambda: self._store.record_run(ctx, result, run.regions))
         return result
 
     def _load(self, ctx: TrustedContext, workflow_id: str) -> tuple[Workflow, list[_Planned]]:
@@ -326,24 +329,24 @@ class WorkflowInterpreter:
                 case GotoStep():
                     await self._goto(step, workflow, values, page, browser)
                 case FillStep():
-                    target, outcome = await self._target(step, page, browser, outcome)
+                    target, outcome = await self._target(step, run, page, browser, outcome)
                     await target.fill(values[step.input_field], timeout=timeout)
                 case SelectStep():
-                    target, outcome = await self._target(step, page, browser, outcome)
+                    target, outcome = await self._target(step, run, page, browser, outcome)
                     chosen = values[step.input_field] if step.input_field else step.constant
                     if chosen is None:  # the model guarantees exactly one source
                         raise PaError(ErrorCategory.INVALID_INPUT, "select has no value")
                     await target.select_option(value=chosen, timeout=timeout)
                 case ClickStep():
-                    target, outcome = await self._target(step, page, browser, outcome)
+                    target, outcome = await self._target(step, run, page, browser, outcome)
                     await target.click(timeout=timeout)
                 case WaitForStep():
                     outcome = await self._postcondition(
-                        step.postcondition, step, page, browser, outcome, wait=True
+                        step.postcondition, step, run, page, browser, outcome, wait=True
                     )
                 case AssertStep():
                     outcome = await self._postcondition(
-                        step.postcondition, step, page, browser, outcome, wait=False
+                        step.postcondition, step, run, page, browser, outcome, wait=False
                     )
                 case ExtractListStep():
                     outcome = await self._extract(step, run, page, browser, outcome)
@@ -440,6 +443,7 @@ class WorkflowInterpreter:
     async def _target(
         self,
         step: FillStep | SelectStep | ClickStep,
+        run: _Run,
         page: Page,
         browser: FixtureBrowser,
         outcome: StepOutcome,
@@ -447,7 +451,7 @@ class WorkflowInterpreter:
         found = await locators.resolve(
             page, step.locators, exactly_one=True, visible=True, timeout_ms=browser.step_timeout_ms
         )
-        return await self._found(found, step.fingerprint, False, browser, outcome)
+        return await self._found(found, step.fingerprint, False, browser, outcome, run)
 
     async def _found(
         self,
@@ -456,14 +460,20 @@ class WorkflowInterpreter:
         structural: bool,
         browser: FixtureBrowser,
         outcome: StepOutcome,
+        keep: _Run | None = None,
     ) -> tuple[Locator, StepOutcome]:
+        """Resolve, fingerprint and compare. With `keep`, the region is kept for honing: only
+        action targets and postconditions, never a result list (that is data, not a target)."""
         if found.locator is None or found.rung is None:
             hint = "ambiguous match" if found.ambiguous else "no locator matched"
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, f"every rung failed: {hint}")
-        digest = await locators.fingerprint(
+        seen = await locators.observe(
             found.locator, structural=structural, timeout_ms=browser.step_timeout_ms
         )
+        digest = None if seen is None else seen[0]
         state = _compare(stored, digest)
+        if keep is not None and seen is not None and outcome.via is None:
+            keep.regions[outcome.index] = (seen[1], state)
         return found.locator, outcome.model_copy(
             update={
                 "rung": found.rung,
@@ -477,6 +487,7 @@ class WorkflowInterpreter:
         self,
         condition: Postcondition,
         step: WaitForStep | AssertStep,
+        run: _Run,
         page: Page,
         browser: FixtureBrowser,
         outcome: StepOutcome,
@@ -487,7 +498,7 @@ class WorkflowInterpreter:
         found = await _with_count(
             page, condition, needed, timeout_ms=browser.step_timeout_ms if wait else 0
         )
-        _, outcome = await self._found(found, step.fingerprint, True, browser, outcome)
+        _, outcome = await self._found(found, step.fingerprint, True, browser, outcome, run)
         return outcome
 
     async def _extract(

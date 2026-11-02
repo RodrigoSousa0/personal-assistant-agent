@@ -131,6 +131,7 @@ from pa.ops.deletion_manifest import (
     synchronise_on_open,
 )
 from pa.ops.doctor import Status, check_admission
+from pa.ops.honing_run import HoningState, run_curator, run_honing
 from pa.ops.install import owner_command
 from pa.ops.logging import log_activity
 from pa.ops.paths import DB_FILE_NAME, RUN_ACTIVE_MESSAGE, InstanceBusy, database_path
@@ -157,6 +158,7 @@ __all__ = [
     "AskDeps",
     "BlockingRunner",
     "ChannelState",
+    "HoningDeps",
     "InstanceBusy",
     "LanguagePort",
     "OwnerChannelPort",
@@ -212,6 +214,8 @@ WEB_HEALTH = "web_sites"
 WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model lock on its own
 TRIAGE_LEASE = timedelta(minutes=3)
 TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachable
+HONING_STEP_S = 6 * 3600.0  # how often honing looks; each workflow is honed at most once a day
+CURATOR_STEP_S = 24 * 3600.0  # the curator's sweep (D5.6c)
 BRIEFING_TICK_S = 60.0  # how often the briefing step asks whether a briefing is owed
 BRIEFING_EMPTY_TICK_S = 900.0  # an empty digest in the window is looked at again this often
 BRIEFING_IDLE_CAP_S = 900.0  # the longest it sleeps when none is owed (clock or setting changes)
@@ -366,6 +370,15 @@ class BriefingDeps:
 
 
 @dataclass(frozen=True, slots=True)
+class HoningDeps:
+    """Honing and the curator (D5.6c), personal mode only. `model` is the guarded local model the
+    quarantined labeller runs on; None hones what code alone can (tightening) and leaves drifted
+    steps alone."""
+
+    model: Model | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RetentionDeps:
     """Process, then forget (D3.21, AD-31): which providers' message text is dropped after how
     long (`rules`), which providers' windows are digested first (`digest_providers`), and how to
@@ -436,6 +449,9 @@ class RuntimeParts:
     quiet_hours: QuietHours | None = None
     # The morning briefing and weekly review. Needs the owner channel; None leaves both off.
     briefing: Callable[[Store], BriefingDeps | None] | None = None
+    # Daily honing of approved workflows and the curator's sweep (D5.6c). Personal mode only: the
+    # supervisor ignores it in fixture mode. Neither writes an active version.
+    honing: Callable[[Store], HoningDeps | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -777,6 +793,8 @@ class Supervisor:
         self._window_hold_until: datetime | None = None
         self._ask: AskDeps | None = None
         self._briefing: BriefingDeps | None = None
+        self._honing: HoningDeps | None = None
+        self._honing_state = HoningState()
         self._sites: SitesService | None = None
         self._web: WebServices | None = None
         self._chat_agent: ChatAgent | None = None
@@ -910,6 +928,8 @@ class Supervisor:
             self._ask = self._parts.ask(store)
         if self._parts.briefing is not None:
             self._briefing = self._parts.briefing(store)
+        if self._parts.honing is not None and self._settings.mode is RuntimeMode.PERSONAL:
+            self._honing = self._parts.honing(store)
         if self._parts.sites is not None:
             self._sites = self._parts.sites(store)
         if self._parts.web is not None:
@@ -1162,6 +1182,11 @@ class Supervisor:
                     self.health.note("prepare", "waiting for the owner channel")
                 if self._ask is not None:
                     self.health.note("ask", "waiting for the owner channel")
+            if self._honing is not None:
+                # Not tied to the channel either: a candidate is stored without one and announced
+                # by the first pass after it opens.
+                tg.start_soon(self._forever, "honing", self._honing_step)
+                tg.start_soon(self._forever, "curator", self._curator_step)
             # Not tied to the channel: sync batches and observations grow with or without one.
             tg.start_soon(self._forever, "prune", self._prune_step)
             if self._web is not None:
@@ -2283,6 +2308,52 @@ class Supervisor:
         if report.outcome is BriefingOutcome.EMPTY:
             return BRIEFING_EMPTY_TICK_S  # nothing to say yet; not worth a wake every minute
         return BRIEFING_TICK_S
+
+    async def _honing_step(self) -> float:
+        """Hone the approved workflows the recent runs point at, at most once a day each, then
+        tell the owner of each new candidate once (Accept and Dismiss are the existing one-tap
+        approval by payload hash). A candidate is never active. The labeller, when a drifted step
+        needs it, runs under the model lock after a waiting question has gone first."""
+        deps = _need(self._honing)
+        channel = self._channel
+        with self._work():
+            report = await run_honing(
+                self._ctx,
+                self.store,
+                self._clock,
+                self._honing_state,
+                model=deps.model,
+                blocking=self._parts.blocking,
+                model_lock=self.model_lock,
+                before_model=self._owner_first,
+                adapter=None if channel is None else self._notice_adapter(channel),
+            )
+        if report.proposed:
+            log_activity("run", "workflow_candidates", count=len(report.proposed))
+        if report.failed:
+            self.health.note("honing", f"{report.failed} workflow(s) could not be re-labelled")
+        else:
+            self.health.ok("honing")
+        return HONING_STEP_S
+
+    async def _curator_step(self) -> float:
+        """The daily sweep: retire approved workflows nobody ran, candidates nobody approved and
+        fragments nothing uses. It only takes capability away, and refreshes workflow memory."""
+        with self._work():
+            report = await self._parts.blocking(
+                lambda: run_curator(
+                    self._ctx,
+                    self.store,
+                    self._clock,
+                    memory=self.workflow_memory(
+                        WorkflowStore(self.store, self._clock), dense=False
+                    ),
+                )
+            )
+        if report.archived:
+            log_activity("run", "workflows_archived", count=len(report.archived))
+        self.health.ok("curator")
+        return CURATOR_STEP_S
 
     async def _note_calendar_health(self) -> None:
         """A standing, content-free line while calendar changes are off for an owner who has a

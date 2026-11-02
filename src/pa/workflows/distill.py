@@ -92,6 +92,11 @@ _TASKS = {
         "attribute holding an exact instant for a time and an attribute holding whole minor "
         "currency units for a price."
     ),
+    LabelKind.CONTROL: (
+        "The slot names a step of a saved procedure (click, select or wait_for). The elements are "
+        "the named controls that appeared in the part of a page that changed. Choose the one the "
+        "step now acts on, or waits for."
+    ),
     LabelKind.FORM: (
         "Each slot is a search field. The elements are the text inputs of a search form, "
         "described by their labels. Choose, for each field, the input that takes it."

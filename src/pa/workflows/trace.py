@@ -120,6 +120,7 @@ class DiscoveryTarget(Record):
 class LabelKind(StrEnum):
     FORM = "form"  # which input takes which typed search field
     RECORDS = "records"  # which element of a result row gives which record field
+    CONTROL = "control"  # which element is the control a drifted step acts on (D5.6c)
 
 
 @dataclass(frozen=True, slots=True)

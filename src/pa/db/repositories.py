@@ -274,6 +274,10 @@ class ConnectionRepository:
                     " AND corpus IN ('workflow', 'observation', 'reference')",
                     (ctx.owner_id,),
                 )
+                # Regions that replays kept for honing are page text too (D5.6c).
+                conn.execute(
+                    "DELETE FROM workflow_step_snapshots WHERE owner_id = ?", (ctx.owner_id,)
+                )
             updated = conn.execute(
                 "SELECT * FROM connections WHERE owner_id = ? AND connection_id = ?",
                 (ctx.owner_id, connection_id),
