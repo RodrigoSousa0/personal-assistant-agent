@@ -178,3 +178,45 @@ async def test_without_the_seed_the_same_run_finds_no_workflow(tmp_path: Path) -
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     assert flight.replay.runs == 0 and "No approved flight workflow" in flight.notices()[0]
+
+
+# --- D6.8 fix round: --approve approves only the workflow that ships ----------------------------
+
+
+def store_other_flights_a(db: Path) -> None:
+    """A different workflow under the shipped identity (flights_a, version 1)."""
+    from tests.integration.workflow_support import workflow_b
+
+    other = workflow_b().model_copy(update={"workflow_id": "flights_a"})
+    ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    with open_store(db) as store:
+        WorkflowStore(store, VirtualClock(T0)).save_candidate(ctx, other)
+
+
+def test_seed_approve_refuses_a_stored_flights_a_that_is_not_the_one_that_ships(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = make_db(tmp_path)
+    store_other_flights_a(db)
+    code, out = run(["seed", "flights", "--approve", "--db", str(db), "--owner", OWNER], capsys)
+    assert code == 1 and "refused" in out
+    assert states(db) == ["candidate"]  # nothing was approved
+
+
+def test_seed_without_approve_only_warns_about_a_different_stored_flights_a(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = make_db(tmp_path)
+    store_other_flights_a(db)
+    code, out = run(["seed", "flights", "--db", str(db), "--owner", OWNER], capsys)
+    assert code == 0 and "is not the workflow that ships" in out
+    assert states(db) == ["candidate"]
+
+
+def test_the_fixture_start_up_approval_leaves_a_different_flights_a_alone(tmp_path: Path) -> None:
+    db = make_db(tmp_path)
+    store_other_flights_a(db)
+    fixture = issue_trusted_context(OWNER, TrustedChannel.WORKER, RuntimeMode.FIXTURE)
+    with open_store(db) as store:
+        assert approve_bundled_flights(WorkflowStore(store, VirtualClock(T0)), fixture) is False
+    assert states(db) == ["candidate"]

@@ -222,7 +222,7 @@ async def test_a_christmas_chat_becomes_a_travel_task_that_is_researched_and_ann
         "times in Europe/Brussels; nothing is booked): "
         "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
     ) in notice
-    assert "Where to book: flights-a.fixture.invalid; John AI books nothing." in notice
+    assert "Where to book: flights-a.fixture.invalid (demo site); John AI books nothing." in notice
     assert "Still open: calendar availability." in notice  # no calendar is connected
     assert "travel date" not in notice  # the day is one certain date
     for source_text in ("Natal", "Lisboa", "Christmas", "voos"):

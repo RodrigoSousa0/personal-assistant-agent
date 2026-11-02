@@ -23,7 +23,7 @@ from pa.core.ids import OwnerId
 from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import open_store
-from pa.workflows.bundled import seed_bundled_flights
+from pa.workflows.bundled import is_bundled, seed_bundled_flights
 from pa.workflows.memory import WorkflowMemory
 from pa.workflows.model import (
     AssertStep,
@@ -223,6 +223,15 @@ def run_workflow_command(args: argparse.Namespace, out: Callable[[str], None]) -
                 case "seed":
                     stored = seed_bundled_flights(workflows, ctx)
                     out(render_candidate(stored, "ships with John AI; reads a synthetic site"))
+                    if not is_bundled(stored):
+                        out(
+                            f"note: the stored {stored.workflow.workflow_id} version "
+                            f"{stored.workflow.version} is not the workflow that ships with John "
+                            "AI; review it with `show`"
+                        )
+                        if args.approve:
+                            out("refused: --approve only approves the workflow that ships")
+                            return 1
                     if stored.state.value == "candidate" and args.approve:
                         done = approvals.approve(
                             ctx, stored.workflow.workflow_id, stored.workflow.version,

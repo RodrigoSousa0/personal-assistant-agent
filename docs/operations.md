@@ -1548,6 +1548,13 @@ scripted console) prove it; it has not been run against Telegram.
   history hits are dropped last first, then fact slots, never the trigger, and `truncated` is
   true. The builder's own 6,144-byte budget on the selection JSON (about 520 bytes of metadata per
   excerpt) is stricter than this bound for realistic text, so the payload cut is a backstop.
+  **Cut order of the builder (`ContextBuilder._fit`, D6.8).** Unused candidate IDs first; then
+  history, newest first, but **evidence the request named by ID** (`history_exact_ids`: the
+  specialist's own staged search and read) is skipped while any other history remains; then fact
+  slots, last first; the pinned history only as a last resort. Before D6.8 the pinned research was
+  the newest history and was cut first, which made a preparation fail as "browser read is outside
+  admitted context" as soon as the owner's three preference slots joined the selection. With no
+  pin the order is unchanged (`tests/unit/test_context_fit.py` pins both orders).
 - **History query.** `pa.agents.handoff.history_query`: up to eight distinct keywords (four from
   the verbatim quotes the obligation cites, re-read from the stored body and validated against
   the event; two from the names of the entities its facts are about; the rest from the title),
@@ -2547,8 +2554,29 @@ Telegram or the CLI yet.
   the live values as they are; pin it on the laptop after the real-model check named in the D6.8
   section (the model must fill `destination_quote` and `origin_airport_quote` on a message that
   names a place; the Christmas fixture never does). A resolver change (a day with no month is
-  uncertain; a calendar date needs no zone) alters the due that triage stores, which the
-  evaluation's day check reads: re-run the development families before the pilot freeze.
+  uncertain; a calendar date needs no zone, except a year-less date within a day of the
+  anchor's UTC date) alters the due that triage stores, which the evaluation's day check reads:
+  re-run the development families before the pilot freeze.
+
+  The fix round of the D6.8 security review adds more to what the evaluated roles receive or
+  produce, all of it allowed before the pilot under AD-30 section 12.3 and all of it to be pinned
+  at the freeze (none of it changes a prompt text or a tool schema):
+  - **Triage publication.** A travel obligation is ACTIVE only when the owner's own words commit
+    to it: an owner message in the window that carries a verified quote, answers the message that
+    does (the next one, or a reply that names it) or names it by `quoted_message_id`; any other
+    commitment from a third party stays INVITED. Other kinds keep "any owner message in the
+    window". A slot is published only when the command creates the obligation or is ACTIVE; a
+    proposed command that links to an existing trip publishes none (`derive_command`,
+    `FactPublishingLinker`).
+  - **Specialist context.** `ContextBuilder` takes `owner_connections`: the three
+    `preference.travel.*` predicates (`OWNER_SCOPE_PREDICATES`) are also read from the owner's
+    control connection, owner-authority assertions only; `NextStepService` widens the evidence
+    check for exactly those facts. `HandoffBuilder` asks for them by name (`preference_queries`)
+    for a research preparation and pins an optional owner-notes profile. `_fit` cuts pinned
+    evidence last (see the payload bullet above). The specialist payload may carry `owner_notes`
+    (only what the owner stated; a model-written note is left out), the first thing trimmed.
+  - **Calendar.** `calendar_proven` needs a recorded, healthy calendar sync no older than 24 h
+    whose reach (`SERIES_HORIZON`, 400 days) includes the last travel day.
 
 ### Changes after the security review (S0b fix round)
 

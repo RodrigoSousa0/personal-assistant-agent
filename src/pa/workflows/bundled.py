@@ -17,6 +17,7 @@ Discovery stays off everywhere: the ladder serves an approved workflow or says t
 from __future__ import annotations
 
 from pa.browser.fixtures.sites import SITE_A_HOST
+from pa.core.canonical import payload_hash
 from pa.core.models import RuntimeMode, TrustedChannel, TrustedContext, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.workflows.model import (
@@ -34,6 +35,7 @@ __all__ = [
     "BUNDLED_FLIGHTS_ID",
     "approve_bundled_flights",
     "bundled_flights_workflow",
+    "is_bundled",
     "seed_bundled_flights",
 ]
 
@@ -96,6 +98,14 @@ def bundled_flights_workflow() -> Workflow:
     )
 
 
+def is_bundled(stored: StoredWorkflow) -> bool:
+    """Whether a stored version is exactly the workflow that ships: same payload hash as the
+    definition above. `flights_a` version 1 may already exist in the owner's database as
+    something else (an earlier, edited or discovered candidate); approving that under the word
+    "bundled" would approve a workflow nobody reviewed as the shipped one."""
+    return stored.payload_hash == payload_hash(bundled_flights_workflow())
+
+
 def seed_bundled_flights(workflows: WorkflowStore, ctx: TrustedContext) -> StoredWorkflow:
     """Store the bundled workflow as a candidate for the owner to approve, or return the version
     already stored (running the verb again changes nothing). A candidate never runs."""
@@ -120,8 +130,8 @@ def approve_bundled_flights(workflows: WorkflowStore, ctx: TrustedContext) -> bo
         return False
     owner = issue_trusted_context(ctx.owner_id, TrustedChannel.CLI, RuntimeMode.FIXTURE)
     stored = seed_bundled_flights(workflows, owner)
-    if stored.state is not WorkflowState.CANDIDATE:
-        return False  # retired by the owner: not brought back
+    if stored.state is not WorkflowState.CANDIDATE or not is_bundled(stored):
+        return False  # retired by the owner, or not the shipped definition: not approved here
     workflows.approve(
         owner,
         stored.workflow.workflow_id,

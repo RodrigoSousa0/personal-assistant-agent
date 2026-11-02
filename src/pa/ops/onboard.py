@@ -1526,7 +1526,7 @@ def _travel_run(ctx: OnboardContext) -> str:
     from pa.memory.places import airport_for, supported_departure, supported_departure_codes
     from pa.memory.travel_preferences import TravelPreferences
     from pa.workflows.approval import WorkflowApprovals
-    from pa.workflows.bundled import seed_bundled_flights
+    from pa.workflows.bundled import is_bundled, seed_bundled_flights
     from pa.workflows.memory import WorkflowMemory
     from pa.workflows.store import WorkflowStore
 
@@ -1578,7 +1578,13 @@ def _travel_run(ctx: OnboardContext) -> str:
     with open_store(ctx.db, mode=ctx.settings.mode) as store:
         workflows = WorkflowStore(store, clock)
         stored = seed_bundled_flights(workflows, owner_ctx)
-        if stored.state.value == "candidate" and console.confirm(
+        if stored.state.value == "candidate" and not is_bundled(stored):
+            console.say(
+                "A different flights_a is already stored, so the one that ships was not "
+                "approved. Review it with john workflow show flights_a 1.",
+                kind="hint",
+            )
+        elif stored.state.value == "candidate" and console.confirm(
             "Approve the flight workflow that ships with John AI (it reads a synthetic site "
             "and nothing else)?"
         ):

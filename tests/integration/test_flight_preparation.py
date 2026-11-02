@@ -295,7 +295,7 @@ async def test_a_flight_task_twice_within_the_lifetime_runs_the_browser_once(
         in first
     )
     # Where to book: the registered site's name, which code staged; the notice names no URL.
-    assert "Where to book: flights-a.fixture.invalid; John AI books nothing." in first
+    assert "Where to book: flights-a.fixture.invalid (demo site); John AI books nothing." in first
     assert "http" not in first
 
     # Ten minutes later the owner asks for the same trip again, in a new message.
@@ -537,7 +537,7 @@ async def test_no_approved_workflow_gives_a_blocked_notice_with_no_options_and_n
     assert flight.replay.runs == 0
     # The owner is told in fixed words what happened and where, not left with "blocked".
     assert (
-        "No flight options from flights-a.fixture.invalid: "
+        "No flight options from flights-a.fixture.invalid (demo site): "
         "No approved flight workflow could read options; none was searched." in notice
     )
 
@@ -925,7 +925,7 @@ async def test_a_site_that_shows_no_option_is_a_stopped_read_none_found(tmp_path
         await flight.until_notices(1)
     (notice,) = flight.notices()
     assert (
-        "No flight options from flights-a.fixture.invalid: "
+        "No flight options from flights-a.fixture.invalid (demo site): "
         "The site showed no matching options for this route and day." in notice
     )
     assert "preparation is blocked" in notice and "Options (" not in notice

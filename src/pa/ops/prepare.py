@@ -885,6 +885,14 @@ def _notice_text(
     return f"{base.removesuffix(pointer)} {lines}{pointer}"[:2000]
 
 
+def _site_label(host: str | None) -> str:
+    """A registered host as the owner reads it. The synthetic sites of the repository live under
+    `.fixture.invalid`; the owner is told it is a demo site, not a place to book."""
+    if host is None:
+        return "the travel site"
+    return f"{host} (demo site)" if host.endswith(".fixture.invalid") else host
+
+
 def _research_notes(
     ctx: TrustedContext,
     store: Store,
@@ -904,7 +912,7 @@ def _research_notes(
         return () if problem is None else (f"No flight search was made: {problem.value}.",)
     browser = staged.browser
     host = urlsplit(browser.page_url or "").hostname
-    site = host if host in research.hosts else "the travel site"
+    site = _site_label(host) if host in research.hosts else "the travel site"
     if browser.stop is not BrowserStop.COMPLETED:
         why = browser.explanation if browser.explanation in KNOWN_EXPLANATIONS else None
         return (f"No flight options from {site}: {why or 'the read did not finish.'}",)
