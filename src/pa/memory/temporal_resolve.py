@@ -9,8 +9,9 @@ and evaluation can use a due date. Its rules:
 - **Ambiguity never becomes a confident date.** A quote that cannot be read is `unresolved`
   with one reason; a quote that can be read two ways is resolved to the likelier reading and
   marked uncertain with the reason ("next Friday" sent on a Wednesday, "9:30" with no am/pm,
-  02:30 on 25 Oct 2026). Alternatives ("Friday or Saturday"), negation, recurrence and
-  before/after bounds are unresolved.
+  02:30 on 25 Oct 2026, "the 20th" with no month: the nearest 20th is a guess at the month).
+  Alternatives ("Friday or Saturday"), negation, recurrence and before/after bounds are
+  unresolved.
 - **A date-only value is a day, not an instant.** Its `due_at` for a deadline ("by", "até") is
   23:59:59 on the last local day, in the source zone, as a UTC instant; `date_only` stays set.
 - **Years are bounded to the anchor year plus or minus two**, and a quote is capped at
@@ -89,6 +90,7 @@ class Reason(StrEnum):
     NEXT_WEEKDAY_AMBIGUOUS = "next_weekday_ambiguous"
     NEXT_WEEKEND_AMBIGUOUS = "next_weekend_ambiguous"
     SAME_DAY_OF_MONTH = "same_day_of_month"
+    BARE_DAY_OF_MONTH = "bare_day_of_month"
     NUMERIC_ORDER_AMBIGUOUS = "numeric_order_ambiguous"
     AM_PM_UNSPECIFIED = "am_pm_unspecified"
     MIDNIGHT_AMBIGUOUS = "midnight_ambiguous"
@@ -551,7 +553,15 @@ def _resolve(text: str, anchor: TemporalAnchor, zone_key: str, lang: str | None)
         if grammar.before_after.search(rest):
             raise _Refused(Reason.BEFORE_AFTER_UNSUPPORTED)
         result = _assemble(
-            items, grammar, lang, today, zone_key, deadline, anchor.zone is None, parts
+            items,
+            grammar,
+            lang,
+            today,
+            zone_key,
+            deadline,
+            anchor.zone is None,
+            parts,
+            anchor.at.astimezone(UTC).date() if anchor.at is not None else None,
         )
     except _Refused as refusal:
         return _unresolved(refusal.reason, zone_key, parts=parts if items else ())
@@ -572,6 +582,41 @@ def _anchor_day(anchor: TemporalAnchor, zone_key: str) -> date | None:
     return None
 
 
+_CALENDAR_DATES = {"iso", "slash", "dots", "dm_text", "md_text"}
+
+
+def _zone_free(items: list[_Item]) -> bool:
+    """Whether the day is the same in any zone: a calendar date with its month ("20 de
+    dezembro", "2026-12-20"), alone. A word that is relative to the sender's day ("amanhã", a
+    weekday, a week) or a clock time depends on the zone, which a bridge may not know (WhatsApp
+    never does); the weekday of "Friday 20 November" is only a check on the date."""
+    kinds = {i.kind for i in items}
+    return bool(kinds & _CALENDAR_DATES) and not kinds - _CALENDAR_DATES - {"wd"}
+
+
+def _near_utc_day(items: list[_Item], utc_day: date | None) -> bool:
+    """Whether a calendar date with no year lies within a day of the anchor's UTC date.
+
+    With the sender's zone unknown, the owner's zone stands in, and the year of "31 de dezembro"
+    (or "25 de dezembro") depends on which side of midnight the message fell: at 23:30 UTC on the
+    day itself it is already tomorrow in Brussels, so the nearest such date is a year later. Only
+    such a date is made uncertain; one further from the anchor reads the same in any zone."""
+    if utc_day is None:
+        return False
+    for item in items:
+        if item.kind not in _CALENDAR_DATES or item.data[2] is not None:
+            continue
+        day, month = item.data[0], item.data[1]
+        for year in (utc_day.year - 1, utc_day.year, utc_day.year + 1):
+            try:
+                candidate = date(year, month, day)
+            except ValueError:
+                continue
+            if abs((candidate - utc_day).days) <= 1:
+                return True
+    return False
+
+
 def _assemble(
     items: list[_Item],
     grammar: _Grammar,
@@ -581,13 +626,14 @@ def _assemble(
     deadline: bool,
     zone_assumed: bool,
     parts: tuple[Part, ...],
+    utc_day: date | None = None,
 ) -> ResolvedTime:
     span = _resolve_days(items, lang, today)
     reasons = list(span.reasons)
-    if zone_assumed:
+    clock = [i for i in items if i.kind in _CLOCK]
+    if zone_assumed and (clock or not _zone_free(items) or _near_utc_day(items, utc_day)):
         reasons.append(Reason.ZONE_UNKNOWN)
     zone = ZoneInfo(zone_key)
-    clock = [i for i in items if i.kind in _CLOCK]
     if clock:
         if span.is_window:
             raise _Refused(Reason.SPAN_WITH_TIME)
@@ -728,7 +774,12 @@ def _day_of_month(day: int, today: date) -> tuple[date, list[Reason]]:
         except ValueError:
             continue
         if candidate >= today:
-            return candidate, [Reason.SAME_DAY_OF_MONTH] if candidate == today else []
+            # A day with no month names the nearest such day, which is a guess at the month: a
+            # trip "on the 20th" may well mean December. Never certain (D6.8).
+            return candidate, [
+                Reason.BARE_DAY_OF_MONTH,
+                *([Reason.SAME_DAY_OF_MONTH] if candidate == today else []),
+            ]
     raise _Refused(Reason.INVALID_DATE)
 
 

@@ -66,6 +66,7 @@ from pa.db.store import Store
 from pa.memory.agenda import AgendaReader
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.conversation import Exchange, Turn
+from pa.memory.places import airport_for
 from pa.memory.temporal_resolve import (
     Reason,
     ResolvedPrecision,
@@ -73,6 +74,7 @@ from pa.memory.temporal_resolve import (
     due_window,
     resolve_time,
 )
+from pa.obligations.flight_tasks import create_flight_task
 from pa.skills.chat import load_builtin_skills, shipped_content_hash
 from pa.skills.context import SkillContext
 from pa.skills.registry import SkillRegistry
@@ -146,19 +148,25 @@ _TEXT: dict[str, tuple[str, str]] = {
     "agenda_more": ("+{n} more", "+{n} mais"),
     "all_day": ("all day", "dia inteiro"),
     "flight_where": (
-        "Where do you want to fly to? Say for example: find flights to Lisbon on the 20th.",
-        "Para onde queres voar? Diz por exemplo: procura voos para Lisboa no dia 20.",
+        "Where do you want to fly to? Say for example: find flights to Lisbon on 20 December.",
+        "Para onde queres voar? Diz por exemplo: procura voos para Lisboa a 20 de dezembro.",
     ),
     "flight_when": (
-        "When do you want to fly? Say the day, for example on the 20th.",
-        "Quando queres voar? Diz o dia, por exemplo no dia 20.",
+        "When do you want to fly? Say the full date, for example 20 December.",
+        "Quando queres voar? Diz a data completa, por exemplo 20 de dezembro.",
+    ),
+    "flight_place": (
+        "I do not know that place yet. Name the city or the airport, for example Lisbon or LIS.",
+        "Ainda não conheço esse sítio. Diz a cidade ou o aeroporto, por exemplo Lisboa ou LIS.",
     ),
     "flight_noted": (
-        "Noted as a task: {title}, due {when}. ID {oid}. I can't search for flights from chat "
-        "yet, so nothing was searched, booked or paid. Send /done {oid} when you no longer need "
-        "it.",
-        "Registado como tarefa: {title}, para {when}. ID {oid}. Ainda não pesquiso voos por "
-        "aqui, por isso nada foi pesquisado, reservado ou pago. Envia /done {oid} quando já não "
+        "Noted as a task: {title}, due {when}. ID {oid}. When flight search is switched on "
+        "(john onboard travel), John AI looks up one-way options for that day and sends them "
+        "here, or says what is missing; nothing is booked or paid. Send /done {oid} when you no "
+        "longer need it.",
+        "Registado como tarefa: {title}, para {when}. ID {oid}. Quando a pesquisa de voos está "
+        "ligada (john onboard travel), o John AI procura opções só de ida para esse dia e envia-"
+        "as aqui, ou diz o que falta; nada é reservado ou pago. Envia /done {oid} quando já não "
         "precisares.",
     ),
     "flight_duplicate": (
@@ -610,34 +618,52 @@ class ChatTools:
     def _flight_search(
         self, ctx: TrustedContext, turn: Turn, slots: FlightSlots, language: str
     ) -> NlReply:
-        """Record the request as an owner-authored task. John AI does not search or book from chat
-        yet, and the reply says so: the preparation step reads a task only when it came from a
-        source window, so this task is not prepared by itself."""
+        """Record the request as an owner-authored task with its destination as a typed slot. The
+        place is looked up in the closed table, in code, and the day must be one certain date
+        (a day with no month is asked about, never guessed). The search itself is the
+        preparation step's, when flight search is switched on: this reply promises nothing more
+        than that."""
         destination = checked_phrase(slots.destination_text, turn.text, 60)
         if destination is None:
             return NlReply(_t("flight_where", language), "clarify_flight_where")
+        code = airport_for(destination)
+        if code is None:
+            return NlReply(_t("flight_place", language), "clarify_flight_place")
         when = checked_phrase(slots.when_text, turn.text, 80)
         if when is None:
             return NlReply(_t("flight_when", language), "clarify_flight_when")
         sent_at = ensure_utc(turn.created_at)
         resolved = resolve_time(when, _anchor(sent_at))
-        if not _usable_reminder_time(resolved):
+        if not resolved.certain:
             return NlReply(_t("flight_when", language), "clarify_flight_when")
         if _is_past(resolved, sent_at):
             return NlReply(_t("event_past", language), "clarify_flight_past")
         title = clean_text(f"Find flights to {destination}", 120)
-        created = self._nl.obligations.create_owner_authored(
+        day = resolved.start_day or (
+            None if resolved.start is None else resolved.start.astimezone(_BRUSSELS).date()
+        )
+        if day is None:
+            return NlReply(_t("flight_when", language), "clarify_flight_when")
+        # The one seam for a flight request (also the chat agent's `flight_search`): the task and
+        # its destination slot, and the slot again on a repeat of the same message, so a first
+        # attempt that stopped between the two is completed, not left without a destination.
+        made = create_flight_task(
+            self._store,
+            self._clock,
             ctx,
-            connection_id=self._nl.control_connection,
-            chat_id=self._nl.control_chat,
+            owner_entity=self._nl.owner_entity,
+            control_connection_id=self._nl.control_connection,
+            control_chat_id=self._nl.control_chat,
             message_id=turn.provider_message_id or f"turn_{turn.seq}",
+            destination_code=code,
+            day=day,
             title=title,
-            due=due_window(resolved, when, deadline=False),
             at=turn.created_at,
             now=self._clock.now(),
+            due=due_window(resolved, when, deadline=False),
         )
-        oid = created.obligation.obligation_id
-        if not created.created:
+        oid = made.obligation.obligation_id
+        if not made.created:
             return NlReply(
                 _t("flight_duplicate", language, oid=oid), "duplicate", (f"obligation:{oid}",)
             )
@@ -647,7 +673,7 @@ class ChatTools:
                 "flight_noted",
                 language,
                 title=shown or "flights",
-                when=due_text(created.obligation.due),
+                when=due_text(made.obligation.due),
                 oid=oid,
             ),
             "flight_noted",

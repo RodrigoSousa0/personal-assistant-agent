@@ -1079,6 +1079,9 @@ class Supervisor:
     async def _serve(self) -> None:
         async with anyio.create_task_group() as tg:
             self._tg = tg
+            airport = self._settings.home_airport_problem
+            if airport is not None:
+                self.health.note("settings", f"{airport}; run john onboard travel")
             tg.start_soon(self._forever, "sync", self._discover_step)
             if self._triage is not None:
                 tg.start_soon(self._forever, "triage", self._triage_step)

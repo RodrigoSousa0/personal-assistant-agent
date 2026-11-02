@@ -406,8 +406,10 @@ never a message or a title. Then, in your Telegram chat with the bot:
      when a time is unclear (for example the repeated 02:30 on 25 October 2026). To change the
      request, send a new message; a prepared event is never edited in place.
    - "What do I have on Friday?" and "what are my tasks" answer from your own data and change
-     nothing. "Find me a flight to Lisbon in December" only notes a task of your own; it does not
-     search, book or pay yet (a flight search for a task you wrote yourself is not built).
+     nothing. "Find me flights to Lisbon on 20 December" notes a task of your own with Lisbon as
+     its destination; when flight search is switched on (section 7.3) John AI looks up one-way
+     options for that day and tells you here, and it never books or pays. A day with no month
+     ("on the 20th") is asked about, never guessed.
    - Anything else ("book a flight", "send Ana a message") gets "I can't do that from chat yet".
      If John AI is unsure what you meant it asks one short question and changes nothing. A message
      from anyone else, a forwarded or edited message, or text inside an email or a calendar title
@@ -473,7 +475,7 @@ one is off until you switch it on, in the chat or in the John AI session (`john 
 | `calendar-move-event` | moves one of your events | yes: waits for your exact `/approve` line |
 | `agenda-lookup` | shows what is in your calendar on a day | no |
 | `task-list` | lists your open tasks | no |
-| `flight-search` | notes a flight search as a task of your own | no (it records a task) |
+| `flight-search` | notes a flight search as a task of your own, with its destination | no (it records a task; the search is section 7.3) |
 
 `/skills` lists them with their state; `/skills enable calendar-create-event` turns one on and
 `/skills disable calendar-create-event` turns it off. Switching on a skill that changes your
@@ -624,6 +626,33 @@ laptop checklist because it has not been proven on a real machine. After `john s
 Autostart is for Windows only. On Linux use a systemd user service, and on macOS a launchd agent,
 that runs `john run`; or keep `john run` open in a terminal. `john service` refuses on those systems and
 says so.
+
+### 7.3 Flight search for a trip (optional; synthetic site only)
+
+John AI can look up **one-way** flight options for a trip it noticed in a chat you selected, or one
+you asked for in plain words, and tell you the options in one message. It never books, pays or logs
+in. **This is your standing consent to read a travel site, and it is off until you turn it on**
+(`PA_RESEARCH_ENABLED=true`, or the question in `john onboard travel`). What it reads is the
+synthetic flight site that ships with John AI, with typed search fields only (two airports and a
+day); no real travel site is contacted.
+
+```
+john onboard travel --flow advanced     # asks for your home airport and for the consent above
+john workflow seed flights              # stores the bundled flight workflow and shows what approval covers
+john workflow seed flights --approve    # the same, and your yes to exactly that page
+```
+
+- The **home airport** is one John AI can search from (`BRU` or `LIS` today). It is written as your own
+  preference (the setting `PA_HOME_AIRPORT` stays as a fallback) and is refused at once if it is not
+  supported. A trip's own origin, when a chat names one, wins over it.
+- You can also state a price limit and a limit on stops; they narrow the search and the options.
+- A trip is searched only when it has a destination John AI knows (a closed list of cities), one
+  certain day and an active state (accept an invitation with `/accept` first). Otherwise the
+  prepared message says what is missing, in fixed words.
+- The message lists the options with ISO dates and times in Brussels time, says they are one-way
+  and unconfirmed, and names the site to book on. Options that clash with your calendar are left out;
+  only a connected calendar that is fully synced lets John AI call the rest free.
+- Discovery of new workflows is off: John AI replays a workflow you approved, or says there is none.
 
 ## 8. What works today, and what does not yet
 
