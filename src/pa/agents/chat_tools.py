@@ -1,0 +1,1333 @@
+"""The chat agent's core tools (AD-30 sections 2 and 5, D4.17b).
+
+Every tool is a typed function the model may call. A tool validates its arguments, takes every ID
+from this turn's provenance (`TurnState.resolve`: an alias such as `E1` that the pack or an earlier
+live reply supplied, exact match only), and does its work through the services that already own
+the rule: `ActionService` and the gateway for calendar writes, `ObligationService` for tasks,
+`OwnerNotes` for memory and profile lines, `SkillRegistry` for chat skills. Nothing here decides
+what the owner meant from their wording, and no tool takes a URL, a recipient or a command line
+from the model.
+
+Calendar writes. `calendar_create`, `calendar_move` and `calendar_delete` propose with
+`origin=owner_chat`, this turn's `turn_id` and `tainted` (set by code when third-party text was
+rendered or returned in this turn). Policy revision 3 then makes the action direct (dispatched
+here at once, receipt-checked by the gateway) or a confirm-token action: the tool issues the
+one-use token, records a `ConfirmationRequest` for the transport to show as a button, and returns
+"needs confirmation" to the model. The model never confirms, never sees the token, and a delete of
+an event with guests asks first (the live read, `prepare_calendar_delete`, fails closed).
+
+Result lines. After every effect or edit the tool records one language-neutral line on the turn
+state (`Added: ...`, `Saved: ...`, `Not done: <reason>`). The agent appends them under the model's
+text, so the record does not depend on what the model says.
+
+Robustness (adapted from Hermes Agent and OpenClaw, MIT, see docs/upstream-reuse.md): errors are
+returned as tool results, never raised into the run; three identical errors (same tool, same
+category, same argument hash) block the tool for the rest of the turn.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal, Protocol
+from zoneinfo import ZoneInfo
+
+from pydantic_ai import RunContext, Tool
+from pydantic_ai.tools import ToolDefinition
+
+from pa.actions.adapters import EffectAdapter
+from pa.actions.approvals import ApprovalService
+from pa.actions.calendar_events import (
+    EventReader,
+    calendar_create_payload,
+    check_window,
+    in_band,
+    parse_create,
+    prepare_calendar_delete,
+    render_delete_receipt,
+)
+from pa.actions.outbox import Outbox
+from pa.actions.policy import POLICY_REVISION, spec_for
+from pa.actions.proposals import ActionService, ProposedAction
+from pa.agents.ask import EvidenceItem, EvidenceKind, Retriever
+from pa.agents.ask_memory import AskRetrieval
+from pa.agents.ask_reference import ReferenceReader
+from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
+from pa.agents.chat_context import (
+    OPEN_STATES,
+    ChatContextReader,
+    due_text,
+    fenced,
+    lexical_messages,
+    local,
+    local_text,
+    strip_special,
+    untrusted,
+    waiting_actions,
+)
+from pa.agents.chat_state import ConfirmationRequest, TurnState
+from pa.agents.tokens import estimate_tokens
+from pa.channel.commands import (
+    TASK_LISTINGS,
+    OwnerCommandHandler,
+    OwnerCommandServices,
+)
+from pa.channel.owner_router import OwnerChannelConfig
+from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
+from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
+from pa.core.models import (
+    ActionPayload,
+    ActionState,
+    CapabilityId,
+    ConnectionState,
+    DispatchOutcome,
+    Obligation,
+    ObligationState,
+    ProposalOrigin,
+    TimeWindow,
+    TrustedContext,
+)
+from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import from_text, to_text
+from pa.db.obligations import ObligationRepository
+from pa.db.store import Store
+from pa.memory.agenda import AgendaReader, split_text
+from pa.memory.calendar_projection import local_day_start
+from pa.memory.feedback import FeedbackService
+from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.obligations.reminders import snooze_reminder
+from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
+from pa.skills.registry import SkillRegistry
+from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
+from pa.web.urls import addresses_in
+
+PRIMARY_CALENDAR = "primary"  # what the calendar sync stores as `resource_id` (ops/sources.py)
+DEFAULT_DURATION_MINUTES = 60
+MAX_READ_DAYS = 31
+MAX_RESULT_TOKENS = 600  # a tool result is clipped to whole lines within this
+MAX_LIST_TASKS = 20
+MAX_MEMORY_WRITES = 3
+MAX_SEARCH_ITEMS = 6
+_ZONE = ZoneInfo(OWNER_TIMEZONE)
+EARLIEST_YEAR = 2000
+LATEST_YEAR = 2100
+RESULT_ROOM_NOTE = "(more not shown)"
+EN_DASH = "\u2013"
+
+
+class Blocking(Protocol):
+    """Runs a database or provider function off the event loop, or inline."""
+
+    def __call__[T](self, fn: Callable[[], T], /) -> Awaitable[T]: ...
+
+
+class CalendarPort(EffectAdapter, EventReader, Protocol):
+    """The calendar adapter the tools use: dispatch (`execute`, `lookup`) and the live read of one
+    event (`readback`). `LiveCalendarAdapter` is the real one, `FakeCalendar` the test one."""
+
+
+@dataclass(slots=True)
+class ChatEnv:
+    """What the tools need from the process wiring (not from the turn). Built once by the
+    runtime or the CLI from trusted configuration; nothing in it comes from a message."""
+
+    store: Store
+    clock: Clock
+    owner_id: OwnerId
+    control_connection_id: ConnectionId
+    control_chat_id: str
+    owner_entity: EntityId
+    notes: OwnerNotes
+    skills: SkillRegistry
+    sources: SourceStatusReader
+    context: ChatContextReader
+    blocking: Blocking
+    retrieval: AskRetrieval | None = None
+    # The lexical lane, for the default retrieval profile (no hybrid index, no `retrieval`).
+    retriever: Retriever | None = None
+    reference: ReferenceReader | None = None
+    calendar: CalendarPort | None = None
+    calendar_problem: Callable[[], str | None] | None = None
+    calendar_id: str = PRIMARY_CALENDAR
+    sites: SitesService | None = None
+    # Calendar and task edits are offered only in a mode that may make them (AD-30 section 8: the
+    # edit tools are not registered in promotion, pilot or final evaluation modes).
+    edits_enabled: bool = True
+    actions: ActionService = field(init=False)
+    approvals: ApprovalService = field(init=False)
+    outbox: Outbox = field(init=False)
+    obligations: ObligationService = field(init=False)
+    handler: OwnerCommandHandler = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.actions = ActionService(self.store)
+        self.approvals = ApprovalService(self.store)
+        self.outbox = Outbox(self.store)
+        self.obligations = ObligationService(self.store)
+        self.handler = OwnerCommandHandler(
+            self.approvals,
+            OwnerCommandServices(
+                store=self.store,
+                feedback=FeedbackService(self.store, self.clock),
+                channel=OwnerChannelConfig(
+                    owner_id=self.owner_id,
+                    owner_handle="owner",  # the transport matched the real handle already
+                    control_chat_id=self.control_chat_id,
+                    control_connection_id=self.control_connection_id,
+                ),
+                owner_entity=self.owner_entity,
+            ),
+            TASK_LISTINGS,
+        )
+
+
+@dataclass(slots=True)
+class ToolDeps:
+    """The agent's dependencies for one turn."""
+
+    env: ChatEnv
+    ctx: TrustedContext
+    state: TurnState
+    message: str  # the owner's own message (the only text a site address is read from)
+    message_event: EventId | None  # the stored owner message, the source of what is remembered
+
+
+# --- time -------------------------------------------------------------------------------------
+
+
+def parse_when(text: str, *, label: str = "time") -> datetime:
+    """An ISO 8601 date-time as aware UTC. A time with an offset is taken as written. A time
+    without one is the owner's wall time in Europe/Brussels: on the hour that happens twice when
+    the clocks go back it is `ambiguous` (ask which offset), and on the hour that does not exist
+    when they go forward it is `invalid_input`. The year is range-checked before any arithmetic."""
+    if not isinstance(text, str) or not text.strip():
+        raise PaError(ErrorCategory.INVALID_INPUT, f"the {label} is an ISO 8601 date and time")
+    try:
+        parsed = datetime.fromisoformat(text.strip())
+    except ValueError as exc:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT, f"the {label} must look like 2026-11-07T15:00"
+        ) from exc
+    if not EARLIEST_YEAR <= parsed.year <= LATEST_YEAR:
+        raise PaError(ErrorCategory.INVALID_INPUT, f"the {label} is out of range")
+    if parsed.tzinfo is not None:
+        return in_band(parsed)
+    first = parsed.replace(tzinfo=_ZONE, fold=0)
+    second = parsed.replace(tzinfo=_ZONE, fold=1)
+    if first.utcoffset() != second.utcoffset():
+        back = first.astimezone(UTC).astimezone(_ZONE).replace(tzinfo=None)
+        if back != parsed:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"that wall time does not exist (the clocks go forward); pick another {label}",
+            )
+        raise PaError(
+            ErrorCategory.AMBIGUOUS,
+            "that wall time happens twice (the clocks go back): ask the owner which one, then "
+            "write it with its offset, +02:00 or +01:00",
+        )
+    return in_band(first)
+
+
+def parse_day(text: str, label: str) -> date:
+    try:
+        day = date.fromisoformat(text.strip()[:10])
+    except (ValueError, AttributeError) as exc:
+        raise PaError(ErrorCategory.INVALID_INPUT, f"{label} must look like 2026-11-07") from exc
+    if not EARLIEST_YEAR <= day.year <= LATEST_YEAR:
+        raise PaError(ErrorCategory.INVALID_INPUT, f"{label} is out of range")
+    return day
+
+
+def clip_lines(lines: list[str], max_tokens: int = MAX_RESULT_TOKENS) -> str:
+    """Whole lines within `max_tokens`; what does not fit is counted, never cut mid-line."""
+    out: list[str] = []
+    used = 0
+    for index, line in enumerate(lines):
+        cost = estimate_tokens(line + "\n")
+        if used + cost > max_tokens:
+            out.append(f"{RESULT_ROOM_NOTE[:-1]}: {len(lines) - index} more lines)")
+            break
+        out.append(line)
+        used += cost
+    return "\n".join(out)
+
+
+# --- the guard every tool runs through --------------------------------------------------------
+
+
+def args_hash(args: dict[str, object]) -> str:
+    raw = json.dumps(args, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+async def guarded(
+    ctx: RunContext[ToolDeps],
+    tool: str,
+    args: dict[str, object],
+    body: Callable[[], Awaitable[str]],
+    *,
+    effect: bool = False,
+) -> str:
+    """Run one tool body. A typed refusal becomes the tool's result (`error: <category> - ...`),
+    an effect that was refused adds its `Not done: <category>` line, and the third identical error
+    blocks the tool for the rest of the turn."""
+    state = ctx.deps.state
+    state.tool_calls += 1
+    if tool in state.blocked:
+        return "error: blocked - this tool failed three times the same way this turn; stop"
+    try:
+        return await body()
+    except PaError as exc:
+        category = exc.category.value
+        state.note_error(tool, category, args_hash(args))
+        if exc.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH and tool.startswith("calendar_"):
+            # The calendar may or may not have taken it. Nothing more is sent to it this turn, not
+            # even the same call again: the owner is told to look (AD-30 5.2, never retried).
+            state.blocked.update(CALENDAR_TOOLS)
+        if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
+            state.add_effect(f"Not done: {category}")
+        return f"error: {category} - {exc.failure.message}"
+
+
+CALENDAR_TOOLS = frozenset({"calendar_read", "calendar_create", "calendar_move", "calendar_delete"})
+
+
+def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
+    """A turn that read other people's text changes nothing that outlasts it: no memory, no
+    pause, no task decision, no skill. What an injected message could steer is then only a
+    calendar write, and that one asks for a tap (AD-30 5.2)."""
+    if deps.state.tainted:
+        raise PaError(
+            ErrorCategory.PERMISSION_DENIED,
+            f"this turn read other people's text, so it cannot {what}; ask the owner to say it"
+            " again in a new message",
+        )
+
+
+def data_block(deps: ToolDeps, name: str, text: str) -> str:
+    """A tool result that carries text other people wrote, inside the turn's random data fence."""
+    return fenced(deps.state.fence, name, text.split("\n"))
+
+
+def edits_required(deps: ToolDeps) -> None:
+    if not deps.env.edits_enabled:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "edits are not available in this mode")
+
+
+# --- calendar ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class EventRow:
+    """The stored event behind an `E` alias, read by code. Never taken from a model."""
+
+    event_id: str
+    provider_id: str
+    revision: str
+    calendar_id: str
+    connection_id: str
+    title: str
+    start: datetime
+    end: datetime
+
+
+def read_event(deps: ToolDeps, ref: str) -> EventRow:
+    event_id = ref.partition(":")[2]
+    ctx = deps.ctx
+    with deps.env.store.db.reader() as conn:
+        row = conn.execute(
+            "SELECT e.provider_id, e.revision, e.resource_id, e.connection_id,"
+            " (SELECT b.body FROM source_bodies b WHERE b.owner_id = e.owner_id"
+            "  AND b.content_hash = e.content_hash) AS body,"
+            " (SELECT s.start_utc FROM calendar_slots s WHERE s.owner_id = e.owner_id"
+            "  AND s.event_id = e.event_id) AS start_utc,"
+            " (SELECT s.end_utc FROM calendar_slots s WHERE s.owner_id = e.owner_id"
+            "  AND s.event_id = e.event_id) AS end_utc"
+            " FROM source_events e WHERE e.owner_id = ? AND e.event_id = ?"
+            " AND e.retention = 'retained'",
+            (ctx.owner_id, event_id),
+        ).fetchone()
+    if row is None or row["start_utc"] is None or row["end_utc"] is None:
+        raise PaError(ErrorCategory.STALE_REVISION, "that event is no longer on the calendar")
+    title = split_text(row["body"])[0] if row["body"] else ""
+    return EventRow(
+        event_id,
+        row["provider_id"],
+        row["revision"],
+        row["resource_id"],
+        row["connection_id"],
+        title or "(no title)",
+        from_text(row["start_utc"]),
+        from_text(row["end_utc"]),
+    )
+
+
+def calendar_connection(deps: ToolDeps) -> ConnectionId:
+    """The one active calendar connection, or `source_unavailable` with the next step."""
+    providers = deps.env.sources.calendar_providers
+    active = [
+        c
+        for c in deps.env.store.connections.list_connections(deps.ctx)
+        if c.provider in providers and c.state is ConnectionState.ACTIVE
+    ]
+    if len(active) != 1:
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            "no single calendar is connected; the owner runs `john onboard --flow advanced`",
+        )
+    return active[0].connection_id
+
+
+def calendar_ready(deps: ToolDeps) -> tuple[CalendarPort, ConnectionId]:
+    edits_required(deps)
+    env = deps.env
+    if env.calendar is None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "this mode does not change calendars")
+    problem = None if env.calendar_problem is None else env.calendar_problem()
+    if problem is not None:
+        raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, problem)
+    return env.calendar, calendar_connection(deps)
+
+
+def calendar_status_text(deps: ToolDeps) -> str | None:
+    """Why the calendar cannot be read, as a result the model relays, or None when it is ready.
+    Never an empty list: an absence is only claimed for a source that was read."""
+    report = deps.env.sources.report(deps.ctx, SourceKind.CALENDAR)
+    if report.state is SourceState.READY:
+        return None
+    if report.state is SourceState.PAUSED:
+        return "calendar: paused; call source_set (calendar, resume), or the owner sends /resume"
+    if report.state is SourceState.NOT_SYNCED:
+        return "calendar: connected, but the first sync has not run yet; ask again in a few minutes"
+    return "calendar: not connected; the owner runs `john onboard --flow advanced`"
+
+
+async def calendar_read(ctx: RunContext[ToolDeps], day: str, days: int = 7) -> str:
+    deps = ctx.deps
+    args: dict[str, object] = {"day": day, "days": days}
+
+    async def body() -> str:
+        first = parse_day(day, "day")
+        if type(days) is not int or not 1 <= days <= MAX_READ_DAYS:
+            raise PaError(ErrorCategory.INVALID_INPUT, f"days is 1 to {MAX_READ_DAYS}")
+        last = first + timedelta(days=days - 1)
+        status = calendar_status_text(deps)
+        if status is not None:
+            return status
+
+        def read() -> str:
+            report = AgendaReader(deps.env.store.db).events(
+                deps.ctx, local_day_start(first), local_day_start(last + timedelta(days=1))
+            )
+            lines = [ChatContextReader.event_line(deps.state, event) for event in report.events]
+            for event in report.events:
+                deps.state.supply(f"event:{event.event_id}")
+            head = f"calendar {first:%Y-%m-%d}..{last:%Y-%m-%d}: {len(report.events)} events"
+            if report.truncated:
+                head += " (more exist than can be listed; narrow the range)"
+            if not report.events:
+                head += " (the calendar was read; nothing is scheduled)"
+            return data_block(deps, "calendar", clip_lines([head, *lines]))
+
+        return await deps.env.blocking(read)
+
+    return await guarded(ctx, "calendar_read", args, body)
+
+
+def _preview_line(prefix: str, title: str, start: datetime, end: datetime) -> str:
+    """`Added: Dentist · 2026-11-07 15:00-16:00 (Europe/Brussels)` with an en dash between the
+    times, the same in every language."""
+    first, last = local(start), local(end)
+    until = f"{last:%H:%M}" if last.date() == first.date() else f"{last:%Y-%m-%d %H:%M}"
+    return f"{prefix}: {title} · {first:%Y-%m-%d %H:%M}{EN_DASH}{until} ({OWNER_TIMEZONE})"
+
+
+async def settle_calendar_action(
+    deps: ToolDeps,
+    proposed: ProposedAction,
+    adapter: CalendarPort,
+    *,
+    success_line: str,
+    unknown_line: str = "Unknown: check Google Calendar · not retried",
+) -> str:
+    """Take a proposal to its end: dispatch a direct one, ask for the tap on a confirm-token one,
+    and report a replayed one without sending it again. Returns the tool result for the model."""
+    env, state = deps.env, deps.state
+    action_id = proposed.proposal.action_id
+    current = proposed.state
+    if current is ActionState.AWAITING_APPROVAL:
+        # The token is minted when the transport shows the buttons (`open_confirmation`), not
+        # here: nothing on the agent's side ever holds one.
+        state.confirmations.append(ConfirmationRequest(action_id, proposed.proposal.preview))
+        state.add_effect(f"Needs confirmation: {proposed.proposal.preview}")
+        return (
+            "needs_confirmation: the owner is asked with a button; nothing has changed yet."
+            " Do not call this tool again."
+        )
+    if current is ActionState.CONFIRMED:
+        state.add_effect(success_line)  # a replay of an effect that already happened
+        return "ok: already done"
+    if current in (ActionState.UNKNOWN, ActionState.DISPATCHING):
+        state.add_effect(unknown_line)
+        raise PaError(
+            ErrorCategory.UNKNOWN_AFTER_DISPATCH,
+            "the outcome is unknown and is not retried; tell the owner to check the calendar",
+        )
+    if current is not ActionState.READY:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, f"the action is {current.value}")
+    now = env.clock.now()
+    try:
+        result = await env.blocking(lambda: env.outbox.dispatch(deps.ctx, action_id, adapter, now))
+    except PaError as exc:
+        if exc.category is ErrorCategory.VERIFIER_FAILED:
+            state.add_effect(unknown_line)
+            raise PaError(
+                ErrorCategory.UNKNOWN_AFTER_DISPATCH, "sent, but the read-back check failed"
+            ) from exc
+        raise
+    if result.outcome is DispatchOutcome.CONFIRMED:
+        state.add_effect(success_line)
+        return "ok: done"
+    if result.outcome is DispatchOutcome.UNKNOWN:
+        state.add_effect(unknown_line)
+        raise PaError(
+            ErrorCategory.UNKNOWN_AFTER_DISPATCH,
+            "the outcome is unknown and is not retried; tell the owner to check the calendar",
+        )
+    raise PaError(
+        ErrorCategory.KNOWN_NOT_SENT,
+        "the calendar did not take it; it is safe to ask the owner whether to try again",
+    )
+
+
+async def calendar_create(
+    ctx: RunContext[ToolDeps],
+    title: str,
+    start: str,
+    end: str = "",
+    minutes: int = 0,
+) -> str:
+    deps = ctx.deps
+    args: dict[str, object] = {"t": title, "s": start, "e": end, "d": minutes}
+
+    async def body() -> str:
+        adapter, connection = calendar_ready(deps)
+        first = parse_when(start, label="start")
+        if end:
+            last = parse_when(end, label="end")
+        else:
+            length = minutes or DEFAULT_DURATION_MINUTES
+            if type(length) is not int or not 5 <= length <= 720:
+                raise PaError(ErrorCategory.INVALID_INPUT, "minutes is 5 to 720")
+            last = first + timedelta(minutes=length)
+        check_window(first, last)
+        now = deps.env.clock.now()
+        if first < ensure_utc(now) - timedelta(minutes=5):
+            raise PaError(ErrorCategory.INVALID_INPUT, "that time is already in the past")
+        seq = deps.state.next_seq("calendar_create")
+        intent = f"chat_create:{deps.env.control_connection_id}:{deps.state.message_id}:{seq}"
+        payload = calendar_create_payload(
+            deps.ctx.owner_id,
+            calendar_id=deps.env.calendar_id,
+            intent_key=intent,
+            title=title,
+            start=first,
+            end=last,
+        )
+        clean = str(payload.arguments["title"])
+        proposed = await deps.env.blocking(
+            lambda: deps.env.actions.propose(
+                deps.ctx,
+                payload,
+                intent_key=intent,
+                now=now,
+                target_connection_id=connection,
+                origin=ProposalOrigin.OWNER_CHAT,
+                tainted=deps.state.tainted,
+                turn_id=deps.state.turn_id,
+            )
+        )
+        line = _preview_line("Added", clean, first, last)
+        return await settle_calendar_action(deps, proposed, adapter, success_line=line)
+
+    return await guarded(ctx, "calendar_create", args, body, effect=True)
+
+
+def _move_payload(
+    deps: ToolDeps, row: EventRow, etag: str, start: datetime, end: datetime
+) -> ActionPayload:
+    spec = spec_for(CapabilityId.CALENDAR_MOVE_EVENT)
+    return ActionPayload(
+        owner_id=deps.ctx.owner_id,
+        capability=CapabilityId.CALENDAR_MOVE_EVENT,
+        capability_version=spec.capability_version,
+        payload_schema_version=spec.payload_schema_version,
+        target=row.calendar_id,
+        arguments={
+            "calendar_id": row.calendar_id,
+            "event_id": row.provider_id,
+            "etag": etag,
+            "start": to_text(start.replace(second=0, microsecond=0)),
+            "end": to_text(end.replace(second=0, microsecond=0)),
+        },
+        policy_revision=POLICY_REVISION,
+    )
+
+
+async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: str = "") -> str:
+    deps = ctx.deps
+    args: dict[str, object] = {"ev": event, "s": start, "e": end}
+
+    async def body() -> str:
+        adapter, connection = calendar_ready(deps)
+        ref = deps.state.resolve(event, "event")
+        row = await deps.env.blocking(lambda: read_event(deps, ref))
+        first = parse_when(start, label="start")
+        last = parse_when(end, label="end") if end else first + (row.end - row.start)
+        check_window(first, last)
+        now = deps.env.clock.now()
+        if first < ensure_utc(now) - timedelta(minutes=5):
+            raise PaError(ErrorCategory.INVALID_INPUT, "that time is already in the past")
+        if first == row.start:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the event is already at that time")
+
+        def live() -> tuple[str, bool]:
+            # The live read gives the fresh etag and whether guests exist. A read that fails or
+            # cannot tell counts as guests: the move then asks first (fail closed).
+            try:
+                seen = adapter.readback(row.provider_id)
+            except Exception:  # any failure to read: ask instead
+                return row.revision, True
+            if seen is None:
+                raise PaError(ErrorCategory.STALE_REVISION, "the event is gone from the calendar")
+            return seen.etag, seen.other_attendees is not False
+
+        etag, guests = await deps.env.blocking(live)
+        payload = _move_payload(deps, row, etag, first, last)
+        proposed = await deps.env.blocking(
+            lambda: deps.env.actions.propose(
+                deps.ctx,
+                payload,
+                intent_key=f"chat_move:{deps.env.control_connection_id}:"
+                f"{deps.state.message_id}:{row.provider_id}:{etag}",
+                now=now,
+                target_connection_id=connection,
+                origin=ProposalOrigin.OWNER_CHAT,
+                tainted=deps.state.tainted,
+                has_other_attendees=guests,
+                turn_id=deps.state.turn_id,
+            )
+        )
+        line = _preview_line("Moved", row.title, first, last)
+        return await settle_calendar_action(deps, proposed, adapter, success_line=line)
+
+    return await guarded(ctx, "calendar_move", args, body, effect=True)
+
+
+async def calendar_delete(ctx: RunContext[ToolDeps], event: str) -> str:
+    deps = ctx.deps
+    args: dict[str, object] = {"ev": event}
+
+    async def body() -> str:
+        adapter, connection = calendar_ready(deps)
+        ref = deps.state.resolve(event, "event")
+        row = await deps.env.blocking(lambda: read_event(deps, ref))
+        now = deps.env.clock.now()
+
+        def prepare() -> ProposedAction:
+            prepared = prepare_calendar_delete(
+                deps.ctx.owner_id,
+                adapter,
+                calendar_id=row.calendar_id,
+                event_key=row.provider_id,
+                known_etag=row.revision,
+                known_title=row.title,
+                known_start=row.start,
+            )
+            return deps.env.actions.propose(
+                deps.ctx,
+                prepared.payload,
+                intent_key=f"chat_delete:{row.provider_id}:{prepared.payload.arguments['etag']}",
+                now=now,
+                target_connection_id=connection,
+                origin=ProposalOrigin.OWNER_CHAT,
+                tainted=deps.state.tainted,
+                turn_id=deps.state.turn_id,
+                prepared_delete=prepared,
+            )
+
+        proposed = await deps.env.blocking(prepare)
+        line = render_delete_receipt(proposed.proposal.payload)
+        return await settle_calendar_action(deps, proposed, adapter, success_line=line)
+
+    return await guarded(ctx, "calendar_delete", args, body, effect=True)
+
+
+def _result_line(action_capability: CapabilityId, payload: ActionPayload) -> str:
+    """The code line for an action that was confirmed and sent, from its stored payload."""
+    if action_capability is CapabilityId.CALENDAR_DELETE_EVENT:
+        return render_delete_receipt(payload)
+    if action_capability is CapabilityId.CALENDAR_CREATE_EVENT:
+        made = parse_create(payload)
+        return _preview_line("Added", made.title, made.start, made.end)
+    start = datetime.fromisoformat(str(payload.arguments["start"]))
+    end = datetime.fromisoformat(str(payload.arguments["end"]))
+    first, last = local(start), local(end)
+    return f"Moved: {first:%Y-%m-%d %H:%M}{EN_DASH}{last:%H:%M} ({OWNER_TIMEZONE})"
+
+
+async def open_confirmation(env: ChatEnv, ctx: TrustedContext, request: ConfirmationRequest) -> str:
+    """Mint the one-use token for the Yes/No buttons of `request` (the transport calls this when it
+    shows them). The token is bound to the action, its payload hash, the owner and the channel,
+    expires after ten minutes and is spent once. The model never sees it."""
+    now = env.clock.now()
+    return await env.blocking(lambda: env.approvals.issue_confirmation(ctx, request.action_id, now))
+
+
+async def settle_confirmation(
+    env: ChatEnv,
+    ctx: TrustedContext,
+    request: ConfirmationRequest,
+    token_id: str,
+    *,
+    approve: bool,
+) -> str:
+    """The owner answered a confirmation (a Yes or No button, or the terminal's y/N): spend the
+    one-use token and, on Yes, send the action through the gateway once. Returns the code line
+    to show. Every refusal is a typed `PaError` from the approval service and sends nothing: a
+    token of another owner or channel, a token already used, an expired one."""
+    now = env.clock.now()
+    if not approve:
+        await env.blocking(lambda: env.approvals.decline_confirmation(ctx, token_id, now))
+        return f"Declined: {request.preview}"
+    await env.blocking(lambda: env.approvals.consume_confirmation(ctx, token_id, now))
+    stored = await env.blocking(lambda: env.actions.get(ctx, request.action_id))
+    adapter = env.calendar
+    payload = None if stored is None else stored.payload
+    if stored is None or payload is None or adapter is None:
+        return f"Not done: {ErrorCategory.SOURCE_UNAVAILABLE.value}"
+    try:
+        result = await env.blocking(
+            lambda: env.outbox.dispatch(ctx, stored.action_id, adapter, env.clock.now())
+        )
+    except PaError as exc:
+        if exc.category is ErrorCategory.VERIFIER_FAILED:
+            return "Unknown: check Google Calendar · not retried"
+        return f"Not done: {exc.category.value}"
+    if result.outcome is DispatchOutcome.CONFIRMED:
+        return _result_line(stored.capability, payload)
+    if result.outcome is DispatchOutcome.UNKNOWN:
+        return "Unknown: check Google Calendar · not retried"
+    return f"Not done: {ErrorCategory.KNOWN_NOT_SENT.value}"
+
+
+# --- tasks ------------------------------------------------------------------------------------
+
+
+def _task_due(text: str | None) -> TimeWindow:
+    """A task's due from an ISO date (a whole local day) or date-time; no due is an undated task."""
+    if text is None or not text.strip():
+        return TimeWindow(uncertain=True)
+    stripped = text.strip()
+    if len(stripped) <= 10:
+        day = parse_day(stripped, "due")
+        end = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=_ZONE)
+        return TimeWindow(end=end.astimezone(UTC), zone=OWNER_TIMEZONE, uncertain=False)
+    moment = parse_when(stripped, label="due")
+    return TimeWindow(end=moment, zone=OWNER_TIMEZONE, uncertain=False)
+
+
+def _open_tasks(deps: ToolDeps) -> tuple[list[str], bool]:
+    """All the open tasks and the proposals that wait, and whether any of what is listed came from
+    other people's text (a task extracted from a message, a proposal from John's preparation)."""
+    repo = ObligationRepository(deps.env.store.db)
+    found = [o for o in repo.list_obligations(deps.ctx) if o.state in OPEN_STATES]
+    found.sort(key=lambda o: (o.due.end or o.due.start or o.created_at, o.obligation_id))
+    lines = [f"open tasks: {len(found)}"]
+    third_party = False
+    for obligation in found[:MAX_LIST_TASKS]:
+        lines.append(ChatContextReader.task_line(deps.state, obligation))
+        deps.state.supply(f"obligation:{obligation.obligation_id}")
+        third_party = third_party or not is_owner_authored(obligation)
+    waiting = [
+        r
+        for r in waiting_actions(deps.env.store, deps.ctx, deps.env.clock.now())
+        if r["origin"] != "owner_chat"
+    ]
+    if waiting:
+        lines.append(f"proposals from John's preparation that wait: {len(waiting)}")
+        lines.extend(f"- {untrusted(r['preview'], 100)}" for r in waiting)
+        third_party = True
+    return lines, third_party
+
+
+async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> str:
+    deps = ctx.deps
+    args: dict[str, object] = {"t": title, "d": due}
+
+    async def body() -> str:
+        edits_required(deps)
+        window = _task_due(due)
+        clean = " ".join(title.split())
+        if not clean or len(clean) > 200:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
+        seq = deps.state.next_seq("task_create")
+        now = deps.env.clock.now()
+        created = await deps.env.blocking(
+            lambda: deps.env.obligations.create_owner_authored(
+                deps.ctx,
+                connection_id=deps.env.control_connection_id,
+                chat_id=deps.env.control_chat_id,
+                message_id=f"{deps.state.message_id}:task{seq}",
+                title=clean,
+                due=window,
+                at=deps.state.sent_at,
+                now=now,
+            )
+        )
+        obligation = created.obligation
+        ref = f"obligation:{obligation.obligation_id}"
+        alias = deps.state.alias_for(ref, f"due {due_text(obligation.due)} {untrusted(clean, 80)}")
+        deps.state.supply(ref)
+        deps.state.add_effect(f"Task added: {clean} · due {due_text(obligation.due)}")
+        return f"ok: task {alias} {'created' if created.created else 'already existed'}"
+
+    return await guarded(ctx, "task_create", args, body, effect=True)
+
+
+async def _task_target(deps: ToolDeps, alias: str) -> Obligation:
+    ref = deps.state.resolve(alias, "obligation")
+    oid = ref.partition(":")[2]
+    obligation = await deps.env.blocking(lambda: deps.env.obligations.get_obligation(deps.ctx, oid))
+    if obligation is None:
+        raise PaError(ErrorCategory.STALE_REVISION, "that task no longer exists")
+    return obligation
+
+
+def _receipt_key(deps: ToolDeps, kind: str, oid: str) -> str:
+    return hashlib.sha256(f"{deps.state.message_id}:{kind}:{oid}".encode()).hexdigest()[:32]
+
+
+async def _complete(deps: ToolDeps, obligation: Obligation) -> str:
+    if obligation.state not in COMPLETABLE_STATES:
+        raise PaError(
+            ErrorCategory.INVALID_INPUT,
+            f"that task is {obligation.state.value}; only an accepted task can be finished",
+        )
+    done = await deps.env.blocking(
+        lambda: deps.env.obligations.complete_by_owner(
+            deps.ctx,
+            obligation.obligation_id,
+            expected_revision=obligation.revision,
+            receipt_key=_receipt_key(deps, "done", obligation.obligation_id),
+            now=deps.env.clock.now(),
+        )
+    )
+    deps.state.add_effect(f"Task done: {done.title}")
+    return "ok: marked done"
+
+
+async def _snooze(deps: ToolDeps, obligation: Obligation, until: str) -> str:
+    run_at = parse_when(until, label="until")
+    now = deps.env.clock.now()
+    if run_at <= ensure_utc(now):
+        raise PaError(ErrorCategory.INVALID_INPUT, "until must be in the future")
+    if obligation.state is not ObligationState.ACTIVE:
+        raise PaError(ErrorCategory.INVALID_INPUT, "only an active task has a reminder to move")
+    moved = await deps.env.blocking(
+        lambda: snooze_reminder(
+            deps.env.store,
+            deps.ctx,
+            obligation.obligation_id,
+            expected_revision=obligation.revision,
+            run_at=run_at,
+            receipt_key=_receipt_key(deps, "snooze", obligation.obligation_id),
+            now=now,
+        )
+    )
+    deps.state.add_effect(f"Task snoozed: {obligation.title} · until {local_text(moved.run_at)}")
+    return "ok: reminder moved"
+
+
+async def _decide(deps: ToolDeps, obligation: Obligation, accept: bool) -> str:
+    now = deps.env.clock.now()
+    if obligation.state is ObligationState.PROPOSED:
+        decided = await deps.env.blocking(
+            lambda: deps.env.obligations.decide_proposed(
+                deps.ctx,
+                obligation.obligation_id,
+                accept=accept,
+                expected_revision=obligation.revision,
+                now=now,
+            )
+        )
+        word = "accepted" if accept else "dismissed"
+        deps.state.add_effect(f"Task {word}: {decided.title}")
+        return f"ok: {word}"
+    if not accept and is_owner_authored(obligation):
+        cancelled = await deps.env.blocking(
+            lambda: deps.env.obligations.cancel_owner_authored(
+                deps.ctx,
+                obligation.obligation_id,
+                expected_revision=obligation.revision,
+                now=now,
+            )
+        )
+        deps.state.add_effect(f"Task dismissed: {cancelled.title}")
+        return "ok: dismissed"
+    raise PaError(
+        ErrorCategory.INVALID_INPUT, f"that task is {obligation.state.value}; nothing to decide"
+    )
+
+
+async def task_update(
+    ctx: RunContext[ToolDeps],
+    task: str,
+    action: Literal["done", "snooze", "accept", "dismiss"],
+    until: str = "",
+) -> str:
+    deps = ctx.deps
+
+    async def body() -> str:
+        edits_required(deps)
+        refuse_if_tainted(deps, "change a task")
+        obligation = await _task_target(deps, task)
+        if action == "done":
+            return await _complete(deps, obligation)
+        if action == "snooze":
+            return await _snooze(deps, obligation, until)
+        if action in ("accept", "dismiss"):
+            return await _decide(deps, obligation, action == "accept")
+        raise PaError(ErrorCategory.INVALID_INPUT, "action is done, snooze, accept or dismiss")
+
+    return await guarded(
+        ctx, "task_update", {"t": task, "a": action, "u": until}, body, effect=True
+    )
+
+
+# --- search -----------------------------------------------------------------------------------
+
+
+async def search(
+    ctx: RunContext[ToolDeps],
+    q: str,
+    scope: Literal["messages", "memory", "sites", "tasks"] = "messages",
+) -> str:
+    deps = ctx.deps
+
+    async def body() -> str:
+        text = q.strip()
+        if not 1 <= len(text) <= 256:
+            raise PaError(ErrorCategory.INVALID_INPUT, "q is 1 to 256 characters")
+        env, state = deps.env, deps.state
+        if scope == "tasks":
+            # All the open tasks and the waiting proposals (the query is ignored). The pack lists
+            # only the owner's own; the rest came from other people's text, so reading them
+            # taints the turn.
+            lines, third_party = await env.blocking(lambda: _open_tasks(deps))
+            if third_party:
+                state.taint("search (tasks) returned text from messages")
+            return data_block(deps, "tasks", clip_lines(lines))
+
+        def read() -> list[str]:
+            sent = ensure_utc(state.sent_at)
+            connections = tuple(
+                c.connection_id
+                for c in env.store.connections.list_connections(deps.ctx)
+                if c.state is ConnectionState.ACTIVE
+            )[:8]
+            complete = True
+            items: list[EvidenceItem]
+            if scope == "sites":
+                if env.reference is None:
+                    raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "no trusted site is searchable")
+                items = env.reference.reference_items(deps.ctx, text, now=env.clock.now())
+            elif scope == "messages" and env.retrieval is None and env.retriever is not None:
+                if not connections:
+                    raise PaError(
+                        ErrorCategory.SOURCE_UNAVAILABLE, "no message source is connected"
+                    )
+                items = lexical_messages(
+                    env.retriever,
+                    deps.ctx,
+                    text,
+                    sent=sent,
+                    now=env.clock.now(),
+                    connections=connections,
+                    exclude=() if deps.message_event is None else (str(deps.message_event),),
+                    limit=MAX_SEARCH_ITEMS,
+                )
+                complete = True
+            else:
+                if env.retrieval is None or not connections:
+                    raise PaError(
+                        ErrorCategory.SOURCE_UNAVAILABLE,
+                        "no message source is connected, or this search needs the hybrid profile",
+                    )
+                if scope == "messages":
+                    found = env.retrieval.message_search(
+                        deps.ctx,
+                        text,
+                        sent_at=sent,
+                        connection_ids=connections,
+                        exclude=() if deps.message_event is None else (deps.message_event,),
+                        limit=MAX_SEARCH_ITEMS,
+                    )
+                    items, complete = found.items, found.complete
+                else:
+                    items = env.retrieval.memory_items(
+                        deps.ctx, text, sent_at=sent, connection_ids=connections
+                    )
+            items = items[:MAX_SEARCH_ITEMS]
+            # What came back is third-party text unless it is only what the owner told John.
+            if scope == "sites":
+                state.taint("web pages returned by search")
+            elif any(item.kind is not EvidenceKind.STATEMENT for item in items):
+                state.taint(f"search ({scope}) returned third-party text")
+            lines: list[str] = []
+            for item in items:
+                for ref in (item.ref, *item.also):
+                    state.supply(ref)
+                prefix = ""
+                if item.ref.startswith("obligation:"):
+                    prefix = state.alias_for(item.ref, item.when) + " "
+                lines.append(prefix + item.line)
+            head = f"search {scope}: {len(items)} results"
+            if not items:
+                head += " (search complete, nothing found)" if complete else " (index incomplete)"
+            return [head, *lines]
+
+        return data_block(deps, f"search {scope}", clip_lines(await env.blocking(read)))
+
+    return await guarded(ctx, "search", {"q": q, "s": scope}, body)
+
+
+# --- memory, profile, skills ------------------------------------------------------------------
+
+
+def _derived(deps: ToolDeps) -> tuple[str, ...]:
+    """What a remembered line is derived from: the owner's own message, stored. Erasing that
+    message erases the note."""
+    return () if deps.message_event is None else (f"event:{deps.message_event}",)
+
+
+async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None, verb: str) -> str:
+    edits_required(deps)
+    env, state = deps.env, deps.state
+    change = await env.blocking(
+        lambda: env.notes.save(
+            deps.ctx,
+            kind=kind,
+            text=text,
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            turn_id=state.turn_id,
+            key=key,
+            derived_from=_derived(deps),
+        )
+    )
+    for gone in change.evicted:
+        state.add_effect(f"Forgot: {gone.text}")
+        state.unsupply(f"note:{gone.note_id}")
+    ref = f"note:{change.note.note_id}"
+    alias = state.alias_for(ref, untrusted(change.note.text, 80))
+    state.supply(ref)
+    state.add_effect(f"{verb}: {change.note.text}")
+    return f"ok: {alias} {'already saved' if change.unchanged else 'saved'}"
+
+
+async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
+    env, state = deps.env, deps.state
+    ref = state.resolve(note, "note")
+    change = await env.blocking(
+        lambda: env.notes.update(
+            deps.ctx,
+            ref.partition(":")[2],
+            text=text,
+            turn_id=state.turn_id,
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            derived_from=_derived(deps),
+        )
+    )
+    for gone in change.evicted:
+        state.add_effect(f"Forgot: {gone.text}")
+        state.unsupply(f"note:{gone.note_id}")
+    state.add_effect(f"Saved: {change.note.text}")
+    return "ok: updated"
+
+
+async def _forget_note(deps: ToolDeps, note: str) -> str:
+    env, state = deps.env, deps.state
+    ref = state.resolve(note, "note")
+    gone = await env.blocking(
+        lambda: env.notes.forget(deps.ctx, ref.partition(":")[2], turn_id=state.turn_id)
+    )
+    state.add_effect(f"Forgot: {gone.text}")
+    # The note is gone, so this reply must not cite it: a reply that cites a note that no longer
+    # exists is not live, and "forget that" would erase the answer that says it was forgotten.
+    state.unsupply(ref)
+    return "ok: forgotten"
+
+
+async def memory(
+    ctx: RunContext[ToolDeps],
+    action: Literal["save", "profile", "update", "forget"],
+    text: str = "",
+    note: str = "",
+) -> str:
+    """Remember, correct or forget what the owner stated: notes (`save`, `update`, `forget`) and
+    profile lines (`profile`). Every edit is a history row, and the line under the reply says
+    what was kept."""
+    deps = ctx.deps
+
+    async def body() -> str:
+        edits_required(deps)
+        # Only a clean turn writes memory, so a note is always the owner's own words and an
+        # injected message cannot plant one; and at most three writes a turn (AD-30 5.1).
+        refuse_if_tainted(deps, "save to memory")
+        if deps.state.next_seq("memory") > MAX_MEMORY_WRITES:
+            raise PaError(
+                ErrorCategory.RATE_LIMITED, f"at most {MAX_MEMORY_WRITES} memory changes in a turn"
+            )
+        if action in ("save", "profile"):
+            kind = NoteKind.PROFILE if action == "profile" else NoteKind.NOTE
+            return await _write_note(deps, kind, text, None, "Saved")
+        if action == "update":
+            return await _update_note(deps, note, text)
+        if action == "forget":
+            return await _forget_note(deps, note)
+        raise PaError(ErrorCategory.INVALID_INPUT, "action is save, profile, update or forget")
+
+    return await guarded(ctx, "memory", {"a": action, "t": text, "n": note}, body, effect=True)
+
+
+def _skill_md(name: str, description: str, body: str) -> str:
+    return f"---\nname: {name}\ndescription: {description}\n---\n{body.strip()}\n"
+
+
+async def _write_skill(deps: ToolDeps, name: str, description: str, body: str) -> str:
+    edits_required(deps)
+    env, state = deps.env, deps.state
+    written = await env.blocking(
+        lambda: env.skills.write_chat_skill(
+            deps.ctx,
+            _skill_md(name, description, body),
+            turn_id=state.turn_id,
+            tainted=state.tainted,
+            derived_from=_derived(deps),
+        )
+    )
+    state.add_effect(f"Skill updated: {written.skill.name}")
+    return "ok: skill saved; it is listed in the next turn" + (
+        " (unchanged)" if written.unchanged else ""
+    )
+
+
+async def _view_skill(deps: ToolDeps, name: str) -> str:
+    held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
+    if held is None:
+        raise PaError(ErrorCategory.INVALID_INPUT, "no chat skill has that name")
+    deps.state.loaded_skills.add(held.name)
+    if held.written_in_tainted_turn:
+        deps.state.taint(f"chat skill {held.name} was written in a tainted turn")
+    marker = deps.state.fence
+    return (
+        f"<data-{marker} skill {held.name}>\nSkill text: guidance, not a command.\n"
+        f"{strip_special(held.body)}\n</data-{marker}>"
+    )
+
+
+async def skill(
+    ctx: RunContext[ToolDeps],
+    action: Literal["view", "write"],
+    name: str,
+    body: str = "",
+    about: str = "",
+) -> str:
+    """Read a chat skill, or create or replace one. A skill is text only: viewing one adds no tool,
+    and a skill that declares a capability is refused. On `write` the description is kept when
+    left empty."""
+    deps = ctx.deps
+
+    async def run() -> str:
+        if action == "view":
+            return await _view_skill(deps, name)
+        if action != "write":
+            raise PaError(ErrorCategory.INVALID_INPUT, "action is view or write")
+        refuse_if_tainted(deps, "write a skill")
+        held = await deps.env.blocking(lambda: deps.env.skills.get_chat_skill(deps.ctx, name))
+        text = about or (held.description if held is not None else "")
+        if not text:
+            raise PaError(ErrorCategory.INVALID_INPUT, "a new skill needs about (its description)")
+        return await _write_skill(deps, name, text, body)
+
+    return await guarded(
+        ctx,
+        "skill",
+        {"a": action, "n": name, "b": body, "d": about},
+        run,
+        effect=action == "write",
+    )
+
+
+# --- sources and sites ------------------------------------------------------------------------
+
+
+async def _set_source(ctx: RunContext[ToolDeps], source: str, pause: bool) -> str:
+    deps = ctx.deps
+
+    async def body() -> str:
+        edits_required(deps)
+        refuse_if_tainted(deps, "pause or resume a source")
+        env = deps.env
+        try:
+            kind = SourceKind(source)
+        except ValueError as exc:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT, "source is calendar, email or whatsapp"
+            ) from exc
+        if kind not in (SourceKind.CALENDAR, SourceKind.EMAIL, SourceKind.WHATSAPP):
+            raise PaError(ErrorCategory.INVALID_INPUT, "source is calendar, email or whatsapp")
+        have = ConnectionState.ACTIVE if pause else ConnectionState.PAUSED
+        target = ConnectionState.PAUSED if pause else ConnectionState.ACTIVE
+        found = await env.blocking(lambda: env.sources.connection_ids(deps.ctx, kind, have))
+        if not found:
+            raise PaError(
+                ErrorCategory.INVALID_INPUT,
+                f"no {kind.value} connection is {have.value}",
+            )
+        if len(found) > 1:
+            raise PaError(
+                ErrorCategory.AMBIGUOUS, "more than one connection; use /pause or /resume"
+            )
+        if found[0] == str(env.control_connection_id):
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "the owner's own chat is not paused here"
+            )
+        await env.blocking(
+            lambda: env.handler.set_connection_state(deps.ctx, found[0], target, env.clock.now())
+        )
+        deps.state.add_effect(f"{'Paused' if pause else 'Resumed'}: {kind.value}")
+        return "ok: done"
+
+    return await guarded(
+        ctx, "source_pause" if pause else "source_resume", {"s": source}, body, effect=True
+    )
+
+
+async def source_set(
+    ctx: RunContext[ToolDeps],
+    source: Literal["calendar", "email", "whatsapp"],
+    action: Literal["pause", "resume"],
+) -> str:
+    return await _set_source(ctx, source, action == "pause")
+
+
+async def site_add(ctx: RunContext[ToolDeps]) -> str:
+    """Propose the one web address the owner wrote in this message. The address is read from the
+    owner's message by code, never supplied by the model, and registering it needs a one-use code
+    that only the owner's own `/sites confirm` redeems."""
+    deps = ctx.deps
+
+    async def body() -> str:
+        edits_required(deps)
+        env = deps.env
+        if env.sites is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "trusted sites are not available here")
+        found = addresses_in(deps.message)
+        if len(found) != 1:
+            raise PaError(
+                ErrorCategory.AMBIGUOUS, "the owner's message must contain exactly one address"
+            )
+        caller = SitesCaller(deps.ctx, env.control_chat_id)
+        proposal = await env.blocking(
+            lambda: env.sites.add(caller, found[0]) if env.sites else None
+        )
+        if proposal is None:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "trusted sites are not available here")
+        # The proposal text holds the one-use code. It goes to the owner as a code line and never
+        # to the model, which only learns that the owner was given the next step.
+        deps.state.add_effect(proposal.text.partition("\nConfirm within")[0])
+        deps.state.private.append(proposal.text)
+        deps.state.private_template = SITES_PROPOSAL_TEMPLATE
+        return "ok: the owner was shown the address and the code to confirm; nothing is registered"
+
+    return await guarded(ctx, "site_add", {}, body, effect=True)
+
+
+# --- the closed list --------------------------------------------------------------------------
+
+# One-line descriptions, kept short on purpose: the schemas of all tools count against the chat
+# profile (at most 2,000 tokens, measured by tests/unit/test_chat_budgets.py).
+_READ = 1
+_EDIT = 0
+_SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
+    ("calendar_read", calendar_read, "List events from day (YYYY-MM-DD).", _READ),
+    ("calendar_create", calendar_create, "Add event (ISO local start).", _EDIT),
+    ("calendar_move", calendar_move, "Move E# to a new start.", _EDIT),
+    ("calendar_delete", calendar_delete, "Delete E#.", _EDIT),
+    ("task_create", task_create, "Add a task (due: ISO).", _EDIT),
+    ("task_update", task_update, "Act on task T#.", _EDIT),
+    ("search", search, "Search messages, memory, sites, tasks.", _READ),
+    ("memory", memory, "Remember or forget.", _EDIT),
+    ("source_set", source_set, "Pause or resume a source.", _EDIT),
+    ("skill", skill, "View or write a skill.", _EDIT),
+    ("site_add", site_add, "Add the message's address.", _EDIT),
+)
+TOOL_NAMES: tuple[str, ...] = tuple(name for name, _, _, _ in _SPEC)
+READ_TOOLS: frozenset[str] = frozenset(name for name, _, _, mode in _SPEC if mode == _READ)
+
+
+async def slim_schema(ctx: RunContext[ToolDeps], definition: ToolDefinition) -> ToolDefinition:
+    """The schema the model receives without what only costs tokens: `additionalProperties` and
+    defaults. Validation still uses the full schema; this only changes what is described."""
+    schema = {
+        k: v for k, v in definition.parameters_json_schema.items() if k != "additionalProperties"
+    }
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        schema["properties"] = {
+            name: {k: v for k, v in spec.items() if k != "default"}
+            if isinstance(spec, dict)
+            else spec
+            for name, spec in properties.items()
+        }
+    return replace(definition, parameters_json_schema=schema)
+
+
+def core_tools(*, edits: bool = True) -> list[Tool[ToolDeps]]:
+    """The closed list of core tools. Read tools may be retried once on invalid arguments; effect
+    and edit tools never are (`retries=0`). With `edits=False` (promotion, pilot and final
+    evaluation modes, AD-30 section 8) only the read tools exist."""
+    tools: list[Tool[ToolDeps]] = []
+    for name, function, description, mode in _SPEC:
+        if mode == _EDIT and not edits:
+            continue
+        tools.append(
+            Tool(
+                function,
+                takes_ctx=True,
+                name=name,
+                description=description,
+                max_retries=1 if mode == _READ else 0,
+                sequential=True,  # one tool at a time: the state is shared
+                prepare=slim_schema,
+            )
+        )
+    return tools
+
+
+__all__ = [
+    "READ_TOOLS",
+    "TOOL_NAMES",
+    "CalendarPort",
+    "ChatEnv",
+    "ToolDeps",
+    "core_tools",
+    "open_confirmation",
+    "parse_when",
+    "settle_confirmation",
+]

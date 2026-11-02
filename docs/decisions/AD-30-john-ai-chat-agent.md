@@ -252,6 +252,16 @@ These are copied or adapted from Hermes and OpenClaw, both MIT:
    - D4.17a: Telegram callbacks and buttons, `language_code`, quoted-reply persistence, and the CLI y/N prompt;
    - D4.17b: the agent core;
    - D4.17c: the removals and the test migration, done last.
+10. **Note after the D4.17b security review (1 November 2026): what stays untainted.**
+    - Text other people wrote is a count in the pack and is read with `search`, which taints the
+      turn: messages, facts derived from them, tasks extracted from messages and proposals from
+      John's preparation. A turn that is tainted cannot write memory, change a task, pause or
+      resume a source, or write a skill; a calendar write in it asks for a tap.
+    - **Accepted risk.** Invite titles in the agenda render untainted (item 1), and notes the
+      model saved render untainted, because the model can only save in a clean turn. An invite
+      titled with an instruction could therefore steer a note written in an otherwise clean turn.
+      Limits: three memory writes a turn, one statement per entry, the owner can say "forget
+      that". Owner decision, 1 November 2026: no NSA project.
 
 ## 12. Owner decisions, 2 November 2026
 

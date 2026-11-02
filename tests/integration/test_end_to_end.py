@@ -269,6 +269,7 @@ def start_world(
         settings,
         OWNER,
         RuntimeSeams(
+            legacy_ask=True,  # the old ask path; D4.17c removes it
             secrets=secrets,
             google=FakeGoogle(gmail),
             telegram=env,

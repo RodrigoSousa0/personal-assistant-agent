@@ -134,14 +134,14 @@ def test_no_forbidden_module_uses_it(module: str) -> None:
     assert module not in FORBIDDEN_MODULES, module
 
 
-def test_today_only_the_mechanism_the_approval_command_and_the_confirmation_surfaces_use_it() -> (
-    None
-):
-    """The chat agent's tools do not exist yet (D4.17b); when they land, this pin changes with
-    them. The transport's confirmation surfaces are the two D4.17a modules."""
+def test_today_only_the_mechanism_the_approval_command_the_chat_tools_and_the_taps_use_it() -> None:
+    """The chat agent's tool module proposes as the owner's chat turn and opens and settles a
+    confirmation (D4.17b); the transport's confirmation surfaces spend it (D4.17a). The runtime,
+    the compose path, the context pack and the agent itself never name any of it."""
     assert set(users()) == {
         "actions/policy.py",
         "actions/proposals.py",
+        "agents/chat_tools.py",
         "channel/commands.py",
         "channel/confirmations.py",
         "channel/tap_handler.py",

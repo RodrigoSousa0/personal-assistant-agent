@@ -108,6 +108,7 @@ from pa.ops.probes import (
     runtime_probe,
     thinking_probe,
     tokens_probe,
+    tools_probe,
     vision_probe,
     workload_probe,
     write_report,
@@ -136,9 +137,13 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.ask import AskService, Retriever
     from pa.agents.ask_memory import AskRetrieval
     from pa.agents.ask_reference import ReferenceReader
+    from pa.agents.ask_sources import SourceStatusReader
+    from pa.agents.chat_context import ChatContextReader
     from pa.agents.llm import build_agent_model
     from pa.connectors.calendar_write import LiveCalendarAdapter
     from pa.ingest.triage_job import process_triage_jobs
+    from pa.memory.notes import OwnerNotes
+    from pa.ops.ask_compose import ChatParts, john_md_reader
     from pa.ops.runtime import (
         AskDeps,
         ChatWiring,
@@ -149,6 +154,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
         install_stop_signals,
         sync_now,
     )
+    from pa.skills.registry import SkillRegistry
     from pa.workflows.research import ResearchSetup
 
 # The model libraries take seconds to import, and `--version`, `--help`, `status`, `tasks` and `why`
@@ -162,6 +168,12 @@ _LAZY: dict[str, tuple[str, str]] = {
     "Retriever": ("pa.agents.ask", "Retriever"),
     "AskRetrieval": ("pa.agents.ask_memory", "AskRetrieval"),
     "ReferenceReader": ("pa.agents.ask_reference", "ReferenceReader"),
+    "SourceStatusReader": ("pa.agents.ask_sources", "SourceStatusReader"),
+    "ChatContextReader": ("pa.agents.chat_context", "ChatContextReader"),
+    "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
+    "SkillRegistry": ("pa.skills.registry", "SkillRegistry"),
+    "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
+    "john_md_reader": ("pa.ops.ask_compose", "john_md_reader"),
     "build_agent_model": ("pa.agents.llm", "build_agent_model"),
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
@@ -203,6 +215,7 @@ PROBES = (
     "contexts",
     "embeddings",
     "tokens",
+    "tools",
 )
 LIVE_PROBES = ("gmail", "calendar")  # owner-present, read-only (D1.4); no model involved
 WHATSAPP_PROBE = "whatsapp"  # owner-present, read-only; runs the Neonize bridge (D1.4)
@@ -248,7 +261,9 @@ def build_parser(prog: str = "pa") -> argparse.ArgumentParser:
         action="store_true",
         help="tokens probe: keep the suggested factors as the token estimator's calibration",
     )
-    probe.add_argument("--runs", type=int, default=3, help="runs per setting (thinking probe)")
+    probe.add_argument(
+        "--runs", type=int, default=3, help="runs per setting (thinking and tools probes)"
+    )
     probe.add_argument("--minutes", type=float, default=30.0, help="duration of the workload probe")
     probe.add_argument(
         "--model", help="Ollama model for the vision (default: agent) or embeddings probe"
@@ -566,6 +581,8 @@ def _probe(settings: Settings, args: argparse.Namespace) -> dict[str, object]:
                 return embeddings_probe(client, settings, model=args.model)
             case "tokens":
                 return tokens_probe(client, settings)
+            case "tools":
+                return tools_probe(client, settings, runs=args.runs)
             case _:
                 return thinking_probe(client, settings, runs=args.runs)
 
@@ -627,6 +644,9 @@ class RuntimeSeams:
     # What the trusted-site refresh reads with (D5.7). None: the real httpx fetcher in personal
     # mode, and no refresh at all in fixture mode, which never reads the live web.
     web_fetcher: Fetcher | None = None
+    # True: build the old ask path (D4.11, D4.12, D4.15) instead of the chat agent. Only the tests
+    # of that path set it; D4.17c removes the path and this switch with it.
+    legacy_ask: bool = False
 
 
 def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
@@ -807,6 +827,32 @@ def _runtime_parts(
         reference = ReferenceReader(
             store, shared if shared is not None and shared.dense is not None else ChunkIndex(store)
         )
+        # The chat agent (AD-30): the context pack's readers and the tools' services over the
+        # same store, retrieval and calendar adapter. Every owner turn takes this path.
+        notes = OwnerNotes(store, clock)
+        skills = SkillRegistry(store, clock)
+        sources = SourceStatusReader(store)
+        chat_agent = ChatParts(
+            context=ChatContextReader(
+                store,
+                clock,
+                sources=sources,
+                notes=notes,
+                log=log,
+                retrieval=retrieval,
+                retriever=lexical,
+                john_md=john_md_reader(settings.data_dir / "john.md"),
+                skills=skills,
+            ),
+            notes=notes,
+            skills=skills,
+            sources=sources,
+            retrieval=retrieval,
+            retriever=lexical,
+            reference=reference,
+            calendar=calendar,
+            calendar_problem=None if calendar is None else calendar.problem,
+        )
         return AskDeps(
             service=AskService(
                 store, clock, model, retriever=retriever, retrieval=retrieval, reference=reference
@@ -814,6 +860,7 @@ def _runtime_parts(
             model=model,
             log=log,
             profile=profile,
+            chat_agent=None if seams.legacy_ask else chat_agent,
             minimal_replies=minimal_replies_setting(env),
             # Chat tools exist where a calendar writer does: personal mode. Fixture mode keeps
             # the plain-language actions of D4.12 only, since it never writes a real calendar.

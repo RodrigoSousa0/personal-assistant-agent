@@ -2452,3 +2452,109 @@ The admission guard and the chat-role renderers count estimated **tokens**, not 
 - **The frozen paths.** `ingest/triage_fit.py`, `ingest/triage.py`, `agents/runtime.py` and `agents/context_builder.py` keep the byte rule because evaluation conditions B0 to B3 and C0 run through them (AD-30 section 8). The policy test lists them and fails for a new bytes-as-tokens estimate anywhere else; the estimator has two homes, `core/tokens.py` and `agents/tokens.py`.
 - **The prompt compiler is deterministic.** `prompt_compiler` packs with the starting weights (`tokens.BASELINE`), never the persisted calibration, so the same context always packs the same way (`test_the_prompt_compiler_packs_the_same_whatever_this_machine_has_learned`). Its trace costs are tokens: `PromptCost.bytes` was renamed `tokens`, and a trace saved under the old name still validates.
 - **Not verified.** The template overheads (8 a message, 48 a request, 160 with tools, 12 a tool call) and whether a native output schema is part of Ollama's prompt are guesses until `pa probe tokens` runs on the laptop (method: `docs/probes/tokens-method.md`). Calibration is the backstop for both.
+
+## The John AI chat agent (D4.17b; AD-30)
+
+Every free-text message of the owner, from Telegram, the `john` session and `john ask`, reaches one
+Pydantic AI agent on the local model (`src/pa/agents/chat.py`). The model is an LLM with tools: it
+decides whether to answer, read or change something. No regex, keyword list or phrase list looks at
+what the owner or the model wrote; code checks argument types and ranges, the provenance of IDs, the
+per-turn and per-day limits and the token budget.
+
+Not yet gone, and stated plainly: the old planner, plain-action and chat-tools modules are still in
+the tree for their own tests (`RuntimeSeams.legacy_ask`, which no module under `src/` sets;
+`tests/policy/test_chat_boundaries.py` checks it), and the Telegram inbound step
+(`channel/inbound.py`) still runs its small-talk table, its approval hint and its language
+detector before a question is stored. Those phrase lists are reachable from a Telegram message
+today. They only choose a fixed reply ("thanks", "approve that" and the like) and never have an
+effect: nothing is changed, sent or approved by them. D4.17c removes them. The `john` session and
+`john ask` skip them already.
+
+### What the model is given
+
+- **The template** `src/pa/agents/templates/john.agent.md`: one persona, three principles, rules that
+  each carry their reason. Read-only package data; its content hash is its prompt version and is
+  pinned against the `CHAT` role card (`tests/unit/test_chat_template.py`). Change a word and the
+  card must change in the same commit.
+- **The context pack** (`chat_context.py`), built by code before the first call: the message's own
+  time and a 14-day table (date, weekday, offset), the owner's `john.md` (their own file in the
+  data folder, read each turn, never written by the model) and the notes John saved, each source
+  with its state, the next 7 days of the agenda, the owner's own open tasks, the chat skill index,
+  the recent chat, a retrieval coverage line and the calendar changes the owner's own turns left
+  waiting. Every section ends in what it covers, so an absence is explicit. A section that does
+  not fit is dropped whole with an `[omitted for room: ...]` marker.
+- **What is only counted.** Text other people wrote is a count in the pack, never a body: messages
+  and the facts derived from them, tasks extracted from messages ("3 more tasks came from
+  messages; use search with scope tasks to read them") and proposals that came from John's
+  preparation. Reading any of them takes `search`, which returns the text quoted inside a data
+  fence with a marker that is random per turn, and taints the turn. The tool results of
+  `calendar_read` and a text-call retry sit in the same fence.
+- **What is rendered and does not taint (accepted risk).** Event titles in the agenda, including
+  invites other people sent (the connector keeps no organizer, and the owner sees those titles in
+  their own calendar), and the notes John saved. See "The accepted risk" below.
+- **Short aliases** `E1`, `T2`, `N3` stand for events, tasks and notes. The model may act only on an
+  alias the pack, a tool result or one of the last three live replies supplied. Anything else is
+  `invalid_input`; there is no fuzzy matching.
+
+### What the model may do
+
+Eleven core tools (`chat_tools.py`): `calendar_read`, `calendar_create`, `calendar_move`,
+`calendar_delete`, `task_create`, `task_update` (done, snooze, accept, dismiss), `search` (messages,
+memory, sites, tasks), `memory` (save, profile, update, forget), `source_set` (pause, resume),
+`skill` (view, write) and `site_add`. A calendar write by an owner turn runs directly; if the turn
+read third-party text (`search`), or a delete or move touches an event with guests, it returns
+`needs_confirmation` and the transport shows one Yes/No button. After every effect or edit code adds
+one language-neutral line under the reply (`Added: ...`, `Saved: ...`, `Not done: <reason>`,
+`Unknown: check Google Calendar · not retried`). Those lines are the record, and they survive a
+failed or budget-exhausted turn.
+
+A turn that read other people's text (`search`) changes nothing that outlasts it: `memory`,
+`task_update`, `source_set` and a `skill` write are refused with `permission_denied`. A turn writes
+at most three memory entries. Because a note can only be written in a clean turn, a note the model
+saved does not taint the later turns that show it, so one saved preference does not make every
+calendar write ask for a tap. The `search` taint also keeps any calendar write behind a tap.
+
+After an `unknown` outcome (the calendar may or may not have taken a write) every `calendar_*` tool
+is blocked for the rest of the turn, so the same call is not sent again. The `Unknown: check Google
+Calendar` line is the record.
+
+The agent side never holds a confirmation token. `ConfirmationRequest` carries the action ID and
+the preview of the stored action; the transport mints the one-use token when it shows the buttons
+(`open_confirmation`) and spends it with `settle_confirmation`.
+
+### The accepted risk
+
+Invite titles render in the agenda without tainting the turn, and the model may write a note in a
+clean turn. So an invite titled with an instruction could steer a note that turn writes (at most
+three, each one statement, each one forgettable by asking John, and a note can only be written in a
+turn that read no message or page). Rodrigo decided on 1 November 2026 that this is accepted: no
+NSA project. Recorded in AD-30 section 11, item 10.
+
+### Budgets (S0a meter, measured offline)
+
+| Part | Budget | Measured |
+|---|---|---|
+| Template | at most 400 tokens | 390 |
+| Core tool schemas | at most 2,000 | 1,997 |
+| Context pack | at most 2,400 | 1,370 with 30 events and 12 notes (the agenda stops at its 365-token share) |
+| Left for tool results | at least 1,000 | 1,357 with a full 2,400-token pack |
+
+`tests/unit/test_chat_budgets.py` fails when any of these grows past its limit. The meter is
+conservative; `pa probe tokens` calibrates it on the laptop.
+
+### Checking tool calling on the laptop
+
+`uv run pa probe tools --out docs/probes` (integration owner, GPU) measures, on synthetic prompts,
+how often a request that needs a tool comes back as a structured call on Ollama's `/v1` route
+compared with the native `/api/chat`, whether `reasoning_effort: "none"` turns thinking off and
+whether `parallel_tool_calls: false` is honoured. `tests/local/test_chat_local.py` is the real-model
+suite for the agent itself (reliability, six reply languages, a no-guess set, false "done" claims,
+date accuracy); run it with `uv run pytest -m local_model tests/local/test_chat_local.py`.
+
+### Known limits until D4.17a and D4.17c
+
+The Telegram buttons, the tap routing, the quoted-reply context and `language_code` capture belong
+to D4.17a: until it merges, a confirmation appears as a `Needs confirmation` line in the reply and
+the supervisor only logs that a tap is pending (`Supervisor.language_for` is the hook for the
+language). `settle_confirmation` in `chat_tools.py` is the logic both transports call when the owner
+answers.

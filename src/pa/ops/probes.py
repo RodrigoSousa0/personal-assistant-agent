@@ -1274,3 +1274,200 @@ def tokens_probe(client: httpx.Client, settings: Settings, *, seed: int = 2026) 
             "suggested_factors": {k: round(v, 4) for k, v in scratch.snapshot().items()},
         },
     }
+
+
+# --- D4.17b: tool calling on the OpenAI-compatible route and the native one (AD-30 7) ------
+#
+# OpenClaw reports that Ollama's `/v1` endpoint can break tool calling. The application talks to
+# `/v1`, so before the chat agent is trusted three facts are measured with the real model, on
+# synthetic prompts only:
+#
+# 1. the rate at which a request that needs a tool comes back as a structured tool call on `/v1`,
+#    on the native `/api/chat`, and as text (a `<tool_call>` block in the content, the failure the
+#    agent's re-ask and read-only fallback exist for);
+# 2. whether `reasoning_effort: "none"` on `/v1` turns thinking off (the reasoning field is empty
+#    and no tokens are spent on it) compared with leaving it unset;
+# 3. whether `parallel_tool_calls: false` is honoured (a prompt that asks for two lookups answers
+#    with at most one call), compared with `true`.
+#
+# The pure scoring below is unit-tested offline with a fake transport; only the laptop run needs
+# the model. A report holds counts only, never a prompt or an answer.
+
+TOOLS_PROBE_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "calendar_read",
+        "description": "List events from day (YYYY-MM-DD).",
+        "parameters": {
+            "type": "object",
+            "properties": {"day": {"type": "string"}, "days": {"type": "integer"}},
+            "required": ["day"],
+        },
+    },
+}
+TOOLS_PROBE_SYSTEM = "You are a calendar assistant. Use the tool when you need the calendar."
+TOOLS_PROBE_ONE = "What is on my calendar on 2026-10-30?"
+TOOLS_PROBE_TWO = "What is on my calendar on 2026-10-30 and also on 2026-10-31? Look up both."
+TOOLS_PROBE_TEXT_MARKERS = ("<tool_call>", "<function=")
+
+
+def score_tool_reply(route: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    """What one reply did, for either route: how many structured tool calls it made, whether their
+    arguments are valid JSON for the probe tool, whether a tool call came back as text, and how
+    much thinking text came with it. Counts and flags only."""
+    if route == "native":
+        message = data.get("message") or {}
+        raw_calls = message.get("tool_calls") or []
+        calls = [(c.get("function") or {}) for c in raw_calls if isinstance(c, Mapping)]
+        thinking = str(message.get("thinking") or "")
+        usage = data.get("eval_count")
+    else:
+        choices = data.get("choices") or [{}]
+        message = (choices[0] or {}).get("message") or {}
+        raw_calls = message.get("tool_calls") or []
+        calls = [(c.get("function") or {}) for c in raw_calls if isinstance(c, Mapping)]
+        thinking = str(message.get("reasoning") or message.get("reasoning_content") or "")
+        usage = (data.get("usage") or {}).get("completion_tokens")
+    content = str(message.get("content") or "")
+    valid = 0
+    for function in calls:
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                arguments = None
+        if function.get("name") == "calendar_read" and isinstance(arguments, Mapping):
+            valid += isinstance(arguments.get("day"), str)
+    return {
+        "tool_calls": len(calls),
+        "valid_calls": valid,
+        "as_text": any(marker in content for marker in TOOLS_PROBE_TEXT_MARKERS),
+        "thinking_chars": len(thinking),
+        "completion_tokens": usage if type(usage) is int else None,
+    }
+
+
+def _tools_request(
+    client: httpx.Client,
+    settings: Settings,
+    route: str,
+    prompt: str,
+    *,
+    seed: int,
+    effort: str | None = None,
+    parallel: bool | None = None,
+) -> dict[str, Any]:
+    messages = [
+        {"role": "system", "content": TOOLS_PROBE_SYSTEM},
+        {"role": "user", "content": prompt},
+    ]
+    if route == "native":
+        body: dict[str, Any] = {
+            "model": settings.agent_model,
+            "messages": messages,
+            "tools": [TOOLS_PROBE_TOOL],
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0, "seed": seed, "num_predict": 256},
+        }
+        path = "/api/chat"
+    else:
+        body = {
+            "model": settings.agent_model,
+            "messages": messages,
+            "tools": [TOOLS_PROBE_TOOL],
+            "stream": False,
+            "temperature": 0,
+            "seed": seed,
+            "max_tokens": 256,
+        }
+        if effort is not None:
+            body["reasoning_effort"] = effort
+        if parallel is not None:
+            body["parallel_tool_calls"] = parallel
+        path = "/v1/chat/completions"
+    try:
+        response = client.post(path, json=body, timeout=PROBE_TIMEOUT_S)
+        response.raise_for_status()
+        return score_tool_reply(route, response.json())
+    except (httpx.HTTPError, ValueError) as exc:
+        return {"error": f"request failed: {type(exc).__name__}"}
+
+
+def _rates(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    done = [r for r in rows if "error" not in r]
+    count = len(done)
+    return {
+        "runs": len(rows),
+        "errors": len(rows) - count,
+        "structured_call": sum(1 for r in done if r["valid_calls"] >= 1),
+        "as_text": sum(1 for r in done if r["as_text"]),
+        "no_call": sum(1 for r in done if r["tool_calls"] == 0 and not r["as_text"]),
+        "more_than_one_call": sum(1 for r in done if r["tool_calls"] > 1),
+        "thinking_runs": sum(1 for r in done if r["thinking_chars"] > 0),
+        "mean_completion_tokens": (
+            round(sum(r["completion_tokens"] or 0 for r in done) / count, 1) if count else None
+        ),
+    }
+
+
+def tools_probe(client: httpx.Client, settings: Settings, *, runs: int = 5) -> dict[str, Any]:
+    """The three measurements above, `runs` seeds each. Never writes anything and never reads the
+    owner's data."""
+    seeds = range(1, runs + 1)
+    arms: dict[str, list[dict[str, Any]]] = {
+        "v1_effort_none": [
+            _tools_request(client, settings, "v1", TOOLS_PROBE_ONE, seed=s, effort="none")
+            for s in seeds
+        ],
+        "v1_effort_unset": [
+            _tools_request(client, settings, "v1", TOOLS_PROBE_ONE, seed=s) for s in seeds
+        ],
+        "native_think_false": [
+            _tools_request(client, settings, "native", TOOLS_PROBE_ONE, seed=s) for s in seeds
+        ],
+        "v1_parallel_false": [
+            _tools_request(
+                client, settings, "v1", TOOLS_PROBE_TWO, seed=s, effort="none", parallel=False
+            )
+            for s in seeds
+        ],
+        "v1_parallel_true": [
+            _tools_request(
+                client, settings, "v1", TOOLS_PROBE_TWO, seed=s, effort="none", parallel=True
+            )
+            for s in seeds
+        ],
+    }
+    summary = {name: _rates(rows) for name, rows in arms.items()}
+    none, unset = summary["v1_effort_none"], summary["v1_effort_unset"]
+    off, on = summary["v1_parallel_false"], summary["v1_parallel_true"]
+    findings = {
+        # Thinking is off when `reasoning_effort: "none"` leaves no reasoning text that the unset
+        # request has.
+        "reasoning_effort_none_turns_thinking_off": (
+            none["thinking_runs"] == 0 and unset["thinking_runs"] > 0
+            if unset["errors"] < unset["runs"] and none["errors"] < none["runs"]
+            else None
+        ),
+        # `parallel_tool_calls: false` is honoured when no reply made two calls.
+        "parallel_tool_calls_false_is_honoured": (
+            off["more_than_one_call"] == 0 if off["errors"] < off["runs"] else None
+        ),
+        "parallel_tool_calls_true_can_make_two": (
+            on["more_than_one_call"] > 0 if on["errors"] < on["runs"] else None
+        ),
+        "v1_structured_rate": f"{none['structured_call']}/{none['runs']}",
+        "native_structured_rate": (
+            f"{summary['native_think_false']['structured_call']}/"
+            f"{summary['native_think_false']['runs']}"
+        ),
+    }
+    return {
+        **header(settings, "tools"),
+        "route_under_test": "/v1/chat/completions",
+        "arms": arms,
+        "summary": summary,
+        "findings": findings,
+    }
