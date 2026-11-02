@@ -1510,7 +1510,7 @@ def test_connect_prints_the_category_when_the_alias_cannot_be_confirmed(
 def test_the_guide_says_remove_does_not_erase_and_consent_needs_pa_run_stopped() -> None:
     text = guide_text()
 
-    assert "stops future reads only" in text and "erasure goes through the forget path" in text
+    assert "Excluding stops future reads" in text and "--forget" in text  # D3.21: not an erasure
     consent_row = next(line for line in text.splitlines() if line.startswith("| `consent expired"))
     assert "Stop `john run` first" in consent_row
 
