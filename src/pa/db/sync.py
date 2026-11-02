@@ -57,6 +57,18 @@ from pa.db.repositories import EventRepository
 
 _OPEN = (BatchState.STAGING.value, BatchState.COMPLETE.value)
 
+# How a quarantine row says more than its reason, without a new reason (the reason column is
+# constrained by migration 018, and the reasons are a shared core enum). Both are built by code
+# from identifiers, never from provider text, and `/status` and `john status` read them.
+#
+# A provider ID that starts with this is not a provider object: it marks an area the adapter did
+# not ingest (a rebuild stopped at the batch cap), so its row is a coverage gap, not a poison item.
+COVERAGE_GAP_PREFIX = "coverage:"
+# A revision that starts with this belongs to a delete (a cancelled event, a revoked message) the
+# adapter could not use. The delete is not applied, so the thing it would have removed may still
+# be in use: that deserves its own line in the status, apart from unreadable content.
+DELETE_REJECT_PREFIX = "delete-rejected:"
+
 # Retry spacing after a failed run: base * 2**(failures - 1), capped, then scaled down by a
 # random factor in [JITTER_FLOOR, 1]. Scaling down (never up) keeps the due time inside the cap,
 # and a floor above one half keeps the steps strictly increasing despite the jitter.
@@ -64,12 +76,30 @@ SYNC_BACKOFF_BASE = timedelta(seconds=60)
 SYNC_BACKOFF_CAP = timedelta(hours=1)
 _JITTER_FLOOR = 0.75
 
-# Circuit breaker on one publication: more than QUARANTINE_BREAKER_MAX quarantined, or at least
-# QUARANTINE_BREAKER_MIN of them and over 1/QUARANTINE_BREAKER_SHARE_DENOMINATOR of the staged
-# events (a quarter), stops it. One or two poison items among many good ones still pass.
+# Circuit breaker on one publication: more than QUARANTINE_BREAKER_MAX refused by the store, or at
+# least QUARANTINE_BREAKER_MIN of them and over 1/QUARANTINE_BREAKER_SHARE_DENOMINATOR of the
+# staged events (a quarter), stops it. One or two poison items among many good ones still pass.
+#
+# Only the store's own refusals count (a revision stored with other content, an unusable body).
+# What an adapter reported as unusable while staging (`ProviderPage.rejected`) never trips it
+# (D3.20b): those items were never staged, so a share of the staged events says nothing about
+# them, and six poison mails in a small incremental batch used to stop publication of the good
+# ones for good. They stay visible as open quarantine rows, and the per-batch bound on rows
+# (`SYNC_BATCH_MAX_ITEMS`, checked while staging) still applies.
 QUARANTINE_BREAKER_MAX = 50
 QUARANTINE_BREAKER_MIN = 5
 QUARANTINE_BREAKER_SHARE_DENOMINATOR = 4
+
+
+def _size_of(body: str, event_json: str) -> int:
+    return len(body.encode("utf-8")) + len(event_json.encode("utf-8"))
+
+
+def staged_size(body: str, event: SourceEvent) -> int:
+    """The bytes one staged item counts against `SYNC_BATCH_MAX_BYTES`. An adapter that wants to
+    stop a rebuild at the cap, instead of having the batch abandoned, measures with this, so the
+    two can never disagree about what fits (D3.20b S2)."""
+    return _size_of(body, event.model_dump_json())
 
 
 class SyncRepository:
@@ -248,7 +278,7 @@ class SyncRepository:
                         suppressed += 1
                         continue
                     event_json = event.model_dump_json()
-                    added_bytes += len(item.body.encode("utf-8")) + len(event_json.encode("utf-8"))
+                    added_bytes += _size_of(item.body, event_json)
                     rows.append(
                         (batch.staged_items + len(rows), event.content_hash, event_json, item.body)
                     )
@@ -267,11 +297,13 @@ class SyncRepository:
                             ErrorCategory.PERMISSION_DENIED,
                             "a rejected item cannot use the owner-command provider prefix",
                         )
-                    if self._events.is_identity_forgotten(
+                    if self._events.is_rejected_object_forgotten(
                         ctx.owner_id, batch.connection_id, rejected.provider_id, rejected.revision
                     ):
-                        # The owner erased this identity: a row would only record that it
-                        # existed, and a raise would wedge the source on it.
+                        # The owner erased this identity, or another revision of its object (an
+                        # adapter's reject carries a made-up revision, so only the object can
+                        # match): a row would only record that it existed, and a raise would
+                        # wedge the source on it.
                         suppressed += 1
                         continue
                     # Identifiers and a reason only: the adapter has nothing else to say, and
@@ -506,7 +538,7 @@ class SyncRepository:
             "SELECT * FROM sync_staged_events WHERE owner_id = ? AND batch_id = ? ORDER BY ordinal",
             (ctx.owner_id, batch.batch_id),
         ).fetchall()
-        new = duplicate = suppressed = 0
+        new = duplicate = suppressed = refused = 0
         for row in rows:
             # Not `StagedEvent`: its validator would raise a bare ValueError on a body that no
             # longer matches its hash and stop the whole publication. The store refuses that
@@ -530,6 +562,7 @@ class SyncRepository:
                 conn.execute("RELEASE SAVEPOINT sync_event")
                 if exc.category is not ErrorCategory.INVALID_INPUT:
                     raise
+                refused += 1
                 self._quarantine_in(
                     conn,
                     batch,
@@ -547,9 +580,9 @@ class SyncRepository:
             else:
                 duplicate += 1
         quarantined = self._batch_quarantine_count(conn, ctx, batch.batch_id)
-        if quarantined > QUARANTINE_BREAKER_MAX or (
-            quarantined >= QUARANTINE_BREAKER_MIN
-            and quarantined * QUARANTINE_BREAKER_SHARE_DENOMINATOR > len(rows)
+        if refused > QUARANTINE_BREAKER_MAX or (
+            refused >= QUARANTINE_BREAKER_MIN
+            and refused * QUARANTINE_BREAKER_SHARE_DENOMINATOR > len(rows)
         ):
             # Quarantine is for the odd poison item. A publication that sets aside this many is
             # more likely a provider or adapter fault, and publishing it would move the cursor

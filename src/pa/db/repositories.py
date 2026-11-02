@@ -571,6 +571,33 @@ class EventRepository:
             owner_id, connection_id, provider_id, revision
         )
 
+    def is_rejected_object_forgotten(
+        self, owner_id: OwnerId, connection_id: ConnectionId, provider_id: str, revision: str
+    ) -> bool:
+        """Whether an item an adapter rejected belongs to something the owner erased.
+
+        A rejected item has no event, and its revision is made up by the adapter (a log sequence,
+        say), so it can never equal the revision that was erased. It is matched by provider object
+        instead: the manifest's object rule, and any erased revision of that object in this
+        database. A poison edit of an erased message then leaves no row behind, which would
+        record that the message existed (D3.20b)."""
+        if self.is_identity_forgotten(owner_id, connection_id, provider_id, revision):
+            return True
+        manifest = self._manifest
+        if manifest is not None and manifest.is_object_forgotten(
+            owner_id, connection_id, provider_id
+        ):
+            return True
+        with self._db.reader() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
+                    " AND provider_id = ? AND retention = ? LIMIT 1",
+                    (owner_id, connection_id, provider_id, RetentionState.ERASED.value),
+                ).fetchone()
+                is not None
+            )
+
     def _refuse_forgotten(self, event: SourceEvent) -> None:
         """Intake check against the external deletion manifest (AD-27 item 8): a revision the
         owner erased, or one from a forgotten connection, is never stored again, whatever

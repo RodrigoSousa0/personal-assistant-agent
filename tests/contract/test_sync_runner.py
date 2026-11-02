@@ -14,6 +14,7 @@ from pathlib import Path
 import anyio.lowlevel
 import pytest
 
+from pa.connectors.base import AccessDenied
 from pa.connectors.fake_provider import FakeItem, FakePage, FakeProvider
 from pa.connectors.sync import SYNC_STAGING_MAX_AGE, SyncRunner
 from pa.core.ids import ConnectionId, OwnerId
@@ -333,6 +334,66 @@ async def test_an_adapter_failure_that_cannot_succeed_on_retry_abandons_the_batc
         await runner.run_once(CTX, broken, CONN, T1)
     assert err.value.category is category
     assert batch_states(store) == ["abandoned"]
+
+
+@pytest.mark.anyio
+async def test_a_credential_mismatch_abandons_the_batch(store: Store, runner: SyncRunner) -> None:
+    """One of the three failures that end a batch as revoked (D3.20b S4): the stored credential is
+    another account's, so nothing staged under this connection may be kept."""
+    from pa.ops.sources import CredentialMismatch
+
+    broken = FakeProvider(
+        TWO_PAGES, fail_with=CredentialMismatch(ErrorCategory.PERMISSION_DENIED, "another account")
+    )
+    with pytest.raises(CredentialMismatch):
+        await runner.run_once(CTX, broken, CONN, T1)
+    assert batch_states(store) == ["abandoned"]
+
+
+@pytest.mark.anyio
+async def test_a_refused_request_keeps_the_staged_pages_and_the_next_run_resumes(
+    store: Store, runner: SyncRunner
+) -> None:
+    """D3.20b S4: a 401 or 403 says the request was refused, not that the consent is gone. The
+    batch used to be abandoned, so a rebuild half way through restarted at page one; it now stays
+    and the next run continues where it stopped."""
+    refusing = FakeProvider(TWO_PAGES)
+
+    def refuse_second_page(batch: SyncBatch, token: str | None, page: str | None) -> None:
+        if page == "p2":
+            refusing.fail_with = AccessDenied(ErrorCategory.PERMISSION_DENIED, "refused")
+
+    refusing.on_fetch = refuse_second_page
+    with pytest.raises(AccessDenied):
+        await runner.run_once(CTX, refusing, CONN, T1)
+    assert batch_states(store) == ["staging"]  # kept
+    assert provider_ids(store) == []  # still nothing visible
+
+    refusing.fail_with, refusing.on_fetch = None, None
+    receipt = await runner.run_once(CTX, refusing, CONN, T2)
+    assert receipt is not None and receipt.events_new == 3
+    assert refusing.calls == [(None, None), (None, "p2"), (None, "p2")]  # page one not refetched
+    assert batch_states(store) == ["published"]
+
+
+@pytest.mark.anyio
+async def test_a_refused_request_is_still_recorded_as_a_permission_failure(
+    store: Store, runner: SyncRunner
+) -> None:
+    """The owner notice reads `permission_denied` from the sync state, so keeping the batch must
+    not hide the category."""
+    refusing = FakeProvider(
+        TWO_PAGES, fail_with=AccessDenied(ErrorCategory.PERMISSION_DENIED, "refused")
+    )
+    for at in (T1, T2):
+        with pytest.raises(AccessDenied):
+            await runner.run_once(CTX, refusing, CONN, at)
+    state = store.sync.get_sync_state(CTX, CONN, refusing.query_fingerprint())
+    assert state is not None
+    assert (state.last_failure_category, state.consecutive_failures) == (
+        ErrorCategory.PERMISSION_DENIED,
+        2,
+    )
 
 
 # --- concurrent runs and stale expiry ------------------------------------------------------------

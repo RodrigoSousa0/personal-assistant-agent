@@ -23,6 +23,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory
 from pa.db.codec import from_text, to_text
 from pa.db.store import Store
+from pa.db.sync import COVERAGE_GAP_PREFIX, DELETE_REJECT_PREFIX
 from pa.obligations.service import is_open
 
 # Actions the owner may still have to act on or wait for. `unknown` stays in the list: it never
@@ -44,8 +45,13 @@ class ConnectionStatus:
     last_published_at: datetime | None
     # Open (not released) quarantined revisions and when the oldest was first seen (D3.9).
     # Counts and a time only; never an identifier of the poison item, let alone its content.
+    # These count poison items only; the two kinds below are not poison and have their own line.
     quarantined: int = 0
     oldest_gap_at: datetime | None = None
+    # A rebuild stopped at the batch cap: older items were not ingested (D3.20b).
+    coverage_gaps: int = 0
+    # Deletes (a cancelled event, a revoked message) that could not be applied (D3.20b).
+    unapplied_deletes: int = 0
     # Longest current run of failed syncs across the connection's queries, and its category.
     sync_failures: int = 0
     last_failure: ErrorCategory | None = None
@@ -59,6 +65,13 @@ def sync_detail(connection: ConnectionStatus, now: datetime) -> str:
     if connection.quarantined and connection.oldest_gap_at is not None:
         age = _age(now - connection.oldest_gap_at)
         parts.append(f"{connection.quarantined} quarantined, oldest gap {age}")
+    if connection.unapplied_deletes:
+        many = connection.unapplied_deletes > 1
+        parts.append(
+            f"{connection.unapplied_deletes} {'deletes' if many else 'delete'} not applied"
+        )
+    if connection.coverage_gaps:
+        parts.append("older mail not ingested (rebuild cap reached)")
     return "".join(f", {part}" for part in parts)
 
 
@@ -94,9 +107,17 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
             " (SELECT MAX(s.published_at) FROM source_cursors s"
             "  WHERE s.owner_id = c.owner_id AND s.connection_id = c.connection_id) AS published,"
             " (SELECT COUNT(*) FROM sync_quarantine q WHERE q.owner_id = c.owner_id"
-            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL) AS quarantined,"
+            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL"
+            "  AND q.provider_id NOT LIKE ? AND q.revision NOT LIKE ?) AS quarantined,"
             " (SELECT MIN(q.first_seen_at) FROM sync_quarantine q WHERE q.owner_id = c.owner_id"
-            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL) AS oldest_gap,"
+            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL"
+            "  AND q.provider_id NOT LIKE ? AND q.revision NOT LIKE ?) AS oldest_gap,"
+            " (SELECT COUNT(*) FROM sync_quarantine q WHERE q.owner_id = c.owner_id"
+            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL"
+            "  AND q.provider_id LIKE ?) AS coverage_gaps,"
+            " (SELECT COUNT(*) FROM sync_quarantine q WHERE q.owner_id = c.owner_id"
+            "  AND q.connection_id = c.connection_id AND q.released_at IS NULL"
+            "  AND q.revision LIKE ?) AS unapplied_deletes,"
             " (SELECT t.consecutive_failures FROM source_sync_state t WHERE t.owner_id = c.owner_id"
             "  AND t.connection_id = c.connection_id"
             "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS failures,"
@@ -104,7 +125,15 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
             "  WHERE t.owner_id = c.owner_id AND t.connection_id = c.connection_id"
             "  ORDER BY t.consecutive_failures DESC, t.query_fingerprint LIMIT 1) AS failure_kind"
             " FROM connections c WHERE c.owner_id = ? ORDER BY c.connection_id",
-            (ctx.owner_id,),
+            (
+                f"{COVERAGE_GAP_PREFIX}%",
+                f"{DELETE_REJECT_PREFIX}%",
+                f"{COVERAGE_GAP_PREFIX}%",
+                f"{DELETE_REJECT_PREFIX}%",
+                f"{COVERAGE_GAP_PREFIX}%",
+                f"{DELETE_REJECT_PREFIX}%",
+                ctx.owner_id,
+            ),
         ).fetchall()
         jobs = dict(
             conn.execute(
@@ -143,6 +172,8 @@ def read_status(store: Store, ctx: TrustedContext, now: datetime) -> StatusSnaps
                 last_published_at=None if row["published"] is None else from_text(row["published"]),
                 quarantined=row["quarantined"],
                 oldest_gap_at=None if row["oldest_gap"] is None else from_text(row["oldest_gap"]),
+                coverage_gaps=row["coverage_gaps"],
+                unapplied_deletes=row["unapplied_deletes"],
                 sync_failures=row["failures"] or 0,
                 last_failure=None
                 if row["failure_kind"] is None

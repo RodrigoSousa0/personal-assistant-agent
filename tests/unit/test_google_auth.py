@@ -13,16 +13,20 @@ import http.client
 import json
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import anyio
 import httpx
 import pytest
 
 from pa import app
 from pa.connectors import google_auth
+from pa.connectors.base import AccessDenied
+from pa.connectors.gmail import GmailMessageNotFound
 from pa.connectors.google_auth import (
     CALENDAR_EVENTS_OWNED_SCOPE,
     CALENDAR_EVENTS_SCOPE,
@@ -577,7 +581,9 @@ async def test_a_failing_opener_does_not_end_the_wait() -> None:
 
 
 def source_with(
-    handler: Callable[[httpx.Request], httpx.Response], store: SecretStore | None = None
+    handler: Callable[[httpx.Request], httpx.Response]
+    | Callable[[httpx.Request], Coroutine[Any, Any, httpx.Response]],
+    store: SecretStore | None = None,
 ) -> tuple[GoogleTokenSource, VirtualClock]:
     client = build_google_client(httpx.MockTransport(handler))
     clock = VirtualClock(NOW)
@@ -665,6 +671,78 @@ async def test_refresh_failures_map_to_categories_without_retry(
     assert caught.value.category is category
     assert len(seen) == 1
     assert ACCESS_TOKEN not in str(caught.value)
+
+
+async def test_six_concurrent_reads_that_meet_a_stale_token_cause_one_refresh() -> None:
+    """D3.20b: each of six reads gets a 401 for the token it holds. Every one drops the token and
+    asks for a new one; without a single flight that is six refreshes (and six tokens, each
+    invalidating the last), with one the first refreshes and the rest take its result."""
+    from pa.connectors.gmail_http import HttpGmailApi
+
+    refreshes = 0
+
+    async def api(request: httpx.Request) -> httpx.Response:
+        nonlocal refreshes
+        await anyio.sleep(0.01)  # a network round trip: the other reads get their turn
+        if request.url.host == "oauth2.googleapis.com":
+            refreshes += 1
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": f"access-{refreshes}",
+                    "expires_in": 3599,
+                },  # pragma: allowlist secret
+            )
+        if request.headers["Authorization"] == "Bearer access-1":  # the first token went stale
+            return httpx.Response(401)
+        return httpx.Response(404)  # a message that is gone: a clean, cheap answer
+
+    source, _ = source_with(api)
+    client = build_google_client(httpx.MockTransport(api))
+    reader = HttpGmailApi(source, client)
+    await source.access_token()  # one token in memory, as a running supervisor has
+    assert refreshes == 1
+
+    async def read(n: int) -> None:
+        with pytest.raises(GmailMessageNotFound):
+            await reader.get_message(f"m{n}")
+
+    async with anyio.create_task_group() as group:
+        for n in range(6):
+            group.start_soon(read, n)
+
+    assert refreshes == 2  # the first token, and one refresh for all six
+
+
+async def test_a_read_that_was_refused_does_not_drop_a_token_someone_else_just_refreshed() -> None:
+    source, _ = source_with(
+        lambda r: httpx.Response(200, json={"access_token": "access-new", "expires_in": 3599})
+    )
+    assert await source.access_token() == "access-new"
+    source.invalidate("access-old")  # a late 401 for a token that was already replaced
+    assert await source.access_token() == "access-new"
+    source.invalidate("access-new")
+    assert source._token is None  # pyright: ignore[reportPrivateUsage] - the cached token
+
+
+async def test_only_invalid_grant_and_a_missing_consent_end_the_batch_as_revoked() -> None:
+    """D3.20b S4. `AccessDenied` is the refusal that keeps a staged batch: a 401 or a 403, and a
+    token endpoint that refuses for any reason other than a dead grant."""
+    revoked = httpx.Response(400, json={"error": "invalid_grant"})
+    assert not isinstance(google_auth.token_failure(revoked, refreshing=True), AccessDenied)
+    other = httpx.Response(401, json={"error": "invalid_client"})
+    assert isinstance(google_auth.token_failure(other, refreshing=True), AccessDenied)
+    for status in (401, 403):
+        error = google_auth.map_http_error("calendar api", httpx.Response(status))
+        assert isinstance(error, AccessDenied)
+        assert error.category is ErrorCategory.PERMISSION_DENIED
+
+    source, _ = source_with(lambda request: httpx.Response(500), store=seeded_store())
+    with pytest.raises(PaError) as missing:
+        await source.access_token()  # a client but no refresh token: no consent stored
+    assert missing.value.category is ErrorCategory.PERMISSION_DENIED
+    assert not isinstance(missing.value, AccessDenied)
+    assert "no Google consent is stored" in str(missing.value)
 
 
 async def test_a_refresh_that_grants_a_write_scope_is_refused() -> None:
