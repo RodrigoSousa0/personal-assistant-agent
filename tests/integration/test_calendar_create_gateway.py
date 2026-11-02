@@ -131,9 +131,9 @@ def test_a_create_waits_for_the_exact_approval_then_dispatches_once_and_is_recei
 ) -> None:
     proposed = propose_create(w)
     assert proposed.state is ActionState.AWAITING_APPROVAL
-    assert proposed.proposal.preview == (
-        "Add to your calendar: Dentist on 2026-10-30 15:00 CET until 2026-10-30 16:00 CET "
-        "(Europe/Brussels)."
+    assert (
+        proposed.proposal.preview
+        == "Add to your calendar: Dentist \u00b7 2026-10-30 15:00\u201316:00"
     )
     action_id = proposed.proposal.action_id
     # Nothing is sent before approval, and an unapproved action cannot be dispatched.

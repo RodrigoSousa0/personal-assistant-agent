@@ -44,6 +44,7 @@ from pa.agents.chat_tools import (
     slim_schema,
 )
 from pa.agents.prepared_offers import stored_offers
+from pa.channel.result_lines import object_line
 from pa.core.clock import to_owner_local
 from pa.core.models import FlightOption, TimeWindow
 from pa.core.results import ErrorCategory, PaError
@@ -187,7 +188,9 @@ async def flight_search(
         ref = f"obligation:{task.obligation_id}"
         alias = deps.state.alias_for(ref, f"due {request.day.isoformat()} {task.title}"[:96])
         deps.state.supply(ref)
-        deps.state.add_effect(f"Task added: {task.title} · due {request.day.isoformat()}")
+        deps.state.add_effect(
+            object_line("task_added", task.title, deps.state.language, due_day=request.day)
+        )
         note = (
             ""
             if task.return_kept or request.return_day is None

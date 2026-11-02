@@ -154,7 +154,7 @@ async def test_a_tap_approves_the_move_once_and_the_task_closes_on_the_receipt(
         # The task closes on the verified receipt, as it does after the typed line.
         closed = ObligationService(sup.store).get_obligation(sup.ctx, str(action[2]))
         assert closed is not None and closed.state is ObligationState.CLOSED
-        assert any(t.startswith("Moved: ") for t in world.replies())
+        assert any(t.startswith("\u2705 Moved: ") for t in world.replies())
 
         # The same button again, and more ticks: nothing is sent a second time.
         press(world, data[CONFIRM], message_id)
@@ -178,7 +178,7 @@ async def test_a_failing_task_close_still_sends_the_result_line_after_one_dispat
         press(world, data[CONFIRM], message_id)
         await world.vt.run_for(timedelta(minutes=2))
     assert calendar.moves == 1
-    assert any(t.startswith("Moved: ") for t in world.replies())
+    assert any(t.startswith("\u2705 Moved: ") for t in world.replies())
     await world.close()
 
 

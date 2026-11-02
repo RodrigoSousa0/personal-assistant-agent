@@ -153,7 +153,7 @@ def test_the_notice_preview_is_its_text_and_is_bounded() -> None:
 def test_the_move_preview_shows_brussels_time_not_utc() -> None:
     preview = render_preview(move("2026-12-26T18:00:00.000000Z", "2026-12-26T20:00:00.000000Z"))
     assert "evt_dinner" in preview
-    assert "2026-12-26 19:00 CET until 2026-12-26 21:00 CET" in preview  # UTC+1 in December
+    assert preview.endswith("to 2026-12-26 19:00\u201321:00")  # UTC+1 in December, no zone
 
 
 @pytest.mark.parametrize(
@@ -194,7 +194,7 @@ def test_the_repeated_hour_on_the_day_the_clocks_go_back_reads_differently() -> 
 
 def test_a_window_straddling_the_fold_reads_as_ending_after_it_starts() -> None:
     preview = render_preview(move("2026-10-25T00:30:00.000000Z", "2026-10-25T01:30:00.000000Z"))
-    assert "2026-10-25 02:30 CEST until 2026-10-25 02:30 CET" in preview
+    assert preview.endswith("2026-10-25 02:30 CEST \u2013 2026-10-25 02:30 CET")
 
 
 def test_an_expiry_across_the_fold_reads_after_the_proposal_time() -> None:
@@ -229,10 +229,7 @@ def test_the_create_preview_names_title_and_brussels_times() -> None:
     preview = render_preview(
         create(datetime(2026, 10, 30, 14, 0, tzinfo=UTC), datetime(2026, 10, 30, 15, 0, tzinfo=UTC))
     )
-    assert preview == (
-        "Add to your calendar: Dentist on 2026-10-30 15:00 CET until 2026-10-30 16:00 CET "
-        "(Europe/Brussels)."
-    )
+    assert preview == "Add to your calendar: Dentist \u00b7 2026-10-30 15:00\u201316:00"
 
 
 def test_the_create_preview_is_single_line_clipped_and_free_of_control_characters() -> None:

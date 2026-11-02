@@ -58,6 +58,7 @@ from pa.channel.result_lines import (
     NEEDS_CONFIRMATION_REASON,
     UNKNOWN_LINE,
     effect_line,
+    needs_confirmation_line,
     not_done,
     refusal_line,
 )
@@ -268,7 +269,7 @@ class TelegramConfirmations:
         intent_key = f"confirmation:{request.action_id}"
         try:
             action, preview = _waiting(self._ctx, self._store, request)
-            asked = ConfirmationResult(ConfirmationStatus.ASKED, f"Needs confirmation: {preview}")
+            asked = ConfirmationResult(ConfirmationStatus.ASKED, needs_confirmation_line(preview))
             if send_hold(self._adapter) is not None:
                 return self._not_done(ErrorCategory.KNOWN_NOT_SENT)
             existing = self._existing(intent_key)

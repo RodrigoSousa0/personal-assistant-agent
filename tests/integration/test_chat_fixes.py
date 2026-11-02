@@ -151,7 +151,7 @@ async def test_at_most_three_memory_writes_in_a_turn(rig: ChatRig) -> None:
     result = await rig.turn(script, "remember a few things", message_event=source)
     assert len(rig.notes.list(owner_ctx())) == 3
     assert "error: rate_limited" in script.shown[4]
-    assert result.text.splitlines()[-1] == "Not done: rate_limited"
+    assert result.text.splitlines()[-1] == "\u274c Not done: too many changes in one message"
 
 
 # --- S2: a tainted turn changes nothing that outlasts it ----------------------------------------
@@ -186,7 +186,7 @@ async def test_task_update_is_refused_in_a_tainted_turn(rig: ChatRig) -> None:
     )
     result = await rig.turn(script, "what did Ana say about lunch?")
     assert "error: permission_denied" in script.shown[2]
-    assert result.text.endswith("Not done: permission_denied")
+    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
     stored = rig.env.obligations.get_obligation(owner_ctx(), own.obligation.obligation_id)
     assert stored is not None and stored.state.value == "active"
 
@@ -199,7 +199,7 @@ async def test_source_set_is_refused_in_a_tainted_turn(rig: ChatRig) -> None:
     )
     result = await rig.turn(script, "what did Ana say about lunch?")
     assert "error: permission_denied" in script.shown[2]
-    assert result.text.endswith("Not done: permission_denied")
+    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
     assert rig.env.sources.report(owner_ctx(), SourceKind.CALENDAR).ready
 
 
@@ -214,7 +214,7 @@ async def test_a_skill_write_is_refused_in_a_tainted_turn_and_a_view_is_not(rig:
     result = await rig.turn(script, "what did Ana say about lunch?", message_event=source)
     assert "error: permission_denied" in script.shown[2]
     assert rig.skills.chat_skills(owner_ctx()) == ()
-    assert result.text.endswith("Not done: permission_denied")
+    assert result.text.endswith("\u274c Not done: I am not allowed to do that")
 
 
 # --- S3: an unknown outcome stops the calendar for the turn -------------------------------------
@@ -228,7 +228,7 @@ async def test_after_an_unknown_outcome_the_same_create_is_not_sent_again(rig: C
     attempts = rig.rows("SELECT attempts, state FROM actions")
     assert [(r["attempts"], r["state"]) for r in attempts] == [(1, "unknown")]
     assert "error: blocked" in script.shown[2]
-    assert result.text.endswith("Unknown: check Google Calendar · not retried")
+    assert result.text.endswith("\u26a0\ufe0f Unknown: check Google Calendar · not retried")
     assert result.state is not None and {"calendar_create", "calendar_read"} <= result.state.blocked
 
 
@@ -367,7 +367,7 @@ async def test_minimal_mode_points_when_only_an_effect_line_exists(rig: ChatRig)
     refused = Call("calendar_delete", {"event": "E9"})  # nothing cited, one `Not done` line
     result = await rig.turn(Script([refused, "done"]), "delete it", minimal=True)
     assert result.state is not None and not result.state.cited() and not result.state.personal
-    assert result.state.effects == ["Not done: invalid_input"]
+    assert result.state.effects == ["\u274c Not done: that was not valid"]
     assert result.send_text == "Your reply is ready. Run `john` to read it."
 
 

@@ -51,6 +51,9 @@ class TurnState:
     message_id: str
     sent_at: datetime
     tainted: bool = False
+    # The transport's language code (Telegram's `language_code`, the terminal's locale), for the
+    # words code writes in result lines (`pa.channel.owner_text`). English when None or unknown.
+    language: str | None = None
     # Random per turn: the marker of the fence around untrusted text, so that text
     # cannot close it.
     fence: str = field(default_factory=lambda: secrets.token_hex(4))

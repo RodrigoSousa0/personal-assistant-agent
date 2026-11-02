@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.actions.calendar_events import parse_create, render_delete_preview
+from pa.channel.owner_text import StyledBuilder
 from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import ActionId
 from pa.core.models import ActionPayload, CapabilityId, Obligation, ObligationState, TimeWindow
@@ -46,6 +47,12 @@ def _local(value: datetime) -> str:
     return to_owner_local(value).strftime("%Y-%m-%d %H:%M %Z")
 
 
+def _window(start: datetime, end: datetime) -> str:
+    """`2026-10-30 15:00-16:00` (en dash) in the owner's zone, which is never written; the zone
+    abbreviation appears only in the hour the clocks repeat."""
+    return StyledBuilder().window(start, end).build().text
+
+
 def _argument_text(payload: ActionPayload, name: str) -> str:
     value = payload.arguments.get(name)
     if not isinstance(value, str) or not value:
@@ -73,8 +80,7 @@ def render_preview(payload: ActionPayload) -> str:
         if end <= start:
             raise PaError(ErrorCategory.INVALID_INPUT, "the new event end is not after its start")
         return _clip(
-            f"Move calendar event {_argument_text(payload, 'event_id')} "
-            f"to {_local(start)} until {_local(end)}.",
+            f"Move calendar event {_argument_text(payload, 'event_id')} to {_window(start, end)}",
             MAX_PREVIEW_CHARS,
         )
     if payload.capability is CapabilityId.CALENDAR_CREATE_EVENT:
@@ -82,8 +88,7 @@ def render_preview(payload: ActionPayload) -> str:
         # be refused at dispatch is refused here, before the owner is asked to approve it.
         event = parse_create(payload)
         return _clip(
-            f"Add to your calendar: {event.title} on {_local(event.start)} "
-            f"until {_local(event.end)} (Europe/Brussels).",
+            f"Add to your calendar: {event.title} \u00b7 {_window(event.start, event.end)}",
             MAX_PREVIEW_CHARS,
         )
     if payload.capability is CapabilityId.CALENDAR_DELETE_EVENT:

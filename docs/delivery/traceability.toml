@@ -674,6 +674,30 @@ decision = "docs/decisions/AD-29-owner-added-mcp-servers.md"
 status = "not_started"
 gap = "setup and tools design (repo slice D11.4 renamed D11.7 on 2 Nov), reconciled with AD-30 and AD-31: docs/slices/D11.7-setup-and-tools.md, slices D11.7a-g; waits for D4.17c+d, D3.21 and D5.8"
 
+[tasks."D11.8"]
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+status = "partial"
+code = [
+    "src/pa/channel/owner_text.py",
+    "src/pa/channel/result_lines.py",
+    "src/pa/channel/telegram.py",
+    "src/pa/channel/inbound.py",
+    "src/pa/channel/notifications.py",
+    "src/pa/channel/previews.py",
+    "src/pa/actions/policy.py",
+    "src/pa/actions/calendar_events.py",
+    "src/pa/agents/chat.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/ops/runtime.py",
+]
+tests = [
+    "tests/unit/test_styled_text.py",
+    "tests/unit/test_result_lines.py",
+    "tests/contract/test_telegram_channel.py",
+    "tests/integration/test_chat_compose.py",
+]
+gap = "readable Telegram messages (docs/slices/D11.8-telegram-formatting.md), part 1 = design slices S1-S4 only: the optional format argument of notify_owner (covered by the payload hash), the English and Portuguese label and reason catalogue, owner_text.py (Styled, entities in UTF-16 units from a closed list, never parse_mode, no link/mention entities, 64 spans), the model Markdown converter, the code-only record blockquote with markers, dates without the zone and with an en-dash range (date_time entity confirmed in the Bot API docs of 2 Nov 2026) and distinct button symbols. Not done (S5, S6, a follow-up slice): notices (reminder, late, digest, new task, prepared, flights, consent, approval layout, tap results), commands (/tasks, /status, /why, help, bare commands), minimal_reply and the CLI voice regexes, the john.agent.md formatting rules (the template is at its token limit), labels for proactive notices by the owner's last language_code. Not verified on a real device: how the date_time, code and blockquote entities and the new button symbols render on Rodrigo's phone and desktop clients"
+
 [tasks."S0a"]
 status = "fixture_done"
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"

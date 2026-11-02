@@ -80,6 +80,7 @@ from pa.channel.owner_router import (
     SourceContent,
     StoredSentMessages,
 )
+from pa.channel.owner_text import format_for
 from pa.channel.prepared_notices import APPROVAL_TEMPLATE
 from pa.channel.reply_context import QuotedReplies
 from pa.connectors.base import InboundMessage
@@ -671,6 +672,7 @@ def deliver_owner_answer(
     provider_message_id: str,
     text: str,
     template: str = ANSWER_TEMPLATE,
+    format: str | None = None,
 ) -> DispatchOutcome | None:
     """Send John's answer to one question through the ordinary effects path (D4.11).
 
@@ -685,15 +687,18 @@ def deliver_owner_answer(
     connection is inactive, the action was already settled, or it is held)."""
     now = clock.now()
     actions = ActionService(store)
+    sent_text = (
+        clip_approval_request(text, MAX_REPLY_CHARS)
+        if template == APPROVAL_TEMPLATE
+        else clip_reply(text, MAX_REPLY_CHARS)
+    )
     payload = notify_owner_payload(
         ctx.owner_id,
         target=adapter.chat_id,
-        text=(
-            clip_approval_request(text, MAX_REPLY_CHARS)
-            if template == APPROVAL_TEMPLATE
-            else clip_reply(text, MAX_REPLY_CHARS)
-        ),
+        text=sent_text,
         template=template,
+        # A clip changes the text; only the spans wholly inside what is still the same survive.
+        format=format_for(text, sent_text, format) if template != APPROVAL_TEMPLATE else None,
     )
     intent_key = f"owner_answer:{adapter.connection_id}:{adapter.chat_id}:{provider_message_id}"
     try:

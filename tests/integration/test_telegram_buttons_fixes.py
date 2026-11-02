@@ -73,7 +73,7 @@ from tests.integration.test_telegram_buttons import invite
 KIND = ButtonKind
 OK, NO, WORKING = (TapAnswer.OK.value, TapAnswer.NO.value, TapAnswer.WORKING.value)
 CLI = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
-ADDED = f"Added: Dentist · 2026-10-30 15:00{EN_DASH}16:00 (Europe/Brussels)"
+ADDED = f"\u2705 Added: Dentist · 2026-10-30 15:00{EN_DASH}16:00"
 
 
 @pytest.fixture
@@ -154,7 +154,7 @@ def test_a_claim_refused_because_the_supervisor_won_the_race_is_read_again_and_r
     rig.poll()
 
     assert lost and calendar_creates(rig) == 1
-    assert rig.fake.sent[-1]["text"] == ADDED  # not "Not done: permission_denied"
+    assert rig.fake.sent[-1]["text"] == ADDED  # not "\u274c Not done: I am not allowed to do that"
     assert answers(rig) == [WORKING] and action_state(rig.w.store, action_id) == "confirmed"
 
 
@@ -335,7 +335,7 @@ def test_a_request_for_an_action_that_is_not_waiting_shows_and_asks_nothing(
     result = port.present(ConfirmationRequest(target))
 
     assert result.status is ConfirmationStatus.NOT_DONE and prompts == []
-    assert result.line == f"Not done: {ErrorCategory.INVALID_INPUT.value}"
+    assert result.line == "\u274c Not done: that was not valid"
     assert rig.w.calendar.creates == 0 and count(rig.w.store, "confirmation_tokens") == 0
 
 
@@ -345,7 +345,7 @@ def test_the_telegram_notice_shows_the_stored_preview_and_refuses_an_action_that
     proposed = rig.tainted_create()
     result = rig.confirmations().present(ConfirmationRequest(str(proposed.proposal.action_id)))
     assert rig.fake.sent[0]["text"] == proposed.proposal.preview
-    assert result.line == f"Needs confirmation: {proposed.proposal.preview}"
+    assert result.line == f"\U0001f449 Needs confirmation: {proposed.proposal.preview}"
 
     again = rig.confirmations().present(ConfirmationRequest("act_nope"))
     assert again.status is ConfirmationStatus.NOT_DONE and len(rig.fake.sent) == 1

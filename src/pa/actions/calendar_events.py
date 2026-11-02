@@ -22,7 +22,7 @@ from typing import Protocol
 
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.core.canonical import payload_hash
-from pa.core.clock import OWNER_TIMEZONE, ensure_utc, to_owner_local
+from pa.core.clock import ensure_utc, to_owner_local
 from pa.core.ids import OwnerId
 from pa.core.models import ActionPayload, CapabilityId, EvidenceRef
 from pa.core.results import ErrorCategory, PaError
@@ -204,16 +204,17 @@ MAX_ETAG_CHARS = 128
 
 
 def format_event_time(value: datetime) -> str:
-    """`2026-11-07 15:00 (Europe/Brussels)`: ISO date, 24-hour time and the zone name, the same in
-    every language. On the one hour that happens twice when the clocks go back, the zone
-    abbreviation is added (`02:30 CEST`), because the wall time alone names two instants."""
+    """`2026-11-07 15:00`: ISO date and 24-hour time in the owner's zone, the same in every
+    language, so no zone name is written. On the one hour that happens twice when the clocks go
+    back, the zone abbreviation is added (`02:30 CEST`), because the wall time alone names two
+    instants."""
     local = to_owner_local(value)
     first = local.replace(fold=0).utcoffset()
     second = local.replace(fold=1).utcoffset()
     clock = local.strftime("%Y-%m-%d %H:%M")
     if first != second:
         clock += f" {local.strftime('%Z')}"
-    return f"{clock} ({OWNER_TIMEZONE})"
+    return clock
 
 
 def calendar_delete_payload(
@@ -285,7 +286,7 @@ def parse_delete(payload: ActionPayload) -> DeleteRequest:
 
 
 def render_delete_preview(payload: ActionPayload) -> str:
-    """What the owner is asked to confirm: `Delete: <title> · 2026-11-07 15:00 (Europe/Brussels)`.
+    """What the owner is asked to confirm: `Delete: <title> · 2026-11-07 15:00`.
     Re-checks the payload, so one the adapter would refuse is refused before it is shown."""
     request = parse_delete(payload)
     return f"Delete: {request.title} · {format_event_time(request.start)}"
@@ -293,7 +294,7 @@ def render_delete_preview(payload: ActionPayload) -> str:
 
 def render_delete_receipt(payload: ActionPayload) -> str:
     """The code-written line that ends the reply once the delete is verified:
-    `Deleted: <title> · 2026-11-07 15:00 (Europe/Brussels)`."""
+    `Deleted: <title> · 2026-11-07 15:00`."""
     request = parse_delete(payload)
     return f"Deleted: {request.title} · {format_event_time(request.start)}"
 

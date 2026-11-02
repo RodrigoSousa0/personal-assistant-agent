@@ -2,7 +2,8 @@
 
 English and Portuguese, keyed by the language the transport reports (Telegram's `language_code`,
 the OS locale in the terminal); any other language gets English. The result lines under a reply
-(`Added: ...`, `Not done: ...`) are never translated. This module is light on purpose: the
+(`Added: ...`, `Not done: ...`) take their words from the same two-language catalogue
+(`pa.channel.owner_text.LABELS`, D11.8). This module is light on purpose: the
 Telegram loop answers a too-long, a stale or a rate-limited question with it without loading the
 model libraries.
 """
@@ -10,7 +11,7 @@ model libraries.
 from __future__ import annotations
 
 # What code says when the model could not. English and Portuguese, keyed by the transport's
-# language; any other language gets English (AD-30 11.7). The result lines are never translated.
+# language; any other language gets English (AD-30 11.7).
 FALLBACK: dict[str, dict[str, str]] = {
     "en": {
         "unreliable": "I could not finish that. Please try again.",
