@@ -19,6 +19,12 @@ returns an `OwnerQuestion`, or a `HelpRequest` for a greeting or an empty messag
 `/forget chat` (with `confirm`) have their own result type, like `/accept`. The router decides
 only what the message is; storing a question and answering it are the loop's and the supervisor's.
 
+A swipe-reply that quotes a message John AI itself sent (D4.17a) is the owner talking about that
+notice: it is an `OwnerQuestion` (or the fixed help for a greeting), never a command, and a slash
+line inside it is refused as before. A quote of anything else, a quote of an unknown kind, and
+every forwarded, edited or deleted message stay refused. The quote is kept by the loop
+(`pa.channel.reply_context`), not decided here.
+
 The router also recognises the assistant's own sent messages by their stored provider IDs
 (`AssistantEcho`), because the transport's `from_me` flag cannot tell them from the owner's own
 typing (plan 24.7). The replay store can be durable (`DurableSeenMessages`) so a restart does not
@@ -35,6 +41,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from pa.agents.ask_text import is_greeting
+from pa.channel.reply_context import quoted_provider_id
 from pa.connectors.base import InboundMessage
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId, OwnerId
@@ -446,7 +453,15 @@ class OwnerRouter:
         ):
             return SourceContent(message)
 
-        if message.forwarded or message.quoted_message_id is not None:
+        # A swipe-reply to one of John AI's own messages is the owner talking about it (D4.17a):
+        # it may be a question, never a command. A quote of anything else, a quote of unknown
+        # kind and every forwarded message stay refused.
+        quotes_own = (
+            not message.forwarded
+            and message.quoted_message_id is not None
+            and self._quotes_own_message(message)
+        )
+        if message.forwarded or (message.quoted_message_id is not None and not quotes_own):
             raise PaError(
                 ErrorCategory.PERMISSION_DENIED, "forwarded or quoted messages are not commands"
             )
@@ -457,6 +472,9 @@ class OwnerRouter:
         key = f"{message.connection_id}\x1f{message.chat_id}\x1f{message.provider_message_id}"
         if not self._seen.add_if_new(key):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "this message was already handled")
+
+        if quotes_own:
+            return self._quoted_reply(message)
 
         for kind, pattern in _GRAMMAR:
             match = pattern.fullmatch(message.text)
@@ -527,6 +545,9 @@ class OwnerRouter:
                 ErrorCategory.INVALID_INPUT,
                 "unknown or malformed command: it must match the command grammar exactly",
             )
+        return self._plain_words(message)
+
+    def _plain_words(self, message: InboundMessage) -> HelpRequest | OwnerQuestion:
         if _is_bare_confirmation(message.text):
             raise PaError(
                 ErrorCategory.AMBIGUOUS,
@@ -537,3 +558,25 @@ class OwnerRouter:
             # "hello" is the first thing a new user types: the fixed help text, no model.
             return HelpRequest(message)
         return OwnerQuestion(message)
+
+    def _quotes_own_message(self, message: InboundMessage) -> bool:
+        """Does the reply quote a message John AI itself sent (by its stored provider ID)? The
+        transport's bare message number and the `chat:message` form `sent_messages` stores are
+        both tried. An unrecognised quote ("unknown": a reply of some other kind) is not one."""
+        quoted = message.quoted_message_id
+        if self._sent is None or quoted is None or quoted == "unknown":
+            return False
+        candidates = {quoted, quoted_provider_id(message.chat_id, quoted)}
+        return any(
+            self._sent.find(message.connection_id, message.chat_id, candidate) is not None
+            for candidate in candidates
+        )
+
+    def _quoted_reply(self, message: InboundMessage) -> HelpRequest | OwnerQuestion:
+        """The owner's words in reply to John AI's own notice: a question (the quote is kept with
+        it by the loop), never a command, so a slash line in a reply is refused as before."""
+        if message.text.startswith("/") or _is_malformed_command(message.text):
+            raise PaError(
+                ErrorCategory.PERMISSION_DENIED, "forwarded or quoted messages are not commands"
+            )
+        return self._plain_words(message)

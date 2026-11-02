@@ -10,11 +10,13 @@ from typing import Any
 
 from anyio import fail_after
 from pydantic_ai import ModelSettings
-from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, ToolCallPart
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models.wrapper import WrapperModel
 
+from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.request_guard import observe_requests
+from pa.agents.tokens import estimate_request
 from pa.core.clock import Clock
 from pa.core.models import EpisodeBudget, RequestAccounting, TrustedContext
 from pa.core.results import ErrorCategory, PaError
@@ -135,3 +137,94 @@ class ChargedRoleModel(WrapperModel):
                 return await self.wrapped.request(messages, settings, parameters)
         finally:
             self.active.checkpoint()
+
+
+# --- the chat agent's model (AD-30, D4.17b) ------------------------------------------------------
+
+CHAT_CALL_TIMEOUT_S = 60.0
+
+
+class ChatBudget:
+    """The episode of one chat turn, kept in memory and charged by `ChargedChatModel`.
+
+    A chat turn has no specialist run, context version or stored episode row: the shared
+    `EpisodeBudget` (8 calls, 120 s active time) lives here for the turn, and the owner of the turn
+    reads it back when the run ends. `estimates` records the token count of every request that was
+    counted, so a test and the health lines can show that each one was counted before it was sent.
+    """
+
+    def __init__(self, episode: EpisodeBudget) -> None:
+        self.episode = episode
+        self.estimates: list[int] = []
+        self.sent = 0  # requests that reached the wrapped model
+
+
+class ChargedChatModel(WrapperModel):
+    """Counts and charges every request of the chat agent before it reaches the model.
+
+    `ChargedRoleModel` is pinned for the specialist: it fences on a specialist run, forces
+    `tool_choice` and closes tool use. The chat agent has neither a run nor a phase, so this
+    separate wrapper shares the accounting idea and sets no `tool_choice` of its own (the model
+    chooses to call a tool or to answer). Per request it:
+
+    1. counts the whole request (messages, instructions and tool schemas, after the wrapped model
+       has customised the parameters) with the S0a meter and refuses above the chat profile's input
+       limit (`budget_exhausted`), so an oversized request never reaches the transport. The
+       wire-level `request_hook` stays the authoritative last check;
+    2. charges one call to the turn's episode before it runs, failed calls included;
+    3. turns parallel tool calls off and bounds the call by the remaining active time;
+    4. refuses a reply that was cut off by the output limit while it carried a tool call, because
+       truncated arguments must never be executed (Hermes, `agent/turn_tool_validation.py`).
+    """
+
+    def __init__(
+        self,
+        model: Model,
+        clock: Clock,
+        budget: ChatBudget,
+        *,
+        input_limit: int = CHAT_BUDGET.input_limit,
+    ) -> None:
+        super().__init__(model)
+        self._clock = clock
+        self.budget = budget
+        self._input_limit = input_limit
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        parts = model_request_parameters.instruction_parts or []
+        instructions = "\n\n".join(part.content for part in parts) or None
+        tools = [*model_request_parameters.function_tools, *model_request_parameters.output_tools]
+        estimate = estimate_request(messages, tools, instructions=instructions)
+        self.budget.estimates.append(estimate)
+        if estimate > self._input_limit:
+            raise PaError(
+                ErrorCategory.BUDGET_EXHAUSTED,
+                f"the request is about {estimate} tokens, above {self._input_limit}",
+            )
+        episode = self.budget.episode
+        episode.check_call()
+        self.budget.episode = episode.charged(active_ms=0)  # counted before it runs
+        settings: ModelSettings = {**(model_settings or {}), "parallel_tool_calls": False}
+        started = self._clock.monotonic()
+        self.budget.sent += 1
+        try:
+            with fail_after(min(CHAT_CALL_TIMEOUT_S, max(1.0, episode.remaining_ms / 1000))):
+                response = await self.wrapped.request(messages, settings, model_request_parameters)
+        finally:
+            spent = max(0, math.ceil((self._clock.monotonic() - started) * 1000))
+            current = self.budget.episode
+            self.budget.episode = current.model_copy(
+                update={"active_ms_used": current.active_ms_used + spent}
+            )
+        if response.finish_reason == "length" and any(
+            isinstance(part, ToolCallPart) for part in response.parts
+        ):
+            raise PaError(
+                ErrorCategory.BUDGET_EXHAUSTED, "a tool call was cut off, so it is not run"
+            )
+        return response

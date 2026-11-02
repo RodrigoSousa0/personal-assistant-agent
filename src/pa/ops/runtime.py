@@ -65,6 +65,7 @@ from pydantic_ai.models import Model
 
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
+from pa.actions.proposals import ActionService
 from pa.agents.ask import (
     AskOutcome,
     AskService,
@@ -73,6 +74,9 @@ from pa.agents.ask import (
     owner_statements,
 )
 from pa.agents.ask_text import detect_language, fixed, looks_like_question
+from pa.agents.chat import ChatAgent, fallback
+from pa.agents.chat_state import ConfirmationRequest
+from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.chat_tools import ChatTools
 from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_owner_answer
@@ -113,7 +117,7 @@ from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange, Turn
 from pa.memory.dense import EmbedReport
 from pa.memory.memory_index import MemoryIndex
 from pa.memory.owner_profile import OwnerProfile
-from pa.ops.ask_compose import answer_question, recent_exchanges
+from pa.ops.ask_compose import ChatParts, answer_chat, answer_question, recent_exchanges
 from pa.ops.backup import create_backup, instance_lock, list_backups
 from pa.ops.config import Settings
 from pa.ops.deletion_manifest import (
@@ -319,6 +323,10 @@ class AskDeps:
     minimal_replies: bool = False
     stale_after: timedelta = ASK_STALE_AFTER
     chat: ChatWiring | None = None
+    # The chat agent (AD-30, D4.17b). When present every owner turn takes the one chat-agent path;
+    # without it (a test, or a build without the agent) the questions of D4.11 are answered as
+    # before. D4.17c removes the old path.
+    chat_agent: ChatParts | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,6 +665,12 @@ class _Composed:
     send_text: str | None = None
     # The notice template of `send_text` when it is an approval request (D4.15); None: an answer.
     template: str | None = None
+    # Confirmations the owner is asked for with a tap (AD-30 5.2). The transport shows them;
+    # nothing here does until D4.17a's button sender is merged.
+    confirmations: tuple[ConfirmationRequest, ...] = ()
+    # A message for the owner alone (a one-use code), sent after the reply with `private_template`.
+    private_text: str | None = None
+    private_template: str | None = None
 
 
 class Supervisor:
@@ -712,6 +726,10 @@ class Supervisor:
         self._web: WebServices | None = None
         self._nl: NlActions | None = None
         self._chat: ChatTools | None = None
+        self._chat_agent: ChatAgent | None = None
+        # The transport language of a stored question (Telegram `from.language_code`), for the
+        # fixed texts code writes itself. D4.17a keeps the real map; English until it does.
+        self.language_for: Callable[[Turn], str | None] = lambda turn: None
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
@@ -1608,13 +1626,16 @@ class Supervisor:
         typing = channel if isinstance(channel, TypingPort) else None
         composed: _Composed | None = None
         failure: Exception | None = None
+        # The episode belongs to the answer, not to the compose step, so a failure can say how
+        # many model calls it already spent (a question is retried only after zero).
+        budget = ChatBudget(EpisodeBudget(episode_id=EpisodeId(new_id("episode"))))
         # The typing bubble runs while the question waits for the lock and while the model
         # works; the loop sent the first one when it accepted the question.
         async with anyio.create_task_group() as tg:
             if typing is not None:
                 tg.start_soon(self._keep_typing, typing)
             try:
-                composed = await self._compose(deps, turn)
+                composed = await self._compose(deps, turn, budget)
             except Exception as exc:  # a bug or a store fault; handled below, outside the group
                 failure = exc
             finally:
@@ -1622,12 +1643,17 @@ class Supervisor:
         if composed is None:
             attempts = self._ask_attempts.get(turn.seq, 0) + 1
             self._ask_attempts[turn.seq] = attempts
-            if attempts < ASK_MAX_ATTEMPTS and failure is not None:
+            spent = budget.episode.calls_used
+            if attempts < ASK_MAX_ATTEMPTS and failure is not None and spent == 0:
                 raise failure  # the loop's backoff retries the same question once
-            language = detect_language(turn.text)
-            composed = _Composed(
-                fixed("unreliable", language), (), {"outcome": AskOutcome.UNRELIABLE.value}
+            # After a model call the question is never asked again: the model has run (and a tool
+            # may have changed something), so the owner gets the fixed line instead.
+            fixed_text = (
+                fallback("unreliable", self.language_for(turn))
+                if deps.chat_agent is not None
+                else fixed("unreliable", detect_language(turn.text))
             )
+            composed = _Composed(fixed_text, (), {"outcome": AskOutcome.UNRELIABLE.value})
         final = composed
         # Record first, then send: a crash between the two loses one answer (the owner asks
         # again) but can never ask the model the same question a second time.
@@ -1648,6 +1674,23 @@ class Supervisor:
         await self._deliver(
             channel, turn.provider_message_id or "", final.send_text or final.text, final.template
         )
+        if final.private_text:
+            # Its own message with its own key: the code is never in the reply, the log or the
+            # model's context, and minimal mode does not hold it back.
+            await self._deliver(
+                channel,
+                f"{turn.provider_message_id or ''}:private",
+                final.private_text,
+                final.private_template,
+            )
+        await self._show_confirmations(final.confirmations)
+
+    async def _show_confirmations(self, confirmations: tuple[ConfirmationRequest, ...]) -> None:
+        """Put the Yes/No buttons of a confirmation in front of the owner. The button transport is
+        D4.17a's (`pa.channel.telegram`); until it is merged the reply still carries the
+        `Needs confirmation` line, and this only records, content-free, that taps are pending."""
+        if confirmations:
+            _LOG.info("confirmations pending=%d (no button transport wired)", len(confirmations))
 
     async def _deliver(
         self,
@@ -1705,14 +1748,16 @@ class Supervisor:
             await self._sleep(TYPING_PERIOD_S)
             await self._parts.blocking(typing.send_typing)
 
-    async def _compose(self, deps: AskDeps, turn: Turn) -> _Composed:
+    async def _compose(self, deps: AskDeps, turn: Turn, budget: ChatBudget) -> _Composed:
         """The text to send for one question, and what it was built from. The model runs here,
         under the lock; every database read and write is its own short call in a worker, so no
         transaction is open across the model."""
+        if deps.chat_agent is not None:
+            return await self._chat_turn(deps, turn, budget)
         blocking = self._parts.blocking
         ctx = self._ask_ctx
         language = detect_language(turn.text)
-        episode = EpisodeBudget(episode_id=EpisodeId(new_id("episode")))
+        episode = budget.episode
         async with self.model_lock:
             # A request to do something ("remind me to ...", "accept that task", "move my 3pm") is
             # classified first (D4.12); a question, or no usable classification, goes on to ask.
@@ -1751,6 +1796,53 @@ class Supervisor:
                 blocking=blocking,
             )
         return _Composed(answered.text, answered.cited, answered.plan)
+
+    async def _chat_turn(self, deps: AskDeps, turn: Turn, budget: ChatBudget) -> _Composed:
+        """One owner turn through the chat agent (AD-30): the same path the `john` session takes.
+        The question is already stored, so the turn has its ID before the first tool call."""
+        parts = _need(deps.chat_agent)
+        agent = self._chat_agent_for(deps, parts)
+        async with self.model_lock:
+            result = await answer_chat(
+                agent,
+                self._ask_ctx,
+                turn,
+                budget=budget,
+                language=self.language_for(turn),
+                minimal=deps.minimal_replies,
+            )
+        return _Composed(
+            result.text,
+            result.cited,
+            result.plan,
+            result.send_text,
+            None,
+            result.confirmations,
+            result.private_text,
+            result.template,
+        )
+
+    def _chat_agent_for(self, deps: AskDeps, parts: ChatParts) -> ChatAgent:
+        """The chat agent for the paired control chat, built once from the channel's trusted
+        configuration (never from a message)."""
+        channel = _need(self._channel)
+        if self._chat_agent is None:
+            from pa.ops.onboarding import find_owner_entity  # local: onboarding imports this module
+
+            adapter = channel.adapter
+            entity = find_owner_entity(self.store, self._ask_ctx)
+            self._chat_agent = parts.agent(
+                deps.model,
+                self._clock,
+                self.store,
+                owner_id=self._ask_ctx.owner_id,
+                control_connection_id=ConnectionId(adapter.connection_id),
+                control_chat_id=adapter.chat_id,
+                owner_entity=entity if entity is not None else EntityId("no_owner_entity_yet"),
+                blocking=self._parts.blocking,
+                sites=self._sites,
+            )
+        return self._chat_agent
 
     async def _plain_action(
         self, deps: AskDeps, turn: Turn, episode: EpisodeBudget
@@ -1997,6 +2089,11 @@ class Supervisor:
                         ctx, store, self._parts.effect_adapters, self._clock, self._settled_effects
                     )
                 )
+        # A confirmation notice holds a preview of a pending change and its clear token: once
+        # its confirmation ended (or it expired) nothing needs them (D4.17a).
+        await self._parts.blocking(
+            lambda: ActionService(store).redact_ended_confirmation_notices(ctx, self._clock.now())
+        )
         await self._note_calendar_health()
         if report.skipped_recovery:
             self.health.note("notices", "paused: the instance is in recovery")

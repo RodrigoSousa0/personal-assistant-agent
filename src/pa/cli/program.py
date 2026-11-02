@@ -599,6 +599,9 @@ def _ask_builder(
             actions=actions,
             chat=chat,
             closer=closer,
+            store=store,
+            owner_entity=find_owner_entity(store, ctx) or EntityId("no_owner_entity_yet"),
+            sites=sites,
         )
 
     return build

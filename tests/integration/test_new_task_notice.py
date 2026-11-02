@@ -2,7 +2,8 @@
 
 Through the real gateway (propose, dispatch, receipt) on the D6 synthetic world and on the real
 supervisor's outbox pass. The notice carries the kind, the due day when it is resolved and the
-short ID, and nothing the source said. Synthetic data only.
+short ID, and (D4.17a) the cleaned task title on a second line, but none of the source's other
+words. Synthetic data only.
 """
 
 from __future__ import annotations
@@ -114,7 +115,7 @@ def invite(w: World) -> str:
 # --- what the notice says ---------------------------------------------------------------------
 
 
-def test_a_new_obligation_is_announced_once_with_its_kind_and_id_and_none_of_the_source(
+def test_a_new_obligation_is_announced_once_with_its_kind_id_and_title_and_none_of_the_source(
     w: World,
 ) -> None:
     report = send(w)
@@ -123,9 +124,9 @@ def test_a_new_obligation_is_announced_once_with_its_kind_and_id_and_none_of_the
     (text,) = sent(w)
     assert text == (
         f"New task (travel), due date unclear. ID {w.obligation_id}. "
-        f"/why {w.obligation_id} shows the evidence."
+        f"/why {w.obligation_id} shows the evidence.\nTask: {TITLE}"
     )
-    assert TITLE not in text and "Natal" not in text  # no title and no source wording
+    assert "Natal" not in text  # the title is shown, the source's due wording is not
     (action,) = rows(w.store, "SELECT state, capability, obligation_id FROM actions")
     assert (action["state"], action["capability"]) == ("confirmed", "notify_owner")
     assert action["obligation_id"] == w.obligation_id
@@ -179,9 +180,8 @@ def test_an_invited_obligation_names_both_commands(w: World) -> None:
     assert text == (
         f"New task invitation (meeting), due 2026-10-30. ID {invited_id}. "
         f"/why {invited_id} shows the evidence; /accept {invited_id} keeps it, "
-        f"/dismiss {invited_id} drops it."
+        f"/dismiss {invited_id} drops it.\nTask: {INVITED_TITLE}"
     )
-    assert INVITED_TITLE not in text
     assert not text.startswith("/")  # a notice can never be mistaken for a command
 
 
@@ -317,7 +317,7 @@ async def test_the_supervisor_announces_a_new_obligation_once_across_ticks_and_r
     reminders = [r.text for r in channel.adapter.log if r.text.startswith("Possible task")]
     assert len(notices) == 1 and notices[0].startswith("New task (travel), due date unclear. ID ")
     assert len(reminders) == 1  # the 08:00 digest reminder is a different message
-    assert TITLE not in notices[0]
+    assert notices[0].endswith(f"\nTask: {TITLE}")
     assert world.obligation_id in notices[0]
 
 
@@ -424,7 +424,7 @@ def test_a_flood_of_invitations_gives_at_most_the_cap_plus_one_line_and_loses_no
     assert len(notices) + counted == 51
     # Content-free: a number and a command, nothing a source said.
     assert lines[0] == f"+{counted} more new tasks, see /tasks"
-    assert not any("Synthetic" in text or INVITED_TITLE in text for text in sent(w))
+    assert not any("Synthetic" in line or INVITED_TITLE in line for line in lines)
 
 
 def test_the_folded_obligations_get_no_notice_of_their_own_later(w: World) -> None:

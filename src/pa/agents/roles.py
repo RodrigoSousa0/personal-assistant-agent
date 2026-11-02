@@ -28,6 +28,7 @@ class RoleName(StrEnum):
     ASK_PROFILE = "ask_profile"
     INTENT = "intent"
     TOOL_SLOTS = "tool_slots"
+    CHAT = "chat"
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +137,19 @@ TOOL_SLOTS = RoleCard(
     tool_calls_limit=0,
 )
 
+CHAT = RoleCard(
+    role=RoleName.CHAT,
+    purpose="The owner's chat agent: free text out, native tool calls, thinking off (AD-30). Its "
+    "guidance is the shipped template `john.agent.md`.",
+    # The template's content hash is its version; tests/unit/test_chat_template.py pins this
+    # string against the file, so editing the template forces an edit here.
+    prompt_version="john-agent-ad690c14c78b",
+    thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
+    max_output_tokens=512,  # a reply plus one tool call; the budget keeps 1,024 in reserve
+    request_limit=8,  # the episode's eight calls: tool rounds, re-asks and the final text
+    tool_calls_limit=6,
+)
+
 ROLE_CARDS: dict[RoleName, RoleCard] = {
     card.role: card
     for card in (
@@ -148,5 +162,6 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         ASK_PROFILE,
         INTENT,
         TOOL_SLOTS,
+        CHAT,
     )
 }
