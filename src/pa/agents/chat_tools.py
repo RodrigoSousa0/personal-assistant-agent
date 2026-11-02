@@ -107,6 +107,7 @@ from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.temporal_resolve import ResolvedPrecision, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
+from pa.ops.setup_steps import command_for_source
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
 from pa.web.urls import addresses_in
@@ -117,6 +118,7 @@ MAX_READ_DAYS = 31
 MAX_RESULT_TOKENS = 600  # a tool result is clipped to whole lines within this
 MAX_LIST_TASKS = 20
 MAX_MEMORY_WRITES = 3
+ALREADY_SAVED = "Already saved"
 MAX_SEARCH_ITEMS = 6
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
 EARLIEST_YEAR = 2000
@@ -319,11 +321,13 @@ async def guarded(
     state = ctx.deps.state
     state.tool_calls += 1
     if tool in state.blocked:
+        state.trace(tool, "blocked")
         return "error: blocked - not again this turn; tell the owner what happened and ask"
     try:
-        return await body()
+        result = await body()
     except PaError as exc:
         category = exc.category.value
+        state.trace(tool, category)
         state.note_error(tool, category, args_hash(args))
         if exc.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH and tool.startswith("calendar_"):
             # The calendar may or may not have taken it. Nothing more is sent to it this turn, not
@@ -336,6 +340,8 @@ async def guarded(
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
             state.add_effect(f"Not done: {category}")
         return f"error: {category} - {exc.failure.message}"
+    state.trace(tool, None)
+    return result
 
 
 CALENDAR_TOOLS = frozenset({"calendar_read", "calendar_create", "calendar_move", "calendar_delete"})
@@ -486,7 +492,7 @@ def calendar_connection(deps: ToolDeps) -> ConnectionId:
     if len(active) != 1:
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
-            "no single calendar is connected; the owner runs `john onboard --flow advanced`",
+            f"no single calendar is connected; the owner runs `{command_for_source('calendar')}`",
         )
     return active[0].connection_id
 
@@ -512,7 +518,7 @@ def calendar_status_text(deps: ToolDeps) -> str | None:
         return "calendar: paused; call source_set (calendar, resume), or the owner sends /resume"
     if report.state is SourceState.NOT_SYNCED:
         return "calendar: connected, but the first sync has not run yet; ask again in a few minutes"
-    return "calendar: not connected; the owner runs `john onboard --flow advanced`"
+    return f"calendar: not connected; the owner runs `{command_for_source('calendar')}`"
 
 
 async def calendar_read(ctx: RunContext[ToolDeps], day: str, days: int = 7) -> str:
@@ -1122,7 +1128,8 @@ async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None
     ref = f"note:{change.note.note_id}"
     alias = state.alias_for(ref, untrusted(change.note.text, 80))
     state.supply(ref)
-    state.add_effect(f"{verb}: {change.note.text}")
+    # A call that changed nothing is not "Saved" (E6): the owner is told it was already there.
+    state.add_effect(f"{ALREADY_SAVED if change.unchanged else verb}: {change.note.text}")
     return f"ok: {alias} {'already saved' if change.unchanged else 'saved'}"
 
 
@@ -1142,8 +1149,8 @@ async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
     for gone in change.evicted:
         state.add_effect(f"Forgot: {gone.text}")
         state.unsupply(f"note:{gone.note_id}")
-    state.add_effect(f"Saved: {change.note.text}")
-    return "ok: updated"
+    state.add_effect(f"{ALREADY_SAVED if change.unchanged else 'Saved'}: {change.note.text}")
+    return "ok: already saved" if change.unchanged else "ok: updated"
 
 
 async def _forget_note(deps: ToolDeps, note: str) -> str:

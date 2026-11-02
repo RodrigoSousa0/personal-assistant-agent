@@ -810,6 +810,41 @@ tests = [
 ]
 gap = "D4.17c (removal of the phrase routing, offline; the real model has not run on any of it): deleted the old question planner and ask role (agents/ask.py), the intent and tool-slot roles and their word lists (intent.py, tool_slots.py, chat_slots.py), plain_action, nl_actions, the routing half of channel/chat_tools.py, the D4.15 consent-skills subsystem (skills/chat.py, skills/builtin, /skills enable|disable, the onboarding skills step), RuntimeSeams.legacy_ask, the ASK, ASK_PROFILE, INTENT and TOOL_SLOTS role cards, detect_language, small_talk, approval_hint, the cue words, owner_router._BARE_CONFIRMATIONS and resolve_past_days. Kept because other modules use them: the evidence types (now agents/evidence.py), the fencing and quoting helpers of agents/ask_text.py (rewritten without a regex), the retrieval provider (ask_memory.py), the reference reader, the OwnerProfile store (for /forget chat erasure; it has no writer left), slash-command parsing and the router's grammar. New: channel/fallback_text.py (the fixed replies, en and pt, language-neutral keys), channel/conversation_text.py (/new and /forget texts), skills/listing.py (read-only /skills). The Telegram inbound step stores every plain message; its only fixed text is for a structural refusal (too long, stale, over the cap). Policy (item 10): tests/policy/test_chat_boundaries.py now bans re, fnmatch, difflib and phrase lists across the whole chat and inbound question path (32 modules), with one allowlist, the slash-command grammar of owner_router and bare_commands, whose every pattern must start with a slash; chat_flights, ask_reference, ask_text and inbound were rewritten without a regex; the old modules and names must not exist anywhere under src/pa; the evaluation package still imports no chat module and its transitive baseline is now empty. Developer commands: john probe tokens|tools|runtime|context|thinking and john eval ... are a Developer section of john help (john eval starts python -m pa.evaluation in its own process, because the runtime must never import the evaluation package; pa stays a hidden alias and python -m pa.evaluation keeps working), the docs (README, setup, operations, probes) name john, and the john-only guard test reads them. Migrated tests (deleted or rewritten, none skipped): see the slice report. Not done: the real model on the chat suite (tests/local/test_chat_local.py replaces test_ask_local.py and test_intent_local.py; the laptop run is the integration owner's), docs/evaluation/authoring-kit.md and sim/development/README.md still show python -m pa.evaluation (custodian documents, the module entry still works), the stopword list of the retrieval lexical lane (memory/stopwords.py) and the unaltered renderer parsers in cli/voice.py are outside the chat path."
 
+[tasks."D4.17f"]
+status = "partial"
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+code = [
+    "src/pa/agents/owner_facts.py",
+    "src/pa/agents/templates/owner-facts.agent.md",
+    "src/pa/agents/templates/john.agent.md",
+    "src/pa/agents/agent_template.py",
+    "src/pa/agents/roles.py",
+    "src/pa/agents/chat.py",
+    "src/pa/agents/chat_context.py",
+    "src/pa/agents/chat_state.py",
+    "src/pa/agents/chat_tools.py",
+    "src/pa/agents/ask_sources.py",
+    "src/pa/memory/conversation.py",
+    "src/pa/ops/setup_steps.py",
+    "src/pa/ops/runtime.py",
+    "src/pa/ops/doctor.py",
+    "src/pa/cli/views.py",
+    "src/pa/cli/voice.py",
+    "src/pa/app.py",
+]
+tests = [
+    "tests/integration/test_owner_facts.py",
+    "tests/integration/test_owner_facts_runtime.py",
+    "tests/integration/test_chat_quality.py",
+    "tests/unit/test_setup_steps.py",
+    "tests/unit/test_owner_facts_template.py",
+    "tests/unit/test_chat_budgets.py",
+    "tests/unit/test_chat_template.py",
+    "tests/policy/test_chat_boundaries.py",
+    "tests/local/test_chat_local.py",
+]
+gap = "D4.17f (chat quality fixes from the first real conversation, offline against the real store and a scripted model; nothing ran on the real model): owner facts are read from the owner's own answered chat message by a tool-free typed pass (owner-facts.agent.md) in idle time under the model lock and saved as model_from_message notes citing the message, once per message, with a per-day cap; a memory call that changed nothing says Already saved; the pack names the chat (Telegram or terminal), the transport language and the saved language; setup commands come from one table (ops/setup_steps.py) shared by john status, john doctor and the pack and checked against the CLI parser; plan_json carries content-free diagnostics; the template budget is 600 tokens (AD-30 11.11). Not covered: the four local-model cases in tests/local/test_chat_local.py have not run (laptop only); the pass runs only while john run is up, so a terminal-only session is read at the next run (messages up to a day old); the extraction is not checked against the message text, only typed. Security review: the pass never rewrites an owner_stated line (counted skipped), the mark carries an eviction count, and an unknown provider name is quoted in the pack."
+
 [tasks."D5.8"]
 decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
 status = "not_started"

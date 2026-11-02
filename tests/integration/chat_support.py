@@ -31,9 +31,10 @@ from pa.agents.chat_context import ChatContextReader
 from pa.agents.chat_tools import ChatEnv
 from pa.agents.shipped_skills import shipped_skills
 from pa.core.clock import VirtualClock
-from pa.core.ids import EntityId, EpisodeId, EventId, new_id
+from pa.core.ids import EpisodeId, EventId, new_id
 from pa.core.models import EpisodeBudget, TrustedChannel, TrustedContext
 from pa.memory.conversation import ConversationLog
+from pa.memory.identity import IdentityService
 from pa.memory.notes import OwnerNotes
 from pa.memory.retrieval import EvidenceRetriever
 from pa.skills.registry import SkillRegistry
@@ -231,13 +232,17 @@ def rig_over(world: World, *, edits: bool = True) -> ChatRig:
         retriever=retriever,
         shipped_skills=shipped_skills(),  # as `pa.app` wires it
     )
+    # A real entity: a flight task writes its destination slot for the owner (D6.8).
+    owner_entity = (
+        IdentityService(store, clock).create_entity(owner_ctx(), "Synthetic Owner").entity_id
+    )
     env = ChatEnv(
         store=store,
         clock=clock,
         owner_id=OWNER,
         control_connection_id=CONTROL_CONN,
         control_chat_id=CONTROL_CHAT,
-        owner_entity=EntityId("ent_owner"),
+        owner_entity=owner_entity,
         notes=notes,
         skills=skills,
         sources=sources,

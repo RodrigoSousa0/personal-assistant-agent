@@ -22,6 +22,7 @@ from pa.core.results import ErrorCategory, PaError
 TEMPLATE_PACKAGE = "pa.agents"
 TEMPLATE_DIR = "templates"
 _REQUIRED_KEYS = ("name", "version", "role", "tools")
+NO_TOOLS = "none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +71,9 @@ def parse_template(text: str) -> tuple[dict[str, str], str]:
 
 def parse(text: str) -> AgentTemplate:
     keys, body = parse_template(text)
-    tools = tuple(part.strip() for part in keys["tools"].split(",") if part.strip())
+    # `tools: none` is a tool-free role (the owner-facts pass): no tool names, not a tool "none".
+    names = () if keys["tools"].strip() == NO_TOOLS else keys["tools"].split(",")
+    tools = tuple(part.strip() for part in names if part.strip())
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return AgentTemplate(keys["name"], keys["version"], keys["role"], tools, body, digest)
 
@@ -92,11 +95,22 @@ def john_template() -> AgentTemplate:
     return load_template(JOHN_TEMPLATE_FILE)
 
 
+OWNER_FACTS_TEMPLATE_FILE = "owner-facts.agent.md"
+
+
+def owner_facts_template() -> AgentTemplate:
+    """The tool-free sibling that reads one owner message for durable facts (D4.17f)."""
+    return load_template(OWNER_FACTS_TEMPLATE_FILE)
+
+
 __all__ = [
     "JOHN_TEMPLATE_FILE",
+    "NO_TOOLS",
+    "OWNER_FACTS_TEMPLATE_FILE",
     "AgentTemplate",
     "john_template",
     "load_template",
+    "owner_facts_template",
     "parse",
     "parse_template",
 ]

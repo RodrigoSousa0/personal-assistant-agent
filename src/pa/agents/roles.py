@@ -25,6 +25,7 @@ class RoleName(StrEnum):
     SKILL_AUTHOR = "skill_author"
     LABELLER = "labeller"
     CHAT = "chat"
+    OWNER_FACTS = "owner_facts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,11 +102,22 @@ CHAT = RoleCard(
     "guidance is the shipped template `john.agent.md`.",
     # The template's content hash is its version; tests/unit/test_chat_template.py pins this
     # string against the file, so editing the template forces an edit here.
-    prompt_version="john-agent-dec1d76752de",
+    prompt_version="john-agent-8ff92c70b117",
     thinking=False,  # thinking on spent the output budget before any answer (docs/probes)
     max_output_tokens=512,  # a reply plus one tool call; the budget keeps 1,024 in reserve
     request_limit=8,  # the episode's eight calls: tool rounds, re-asks and the final text
     tool_calls_limit=6,
+)
+OWNER_FACTS = RoleCard(
+    role=RoleName.OWNER_FACTS,
+    purpose="Tool-free, typed reading of one owner chat message for durable facts, run in the "
+    "background after the reply (D4.17f). Its guidance is `owner-facts.agent.md`.",
+    # Pinned against the template's content hash by tests/unit/test_owner_facts_template.py.
+    prompt_version="owner-facts-agent-4bc974e69ef8",
+    thinking=False,  # a typed list of at most six short items; thinking only spends the budget
+    max_output_tokens=384,
+    request_limit=1,  # one call; a bad answer is never repaired or asked again
+    tool_calls_limit=0,
 )
 
 ROLE_CARDS: dict[RoleName, RoleCard] = {
@@ -117,5 +129,6 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         SKILL_AUTHOR,
         LABELLER,
         CHAT,
+        OWNER_FACTS,
     )
 }

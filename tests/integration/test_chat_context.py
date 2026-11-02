@@ -64,8 +64,8 @@ def test_every_source_has_a_state_a_coverage_and_the_command_to_fix_it(rig: Chat
     rig.event("evt_a", "Planning", "2026-10-27T09:30:00+01:00", "2026-10-27T10:00:00+01:00")
     text, _ = build(rig)
     assert "- calendar: ready, 1 stored" in text
-    assert "- email: not connected (owner runs `john onboard --flow advanced`)" in text
-    assert "- whatsapp: not connected (owner runs `john whatsapp pair`)" in text
+    assert "- email: not connected. Connect it with `john onboard google`" in text
+    assert "- whatsapp: not connected. Connect it with `john whatsapp pair`" in text
 
 
 def test_a_paused_calendar_says_how_to_resume_it(rig: ChatRig) -> None:

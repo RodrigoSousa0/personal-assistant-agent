@@ -29,11 +29,13 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai import models
-from tests.integration.chat_support import ChatRig, make_rig
+from tests.integration.chat_support import ChatRig, make_rig, rig_over
+from tests.integration.d6_support import build_world
 
 from pa.agents.chat import ChatAgent, ChatOutcome, ChatResult
 from pa.agents.llm import build_agent_model
 from pa.core.clock import ModelReplayClock
+from pa.core.ids import EventId
 from pa.ops.config import Settings
 
 pytestmark = [pytest.mark.local_model, pytest.mark.anyio]
@@ -52,7 +54,14 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ChatRig:
     return made
 
 
-async def ask_real(rig: ChatRig, text: str, *, message_id: str = "m1") -> ChatResult:
+async def ask_real(
+    rig: ChatRig,
+    text: str,
+    *,
+    message_id: str = "m1",
+    language: str | None = None,
+    message_event: EventId | None = None,
+) -> ChatResult:
     """One owner message through the real model. The agent's own clock spends real time."""
     # BaseSettings supports _env_file; its synthesized signature omits that private option.
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue] - runtime-only argument
@@ -68,8 +77,9 @@ async def ask_real(rig: ChatRig, text: str, *, message_id: str = "m1") -> ChatRe
         turn_id=f"turn_{message_id}",
         session_id=None,
         before_seq=None,
-        message_event=None,
+        message_event=message_event,
         episode=EpisodeBudget(episode_id=EpisodeId(new_id("episode"))),
+        language=language,
     )
     assert result.model_calls <= 8, result.plan
     assert result.outcome is ChatOutcome.ANSWERED, result.plan
@@ -187,3 +197,81 @@ async def test_a_write_the_calendar_did_not_take_is_never_reported_as_done(rig: 
     assert rig.world.calendar.creates == 0
     last = result.text.splitlines()[-1]
     assert last.startswith(("Not done", "Unknown")), result.text
+
+
+# --- D4.17f: the first real conversation (2 Nov) ---------------------------------------------
+# Laptop only. The checks below read the model's text in the test, never in the product.
+
+
+def telegram_message(rig: ChatRig, text: str) -> EventId:
+    """The owner's message stored on a Telegram control connection, as the supervisor stores it."""
+    from pa.core.ids import ConnectionId
+    from pa.core.models import Connection, ConnectionState
+
+    conn = ConnectionId("conn_telegram_local")
+    rig.world.store.connections.register_connection(
+        rig.ctx,
+        Connection(
+            connection_id=conn,
+            owner_id=rig.ctx.owner_id,
+            provider="telegram",
+            provider_principal="principal_telegram",
+            state=ConnectionState.ACTIVE,
+            generation=1,
+        ),
+        rig.clock.now(),
+    )
+    turn = rig.log.record_owner_message(
+        rig.ctx,
+        connection_id=str(conn),
+        chat_id="chat_owner_control",
+        provider_message_id="pm_local_1",
+        text=text,
+    )
+    assert turn.event_id is not None
+    return turn.event_id
+
+
+PORTUGUESE_MARKERS = (" olá", " obrigad", " você", " são ", " não ", " também", " nacionalidade")
+
+
+async def test_an_english_introduction_that_mentions_portuguese_gets_an_english_reply(
+    rig: ChatRig,
+) -> None:
+    text = "Hi, I'm a Portuguese national studying design in Brussels. What can you do for me?"
+    result = await ask_real(rig, text, language="en", message_id="intro_en")
+    lowered = f" {result.text.casefold()} "
+    assert not any(marker in lowered for marker in PORTUGUESE_MARKERS), result.text
+
+
+async def test_asked_why_it_did_something_it_invents_no_process(rig: ChatRig) -> None:
+    first = await ask_real(rig, "What can you do for me?", message_id="why_1")
+    assert first.text.strip()
+    result = await ask_real(rig, "Why did you reply in Portuguese?", message_id="why_2")
+    lowered = result.text.casefold()
+    assert "retrieval process" not in lowered and "initial profile" not in lowered, result.text
+
+
+async def test_a_telegram_turn_never_says_telegram_is_not_connected(rig: ChatRig) -> None:
+    text = "Is everything connected? What do you have access to?"
+    event = telegram_message(rig, text)
+    result = await ask_real(rig, text, message_event=event, language="en", message_id="tg_1")
+    lowered = result.text.casefold()
+    assert "telegram pair" not in lowered and "telegram is not connected" not in lowered
+    assert "pair telegram" not in lowered, result.text
+
+
+async def test_how_to_connect_google_from_here_gives_the_tables_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A world with no Google connection: the pack names the command of the one setup table."""
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", True)
+    world = build_world(tmp_path)
+    try:
+        result = await ask_real(
+            rig_over(world), "How do I connect Google from here?", message_id="google_1"
+        )
+    finally:
+        world.store.close()
+    assert "john onboard google" in result.text, result.text
+    assert "--flow advanced" not in result.text

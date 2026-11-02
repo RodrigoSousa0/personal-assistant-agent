@@ -496,6 +496,82 @@ class ConversationLog:
             seqs = [r["seq"] for r in rows if r["seq"] not in exclude][:limit]
             return self._pairs(conn, ctx, seqs)
 
+    # --- the owner-facts pass (D4.17f) ------------------------------------------------------
+
+    def facts_pending(
+        self, ctx: TrustedContext, *, since: datetime, limit: int = 1
+    ) -> tuple[Turn, ...]:
+        """The owner's own chat messages, answered, newer than `since`, whose facts the background
+        pass has not read yet, oldest first. Only owner turns of the control chat are ever here
+        (a source message is not a conversation turn), and a message whose source event was erased
+        or retracted is not (its turn is deleted with it, and a retraction hides it). The mark
+        lives in the reply's plan (`owner_facts`), so no schema changes and a message is read
+        once."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT o.* FROM conversation_turns o JOIN conversation_turns a"
+                " ON a.owner_id = o.owner_id AND a.reply_to_seq = o.seq AND a.role = 'assistant'"
+                " WHERE o.owner_id = ? AND o.role = 'owner' AND o.event_id IS NOT NULL"
+                " AND o.created_at >= ? AND json_extract(a.plan_json, '$.owner_facts') IS NULL"
+                " AND COALESCE(json_extract(a.plan_json, '$.outcome'), '') <> 'erased'"
+                " AND EXISTS (SELECT 1 FROM source_events e WHERE e.owner_id = o.owner_id"
+                " AND e.event_id = o.event_id AND e.retention = ? AND NOT EXISTS ("
+                " SELECT 1 FROM source_retractions r WHERE r.owner_id = e.owner_id"
+                " AND r.event_id = e.event_id))"
+                " ORDER BY o.seq LIMIT ?",
+                (
+                    ctx.owner_id,
+                    to_text(ensure_utc(since)),
+                    RetentionState.RETAINED.value,
+                    max(1, min(limit, MAX_RECENT)),
+                ),
+            ).fetchall()
+        return tuple(_turn(row) for row in rows)
+
+    def facts_mark(
+        self,
+        ctx: TrustedContext,
+        owner_turn: Turn,
+        *,
+        state: str,
+        saved: int = 0,
+        updated: int = 0,
+        evicted: int = 0,
+    ) -> bool:
+        """Mark the reply to `owner_turn` as read by the pass (`done` or `failed`), with counts and
+        the time, never any text. False when the turn has no reply any more."""
+        require_owner_channel(ctx)
+        mark = json.dumps(
+            {
+                "state": state,
+                "saved": saved,
+                "updated": updated,
+                "evicted": evicted,
+                "at": to_text(ensure_utc(self._clock.now())),
+            },
+            sort_keys=True,
+        )
+        with self._store.writer.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE conversation_turns SET plan_json = json_set(COALESCE(plan_json, '{}'),"
+                " '$.owner_facts', json(?)) WHERE owner_id = ? AND role = 'assistant'"
+                " AND reply_to_seq = ?",
+                (mark, ctx.owner_id, owner_turn.seq),
+            )
+        return cursor.rowcount == 1
+
+    def facts_reads_since(self, ctx: TrustedContext, since: datetime) -> int:
+        """How many messages the pass read since `since`: its share of the day's model work."""
+        require_owner_channel(ctx)
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM conversation_turns WHERE owner_id = ? AND role = 'assistant'"
+                " AND json_extract(plan_json, '$.owner_facts.at') >= ?",
+                (ctx.owner_id, to_text(ensure_utc(since))),
+            ).fetchone()
+        return int(row[0])
+
     def unanswered(
         self,
         ctx: TrustedContext,

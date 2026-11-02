@@ -23,7 +23,7 @@ from pa.agents.roles import CHAT
 from pa.agents.shipped_skills import ShippedSkill, shipped_skills
 from pa.agents.tokens import estimate_request, estimate_tokens
 
-TEMPLATE_BUDGET = 400
+TEMPLATE_BUDGET = 600  # raised from 400 by D4.17f (AD-30 section 11.11)
 SCHEMA_BUDGET = 2_000
 
 
@@ -51,7 +51,7 @@ def schema_tokens(definitions: list[ToolDefinition]) -> int:
     )
 
 
-def test_the_template_is_at_most_400_tokens() -> None:
+def test_the_template_is_at_most_600_tokens() -> None:
     assert estimate_tokens(john_template().body) <= TEMPLATE_BUDGET
 
 

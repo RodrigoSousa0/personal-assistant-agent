@@ -140,7 +140,7 @@ async def test_a_calendar_that_was_never_connected_is_stated_not_emptied(tmp_pat
         script = Script([Call("calendar_read", {"day": FRIDAY}), "relayed"])
         result = await rig.turn(script, "Do I have any meetings?")
         pack, tool_result = script.shown[0], script.shown[1]
-        assert "calendar: not connected (owner runs `john onboard --flow advanced`)" in pack
+        assert "calendar: not connected. Connect it with `john onboard google`" in pack
         assert "Agenda" in pack and "no calendar data (not_connected)" in pack
         assert "calendar: not connected" in tool_result and "0 events" not in tool_result
         assert result.outcome is ChatOutcome.ANSWERED

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from pa.channel.conversation_text import no_conversation
 from pa.cli.render import Marker
+from pa.ops.setup_steps import fix_copy
 
 PROPOSED = "proposed"
 PROPOSED_HEADING = "Proposed by John AI"
@@ -543,14 +544,14 @@ def _reword_refusal(
         return Reply(
             Marker.FAILED,
             f"{name} was disconnected, so it cannot be paused or resumed.",
-            "`john onboard google`",
+            fix_copy("google"),
             category,
         )
     if category == "source_unavailable" and command == "correct":
         return Reply(
             Marker.FAILED,
             "A correction is recorded through your Telegram channel, which is not set up yet.",
-            "`john onboard telegram`",
+            fix_copy("telegram"),
             category,
         )
     if category == "approval_expired":

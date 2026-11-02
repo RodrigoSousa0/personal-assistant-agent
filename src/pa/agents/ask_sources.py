@@ -29,6 +29,7 @@ from pa.core.models import ConnectionState, TrustedContext
 from pa.core.results import PaError
 from pa.db.codec import from_text
 from pa.db.store import Store
+from pa.ops.setup_steps import command_for_source
 
 # The providers that stand for each source. The fixture calendar is what demo mode and the tests
 # connect.
@@ -37,17 +38,15 @@ GMAIL_PROVIDER = "gmail"
 WHATSAPP_PROVIDER = "whatsapp"
 TELEGRAM_PROVIDER = "telegram"
 
-ADVANCED_COMMAND = "john onboard --flow advanced"
-TELEGRAM_COMMAND = "john onboard telegram"
-WHATSAPP_COMMAND = "john whatsapp pair"
-
-# The command that connects each kind, written verbatim in the pack (language-neutral).
+# The command that connects each kind, written verbatim in the pack (language-neutral). Each is a
+# step of the one setup table that `john status` and `john doctor` use too (D4.17f).
 CONNECT_COMMANDS: dict[str, str] = {
-    "calendar": ADVANCED_COMMAND,
-    "email": ADVANCED_COMMAND,
-    "whatsapp": WHATSAPP_COMMAND,
-    "telegram": TELEGRAM_COMMAND,
-    "messages": f"{ADVANCED_COMMAND} (Gmail) or {WHATSAPP_COMMAND} (WhatsApp)",
+    "calendar": command_for_source("calendar"),
+    "email": command_for_source("email"),
+    "whatsapp": command_for_source("whatsapp"),
+    "telegram": command_for_source("telegram"),
+    "messages": f"{command_for_source('email')} (Gmail) or {command_for_source('whatsapp')}"
+    " (WhatsApp)",
 }
 
 
@@ -195,7 +194,6 @@ class SourceStatusReader:
 
 
 __all__ = [
-    "ADVANCED_COMMAND",
     "CALENDAR_PROVIDERS",
     "CONNECT_COMMANDS",
     "GMAIL_PROVIDER",

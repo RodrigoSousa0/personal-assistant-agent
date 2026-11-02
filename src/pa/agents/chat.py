@@ -40,9 +40,10 @@ from enum import StrEnum
 from typing import Any
 
 from anyio import fail_after
-from pydantic_ai import Agent, ModelRetry, RunContext, Tool
+from pydantic_ai import Agent, ModelRetry, RunContext, Tool, capture_run_messages
 from pydantic_ai.agent import AgentRetries
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
+from pydantic_ai.messages import ModelMessage, RetryPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
@@ -165,6 +166,35 @@ class ChatResult:
     state: TurnState | None = field(default=None, repr=False)
 
 
+MAX_LANGUAGE_CHARS = 8
+
+
+def diagnostics(
+    state: TurnState, messages: list[ModelMessage], language: str | None
+) -> dict[str, object]:
+    """What the stored plan says about how a turn went, for the owner and for the developer who
+    reads a "Not done" line (E7). Content-free by construction: tool names, error categories,
+    counts, flags and the transport's language code. No argument, result or text is read here.
+
+    `repairs` counts the tool calls the framework sent back because their arguments did not
+    validate; `text_call_reasks` and `text_call_fallbacks` count a call written as text."""
+    tag = (language or "").lower().split("-")[0]
+    return {
+        "tool_trace": [[tool, category] for tool, category in state.tool_trace],
+        "language": tag if tag.isalpha() and 2 <= len(tag) <= MAX_LANGUAGE_CHARS else None,
+        "tainted": state.tainted,
+        "confirmation_offered": bool(state.confirmations),
+        "text_call_reasks": state.text_call_reasks,
+        "text_call_fallbacks": state.text_call_fallbacks,
+        "repairs": sum(
+            1
+            for message in messages
+            for part in message.parts
+            if isinstance(part, RetryPromptPart) and part.tool_name is not None
+        ),
+    }
+
+
 def render_lines(effects: list[str]) -> str:
     return "\n".join(effects)
 
@@ -241,6 +271,7 @@ async def check_answer(
             break
         result = await tool.function_schema.call(validated, ctx)
         state.text_call_reasks += 1
+        state.text_call_fallbacks += 1
         block = fenced(state.fence, f"result of {call.name}", [str(result)])
         raise ModelRetry(f"{block}\nNow answer the owner in plain text.")
     return strip_tool_markup(output)
@@ -304,6 +335,8 @@ class ChatAgent:
                 session_id=session_id,
                 before_seq=before_seq,
                 exclude_events=() if message_event is None else (message_event,),
+                message_event=message_event,
+                language=language,
             )
         )
         prompt = (
@@ -319,6 +352,7 @@ class ChatAgent:
         deps = ToolDeps(env, ctx, state, message, message_event)
         outcome = ChatOutcome.ANSWERED
         model_text = ""
+        captured: list[ModelMessage] = []
         tick = self._clock.monotonic()
         try:
             remaining = max(1.0, chat_budget.episode.remaining_ms / 1000)
@@ -332,7 +366,7 @@ class ChatAgent:
                 ),
                 tool_calls_limit=CHAT.tool_calls_limit,
             )
-            with fail_after(remaining):
+            with capture_run_messages() as captured, fail_after(remaining):
                 result = await agent.run(
                     prompt,
                     deps=deps,
@@ -372,8 +406,7 @@ class ChatAgent:
             "dropped": list(pack.dropped),
             "aliases": state.alias_plan(),
         }
-        if state.tainted:
-            plan["tainted"] = True
+        plan.update(diagnostics(state, captured, language))
         send_text: str | None = None
         private_text = "\n".join(state.private) or None
         if minimal and (state.personal or state.effects or state.cited()):
@@ -418,6 +451,7 @@ __all__ = [
     "build_agent",
     "check_answer",
     "compose_text",
+    "diagnostics",
     "fallback",
     "has_tool_markup",
     "parse_text_calls",

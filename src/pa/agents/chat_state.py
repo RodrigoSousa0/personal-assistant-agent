@@ -36,6 +36,7 @@ ALIAS_KINDS: dict[str, str] = {"E": "event", "T": "obligation", "N": "note"}
 MAX_LABEL_CHARS = 96
 IDENTICAL_ERRORS_BLOCK = 3  # three identical errors block that tool for the rest of the turn
 MAX_TEXT_CALL_REASKS = 1  # a tool call that arrives as text gets one re-ask
+MAX_TRACE = 24  # the stored plan keeps the first calls of a turn
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +65,10 @@ class TurnState:
     errors: dict[tuple[str, str, str], int] = field(default_factory=dict)
     blocked: set[str] = field(default_factory=set)
     text_call_reasks: int = 0
+    text_call_fallbacks: int = 0  # a read tool run from a call written as text
+    # (tool, error category or None) in call order, for the stored plan (D4.17f, E7): names and
+    # categories only, never an argument or a result.
+    tool_trace: list[tuple[str, str | None]] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
     tool_calls: int = 0
     loaded_skills: set[str] = field(default_factory=set)
@@ -178,6 +183,10 @@ class TurnState:
             self.blocked.add(tool)
             return True
         return False
+
+    def trace(self, tool: str, category: str | None) -> None:
+        if len(self.tool_trace) < MAX_TRACE:
+            self.tool_trace.append((tool, category))
 
     def cited(self) -> tuple[str, ...]:
         """The references stored with the reply: everything the pack rendered and the tools

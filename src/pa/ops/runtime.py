@@ -68,6 +68,7 @@ from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
 from pa.agents.chat import ChatAgent, fallback
+from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
 from pa.channel.confirmations import (
@@ -113,6 +114,7 @@ from pa.memory.chunks import Corpus
 from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Turn
 from pa.memory.dense import EmbedReport
 from pa.memory.memory_index import MemoryIndex
+from pa.memory.notes import OwnerNotes
 from pa.memory.owner_profile import OwnerProfile
 from pa.ops.ask_compose import ChatParts, answer_chat
 from pa.ops.backup import create_backup, instance_lock, list_backups
@@ -323,6 +325,9 @@ class AskDeps:
     chat_agent: ChatParts
     minimal_replies: bool = False
     stale_after: timedelta = ASK_STALE_AFTER
+    # Read the owner's answered chat messages for durable facts in idle time (D4.17f). On in the
+    # personal wiring; a test with a scripted model leaves it off unless it is about this pass.
+    owner_facts: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,6 +738,8 @@ class Supervisor:
         self._ask_ctx = issue_trusted_context(owner, TrustedChannel.OWNER_CHAT, settings.mode)
         self._ask_attempts: dict[int, int] = {}
         self._ask_wake = anyio.Event()
+        self._facts_wake = anyio.Event()
+        self._facts_state = PassState()
         self._undelivered: dict[str, tuple[str, int, datetime, str | None]] = {}
         self._settled_effects: set[str] = set()
         # One local model, one GPU job at a time: triage, preparation and the owner's questions
@@ -982,6 +989,8 @@ class Supervisor:
             tg.start_soon(self._forever, "prepare", self._prepare_step)
         if self._ask is not None:
             tg.start_soon(self._forever, "ask", self._ask_step)
+            if self._ask.owner_facts:
+                tg.start_soon(self._forever, "owner_facts", self._facts_step)
         tg.start_soon(self._forever, "owner_channel", self._poller_step)
 
     async def _reopen_channel(self) -> bool:
@@ -1003,6 +1012,7 @@ class Supervisor:
             return False
         old = self._channel
         self._channel = opened
+        self._bind_language(opened)
         if opened is not old:
             self._owned_channels.append(opened)
             self._bind_language(opened)
@@ -1630,6 +1640,35 @@ class Supervisor:
         await self._wait_for_question(wake)
         return 0.0
 
+    async def _facts_step(self) -> float:
+        """Read the owner's answered chat messages for durable facts (D4.17f). One message per
+        pass, one model call, under the model lock and after a waiting question has gone first, so
+        a reply is never delayed by it. A model that is down is waited out; a message is read once
+        (`pa.agents.owner_facts`)."""
+        deps = self._ask
+        if deps is None or not deps.owner_facts:
+            return ASK_IDLE_S
+        wake = self._facts_wake = anyio.Event()
+        await self._owner_first()
+        with self._work():
+            outcome = await run_owner_facts_pass(
+                self._ask_ctx,
+                model=deps.model,
+                clock=self._clock,
+                log=deps.log,
+                notes=OwnerNotes(self.store, self._clock),
+                blocking=self._parts.blocking,
+                state=self._facts_state,
+                lock=self.model_lock,
+            )
+        self.health.ok("owner_facts")
+        if outcome.worked:
+            return 0.0
+        if outcome.unavailable:
+            return TRIAGE_UNAVAILABLE_WAIT_S
+        await self._wait_for(wake, float(self._settings.run_triage_idle_s))
+        return 0.0
+
     async def _answer_expired(self, deps: AskDeps, channel: OwnerChannelPort) -> None:
         """Questions too old to answer (the machine slept, or the model work ahead of them took
         too long) used to vanish without a word. One fixed reply says so for all of them: no
@@ -1729,6 +1768,7 @@ class Supervisor:
                 final.private_template,
             )
         await self._show_confirmations(channel, turn, final.confirmations)
+        self._facts_wake.set()  # the reply is out: the owner's message may now be read for facts
 
     async def _show_confirmations(
         self,
