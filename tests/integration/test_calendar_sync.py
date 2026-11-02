@@ -11,8 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from pa.connectors.calendar import CalendarAdapter, CalendarEvent, CalendarEventsPage
-from pa.connectors.fake_calendar import FakeCalendarApi, all_day, timed
+from pa.connectors.calendar import (
+    CalendarAdapter,
+    CalendarBadRequest,
+    CalendarEvent,
+    CalendarEventsPage,
+)
+from pa.connectors.fake_calendar import FakeCalendarApi, ListCall, all_day, timed
 from pa.connectors.sync import SyncRunner
 from pa.core.ids import ConnectionId, OwnerId
 from pa.core.models import (
@@ -75,6 +80,11 @@ def event(event_id: str, **fields: object) -> CalendarEvent:
         "updated": UPDATED,
     }
     return CalendarEvent.model_validate({**base, **fields})
+
+
+def batch_states(store: Store) -> list[str]:
+    with store.db.reader() as conn:
+        return [r[0] for r in conn.execute("SELECT state FROM sync_batches ORDER BY rowid")]
 
 
 def stored(store: Store, provider_id: str | None = None) -> list[SourceEvent]:
@@ -268,6 +278,58 @@ async def test_an_expired_token_marks_rebuild_keeps_events_and_the_rebuild_count
     assert [e.provider_id for e in stored(store)] == ["e1", "e2", "e2"]
 
 
+@pytest.mark.anyio
+async def test_a_400_on_the_sync_token_marks_a_rebuild_instead_of_failing_the_source(
+    store: Store, runner: SyncRunner
+) -> None:
+    """D3.20b N4: the run ends cleanly, the cursor asks for a rebuild and the next run rebuilds."""
+    api = FakeCalendarApi(page_size=10)
+    api.put_all([event("e1"), event("e2")])
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+
+    def refuse(call: ListCall) -> None:
+        if call.sync_token is not None:
+            raise CalendarBadRequest("sync token no longer accepted")
+
+    api.on_list = refuse
+    assert await runner.run_once(CTX, adapter, CONN, T2) is None  # no PaError
+    cursor = store.sync.get_cursor(CTX, CONN, adapter.query_fingerprint())
+    assert cursor is not None and cursor.coverage is CursorCoverage.REBUILD_REQUIRED
+    state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
+    assert state is not None and state.consecutive_failures == 0
+    assert batch_states(store)[-1] == "abandoned"
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T3)
+    assert receipt is not None and receipt.cursor.coverage is CursorCoverage.COMPLETE
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_reads_the_last_90_days_and_leaves_older_history_unfetched(
+    store: Store, runner: SyncRunner
+) -> None:
+    """D3.20b S2: the first listing is bounded, so a calendar with years of history is not
+    expanded and re-fetched in full on every retry."""
+    api = FakeCalendarApi(page_size=10)
+    for n in range(40):  # events from long ago (the batch begins at T1, 26 Oct 2026)
+        day = f"2025-{1 + n % 9:02d}-{1 + n % 27:02d}"
+        api.put(event(f"old{n}", start=all_day(day), end=all_day(day)))
+    api.put(event("recent"))
+    adapter = adapter_for(api)
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert receipt is not None and receipt.events_new == 1
+    assert [e.provider_id for e in stored(store)] == ["recent"]
+    assert api.calls[0].time_min == T1 - timedelta(days=90)  # the batch began at T1
+    # The sync token the bounded listing issued carries the bound: the incremental run asks for
+    # changes only, with no bound of its own.
+    api.edit("recent", summary="moved")
+    follow_up = await runner.run_once(CTX, adapter, CONN, T2)
+    assert follow_up is not None and follow_up.events_new == 1
+    assert api.calls[-1].time_min is None and api.calls[-1].sync_token is not None
+
+
 # --- acceptance 9 ---------------------------------------------------------------------------
 
 
@@ -323,3 +385,34 @@ async def test_each_calendar_has_its_own_cursor(store: Store, runner: SyncRunner
     assert first.cursor.query_fingerprint != second.cursor.query_fingerprint
     assert (first.cursor.version, second.cursor.version) == (1, 1)  # neither advanced the other
     assert other.calls[0].sync_token is None  # a fresh calendar starts with a full listing
+
+
+# --- D3.20b B4: one poison event does not stop the calendar --------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "poison",
+    [{"status": "SECRET-STATUS"}, {"recurring_event_id": "series"}],
+    ids=["unknown status", "exception without original start"],
+)
+async def test_one_poison_event_is_quarantined_and_the_good_ones_publish(
+    store: Store, runner: SyncRunner, poison: dict[str, object]
+) -> None:
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("good1"))
+    api.put(event("bad", **poison))
+    api.put(event("good2"))
+    adapter = adapter_for(api)
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (2, 1)
+    assert sorted(e.provider_id for e in stored(store)) == ["good1", "good2"]
+    (row,) = store.sync.list_quarantine(CTX, CONN)
+    assert (row.provider_id, row.reason.value) == ("bad", "invalid_item")
+    assert "SECRET" not in row.model_dump_json()
+    cursor = store.sync.get_cursor(CTX, CONN, adapter.query_fingerprint())
+    assert cursor is not None and cursor.coverage is CursorCoverage.COMPLETE
+    state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
+    assert state is not None and (state.consecutive_failures, state.quarantined_count) == (0, 1)

@@ -15,6 +15,17 @@ from pydantic import model_validator
 from pa.core.clock import UtcDatetime, ZoneKey
 from pa.core.ids import ConnectionId
 from pa.core.models import Record, Text
+from pa.core.results import PaError
+
+
+class AccessDenied(PaError):
+    """A provider refused one request (`permission_denied`), without the grant being gone.
+
+    A 401 that survives a refresh, a 403 for anything but quota, or a token endpoint that refuses
+    for a reason other than a dead grant. The category is still `permission_denied`, so health and
+    the owner notice see it, but the sync runner keeps the staged batch for the next run instead
+    of abandoning it. Only a dead grant (`invalid_grant`), a missing consent and a credential that
+    is another account's end a batch as revoked (D3.20b S4); those are plain `PaError`s."""
 
 
 class InboundMessage(Record):

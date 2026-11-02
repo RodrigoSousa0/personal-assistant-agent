@@ -19,6 +19,7 @@ import pytest
 
 from pa import app
 from pa.connectors import gmail_http, google_auth
+from pa.connectors.base import AccessDenied
 from pa.connectors.calendar import (
     CalendarAdapter,
     CalendarBadRequest,
@@ -29,6 +30,7 @@ from pa.connectors.gmail import (
     GmailAdapter,
     GmailHistoryExpired,
     GmailMessageNotFound,
+    GmailMessageUnusable,
 )
 from pa.connectors.gmail_http import HttpGmailApi
 from pa.connectors.google_auth import CALENDAR_SCOPE, GMAIL_SCOPE, build_google_client
@@ -43,6 +45,7 @@ from pa.core.models import (
     SyncMode,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 from pa.ops import live_probes
 from pa.ops.live_probes import calendar_probe, gmail_probe, run_live_probe
 
@@ -82,7 +85,7 @@ class StaticTokens:
     async def access_token(self) -> str:
         return BEARER
 
-    def invalidate(self) -> None:
+    def invalidate(self, rejected: str | None = None) -> None:
         self.invalidated += 1
 
 
@@ -353,6 +356,33 @@ async def test_a_message_without_a_text_part_has_an_empty_body() -> None:
     assert (await api.get_message("m1")).body == ""
 
 
+async def test_a_message_over_the_part_bound_is_unusable_not_a_provider_failure() -> None:
+    """D3.20b B4: this used to be `source_unavailable`, which pinned the batch to the page that
+    listed the message; it is one item's problem, so the adapter quarantines it."""
+    parts = [{"mimeType": "text/plain", "body": {"data": b64("x")}} for _ in range(501)]
+    payload = {"mimeType": "multipart/mixed", "headers": [], "parts": parts}
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, json=message_json(payload=payload)))
+    with pytest.raises(GmailMessageUnusable) as caught:
+        await api.get_message("m1")
+    assert "500" not in str(caught.value) and BODY_MARKER not in str(caught.value)
+
+
+async def test_a_message_over_the_nesting_bound_is_unusable() -> None:
+    payload: dict[str, object] = {"mimeType": "text/plain", "body": {"data": b64("deep")}}
+    for _ in range(21):
+        payload = {"mimeType": "multipart/mixed", "headers": [], "parts": [payload]}
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, json=message_json(payload=payload)))
+    with pytest.raises(GmailMessageUnusable):
+        await api.get_message("m1")
+
+
+async def test_a_message_at_the_part_bound_is_still_read() -> None:
+    parts = [{"mimeType": "text/plain", "body": {"data": b64("a")}} for _ in range(499)]
+    payload = {"mimeType": "multipart/mixed", "headers": [], "parts": parts}  # 500 with the root
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, json=message_json(payload=payload)))
+    assert (await api.get_message("m1")).body == "\n".join(["a"] * 499)
+
+
 async def test_history_maps_added_deleted_and_the_cursor_fields() -> None:
     api, _, recorder = gmail_api(gmail_route)
     page = await api.list_history("4000", "cursor-1")
@@ -415,16 +445,124 @@ async def test_statuses_map_to_categories_and_the_body_is_never_echoed(
     assert caught.value.category is category
     assert BODY_MARKER not in str(caught.value)
     assert BEARER not in str(caught.value)
-    assert len(recorder.requests) == 1  # no hidden retry
-    assert tokens.invalidated == (1 if status == 401 else 0)  # a rejected token is dropped
+    # A read retries a 401 exactly once, after a refresh (D3.20b S4); nothing else is retried.
+    assert len(recorder.requests) == (2 if status == 401 else 1)
+    assert tokens.invalidated == (2 if status == 401 else 0)  # a rejected token is dropped
 
 
-async def test_a_403_rate_limit_reason_is_rate_limited() -> None:
-    body = {"error": {"code": 403, "errors": [{"reason": "userRateLimitExceeded"}]}}
-    api, _, _ = gmail_api(lambda r: httpx.Response(403, json=body))
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "rateLimitExceeded",
+        "userRateLimitExceeded",
+        "quotaExceeded",  # D3.20b S7: these three used to read as a rejected sign-in
+        "dailyLimitExceeded",
+        "backendError",
+    ],
+)
+async def test_a_403_quota_or_rate_reason_is_rate_limited_not_a_rejected_sign_in(
+    reason: str,
+) -> None:
+    body = {"error": {"code": 403, "errors": [{"reason": reason}]}}
+    api, tokens, recorder = gmail_api(lambda r: httpx.Response(403, json=body))
     with pytest.raises(PaError) as caught:
         await api.list_history("4000", None)
     assert caught.value.category is ErrorCategory.RATE_LIMITED
+    assert not isinstance(caught.value, AccessDenied)
+    assert len(recorder.requests) == 1 and tokens.invalidated == 0
+
+
+@pytest.mark.parametrize("reason", ["insufficientPermissions", "accessNotConfigured", "forbidden"])
+async def test_any_other_403_reason_is_a_refusal_that_keeps_the_batch(reason: str) -> None:
+    body = {"error": {"code": 403, "errors": [{"reason": reason}]}}
+    api, _, recorder = gmail_api(lambda r: httpx.Response(403, json=body))
+    with pytest.raises(AccessDenied) as caught:
+        await api.list_history("4000", None)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert len(recorder.requests) == 1  # a 403 is not a stale token: no retry
+
+
+@pytest.mark.parametrize("reason", ["quotaExceeded", "dailyLimitExceeded", "backendError"])
+async def test_calendar_403_quota_reasons_are_rate_limited(reason: str) -> None:
+    body = {"error": {"code": 403, "errors": [{"reason": reason}]}}
+    api, _, _ = calendar_api(lambda r: httpx.Response(403, json=body))
+    with pytest.raises(PaError) as caught:
+        await api.list_events("primary", sync_token=None, page_token=None)
+    assert caught.value.category is ErrorCategory.RATE_LIMITED
+
+
+class RotatingTokens:
+    """Hands out `bearer-1`, then `bearer-2` after an `invalidate`, like a real refresh."""
+
+    def __init__(self) -> None:
+        self.generation = 1
+        self.invalidated = 0
+
+    async def access_token(self) -> str:
+        return f"bearer-{self.generation}"  # pragma: allowlist secret
+
+    def invalidate(self, rejected: str | None = None) -> None:
+        self.invalidated += 1
+        self.generation += 1
+
+
+def stale_once(good: Callable[[httpx.Request], httpx.Response]) -> Callable[..., httpx.Response]:
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.headers["Authorization"] == "Bearer bearer-1":
+            return httpx.Response(401, text=BODY_MARKER)
+        return good(request)
+
+    return route
+
+
+async def test_a_gmail_read_that_meets_a_stale_token_is_asked_again_once_with_a_fresh_one() -> None:
+    """D3.20b S4: a token the clock had already expired used to fail the read as a rejected
+    sign-in, abandoning a rebuild half way. The read now refreshes and asks once more."""
+    recorder, tokens = Recorder(stale_once(gmail_route)), RotatingTokens()
+    api = HttpGmailApi(tokens, recorder.client())
+    message = await api.get_message(MESSAGE_MARKER)
+    assert message.id == MESSAGE_MARKER
+    assert [r.headers["Authorization"] for r in recorder.requests] == [
+        "Bearer bearer-1",
+        "Bearer bearer-2",
+    ]
+    assert tokens.invalidated == 1
+
+
+async def test_a_calendar_read_that_meets_a_stale_token_is_asked_again_once() -> None:
+    recorder, tokens = (
+        Recorder(stale_once(lambda r: httpx.Response(200, json=calendar_listing()))),
+        RotatingTokens(),
+    )
+    api = HttpCalendarApi(tokens, recorder.client())
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    assert page.next_sync_token == "sync-1"
+    assert len(recorder.requests) == 2 and tokens.invalidated == 1
+
+
+async def test_a_401_that_survives_the_refresh_is_a_refusal_after_exactly_one_retry() -> None:
+    recorder, tokens = Recorder(lambda r: httpx.Response(401, text=BODY_MARKER)), RotatingTokens()
+    api = HttpGmailApi(tokens, recorder.client())
+    with pytest.raises(AccessDenied) as caught:
+        await api.get_message("m1")
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert len(recorder.requests) == 2
+    assert BODY_MARKER not in str(caught.value) and "bearer-" not in str(caught.value)
+
+
+async def test_a_failed_refresh_during_the_retry_is_not_swallowed() -> None:
+    class DeadGrant(RotatingTokens):
+        async def access_token(self) -> str:
+            if self.generation > 1:
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "consent expired or revoked")
+            return await super().access_token()
+
+    recorder, tokens = Recorder(lambda r: httpx.Response(401)), DeadGrant()
+    api = HttpGmailApi(tokens, recorder.client())
+    with pytest.raises(PaError) as caught:
+        await api.get_message("m1")
+    assert not isinstance(caught.value, AccessDenied)  # the revocation, which does abandon
+    assert len(recorder.requests) == 1
 
 
 async def test_a_redirect_is_not_followed() -> None:
@@ -460,12 +598,20 @@ async def test_a_network_failure_is_source_unavailable() -> None:
     assert "ReadTimeout" in str(caught.value)
 
 
-@pytest.mark.parametrize("body", ["not json", "[]", '{"id": 5}'])
-async def test_a_malformed_reply_is_a_typed_error_without_the_body(body: str) -> None:
+@pytest.mark.parametrize("body", ["not json", "[]"])
+async def test_an_undecodable_reply_is_a_typed_error_without_the_body(body: str) -> None:
     api, _, _ = gmail_api(lambda r: httpx.Response(200, text=body))
     with pytest.raises(PaError) as caught:
         await api.get_message("m1")
     assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+
+
+async def test_a_message_resource_of_the_wrong_shape_is_unusable_not_a_provider_failure() -> None:
+    """A decoded JSON object that is not a message is that one message's problem (D3.20b B4);
+    a body that does not decode at all stays a transient provider failure."""
+    api, _, _ = gmail_api(lambda r: httpx.Response(200, text='{"id": 5}'))
+    with pytest.raises(GmailMessageUnusable):
+        await api.get_message("m1")
 
 
 def gmail_batch() -> SyncBatch:
@@ -610,6 +756,22 @@ async def test_every_call_repeats_the_same_parameters() -> None:
     assert recorder.params(3) == {**fixed, "syncToken": ["sync-0"], "pageToken": ["p2"]}
 
 
+async def test_a_time_bound_is_sent_as_utc_time_min_on_every_page_of_the_listing() -> None:
+    api, _, recorder = calendar_api(lambda r: httpx.Response(200, json=calendar_listing()))
+    bound = datetime(2026, 7, 28, 8, 0, 5, 123456, tzinfo=UTC)
+    await api.list_events("primary", sync_token=None, page_token=None, time_min=bound)
+    await api.list_events("primary", sync_token=None, page_token="p2", time_min=bound)
+    assert recorder.params(0)["timeMin"] == ["2026-07-28T08:00:05Z"]
+    assert recorder.params(1)["timeMin"] == ["2026-07-28T08:00:05Z"]
+    assert recorder.params(1)["pageToken"] == ["p2"]
+
+
+async def test_no_time_bound_means_no_time_min_parameter() -> None:
+    api, _, recorder = calendar_api(lambda r: httpx.Response(200, json=calendar_listing()))
+    await api.list_events("primary", sync_token="sync-0", page_token=None)
+    assert "timeMin" not in recorder.params()
+
+
 async def test_the_calendar_id_is_one_path_segment() -> None:
     api, _, recorder = calendar_api(lambda r: httpx.Response(200, json=calendar_listing()))
     await api.list_events("a/b@example.test", sync_token=None, page_token=None)
@@ -648,8 +810,8 @@ async def test_calendar_statuses_map_to_categories_without_echoing_the_body(
         await api.list_events("primary", sync_token=None, page_token=None)
     assert caught.value.category is category
     assert SUMMARY_MARKER not in str(caught.value)
-    assert len(recorder.requests) == 1
-    assert tokens.invalidated == (1 if status == 401 else 0)
+    assert len(recorder.requests) == (2 if status == 401 else 1)  # one retry of a 401, no more
+    assert tokens.invalidated == (2 if status == 401 else 0)
 
 
 async def test_an_invalid_event_page_is_typed_and_does_not_quote_event_text() -> None:
@@ -661,6 +823,55 @@ async def test_an_invalid_event_page_is_typed_and_does_not_quote_event_text() ->
     assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
     assert SUMMARY_MARKER not in str(caught.value)
     assert EVENT_MARKER not in str(caught.value)
+
+
+async def test_one_unparseable_event_is_a_rejected_item_not_a_failed_page() -> None:
+    """D3.20b B4: a single event whose dates do not parse used to fail the whole page, so the
+    calendar stopped syncing on it for good. It carries an ID and an ETag, which is all a
+    quarantine row needs, and the page's other events are read."""
+    body = calendar_listing()
+    items = body["items"]
+    assert isinstance(items, list)
+    items.append(
+        {
+            "id": "broken1",
+            "etag": '"9001"',
+            "status": "confirmed",
+            "summary": SUMMARY_MARKER,
+            "start": {"dateTime": "next tuesday"},
+            "end": {"dateTime": "2026-12-24T22:00:00+01:00"},
+        }
+    )
+    api, _, _ = calendar_api(lambda r: httpx.Response(200, json=body))
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    assert [e.id for e in page.items] == [EVENT_MARKER, "cancelled1", "allday1"]
+    (rejected,) = page.rejected
+    assert (rejected.provider_id, rejected.revision) == ("broken1", '"9001"')
+    assert rejected.reason.value == "invalid_item"
+    assert SUMMARY_MARKER not in repr(page.rejected) and "tuesday" not in repr(page.rejected)
+
+
+async def test_an_unparseable_tombstone_is_a_rejected_delete() -> None:
+    body = calendar_listing()
+    items = body["items"]
+    assert isinstance(items, list)
+    items.append(
+        {"id": "gone1", "etag": '"9002"', "status": "cancelled", "start": {"dateTime": "never"}}
+    )
+    api, _, _ = calendar_api(lambda r: httpx.Response(200, json=body))
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    (rejected,) = page.rejected
+    assert rejected.revision == f'{DELETE_REJECT_PREFIX}"9002"'
+
+
+async def test_a_provider_cannot_smuggle_a_rejected_list_through_the_page_json() -> None:
+    body = calendar_listing()
+    body["rejected"] = [
+        {"provider_id": "owner_command:x", "revision": "1", "reason": "invalid_item"}
+    ]
+    api, _, _ = calendar_api(lambda r: httpx.Response(200, json=body))
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    assert page.rejected == ()
 
 
 async def test_a_calendar_redirect_is_not_followed() -> None:

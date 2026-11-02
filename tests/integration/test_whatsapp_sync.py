@@ -28,12 +28,14 @@ from pa.core.models import (
     ConnectionState,
     CursorCoverage,
     EventKind,
+    QuarantineReason,
     RuntimeMode,
     SyncMode,
     TrustedChannel,
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
 
 OWNER = OwnerId("owner_wa")
@@ -610,23 +612,44 @@ async def test_forwarded_and_quoted_flags_reach_the_stored_event_columns(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("bad_id", ["owner_command:approve", "has space"])
-async def test_a_reserved_or_bad_id_ends_the_batch_and_publishes_nothing(
+async def test_a_reserved_or_bad_id_is_quarantined_and_the_good_events_publish(
     store: Store, runner: SyncRunner, bad_id: str
 ) -> None:
+    """D3.20b B4: the bad event used to abandon the batch, and the next run met it again."""
     bridge = FakeChatBridge()
     bridge.add_message(CHAT_A, "ok1")
     bridge.add_message(CHAT_A, "ok2")
     bridge.append_raw(replace(bridge._log[0], seq=3, message_id=bad_id))
+    bridge.add_message(CHAT_A, "ok4")
     adapter = adapter_for(bridge, store)
 
-    with pytest.raises(PaError) as err:
-        await runner.run_once(CTX, adapter, CONN, T1)
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
 
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert bad_id not in str(err.value)
-    assert events(store) == () and job_count(store) == 0
-    assert cursor_of(store, adapter) is None
-    assert batch_states(store) == ["abandoned"] and staged_count(store) == 0
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (3, 1)
+    assert sorted(e.provider_id.partition("/")[2] for e in events(store)) == ["ok1", "ok2", "ok4"]
+    assert cursor_of(store, adapter) is not None
+    assert batch_states(store) == ["published"] and staged_count(store) == 0
+    (row,) = store.sync.list_quarantine(CTX, CONN)
+    assert row.reason is QuarantineReason.INVALID_ITEM
+    assert bad_id not in row.model_dump_json()
+    assert store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint()) is not None
+
+
+@pytest.mark.anyio
+async def test_a_quarantined_event_is_not_met_again_after_the_cursor_moved_past_it(
+    store: Store, runner: SyncRunner
+) -> None:
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "ok1")
+    bridge.append_raw(replace(bridge._log[0], seq=2, message_id="has space"))
+    adapter = adapter_for(bridge, store)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    bridge.add_message(CHAT_A, "ok3")
+
+    second = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert second is not None and (second.events_new, second.quarantined_count) == (1, 0)
+    assert len(store.sync.list_quarantine(CTX, CONN)) == 1
 
 
 # --- failures through the runner ----------------------------------------------------------------
@@ -654,3 +677,56 @@ async def test_pausing_the_connection_between_pages_publishes_nothing_and_keeps_
     assert events(store) == () and job_count(store) == 0
     assert cursor_of(store, adapter) is None
     assert batch_states(store) == ["abandoned"] and staged_count(store) == 0
+
+
+# --- D3.20b: rejected items are matched to erasure by provider object -----------------------------
+
+
+def poison_edit(bridge: FakeChatBridge, message_id: str) -> None:
+    """An edit of `message_id` whose edit ID is unusable: the adapter rejects it."""
+    edit = bridge.add_edit(CHAT_A, message_id, "e1", "x", sent_at=T0)
+    bridge._log[-1] = replace(edit, edit_id="has space")
+
+
+@pytest.mark.anyio
+async def test_a_poison_edit_of_an_erased_message_leaves_no_row_behind(
+    store: Store, runner: SyncRunner
+) -> None:
+    """A reject's revision is made up by the adapter, so it never equals the erased one; the row
+    would still record that the erased message existed."""
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "m1", "private words")
+    adapter = adapter_for(bridge, store)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    (stored,) = events(store)
+    erase_event_body(store, CTX, stored.event_id)
+
+    poison_edit(bridge, "m1")
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert receipt is not None and receipt.quarantined_count == 0
+    assert store.sync.list_quarantine(CTX, CONN) == ()
+
+
+@pytest.mark.anyio
+async def test_erasing_a_message_removes_the_rows_set_aside_for_it(
+    store: Store, runner: SyncRunner
+) -> None:
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "m1", "private words")
+    bridge.add_message(CHAT_A, "m2", "other words")
+    adapter = adapter_for(bridge, store)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    poison_edit(bridge, "m1")
+    bridge.append_raw(replace(bridge._log[-1], seq=bridge.head_seq + 1, message_id="m2"))
+    await runner.run_once(CTX, adapter, CONN, T2)
+    assert sorted(r.provider_id for r in store.sync.list_quarantine(CTX, CONN)) == [
+        f"{CHAT_A}/m1",
+        f"{CHAT_A}/m2",
+    ]
+
+    first = next(e for e in events(store) if e.provider_id == f"{CHAT_A}/m1")
+    erase_event_body(store, CTX, first.event_id)
+
+    left = store.sync.list_quarantine(CTX, CONN)
+    assert [r.provider_id for r in left] == [f"{CHAT_A}/m2"]  # only the erased message's row went

@@ -49,6 +49,7 @@ class _Listing:
     show_deleted: bool
     single_events: bool
     max_results: int
+    time_min: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +68,7 @@ class ListCall:
     show_deleted: bool
     single_events: bool
     max_results: int
+    time_min: datetime | None = None
 
 
 class FakeCalendarApi:
@@ -146,16 +148,19 @@ class FakeCalendarApi:
         show_deleted: bool = True,
         single_events: bool = False,
         max_results: int = 100,
+        time_min: datetime | None = None,
     ) -> CalendarEventsPage:
         call = ListCall(
-            calendar_id, sync_token, page_token, show_deleted, single_events, max_results
+            calendar_id, sync_token, page_token, show_deleted, single_events, max_results, time_min
         )
         self.calls.append(call)
         if self.on_list is not None:
             self.on_list(call)
         if self.scripted_pages is not None:
             return self.scripted_pages[page_token]
-        listing = _Listing(calendar_id, sync_token, show_deleted, single_events, max_results)
+        listing = _Listing(
+            calendar_id, sync_token, show_deleted, single_events, max_results, time_min
+        )
         if page_token is not None:
             cursor = self._cursors.get(page_token)
             if cursor is None:
@@ -178,12 +183,16 @@ class FakeCalendarApi:
             raise CalendarBadRequest("unknown calendar")
         since = 0
         if listing.sync_token is not None:
+            if listing.time_min is not None:
+                # The provider: "timeMin ... cannot be used together with syncToken".
+                raise CalendarBadRequest("a time bound cannot be used with a sync token")
             since = self._parse_token(listing.sync_token)
         source = self._expanded() if listing.single_events and self.expand_series else self._plain()
         changed = [
             event
             for event_id, (event, changed_at) in source.items()
             if changed_at > since
+            and _ends_after(event, listing.time_min)
             and (
                 listing.sync_token is not None
                 or listing.show_deleted
@@ -251,6 +260,18 @@ class FakeCalendarApi:
         if (self._expire_all_before or 0) > epoch_number:
             raise CalendarSyncTokenExpired(token)
         return version_number
+
+
+def _ends_after(event: CalendarEvent, bound: datetime | None) -> bool:
+    """The provider's `timeMin`: the event's end is after the bound. A tombstone has no end and
+    is kept, as the provider keeps what it cannot place."""
+    if bound is None or event.end is None:
+        return True
+    if event.end.date is not None:
+        end = datetime.fromisoformat(event.end.date).replace(tzinfo=UTC)
+    else:
+        end = datetime.fromisoformat(event.end.as_written)
+    return end > bound
 
 
 def _shift(value: CalendarTime, delta: timedelta) -> CalendarTime:

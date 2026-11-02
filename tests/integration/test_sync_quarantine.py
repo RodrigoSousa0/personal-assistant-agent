@@ -40,6 +40,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
+from pa.db.sync import COVERAGE_GAP_PREFIX, DELETE_REJECT_PREFIX
 from pa.memory.feedback import FeedbackService
 from pa.ops.deletion_manifest import DeletionManifest
 
@@ -694,6 +695,44 @@ def test_a_few_poison_items_among_many_good_ones_still_publish(store: Store) -> 
     assert (receipt.events_new, receipt.quarantined_count) == (94, 6)
 
 
+def test_adapter_rejects_never_trip_the_breaker_however_large_their_share(store: Store) -> None:
+    """D3.20b: six items the adapter could not use among fourteen good ones is over a quarter of
+    the staged events, and used to stop the publication of the fourteen for good."""
+    rejected = tuple(
+        RejectedItem(provider_id=f"msg_r{n}", revision="1", reason=QuarantineReason.INVALID_ITEM)
+        for n in range(6)
+    )
+    batch = complete(
+        store,
+        *[(f"msg_g{n:02d}", f"g{n}") for n in range(14)],
+        final="tok-1",
+        at=T0,
+        rejected=rejected,
+    )
+
+    receipt = store.sync.publish_batch(ctx_for(), batch.batch_id, T0)
+
+    assert (receipt.events_new, receipt.quarantined_count) == (14, 6)
+    assert len(quarantine(store)) == 6  # still visible as open rows
+
+
+def test_adapter_rejects_do_not_hide_a_store_refusal_from_the_breaker(store: Store) -> None:
+    """The breaker still counts what the store itself refuses, whatever the adapter set aside."""
+    seed_many(store, 5)
+    rejected = tuple(
+        RejectedItem(provider_id=f"msg_r{n}", revision="1", reason=QuarantineReason.INVALID_ITEM)
+        for n in range(3)
+    )
+    specs = [(f"msg_p{n:02d}", f"p{n} changed") for n in range(5)]
+    specs += [(f"msg_g{n:02d}", f"g{n}") for n in range(14)]
+    batch = complete(store, *specs, final="tok-2", at=T1, rejected=rejected)
+
+    with pytest.raises(PaError) as err:
+        store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert "too many refused items" in str(err.value)
+
+
 def test_a_quarter_of_the_batch_refused_stops_the_publication(store: Store) -> None:
     seed_many(store, 5)
     batch = mixed_batch(store, poison=5, total=19)  # 5 of 19 is over a quarter
@@ -774,6 +813,30 @@ def test_a_rejected_item_for_an_erased_identity_leaves_no_row(tmp_path: Path) ->
 
         assert store.sync.suppressed_count(batch.batch_id) == 1
         assert [row.provider_id for row in quarantine(store)] == ["msg_live"]
+
+
+def test_a_rejected_item_is_matched_to_an_erased_object_whatever_its_revision(
+    tmp_path: Path,
+) -> None:
+    """D3.20b: an adapter's reject carries a revision it made up, so the manifest's per-revision
+    line can never match it; the object line does."""
+    manifest = DeletionManifest(tmp_path / "object.jsonl", bytes.fromhex("22" * 32))
+    with open_store(tmp_path / "object.db", deletion_manifest=manifest) as store:
+        register(store, CONN)
+        manifest.record_event_erased(OWNER, CONN, "chat/m1", "msg:abc", T0)
+        rejected = (
+            RejectedItem(
+                provider_id="chat/m1", revision="rejected:9", reason=QuarantineReason.INVALID_ITEM
+            ),
+            RejectedItem(
+                provider_id="chat/m2", revision="rejected:10", reason=QuarantineReason.INVALID_ITEM
+            ),
+        )
+
+        batch = complete(store, ("msg_b", "b"), final="tok-1", at=T0, rejected=rejected)
+
+        assert store.sync.suppressed_count(batch.batch_id) == 1
+        assert [row.provider_id for row in quarantine(store)] == ["chat/m2"]
 
 
 def test_a_rejected_item_cannot_use_the_owner_command_prefix(store: Store) -> None:
@@ -899,3 +962,65 @@ async def test_status_shows_a_failing_source_and_nothing_extra_for_a_healthy_one
     assert failing.endswith("sync failing (source_unavailable x2)")
     assert "failing" not in clean
     assert MARKER not in "\n".join(lines)
+
+
+# --- D3.20b: a coverage gap and an unapplied delete are not poison items -------------------------
+
+
+def reject_page(store: Store, *rejected: RejectedItem, at: datetime = T0) -> None:
+    batch = complete(store, ("msg_ok", "ok"), final="tok-1", at=at, rejected=rejected)
+    store.sync.publish_batch(ctx_for(), batch.batch_id, at)
+
+
+def source_line(store: Store, connection: ConnectionId = CONN) -> str:
+    return next(
+        line for line in status_reply(store, T1).splitlines() if line.startswith(f"- {connection}")
+    )
+
+
+def test_status_names_a_rebuild_cap_gap_apart_from_poison_counts(store: Store) -> None:
+    reject_page(
+        store,
+        RejectedItem(
+            provider_id=f"{COVERAGE_GAP_PREFIX}rebuild-cap",
+            revision="rebuild-cap",
+            reason=QuarantineReason.OVER_SIZE,
+        ),
+    )
+    line = source_line(store)
+    assert "older mail not ingested (rebuild cap reached)" in line
+    assert "quarantined" not in line and "delete" not in line  # it is not a poison item
+
+
+def test_status_says_a_delete_could_not_be_applied(store: Store) -> None:
+    reject_page(
+        store,
+        RejectedItem(
+            provider_id="evt_cancelled",
+            revision=f"{DELETE_REJECT_PREFIX}etag-9",
+            reason=QuarantineReason.INVALID_ITEM,
+        ),
+    )
+    line = source_line(store)
+    assert "1 delete not applied" in line and "quarantined" not in line
+
+
+def test_status_counts_poison_apart_from_gaps_and_deletes(store: Store) -> None:
+    reject_page(
+        store,
+        RejectedItem(provider_id="msg_bad", revision="1", reason=QuarantineReason.INVALID_ITEM),
+        RejectedItem(
+            provider_id=f"{COVERAGE_GAP_PREFIX}rebuild-cap",
+            revision="rebuild-cap",
+            reason=QuarantineReason.OVER_SIZE,
+        ),
+        RejectedItem(
+            provider_id="msg_gone",
+            revision=f"{DELETE_REJECT_PREFIX}7",
+            reason=QuarantineReason.INVALID_ITEM,
+        ),
+    )
+    line = source_line(store)
+    assert "1 quarantined, oldest gap" in line  # only the real poison item
+    assert "1 delete not applied" in line
+    assert "older mail not ingested (rebuild cap reached)" in line

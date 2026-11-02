@@ -19,7 +19,7 @@ pass as a working query. `profile_calls` counts anchor reads, `max_in_flight` me
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 
 import anyio
@@ -33,6 +33,7 @@ from pa.connectors.gmail import (
     GmailMessageList,
     GmailMessageNotFound,
     GmailMessageRef,
+    GmailMessageUnusable,
 )
 
 FAKE_BASE_MS = 1_792_000_000_000  # 2026-10-14, synthetic
@@ -65,6 +66,7 @@ class FakeGmailApi:
         on_call: CallHook | None = None,
         latency: float = 0.0,
         now_ms: int = FAKE_NOW_MS,
+        unusable_ids: Collection[str] = (),
     ) -> None:
         self.page_size = page_size
         self.label_stubs = label_stubs
@@ -75,6 +77,8 @@ class FakeGmailApi:
         self.on_call = on_call
         self.latency = latency
         self.now_ms = now_ms
+        # Messages the live client would refuse to read (over its part or nesting bound).
+        self.unusable_ids = frozenset(unusable_ids)
         self.history_id = 1000
         self.profile_calls = 0
         self.in_flight = 0
@@ -219,6 +223,8 @@ class FakeGmailApi:
         try:
             if self.latency:
                 await anyio.sleep(self.latency)
+            if message_id in self.unusable_ids:
+                raise GmailMessageUnusable
             try:
                 return self._messages[message_id]
             except KeyError:

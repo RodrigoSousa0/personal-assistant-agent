@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Protocol
 
 from pydantic import (
@@ -59,6 +59,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 
 CALENDAR_PROVIDER = "google_calendar"
 DESCRIPTION_MAX_BYTES = 16 * 1024
@@ -70,6 +71,11 @@ RECURRENCE_LINE_MAX_CHARS = 512
 # date arithmetic of any later reader would overflow. The same bounds as the calendar projection.
 YEAR_MIN = 1970
 YEAR_MAX = 2200
+# How far back a rebuild lists. The first listing expands recurring series (`singleEvents=true`),
+# so without a bound it covers the whole history: a long-lived calendar outgrows the batch cap,
+# the batch is abandoned and the next run fetches all of it again (D3.20b S2). Changes made later
+# arrive through the sync token the bounded listing issues.
+REBUILD_WINDOW = timedelta(days=90)
 
 
 class CalendarSyncTokenExpired(Exception):
@@ -196,11 +202,16 @@ class CalendarEvent(_Wire):
 
 
 class CalendarEventsPage(_Wire):
-    """One `events.list` response. `next_sync_token` appears only on the last page."""
+    """One `events.list` response. `next_sync_token` appears only on the last page.
+
+    `rejected` is not a provider field: the live client fills it with events that carried an ID and
+    an ETag but did not parse, so one of them cannot fail the page (D3.20b B4). It is built in code
+    from identifiers only; the client never reads it from the response."""
 
     items: tuple[CalendarEvent, ...] = ()
     next_page_token: str | None = None
     next_sync_token: str | None = None
+    rejected: tuple[RejectedItem, ...] = ()
 
 
 class CalendarApi(Protocol):
@@ -216,12 +227,21 @@ class CalendarApi(Protocol):
         show_deleted: bool = True,
         single_events: bool = False,
         max_results: int = SYNC_PAGE_MAX_ITEMS,
+        time_min: datetime | None = None,
     ) -> CalendarEventsPage:
-        """Raises `CalendarSyncTokenExpired` for HTTP 410 and `CalendarBadRequest` for 400."""
+        """Raises `CalendarSyncTokenExpired` for HTTP 410 and `CalendarBadRequest` for 400. A
+        400 on a request that carries a sync token is read as an expired token. `time_min` bounds
+        a listing from below by the event's end; the provider refuses it with a sync token, and
+        every page of one listing must repeat it."""
         ...
 
 
 _STATUSES = frozenset({"confirmed", "tentative", "cancelled"})
+
+
+class _UnusableEvent(Exception):
+    """One event cannot be turned into a source event. Internal: `fetch_page` sets the event aside
+    as a rejected item. Carries no text, because the cause can be the event's own."""
 
 
 class CalendarAdapter:
@@ -263,6 +283,10 @@ class CalendarAdapter:
     async def fetch_page(
         self, batch: SyncBatch, token: str | None, page: str | None
     ) -> ProviderPage | CursorExpired:
+        # A rebuild is bounded; an incremental listing may not be. The bound is read from the batch,
+        # which every page of the listing shares, and not from the clock: a bound that moved
+        # between pages would be "other parameters" to the provider and fail the page token.
+        time_min = batch.created_at.astimezone(UTC) - REBUILD_WINDOW if token is None else None
         try:
             response = await self._api.list_events(
                 self._calendar_id,
@@ -271,26 +295,36 @@ class CalendarAdapter:
                 show_deleted=True,
                 single_events=True,
                 max_results=SYNC_PAGE_MAX_ITEMS,
+                time_min=time_min,
             )
         except CalendarSyncTokenExpired:
             return CursorExpired(provider_status=410)
+        except CalendarBadRequest:
+            if token is None:
+                raise  # a first listing or a page token: nothing to expire, the request is wrong
+            # Google answers a sync token it no longer accepts (or one used with other parameters)
+            # with 400 as well as 410. Treated as a failure it pinned the staged page until the
+            # 24-hour age-out; the token is the only thing that can be wrong here, so rebuild
+            # (D3.20b N4).
+            return CursorExpired(provider_status=400)
         self._bound_empty_pages(batch.batch_id, page, response)
         observed_at = self._now()
         try:
             items: list[StagedEvent] = []
-            rejected: list[RejectedItem] = []
+            # Events the client could not parse arrive already rejected; the rest are judged here.
+            rejected: list[RejectedItem] = list(response.rejected)
             for event in response.items:
-                if not _years_in_range(event):
-                    # Identifiers only: the quarantine never stores event text.
+                try:
+                    if not _years_in_range(event):
+                        raise _UnusableEvent
+                    items.append(self._normalize(batch, event, observed_at))
+                except (_UnusableEvent, ValidationError, ValueError, OverflowError):
+                    # Identifiers only: the quarantine never stores event text. One poison event
+                    # (unknown status, an exception without its slot, a date out of range) is
+                    # set aside instead of stopping the calendar (D3.20b B4).
                     rejected.append(
-                        RejectedItem(
-                            provider_id=event.id,
-                            revision=event.etag,
-                            reason=QuarantineReason.INVALID_ITEM,
-                        )
+                        rejected_event(event.id, event.etag, deleted=event.status == "cancelled")
                     )
-                    continue
-                items.append(self._normalize(batch, event, observed_at))
             return ProviderPage(
                 items=tuple(items),
                 next_page=response.next_page_token,
@@ -324,8 +358,7 @@ class CalendarAdapter:
         self, batch: SyncBatch, event: CalendarEvent, observed_at: datetime
     ) -> StagedEvent:
         if event.status not in _STATUSES:
-            # Fixed text: the provider's own value is not echoed.
-            raise PaError(ErrorCategory.INVALID_INPUT, "unknown calendar event status")
+            raise _UnusableEvent
         body = render_body(event)
         if event.updated is None:
             anchor = TemporalAnchor(
@@ -364,12 +397,21 @@ class CalendarAdapter:
         if event.original_start_time is None:
             # Without the replaced slot an exception has no identity; inventing one would merge
             # or split occurrences silently.
-            raise PaError(
-                ErrorCategory.INVALID_INPUT, "recurring exception without originalStartTime"
-            )
+            raise _UnusableEvent
         return (
             f"{self._calendar_id}|{event.recurring_event_id}|{event.original_start_time.as_written}"
         )
+
+
+def rejected_event(event_id: str, etag: str, *, deleted: bool) -> RejectedItem:
+    """An event set aside: identifiers and a reason, never text. A cancelled event (a tombstone)
+    that could not be read is a delete that was not applied, so its revision says so and the
+    status can tell the owner; any other event is simply unreadable."""
+    return RejectedItem(
+        provider_id=event_id,
+        revision=f"{DELETE_REJECT_PREFIX}{etag}" if deleted else etag,
+        reason=QuarantineReason.INVALID_ITEM,
+    )
 
 
 def _years_in_range(event: CalendarEvent) -> bool:
