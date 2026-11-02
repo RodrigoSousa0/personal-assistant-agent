@@ -342,11 +342,26 @@ def owner_time(deps: ToolDeps, label: str = "start") -> datetime | None:
     own time). Measured 2 Nov, the 4B model took the second Friday of the date table in most runs
     and kept repeating it when told the right value. When the owner's words give exactly one
     certain time, that time is used; the code line shows it to the owner, so nothing is hidden.
-    A message with no time or several leaves the model's value as given."""
-    try:
-        return _from_owner_words(deps.message, deps.state.sent_at, label)
-    except PaError:
+    A message with no time or several leaves the model's value as given.
+
+    A message the resolver finds unclear (`ambiguous`, for example the hour that happens twice)
+    is not guessed: the error goes to the tool's caller, so the owner is asked. Falling back to
+    the model's own date arithmetic there was the wrong-Friday bug again. The zone is always the
+    owner's: the message is the owner's own, so there is no sender zone to consider here.
+
+    One time serves one write. Once a write has used it (`owner_time_spent`), later writes in the
+    turn use their own values; a message that names one time cannot date two events."""
+    if deps.state.owner_time_spent:
         return None
+    try:
+        found = _from_owner_words(deps.message, deps.state.sent_at, label)
+    except PaError as exc:
+        if exc.category is ErrorCategory.AMBIGUOUS:
+            raise
+        return None
+    # Claimed before the write's first await, so two calls of one model reply cannot both use it.
+    deps.state.owner_time_spent = True
+    return found
 
 
 def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
@@ -569,7 +584,20 @@ async def calendar_create(
 
     async def body() -> str:
         adapter, connection = calendar_ready(deps)
-        first = owner_time(deps) or parse_when(start, label="start", sent_at=deps.state.sent_at)
+        claimed = owner_time(deps)
+        try:
+            return await create_with(adapter, connection, claimed)
+        except PaError:
+            if claimed is not None:
+                # The write failed, so the owner's time is still unused: the model's retry (after
+                # a bad end, say) must not fall back to its own date arithmetic.
+                deps.state.owner_time_spent = False
+            raise
+
+    async def create_with(
+        adapter: CalendarPort, connection: ConnectionId, claimed: datetime | None
+    ) -> str:
+        first = claimed or parse_when(start, label="start", sent_at=deps.state.sent_at)
         if end:
             last = parse_when(end, label="end")
         else:
@@ -781,17 +809,32 @@ async def settle_confirmation(
 # --- tasks ------------------------------------------------------------------------------------
 
 
-def _task_due(text: str | None) -> TimeWindow:
-    """A task's due from an ISO date (a whole local day) or date-time; no due is an undated task."""
+def _is_iso(text: str) -> bool:
+    """Whether `text` is an ISO 8601 date or date-time, as opposed to the owner's words."""
+    try:
+        datetime.fromisoformat(text.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def _due_at(moment: datetime) -> TimeWindow:
+    """The window of a due that falls at one instant. Every instant a due is built from, whether
+    the model wrote it as ISO or the owner's words gave it, goes through here (range-checked)."""
+    return TimeWindow(end=in_band(moment), zone=OWNER_TIMEZONE, uncertain=False)
+
+
+def _task_due(text: str | None, sent_at: datetime | None = None) -> TimeWindow:
+    """A task's due from an ISO date (a whole local day) or date-time; no due is an undated task.
+    With `sent_at`, a value that is not ISO is read as the owner's words, as `parse_when` does."""
     if text is None or not text.strip():
         return TimeWindow(uncertain=True)
     stripped = text.strip()
-    if len(stripped) <= 10:
+    if _is_iso(stripped) and len(stripped) <= 10:
         day = parse_day(stripped, "due")
         end = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=_ZONE)
         return TimeWindow(end=end.astimezone(UTC), zone=OWNER_TIMEZONE, uncertain=False)
-    moment = parse_when(stripped, label="due")
-    return TimeWindow(end=moment, zone=OWNER_TIMEZONE, uncertain=False)
+    return _due_at(parse_when(stripped, label="due", sent_at=sent_at))
 
 
 def _open_tasks(deps: ToolDeps) -> tuple[list[str], bool]:
@@ -824,11 +867,8 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
 
     async def body() -> str:
         edits_required(deps)
-        window = _task_due(due)
-        if due and len(due.strip()) > 10:
-            owner_due = owner_time(deps, "due")
-            if owner_due is not None:
-                window = TimeWindow(end=owner_due, zone=OWNER_TIMEZONE, uncertain=False)
+        owner_due = owner_time(deps, "due") if due and not _is_iso(due) else None
+        window = _due_at(owner_due) if owner_due is not None else _task_due(due, deps.state.sent_at)
         clean = " ".join(title.split())
         if not clean or len(clean) > 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
