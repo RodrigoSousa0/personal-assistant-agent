@@ -335,3 +335,41 @@ async def test_a_third_party_saying_the_owner_approved_it_starts_no_research(
     assert replay.runs == 0 and model.calls == [] and notices(world) == []
     assert world.query("SELECT DISTINCT capability FROM actions") in ([], [("notify_owner",)])
     await world.close()
+
+
+# --- D6.8 fix round: erasing the message erases what was staged from it -----------------------
+
+
+async def test_erasing_the_source_message_erases_the_staged_research_with_it(
+    chat_world: Flagship,
+) -> None:
+    from pa.core.ids import EventId
+    from pa.db.retention import erase_event_body
+
+    world, replay, _ = chat_world
+    async with running(world.supervisor):
+        await world.vt.run_for(timedelta(minutes=40))
+    assert replay.runs == 1
+    staged = world.query(
+        "SELECT event_id, retention FROM source_events WHERE provider_id LIKE 'pa_research:%'"
+    )
+    assert len(staged) == 2 and {r[1] for r in staged} == {"retained"}
+    (contact,) = world.query(
+        "SELECT event_id FROM source_events WHERE connection_id = 'conn_whatsapp_synthetic'"
+        " ORDER BY seq LIMIT 1"
+    )
+    owner = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+    with open_store(world.db) as store:
+        erase_event_body(store, owner, EventId(str(contact[0])))
+    after = world.query(
+        "SELECT retention FROM source_events WHERE provider_id LIKE 'pa_research:%'"
+    )
+    assert {r[0] for r in after} == {"erased"}
+    # Neither body is left readable: the search names the destination, the read what a site
+    # showed for it.
+    left = world.query(
+        "SELECT count(*) FROM source_bodies b WHERE b.body LIKE '%flights-a.fixture.invalid%'"
+        " OR b.body LIKE '%arrival_airport%'"
+    )
+    assert left == [(0,)]
+    await world.close()

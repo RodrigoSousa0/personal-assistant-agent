@@ -9,6 +9,7 @@ shares it. This is not the full deletion manifest across derivative stores (D4/D
 
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,7 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.staged_research import research_event_ids
 from pa.db.store import Store, open_store
 
 SMOKE_BODY = "synthetic retention smoke text"
@@ -38,90 +40,135 @@ SMOKE_BODY = "synthetic retention smoke text"
 
 def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bool:
     """Erase one event's body and keep the event as a tombstone, and every other revision of the
-    same provider object with it.
+    same provider object with it, and what a flight preparation staged from it.
 
     A provider can edit or re-add a message as a new revision (Gmail `readded:<historyId>`), and
     the manifest lists the object as a whole, so the siblings go in the same flow: one
     transaction, the scrub, then the manifest lines. Nothing waits for the next open.
+
+    A flight preparation stages its typed search and the read it made as source events of the
+    task's connection (`pa_research:`). They are derived from the obligation, and so from the
+    messages the obligation cites or the chat it came from: erasing a message erases them in the
+    same transaction (D6.8), found from the obligations the erasure reaches, by the IDs their
+    revisions give them.
 
     Returns True when this call removed a body row, False when there was nothing to remove
     (already erased, or the text is still needed by another retained event). Repeating it is
     harmless. An event that does not exist for this owner is `invalid_input`.
     """
     removed = 0
+    lines: list[tuple[str, str, str]] = []
     with store.writer.transaction() as conn:
         row = conn.execute(
-            "SELECT connection_id, provider_id FROM source_events"
+            "SELECT connection_id, provider_id, resource_id FROM source_events"
             " WHERE owner_id = ? AND event_id = ?",
             (ctx.owner_id, event_id),
         ).fetchone()
         if row is None:
             raise PaError(ErrorCategory.INVALID_INPUT, "unknown event for this owner")
-        # The named event is always listed (even if already erased, so the manifest line is
-        # still written); the siblings only when still retained.
-        group = conn.execute(
-            "SELECT content_hash, revision FROM source_events WHERE owner_id = ?"
-            " AND connection_id = ? AND provider_id = ? AND (event_id = ? OR retention = ?)",
-            (
-                ctx.owner_id,
-                row["connection_id"],
-                row["provider_id"],
-                event_id,
-                RetentionState.RETAINED.value,
-            ),
-        ).fetchall()
-        conn.execute(
-            "UPDATE source_events SET retention = ? WHERE owner_id = ? AND connection_id = ?"
-            " AND provider_id = ? AND retention <> ?",
-            (
-                RetentionState.ERASED.value,
-                ctx.owner_id,
-                row["connection_id"],
-                row["provider_id"],
-                RetentionState.ERASED.value,
-            ),
-        )
-        # Rows an adapter set aside for this object (a poison edit, a revoke it could not read)
-        # name it by provider ID and carry no hash or real revision, so the trigger that removes
-        # the rows of the erased revision cannot match them. They would keep recording that the
-        # erased message existed (D3.20b).
-        conn.execute(
-            "DELETE FROM sync_quarantine WHERE owner_id = ? AND connection_id = ?"
-            " AND provider_id = ? AND content_hash IS NULL",
-            (ctx.owner_id, row["connection_id"], row["provider_id"]),
-        )
-        # What a site showed for a request built from the owner's words is a cache that costs
-        # one browser run to rebuild: an erase empties it (D5.6f). The workflow index holds
-        # code-owned text no message produced, so it stays. Vectors cascade, the FTS copy goes
-        # by trigger.
-        conn.execute(
-            "DELETE FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'observation'",
-            (ctx.owner_id,),
-        )
-        for content_hash in {g["content_hash"] for g in group}:
-            removed += conn.execute(
-                "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"
-                " AND NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ?"
-                " AND content_hash = ? AND retention = ?)",
-                (
-                    ctx.owner_id,
-                    content_hash,
-                    ctx.owner_id,
-                    content_hash,
-                    RetentionState.RETAINED.value,
-                ),
-            ).rowcount
+        # The obligations this erasure reaches (the same set the erasure trigger redacts: those
+        # citing the event, and those of the same chat), read before the event is marked.
+        derived = _staged_research_of(conn, ctx, event_id, row)
+        count, found = _erase_group(conn, ctx, event_id, row["connection_id"], row["provider_id"])
+        removed += count
+        lines.extend(found)
+        for staged_id in derived:
+            staged = conn.execute(
+                "SELECT connection_id, provider_id FROM source_events"
+                " WHERE owner_id = ? AND event_id = ? AND retention = ?",
+                (ctx.owner_id, staged_id, RetentionState.RETAINED.value),
+            ).fetchone()
+            if staged is None:
+                continue
+            count, found = _erase_group(
+                conn, ctx, staged_id, staged["connection_id"], staged["provider_id"]
+            )
+            removed += count
+            lines.extend(found)
     # A busy result is recorded by the writer (maintenance flag) and retried at close.
     store.writer.checkpoint()
     # After the commit and the scrub, so a failure here never leaves text readable. The lines are
     # only the external record: a crash before they are written is repaired by reconcile on open.
     if store.deletion_manifest is not None:
         stamp = datetime.now(UTC)
-        for revision in sorted({g["revision"] for g in group}):
+        for connection_id, provider_id, revision in sorted(set(lines)):
             store.deletion_manifest.record_event_erased(
-                ctx.owner_id, row["connection_id"], row["provider_id"], revision, stamp
+                ctx.owner_id, ConnectionId(connection_id), provider_id, revision, stamp
             )
     return removed > 0
+
+
+def _staged_research_of(
+    conn: sqlite3.Connection, ctx: TrustedContext, event_id: EventId, row: sqlite3.Row
+) -> list[EventId]:
+    """The IDs of the research events staged for every revision of every obligation that cites
+    this event or belongs to its chat. Only the IDs: whether they exist is checked by the caller."""
+    obligations = conn.execute(
+        "SELECT obligation_id, revision FROM obligations WHERE owner_id = ? AND ("
+        " (connection_id = ? AND resource_id = ?) OR EXISTS ("
+        "  SELECT 1 FROM json_each(obligations.evidence_json) AS evidence"
+        "  WHERE json_extract(evidence.value, '$.source_event_id') = ?))",
+        (ctx.owner_id, row["connection_id"], row["resource_id"], event_id),
+    ).fetchall()
+    found: list[EventId] = []
+    for obligation in obligations:
+        for revision in range(1, int(obligation["revision"]) + 1):
+            _, search_id, read_id = research_event_ids(
+                ctx.owner_id, obligation["obligation_id"], revision
+            )
+            found.extend((search_id, read_id))
+    return found
+
+
+def _erase_group(
+    conn: sqlite3.Connection,
+    ctx: TrustedContext,
+    event_id: EventId,
+    connection_id: str,
+    provider_id: str,
+) -> tuple[int, list[tuple[str, str, str]]]:
+    """Mark one provider object erased (every revision), derive the bodies nobody else needs and
+    return `(bodies removed, manifest lines)`; the caller owns the transaction."""
+    # The named event is always listed (even if already erased, so the manifest line is still
+    # written); the siblings only when still retained.
+    group = conn.execute(
+        "SELECT content_hash, revision FROM source_events WHERE owner_id = ?"
+        " AND connection_id = ? AND provider_id = ? AND (event_id = ? OR retention = ?)",
+        (ctx.owner_id, connection_id, provider_id, event_id, RetentionState.RETAINED.value),
+    ).fetchall()
+    conn.execute(
+        "UPDATE source_events SET retention = ? WHERE owner_id = ? AND connection_id = ?"
+        " AND provider_id = ? AND retention <> ?",
+        (
+            RetentionState.ERASED.value,
+            ctx.owner_id,
+            connection_id,
+            provider_id,
+            RetentionState.ERASED.value,
+        ),
+    )
+    # What a site showed for a request built from the owner's words is a cache that costs one
+    # browser run to rebuild: an erase empties it (D5.6f). The workflow index holds code-owned
+    # text no message produced, so it stays. Vectors cascade, the FTS copy goes by trigger.
+    conn.execute(
+        "DELETE FROM retrieval_chunks WHERE owner_id = ? AND corpus = 'observation'",
+        (ctx.owner_id,),
+    )
+    removed = 0
+    for body_hash in {g["content_hash"] for g in group}:
+        removed += conn.execute(
+            "DELETE FROM source_bodies WHERE owner_id = ? AND content_hash = ?"
+            " AND NOT EXISTS (SELECT 1 FROM source_events WHERE owner_id = ?"
+            " AND content_hash = ? AND retention = ?)",
+            (
+                ctx.owner_id,
+                body_hash,
+                ctx.owner_id,
+                body_hash,
+                RetentionState.RETAINED.value,
+            ),
+        ).rowcount
+    return removed, [(connection_id, provider_id, g["revision"]) for g in group]
 
 
 def _smoke_event(owner: OwnerId, connection_id: ConnectionId, now: datetime) -> SourceEvent:

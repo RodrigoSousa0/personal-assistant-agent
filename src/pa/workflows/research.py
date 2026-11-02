@@ -74,6 +74,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.jobs import JobRepository
+from pa.db.staged_research import research_event_ids
 from pa.db.store import Store
 from pa.memory.evidence import OBSERVED_PROVIDER_PREFIX
 from pa.memory.places import supported_departure
@@ -195,9 +196,7 @@ class StagedResearch:
 
 
 def _ids(ctx: TrustedContext, obligation: Obligation) -> tuple[str, EventId, EventId]:
-    digest = stable_key("research", ctx.owner_id, obligation.obligation_id, obligation.revision)
-    key = digest.removeprefix("sha256:")[:32]
-    return key, EventId(f"evt_research_search_{key}"), EventId(f"evt_research_read_{key}")
+    return research_event_ids(ctx.owner_id, obligation.obligation_id, obligation.revision)
 
 
 def _event(
