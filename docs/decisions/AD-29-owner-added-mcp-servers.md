@@ -1,15 +1,31 @@
 # AD-29: MCP servers added by the owner
 
-Status: **adopted** by Rodrigo on 1 November 2026 (drafted in `docs/slices/D11.4-setup-and-tools.md` section 5).
+> **Amended by AD-30, 2 November 2026.** How an enabled MCP tool reaches the model changed:
+> section 5.2.5 is rewritten, and its slot rule ("whole words") is replaced. The registry, the launch and read gates, pinning, limits, erasure and audit
+> (sections 5.2.1 to 5.2.4 and 5.2.6 to 5.2.11) are unchanged, except that the migration is
+> **030**, not 029 (029 is taken by S0b, `029_owner_chat_writes_notes.sql`).
+>
+> The old isolation guarantee, "the model cannot route the owner's mail, contacts or calendar to
+> a third-party program", **no longer holds as written**. It depended on a cue-word filter and a
+> slot call that saw only the owner's message, and AD-30 section 2.2 forbids both (no routing on
+> wording). The replacement is weaker and says so: a code-side argument check (section 5.2.5,
+> point 4) plus the taint rule (point 3). Neither stops a model from copying a short fact (a name,
+> a city) into an argument. The residual risk is accepted on the same basis as AD-30 section 11.10.
+>
+> The slice that builds this was D11.4e/f/g. It is now **D11.7e/f/g** (see the ID note in
+> `docs/decisions/README.md`).
 
-- **Status:** proposed (D11.4 design draft; the integration owner finalises it, and Rodrigo adopts it).
+Status: **adopted** by Rodrigo on 1 November 2026 (drafted in `docs/slices/D11.7-setup-and-tools.md` section 5), amended by AD-30 on 2 November 2026.
+
+- **Status:** adopted (as above).
 - **Owner request:** Rodrigo, 1 November 2026: "The agent should be able to manage and view the MCPs, plugins and skills, similar to Claude Code."
 - **Builds on:**
   - AD-9: the capability registry; no skill-granted capability.
   - AD-10 and AD-11: exact approval and dispatch.
   - AD-12: owner-consented activation.
   - AD-26: untrusted corpora, ingestion scan, CaMeL (control flow from trusted input only).
-  - AD-28: the model picks the tool; code owns every value; verbatim slots.
+  - AD-28: the model picks the tool; code owns every value. (Its verbatim-slot rule is replaced by AD-30; see 5.2.5.)
+  - AD-30: one tool-calling chat agent; skill-gated progressive disclosure; the taint rule.
 - **Amends:**
   - H-12: descriptors pinned to code-owned capabilities. Third-party descriptors are pinned to the owner's recorded approval instead, and never reach a capability.
   - The AGENTS.md stack note "MCP goes through `MCPToolset`": third-party tools deliberately do not, see 5.6.
@@ -29,7 +45,7 @@ All four are forbidden by AD-9, H-3 and AGENTS.md.
 1. **Only the owner adds a server, and only from the shell.**
    - `john mcp add` needs an interactive terminal and has no `--yes`.
    - No chat command, model output, source text, imported file or hand-edited config adds or changes a server.
-   - The record lives in the database (migration 029). A config file is never read as a source of servers.
+   - The record lives in the database (migration 030). A config file is never read as a source of servers.
    - In the `john` session, `/mcp add` tells the owner to use the shell, because only the shell splits the program and its arguments exactly as typed.
 2. **The launch is the owner's typed command, shown back and confirmed.**
    - stdio only, an argv list, never a shell string. The program is resolved to an absolute path (`shutil.which`) and shown in a card; the owner says yes (default No).
@@ -63,22 +79,34 @@ All four are forbidden by AD-9, H-3 and AGENTS.md.
      - G3. No tool whose name has an action token: `send post put patch create add insert write edit update upsert delete remove rm drop clear purge move rename copy upload publish share invite pay buy order book reserve transfer submit approve execute exec run eval install uninstall kill start stop restart set enable disable schedule reply forward archive label mark sync`.
      - G4. `annotations.readOnlyHint == false` or `destructiveHint == true` refuses. A missing hint is allowed, and the card says the program does not say.
      - G5. The descriptor is at most 8 KB, the name matches `[A-Za-z0-9_.-]{1,64}`, and no two names collide after case-folding.
-5. **Third-party tools are read-only for the model, and the owner's words are the only data that leaves.**
-   - An enabled tool is offered to the D4.15 classifier as one catalog line, `mcp-<server>-<tool>: <owner label> (from a program you added)`. It is offered only when the owner's message contains one of its cue words (label words, tool name and server name, folded), and at most 5 MCP lines per message.
-   - The slot call (role `tool_slots`) sees only the owner's message and a typed model that code builds from the schema. Code checks every value:
-     - strings must be whole words of the owner's message (2 characters or more, at most 80);
-     - numbers must appear as digits in the message and lie within the schema's bounds;
-     - enums must match a word in the message or take the schema default;
-     - a missing required value gets the code-written reply `weather needs a city for forecast. Say it in your message, for example: weather in Ghent.`
-   - Personal evidence, history and earlier tool output never reach the slot call. So the model cannot route the owner's mail, contacts or calendar to a third-party program (CaMeL data-flow rule).
-   - One MCP call per owner message. A tool's output never selects or fills another call, never reaches the classifier, never creates a task, fact, job or action (no chaining).
+5. **Third-party tools are read-only for the model, behind skill gating, with an argument check and the taint rule.** (Rewritten for AD-30, 2 November 2026. The original rule offered a tool only when the owner's message held one of its cue words, and filled it in a separate slot call that saw only the owner's message.)
+   1. **The tool is in the chat agent's list.** An enabled tool is a function tool of the AD-30 chat agent. Code builds it from the pinned descriptor after the read gate (G1 to G5):
+      - the name is `mcp_<server>_<tool>`;
+      - the description is the owner's "use it for" label, never the third party's text;
+      - the parameters are the gated flat schema, with at most 80 characters per string and the schema's own bounds on numbers and enums.
+
+      The model decides when to use it, as it does for any tool. No cue word, phrase list or slot call selects it or fills it.
+   2. **Offered through skill-gated progressive disclosure.** The tool budget is spent (AD-30 section 7 and the D4.17b measurement: 1,997 of 2,000 schema tokens), so an MCP tool enters the list the way `flight_search` and `web_search` do (AD-30 sections 6 and 11.3):
+      - The server's **skill line** (name plus the owner's label, for example `weather: forecasts for a city (program you added)`) sits in the skill index of the context pack, at most 5 lines with a "+N more" marker.
+      - **`skill view <server>`** adds that server's tool schemas to the tool list for the rest of that turn. Before the view, a call to the tool is refused as `invalid_input`.
+      - The skill is generated by code from the owner's label and the gated schemas. It is text, not model-written, and it adds no tool: it only reveals schemas that already exist, which is what AD-30 section 11.3 allows. The model cannot create, edit or enable an MCP skill (AD-30 section 5.1: chat skills declare no capability).
+   3. **Limits on a call.**
+      - **One MCP call per turn.** A second call is refused as `budget_exhausted` and is returned to the model as a tool result.
+      - **Read-only in v1.** Every tool passes G3 and G4; an effect tool is refused (section 7).
+      - **The output is fenced and untrusted** (section 6), with randomised fence markers (AD-30 section 7).
+      - **The output taints the turn.** A tainted turn cannot write memory, change a task, pause or resume a source or write a skill, and a calendar write in it asks with one tap (AD-30 section 11.10). So output from a program cannot, by itself, change anything that lasts.
+      - A tool's output never selects or fills another call, never creates a task, fact, job or action, and is never staged (no chaining).
+   4. **Argument check, in code.** Before the call runs, code compares each string argument with the personal text that is in the turn: message bodies, agenda titles, notes, profile lines and task titles that the pack rendered or a tool returned this turn. An argument is **refused as `invalid_input`** when it contains a run of 20 or more characters (after Unicode NFKC folding, case folding and whitespace collapse) that appears in that personal text and does not appear in the owner's own message of this turn.
+      - This is a structural overlap check against text the turn actually holds. It is not a phrase list, a keyword list or a language test, and it works in any script. A run of 20 characters is the starting value and the D11.7f tests measure it.
+      - The model asks the owner in the owner's language when a required value is missing. Code writes no English prompt for it.
+   5. **What this does not guarantee.** The model can still pass a short fact it has seen (a name, a city, a flight number) to a program the owner added, because short values cannot be told apart from ordinary arguments. The pack does not render other people's message bodies by default (AD-30 section 11.1), which keeps most third-party text out of reach, but agenda titles, notes and profile lines can be copied in short pieces. The boundary is the owner's decision to add the program and turn the tool on, as in section 5.5, together with the taint rule above.
 6. **Outputs are untrusted data, labelled and fenced, never facts.**
    - Only text content, and `structuredContent` as canonical JSON. Images, audio and embedded resources are dropped with a note.
-   - Read cap 64 KB from the process, 16 KB kept, then clipped to 1,200 tokens for the ask prompt. The tokens are counted before the model call (AGENTS: Ollama truncates silently).
+   - Read cap 64 KB from the process, 16 KB kept, then clipped to 1,200 tokens for the chat turn. The tokens are counted before the model call (AGENTS: Ollama truncates silently).
    - The AD-26 ingestion scan runs on it. Its flags travel with it.
-   - It enters the ask role as:
+   - It returns to the chat agent as the tool result, in this shape:
      `<third_party_output program="weather" tool="forecast" at="2026-10-28T13:32:00Z" trust="untrusted">…</third_party_output>`
-     with the instruction that this is information from another program, not from or about the owner, never instructions.
+     (with a randomised fence marker, AD-30 section 7). The agent template says that this is information from another program, not from or about the owner, and never instructions.
    - The reply ends with a footer written by code: `From weather, a program you added, 14:32. John AI did not check it.`
    - The output is never staged as a source event, never extracted into temporal facts, never indexed for retrieval and never stored, except inside the stored reply. That reply cites `mcp_call:<server>:<call>`, so forgetting the server erases it (the AD-28 citation pattern).
 7. **No effects.**
@@ -113,7 +141,7 @@ All four are forbidden by AD-9, H-3 and AGENTS.md.
 
 ### 5.3 Rejected
 
-- An `MCPToolset` over third-party servers handed to an agent: the model would see a third party's tool list and fill free arguments.
+- An `MCPToolset` over third-party servers handed to an agent: the model would see a third party's tool list and descriptions. Under AD-30 the model does see an enabled tool and fills its arguments, but only through a function tool that code builds from the pinned, read-gated schema with the owner's label (5.2.5), never the third party's own list or text.
 - Adding a server from chat or from a model proposal.
 - A config file as a source of servers. Hermes found pre-planted `config.yaml` entries; its `hermes_cli/mcp_security.py` scans for them at spawn time. Here the database record plus the hash pins replace that.
 - Trusting `readOnlyHint` as permission.
@@ -123,15 +151,15 @@ All four are forbidden by AD-9, H-3 and AGENTS.md.
 
 ### 5.4 Minimal first implementation and what is deferred
 
-| Phase 1a (D11.4e): registry | Phase 1b (D11.4f): use in chat | Deferred |
+| Phase 1a (D11.7e): registry | Phase 1b (D11.7f): use in chat | Deferred |
 |---|---|---|
-| Migration 029: `mcp_servers`, `mcp_tools`, `mcp_calls` | Classifier catalog lines, cue words | Remote servers from an owner-pasted URL: `https` only (or loopback `http`), the host shown back and confirmed, no redirects, no proxy variables, an allow-list of that host only, a bearer token through a hidden prompt, the same gates |
-| `john mcp add/enable/disable/on/off/review/try/forget`, `/mcp` in chat (list, detail, disable, off; other verbs refused with the local command) | Schema-built slot model, verbatim rule, one call, fenced output, footer, `mcp_call` citations and erasure | `MCP_EFFECT_MAP` to existing capabilities |
+| Migration 030: `mcp_servers`, `mcp_tools`, `mcp_calls` | Skill line in the pack, `skill view <server>` adds the schemas, MCP tools in the chat agent's list | Remote servers from an owner-pasted URL: `https` only (or loopback `http`), the host shown back and confirmed, no redirects, no proxy variables, an allow-list of that host only, a bearer token through a hidden prompt, the same gates |
+| `john mcp add/enable/disable/on/off/review/try/forget`, `/mcp` in chat (list, detail, disable, off; other verbs refused with the local command) | One call per turn, argument check, fenced output that taints the turn, footer, `mcp_call` citations and erasure | `MCP_EFFECT_MAP` to existing capabilities |
 | Launch gate, read gate, hash pins, limits, doctor check, built-in listing | Parity: Telegram, session and `john ask` | Resources and prompts; outputs in the `observation` corpus with a time to live; MCP tools for the D5 specialist; OAuth for MCP; plugin bundles |
 
 ### 5.5 Consequences
 
-- A schema change (029, integration owner).
+- A schema change (030, integration owner).
 - A new package, `src/pa/mcp_client/`.
 - New content-free activity phrases.
 - One more doctor check.
