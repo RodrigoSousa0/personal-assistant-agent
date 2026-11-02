@@ -10,9 +10,11 @@ point exists here (H-3).
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 
 from pa.core.canonical import canonical_json, payload_hash
 from pa.core.clock import Clock
@@ -57,6 +59,17 @@ class StoredWorkflow:
     retired_at: datetime | None
 
 
+class ArchiveVerdict(StrEnum):
+    """What the curator's archive did to one version. Only the first three change the store."""
+
+    ARCHIVED_UNUSED = "archived_unused"  # approved, never ran since approval
+    ARCHIVED_STALE = "archived_stale"  # approved, last ran before the cutoff
+    ARCHIVED_CANDIDATE = "archived_candidate"  # a candidate nobody approved in time
+    KEPT_ACTIVE = "kept_active"
+    KEPT_IN_USE = "kept_in_use"  # an approved workflow still uses this fragment
+    KEPT_CHANGED = "kept_changed"  # the version moved since the curator looked
+
+
 @dataclass(frozen=True, slots=True)
 class StoredRun:
     run_id: str
@@ -70,6 +83,7 @@ class StoredRun:
     drift_steps: int
     model_calls: int
     step_outcomes_json: str
+    started_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +213,52 @@ class WorkflowStore:
                 (to_text(self._clock.now()), ctx.owner_id, workflow_id, version),
             )
 
+    def archive_idle(
+        self, ctx: TrustedContext, workflow_id: str, version: int, *, cutoff: datetime
+    ) -> ArchiveVerdict:
+        """Retire a candidate, or an approved version, that has seen no use since `cutoff`.
+
+        This is the curator's only write (AD-25 item 6) and it only takes capability away: the
+        row is retired, never deleted (the table's trigger forbids a delete anyway), and a
+        retired version can always be proposed again as a new candidate. Staleness is judged
+        inside the transaction, so a run recorded after the curator looked keeps the version.
+        A fragment an approved workflow still uses is kept: retiring it would break that parent.
+        """
+        _require_trusted(ctx)
+        now = to_text(self._clock.now())
+        with self._store.writer.transaction() as conn:
+            row = self._row_in(conn, ctx.owner_id, workflow_id, version)
+            if row is None or row["state"] == WorkflowState.RETIRED.value:
+                return ArchiveVerdict.KEPT_CHANGED
+            if row["state"] == WorkflowState.CANDIDATE.value:
+                if from_text(row["created_at"]) >= cutoff:
+                    return ArchiveVerdict.KEPT_ACTIVE
+                verdict = ArchiveVerdict.ARCHIVED_CANDIDATE
+            else:
+                last = conn.execute(
+                    "SELECT max(started_at) FROM workflow_runs WHERE owner_id = ?"
+                    " AND workflow_id = ? AND version = ?",
+                    (ctx.owner_id, workflow_id, version),
+                ).fetchone()[0]
+                seen = from_text(last) if last is not None else None
+                if (seen or from_text(row["approved_at"])) >= cutoff:
+                    return ArchiveVerdict.KEPT_ACTIVE
+                if row["role"] == WorkflowRole.FRAGMENT.value and _used_by_approved(
+                    conn, ctx.owner_id, workflow_id
+                ):
+                    return ArchiveVerdict.KEPT_IN_USE
+                verdict = (
+                    ArchiveVerdict.ARCHIVED_UNUSED
+                    if seen is None
+                    else ArchiveVerdict.ARCHIVED_STALE
+                )
+            conn.execute(
+                "UPDATE workflows SET state = 'retired', retired_at = ? WHERE owner_id = ?"
+                " AND workflow_id = ? AND version = ?",
+                (now, ctx.owner_id, workflow_id, version),
+            )
+        return verdict
+
     def record_run(self, ctx: TrustedContext, result: WorkflowRunResult) -> None:
         _require_trusted(ctx)
         with self._store.writer.transaction() as conn:
@@ -313,6 +373,7 @@ class WorkflowStore:
                 drift_steps=row["drift_steps"],
                 model_calls=row["model_calls"],
                 step_outcomes_json=row["step_outcomes_json"],
+                started_at=from_text(row["started_at"]),
             )
             for row in rows
         )
@@ -470,6 +531,18 @@ class WorkflowStore:
             (owner_id, workflow_id, version),
         ).fetchone()
         return row
+
+
+def _used_by_approved(conn: sqlite3.Connection, owner_id: OwnerId, fragment_id: str) -> bool:
+    for row in conn.execute(
+        "SELECT definition_json FROM workflows WHERE owner_id = ? AND state = 'approved'"
+        " AND role = 'workflow'",
+        (owner_id,),
+    ):
+        steps = json.loads(row["definition_json"]).get("steps", [])
+        if any(step.get("sub_workflow_id") == fragment_id for step in steps):
+            return True
+    return False
 
 
 def _load(row: sqlite3.Row) -> StoredWorkflow:
