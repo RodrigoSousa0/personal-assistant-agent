@@ -257,7 +257,9 @@ def test_the_offset_is_persisted_after_the_batch_and_the_next_poll_starts_above_
     assert rig.files.read_offset() == 6
     polls = [body for name, body in rig.fake.calls if name == "getUpdates"]
     assert "offset" not in polls[0] and polls[1]["offset"] == 7
-    assert polls[0]["timeout"] == 0 and polls[0]["allowed_updates"] == ["message", "edited_message"]
+    # D4.17a: taps on inline buttons arrive as `callback_query` updates.
+    assert polls[0]["timeout"] == 0
+    assert polls[0]["allowed_updates"] == ["message", "edited_message", "callback_query"]
     assert len(rig.fake.sent) == 2
 
 

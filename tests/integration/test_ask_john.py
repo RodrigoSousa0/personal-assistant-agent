@@ -247,6 +247,7 @@ def ask_world(
         cfg,
         OWNER,
         RuntimeSeams(
+            legacy_ask=True,  # the old ask path; D4.17c removes it
             secrets=secrets,
             google=FakeGoogle(FakeGmailApi()),
             telegram=env,
@@ -962,6 +963,7 @@ async def test_the_wiring_shares_the_configured_retrieval_with_the_ask_step(
     from pa.ops.config import RetrievalProfile
 
     seams = RuntimeSeams(
+        legacy_ask=True,  # the old ask path; D4.17c removes it
         secrets=prepared.secrets,
         google=FakeGoogle(FakeGmailApi()),
         telegram=TelegramEnvironment(

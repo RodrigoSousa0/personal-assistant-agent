@@ -90,6 +90,33 @@ def update(update_id: int, body: dict[str, Any], *, edited: bool = False) -> dic
     return {"update_id": update_id, ("edited_message" if edited else "message"): body}
 
 
+def callback(
+    update_id: int,
+    data: str,
+    *,
+    message_id: int = 9001,
+    callback_id: str | None = None,
+    sender: dict[str, Any] | None = None,
+    chat_id: int = USER_ID,
+    chat_type: str = "private",
+) -> dict[str, Any]:
+    """One `callback_query` update: a press on a button of the message `message_id`."""
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": callback_id or f"cb{update_id}",
+            "from": sender if sender is not None else user(),
+            "message": {
+                "message_id": message_id,
+                "chat": {"id": chat_id, "type": chat_type},
+                "date": 1,
+            },
+            "chat_instance": "synthetic",
+            "data": data,
+        },
+    }
+
+
 class FakeTelegram:
     def __init__(self, *, allowed_chat: int | None = USER_ID) -> None:
         self.allowed_chat = allowed_chat
@@ -99,6 +126,8 @@ class FakeTelegram:
         self.sent: list[dict[str, Any]] = []
         self.actions: list[dict[str, Any]] = []  # every sendChatAction body, as received
         self.menus: list[dict[str, Any]] = []  # every setMyCommands body, as received
+        self.answers: list[dict[str, Any]] = []  # every answerCallbackQuery body
+        self.keyboards: list[dict[str, Any]] = []  # every editMessageReplyMarkup body
         self.violations: list[int] = []
         self.on_poll: Callable[[FakeTelegram], None] | None = None
         # method -> one-shot override of the answer (a response, or an exception to raise)
@@ -169,6 +198,15 @@ class FakeTelegram:
                     self.violations.append(int(scope.get("chat_id") or 0))
                     return failure(400, "Bad Request: chat not found")
                 self.menus.append(body)
+                return ok(True)
+            case "answerCallbackQuery":
+                self.answers.append(body)
+                return ok(True)
+            case "editMessageReplyMarkup":
+                if body.get("chat_id") != self.allowed_chat:
+                    self.violations.append(int(body.get("chat_id") or 0))
+                    return failure(400, "Bad Request: chat not found")
+                self.keyboards.append(body)
                 return ok(True)
         return failure(404, "Not Found")
 
