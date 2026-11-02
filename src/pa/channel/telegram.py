@@ -131,7 +131,7 @@ from pa.channel.pairing_requests import (
     RegisterOutcome,
     request_reply,
 )
-from pa.channel.prepared_notices import APPROVAL_TEMPLATE
+from pa.channel.prepared_notices import APPROVAL_TEMPLATE, PREPARED_TEMPLATE
 from pa.channel.tap_handler import ButtonTapHandler
 from pa.channel.transport_language import TransportLanguages
 from pa.connectors.base import InboundMessage
@@ -1621,6 +1621,10 @@ class TelegramOwnerChannel:
         outgoing = text
         if self._minimal and payload.arguments.get("template") == REPLY_TEMPLATE:
             outgoing = minimal_reply(text)
+        elif self._minimal and payload.arguments.get("template") == PREPARED_TEMPLATE:
+            # Kind, ID and status; the open questions, options and site follow on later lines
+            # (the buttons, where the notice has them, are not part of the text and stay).
+            outgoing = text.split("\n", 1)[0]
         elif self._minimal and payload.arguments.get("template") == NEW_TASK_TEMPLATE:
             # The first line of a new-task notice is the code-only sentence (kind, due day, ID);
             # a task title, which comes from the source's words, follows on later lines.

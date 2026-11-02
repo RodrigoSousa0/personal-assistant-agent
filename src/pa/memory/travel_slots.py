@@ -174,6 +174,11 @@ def record_owner_slots(
             raise PaError(ErrorCategory.INVALID_INPUT, "a slot is an airport code of the table")
         key = "owner_slot:" + stable_key(ctx.owner_id, obligation.obligation_id, predicate, code)
         with store.writer.transaction() as conn:
+            if conn.execute(
+                "SELECT 1 FROM fact_changes WHERE owner_id = ? AND mutation_key = ?",
+                (ctx.owner_id, key[:200]),
+            ).fetchone():
+                continue  # written by an earlier attempt: the slot's revision has moved on since
             slot = conn.execute(
                 "SELECT revision FROM fact_slots WHERE owner_id = ? AND subject_id = ?"
                 " AND predicate = ?",

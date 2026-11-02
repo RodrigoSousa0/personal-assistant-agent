@@ -74,7 +74,7 @@ from pa.memory.temporal_resolve import (
     due_window,
     resolve_time,
 )
-from pa.memory.travel_slots import record_owner_slots
+from pa.obligations.flight_tasks import create_flight_task
 from pa.skills.chat import load_builtin_skills, shipped_content_hash
 from pa.skills.context import SkillContext
 from pa.skills.registry import SkillRegistry
@@ -639,32 +639,41 @@ class ChatTools:
         if _is_past(resolved, sent_at):
             return NlReply(_t("event_past", language), "clarify_flight_past")
         title = clean_text(f"Find flights to {destination}", 120)
-        created = self._nl.obligations.create_owner_authored(
+        day = resolved.start_day or (
+            None if resolved.start is None else resolved.start.astimezone(_BRUSSELS).date()
+        )
+        if day is None:
+            return NlReply(_t("flight_when", language), "clarify_flight_when")
+        # The one seam for a flight request (also the chat agent's `flight_search`): the task and
+        # its destination slot, and the slot again on a repeat of the same message, so a first
+        # attempt that stopped between the two is completed, not left without a destination.
+        made = create_flight_task(
+            self._store,
+            self._clock,
             ctx,
-            connection_id=self._nl.control_connection,
-            chat_id=self._nl.control_chat,
+            owner_entity=self._nl.owner_entity,
+            control_connection_id=self._nl.control_connection,
+            control_chat_id=self._nl.control_chat,
             message_id=turn.provider_message_id or f"turn_{turn.seq}",
+            destination_code=code,
+            day=day,
             title=title,
-            due=due_window(resolved, when, deadline=False),
             at=turn.created_at,
             now=self._clock.now(),
+            due=due_window(resolved, when, deadline=False),
         )
-        oid = created.obligation.obligation_id
-        if not created.created:
+        oid = made.obligation.obligation_id
+        if not made.created:
             return NlReply(
                 _t("flight_duplicate", language, oid=oid), "duplicate", (f"obligation:{oid}",)
             )
-        record_owner_slots(
-            self._store, self._clock, ctx, self._nl.owner_entity, created.obligation,
-            destination=code,
-        )  # fmt: skip
         shown = "" if self._nl.minimal else title
         return NlReply(
             _t(
                 "flight_noted",
                 language,
                 title=shown or "flights",
-                when=due_text(created.obligation.due),
+                when=due_text(made.obligation.due),
                 oid=oid,
             ),
             "flight_noted",

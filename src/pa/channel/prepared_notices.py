@@ -74,10 +74,14 @@ def render_prepared_notice(
     made, where the options were read); the model's text is never among them."""
     result = publication.result
     oid = obligation.obligation_id
-    parts = [
+    # The first line is the code-only sentence (kind, ID, status); the minimal-reply mode of the
+    # Telegram channel sends it alone. Everything after it (what is open, the options, where to
+    # book) follows on the next lines.
+    head = (
         f"Prepared {obligation.kind.value} task {oid}: "
         f"{_STATUS_TEXT.get(result.status, 'preparation finished')}."
-    ]
+    )
+    parts: list[str] = []
     open_questions = render_unknown(result.unknown, date_known=date_known)
     if open_questions:
         parts.append(open_questions)
@@ -90,4 +94,4 @@ def render_prepared_notice(
         # Fixed text, no source content: the flags are advisory, the owner decides.
         parts.append(FLAGGED_NOTICE)
     parts.append(f"/why {oid} shows the evidence.")
-    return " ".join(parts)
+    return head + "\n" + " ".join(parts)

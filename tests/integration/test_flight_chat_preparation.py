@@ -314,3 +314,114 @@ async def test_a_full_date_with_the_month_is_noted_and_searched_on_that_day(rig:
     await rig.prepare()
     (notice,) = rig.notices()
     assert "2026-12-20 07:00+01:00" in notice
+
+
+# --- D6.8 fix round: the seam, and a retry after a failure --------------------------------------
+
+
+def slot_codes(rig: Rig) -> list[str]:
+    return [
+        r["code"]
+        for r in rows(
+            rig.w.store,
+            "SELECT json_extract(payload_json, '$.value') AS code FROM fact_changes"
+            " WHERE predicate = 'obligation.travel.destination'",
+        )
+    ]
+
+
+async def test_a_retry_after_a_failed_slot_write_completes_the_task_and_says_it_is_a_duplicate(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first attempt makes the task and then the slot write fails; the owner sends the same
+    message again. The retry takes the duplicate branch and still writes the slot."""
+    from pa.core.results import ErrorCategory, PaError
+    from pa.obligations import flight_tasks
+
+    real = flight_tasks.record_owner_slots
+    calls = {"n": 0}
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the database was busy")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(flight_tasks, "record_owner_slots", flaky)
+    with pytest.raises(PaError):
+        await rig.say("find flights to Lisbon on Friday", mid="tg_retry")
+    assert slot_codes(rig) == []  # the task exists, without its slot
+
+    again = await rig.say("find flights to Lisbon on Friday", mid="tg_retry")
+    assert again is not None and "already noted" in again.send_text  # the duplicate branch
+    assert slot_codes(rig) == ["LIS"]  # ... which completed the task
+    await rig.say("find flights to Lisbon on Friday", mid="tg_retry")
+    assert slot_codes(rig) == ["LIS"]  # and a third time changes nothing
+    report = await rig.prepare()
+    assert report.prepared == 1 and rig.replay.runs == 1  # the completed task is researched
+
+
+async def test_the_seam_makes_the_task_and_the_slot_for_any_caller(rig: Rig) -> None:
+    from datetime import date
+
+    from pa.obligations.flight_tasks import create_flight_task
+
+    made = create_flight_task(
+        rig.w.store,
+        rig.w.clock,
+        owner_chat(),
+        owner_entity=rig.nl.owner_entity,
+        control_connection_id=CONTROL_CONN,
+        control_chat_id=CONTROL_CHAT,
+        message_id="agent_turn_1",
+        destination_code="LIS",
+        day=date(2026, 12, 20),
+        title="Find flights to Lisbon",
+        at=WED,
+    )
+    assert made.created and slot_codes(rig) == ["LIS"]
+    again = create_flight_task(
+        rig.w.store,
+        rig.w.clock,
+        owner_chat(),
+        owner_entity=rig.nl.owner_entity,
+        control_connection_id=CONTROL_CONN,
+        control_chat_id=CONTROL_CHAT,
+        message_id="agent_turn_1",
+        destination_code="LIS",
+        day=date(2026, 12, 20),
+        title="Find flights to Lisbon",
+        at=WED,
+    )
+    assert not again.created and again.obligation.obligation_id == made.obligation.obligation_id
+    assert slot_codes(rig) == ["LIS"]
+    await rig.prepare()
+    (notice,) = rig.notices()
+    assert "2026-12-20 07:00+01:00" in notice  # the day the seam built is the day searched
+
+
+async def test_the_seam_refuses_a_place_that_is_not_in_the_table_and_a_non_owner_channel(
+    rig: Rig,
+) -> None:
+    from datetime import date
+
+    from pa.core.results import ErrorCategory, PaError
+    from pa.obligations.flight_tasks import create_flight_task
+
+    before = count(rig.w.store, "obligations")
+    common: dict[str, Any] = dict(
+        owner_entity=rig.nl.owner_entity,
+        control_connection_id=CONTROL_CONN,
+        control_chat_id=CONTROL_CHAT,
+        message_id="agent_turn_2",
+        day=date(2026, 12, 20),
+        title="Find flights to Nowhere",
+        at=WED,
+    )
+    with pytest.raises(PaError) as unknown:
+        create_flight_task(rig.w.store, rig.w.clock, owner_chat(), destination_code="XYZ", **common)
+    assert unknown.value.category is ErrorCategory.INVALID_INPUT
+    with pytest.raises(PaError) as denied:
+        create_flight_task(rig.w.store, rig.w.clock, worker(), destination_code="LIS", **common)
+    assert denied.value.category is ErrorCategory.PERMISSION_DENIED
+    assert count(rig.w.store, "obligations") == before
