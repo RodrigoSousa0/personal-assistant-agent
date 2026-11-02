@@ -446,6 +446,28 @@ own forget or erase; the assistant just never uses them again.
 - **A gap closes only when it is healed, and reopens if the item comes back.** A later healthy
   revision published by a later batch releases the gap. Seeing the refused revision again
   reopens it. A healthy revision in the same batch as the refused one releases nothing.
+- **What an adapter sets aside (D3.20b).** An item the adapter cannot turn into an event no longer
+  ends the batch (which made the next run meet it again, until it left the window). Gmail: a
+  message over 500 MIME parts or 20 levels, a date or zone out of range, or an answer for another
+  ID. WhatsApp: an event with a bad kind, time, zone, flag or ID (an unusable message ID is named
+  by its log sequence). Calendar: an unknown status, a recurring exception without
+  `originalStartTime`, or an event the client cannot parse (it must still carry an ID and an
+  ETag). All become `invalid_item` rows; the rest of the page publishes. An item whose own ID is
+  unusable as an ID (a Gmail listing ID, a Calendar ID outside letters, digits, `_` and `-`)
+  cannot name a row and still fails the page.
+- **A rebuild that meets the batch cap (D3.20b).** Gmail stops fetching at 10,000 messages or the
+  byte cap, publishes what fits with the history anchor as the cursor, and records one
+  `over_size` row (`coverage:rebuild-cap`) so the gap shows in `/status`; the next run is an
+  incremental replay, not a second full fetch. Calendar rebuilds list from 90 days before the
+  batch began (`timeMin`, never sent with a sync token).
+- **A refused request is not a revoked sign-in (D3.20b).** Only `invalid_grant`, "no Google
+  consent is stored" and a credential that belongs to another account end a staged batch as
+  revoked. A Google read that gets a 401 refreshes the token and asks once more (writes are never
+  repeated); a 401 that survives, or a 403 that is not about quota, is still `permission_denied`
+  but keeps the staged pages, so a rebuild resumes. 403 `quotaExceeded`, `dailyLimitExceeded`
+  and `backendError` are `rate_limited`. `channel/consent_notice.py` sends one fixed notice
+  naming `john onboard google` per episode once `permission_denied` was the last failure for
+  two runs; the supervisor's outbox pass must call `deliver_consent_notice` (not wired yet).
 - **Too many refused items stop the publication.** More than 50 quarantined in one publication,
   or at least 5 and over a quarter of its events, is treated as a provider or adapter fault: the
   batch is not published, the cursor stays, and `/status` shows `sync failing (invalid_input xN)`.
