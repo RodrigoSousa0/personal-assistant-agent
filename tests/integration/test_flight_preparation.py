@@ -1,4 +1,4 @@
-"""D5.6f: `pa run` prepares the owner's own flight tasks through the workflow ladder.
+"""D5.6f and D6.8: `pa run` prepares flight tasks through the workflow ladder.
 
 The supervisor runs over a database that holds the owner's control connection, an approved
 workflow and flight tasks the owner made (`create_owner_authored`, the path the chat tool uses).
@@ -35,6 +35,7 @@ from pa.browser.fixtures.sites import SITE_A_HOST
 from pa.core.clock import VirtualClock, to_owner_local
 from pa.core.ids import OwnerId
 from pa.core.models import (
+    EntityKind,
     FlightOption,
     FlightSearch,
     Money,
@@ -48,7 +49,10 @@ from pa.core.models import (
 )
 from pa.db.runs import EpisodeRepository
 from pa.db.store import open_store
+from pa.memory.identity import IdentityService
+from pa.memory.travel_slots import record_owner_slots
 from pa.obligations.service import ObligationService
+from pa.ops.onboarding import OWNER_ENTITY_NAME, find_owner_entity
 from pa.ops.prepare import PREPARE_PROMPT_VERSION, PrepareDeps
 from pa.workflows.interpreter import WorkflowInterpreter
 from pa.workflows.model import EffectKind, WorkflowRunResult, WorkflowStop
@@ -201,11 +205,17 @@ class Flight:
         return self.rig.supervisor(OWNER)
 
     def add_task(
-        self, title: str = TITLE, message: str = "m1", due: TimeWindow = DUE
+        self,
+        title: str = TITLE,
+        message: str = "m1",
+        due: TimeWindow = DUE,
+        destination: str | None = "LIS",
     ) -> Obligation:
+        """The owner's request, made the way the chat tool makes it: the task, and its
+        destination as a typed slot (None: no slot, so the task is not a flight request)."""
         now = self.rig.vt.clock.now()
         with open_store(self.rig.db) as store:
-            return (
+            task = (
                 ObligationService(store)
                 .create_owner_authored(
                     chat_ctx(),
@@ -219,6 +229,18 @@ class Flight:
                 )
                 .obligation
             )
+            if destination is not None:
+                entity = find_owner_entity(store, chat_ctx())
+                if entity is None:
+                    entity = (
+                        IdentityService(store, self.rig.vt.clock)
+                        .create_entity(chat_ctx(), OWNER_ENTITY_NAME, kind=EntityKind.PERSON)
+                        .entity_id
+                    )
+                record_owner_slots(
+                    store, self.rig.vt.clock, chat_ctx(), entity, task, destination=destination
+                )
+            return task
 
     def notices(self) -> list[str]:
         return prepared_notices(self.channel)
@@ -265,10 +287,16 @@ async def test_a_flight_task_twice_within_the_lifetime_runs_the_browser_once(
     assert flight.replay.runs == 1
     first = flight.notices()[0]
     assert (
-        "Options (observed at 10:00; availability not confirmed; times in "
-        "Brussels time; nothing is booked)" in first
+        "Options (one-way; observed 2026-10-28 10:00+01:00; availability not confirmed; times in "
+        "Europe/Brussels; nothing is booked)" in first
     )
-    assert "1. Synthetic Air, BRU to LIS, Sun 20 Dec 07:00 to 10:00, direct, 120.00 EUR." in first
+    assert (
+        "1. Synthetic Air, BRU to LIS, 2026-12-20 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
+        in first
+    )
+    # Where to book: the registered site's name, which code staged; the notice names no URL.
+    assert "Where to book: flights-a.fixture.invalid; John AI books nothing." in first
+    assert "http" not in first
 
     # Ten minutes later the owner asks for the same trip again, in a new message.
     flight.rig.vt.clock.advance(timedelta(minutes=10))
@@ -278,7 +306,7 @@ async def test_a_flight_task_twice_within_the_lifetime_runs_the_browser_once(
     assert flight.replay.runs == 1  # the browser did not run again
     second = flight.notices()[1]
     # The notice says when the offers were seen (10:00), not when they were asked for (10:10).
-    assert "Options (observed at 10:00;" in second and "observed at 10:10" not in second
+    assert "observed 2026-10-28 10:00+01:00;" in second and "10:10" not in second
     assert len(flight.model.calls) == 2 * CALLS_PER_EPISODE
     cached = query(
         flight.rig.db, "SELECT count(*) FROM retrieval_chunks WHERE corpus = 'observation'"
@@ -296,7 +324,9 @@ async def test_after_the_lifetime_the_request_runs_the_browser_again(tmp_path: P
     async with running(flight.supervisor()):
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    first, second = (f"observed at {to_owner_local(at):%H:%M}" for at in flight.replay.at)
+    first, second = (
+        f"observed {to_owner_local(at):%Y-%m-%d %H:%M}+01:00" for at in flight.replay.at
+    )
     assert first in flight.notices()[0] and second in flight.notices()[1]
     assert first != second  # the second notice is about the new read, not the old one
 
@@ -505,6 +535,11 @@ async def test_no_approved_workflow_gives_a_blocked_notice_with_no_options_and_n
     (notice,) = flight.notices()
     assert "preparation is blocked" in notice and "Options" not in notice
     assert flight.replay.runs == 0
+    # The owner is told in fixed words what happened and where, not left with "blocked".
+    assert (
+        "No flight options from flights-a.fixture.invalid: "
+        "No approved flight workflow could read options; none was searched." in notice
+    )
 
 
 @pytest.mark.parametrize("stop", [WorkflowStop.STOPPED_BEFORE_EFFECT])
@@ -521,22 +556,23 @@ async def test_a_run_that_stopped_before_an_effect_is_not_options(
 
 
 @pytest.mark.parametrize(
-    ("title", "home"),
+    ("destination", "home", "why"),
     [
-        ("Find flights to Atlantis", "BRU"),  # a place code does not know
-        (TITLE, None),  # no departure airport is configured
-        ("Find flights to Brussels", "BRU"),  # from where it already is
+        ("LIS", None, "no departure airport is set"),
+        ("BRU", "BRU", "the departure and destination are the same airport"),
+        ("LIS", "MAD", "the departure airport is not supported yet"),
     ],
 )
-async def test_without_a_complete_search_the_task_is_prepared_without_a_read(
-    tmp_path: Path, title: str, home: str | None
+async def test_without_a_complete_search_the_task_is_prepared_without_a_read_and_says_why(
+    tmp_path: Path, destination: str, home: str | None, why: str
 ) -> None:
     flight = await flight_world(tmp_path, home=home)
-    flight.add_task(title=title)
+    flight.add_task(destination=destination)
     async with running(flight.supervisor()):
         await flight.until_notices(1)
     (notice,) = flight.notices()
     assert "more context is needed" in notice and "Options" not in notice
+    assert f"No flight search was made: {why}." in notice
     assert flight.replay.runs == 0
 
 
@@ -552,11 +588,16 @@ async def test_a_range_or_an_uncertain_day_is_not_searched(tmp_path: Path) -> No
     assert flight.replay.runs == 0
 
 
-async def test_an_owner_task_that_is_not_a_flight_request_is_still_not_prepared(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "title", ["Call the dentist", "Find flights to Lisbon", "Find flights to Atlantis"]
+)
+async def test_an_owner_task_without_a_destination_slot_is_not_a_flight_request(
+    tmp_path: Path, title: str
 ) -> None:
+    """The title decides nothing (D6.8): a task is a flight request when it carries a destination
+    slot, so even the old "Find flights to Lisbon" title, with no slot, is an ordinary task."""
     flight = await flight_world(tmp_path)
-    flight.add_task(title="Call the dentist", message="m_dentist")
+    flight.add_task(title=title, message="m_dentist", destination=None)
     async with running(flight.supervisor()):
         await flight.rig.vt.run_for(timedelta(minutes=10))
     assert flight.model.calls == [] and flight.notices() == []
@@ -625,7 +666,8 @@ async def test_a_hostile_provider_name_cannot_put_text_or_links_in_the_notice(
         await flight.until_notices(1)
     (notice,) = flight.notices()
     assert "evil" not in notice and "http" not in notice and "/approve" not in notice
-    assert "Options (observed at 10:00" in notice and "BRU to LIS" in notice
+    assert "Options (one-way; observed 2026-10-28 10:00+01:00" in notice
+    assert "BRU to LIS" in notice
 
 
 async def test_the_staged_search_and_read_never_reach_triage(tmp_path: Path) -> None:
@@ -735,7 +777,7 @@ async def test_after_a_forget_the_next_start_finds_the_approved_workflow_and_rea
     async with running(flight.supervisor()):
         await flight.until_notices(2)
     assert flight.replay.runs == 2
-    assert "Options (observed at" in flight.notices()[1]
+    assert "Options (one-way; observed" in flight.notices()[1]
 
 
 # --- a connection that cannot take the staged events -----------------------------------------

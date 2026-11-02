@@ -25,18 +25,24 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from pa.core.canonical import stable_key
+from pa.core.clock import Clock
+from pa.core.ids import EntityId
 from pa.core.models import (
     EvidenceRef,
+    FactAuthority,
     FactDelta,
     FactOperation,
     Obligation,
     ObligationLinkCommand,
     Record,
+    TimeWindow,
     TrustedContext,
 )
-from pa.core.results import PaError
+from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
-from pa.memory.evidence import validate_evidence
+from pa.memory.evidence import require_owner_channel, validate_evidence
+from pa.memory.facts import FactService
 from pa.memory.places import is_airport_code
 
 __all__ = [
@@ -46,6 +52,7 @@ __all__ = [
     "TravelCommand",
     "TravelSlots",
     "read_slots",
+    "record_owner_slots",
     "slots_of",
 ]
 
@@ -138,3 +145,53 @@ def _supported_code(
     except PaError:
         return None
     return value
+
+
+def record_owner_slots(
+    store: Store,
+    clock: Clock,
+    ctx: TrustedContext,
+    owner_entity: EntityId,
+    obligation: Obligation,
+    *,
+    destination: str | None = None,
+    origin: str | None = None,
+) -> None:
+    """Set the slots of a task the owner made in chat, directly (owner authority).
+
+    The codes are the closed place table's answer to what the owner typed, looked up by the
+    caller; the support is the owner's own task text, which the obligation already cites. Only an
+    owner channel may write them, and the same call twice changes nothing. Blocking."""
+    require_owner_channel(ctx)
+    if obligation.owner_id != ctx.owner_id or not obligation.evidence:
+        raise PaError(ErrorCategory.PERMISSION_DENIED, "the task is not this owner's")
+    ref = obligation.evidence[0]
+    facts = FactService(store, clock)
+    for predicate, code in ((DESTINATION_PREDICATE, destination), (ORIGIN_PREDICATE, origin)):
+        if code is None:
+            continue
+        if not is_airport_code(code):
+            raise PaError(ErrorCategory.INVALID_INPUT, "a slot is an airport code of the table")
+        key = "owner_slot:" + stable_key(ctx.owner_id, obligation.obligation_id, predicate, code)
+        with store.writer.transaction() as conn:
+            slot = conn.execute(
+                "SELECT revision FROM fact_slots WHERE owner_id = ? AND subject_id = ?"
+                " AND predicate = ?",
+                (ctx.owner_id, owner_entity, predicate),
+            ).fetchone()
+            facts.apply_in(
+                conn,
+                ctx,
+                FactDelta(
+                    mutation_key=key[:200],
+                    subject_id=owner_entity,
+                    predicate=predicate,
+                    operation=FactOperation.ASSERT,
+                    value=code,
+                    effective=TimeWindow(start=ref.observed_at, uncertain=False),
+                    observed_at=ref.observed_at,
+                    evidence=(ref,),
+                    authority=FactAuthority.OWNER,
+                    expected_revision=0 if slot is None else int(slot["revision"]),
+                ),
+            )

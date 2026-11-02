@@ -1,11 +1,11 @@
-"""D5.6f acceptance 3: a flight-search request in chat (the D4.15 skill) leads to one prepared
-notice with typed options, and the same message delivered again prepares nothing new.
+"""D5.6f acceptance 3 and D6.8: a flight-search request in chat (the D4.15 skill) leads to one
+prepared notice with typed options, and the same message delivered again prepares nothing new.
+The chat tool sets the destination as a typed slot itself (D6.8); the title decides nothing.
 
 The chat half is the real thing: `plain_action`, the skill catalog, `ChatTools._flight_search`
 and `create_owner_authored`, driven by a scripted classifier. The preparation half is the real
 `prepare_next` over the same database, with the ladder, the cache and the specialist's validation
-real and only the browser replay, the model and the channel faked. A change of the task title in
-the chat tool fails here, which is what couples `FLIGHT_TITLE_PREFIX` to it. Synthetic data.
+real and only the browser replay, the model and the channel faked. Synthetic data.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -27,6 +27,7 @@ from pa.core.ids import EpisodeId, new_id
 from pa.core.models import (
     EpisodeBudget,
     RuntimeMode,
+    TimeWindow,
     TrustedChannel,
     TrustedContext,
     issue_trusted_context,
@@ -84,11 +85,18 @@ class Rig:
     state: PrepareState
     seq: int = 0
 
-    async def say(self, text: str, *, mid: str) -> PlainOutcome | None:
+    async def say(
+        self,
+        text: str,
+        *,
+        mid: str,
+        destination: str = "Lisbon",
+        when: str = "Friday",
+    ) -> PlainOutcome | None:
         self.seq += 1
         script = ChatModel(
             tool_request("flight-search"),
-            json.dumps(dict(destination_text="Lisbon", when_text="Friday", ambiguous=False)),
+            json.dumps(dict(destination_text=destination, when_text=when, ambiguous=False)),
         )
         outcome, _ = await plain_action(
             script.build(),
@@ -184,11 +192,14 @@ async def test_a_flight_request_in_chat_leads_to_one_prepared_notice_with_typed_
     (notice,) = rig.notices()
     assert task["obligation_id"] in notice
     assert (
-        "Options (observed at 10:00; availability not confirmed; times in "
-        "Brussels time; nothing is booked):" in notice
+        "Options (one-way; observed 2026-10-28 10:00+01:00; availability not confirmed; times in "
+        "Europe/Brussels; nothing is booked):" in notice
     )
     # Friday 30 October 2026 (the day the chat resolved), Brussels to Lisbon, typed fields only.
-    assert "1. Synthetic Air, BRU to LIS, Fri 30 Oct 07:00 to 10:00, direct, 120.00 EUR." in notice
+    assert (
+        "1. Synthetic Air, BRU to LIS, 2026-10-30 07:00+01:00 to 10:00+01:00, direct, 120.00 EUR."
+        in notice
+    )
     assert rig.replay.runs == 1 and len(rig.model.calls) == CALLS_PER_EPISODE
     # Nothing was booked or proposed: only the owner notice exists.
     assert {r["capability"] for r in rows(rig.w.store, "SELECT capability FROM actions")} == {
@@ -227,5 +238,79 @@ async def test_a_second_request_for_the_same_trip_in_a_new_message_uses_the_cach
     await rig.prepare()
     first, second = rig.notices()
     assert rig.replay.runs == 1  # the browser ran once for the two requests
-    assert "observed at 10:00" in first and "observed at 10:00" in second
+    assert "observed 2026-10-28 10:00+01:00" in first
+    assert "observed 2026-10-28 10:00+01:00" in second
     assert first != second  # two tasks, two notices
+
+
+# --- D6.8: the slot, not the title; the reply tells the truth ----------------------------------
+
+
+async def test_the_chat_tool_sets_the_destination_slot_and_does_not_claim_it_cannot_search(
+    rig: Rig,
+) -> None:
+    said = await rig.say("find flights to Lisbon on Friday", mid="tg_f1")
+    assert said is not None and said.plan["outcome"] == "flight_noted"
+    # The old sentence ("I can't search for flights from chat yet ... nothing was searched") is
+    # gone: the preparation step does search, when flight search is on.
+    assert "can't search" not in said.send_text and "nothing was searched" not in said.send_text
+    assert "john onboard travel" in said.send_text and "nothing is booked or paid" in said.send_text
+    (slot,) = rows(
+        rig.w.store,
+        "SELECT predicate, json_extract(payload_json, '$.value') AS code,"
+        " json_extract(payload_json, '$.authority') AS authority FROM fact_changes",
+    )
+    assert (slot["predicate"], slot["code"], slot["authority"]) == (
+        "obligation.travel.destination",
+        "LIS",
+        "owner",
+    )
+
+
+async def test_a_task_titled_like_a_flight_request_without_a_slot_is_not_searched(rig: Rig) -> None:
+    """The title prefix routed research until D6.8; now a task needs the typed slot."""
+    now = rig.w.clock.now()
+    from pa.obligations.service import ObligationService
+
+    ObligationService(rig.w.store).create_owner_authored(
+        owner_chat(),
+        connection_id=CONTROL_CONN,
+        chat_id=CONTROL_CHAT,
+        message_id="tg_manual",
+        title="Find flights to Lisbon",
+        due=TimeWindow(start_day=date(2026, 10, 30), end_day=date(2026, 10, 30), uncertain=False),
+        at=now,
+        now=now,
+    )
+    report = await rig.prepare()
+    assert report.worked is False and rig.replay.runs == 0 and rig.model.calls == []
+
+
+async def test_a_place_the_table_does_not_know_is_asked_about_and_nothing_is_noted(
+    rig: Rig,
+) -> None:
+    before = count(rig.w.store, "obligations")
+    said = await rig.say("find flights to Atlantis on Friday", mid="tg_f9", destination="Atlantis")
+    assert said is not None and said.plan["outcome"] == "clarify_flight_place"
+    assert count(rig.w.store, "obligations") == before
+
+
+@pytest.mark.parametrize("when", ["on the 20th", "dia 20", "next Friday", "Christmas"])
+async def test_a_day_that_is_not_one_certain_date_is_asked_about_never_searched(
+    rig: Rig, when: str
+) -> None:
+    before = count(rig.w.store, "obligations")
+    said = await rig.say("find flights to Lisbon", mid="tg_f8", when=when)
+    assert said is not None and said.plan["outcome"] == "clarify_flight_when"
+    assert "20 December" in said.send_text  # the example names the month
+    assert count(rig.w.store, "obligations") == before
+
+
+async def test_a_full_date_with_the_month_is_noted_and_searched_on_that_day(rig: Rig) -> None:
+    said = await rig.say(
+        "find flights to Lisbon on 20 December", mid="tg_f7", when="on 20 December"
+    )
+    assert said is not None and said.plan["outcome"] == "flight_noted"
+    await rig.prepare()
+    (notice,) = rig.notices()
+    assert "2026-12-20 07:00+01:00" in notice

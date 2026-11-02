@@ -289,12 +289,15 @@ def _local_instant(day: date, hour: int, minute: int) -> datetime | None:
 
 def _usable_reminder_time(resolved: ResolvedTime) -> bool:
     """Whether a resolved reminder time can be used as it stands: certain, or uncertain only
-    because no am/pm was given for an hour from 07 to 12, which is then that hour."""
+    because no am/pm was given for an hour from 07 to 12, which is then that hour. A day with no
+    month ("on the 20th") is the next such day for a reminder, which the owner sees in the reply;
+    a flight search does not take it (`ChatTools._flight_search` asks for the month)."""
     if not resolved.resolved:
         return False
-    if resolved.certain:
+    reasons = set(resolved.reasons) - {Reason.BARE_DAY_OF_MONTH}
+    if not reasons:
         return True
-    if set(resolved.reasons) != {Reason.AM_PM_UNSPECIFIED} or resolved.start is None:
+    if reasons != {Reason.AM_PM_UNSPECIFIED} or resolved.start is None:
         return False
     return resolved.start.astimezone(_BRUSSELS).hour in _MORNING_HOURS
 
@@ -347,6 +350,7 @@ class NlActions:
         if channel not in (TrustedChannel.OWNER_CHAT, TrustedChannel.CLI):
             raise PaError(ErrorCategory.PERMISSION_DENIED, "this requires an owner channel")
         self._channel = channel  # the Telegram chat, or the John AI CLI (D11.2)
+        self._owner_entity = owner_entity
         self._store = store
         self._clock = clock
         self._minimal = minimal
@@ -375,6 +379,11 @@ class NlActions:
         self._obligations = ObligationService(store)
         self._actions = ActionService(store)
         self._agenda = AgendaReader(store.db)
+
+    @property
+    def owner_entity(self) -> EntityId:
+        """The owner's own entity: the subject of the facts an owner request records."""
+        return self._owner_entity
 
     # --- entry point ---------------------------------------------------------------------
 

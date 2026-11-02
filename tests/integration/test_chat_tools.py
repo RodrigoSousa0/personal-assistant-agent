@@ -735,7 +735,7 @@ async def test_the_task_list_is_the_same_text_as_the_tasks_command(rig: Rig) -> 
     assert rig.actions() == []
 
 
-async def test_a_flight_search_is_recorded_as_a_task_and_says_nothing_was_searched(
+async def test_a_flight_search_is_recorded_as_a_task_and_says_what_happens_next(
     rig: Rig,
 ) -> None:
     rig.on("flight-search")
@@ -745,7 +745,8 @@ async def test_a_flight_search_is_recorded_as_a_task_and_says_nothing_was_search
     )
     result, _ = await rig.say(model, "find flights to Lisbon on Friday", mid="tg_f1")
     assert result is not None and result.plan["outcome"] == "flight_noted"
-    assert "nothing was searched, booked or paid" in result.send_text
+    assert "nothing is booked or paid" in result.send_text
+    assert "can't search" not in result.send_text  # D6.8: the preparation step does search
     assert "Find flights to Lisbon" in result.send_text
     tasks = rows(
         rig.w.store, "SELECT title, state FROM obligations WHERE title LIKE 'Find flights%'"
