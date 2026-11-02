@@ -118,6 +118,7 @@ MAX_READ_DAYS = 31
 MAX_RESULT_TOKENS = 600  # a tool result is clipped to whole lines within this
 MAX_LIST_TASKS = 20
 MAX_MEMORY_WRITES = 3
+ALREADY_SAVED = "Already saved"
 MAX_SEARCH_ITEMS = 6
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
 EARLIEST_YEAR = 2000
@@ -320,11 +321,13 @@ async def guarded(
     state = ctx.deps.state
     state.tool_calls += 1
     if tool in state.blocked:
+        state.trace(tool, "blocked")
         return "error: blocked - not again this turn; tell the owner what happened and ask"
     try:
-        return await body()
+        result = await body()
     except PaError as exc:
         category = exc.category.value
+        state.trace(tool, category)
         state.note_error(tool, category, args_hash(args))
         if exc.category is ErrorCategory.UNKNOWN_AFTER_DISPATCH and tool.startswith("calendar_"):
             # The calendar may or may not have taken it. Nothing more is sent to it this turn, not
@@ -337,6 +340,8 @@ async def guarded(
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
             state.add_effect(f"Not done: {category}")
         return f"error: {category} - {exc.failure.message}"
+    state.trace(tool, None)
+    return result
 
 
 CALENDAR_TOOLS = frozenset({"calendar_read", "calendar_create", "calendar_move", "calendar_delete"})
@@ -1123,7 +1128,8 @@ async def _write_note(deps: ToolDeps, kind: NoteKind, text: str, key: str | None
     ref = f"note:{change.note.note_id}"
     alias = state.alias_for(ref, untrusted(change.note.text, 80))
     state.supply(ref)
-    state.add_effect(f"{verb}: {change.note.text}")
+    # A call that changed nothing is not "Saved" (E6): the owner is told it was already there.
+    state.add_effect(f"{ALREADY_SAVED if change.unchanged else verb}: {change.note.text}")
     return f"ok: {alias} {'already saved' if change.unchanged else 'saved'}"
 
 
@@ -1143,8 +1149,8 @@ async def _update_note(deps: ToolDeps, note: str, text: str) -> str:
     for gone in change.evicted:
         state.add_effect(f"Forgot: {gone.text}")
         state.unsupply(f"note:{gone.note_id}")
-    state.add_effect(f"Saved: {change.note.text}")
-    return "ok: updated"
+    state.add_effect(f"{ALREADY_SAVED if change.unchanged else 'Saved'}: {change.note.text}")
+    return "ok: already saved" if change.unchanged else "ok: updated"
 
 
 async def _forget_note(deps: ToolDeps, note: str) -> str:

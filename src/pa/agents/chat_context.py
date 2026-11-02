@@ -83,9 +83,10 @@ from pa.obligations.service import is_owner_authored
 from pa.ops.setup_steps import SETUP_STEPS, STEP_OF_SOURCE
 from pa.skills.registry import SkillRegistry
 
-# The pack budget (D4.17b brief): the template is at most 400 tokens and the core tool schemas at
-# most 2,000, which leaves at least 1,000 of the 6,144 input tokens for tool results.
-PACK_BUDGET = 2_400
+# The pack budget: the template is at most 600 tokens (AD-30 11.11) and the core tool schemas at
+# most 2,000, which leaves at least 1,000 of the 6,144 input tokens for tool results, and 700 with
+# a skill read. It was 2,400 with a 400-token template; real packs measured about 1,000.
+PACK_BUDGET = 2_250
 MIN_TOOL_RESULT_ROOM = 1_000
 DATE_TABLE_DAYS = 14
 AGENDA_DAYS = 7

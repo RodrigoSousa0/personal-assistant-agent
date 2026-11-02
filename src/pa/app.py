@@ -874,6 +874,9 @@ def _runtime_parts(
             profile=profile,
             chat_agent=chat_agent,
             minimal_replies=minimal_replies_setting(env),
+            # What the owner says about themselves is kept without the chat model's tool call
+            # (D4.17f). Personal mode only: a fixture or evaluation run writes no notes.
+            owner_facts=personal,
         )
 
     async def close() -> None:

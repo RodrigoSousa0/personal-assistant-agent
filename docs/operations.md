@@ -2005,7 +2005,7 @@ Each item below names the finding it fixes and the test that proves it.
   registry, the evidence rules, erasure and `/why`. A fact slot is one per subject and predicate, so
   `read_slots` answers only from the fact whose evidence is one of the obligation's own spans: a
   second trip never takes over the first one's destination. The slot's subject is the owner's
-  entity (the alias-confirmed one, else the one `pa setup` made, so an invitation the owner has not
+  entity (the alias-confirmed one, else the one `john onboard` made, so an invitation the owner has not
   answered keeps its destination). The command that carries the slots is a subclass of the core
   command (`TravelCommand`); a clean core field would be tidier and is left to the integration owner.
   Tests: `tests/unit/test_travel_slots.py`, `tests/integration/test_travel_slot_publication.py`.
@@ -2084,7 +2084,7 @@ Each item below names the finding it fixes and the test that proves it.
   tool and the chat agent share one seam, `pa.obligations.flight_tasks.create_flight_task`,
   which writes the task and its slot, and the slot again on a repeat of the same message
   (the slot write is idempotent by its mutation key, which a retry after a failure exercises).
-- **Limits.** Triage slots need the owner's entity (`pa setup`); a bridge that stores no message
+- **Limits.** Triage slots need the owner's entity (`john onboard`); a bridge that stores no message
   text (the live WhatsApp bridge today) still feeds nothing (finding 3, a separate slice). Round
   trips are not searched. The place table is small. Notes ride along only when the 3 KB read has
   room. Two follow-ups are recorded in `docs/delivery/todo.md`: the one-non-urgent-notice-per-day

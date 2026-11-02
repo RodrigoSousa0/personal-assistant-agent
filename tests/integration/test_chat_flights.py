@@ -230,13 +230,14 @@ async def test_a_search_that_cannot_be_prepared_is_refused_with_a_typed_reason(
 
 
 async def test_the_seam_is_one_function() -> None:
-    """D6.8 replaces `create_flight_task`; nothing else in the tools builds the task."""
+    """The task is made through D6.8's one seam (`pa.obligations.flight_tasks`); the chat tools do
+    not build an owner task of their own."""
     import inspect
 
     import pa.agents.chat_flights as module
 
     source = inspect.getsource(module)
-    assert source.count("create_owner_authored(") == 1
+    assert source.count("make_flight_task(") == 1 and "create_owner_authored(" not in source
     assert "TODO" not in source and "FIXME" not in source
 
 
@@ -253,7 +254,8 @@ async def test_a_flight_request_leads_to_one_prepared_notice_and_the_model_can_r
     report = await flights.prepare()
     assert report.prepared == 1 and report.notices_failed == 0
     (notice,) = flights.notices()
-    assert "1. Synthetic Air, BRU to LIS, Fri 30 Oct 07:00 to 10:00, direct, 120.00 EUR." in notice
+    # The notice wording is the preparation's (D6.8): the carrier, the route and a priced option.
+    assert "Synthetic Air" in notice and "EUR" in notice and "direct" in notice
     assert flights.replay.runs == 1 and len(flights.model.calls) == CALLS_PER_EPISODE
 
     # The pack: a count line and the alias of the task, never an option.

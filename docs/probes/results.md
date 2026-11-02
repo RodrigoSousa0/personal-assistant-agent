@@ -230,7 +230,7 @@ the tools the handoff offers, and the failure has its own message.
 
 Measured on Rodrigo's laptop by the local integration-owner session at `006cfdb`, Ollama 0.40.13, `pa-qwen3.5-4b:8k`, with synthetic inputs. Raw data: `docs/probes/tokens-2026-11-02.json` and `docs/probes/tools-2026-11-02.json`.
 
-**Token meter** (`pa probe tokens`, 22 cases, `/v1`, default weights, no calibration applied):
+**Token meter** (`john probe tokens`, 22 cases, `/v1`, default weights, no calibration applied):
 - **No undercount in any case.** No errors, nothing over the input budget.
 - **The estimate over-counts by about 2x.** Actual tokens as a share of the estimate:
 
@@ -244,7 +244,7 @@ Measured on Rodrigo's laptop by the local integration-owner session at `006cfdb`
 - **Tool schemas are prompt tokens.** Every case with tools reports far more prompt tokens than the same case without them.
 - **Suggested calibration factors: all 1.0.** Nothing needs raising.
 
-**Tool calling** (`pa probe tools`, 3 runs per arm):
+**Tool calling** (`john probe tools`, 3 runs per arm):
 - **Structured tool calls work on both endpoints.** `/v1` (the endpoint `OllamaModel` uses) and native `/api/chat` each got 3 of 3.
 - **No tool calls arrived as text, and 100% of arguments were valid.** OpenClaw's report that `/v1` "breaks tool calling" does not reproduce on this model and version.
 - **`reasoning_effort: "none"` on `/v1` really turns thinking off.** It gave 0 of 3 thinking runs and a mean of 36 completion tokens, against 3 of 3 thinking runs and 111 tokens with the setting unset. This matches native `think: false`.

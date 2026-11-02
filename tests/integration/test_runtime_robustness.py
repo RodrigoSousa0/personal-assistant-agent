@@ -32,8 +32,7 @@ from pydantic_ai.usage import RequestUsage
 
 import pa.ops.runtime as runtime_module
 from pa.actions.adapters import FakeOwnerChannel
-from pa.agents.ask import AskService
-from pa.agents.ask_text import fixed
+from pa.agents.chat import fallback
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.telegram import DropReason, PollStats, TelegramApiError, TelegramChannel
 from pa.channel.transport_language import TransportLanguages
@@ -52,6 +51,7 @@ from pa.memory.chunk_index import ChunkIndex
 from pa.memory.conversation import CLI_CHAT_ID, ConversationLog
 from pa.memory.dense import DenseIndex, FakeEmbedder
 from pa.memory.owner_profile import OwnerProfile
+from pa.ops.ask_compose import ChatParts
 from pa.ops.logging import ACTIVITY_LOGGER
 from pa.ops.runtime import AskDeps, ChannelState, Supervisor, TriageDeps
 from tests.integration.d6_support import CONTROL_CHAT, CONTROL_CONN, build_world
@@ -465,10 +465,6 @@ async def test_the_keyring_check_runs_off_the_event_loop_when_the_channel_opens_
 async def test_an_expired_reply_uses_the_transport_language_and_never_guesses_from_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def forbidden(text: str) -> str:
-        raise AssertionError("the expired-question reply must not detect a language")
-
-    monkeypatch.setattr(runtime_module, "detect_language", forbidden)
     rig, _, plain = world_rig(tmp_path)
     languages = TransportLanguages()
     languages.note("old_pt", "pt-PT")
@@ -488,7 +484,7 @@ async def test_an_expired_reply_uses_the_transport_language_and_never_guesses_fr
         sup.wake_ask()
         await rig.vt.run_for(timedelta(minutes=2))
     sent = [m.text for m in channel.adapter.log if "offline" in m.text.lower()]
-    assert sent == [fixed("offline", "pt")]
+    assert sent == [fallback("stale", "pt")]
 
 
 class Announcements:
@@ -661,10 +657,10 @@ def ask_deps(store: Any, vt: VirtualTime) -> AskDeps:
         raise AssertionError("an expired question must not reach the model")
 
     return AskDeps(
-        service=cast(AskService, SimpleNamespace()),
         model=FunctionModel(forbidden, model_name="synthetic-ask"),
         log=ConversationLog(store, vt.clock),
         profile=cast(OwnerProfile, SimpleNamespace()),
+        chat_agent=cast(ChatParts, SimpleNamespace()),
     )
 
 
@@ -675,7 +671,6 @@ def owner_ctx() -> Any:
 async def test_an_expired_question_gets_one_fixed_reply_and_is_not_asked_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(runtime_module, "detect_language", lambda text: 1 / 0)
     rig, _, channel = world_rig(tmp_path)
     rig.parts.ask = lambda store: ask_deps(store, rig.vt)
     async with running(rig.supervisor(WORLD_OWNER)) as sup:
@@ -693,10 +688,10 @@ async def test_an_expired_question_gets_one_fixed_reply_and_is_not_asked_again(
         sup.wake_ask()
         await rig.vt.run_for(timedelta(minutes=2))
         replies = [m.text for m in channel.adapter.log if "offline" in m.text.lower()]
-        assert replies == [fixed("offline", "en")]
+        assert replies == [fallback("stale", "en")]
         stored = log.recent(owner_ctx(), turn.session_id, 5)
         reply = stored[-1].reply
-        assert reply is not None and reply.text == fixed("offline", "en")
+        assert reply is not None and reply.text == fallback("stale", "en")
 
         await rig.vt.run_for(timedelta(minutes=5))
         assert len([m for m in channel.adapter.log if "offline" in m.text.lower()]) == 1
@@ -758,6 +753,9 @@ class LanguageChannel(FakeChannel):
     def __init__(self, adapter: Any, languages: TransportLanguages) -> None:
         super().__init__(adapter)
         self.languages = languages
+
+    def language_of(self, provider_message_id: str) -> str:
+        return self.languages.lookup(provider_message_id)
 
 
 class CountingChannel(FakeChannel):

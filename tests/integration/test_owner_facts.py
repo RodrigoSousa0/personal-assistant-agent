@@ -14,16 +14,17 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
 from pa.agents.owner_facts import (
     OWNER_FACTS_DAILY_CALLS,
+    FactKey,
     FactsPass,
     PassState,
     run_owner_facts_pass,
     save_owner_facts,
 )
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
-
 from pa.core.ids import EventId
 from pa.memory.notes import NoteKind, NoteSource
 from tests.integration.chat_support import ChatRig, Script, make_rig, owner_ctx
@@ -50,7 +51,7 @@ class FactsModel:
         async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             self.prompts.append(
                 "\n".join(
-                    str(part.content)
+                    str(getattr(part, "content", ""))
                     for message in messages
                     for part in message.parts
                     if getattr(part, "part_kind", "") == "user-prompt"
@@ -309,7 +310,7 @@ async def test_old_turns_are_left_alone(rig: ChatRig) -> None:
 def test_save_owner_facts_stops_when_the_message_is_gone(rig: ChatRig) -> None:
     from pa.agents.owner_facts import OwnerFactItem
 
-    item = OwnerFactItem(kind="profile", key="name", text="The owner's name is Sam")
+    item = OwnerFactItem(kind="profile", key=FactKey.NAME, text="The owner's name is Sam")
     out = save_owner_facts(
         rig.notes, owner_ctx(), [item], event_id=EventId("evt_missing"), turn_id="facts_turn_1"
     )

@@ -263,6 +263,8 @@ These are copied or adapted from Hermes and OpenClaw, both MIT:
       Limits: three memory writes a turn, one statement per entry, the owner can say "forget
       that". Owner decision, 1 November 2026: no NSA project.
 
+11. **Template budget raised to 600 tokens (integration-owner grant, D4.17f, 2 November 2026).** Real packs measured about 1,000 of the 6,144 input tokens on 2 November, so the 400-token template ceiling was the tight limit, and the first real conversation needed rules for the reply language, honesty about its own behaviour, setup commands, the chat it is in, brevity and truthful effect claims; each keeps its "Why:". The core tool schemas and the pack keep their budgets.
+
 ## 12. Owner decisions, 2 November 2026
 
 1. **Web search provider.** Tavily, with the key in the keyring and `api.tavily.com` as the one added outbound host, documented in `docs/setup.md`. This completes §6.
