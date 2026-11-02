@@ -26,9 +26,13 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from pa.channel.confirmations import ConfirmationRequest
 from pa.core.results import ErrorCategory, PaError
+
+if TYPE_CHECKING:
+    from pa.web.search import WebHit
 
 MAX_CITED = 32  # `ConversationLog` caps a reply's reference list
 CITED_KINDS = frozenset({"event", "obligation", "fact", "note", "reference"})
@@ -36,6 +40,7 @@ ALIAS_KINDS: dict[str, str] = {"E": "event", "T": "obligation", "N": "note"}
 MAX_LABEL_CHARS = 96
 IDENTICAL_ERRORS_BLOCK = 3  # three identical errors block that tool for the rest of the turn
 MAX_TEXT_CALL_REASKS = 1  # a tool call that arrives as text gets one re-ask
+MAX_SEEN_CHARS = 200_000
 MAX_TRACE = 24  # the stored plan keeps the first calls of a turn
 
 
@@ -81,14 +86,34 @@ class TurnState:
     # certain time (`chat_tools.owner_time`) this turn. A message that names one time can date one
     # event and one task, not two events.
     owner_time_used: set[str] = field(default_factory=set)
+    # The numbered hits of this turn's latest web search (D5.8). The table, with each hit's
+    # address, is the code's: `web_read(n)` looks a number up here and nothing else.
+    web_hits: tuple[WebHit, ...] = ()
+    # True once anything but a web search result tainted the turn (a message body, a page the
+    # crawler holds, flight offers, a replayed tainted reply). `web_search` refuses then, because
+    # a query written after reading private third-party text could carry it out (D5.8).
+    tainted_beyond_web: bool = False
+    # Text the model saw this turn that is not public web text: the context pack and the results
+    # of every tool but the two web tools. The query overlap guard compares against it.
+    seen_text: list[str] = field(default_factory=list)
+    seen_chars: int = 0
 
     # --- taint -----------------------------------------------------------------------------
 
-    def taint(self, reason: str) -> None:
-        """Third-party text entered this turn. Code calls this; a model cannot."""
+    def taint(self, reason: str, *, web_search: bool = False) -> None:
+        """Third-party text entered this turn. Code calls this; a model cannot. `web_search` marks
+        the one source that does not stop a later web search: Tavily hits and pages."""
         self.tainted = True
+        if not web_search:
+            self.tainted_beyond_web = True
         if reason not in self.taint_reasons:
             self.taint_reasons.append(reason)
+
+    def see(self, text: str) -> None:
+        """Remember text the model was shown, for the web query overlap guard (bounded)."""
+        if self.seen_chars < MAX_SEEN_CHARS:
+            self.seen_text.append(text[: MAX_SEEN_CHARS - self.seen_chars])
+            self.seen_chars += len(text)
 
     # --- aliases and provenance --------------------------------------------------------------
 

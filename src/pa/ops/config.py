@@ -282,6 +282,20 @@ class Settings(BaseSettings):
         description="How often `john run` looks for a trusted site whose refresh is due.",
     )
 
+    # --- on-request web search (D5.8, AD-30 6). Off until a key is in the keyring. ------------
+
+    web_search: bool = Field(
+        default=True,
+        description="`PA_WEB_SEARCH=off` turns web search off even when a Tavily key is stored. "
+        "With the default the feature is still off until `john onboard web` stored a key.",
+    )
+    web_search_per_hour: int = Field(
+        default=5, ge=1, le=100, description="Most web searches John AI makes in one hour."
+    )
+    web_search_per_day: int = Field(
+        default=20, ge=1, le=1000, description="Most web searches John AI makes in one day."
+    )
+
     home_airport: str | None = Field(
         default=None,
         description="The owner's own departure airport (three letters, for example BRU): the "

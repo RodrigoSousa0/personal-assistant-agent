@@ -12,12 +12,13 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.tools import Tool, ToolDefinition
 
 from pa.agents.agent_template import john_template
 from pa.agents.chat_context import MIN_TOOL_RESULT_ROOM, PACK_BUDGET, SHARES
 from pa.agents.chat_flights import SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_tools import TOOL_NAMES, ToolDeps, core_tools, slim_schema
+from pa.agents.chat_web import web_tools
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.roles import CHAT
 from pa.agents.shipped_skills import ShippedSkill, shipped_skills
@@ -103,17 +104,19 @@ def test_each_tool_has_a_one_line_description(name: str) -> None:
 SKILL_COST_BUDGET = 600  # what a shipped skill may add once the model has read it: tools + text
 
 
-def skill_definitions() -> list[ToolDefinition]:
-    """The skill tools as the model receives them once their skill was read (same slimming)."""
+def skill_definitions(tools: list[Tool[ToolDeps]] | None = None) -> list[ToolDefinition]:
+    """The skill tools as the model receives them once their skill was read (same slimming).
+    Defaults to the `flight-search` tools; a skill passes its own."""
     return [
         asyncio.run(slim_schema(None, tool.tool_def))  # type: ignore[arg-type]  # the context is never read
-        for tool in skill_tools()
+        for tool in (skill_tools() if tools is None else tools)
     ]
 
 
 def skill_cost(skill: ShippedSkill) -> int:
     """Tokens the request grows by when `skill` is read: its tools' schemas and its text."""
-    marginal = schema_tokens([*tool_definitions(), *skill_definitions()]) - schema_tokens(
+    own = web_tools() if skill.name == "web-search" else skill_tools()
+    marginal = schema_tokens([*tool_definitions(), *skill_definitions(own)]) - schema_tokens(
         tool_definitions()
     )
     text = estimate_tokens(
@@ -133,15 +136,17 @@ def test_the_core_schemas_stay_at_the_ceiling_that_forced_progressive_disclosure
     assert 1_900 <= schema_tokens(tool_definitions()) <= SCHEMA_BUDGET
 
 
-def test_a_shipped_skill_costs_at_most_600_tokens_once_it_is_read() -> None:
-    (skill,) = shipped_skills()
+@pytest.mark.parametrize("skill", shipped_skills(), ids=lambda s: s.name)
+def test_a_shipped_skill_costs_at_most_600_tokens_once_it_is_read(skill: ShippedSkill) -> None:
     assert skill_cost(skill) <= SKILL_COST_BUDGET, skill_cost(skill)
 
 
-def test_with_the_skill_read_and_the_full_pack_the_request_still_has_room() -> None:
+@pytest.mark.parametrize("skill", shipped_skills(), ids=lambda s: s.name)
+def test_with_the_skill_read_and_the_full_pack_the_request_still_has_room(
+    skill: ShippedSkill,
+) -> None:
     """Worst case: a full pack and the skill read. The admission guard is the backstop, but the
     design leaves at least 700 tokens for the owner's message and the tool results."""
-    (skill,) = shipped_skills()
     used = (
         estimate_tokens(john_template().body)
         + schema_tokens(tool_definitions())
@@ -151,7 +156,7 @@ def test_with_the_skill_read_and_the_full_pack_the_request_still_has_room() -> N
     assert CHAT_BUDGET.input_limit - used >= 700, CHAT_BUDGET.input_limit - used
 
 
-def test_the_index_line_fits_the_skills_share_of_the_pack() -> None:
-    (skill,) = shipped_skills()
+def test_the_index_lines_fit_the_skills_share_of_the_pack() -> None:
     header = "Skills (read one with the skill tool, action view):\n"
-    assert estimate_tokens(header + f"- {skill.index_line}\n") <= SHARES["skills"] // 2
+    lines = "".join(f"- {skill.index_line}\n" for skill in shipped_skills())
+    assert estimate_tokens(header + lines) <= SHARES["skills"] // 2

@@ -56,6 +56,7 @@ from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
 from pa.ops.setup_steps import fix_copy
 from pa.ops.sources import SourceRegistry
+from pa.web.search import WebSearchState
 
 MAX_OPEN_SHOWN = 10  # as `OwnerCommandHandler`
 MAX_PROPOSED_SHOWN = 5
@@ -422,6 +423,8 @@ class StatusInputs:
     # True once the supervisor reports a heartbeat; the status file alone changes only when a
     # health line changes, so "quiet for N min" is meaningless without it.
     heartbeat: bool = False
+    # Web search (D5.8): None where the caller did not ask, so a bare status has no such row.
+    web_search: WebSearchState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -945,6 +948,41 @@ def _task_rows(i: StatusInputs, compact: bool) -> list[VRow]:
     return rows
 
 
+def _web_search_row(state: WebSearchState | None) -> VRow | None:
+    """The web-search line of the Sources block: on, off by setting, or not set up (optional, with
+    the one command that sets it up). It names the one outbound host, since that is the fact an
+    owner who turns it on needs."""
+    if state is None:
+        return None
+    if state is WebSearchState.ON:
+        return VRow(
+            Marker.DONE,
+            "Web search",
+            "on (searches go to api.tavily.com when you ask)",
+            kind="info",
+            area="sources",
+            code="web_search",
+        )
+    if state is WebSearchState.OFF:
+        return VRow(
+            Marker.DONE,
+            "Web search",
+            "turned off by PA_WEB_SEARCH=off",
+            kind="info",
+            area="sources",
+            code="web_search_off",
+        )
+    return VRow(
+        Marker.TODO_OPTIONAL,
+        "Web search",
+        "not set up (optional)",
+        (fix_copy("web"),),
+        kind="info",
+        area="sources",
+        code="web_search_none",
+    )
+
+
 def _masked(user_id: int) -> str:
     """The default mask: never the digits, in any caller that forgets to pass one."""
     return mask_id(user_id, UNICODE)
@@ -974,6 +1012,9 @@ def build_status_view(
                 code="none",
             )
         ]
+    web_row = _web_search_row(i.web_search)
+    if web_row is not None:
+        sources.append(web_row)
     blocks = (
         (
             "Runtime",
@@ -1178,6 +1219,7 @@ def gather_status_inputs(
     telegram: TelegramInfo | None,
     env_path: Path | None = None,
     heartbeat: bool = False,
+    web_search: WebSearchState | None = None,
 ) -> StatusInputs:
     snapshot: StatusSnapshot = read_status(store, ctx, now)
     obligations = [o for o in ObligationService(store).list_obligations(ctx) if is_open(o.state)]
@@ -1236,6 +1278,7 @@ def gather_status_inputs(
         search_degraded=any(line.startswith("index_missing_personal:") for line in health),
         env_path=None if env_path is None else str(env_path),
         heartbeat=heartbeat,
+        web_search=web_search,
     )
 
 

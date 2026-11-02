@@ -52,6 +52,7 @@ from pa.agents.chat_context import fenced, local_text, strip_special
 from pa.agents.chat_flights import SKILL_OF, SKILL_READ_TOOLS, SKILL_TOOL_NAMES, skill_tools
 from pa.agents.chat_state import TurnState
 from pa.agents.chat_tools import READ_TOOLS, TOOL_NAMES, ChatEnv, ToolDeps, core_tools
+from pa.agents.chat_web import WEB_READ_TOOLS, WEB_SKILL_OF, WEB_TOOL_NAMES, web_tools
 from pa.agents.context_budget import CHAT_BUDGET
 from pa.agents.llm import is_guarded_model
 from pa.agents.role_tools import ChargedChatModel, ChatBudget
@@ -117,7 +118,7 @@ def parse_text_calls(text: str) -> list[TextCall]:
         if not isinstance(data, dict):
             continue
         name, arguments = data.get("name"), data.get("arguments", {})
-        known = name in TOOL_NAMES or name in SKILL_TOOL_NAMES
+        known = name in TOOL_NAMES or name in SKILL_TOOL_NAMES or name in WEB_TOOL_NAMES
         if isinstance(name, str) and known and isinstance(arguments, dict):
             calls.append(TextCall(name, arguments))
     return calls
@@ -224,7 +225,7 @@ def build_agent(
     Effect and edit tools are not retried on invalid arguments (`retries=0`); read tools once."""
     # The core tools, and the tools of the shipped skills: those are hidden from the request
     # until the model has read their skill in the turn (`pa.agents.chat_flights.skill_gate`).
-    tools = [*core_tools(edits=edits), *skill_tools(edits=edits)]
+    tools = [*core_tools(edits=edits), *skill_tools(edits=edits), *web_tools()]
     by_name = {tool.name: tool for tool in tools}
     agent: Agent[ToolDeps, str] = Agent(
         model,
@@ -260,9 +261,9 @@ async def check_answer(
         )
     for call in parse_text_calls(output)[:1]:
         tool = tools.get(call.name)
-        if tool is None or call.name not in READ_TOOLS | SKILL_READ_TOOLS:
+        if tool is None or call.name not in READ_TOOLS | SKILL_READ_TOOLS | WEB_READ_TOOLS:
             break
-        skill = SKILL_OF.get(call.name)
+        skill = SKILL_OF.get(call.name) or WEB_SKILL_OF.get(call.name)
         if skill is not None and skill not in state.loaded_skills:
             break  # its skill was not read in this turn: the tool is not offered
         try:
@@ -339,6 +340,7 @@ class ChatAgent:
                 language=language,
             )
         )
+        state.see(pack.text)
         prompt = (
             f"{pack.text}\n\n"
             f"Message from the owner (sent {local_text(sent_at)} {OWNER_TIMEZONE}):\n"

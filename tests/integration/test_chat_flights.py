@@ -125,7 +125,7 @@ def tasks(rig: ChatRig) -> list[Any]:
 
 
 def test_the_flight_skill_ships_with_its_two_tools_and_a_short_index_line() -> None:
-    (skill,) = shipped_skills()
+    skill = next(s for s in shipped_skills() if s.name == "flight-search")  # D5.8 added a second
     assert skill.name == "flight-search" and skill.tools == ("flight_search", "offers")
     assert set(skill.tools) == set(SKILL_TOOL_NAMES) and not set(skill.tools) & set(TOOL_NAMES)
     assert skill.index_line.startswith("flight-search: Use when") and len(skill.index_line) < 110

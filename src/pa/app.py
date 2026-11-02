@@ -130,6 +130,7 @@ from pa.ops.storage import StorageGuard
 from pa.web.cli import add_sources_subcommands, run_sources_command
 from pa.web.commands import SitesService
 from pa.web.fetch import Fetcher, HttpxFetcher
+from pa.web.search import build_web_search
 from pa.web.wiring import WebServices, build_sites_service, build_web_services
 from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
 
@@ -142,6 +143,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.agents.ask_sources import SourceStatusReader
     from pa.agents.chat_context import ChatContextReader
     from pa.agents.chat_tools import CalendarPort
+    from pa.agents.chat_web import skills_view
     from pa.agents.llm import build_agent_model
     from pa.agents.shipped_skills import shipped_skills
     from pa.connectors.calendar_write import LiveCalendarAdapter
@@ -176,6 +178,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "ReferenceReader": ("pa.agents.ask_reference", "ReferenceReader"),
     "SourceStatusReader": ("pa.agents.ask_sources", "SourceStatusReader"),
     "ChatContextReader": ("pa.agents.chat_context", "ChatContextReader"),
+    "skills_view": ("pa.agents.chat_web", "skills_view"),
     "OwnerNotes": ("pa.memory.notes", "OwnerNotes"),
     "SkillRegistry": ("pa.skills.registry", "SkillRegistry"),
     "ChatParts": ("pa.ops.ask_compose", "ChatParts"),
@@ -887,6 +890,15 @@ def _runtime_parts(
         notes = OwnerNotes(store, clock)
         skills = SkillRegistry(store, clock)
         sources = SourceStatusReader(store)
+        # On-request web search (D5.8): off until `john onboard web` stored a Tavily key. The
+        # keyring is read at each use, so a key added while `john run` is up counts at once.
+        web = build_web_search(
+            enabled=settings.web_search,
+            secrets=secrets,
+            clock=clock,
+            per_hour=settings.web_search_per_hour,
+            per_day=settings.web_search_per_day,
+        )
         chat_agent = ChatParts(
             context=ChatContextReader(
                 store,
@@ -898,7 +910,7 @@ def _runtime_parts(
                 retriever=lexical,
                 john_md=john_md_reader(settings.data_dir / "john.md"),
                 skills=skills,
-                shipped_skills=shipped_skills(),
+                shipped_skills=lambda: skills_view(shipped_skills(), web),
             ),
             notes=notes,
             skills=skills,
@@ -908,6 +920,7 @@ def _runtime_parts(
             reference=reference,
             calendar=calendar,
             calendar_problem=None if live_calendar is None else live_calendar.problem,
+            web=web,
         )
         return AskDeps(
             model=model,

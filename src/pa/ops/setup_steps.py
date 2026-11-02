@@ -28,6 +28,7 @@ SETUP_STEPS: dict[str, SetupStep] = {
     "telegram": SetupStep("telegram", "john onboard telegram"),
     "whatsapp": SetupStep("whatsapp", "john whatsapp pair"),
     "travel": SetupStep("travel", "john onboard travel"),
+    "web": SetupStep("web", "john onboard web"),
 }
 
 # Which step connects each kind of source the pack names.

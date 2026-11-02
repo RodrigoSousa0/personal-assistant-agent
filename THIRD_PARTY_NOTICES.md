@@ -84,3 +84,9 @@ published licences and must be rechecked against the resolved versions.
 |---|---|---|
 | Qwen3.5-4B via Ollama `qwen3.5:4b` (digest `d8b0f5e9760c`) | Apache-2.0 | Base of `pa-qwen3.5-4b:8k`; licence text from `ollama show qwen3.5:4b --license` |
 | [Ollama](https://github.com/ollama/ollama) | MIT | Local model server, installed separately |
+
+## Hosted services called at run time (not distributed, no code reused)
+
+| Service | Terms | Notes |
+|---|---|---|
+| [Tavily Search API](https://docs.tavily.com/) (`api.tavily.com`) | Tavily's own terms; the owner's own API key | Optional web search when the owner asks (D5.8). Called with `httpx`, no SDK; only the scrubbed search words and the key are sent. Off until the owner stores a key |

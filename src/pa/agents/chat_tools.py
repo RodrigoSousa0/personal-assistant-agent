@@ -107,9 +107,11 @@ from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.temporal_resolve import ResolvedPrecision, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
-from pa.ops.setup_steps import command_for_source
+from pa.ops.setup_steps import command_for_source, fix_copy
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
+from pa.web.search import SKILL_NAME as WEB_SKILL_NAME
+from pa.web.search import WebSearch
 from pa.web.urls import addresses_in
 
 PRIMARY_CALENDAR = "primary"  # what the calendar sync stores as `resource_id` (ops/sources.py)
@@ -162,6 +164,8 @@ class ChatEnv:
     calendar_problem: Callable[[], str | None] | None = None
     calendar_id: str = PRIMARY_CALENDAR
     sites: SitesService | None = None
+    # On-request web search (D5.8); None when the process has none. Its `ready()` also needs a key.
+    web: WebSearch | None = None
     # Calendar and task edits are offered only in a mode that may make them (AD-30 section 8: the
     # edit tools are not registered in promotion, pilot or final evaluation modes).
     edits_enabled: bool = True
@@ -307,6 +311,10 @@ def args_hash(args: dict[str, object]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+# The two web tools: their results are public web text, not the owner's data.
+WEB_TEXT_TOOLS = frozenset({"web_search", "web_read"})
+
+
 async def guarded(
     ctx: RunContext[ToolDeps],
     tool: str,
@@ -325,6 +333,8 @@ async def guarded(
         return "error: blocked - not again this turn; tell the owner what happened and ask"
     try:
         result = await body()
+        if tool not in WEB_TEXT_TOOLS:  # public web text is not private data
+            state.see(result)
     except PaError as exc:
         category = exc.category.value
         state.trace(tool, category)
@@ -1228,6 +1238,12 @@ def _view_shipped_skill(deps: ToolDeps, shipped: ShippedSkill) -> str:
     """The text of a skill that ships with John AI, and the tools it offers for the rest of this
     turn (progressive disclosure: they are not in the prompt until now). The text is package data,
     so it is not fenced as untrusted and does not taint the turn."""
+    if shipped.name == WEB_SKILL_NAME and (deps.env.web is None or not deps.env.web.ready()):
+        # Not set up (or switched off): its tools stay hidden, and the owner is told the fix.
+        raise PaError(
+            ErrorCategory.SOURCE_UNAVAILABLE,
+            f"web search is not set up; the owner runs {fix_copy('web')} in a terminal",
+        )
     deps.state.loaded_skills.add(shipped.name)
     return (
         f"Skill {shipped.name}:\n{shipped.body}\nTools now available: {', '.join(shipped.tools)}."

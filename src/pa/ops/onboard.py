@@ -140,6 +140,7 @@ from pa.ops.secrets import SecretStore, open_windows_secret_store
 from pa.ops.service import PROBLEM_SUMMARY, ServiceError, ServiceHost, install, read_status
 from pa.ops.sources import SourceRegistry
 from pa.ops.storage import StorageGuard, find_repo_root
+from pa.web.search import KEY_NAME, WebSearchState, read_key, web_search_state
 
 if TYPE_CHECKING:  # annotations only: the runtime pulls in the model libraries
     from pa.ops.runtime import RuntimeParts
@@ -545,6 +546,10 @@ class Section:
     # A section that applies only on some computers (autostart: Windows) says where; elsewhere a
     # full run and the status list leave it out. Naming it still runs it, and it explains why not.
     available: Callable[[OnboardContext], bool] | None = None
+    # A section that runs only when named (`john onboard web`): a full run and the status list
+    # leave it out, because it needs a secret the owner may not have (a Tavily key) and no part
+    # of the assistant depends on it. The summary still lists it under "later".
+    named_only: bool = False
 
 
 # --- settings ---------------------------------------------------------------------------------
@@ -1511,6 +1516,81 @@ def _travel_run(ctx: OnboardContext) -> str:
     return f"home airport {current}; flight search on"
 
 
+# --- web search -------------------------------------------------------------------------------
+
+WEB_COMMAND = f"{ONBOARD} web"
+MIN_KEY_CHARS = 8
+MAX_KEY_CHARS = 200
+
+
+def _plausible_key(text: str) -> bool:
+    """Shape only: visible ASCII with no space, of a plausible length. Whether Tavily accepts it
+    is learned on the first search (a check here would spend a call of the owner's plan)."""
+    return (
+        MIN_KEY_CHARS <= len(text) <= MAX_KEY_CHARS
+        and text.isascii()
+        and text.isprintable()
+        and not any(c.isspace() for c in text)
+    )
+
+
+def _web_state(ctx: OnboardContext) -> WebSearchState:
+    try:
+        store: SecretStore | None = ctx.secret_store()
+    except OnboardStop:
+        store = None
+    return web_search_state(ctx.settings.web_search, store)
+
+
+def _web_check(ctx: OnboardContext) -> SectionStatus:
+    state = _web_state(ctx)
+    if state is WebSearchState.ON:
+        return SectionStatus(
+            "web", True, "web search is on (a Tavily key is stored)", required=False
+        )
+    if state is WebSearchState.OFF:
+        return SectionStatus("web", True, "turned off by PA_WEB_SEARCH=off", required=False)
+    return SectionStatus("web", False, "not set up (optional)", WEB_COMMAND, required=False)
+
+
+def _web_run(ctx: OnboardContext) -> str:
+    """Store the owner's Tavily API key in the keyring, typed at a hidden prompt. The key is never
+    echoed, never written to `.env` and never checked against Tavily here."""
+    console = ctx.console
+    if not ctx.interactive:
+        raise OnboardStop("the key can only be typed at a hidden prompt", WEB_COMMAND)
+    secrets = ctx.secret_store()
+    if read_key(secrets) is not None and not console.confirm(
+        "A Tavily key is already stored. Replace it?", default=False
+    ):
+        return "web search is on"
+    console.say(
+        "John AI can look something up on the web when you ask. It sends the search words (with "
+        "e-mail addresses, IBANs and long numbers removed) and your key to one service, "
+        "api.tavily.com, and nothing else leaves your computer. Get a key at tavily.com. "
+        "Typing is hidden and the key is stored only in the Windows Credential Manager.",
+        kind="hint",
+    )
+    console.step("web: key", StepState.START)
+    for attempt in range(1, MAX_TRIES + 1):
+        key = console.ask_secret("Tavily API key").strip()
+        if _plausible_key(key):
+            secrets.set(KEY_NAME, key)
+            console.step("web: key", StepState.DONE, "saved in the Credential Manager")
+            break
+        console.say(
+            f"That does not look like an API key (one word of {MIN_KEY_CHARS} to {MAX_KEY_CHARS} "
+            f"characters). Copy all of it. Try {attempt} of {MAX_TRIES}.",
+            kind="warn",
+        )
+    else:
+        raise OnboardStop("Three keys in a row did not look right", WEB_COMMAND)
+    if not ctx.settings.web_search:
+        console.say("PA_WEB_SEARCH=off in your settings keeps web search off.", kind="warn")
+        return "key stored; web search is off by setting"
+    return "web search is on; the key is checked on the first search"
+
+
 # --- autostart --------------------------------------------------------------------------------
 
 AUTOSTART_QUESTION = "Start John AI automatically when you sign in to Windows?"
@@ -1581,6 +1661,7 @@ _LABELS = {
     "model": "Model",
     "google": "Google",
     "travel": "Travel",
+    "web": "Web search",
     "autostart": "Autostart",
 }
 _TITLES = {
@@ -1591,6 +1672,7 @@ _TITLES = {
     "model": "Model",
     "google": "Google",
     "travel": "Flights",
+    "web": "Web search",
     "autostart": "Autostart",
 }
 
@@ -1669,6 +1751,7 @@ _SECTIONS: list[Section] = [
     Section("telegram", "Telegram control channel", _telegram_check, _telegram_run),
     Section("model", "Local model", _model_check, _model_run, required=False, live=True),
     Section("google", "Gmail and Google Calendar", _google_check, _google_run, required=False),
+    Section("web", "Web search key", _web_check, _web_run, required=False, named_only=True),
     Section("travel", "Home airport and flight search", _travel_check, _travel_run, required=False),
     Section(
         "autostart",
@@ -1720,6 +1803,8 @@ def _status_of(
     for section in _SECTIONS:
         if section.name == "next" or (only is not None and section.name not in only):
             continue
+        if only is None and section.named_only:
+            continue  # asked for by name only (`john onboard web`)
         if only is None and section.name in ADVANCED_ONLY and not (advanced or ctx.advanced):
             continue  # the Google row appears only where the advanced flow asked for it
         if only is None and section.available is not None and not section.available(ctx):
@@ -1921,6 +2006,7 @@ def run_onboard(
             for s in _SECTIONS
             if (
                 section is None
+                and not s.named_only
                 and (flow == "advanced" or s.name not in ADVANCED_ONLY)
                 and (s.available is None or s.available(ctx))
             )
