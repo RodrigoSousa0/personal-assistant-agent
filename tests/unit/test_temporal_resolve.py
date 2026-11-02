@@ -680,3 +680,55 @@ def test_the_same_dates_with_a_known_zone_stay_certain() -> None:
     )
     result = resolve_time("31 de dezembro", anchor)
     assert result.certain and result.start_day == date(2026, 12, 31)
+
+
+# --- D4.17e: opt-ins for the owner's own chat (24-hour times, durations) ----------------------
+
+
+def reasons_of(
+    quote: str, *, assume_24h: bool = False, skip_duration: bool = False
+) -> tuple[Reason, ...]:
+    found = resolve_time(quote, ANCHORS["wed"], assume_24h=assume_24h, skip_duration=skip_duration)
+    return found.reasons
+
+
+def test_by_default_a_colon_time_with_no_marker_is_still_am_pm_unspecified() -> None:
+    """Triage and the evaluated temporal path do not pass the opt-in, so nothing changes there."""
+    assert reasons_of("Friday 10:00") == (Reason.AM_PM_UNSPECIFIED,)
+    assert reasons_of("Friday at 10:00") == (Reason.AM_PM_UNSPECIFIED,)
+
+
+def test_assume_24h_reads_a_two_digit_colon_hour_as_24_hour_and_certain() -> None:
+    found = resolve_time("Friday 10:00", ANCHORS["wed"], assume_24h=True)
+    assert found.certain and found.start == datetime(2026, 11, 6, 9, 0, tzinfo=UTC)
+    assert resolve_time("Friday at 10:00", ANCHORS["wed"], assume_24h=True).certain
+
+
+def test_assume_24h_leaves_a_one_digit_hour_and_a_marker_as_they_were() -> None:
+    """ "3:00" stays a question (3 in the night or the afternoon); a marker still decides."""
+    assert reasons_of("Friday 3:00", assume_24h=True) == (Reason.AM_PM_UNSPECIFIED,)
+    found = resolve_time("Friday 3pm", ANCHORS["wed"], assume_24h=True)
+    assert found.certain and found.start == datetime(2026, 11, 6, 14, 0, tzinfo=UTC)
+    assert resolve_time("Friday 15:00", ANCHORS["wed"], assume_24h=True).certain
+
+
+def test_by_default_a_duration_makes_the_number_unparsed() -> None:
+    assert reasons_of("dentist Friday 3pm for 1 hour") == (Reason.UNPARSED_NUMBER,)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "dentist Friday 3pm for 1 hour",
+        "dentist Friday 3pm for 90 minutes",
+        "dentist Friday 3pm, 45 min",
+        "dentista sexta as 15h por 2 horas",
+    ],
+)
+def test_skip_duration_does_not_count_a_length_as_a_second_time(quote: str) -> None:
+    assert resolve_time(quote, ANCHORS["wed"], skip_duration=True).certain
+
+
+@pytest.mark.parametrize("quote", ["dentist Friday 3pm room 5", "dentist Friday 20"])
+def test_skip_duration_still_flags_a_number_that_is_not_a_length(quote: str) -> None:
+    assert reasons_of(quote, skip_duration=True) == (Reason.UNPARSED_NUMBER,)
