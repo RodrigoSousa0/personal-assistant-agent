@@ -810,3 +810,15 @@ async def test_the_supervisor_redacts_an_expired_confirmation_notice_nobody_tapp
         assert (after["payload_json"], after["preview"], after["redacted"]) == (None, None, 1)
     finally:
         final.close()
+
+
+def test_a_refusal_phrase_on_the_tap_path_keeps_its_category_in_the_activity_log(
+    rig: TapRig, caplog: pytest.LogCaptureFixture
+) -> None:
+    from pa.channel.confirmations import dispatch_confirmed
+
+    caplog.set_level("INFO", logger="pa.activity")
+    ctx, store = rig.w.ctx, rig.w.store
+    done = dispatch_confirmed(ctx, store, ActionId("act_missing"), {}, START)
+    assert "Not done" in done.line
+    assert "area=refused code=source_unavailable" in caplog.text

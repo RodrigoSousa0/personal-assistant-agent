@@ -52,6 +52,7 @@ from pa.actions.notice_buttons import (
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService, ProposedAction, StoredAction
 from pa.channel.notifications import notify_owner_payload
+from pa.channel.owner_text import RecordLine
 from pa.channel.previews import render_preview
 from pa.channel.result_lines import (
     IN_PROGRESS_LINE,
@@ -76,6 +77,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.ops.install import owner_command
+from pa.ops.logging import log_activity
 
 DECLINED_REASON = "declined"
 
@@ -112,6 +114,13 @@ def confirmation_request(proposed: ProposedAction) -> ConfirmationRequest:
     if proposed.state is not ActionState.AWAITING_APPROVAL:
         raise PaError(ErrorCategory.INVALID_INPUT, "the action is not waiting for the owner")
     return ConfirmationRequest(str(proposed.proposal.action_id))
+
+
+def _refused(category: ErrorCategory) -> RecordLine:
+    """The owner-facing refusal phrase, with its typed category kept in the activity log: the
+    phrase never shows the category, and nothing else records it on this path."""
+    log_activity("refused", category.value)
+    return refusal_line(category)
 
 
 def clean_preview(text: str) -> str:
@@ -183,7 +192,9 @@ class ConfirmedDispatch:
 
 
 def _settled(
-    stored: StoredAction | None, payload_line: Callable[[DispatchOutcome], str], fallback: str
+    stored: StoredAction | None,
+    payload_line: Callable[[DispatchOutcome], str],
+    fallback: ErrorCategory,
 ) -> ConfirmedDispatch:
     """The real state of an action another pass may have moved: what the owner is told is read
     from the store, not guessed from the refusal that the claim returned."""
@@ -200,7 +211,7 @@ def _settled(
         return ConfirmedDispatch(
             DispatchOutcome.KNOWN_NOT_SENT, payload_line(DispatchOutcome.KNOWN_NOT_SENT), state
         )
-    return ConfirmedDispatch(None, fallback, state)
+    return ConfirmedDispatch(None, _refused(fallback), state)
 
 
 def dispatch_confirmed(
@@ -224,7 +235,7 @@ def dispatch_confirmed(
     payload = None if stored is None else stored.payload
     adapter = None if payload is None else effects.get(payload.capability)
     if stored is None or payload is None or adapter is None:
-        return ConfirmedDispatch(None, refusal_line(ErrorCategory.SOURCE_UNAVAILABLE))
+        return ConfirmedDispatch(None, _refused(ErrorCategory.SOURCE_UNAVAILABLE))
 
     def line_for(outcome: DispatchOutcome) -> str:
         try:
@@ -233,12 +244,11 @@ def dispatch_confirmed(
             return not_done(ErrorCategory.VERIFIER_FAILED.value)
 
     if stored.state is not ActionState.READY:
-        return _settled(stored, line_for, refusal_line(ErrorCategory.PERMISSION_DENIED))
+        return _settled(stored, line_for, ErrorCategory.PERMISSION_DENIED)
     try:
         result = Outbox(store).dispatch(ctx, action_id, adapter, now)
     except PaError as exc:
-        refused = refusal_line(exc.category)
-        return _settled(actions.get(ctx, action_id), line_for, refused)
+        return _settled(actions.get(ctx, action_id), line_for, exc.category)
     return ConfirmedDispatch(result.outcome, line_for(result.outcome), ActionState(result.outcome))
 
 
@@ -345,7 +355,7 @@ class TelegramConfirmations:
 
     @staticmethod
     def _not_done(category: ErrorCategory) -> ConfirmationResult:
-        return ConfirmationResult(ConfirmationStatus.NOT_DONE, refusal_line(category))
+        return ConfirmationResult(ConfirmationStatus.NOT_DONE, _refused(category))
 
 
 # --- the terminal ------------------------------------------------------------------------------
@@ -426,7 +436,7 @@ class CliConfirmations:
             )
         if not self._effects:
             return ConfirmationResult(
-                ConfirmationStatus.NOT_DONE, refusal_line(ErrorCategory.SOURCE_UNAVAILABLE)
+                ConfirmationStatus.NOT_DONE, _refused(ErrorCategory.SOURCE_UNAVAILABLE)
             )
         now = self._clock.now()
         try:
@@ -436,7 +446,7 @@ class CliConfirmations:
             if payload is None or self._effects.get(payload.capability) is None:
                 # No writer for this kind of change: nothing is asked or issued.
                 return ConfirmationResult(
-                    ConfirmationStatus.NOT_DONE, refusal_line(ErrorCategory.SOURCE_UNAVAILABLE)
+                    ConfirmationStatus.NOT_DONE, _refused(ErrorCategory.SOURCE_UNAVAILABLE)
                 )
             token = self._approvals.issue_confirmation(self._ctx, request.action_id, now)
             try:
@@ -448,7 +458,7 @@ class CliConfirmations:
                 return ConfirmationResult(ConfirmationStatus.DECLINED, not_done(DECLINED_REASON))
             receipt = self._approvals.consume_confirmation(self._ctx, token, self._clock.now())
         except PaError as exc:
-            return ConfirmationResult(ConfirmationStatus.NOT_DONE, refusal_line(exc.category))
+            return ConfirmationResult(ConfirmationStatus.NOT_DONE, _refused(exc.category))
         done = dispatch_confirmed(
             self._ctx, self._store, receipt.action_id, self._effects, self._clock.now()
         )

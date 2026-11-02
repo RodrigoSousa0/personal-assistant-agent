@@ -95,6 +95,7 @@ CAPABILITIES: Mapping[CapabilityId, CapabilitySpec] = MappingProxyType(
             # compact `format` of the text's styled spans (`pa.channel.owner_text`, D11.8). Both
             # are part of the payload hash, so a stored or approved notice cannot gain style or
             # buttons later. A malformed `format` is sent as plain text, never as a failure.
+            # No POLICY_REVISION bump for `format`: an optional argument is backward compatible.
             optional_arguments=frozenset({"buttons", "format"}),
         ),
         CapabilityId.CALENDAR_MOVE_EVENT: CapabilitySpec(

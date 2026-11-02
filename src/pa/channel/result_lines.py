@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from pa.actions.calendar_events import parse_create, parse_delete
+from pa.actions.calendar_events import clean_title, parse_create, parse_delete
 from pa.channel.owner_text import (
     EN_DASH,
     GLYPHS,
@@ -54,13 +54,26 @@ def start_line(marker: Marker, text: str = "") -> StyledBuilder:
     return builder.add(text) if text else builder
 
 
+def _one_line(title: str | None) -> str:
+    """The one sanitiser for every title inside a record bar: a stored title can hold line
+    breaks, bidi marks or zero-width characters that would split or disguise the line. A title
+    with nothing printable left is shown as no title."""
+    if not title:
+        return ""
+    try:
+        return clean_title(title)
+    except PaError:
+        return ""
+
+
 def titled(
     marker: Marker, label_key: str, title: str | None, language: str | None
 ) -> StyledBuilder:
     """`✅ Added: <title>` with the title in bold; without a title, `✅ Moved:`."""
     builder = start_line(marker, f"{label(label_key, language)}:")
-    if title:
-        builder.add(" ").add(title, Mark.STRONG)
+    one_line = _one_line(title)
+    if one_line:
+        builder.add(" ").add(one_line, Mark.STRONG)
     return builder
 
 

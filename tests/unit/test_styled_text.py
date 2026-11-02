@@ -314,3 +314,32 @@ def test_every_label_and_reason_exists_in_english_and_portuguese() -> None:
     assert label("added", "fr") == "Added"  # English when the language is unknown
     assert reason("rate_limited") == "too many changes in one message"
     assert reason("nonsense") == "it could not be done"
+
+
+# --- fix round: the record block survives any model text ---------------------------------
+
+
+def _record_still_valid(model_text: str) -> None:
+    line = StyledBuilder().add("✅ Added: ").add("Dentist", Mark.STRONG).record()
+    composed = compose_blocks(markdown_to_styled(model_text), [line])
+    entities = composed.telegram_entities()
+    validate_entities(entities, utf16_units(composed.text))
+    (record,) = [s for s in composed.spans if s.mark is Mark.RECORD]
+    assert composed.text[record.start : record.end] == "✅ Added: Dentist"
+    assert encode_format(composed) is not None
+
+
+def test_bold_heading_over_code_does_not_cost_the_record_block() -> None:
+    _record_still_valid("# `x` hi")
+
+
+def test_sixty_four_model_spans_leave_room_for_the_record_block() -> None:
+    _record_still_valid(" ".join(["**a**"] * 64))
+
+
+def test_an_invalid_model_span_is_dropped_and_the_record_stays() -> None:
+    bad = Styled("abc", (Span(Mark.STRONG, 0, 3), Span(Mark.CODE, 1, 2)))
+    line = RecordLine("✅ Added: Dentist")
+    composed = compose_blocks(bad, [line])
+    assert Mark.RECORD in {s.mark for s in composed.spans}
+    validate_entities(composed.telegram_entities(), utf16_units(composed.text))

@@ -254,8 +254,9 @@ def _zone_if_repeated(local: datetime) -> str:
 
 
 def noon_unix(day: date) -> int:
-    """12:00 Brussels on `day` as Unix time. Noon survives any viewer zone within eleven hours
-    and is never inside a clock change."""
+    """12:00 Brussels on `day` as Unix time. Noon is never inside a clock change. Noon Brussels is
+    10:00 or 11:00 UTC, so a viewer between UTC-10 and UTC+12 sees the same calendar date all
+    year; outside that range it can be off by one day."""
     return int(datetime.combine(day, time(12), tzinfo=_ZONE).astimezone(UTC).timestamp())
 
 
@@ -523,8 +524,9 @@ def markdown_to_styled(model_text: str) -> Styled:
         heading = _HEADING.fullmatch(line)
         if heading is not None:
             text, found = _inline(heading.group(1))
-            # One bold line: inner bold would only repeat it.
-            found = [item for item in found if item[0] is not Mark.STRONG]
+            # One bold line: inner bold would only repeat it, and the Bot API refuses code
+            # inside bold.
+            found = [item for item in found if item[0] not in (Mark.STRONG, Mark.CODE)]
             put(text, [(Mark.STRONG, 0, len(text)), *found])
             continue
         bullet = _BULLET.fullmatch(line)
@@ -546,13 +548,31 @@ def markdown_to_styled(model_text: str) -> Styled:
 # --- result lines under a reply ---------------------------------------------------------------
 
 
+def _valid_spans(model: Styled, room: int) -> list[Span]:
+    """The model spans that are valid on their own, at most `room` of them. Model text is
+    untrusted: one bad span (bold over code) or too many must cost only itself, never the
+    code-written record bar that follows."""
+    kept: list[Span] = []
+    units = utf16_units(model.text)
+    for span in model.spans:
+        if len(kept) >= max(room, 0):
+            break
+        try:
+            validate_entities(Styled(model.text, (*kept, span)).telegram_entities(), units)
+        except ValueError:
+            continue
+        kept.append(span)
+    return kept
+
+
 def compose_blocks(model: Styled, records: list[str]) -> Styled:
     """The model's text, one blank line, then the result lines inside one RECORD span. A line
     that is a `RecordLine` brings its own title and date spans; a plain line is just text."""
     if not records:
         return model
     body = "\n".join(records)
-    spans = list(model.spans)
+    record_spans = sum(len(line.spans) for line in records if isinstance(line, RecordLine)) + 1
+    spans = list(_valid_spans(model, MAX_SPANS - record_spans))
     base = len(model.text) + 2 if model.text else 0
     cursor = base
     for line in records:
