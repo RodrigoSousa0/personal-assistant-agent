@@ -67,8 +67,15 @@ def validate_evidence(
     publishing: bool = True,
     connection_ids: tuple[ConnectionId, ...] | None = None,
     observed_ok: bool = False,
+    text_dropped_ok: bool | None = None,
 ) -> tuple[SourceEvent, bool]:
     """Return the retained event and freshness; failures never include source content.
+
+    A retained event whose text retention dropped (D3.21, AD-31: no body row) is still valid
+    support for what was derived from it, when the caller only reads (`publishing=False`, or
+    `text_dropped_ok=True`): the span and hash checks need the text and are skipped, the identity
+    checks (revision, provider ID, observation time, connection) still run. A caller that
+    publishes new support or quotes the text still needs the text and is refused.
 
     Historical reads may retain paused/old-generation evidence as uncertain. Revoked and
     forgotten connections cannot hydrate a payload even for historical queries.
@@ -77,6 +84,7 @@ def validate_evidence(
     specialist run and the preparation that pins it do. A fact, an alias or an obligation can
     never rest on it.
     """
+    dropped_ok = (not publishing) if text_dropped_ok is None else text_dropped_ok
     if connection_ids is not None:
         # Context reads must reject unavailable/unbounded support before it crosses into
         # Python. The caller's snapshot keeps this preflight coherent with hydration.
@@ -103,11 +111,19 @@ def validate_evidence(
             or metadata["provider_id"] != ref.provider_id
             or metadata["revision"] != ref.revision
             or metadata["observed_at"] != to_text(ref.observed_at)
-            or metadata["chars"] is None
-            or not 1 <= metadata["chars"] <= 16384
-            or metadata["bytes"] > 65536
-            or metadata["has_nul"]
-            or ref.span_end > metadata["chars"]
+            or (
+                metadata["chars"] is None
+                and not dropped_ok  # the text is gone and the caller needs it
+            )
+            or (
+                metadata["chars"] is not None
+                and (
+                    not 1 <= metadata["chars"] <= 16384
+                    or metadata["bytes"] > 65536
+                    or metadata["has_nul"]
+                    or ref.span_end > metadata["chars"]
+                )
+            )
         ):
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "support is outside bounded context")
     row = conn.execute(
@@ -121,8 +137,13 @@ def validate_evidence(
         " WHERE r.owner_id=e.owner_id AND r.event_id=e.event_id)",
         (ctx.owner_id, ref.source_event_id),
     ).fetchone()
-    if row is None or row["retention"] != RetentionState.RETAINED.value or row["body"] is None:
+    if (
+        row is None
+        or row["retention"] != RetentionState.RETAINED.value
+        or (row["body"] is None and not dropped_ok)
+    ):
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "evidence is not retained for this owner")
+    text = row["body"]  # None: retention dropped it, and the caller can do without
     if not observed_ok and is_observed(row["provider_id"]):
         raise PaError(
             ErrorCategory.PERMISSION_DENIED, "observed web data is not the owner's evidence"
@@ -133,8 +154,8 @@ def validate_evidence(
         or row["observed_at"] != to_text(ref.observed_at)
         or ref.span_start < 0
         or ref.span_end <= ref.span_start
-        or ref.span_end > len(row["body"])
-        or content_hash(row["body"]) != row["content_hash"]
+        or (text is not None and ref.span_end > len(text))
+        or (text is not None and content_hash(text) != row["content_hash"])
     ):
         raise PaError(ErrorCategory.INVALID_INPUT, "evidence does not match the retained revision")
     fresh = (

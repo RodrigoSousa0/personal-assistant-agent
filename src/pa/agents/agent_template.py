@@ -70,7 +70,10 @@ def parse_template(text: str) -> tuple[dict[str, str], str]:
 
 def parse(text: str) -> AgentTemplate:
     keys, body = parse_template(text)
-    tools = tuple(part.strip() for part in keys["tools"].split(",") if part.strip())
+    # `tools: none` is a tool-free agent (the digest): the key stays required so a forgotten line
+    # is an error, but the word "none" means an empty list, never a tool called none.
+    listed = tuple(part.strip() for part in keys["tools"].split(",") if part.strip())
+    tools = () if listed == ("none",) else listed
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return AgentTemplate(keys["name"], keys["version"], keys["role"], tools, body, digest)
 

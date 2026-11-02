@@ -36,7 +36,7 @@ from enum import StrEnum
 
 from pa.core.clock import Clock, ensure_utc
 from pa.core.ids import OwnerId, new_id
-from pa.core.models import RetentionState, TrustedContext
+from pa.core.models import RetentionState, TrustedChannel, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.core.tokens import estimate_tokens
 from pa.db.codec import from_text, to_text
@@ -57,16 +57,27 @@ _BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 class NoteKind(StrEnum):
     NOTE = "note"
     PROFILE = "profile"
+    INFO = "info"  # chat digest lines (D3.21): information read from other people's chats
 
 
 class NoteSource(StrEnum):
     OWNER_STATED = "owner_stated"  # the owner wrote or confirmed it themselves
     MODEL_FROM_MESSAGE = "model_from_message"  # the model wrote it from a message of the owner
+    CHAT_DIGEST = "chat_digest"  # code wrote it from the digest of a chat window (untrusted)
 
 
 # Hermes `memory_char_limit` / `user_char_limit` defaults; characters, not tokens, so that a cap
 # does not move with a tokenizer.
-CAPS: dict[NoteKind, int] = {NoteKind.NOTE: 2_200, NoteKind.PROFILE: 1_375}
+CAPS: dict[NoteKind, int] = {
+    NoteKind.NOTE: 2_200,
+    NoteKind.PROFILE: 1_375,
+    # The digest keeps information from many chats, so it is a store and not a prompt section:
+    # never rendered by `render_notes`, only read through `pa.memory.digest.digest_items`.
+    NoteKind.INFO: 120_000,
+}
+# Sources whose entries make room for newer ones when a list is full. An owner-stated entry
+# never does.
+EVICTABLE = (NoteSource.MODEL_FROM_MESSAGE, NoteSource.CHAT_DIGEST)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,8 +195,14 @@ class OwnerNotes:
     ) -> NoteChange:
         """Store one statement. The same statement again changes nothing (`unchanged`). A note the
         model wrote from a message must name that message in `derived_from` (`event:<id>`), so
-        erasing the message erases the note."""
-        require_owner_channel(ctx)
+        erasing the message erases the note.
+
+        A `chat_digest` line is written by code (the digest step, under the worker's context),
+        never by a model tool: it is the one source that does not need an owner channel."""
+        if source is NoteSource.CHAT_DIGEST:
+            require_digest_writer(ctx)
+        else:
+            require_owner_channel(ctx)
         entry = clean_text(text)
         key = _clean_key(key)
         _check_turn(turn_id)
@@ -205,6 +222,11 @@ class OwnerNotes:
                     "UPDATE owner_notes SET last_used_at = ? WHERE owner_id = ? AND note_id = ?",
                     (to_text(now), ctx.owner_id, same["note_id"]),
                 )
+                if sources and source is NoteSource.CHAT_DIGEST:
+                    # Another chat says the same: the line now rests on both, so erasing one
+                    # chat keeps it and erasing both removes it.
+                    _require_sources_live(conn, ctx.owner_id, sources)
+                    _add_sources(conn, ctx.owner_id, same["note_id"], sources)
                 return NoteChange(_note(same), unchanged=True)
             _require_sources_live(conn, ctx.owner_id, sources)
             if (
@@ -261,7 +283,10 @@ class OwnerNotes:
         `save`, must name the message it comes from, so a model can never edit an entry the owner
         stated and leave it protected. `derived_from` adds sources; it never removes one, so an
         entry stays tied to everything it was ever built from."""
-        require_owner_channel(ctx)
+        if source is NoteSource.CHAT_DIGEST:
+            require_digest_writer(ctx)
+        else:
+            require_owner_channel(ctx)
         entry = clean_text(text)
         _check_turn(turn_id)
         sources = _check_sources(source, derived_from)
@@ -292,6 +317,28 @@ class OwnerNotes:
             _prune_history(conn, ctx.owner_id)
             changed = _row(conn, ctx.owner_id, note_id)
         return NoteChange(_note(changed), tuple(evicted))
+
+    def add_sources(self, ctx: TrustedContext, note_id: str, derived_from: Sequence[str]) -> None:
+        """Add sources to a digest line (never remove one): the line now also rests on them, so
+        erasing any of them removes it. Only for `chat_digest` lines."""
+        require_digest_writer(ctx)
+        sources = _check_sources(NoteSource.CHAT_DIGEST, derived_from)
+        with self._store.writer.transaction() as conn:
+            row = _row(conn, ctx.owner_id, note_id)
+            if row["source"] != NoteSource.CHAT_DIGEST.value:
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "only digest lines take sources")
+            _require_sources_live(conn, ctx.owner_id, sources)
+            _add_sources(conn, ctx.owner_id, note_id, sources)
+
+    def get_by_key(self, ctx: TrustedContext, kind: NoteKind, key: str) -> Note | None:
+        """The entry with this canonical key, if any (one per owner, kind and key)."""
+        require_digest_writer(ctx)
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM owner_notes WHERE owner_id = ? AND kind = ? AND key = ?",
+                (ctx.owner_id, kind.value, _clean_key(key)),
+            ).fetchone()
+        return None if row is None else _note(row)
 
     def forget(self, ctx: TrustedContext, note_id: str, *, turn_id: str) -> Note:
         """Remove an entry, on the owner's say-so ("forget that"). Its history keeps who and
@@ -333,14 +380,16 @@ class OwnerNotes:
     # --- reads -----------------------------------------------------------------------------
 
     def list(self, ctx: TrustedContext, kind: NoteKind | None = None) -> tuple[Note, ...]:
-        """The owner's entries, oldest first."""
+        """The owner's entries, oldest first. Without `kind` that is the profile and the notes;
+        the chat digest (kind `info`) is read through `pa.memory.digest.digest_items`."""
         require_owner_channel(ctx)
         with self._store.db.reader() as conn:
             rows = conn.execute(
                 "SELECT * FROM owner_notes WHERE owner_id = ? AND (? IS NULL OR kind = ?)"
-                " ORDER BY created_at, rowid",
+                " AND (? IS NOT NULL OR kind <> 'info') ORDER BY created_at, rowid",
                 (
                     ctx.owner_id,
+                    None if kind is None else kind.value,
                     None if kind is None else kind.value,
                     None if kind is None else kind.value,
                 ),
@@ -458,6 +507,14 @@ def _coverage(shown_p: int, total_p: int, shown_n: int, total_n: int) -> str:
 # --- helpers ---------------------------------------------------------------------------------
 
 
+def require_digest_writer(ctx: TrustedContext) -> None:
+    """The digest step runs under the worker's context; the owner channels and fixtures may also
+    write one (a test, a repair). Source text and models never hold a context."""
+    if ctx.channel is TrustedChannel.WORKER:
+        return
+    require_owner_channel(ctx)
+
+
 def _check_turn(turn_id: str) -> None:
     if not 1 <= len(turn_id) <= 128:
         raise PaError(ErrorCategory.INVALID_INPUT, "a turn id of 1-128 characters is needed")
@@ -470,7 +527,7 @@ def _check_sources(source: NoteSource | None, derived_from: Sequence[str]) -> tu
     for ref in refs:
         if not ref.startswith(EVENT_REF_PREFIX) or not 1 <= len(ref) - len(EVENT_REF_PREFIX) <= 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a source is written event:<id>")
-    if source is NoteSource.MODEL_FROM_MESSAGE and not refs:
+    if source in (NoteSource.MODEL_FROM_MESSAGE, NoteSource.CHAT_DIGEST) and not refs:
         raise PaError(
             ErrorCategory.INVALID_INPUT,
             "a note written from a message names that message as its source",
@@ -564,7 +621,7 @@ def _make_room(
     turn_id: str,
     now: datetime,
 ) -> list[Note]:
-    """Evict least recently used `model_from_message` entries of `kind` until `need` more
+    """Evict least recently used evictable entries of `kind` until `need` more
     characters fit under the cap (an entry `keep` is not counted and never evicted). Raises
     `budget_exhausted`, with nothing evicted, when owner-stated entries alone leave no room."""
     used = conn.execute(
@@ -576,9 +633,9 @@ def _make_room(
     if over <= 0:
         return []
     candidates = conn.execute(
-        "SELECT * FROM owner_notes WHERE owner_id = ? AND kind = ? AND source = ?"
+        "SELECT * FROM owner_notes WHERE owner_id = ? AND kind = ? AND source IN (?, ?)"
         " AND (? IS NULL OR note_id <> ?) ORDER BY last_used_at, created_at, rowid",
-        (owner_id, kind.value, NoteSource.MODEL_FROM_MESSAGE.value, keep, keep),
+        (owner_id, kind.value, *(s.value for s in EVICTABLE), keep, keep),
     ).fetchall()
     victims: list[sqlite3.Row] = []
     freed = 0
@@ -588,6 +645,8 @@ def _make_room(
         victims.append(row)
         freed += len(row["text"])
     if freed < over:
+        if kind is NoteKind.INFO:
+            raise PaError(ErrorCategory.BUDGET_EXHAUSTED, "the chat digest is full")
         if kind is NoteKind.PROFILE:
             raise PaError(
                 ErrorCategory.BUDGET_EXHAUSTED,

@@ -891,3 +891,27 @@ def test_unavailable_unused_connection_does_not_discard_current_trigger(
         result = w.build(w.request(connection_ids=(CID, DENIED)))
         assert result.trigger[0].text == "Current synthetic trigger"
         assert result.history == ()
+
+
+def test_a_fact_stays_in_context_after_retention_dropped_the_text_it_rests_on(
+    tmp_path: Path,
+) -> None:
+    """D3.21 (AD-31): a retained message with no body row is a message whose text was dropped
+    after processing. Facts derived from it stay usable, but its text is never offered."""
+    with world(tmp_path) as w:
+        w.assert_fact("kept")
+        with w.store.writer.transaction() as conn:
+            conn.execute(
+                "DELETE FROM source_bodies WHERE content_hash = (SELECT content_hash"
+                " FROM source_events WHERE event_id = 'evt_context_kept')"
+            )
+        request = w.request(
+            ContextCondition.B1,
+            fact_queries=(FactQuery(subject_id=w.subject, predicate="destination"),),
+        )
+
+        result = w.build(request)
+
+        assert result.facts[0].status is FactQueryStatus.SUPPORTED
+        assert [a.value for a in result.facts[0].assertions] == ["north"]
+        assert all(h.evidence.source_event_id != "evt_context_kept" for h in result.history)

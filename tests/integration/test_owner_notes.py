@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from pa.core.models import TrustedChannel
+from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.core.tokens import estimate_tokens
 from pa.db.codec import to_text
@@ -197,7 +197,7 @@ def total(notes: OwnerNotes, cw: ChatWorld, kind: NoteKind) -> int:
 def test_the_caps_are_the_hermes_numbers_and_hold_per_list(
     cw: ChatWorld, notes: OwnerNotes
 ) -> None:
-    assert CAPS == {NoteKind.NOTE: 2_200, NoteKind.PROFILE: 1_375}
+    assert (CAPS[NoteKind.NOTE], CAPS[NoteKind.PROFILE]) == (2_200, 1_375)
     for i in range(30):
         save_model(notes, cw, statement(i, 200), kind=NoteKind.NOTE)
         save_model(notes, cw, statement(i, 200), kind=NoteKind.PROFILE)
@@ -861,3 +861,65 @@ def test_render_says_whether_any_shown_entry_was_written_by_the_model(
     # An entry that is not shown does not taint the turn that did not show it.
     only_the_profile = notes.render_notes(cw.ctx, 60)
     assert only_the_profile.shown_notes == 0 and only_the_profile.has_model_written is False
+
+
+# --- the chat digest lines (D3.21, kind `info`) -------------------------------------------------
+
+
+def digest_line(cw: ChatWorld, notes: OwnerNotes, text: str, *, key: str | None = None):
+    return notes.save(
+        cw.ctx,
+        kind=NoteKind.INFO,
+        text=text,
+        source=NoteSource.CHAT_DIGEST,
+        turn_id="digest:w1",
+        key=key,
+        derived_from=(source_of(cw, f"said: {text}"[:80]),),
+    )
+
+
+def test_digest_lines_are_not_the_owners_lists_and_never_reach_a_prompt(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    digest_line(cw, notes, "person|Ana|family||")
+    notes.save(cw.ctx, kind=NoteKind.NOTE, text="Likes tea", source=STATED, turn_id="t1")
+
+    assert [n.text for n in notes.list(cw.ctx)] == ["Likes tea"]  # the default view
+    assert [n.text for n in notes.list(cw.ctx, NoteKind.INFO)] == ["person|Ana|family||"]
+    rendered = notes.render_notes(cw.ctx, 500)
+    assert "Ana" not in rendered.text and rendered.total_notes == 1
+
+
+def test_a_digest_line_needs_a_source_and_only_a_worker_or_owner_context_writes_one(
+    cw: ChatWorld, notes: OwnerNotes
+) -> None:
+    with pytest.raises(PaError) as caught:
+        notes.save(cw.ctx, kind=NoteKind.INFO, text="x", source=NoteSource.CHAT_DIGEST, turn_id="d")
+    assert caught.value.category is ErrorCategory.INVALID_INPUT
+    bad = issue_trusted_context(cw.ctx.owner_id, TrustedChannel.FIXTURE, RuntimeMode.PERSONAL)
+    with pytest.raises(PaError) as refused:
+        notes.save(
+            bad,
+            kind=NoteKind.INFO,
+            text="x",
+            source=NoteSource.CHAT_DIGEST,
+            turn_id="d",
+            derived_from=(source_of(cw),),
+        )
+    assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+
+
+def test_a_full_digest_makes_room_with_its_own_oldest_lines_and_never_touches_the_notes(
+    cw: ChatWorld, notes: OwnerNotes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(CAPS, NoteKind.INFO, 600)
+    kept = notes.save(cw.ctx, kind=NoteKind.NOTE, text=statement(0), source=STATED, turn_id="t1")
+    first = digest_line(cw, notes, statement(1))
+    cw.clock.advance(timedelta(seconds=5))
+    digest_line(cw, notes, statement(2))
+    cw.clock.advance(timedelta(seconds=5))
+
+    change = digest_line(cw, notes, statement(3))  # 3 x 270 > 600: the oldest line goes
+
+    assert [n.note_id for n in change.evicted] == [first.note.note_id]
+    assert [n.note_id for n in notes.list(cw.ctx)] == [kept.note.note_id]

@@ -29,6 +29,7 @@ class RoleName(StrEnum):
     INTENT = "intent"
     TOOL_SLOTS = "tool_slots"
     CHAT = "chat"
+    DIGEST = "digest"
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +151,19 @@ CHAT = RoleCard(
     tool_calls_limit=6,
 )
 
+DIGEST = RoleCard(
+    role=RoleName.DIGEST,
+    purpose="Tool-free extraction of the lasting information in one processed chat window "
+    "(people, preferences, plans, facts about the owner), so the raw text can be dropped (D3.21). "
+    "Its guidance is the shipped template `digest.agent.md`.",
+    # The template's content hash is its version; tests/unit/test_digest.py pins this string.
+    prompt_version="digest-agent-8720b150582e",
+    thinking=False,  # thinking on spent the output budget before any JSON (docs/probes)
+    max_output_tokens=768,  # up to eight short items plus the JSON framing
+    request_limit=1,  # one call per window; a bad answer is recorded, never repaired
+    tool_calls_limit=0,
+)
+
 ROLE_CARDS: dict[RoleName, RoleCard] = {
     card.role: card
     for card in (
@@ -163,5 +177,6 @@ ROLE_CARDS: dict[RoleName, RoleCard] = {
         INTENT,
         TOOL_SLOTS,
         CHAT,
+        DIGEST,
     )
 }
