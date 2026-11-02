@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Protocol
 
 from pydantic import (
@@ -70,6 +70,11 @@ RECURRENCE_LINE_MAX_CHARS = 512
 # date arithmetic of any later reader would overflow. The same bounds as the calendar projection.
 YEAR_MIN = 1970
 YEAR_MAX = 2200
+# How far back a rebuild lists. The first listing expands recurring series (`singleEvents=true`),
+# so without a bound it covers the whole history: a long-lived calendar outgrows the batch cap,
+# the batch is abandoned and the next run fetches all of it again (D3.20b S2). Changes made later
+# arrive through the sync token the bounded listing issues.
+REBUILD_WINDOW = timedelta(days=90)
 
 
 class CalendarSyncTokenExpired(Exception):
@@ -221,9 +226,12 @@ class CalendarApi(Protocol):
         show_deleted: bool = True,
         single_events: bool = False,
         max_results: int = SYNC_PAGE_MAX_ITEMS,
+        time_min: datetime | None = None,
     ) -> CalendarEventsPage:
         """Raises `CalendarSyncTokenExpired` for HTTP 410 and `CalendarBadRequest` for 400. A
-        400 on a request that carries a sync token is read as an expired token."""
+        400 on a request that carries a sync token is read as an expired token. `time_min` bounds
+        a listing from below by the event's end; the provider refuses it with a sync token, and
+        every page of one listing must repeat it."""
         ...
 
 
@@ -274,6 +282,10 @@ class CalendarAdapter:
     async def fetch_page(
         self, batch: SyncBatch, token: str | None, page: str | None
     ) -> ProviderPage | CursorExpired:
+        # A rebuild is bounded; an incremental listing may not be. The bound is read from the batch,
+        # which every page of the listing shares, and not from the clock: a bound that moved
+        # between pages would be "other parameters" to the provider and fail the page token.
+        time_min = batch.created_at.astimezone(UTC) - REBUILD_WINDOW if token is None else None
         try:
             response = await self._api.list_events(
                 self._calendar_id,
@@ -282,6 +294,7 @@ class CalendarAdapter:
                 show_deleted=True,
                 single_events=True,
                 max_results=SYNC_PAGE_MAX_ITEMS,
+                time_min=time_min,
             )
         except CalendarSyncTokenExpired:
             return CursorExpired(provider_status=410)

@@ -304,6 +304,32 @@ async def test_a_400_on_the_sync_token_marks_a_rebuild_instead_of_failing_the_so
     assert receipt is not None and receipt.cursor.coverage is CursorCoverage.COMPLETE
 
 
+@pytest.mark.anyio
+async def test_a_rebuild_reads_the_last_90_days_and_leaves_older_history_unfetched(
+    store: Store, runner: SyncRunner
+) -> None:
+    """D3.20b S2: the first listing is bounded, so a calendar with years of history is not
+    expanded and re-fetched in full on every retry."""
+    api = FakeCalendarApi(page_size=10)
+    for n in range(40):  # events from long ago (the batch begins at T1, 26 Oct 2026)
+        day = f"2025-{1 + n % 9:02d}-{1 + n % 27:02d}"
+        api.put(event(f"old{n}", start=all_day(day), end=all_day(day)))
+    api.put(event("recent"))
+    adapter = adapter_for(api)
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert receipt is not None and receipt.events_new == 1
+    assert [e.provider_id for e in stored(store)] == ["recent"]
+    assert api.calls[0].time_min == T1 - timedelta(days=90)  # the batch began at T1
+    # The sync token the bounded listing issued carries the bound: the incremental run asks for
+    # changes only, with no bound of its own.
+    api.edit("recent", summary="moved")
+    follow_up = await runner.run_once(CTX, adapter, CONN, T2)
+    assert follow_up is not None and follow_up.events_new == 1
+    assert api.calls[-1].time_min is None and api.calls[-1].sync_token is not None
+
+
 # --- acceptance 9 ---------------------------------------------------------------------------
 
 

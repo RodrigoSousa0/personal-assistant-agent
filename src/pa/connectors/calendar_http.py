@@ -13,6 +13,7 @@ sync-token-expired signal, not an error; the runner rebuilds. Nothing is retried
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import cast
 from urllib.parse import quote
 
@@ -141,12 +142,16 @@ class HttpCalendarApi:
         show_deleted: bool = True,
         single_events: bool = False,
         max_results: int = SYNC_PAGE_MAX_ITEMS,
+        time_min: datetime | None = None,
     ) -> CalendarEventsPage:
         params = [
             ("maxResults", str(max_results)),
             ("showDeleted", _bool(show_deleted)),
             ("singleEvents", _bool(single_events)),
         ]
+        if time_min is not None:
+            # Whole seconds in UTC: the same text on every page of the listing.
+            params.append(("timeMin", time_min.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")))
         if sync_token is not None:
             params.append(("syncToken", sync_token))
         if page_token is not None:

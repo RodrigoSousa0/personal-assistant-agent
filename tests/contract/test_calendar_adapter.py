@@ -6,7 +6,7 @@ database); `tests/integration/test_calendar_sync.py` runs the same adapter throu
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -453,6 +453,64 @@ async def test_every_page_request_repeats_the_parameters_of_the_first() -> None:
     assert [c.page_token is None for c in api.calls] == [True, False, False, False]
 
 
+# --- D3.20b S2: a rebuild lists a bounded window, not the whole history --------------------------
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_lists_from_90_days_before_the_batch_began_on_every_page() -> None:
+    """Without `timeMin`, `singleEvents=true` expands every recurring series across the whole
+    history, a large rebuild outgrows the batch cap and every retry fetches it all again. The
+    bound comes from the batch (not from a clock read per page), so each page repeats it and the
+    provider never sees a page token with other parameters."""
+    ticks = iter(T0 + timedelta(days=n) for n in range(10))
+    api = FakeCalendarApi(page_size=1)
+    api.put_all(event(f"e{i}") for i in range(3))
+    adapter = CalendarAdapter(api, CAL, principal="principal_cal", now=lambda: next(ticks))
+    page: str | None = None
+    while True:
+        result = await adapter.fetch_page(make_batch(), None, page)
+        assert isinstance(result, ProviderPage)
+        if result.final_token is not None:
+            break
+        page = result.next_page
+
+    assert len(api.calls) == 3
+    assert {c.time_min for c in api.calls} == {T0 - timedelta(days=90)}
+
+
+@pytest.mark.anyio
+async def test_an_incremental_listing_sends_no_time_bound() -> None:
+    """The provider refuses `timeMin` together with a sync token."""
+    api = FakeCalendarApi()
+    api.put(event("e1"))
+    token = (await fetch(api)).final_token
+    await adapter_for(api).fetch_page(make_batch(mode=SyncMode.INCREMENTAL), token, None)
+    assert api.calls[0].time_min is not None and api.calls[-1].time_min is None
+
+
+@pytest.mark.anyio
+async def test_the_fake_lists_only_events_that_end_after_the_bound() -> None:
+    api = FakeCalendarApi(page_size=10)
+    api.put(
+        event(
+            "old", start=timed("2026-06-01T10:00:00+00:00"), end=timed("2026-06-01T11:00:00+00:00")
+        )
+    )
+    api.put(event("recent"))
+    api.put(event("allday_old", start=all_day("2026-06-02"), end=all_day("2026-06-03")))
+    page = await fetch(api)
+    assert [s.event.provider_id for s in page.items] == ["recent"]  # T0 is 26 Oct 2026
+
+
+@pytest.mark.anyio
+async def test_the_fake_refuses_a_time_bound_with_a_sync_token_like_the_provider() -> None:
+    api = FakeCalendarApi()
+    with pytest.raises(CalendarBadRequest):
+        await api.list_events(
+            CAL, sync_token="sync-0-0", page_token=None, time_min=T0 - timedelta(days=1)
+        )
+
+
 @pytest.mark.anyio
 async def test_the_fake_rejects_a_page_token_used_with_other_parameters() -> None:
     api = FakeCalendarApi(page_size=1)
@@ -753,7 +811,8 @@ async def test_an_invite_dated_outside_the_supported_years_is_set_aside_not_stag
             end=timed("9999-12-31T23:30:00-05:00"),
         )
     )
-    api.put(event("old", start=all_day("0001-01-01"), end=all_day("0001-01-02")))
+    # Starts in year 1 but ends in the window, so the bounded listing still returns it.
+    api.put(event("old", start=all_day("0001-01-01"), end=all_day("2026-12-02")))
     api.put(
         event(
             "moved",

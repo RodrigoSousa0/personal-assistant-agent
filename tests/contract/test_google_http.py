@@ -646,6 +646,22 @@ async def test_every_call_repeats_the_same_parameters() -> None:
     assert recorder.params(3) == {**fixed, "syncToken": ["sync-0"], "pageToken": ["p2"]}
 
 
+async def test_a_time_bound_is_sent_as_utc_time_min_on_every_page_of_the_listing() -> None:
+    api, _, recorder = calendar_api(lambda r: httpx.Response(200, json=calendar_listing()))
+    bound = datetime(2026, 7, 28, 8, 0, 5, 123456, tzinfo=UTC)
+    await api.list_events("primary", sync_token=None, page_token=None, time_min=bound)
+    await api.list_events("primary", sync_token=None, page_token="p2", time_min=bound)
+    assert recorder.params(0)["timeMin"] == ["2026-07-28T08:00:05Z"]
+    assert recorder.params(1)["timeMin"] == ["2026-07-28T08:00:05Z"]
+    assert recorder.params(1)["pageToken"] == ["p2"]
+
+
+async def test_no_time_bound_means_no_time_min_parameter() -> None:
+    api, _, recorder = calendar_api(lambda r: httpx.Response(200, json=calendar_listing()))
+    await api.list_events("primary", sync_token="sync-0", page_token=None)
+    assert "timeMin" not in recorder.params()
+
+
 async def test_the_calendar_id_is_one_path_segment() -> None:
     api, _, recorder = calendar_api(lambda r: httpx.Response(200, json=calendar_listing()))
     await api.list_events("a/b@example.test", sync_token=None, page_token=None)
