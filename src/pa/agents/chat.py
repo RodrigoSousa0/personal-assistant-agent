@@ -324,6 +324,8 @@ class ChatAgent:
                 session_id=session_id,
                 before_seq=before_seq,
                 exclude_events=() if message_event is None else (message_event,),
+                message_event=message_event,
+                language=language,
             )
         )
         prompt = (

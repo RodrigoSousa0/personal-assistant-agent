@@ -54,7 +54,7 @@ from zoneinfo import ZoneInfo
 from pa.agents.ask import EvidenceItem, EvidenceKind, Retriever, message_stamp
 from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import question_terms
-from pa.agents.ask_sources import CONNECT_COMMANDS, SourceKind, SourceState, SourceStatusReader
+from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
 from pa.agents.ask_text import clean_text
 from pa.agents.chat_state import AliasEntry, TurnState, aliases_from_plan
 from pa.agents.tokens import estimate_tokens
@@ -75,9 +75,10 @@ from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.memory.agenda import AgendaEvent, AgendaReader
 from pa.memory.calendar_projection import local_day_start
-from pa.memory.conversation import ConversationLog, Exchange
+from pa.memory.conversation import CLI_CHAT_ID, ConversationLog, Exchange
 from pa.memory.notes import NoteKind, OwnerNotes
 from pa.obligations.service import is_owner_authored
+from pa.ops.setup_steps import SETUP_STEPS, STEP_OF_SOURCE
 from pa.skills.registry import SkillRegistry
 
 # The pack budget (D4.17b brief): the template is at most 400 tokens and the core tool schemas at
@@ -96,6 +97,7 @@ JOHN_MD_CHARS = 600
 # Token shares per section. The sum is above the budget on purpose: the allocator drops whole
 # sections from the bottom of the priority list until the total fits.
 SHARES: dict[str, int] = {
+    "chat": 90,
     "dates": 360,
     "notes": 480,
     "sources": 200,
@@ -106,6 +108,9 @@ SHARES: dict[str, int] = {
     "skills": 160,
     "work": 140,
 }
+# How the pack names the provider of the control connection; any other provider is named as is.
+CHAT_PROVIDER_NAMES: dict[str, str] = {"telegram": "Telegram"}
+LANGUAGE_KEY = "language"  # the profile key `owner_facts` saves a language preference under
 OPEN_STATES = frozenset(
     {
         ObligationState.PROPOSED,
@@ -350,6 +355,8 @@ class ChatContextReader:
         session_id: str | None,
         before_seq: int | None,
         exclude_events: Sequence[str] = (),
+        message_event: EventId | None = None,
+        language: str | None = None,
     ) -> Pack:
         """Read the store and render the pack. Sets `state.tainted` when it renders third-party
         text, adopts the aliases of the last live replies, and records the refs it rendered."""
@@ -361,6 +368,7 @@ class ChatContextReader:
         recent_draft, replayed = self._recent_section(recent)
         taken = state.adopt(replayed)
         drafts = [
+            self._chat_section(ctx, message_event, language),
             self._dates(state),
             self._sources_section(ctx),
             self._notes_section(ctx, state),
@@ -402,6 +410,58 @@ class ChatContextReader:
         return Pack(text, self._count(text + "\n"), tuple(keep), tuple(dropped))
 
     # --- sections ----------------------------------------------------------------------------
+
+    def _chat_section(
+        self, ctx: TrustedContext, message_event: EventId | None, language: str | None
+    ) -> _Draft:
+        """Which chat this turn arrived on, the transport's language and the language the owner
+        saved, all written by code (D4.17f, E3 and E4). The model once told an owner on Telegram,
+        three times, to connect Telegram, because nothing in the pack said where it was. The
+        channel comes from the stored message (its resource and connection), never from the
+        message's words; the language code is the transport's (`from.language_code`, or the
+        terminal's locale)."""
+        draft = _Draft("chat")
+        where = self._channel_text(ctx, message_event)
+        if where:
+            draft.lines.append(f"This chat: {where}.")
+        tag = (language or "").lower().split("-")[0]
+        if tag.isalpha() and 2 <= len(tag) <= 8:
+            draft.lines.append(f"Transport language: {tag}.")
+        saved = self._saved_language(ctx)
+        if saved:
+            draft.lines.append(f"Saved language preference: {untrusted(saved, 120)}.")
+            draft.personal = True
+        return draft
+
+    def _channel_text(self, ctx: TrustedContext, message_event: EventId | None) -> str | None:
+        if message_event is None:
+            return None
+        try:
+            with self._store.db.reader() as conn:
+                row = conn.execute(
+                    "SELECT e.resource_id, c.provider, c.state FROM source_events e"
+                    " JOIN connections c ON c.owner_id = e.owner_id"
+                    " AND c.connection_id = e.connection_id"
+                    " WHERE e.owner_id = ? AND e.event_id = ?",
+                    (ctx.owner_id, message_event),
+                ).fetchone()
+        except sqlite3.Error:
+            return None
+        if row is None:
+            return None
+        if row["resource_id"] == CLI_CHAT_ID:
+            return "terminal (the owner is at their computer)"
+        name = CHAT_PROVIDER_NAMES.get(row["provider"], row["provider"])
+        state = "connected" if row["state"] == ConnectionState.ACTIVE.value else row["state"]
+        return f"{name} ({state})"
+
+    def _saved_language(self, ctx: TrustedContext) -> str | None:
+        try:
+            entries = self._notes.list(ctx, NoteKind.PROFILE)
+        except (PaError, sqlite3.Error):
+            return None
+        found = [n for n in entries if n.key == LANGUAGE_KEY]
+        return found[-1].text if found else None
 
     def _dates(self, state: TurnState) -> _Draft:
         draft = _Draft("dates")
@@ -522,8 +582,14 @@ class ChatContextReader:
                     f"- {kind.value}: paused (resume with source_set {kind.value} resume)"
                 )
             else:
+                step = SETUP_STEPS[STEP_OF_SOURCE[kind.value]]
+                where = (
+                    "can be done from chat"
+                    if step.from_chat
+                    else "needs a terminal on the laptop; chat cannot do it"
+                )
                 draft.lines.append(
-                    f"- {kind.value}: not connected (owner runs `{CONNECT_COMMANDS[kind.value]}`)"
+                    f"- {kind.value}: not connected. Connect it with `{step.command}` ({where})"
                 )
         return draft
 

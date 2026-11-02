@@ -52,6 +52,7 @@ from pa.ops.doctor import BASE_MODEL, Check, Status, check_ollama_host, checks_t
 from pa.ops.logging import ActivityRecord, log_path, read_activity
 from pa.ops.run_status import RuntimeView
 from pa.ops.secrets import SecretStore
+from pa.ops.setup_steps import fix_copy
 from pa.ops.sources import SourceRegistry
 
 MAX_OPEN_SHOWN = 10  # as `OwnerCommandHandler`
@@ -585,7 +586,7 @@ def _source_row(
             Marker.FAILED,
             name,
             "disconnected",
-            ("`john onboard google`",),
+            (fix_copy("google"),),
             verbose,
             area=area,
             code="disconnected",
@@ -608,7 +609,7 @@ def _source_row(
             Marker.FAILED,
             name,
             f"{service} no longer accepts the saved sign-in",
-            ("`john onboard google`",),
+            (fix_copy("google"),),
             verbose,
             area=area,
             code="sign_in_rejected",
@@ -719,7 +720,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             Marker.TODO_REQUIRED,
             "Telegram",
             "not set up",
-            ("`john onboard telegram`",),
+            (fix_copy("telegram"),),
             area="telegram",
             code="not_set_up",
         )
@@ -729,7 +730,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             Marker.FAILED,
             bot,
             "Telegram no longer accepts the saved token",
-            ("`john onboard telegram`",),
+            (fix_copy("telegram"),),
             area="telegram",
             code="token_rejected",
         )
@@ -747,7 +748,7 @@ def _telegram_row(i: StatusInputs, mask: Callable[[int], str]) -> VRow:
             Marker.ATTENTION,
             bot,
             "not paired yet",
-            ("`john onboard telegram`",),
+            (fix_copy("telegram"),),
             area="telegram",
             code="not_paired",
         )
@@ -826,9 +827,9 @@ def _health_item(line: str) -> tuple[str, bool, str] | None:
 
 def _source_fix(provider: str) -> str:
     if provider in {"gmail", "google_calendar"}:
-        return "`john onboard google`"
+        return fix_copy("google")
     if provider == "whatsapp":
-        return "`john whatsapp pair`"
+        return fix_copy("whatsapp")
     return "`john logs`"
 
 
@@ -961,7 +962,7 @@ def build_status_view(
                 Marker.TODO_OPTIONAL,
                 "Google",
                 "Gmail and Google Calendar not connected (optional)",
-                ("`john onboard google`",),
+                (fix_copy("google"),),
                 kind="info",
                 area="sources",
                 code="none",

@@ -39,6 +39,7 @@ from pa.ops.install import (
 )
 from pa.ops.secrets import SecretStore
 from pa.ops.service import ServiceError, ServiceHost, read_status
+from pa.ops.setup_steps import fix_copy
 from pa.ops.storage import AdmissionCheckName, StorageGuard, find_repo_root
 
 LOAD_TIMEOUT_S = 180.0
@@ -606,7 +607,7 @@ BASE_MODEL = "qwen3.5:4b"  # the FROM line of models/Modelfile
 
 _CREATE = "`ollama create {model} -f models/Modelfile`"
 _FIXES: dict[str, str] = {
-    "home airport": "Run `john onboard travel`: it asks for an airport John AI can search from.",
+    "home airport": f"Run {fix_copy('travel')}: it asks for an airport John AI can search from.",
     "python": "John AI needs Python 3.12. Run `{installer}` again: it finds or installs it.",
     "time zone": "Run `{installer}` again: it reinstalls the time-zone data.",
     "sqlite": "Install a newer Python 3.12 (this one's SQLite is too old), then run `{installer}` "

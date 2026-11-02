@@ -105,6 +105,7 @@ from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
 from pa.memory.temporal_resolve import ResolvedPrecision, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
+from pa.ops.setup_steps import command_for_source
 from pa.skills.registry import SkillRegistry
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, SitesCaller, SitesService
 from pa.web.urls import addresses_in
@@ -484,7 +485,7 @@ def calendar_connection(deps: ToolDeps) -> ConnectionId:
     if len(active) != 1:
         raise PaError(
             ErrorCategory.SOURCE_UNAVAILABLE,
-            "no single calendar is connected; the owner runs `john onboard --flow advanced`",
+            f"no single calendar is connected; the owner runs `{command_for_source('calendar')}`",
         )
     return active[0].connection_id
 
@@ -510,7 +511,7 @@ def calendar_status_text(deps: ToolDeps) -> str | None:
         return "calendar: paused; call source_set (calendar, resume), or the owner sends /resume"
     if report.state is SourceState.NOT_SYNCED:
         return "calendar: connected, but the first sync has not run yet; ask again in a few minutes"
-    return "calendar: not connected; the owner runs `john onboard --flow advanced`"
+    return f"calendar: not connected; the owner runs `{command_for_source('calendar')}`"
 
 
 async def calendar_read(ctx: RunContext[ToolDeps], day: str, days: int = 7) -> str:
