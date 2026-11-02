@@ -22,6 +22,20 @@ for, and it lives ten minutes. `consume_confirmation` checks all of that and rec
 approval row the exact line would, in the same transaction that moves the action to `ready`.
 The token is the button's `callback_data`; it never carries the payload hash, and the exact
 approval line cannot approve such an action.
+
+**One-tap background proposals (AD-30 12.2, D4.17d).** A proposal that John AI itself made (the
+worker's preparation, the specialist, a schedule repair) is an `exact` action: it is approved by
+the line `/approve <action> <hash> <nonce>`, and it still can be. `issue_proposal_button` also
+mints a one-use button token for it, and the same `consume_confirmation` / `decline_confirmation`
+answer it. The server-side row binds the token to the action ID and the payload hash, so a tap is
+the exact owner approval: the same `approval_decisions` row the typed line writes, with the
+payload hash and a `button:` provider message ID that names the button, and the action goes
+`ready` in the same transaction. The nonce is stored only as a hash, so the token takes its place
+as the one-use secret the owner holds: whichever of the typed line and the tap comes second finds
+the action no longer awaiting and changes nothing. The proposal's origin and mode are untouched
+(the evaluated pipeline still proposes `exact` actions from the `worker` path), the canonical
+payload hash and the receipts are unchanged, and a Cancel is remembered like `/deny` (H-11), not
+for ten minutes.
 """
 
 from __future__ import annotations
@@ -64,6 +78,11 @@ _DECIDING_CHANNELS = frozenset(
 _MISMATCH = "the approval does not match the previewed action"
 # Where a Yes/No button is shown: the Telegram chat and the John AI CLI (`y/N`). Never the worker.
 _CONFIRMING_CHANNELS = frozenset({TrustedChannel.OWNER_CHAT, TrustedChannel.CLI})
+# Who may put a background proposal's buttons in front of the owner: the worker that proposed it,
+# or the owner's chat. Only the owner's chat answers them.
+_BUTTON_ISSUERS = frozenset({TrustedChannel.WORKER, TrustedChannel.OWNER_CHAT})
+# The modes a button answers: a chat write that needs a tap, and a background proposal.
+_BUTTON_MODES = frozenset({ApprovalMode.CONFIRM_TOKEN, ApprovalMode.EXACT})
 _UNKNOWN_CONFIRMATION = "unknown or unusable confirmation"
 
 
@@ -233,9 +252,40 @@ class ApprovalService:
             raise outcome
         return outcome
 
+    def issue_proposal_button(self, ctx: TrustedContext, action_id: str, now: datetime) -> str:
+        """The token for the Confirm button of a background proposal (`exact` mode) awaiting the
+        owner's approval, shown in the owner's Telegram chat.
+
+        Like `issue_confirmation`, returned once, stored as a hash, bound to the action, its payload
+        hash and the owner, valid ten minutes or until the action expires, and replacing an earlier
+        token of the same action. It is for the owner's chat only (the row says `owner_chat`, so
+        the terminal cannot spend it), and the worker that made the proposal may ask for it. A
+        `confirm_token` action keeps its own entry point, and an automatic or direct one has no
+        token."""
+        if ctx.channel not in _BUTTON_ISSUERS:
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "this channel cannot ask the owner")
+        with self._store.writer.transaction() as conn:
+            outcome = self._issue_in(
+                conn,
+                ctx,
+                action_id,
+                now,
+                mode=ApprovalMode.EXACT,
+                channel=TrustedChannel.OWNER_CHAT,
+            )
+        if isinstance(outcome, PaError):
+            raise outcome
+        return outcome
+
     @staticmethod
     def _issue_in(
-        conn: sqlite3.Connection, ctx: TrustedContext, action_id: str, now: datetime
+        conn: sqlite3.Connection,
+        ctx: TrustedContext,
+        action_id: str,
+        now: datetime,
+        *,
+        mode: ApprovalMode = ApprovalMode.CONFIRM_TOKEN,
+        channel: TrustedChannel | None = None,
     ) -> str | PaError:
         action = load_action(conn, ctx.owner_id, action_id)
         if action is None:
@@ -245,8 +295,16 @@ class ApprovalService:
         mode_error = mode_problem(action)
         if mode_error is not None:
             raise mode_error
-        if action.approval_mode is not ApprovalMode.CONFIRM_TOKEN:
+        if action.approval_mode is not mode:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "this action does not use a token")
+        if (
+            mode is ApprovalMode.EXACT
+            and conn.execute(
+                "SELECT 1 FROM approval_decisions WHERE owner_id = ? AND action_id = ?",
+                (action.owner_id, action.action_id),
+            ).fetchone()
+        ):
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "a decision was already recorded")
         if now >= action.expires_at:
             set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
             return PaError(ErrorCategory.APPROVAL_EXPIRED, "the approval window has passed")
@@ -264,7 +322,7 @@ class ApprovalService:
                 action.owner_id,
                 action.action_id,
                 action.payload_hash,
-                ctx.channel.value,
+                (channel or ctx.channel).value,
                 to_text(now),
                 to_text(min(now + CONFIRMATION_LIFETIME, action.expires_at)),
             ),
@@ -336,7 +394,7 @@ class ApprovalService:
         if not hmac.compare_digest(row["payload_hash"].encode(), action.payload_hash.encode()):
             raise PaError(ErrorCategory.PERMISSION_DENIED, _MISMATCH)
         mode_error = mode_problem(action)
-        if mode_error is None and action.approval_mode is not ApprovalMode.CONFIRM_TOKEN:
+        if mode_error is None and action.approval_mode not in _BUTTON_MODES:
             mode_error = PaError(
                 ErrorCategory.PERMISSION_DENIED, "this action does not use a token"
             )
@@ -356,7 +414,10 @@ class ApprovalService:
                 set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.CANCELLED, now)
                 return pin_error
         _spend(conn, digest, "approved" if approve else "declined", now)
-        message_id = "confirm:" + digest.removeprefix("sha256:")[:24]
+        # The receipt names the button: `button:` for a background proposal (the exact approval
+        # given with a tap), `confirm:` for an owner-chat write that asked first.
+        exact = action.approval_mode is ApprovalMode.EXACT
+        message_id = ("button:" if exact else "confirm:") + digest.removeprefix("sha256:")[:24]
         if not approve:
             return self._deny(
                 conn,
@@ -370,7 +431,9 @@ class ApprovalService:
                     received_at=now,
                 ),
                 now,
-                until=now + DECLINE_COOLDOWN,
+                # A No to a chat write is a question put in passing (ten minutes); a Cancel of a
+                # background proposal is a standing decision about it, like `/deny` (H-11).
+                until=None if exact else now + DECLINE_COOLDOWN,
             )
         _insert_decision_row(
             conn,

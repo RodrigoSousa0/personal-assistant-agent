@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices
+from pa.channel.fallback_text import fallback
 from pa.channel.inbound import (
     DEFAULT_REFUSAL_TEXT,
     HELP_TEXT,
@@ -44,6 +45,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
+from pa.memory.conversation import MAX_TURN_CHARS
 from pa.memory.feedback import FeedbackService
 from pa.memory.identity import IdentityService
 from tests.integration.d6_support import (
@@ -234,7 +236,6 @@ def test_a_refused_approval_is_answered_and_leaves_the_action_waiting(w: World) 
 @pytest.mark.parametrize(
     ("overrides", "text", "category"),
     [
-        ({}, "yes", ErrorCategory.AMBIGUOUS),
         ({"forwarded": True}, f"/why {MARKER}", ErrorCategory.PERMISSION_DENIED),
         ({"quoted_message_id": "pm_q"}, "/status", ErrorCategory.PERMISSION_DENIED),
         ({}, f"/frobnicate {MARKER}", ErrorCategory.INVALID_INPUT),
@@ -670,10 +671,20 @@ def test_a_malformed_help_command_keeps_the_did_not_understand_refusal(w: World,
 
 
 def test_the_help_text_is_not_a_command_and_a_bare_yes_still_approves_nothing(w: World) -> None:
+    """D4.17c: "yes" is no refusal of the router any more. Without a conversation it gets the help
+    text; with one it is stored as a question for the chat agent. Either way nothing is approved."""
     loop = make_loop(w)
     loop.process(msg("yes"))
     (sent,) = w.channel.log
-    assert sent.text == REFUSAL_TEXT[ErrorCategory.AMBIGUOUS]
+    assert sent.text == HELP_TEXT
+    assert count(w.store, "approval_decisions") == 0
+
+    w.channel.log.clear()
+    queued_loop, typing, log = conversation_loop(w)
+    result = queued_loop.process(qmsg(w, "yes"))
+    assert result.outcome is LoopOutcome.QUEUED and w.channel.log == []
+    assert typing.calls == 1 and log.count(owner_ctx()) == 1
+    assert count(w.store, "approval_decisions") == 0
 
 
 def test_help_and_plain_text_replies_count_against_the_reply_cap(w: World) -> None:
@@ -776,43 +787,28 @@ def test_a_redelivered_question_is_not_stored_asked_or_answered_twice(w: World) 
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("hello", HELP_TEXT),
-        ("Olá", HELP_TEXT),
-        ("thanks", "You're welcome."),
-        ("approve act_123 please", "I cannot approve for you"),
-    ],
+    "text", ["hello", "Olá", "thanks", "approve act_123 please", "yes", "remind me to call Ana"]
 )
-def test_greetings_thanks_and_requests_to_act_are_answered_here_with_no_turn_and_no_typing(
-    w: World, text: str, expected: str
+def test_greetings_thanks_and_requests_to_act_are_stored_like_any_question(
+    w: World, text: str
 ) -> None:
+    """AD-30, D4.17c: no greeting table, no thanks table, no approval hint. Every plain message is
+    stored for the chat agent, the typing action is sent, and the loop writes no answer."""
     loop, typing, log = conversation_loop(w)
 
     result = loop.process(qmsg(w, text))
 
-    assert result.outcome is LoopOutcome.REPLIED
-    assert w.channel.log[0].text.startswith(expected)
-    assert typing.calls == 0 and log.count(owner_ctx()) == 0
-
-
-def test_a_request_to_act_is_stored_for_the_intent_step_with_a_typing_action(w: World) -> None:
-    """D4.12: "remind me to ..." is no longer answered here with a fixed hint. It is stored like a
-    question; the ask step classifies it, runs it or falls back to the hint."""
-    loop, typing, log = conversation_loop(w)
-
-    result = loop.process(qmsg(w, "remind me to call Ana"))
-
     assert result.outcome is LoopOutcome.QUEUED and w.channel.log == []
     assert typing.calls == 1 and log.count(owner_ctx()) == 1
+    assert count(w.store, "approval_decisions") == 0
 
 
 def test_a_question_over_the_length_cap_gets_the_fixed_line_and_is_not_stored(w: World) -> None:
     loop, typing, log = conversation_loop(w)
 
-    loop.process(qmsg(w, "a " * 400 + "?"))
+    loop.process(qmsg(w, "a " * (MAX_TURN_CHARS // 2 + 1) + "?"))
 
-    assert w.channel.log[0].text == "Please keep your question under 600 characters."
+    assert w.channel.log[0].text == fallback("too_long", "en")
     assert typing.calls == 0 and log.count(owner_ctx()) == 0
 
 
@@ -826,7 +822,7 @@ def test_the_hourly_question_cap_refuses_with_a_fixed_line_and_resets_after_an_h
     third = loop.process(qmsg(w, "question three about the report"))
 
     assert third.outcome is LoopOutcome.REPLIED
-    assert w.channel.log[-1].text.startswith("That is a lot of questions for one hour.")
+    assert w.channel.log[-1].text == fallback("rate", "en")
     assert log.count(owner_ctx()) == 2 and typing.calls == 2 and loop.stats.ask_rate_limited == 1
 
     w.clock.advance(timedelta(minutes=61))

@@ -29,6 +29,7 @@ from pa.agents.ask_sources import SourceStatusReader
 from pa.agents.chat import ChatAgent
 from pa.agents.chat_context import ChatContextReader
 from pa.agents.chat_tools import ChatEnv
+from pa.agents.shipped_skills import shipped_skills
 from pa.core.clock import VirtualClock
 from pa.core.ids import EntityId, EpisodeId, EventId, new_id
 from pa.core.models import EpisodeBudget, TrustedChannel, TrustedContext
@@ -221,7 +222,14 @@ def rig_over(world: World, *, edits: bool = True) -> ChatRig:
     sources = SourceStatusReader(store)
     retriever = EvidenceRetriever(store)
     context = ChatContextReader(
-        store, clock, sources=sources, notes=notes, log=log, skills=skills, retriever=retriever
+        store,
+        clock,
+        sources=sources,
+        notes=notes,
+        log=log,
+        skills=skills,
+        retriever=retriever,
+        shipped_skills=shipped_skills(),  # as `pa.app` wires it
     )
     env = ChatEnv(
         store=store,

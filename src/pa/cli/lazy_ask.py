@@ -11,7 +11,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pa.agents.ask_text import approval_hint, small_talk
 from pa.channel.inbound import HELP_TEXT
 from pa.ops.run_status import lock_is_held
 
@@ -50,13 +49,17 @@ class LazyCliAsk:
 
     def answer(self, text: str) -> str:
         if self._db is not None and lock_is_held(self._db):
-            quick = small_talk(text) or approval_hint(text)
-            return quick if quick is not None else RUNNING_LINE
+            return RUNNING_LINE
         if self._real is None:
             self._real = self._build()
         if self._real is None:
             return HELP_TEXT
         return self._real.answer(text)
+
+    def confirm_pending(self) -> list[str]:
+        """The y/N prompts the last reply asked for, put to the owner now; nothing before the
+        first question."""
+        return [] if self._real is None else self._real.confirm_pending()
 
     def close(self) -> None:
         if self._real is not None:

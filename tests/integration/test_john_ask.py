@@ -10,6 +10,7 @@ synthetic.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 from collections.abc import Callable
 from datetime import timedelta
@@ -20,9 +21,8 @@ import anyio
 import pytest
 
 from pa import app
-from pa.agents.ask_text import fixed
+from pa.agents.chat import fallback
 from pa.channel.inbound import HELP_TEXT
-from pa.channel.nl_actions import NlActions
 from pa.channel.telegram import telegram_connection_id
 from pa.cli.ask import (
     CLI_CHAT_ID,
@@ -38,6 +38,7 @@ from pa.core.ids import EntityId
 from pa.core.models import RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store, open_store
+from pa.memory.conversation import MAX_TURN_CHARS
 from pa.ops.backup import instance_lock
 from pa.ops.onboarding import find_owner_entity
 from pa.ops.runtime import AskDeps, database_path
@@ -57,7 +58,6 @@ from tests.integration.test_end_to_end import World
 from tests.integration.test_john_cli_session import Script
 
 CONTROL = telegram_connection_id(BOT_ID)
-DENTIST = {"items": [{"section": "health", "label": "dentist", "value": "Dr Silva"}]}
 
 
 class Cli:
@@ -70,16 +70,6 @@ class Cli:
         self.deps: AskDeps = _deps(world, self.store)
         self.ctx = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
         self.db = database_path(world.settings)
-        self.actions = NlActions(
-            self.store,
-            world.vt.clock,
-            owner_id=OWNER,
-            control_connection_id=CONTROL,
-            control_chat_id=CLI_CHAT_ID,
-            owner_entity=find_owner_entity(self.store, self.ctx) or EntityId("no_owner_entity_yet"),
-            minimal=self.deps.minimal_replies,
-            channel=TrustedChannel.CLI,
-        )
         self.ask = CliAsk(
             self.deps,
             self.ctx,
@@ -87,7 +77,8 @@ class Cli:
             CONTROL,
             db_path=self.db,
             per_hour=per_hour or world.settings.ask_rate_per_hour,
-            actions=self.actions,
+            store=self.store,
+            owner_entity=find_owner_entity(self.store, self.ctx) or EntityId("no_owner_entity_yet"),
         )
 
     def say(self, text: str) -> str:
@@ -143,18 +134,17 @@ async def test_the_cli_gives_the_same_answer_as_telegram_to_the_same_question(
     finally:
         await anyio.to_thread.run_sync(cli.close)  # its own loop runs in a thread
     assert cli_reply == telegram_reply
-    assert "14:00" in cli_reply and "Sources:" in cli_reply
-    assert "event:evt_cal_owner_e2e_review_1" in cli_reply
+    assert "14:00" in cli_reply
     await world.close()
 
 
 @pytest.mark.anyio
-async def test_the_fixed_replies_are_the_same_in_both_channels(
+async def test_the_too_long_reply_is_the_same_in_both_channels(
     prepared: Prepared,  # noqa: F811
 ) -> None:
     models = Models()
     world = ask_world(prepared, models)
-    lines = ("thanks", "remind me to call the dentist", "x" * 700)
+    lines = ("x" * (MAX_TURN_CHARS + 1),)  # the one reply code writes without the model
     async with running(world.supervisor):
         telegram = [(await say_and_wait(world, line))[0] for line in lines]
     cli = Cli(world)
@@ -163,7 +153,8 @@ async def test_the_fixed_replies_are_the_same_in_both_channels(
     finally:
         await anyio.to_thread.run_sync(cli.close)  # its own loop runs in a thread
     assert ours == telegram
-    assert models.kinds().count("ask") == 0  # neither channel called the model for these
+    assert models.kinds().count("ask") == 0  # neither channel called the model for this
+    assert ours == [fallback("too_long", "en")]
     await world.close()
 
 
@@ -172,9 +163,9 @@ def test_the_cli_enforces_the_hourly_cap_with_the_same_fixed_line(
 ) -> None:
     models = Models()
     cli, _ = cli_of(models, per_hour=2)
-    assert "Sources:" in cli.say(QUESTION)
-    assert "Sources:" in cli.say("and tomorrow?")
-    assert cli.say("and the day after?") == fixed("rate", "en")
+    assert "14:00" in cli.say(QUESTION)
+    assert "14:00" in cli.say("and tomorrow?")
+    assert cli.say("and the day after?") == fallback("rate", "en")
     assert models.kinds().count("ask") == 2
     assert len(cli.turns()) == 4  # the refused question was not stored
 
@@ -188,33 +179,10 @@ def test_a_follow_up_uses_the_earlier_turns_and_the_turns_are_stored(
     models = Models()
     cli, _ = cli_of(models)
     cli.say(QUESTION)
-    second = cli.say("and tomorrow?")
-    assert "09:30" in second and "event:evt_cal_owner_e2e_sync_1" in second
-    prompts = models.of("ask")
-    assert QUESTION in prompts[1] and "<recent-turns-data>" in prompts[1]
+    cli.say("and tomorrow?")
+    _first, second = models.of("ask")
+    assert QUESTION in second  # the earlier turn is in the second turn's context
     assert [role for role, _ in cli.turns()] == ["owner", "assistant", "owner", "assistant"]
-
-
-def test_a_fact_told_in_the_cli_is_kept_and_answers_a_question_in_a_new_session(
-    cli_of: Callable[..., tuple[Cli, World]],
-) -> None:
-    models = Models(profile=lambda prompt: DENTIST)
-    cli, world = cli_of(models)
-    noted = cli.say("my dentist is Dr Silva")
-    assert "remember" in noted and models.kinds().count("ask") == 0
-    channel = _channel(cli)
-    assert channel.run("/new").text.startswith("Started a new conversation")
-    answer = cli.say("who is my dentist?")
-    assert "Dr Silva" in answer and "Sources:" in answer
-    assert "dentist=Dr Silva" in models.of("ask")[0]
-    # The fact rests on the owner's own message, stored on the paired control connection.
-    assert world.query(
-        "SELECT predicate FROM fact_slots WHERE predicate LIKE 'preference.profile.%'"
-    ) == [("preference.profile.health",)]
-    assert world.query(
-        "SELECT DISTINCT connection_id, resource_id FROM source_events"
-        " WHERE provider_id LIKE 'owner_command:chat:%'"
-    ) == [(str(CONTROL), CLI_CHAT_ID)]
 
 
 def test_the_cli_message_qualifies_as_the_owners_own_and_a_source_event_does_not(
@@ -242,58 +210,54 @@ def test_the_cli_message_qualifies_as_the_owners_own_and_a_source_event_does_not
 # --- never left for `john run` --------------------------------------------------------------------
 
 
-def test_a_cli_question_is_answered_before_it_is_visible_to_a_running_assistant(
+def test_a_cli_question_is_never_one_a_running_assistant_would_answer(
     cli_of: Callable[..., tuple[Cli, World]],
 ) -> None:
-    """`john run`'s ask step answers any stored question without a reply. The CLI composes first
-    and stores the question and its reply together, so nothing is left for it to send to the
-    Telegram chat."""
+    """The CLI stores the question first (the turn needs its ID before the first tool call), so
+    while the model works `john run` could see it. Its ask step skips the terminal chat, and the
+    stored reply leaves nothing unanswered afterwards."""
     models = Models()
     cli, world = cli_of(models)
-    seen: list[int] = []
+    seen: list[tuple[int, int]] = []
+    since = world.vt.clock.now().replace(year=2000)
 
-    def peek() -> None:  # called inside the model call: the question is not stored yet
-        seen.append(world.query("SELECT count(*) FROM conversation_turns")[0][0])
+    def peek() -> None:  # called inside the model call: the question is stored, unanswered
+        mine = len(cli.deps.log.unanswered(cli.ctx, since))
+        theirs = len(cli.deps.log.unanswered(cli.ctx, since, exclude_chats=(CLI_CHAT_ID,)))
+        seen.append((mine, theirs))
 
     models.on_ask = peek
     cli.say(QUESTION)
-    assert seen == [0]
-    since = world.vt.clock.now().replace(year=2000)
+    assert seen == [(1, 0)]  # stored and unanswered, but not for the supervisor
     assert cli.deps.log.unanswered(cli.ctx, since) == ()
 
 
 def test_forget_chat_erases_what_the_cli_stored(
     cli_of: Callable[..., tuple[Cli, World]],
 ) -> None:
-    models = Models(profile=lambda prompt: DENTIST)
+    models = Models()
     cli, world = cli_of(models)
-    cli.say("my dentist is Dr Silva")
     cli.say(QUESTION)
-    assert len(cli.turns()) == 4
+    assert len(cli.turns()) == 2
     channel = _channel(cli)
     assert "/forget chat confirm" in channel.run("/forget chat").text
-    assert len(cli.turns()) == 4  # asking erased nothing
+    assert len(cli.turns()) == 2  # asking erased nothing
     assert channel.run("/forget chat confirm").text.startswith("Done.")
     assert cli.turns() == []
-    assert world.query("SELECT count(*) FROM source_bodies WHERE body LIKE '%Silva%'") == [(0,)]
+    assert world.query("SELECT count(*) FROM source_bodies WHERE body LIKE '%meeting today%'") == [
+        (0,)
+    ]
 
 
-def test_minimal_replies_apply_to_the_cli_too(
+def test_minimal_replies_do_not_apply_to_the_terminal(
     cli_of: Callable[..., tuple[Cli, World]],
 ) -> None:
+    """`PA_TELEGRAM_MINIMAL_REPLIES` is a Telegram switch: the terminal shows the reply itself."""
     models = Models()
     cli, _ = cli_of(models)
-    cli.deps = AskDeps(  # the switch is PA_TELEGRAM_MINIMAL_REPLIES, read once by the wiring
-        service=cli.deps.service,
-        model=cli.deps.model,
-        log=cli.deps.log,
-        profile=cli.deps.profile,
-        minimal_replies=True,
-    )
-    cli.ask._deps = cli.deps
-    reply = cli.say(QUESTION)
-    assert MEETING not in reply and "14:00" in reply
-    assert reply.startswith("Sources:")
+    cli.deps = dataclasses.replace(cli.deps, minimal_replies=True)
+    cli.ask._deps = cli.deps  # pyright: ignore[reportPrivateUsage] - swap the switch the wiring read once
+    assert "14:00" in cli.say(QUESTION)
 
 
 # --- through the session and the entry ------------------------------------------------------------
@@ -317,8 +281,8 @@ def test_the_entry_answers_free_text_in_the_session_and_greets_with_the_help_tex
     prepared: Prepared,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`john` alone: a greeting gets Telegram's help text, a question the answer with its
-    sources, and the identity is the paired owner of the local data directory."""
+    """`john` alone: free text goes to the chat agent (no greeting table), and the identity is
+    the paired owner of the local data directory."""
     models = Models()
     world = ask_world(prepared, models)
     settings = world.settings
@@ -349,9 +313,8 @@ def test_the_entry_answers_free_text_in_the_session_and_greets_with_the_help_tex
     with contextlib.redirect_stdout(out):
         assert app.main([], prog="john", seams=seams) == 0
     text = out.getvalue()
-    assert HELP_TEXT.split(".")[0] in text  # "Hi, I'm John AI ..."
-    assert "It is at 14:00." in text and "Sources:" in text
-    assert models.kinds().count("ask") == 1
+    assert "It is at 14:00." in text
+    assert models.kinds().count("ask") == 2  # "hello" is a message to the agent, not a table hit
     assert closed == [True]  # the model client is closed when the session ends
 
 
@@ -375,13 +338,12 @@ def test_while_pa_run_holds_the_instance_lock_no_model_is_called(
     cli, _ = cli_of(models)
     with instance_lock(cli.db):  # what `john run` holds for as long as it runs
         assert cli.say(QUESTION) == RUNNING_LINE
-        assert cli.say("thanks") == "You're welcome."  # fixed replies need no model
         lazy = LazyCliAsk(
             lambda: pytest.fail("built a model client"), available=True, db_path=cli.db
         )
         assert lazy.answer(QUESTION) == RUNNING_LINE
     assert models.calls == [] and cli.turns() == []
-    assert "Sources:" in cli.say(QUESTION)  # the lock is gone: the same question is answered
+    assert "14:00" in cli.say(QUESTION)  # the lock is gone: the same question is answered
 
 
 def test_two_sessions_do_not_run_the_model_at_once(
@@ -392,7 +354,7 @@ def test_two_sessions_do_not_run_the_model_at_once(
     with instance_lock(model_lock_base(cli.db)):  # another john session is inside its model call
         assert cli.say(QUESTION) == SESSION_BUSY_LINE
     assert models.calls == [] and cli.turns() == []
-    assert "Sources:" in cli.say(QUESTION)
+    assert "14:00" in cli.say(QUESTION)
     # The lock is held only around the model call, never between questions.
     with instance_lock(model_lock_base(cli.db)):
         pass
@@ -401,31 +363,27 @@ def test_two_sessions_do_not_run_the_model_at_once(
 # --- nothing is left for Telegram to answer (security review S3) ----------------------------------
 
 
-def test_a_failing_ask_after_a_refused_fact_leaves_no_unanswered_turn(
+def test_a_failing_chat_turn_leaves_no_unanswered_turn(
     cli_of: Callable[..., tuple[Cli, World]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reviewer's reproduction: the profile refuses the fact, then the ask raises a PaError.
-    The stored question gets the fixed reply, and the error still reaches the caller."""
-    models = Models(profile=lambda prompt: DENTIST)
+    """A typed failure (the model is gone) still reaches the caller, and the stored question gets
+    the fixed reply so `john run` has nothing to answer."""
+    models = Models()
     cli, world = cli_of(models)
-
-    def refuse(*_a: object, **_k: object) -> object:
-        raise PaError(ErrorCategory.PERMISSION_DENIED, "refused")
 
     async def broken(*_a: object, **_k: object) -> object:
         raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the model is gone")
 
-    monkeypatch.setattr(cli.deps.profile, "record", refuse)
-    monkeypatch.setattr(cli.deps.service, "ask", broken)
+    monkeypatch.setattr("pa.cli.ask.answer_chat", broken)
     with pytest.raises(PaError):
-        cli.say("my dentist is Dr Silva")
+        cli.say(QUESTION)
     since = world.vt.clock.now().replace(year=2000)
     assert cli.deps.log.unanswered(cli.ctx, since) == ()
     assert [role for role, _ in cli.turns()] == ["owner", "assistant"]
-    assert "couldn't answer" in cli.turns()[1][1]
+    assert cli.turns()[1][1] == fallback("unreliable", "en")
 
 
-def test_a_crash_before_the_reply_stores_nothing_at_all(
+def test_a_bug_in_the_chat_turn_gives_the_fixed_reply_and_no_details(
     cli_of: Callable[..., tuple[Cli, World]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     models = Models()
@@ -434,12 +392,12 @@ def test_a_crash_before_the_reply_stores_nothing_at_all(
     async def broken(*_a: object, **_k: object) -> object:
         raise RuntimeError("a bug")
 
-    monkeypatch.setattr(cli.deps.service, "ask", broken)
-    assert "couldn't answer" in cli.say(QUESTION)  # the fixed reply, no details
-    assert cli.turns() == []  # the question was never stored without its reply
+    monkeypatch.setattr("pa.cli.ask.answer_chat", broken)
+    assert cli.say(QUESTION) == fallback("unreliable", "en")
+    assert [role for role, _ in cli.turns()] == ["owner", "assistant"]
 
 
-def test_the_question_and_its_reply_are_one_transaction(
+def test_a_reply_that_cannot_be_stored_still_gives_the_fixed_reply(
     cli_of: Callable[..., tuple[Cli, World]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     models = Models()
@@ -448,9 +406,9 @@ def test_the_question_and_its_reply_are_one_transaction(
     def explode(*_a: object, **_k: object) -> object:
         raise RuntimeError("the reply could not be written")
 
-    monkeypatch.setattr(cli.deps.log, "record_exchange", explode)
-    assert "couldn't answer" in cli.say(QUESTION)
-    assert cli.turns() == []  # neither row exists
+    monkeypatch.setattr(cli.deps.log, "record_reply", explode)
+    assert cli.say(QUESTION) == fallback("unreliable", "en")
+    assert [role for role, _ in cli.turns()] == ["owner"]  # the terminal chat is never replayed
 
 
 def test_a_running_assistant_ignores_questions_from_the_terminal_chat(
@@ -515,5 +473,5 @@ def test_the_hourly_cap_counts_the_questions_asked_in_telegram_too(
             provider_message_id=str(n),
             text=f"question {n}",
         )
-    assert cli.say(QUESTION) == fixed("rate", "en")
+    assert cli.say(QUESTION) == fallback("rate", "en")
     assert models.calls == []

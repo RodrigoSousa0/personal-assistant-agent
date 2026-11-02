@@ -97,7 +97,7 @@ SAMPLES: dict[str, str] = {
     "help": "/help",
     "new": "/new",
     "forget": "/forget chat",
-    "skills": "/skills enable task-list",
+    "skills": "/skills",
     "sites": "/sites",
 }
 # How a sample is written as `john <verb> ...`: the arguments after the verb name.
@@ -113,7 +113,7 @@ VERB_ARGS: dict[str, list[str]] = {
     "pause": ["conn_family_chat"],
     "resume": ["conn_family_chat"],
     "forget": ["chat"],
-    "skills": ["enable", "task-list"],
+    "skills": [],
 }
 EXTRA_WORDS = {"start": "help"}  # `/start` is Telegram's name for the help request
 
@@ -137,12 +137,12 @@ def router_commands() -> set[str]:
         owner_router._GRAMMAR,
         owner_router._DECISION_GRAMMAR,
         owner_router._CONVERSATION_GRAMMAR,
-        owner_router._SKILLS_GRAMMAR,
         owner_router._SITES_GRAMMAR,
     ):
         for _, pattern in table:
             words |= command_words(pattern)
     words |= command_words(owner_router._HELP)
+    words |= command_words(owner_router._SKILLS)
     return words
 
 
@@ -485,7 +485,8 @@ def test_forget_confirm_is_the_same_exact_line_in_both(
 
 def test_help_text_and_greetings_are_the_same_in_both(worlds: tuple[Rig, Rig, Rig]) -> None:
     telegram, service, _ = worlds
-    for line in ("/help", "/start", "hello", "bom dia", "   "):
+    # "hello" is a message to the chat agent now (AD-30), not the fixed help; only empty text is.
+    for line in ("/help", "/start", "   "):
         text, refused = telegram_says(telegram, line) if line.strip() else (HELP_TEXT, False)
         result = service.local.run(line)
         assert (text, refused) == (result.text, result.category is not None)
@@ -494,7 +495,7 @@ def test_help_text_and_greetings_are_the_same_in_both(worlds: tuple[Rig, Rig, Ri
 
 def test_unknown_and_malformed_commands_are_refused_alike(worlds: tuple[Rig, Rig, Rig]) -> None:
     telegram, service, _ = worlds
-    for line in ("/frobnicate", "/status now", "yes", "approve"):
+    for line in ("/frobnicate", "/status now", "/skills enable x", "/tasks now"):
         text, refused = telegram_says(telegram, line)
         result = service.local.run(line)
         assert refused and result.category is not None

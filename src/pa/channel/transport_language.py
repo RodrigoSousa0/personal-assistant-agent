@@ -16,7 +16,10 @@ is never used to route or to judge what the owner wrote.
 
 from __future__ import annotations
 
+import ctypes
 import locale
+import os
+import sys
 import threading
 from collections import OrderedDict
 
@@ -40,15 +43,45 @@ def primary_language(code: object) -> str | None:
     return head.lower()
 
 
+def _tag_from_env_value(value: str) -> str | None:
+    """`pt_PT.UTF-8@euro` gives `pt`: the language part of a POSIX locale name, before the
+    territory, the encoding and the modifier."""
+    return primary_language(value.split(".", 1)[0].split("@", 1)[0])
+
+
+def _windows_locale() -> str | None:
+    """The user's Windows locale name (`pt-PT`), which Python's own locale module reports as an
+    English display name (`Portuguese_Portugal`) that is no language tag."""
+    if sys.platform != "win32":
+        return None
+    # `windll` exists on Windows only, hence the getattr.
+    kernel = getattr(getattr(ctypes, "windll", None), "kernel32", None)
+    if kernel is None:
+        return None
+    buffer = ctypes.create_unicode_buffer(85)
+    if kernel.GetUserDefaultLocaleName(buffer, 85):
+        return primary_language(buffer.value)
+    return None
+
+
 def cli_language() -> str:
     """The language of this computer's locale for the terminal (`pt_PT.UTF-8` gives `pt`), or
     English when the locale is unset, `C` or not a language tag. The CLI has no sender whose
-    language a transport reports, so the operating system's setting stands in for it."""
+    language a transport reports, so the operating system's setting stands in for it: the
+    locale module first, then the POSIX environment, then the Windows user locale. This is the
+    one reader of it (the terminal session and `john ask` both use it)."""
     try:
         name = locale.getlocale()[0]
     except (ValueError, TypeError):
-        return DEFAULT_LANGUAGE
-    return primary_language(name) or DEFAULT_LANGUAGE
+        name = None
+    found = primary_language(name)
+    if found is not None:
+        return found
+    for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        found = _tag_from_env_value(os.environ.get(variable, ""))
+        if found is not None:
+            return found
+    return _windows_locale() or DEFAULT_LANGUAGE
 
 
 class TransportLanguages:

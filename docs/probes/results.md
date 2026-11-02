@@ -2,7 +2,7 @@
 
 Measured on Rodrigo's laptop (Windows 11, RTX 4070 Laptop 8 GB) on 22 October 2026 with synthetic
 inputs. Raw reports: `runtime-2026-10-22.json`, `context-2026-10-22.json`,
-`thinking-2026-10-22.json`. Re-run with `uv run pa probe <runtime|context|thinking> --out
+`thinking-2026-10-22.json`. Re-run with `uv run john probe <runtime|context|thinking> --out
 docs/probes`. These are measurements of one machine at one time, not guarantees.
 
 ## Runtime (D1.2)
@@ -67,7 +67,7 @@ and GPU stability, CPU vs Ollama embeddings, training/export route (D10), Andrei
 
 | G0 evidence (plan 13.3, 24.5) | Result | Evidence |
 |---|---|---|
-| Clean runtime and MCP smoke | pass | `uv sync --locked`; `pa doctor --load` "environment ready"; 42 unit + 3 `local_model` tests on `1759a01` |
+| Clean runtime and MCP smoke | pass | `uv sync --locked`; `john doctor --load` "environment ready"; 42 unit + 3 `local_model` tests on `1759a01` |
 | Model and context measurements | pass (one machine) | sections above; 8k profile with 6,144 / 1,024 / 1,024 budget |
 | Loaded SQLite engine, WAL-reset fix | pass (engine only) | 3.53.1 with FTS5/WAL/foreign keys; migration/backup/restore not yet exercised |
 | Shared contracts (D2.2) | v1 frozen for fixtures, **pending Andrei's review** | `src/pa/core/`, `tests/unit/test_contracts.py` (57 tests) on `877591a` |
@@ -104,7 +104,7 @@ the existing D4.3 worktree and the continuation checkpoint are recorded in
 
 ## D1.3 representative workload — 26 October 2026
 
-`uv run pa probe workload --minutes 30 --out docs/probes` (report `workload-2026-10-25.json`, UTC
+`uv run john probe workload --minutes 30 --out docs/probes` (report `workload-2026-10-25.json`, UTC
 recording date), run by the integration owner on Rodrigo's laptop with GPU use authorized. The
 triage role (prompt `triage-v1.1`, `TriageExtraction` schema, thinking off, 1,024-token output
 cap) ran continuously, one request at a time, on synthetic windows rotating from a two-message
@@ -129,7 +129,7 @@ Run by the orchestrator on the RTX 4070 Laptop (8 GB), Ollama 0.40.11, after mer
 Synthetic inputs only. Reports: `vision-2026-10-26.json`, `contexts-2026-10-26.json`,
 `embeddings-2026-10-26.json`.
 
-**Vision (`pa probe vision`, model `pa-qwen3.5-4b:8k`, thinking off, JSON schema per sample).**
+**Vision (`john probe vision`, model `pa-qwen3.5-4b:8k`, thinking off, JSON schema per sample).**
 Six Playwright-rendered images (two flight offers, a study deadline with a date-only due date, a
 receipt with integer minor-unit money, a calendar screenshot on 25 Oct 2026, and a noise image).
 Result: 6/6 valid JSON and schema, **27/27 fields exact**, the noise image produced no invented
@@ -137,7 +137,7 @@ values. Image prompts cost 405–427 tokens. Wall time p50 1.07 s; the 36.4 s ma
 call loading the model. Peak VRAM 5,527/8,188 MiB. Six samples is a capability check, not an
 accuracy estimate.
 
-**Context 4k vs 8k (`pa probe contexts`, `pa-qwen3.5-4b:4k` built from `models/Modelfile.4k`).**
+**Context 4k vs 8k (`john probe contexts`, `pa-qwen3.5-4b:4k` built from `models/Modelfile.4k`).**
 
 | Target prompt | 4k: evaluated tokens / sentinel | 8k: evaluated tokens / sentinel |
 |---|---|---|
@@ -153,7 +153,7 @@ silently discards two thirds of a 6k prompt and still returns valid-looking outp
 over-context row reproduces the known silent truncation, so the pre-call budget check stays
 mandatory.
 
-**Embeddings (`pa probe embeddings`, `nomic-embed-text`, 768 dimensions, prefixes
+**Embeddings (`john probe embeddings`, `nomic-embed-text`, 768 dimensions, prefixes
 `search_document: ` / `search_query: `).** With the generator loaded first, **both models stay
 100% on the GPU** (peak VRAM 5,620/8,188 MiB), so one generator plus one embedder fits (plan
 review decision 1). 200 synthetic windows embed in batches of 50 in 0.49–0.84 s (about 11 ms per
@@ -165,7 +165,7 @@ Both are to be watched in the D4 dense-lane work, together with a retry-free lat
 
 ## D1.4 live read probes, Gmail and Calendar — 26 October 2026
 
-Owner-present, read-only (`pa probe gmail`, `pa probe calendar`), after Rodrigo imported his
+Owner-present, read-only (`john probe gmail`, `john probe calendar`), after Rodrigo imported his
 desktop OAuth client and consented in his browser. The raw reports stay in the owner's data
 directory (refused inside the repository). This summary records capability facts only: no identifiers, item counts or account-specific timings.
 
@@ -184,7 +184,7 @@ mode (expires after 7 days). D1.4 for Leho, bank and flights remains open.
 
 ## D1.4 live read probe, WhatsApp (read-only, linked device) — 27 October 2026
 
-Owner-present (`pa whatsapp pair`, then `pa probe whatsapp --minutes 10`), Neonize 0.5.2 on
+Owner-present (`john whatsapp pair`, then `john probe whatsapp --minutes 10`), Neonize 0.5.2 on
 Windows 11, linked to the owner's main account as a read-only source (AD-27 update of 27
 October). The raw report stays in the owner's data directory. Per the repository rule, this
 summary records capability facts only: no identifiers, counts of the owner's chats or messages,

@@ -1,42 +1,99 @@
-"""Text rules of the `ask` role: cleaning, fences, language, small talk and fixed replies.
+"""Text helpers of the chat path: cleaning, quoting, fences and folding.
 
-Everything here is deterministic code; no model reads or writes it.
+Everything here is deterministic code; no model reads or writes it. Nothing here decides what the
+owner meant: the small-talk tables, the language detector, the action hints and the fixed-reply
+catalog of the old ask role are gone (D4.17c, AD-30 section 2).
 
 Adapted from Hermes (MIT, Copyright (c) 2025 Nous Research), NousResearch/hermes-agent at
 5938f04aacee521c07e6e896f68b9e33f33a3697:
 - `agent/memory_context.py` (`sanitize_context`, `build_memory_context_block`): recalled text is
   wrapped in a labelled fence with a system note that it is data, and the fence tags are stripped
   from anything that is put inside or comes back out;
-- `agent/memory_context.py` (`sanitize_context` on output, `_drop_repeated_recall_lines`): the
-  "[Note: ...]" scrub of the model's reply (the repeated-line rule is in `ask.py`);
 - `agent/message_sanitization.py` (`_sanitize_surrogates`): lone surrogates become U+FFFD.
-Changes: several labelled fences instead of one, tags are removed case-insensitively and
-repeatedly after the invisible characters are gone, control and invisible characters are removed,
-and every quoted value is JSON-escaped.
+Changes: tags are removed case-insensitively and repeatedly after the invisible characters are
+gone, control and invisible characters are removed, and every quoted value is JSON-escaped.
 See docs/upstream-reuse.md and licenses/Hermes-MIT.txt.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import unicodedata
 
-MAX_QUESTION_CHARS = 600
-MAX_ANSWER_CHARS = 600
+_REPLACEMENT = "\ufffd"
+_MEMORY_TAG = "memory-context"
+_DATA_SUFFIX = "-data"
 
-# A tag with spaces after the angle bracket or attributes before the closing one is still a tag
-# to a model, so those are removed too. Text is NFKC-folded first (fullwidth brackets, ligatures).
-_FENCE_TAG = re.compile(r"<\s*/?\s*(?:[a-z][a-z-]*-data|memory-context)\b[^<>]*>", re.IGNORECASE)
-_SURROGATE = re.compile("[\ud800-\udfff]")
-FENCE_NAMES = (
-    "question",
-    "recent-turns",
-    "related-turns",
-    "owner-profile",
-    "evidence",
-    "web-reference",
-)
+
+def _is_word(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _is_ascii_letter(char: str) -> bool:
+    return char.isascii() and char.isalpha()
+
+
+def _fence_tag_end(text: str, start: int) -> int | None:
+    """Where a fence tag that opens at `text[start]` (a `<`) ends, or None when it is no tag.
+
+    A tag is `<`, optional white space, an optional `/`, optional white space, a name that is
+    `memory-context` or ends in `-data`, then anything but angle brackets up to `>`. White space
+    after the bracket or attributes before the closing one do not stop it being a tag to a model,
+    so they do not stop it being removed. Text is NFKC-folded first (fullwidth brackets,
+    ligatures). Written as a scan of the characters, never as a pattern over wording."""
+    size = len(text)
+    i = start + 1
+    while i < size and text[i].isspace():
+        i += 1
+    if i < size and text[i] == "/":
+        i += 1
+        while i < size and text[i].isspace():
+            i += 1
+    j = i
+    while j < size and (_is_ascii_letter(text[j]) or text[j] == "-"):
+        j += 1
+    name = text[i:j].lower()
+    if not name or not _is_ascii_letter(name[0]):
+        return None
+    after = text[j] if j < size else ""
+
+    def ends_a_word(at: int) -> bool:  # the boundary after the name's first `at` characters
+        following = name[at] if at < len(name) else after
+        return not following or not _is_word(following)
+
+    named = name.startswith(_MEMORY_TAG) and ends_a_word(len(_MEMORY_TAG))
+    mark = name.find(_DATA_SUFFIX, 1)
+    while not named and mark != -1:
+        named = ends_a_word(mark + len(_DATA_SUFFIX))
+        mark = name.find(_DATA_SUFFIX, mark + 1)
+    if not named:
+        return None
+    close = text.find(">", j)
+    opening = text.find("<", j)
+    if close == -1 or (opening != -1 and opening < close):
+        return None
+    return close + 1
+
+
+def _without_fence_tags(text: str) -> str:
+    parts: list[str] = []
+    pos = 0
+    while True:
+        opening = text.find("<", pos)
+        if opening == -1:
+            parts.append(text[pos:])
+            return "".join(parts)
+        end = _fence_tag_end(text, opening)
+        if end is None:
+            parts.append(text[pos : opening + 1])
+            pos = opening + 1
+        else:
+            parts.append(text[pos:opening])
+            pos = end
+
+
+def _without_surrogates(text: str) -> str:
+    return "".join(_REPLACEMENT if "\ud800" <= char <= "\udfff" else char for char in text)
 
 
 def clean_text(text: str, limit: int) -> str:
@@ -45,7 +102,7 @@ def clean_text(text: str, limit: int) -> str:
 
     Tags are removed after the invisible characters, and repeatedly, so a tag split by a
     zero-width character, or one that appears only once another is cut out, cannot survive."""
-    text = _SURROGATE.sub("�", unicodedata.normalize("NFKC", text))
+    text = _without_surrogates(unicodedata.normalize("NFKC", text))
     kept: list[str] = []
     for char in text:
         category = unicodedata.category(char)
@@ -55,28 +112,7 @@ def clean_text(text: str, limit: int) -> str:
             kept.append(char)
     cleaned = "".join(kept)
     while True:
-        stripped = _FENCE_TAG.sub("", cleaned)
-        if stripped == cleaned:
-            break
-        cleaned = stripped
-    cleaned = " ".join(cleaned.split())
-    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
-
-
-# A fence's system note, as `fence` writes it: "[Note: ...]". A model that echoes its prompt can
-# repeat one; the owner must never see it (Hermes does the same for its own context note).
-_DATA_NOTE = re.compile(r"\[\s*note\s*:[^\]]*(?:\]|$)", re.IGNORECASE)
-
-
-def scrub_output(text: str, limit: int) -> str:
-    """`clean_text` for the model's own words on their way to the owner: also removes any
-    "[Note: ...]" data note, so a reply never carries the prompt's scaffolding. Adapted from
-    Hermes's output scrub (`sanitize_context`); applied repeatedly so a note that appears only
-    after another is cut out cannot survive."""
-    cleaned = clean_text(text, len(text) + 1)
-    while True:
-        stripped = _DATA_NOTE.sub("", cleaned)
-        stripped = _FENCE_TAG.sub("", stripped)
+        stripped = _without_fence_tags(cleaned)
         if stripped == cleaned:
             break
         cleaned = stripped
@@ -95,244 +131,12 @@ def fence(name: str, note: str, lines: list[str]) -> str:
     return f"<{name}-data>\n[Note: {note}]\n{body}\n</{name}-data>"
 
 
-# --- language -----------------------------------------------------------------------------------
-
-_PT = re.compile(
-    r"\b(qual|quais|quando|quem|onde|como|porque|tenho|tem|hoje|amanh[aã]|ontem|reuni[aã]o|"
-    r"reuni[oõ]es|obrigad[oa]|ol[aá]|bom dia|boa tarde|boa noite|minha|meu|meus|minhas|sou|"
-    r"est[aá]|estou|fui|prazo|tarefa|tarefas|devo|marcad[oa]|semana)\b",
-    re.IGNORECASE,
-)
-
-
-def detect_language(text: str) -> str:
-    """ "pt" when Portuguese cues dominate, else "en". Only picks fixed texts; the model answers
-    in the question's language by itself."""
-    return "pt" if len(_PT.findall(text)) >= 1 else "en"
-
-
-# --- small talk and action requests (no model call) --------------------------------------------
-
-_NORMAL = re.compile(r"[^\w\s]", re.UNICODE)
-
-_GREETING = {
-    "hello", "hi", "hey", "hiya", "yo", "good morning", "good afternoon", "good evening",
-    "ola", "oi", "bom dia", "boa tarde", "boa noite", "ola john", "hello john", "hi john",
-    "hey john", "oi john", "hello john ai", "hi john ai", "hey john ai", "oi john ai",
-}  # fmt: skip
-_THANKS = {
-    "thanks", "thank you", "thanks john", "thank you john", "thanks john ai", "thx", "cheers",
-    "obrigado", "obrigada", "obrigado john", "obrigada john", "valeu", "muito obrigado",
-    "muito obrigada",
-}  # fmt: skip
-_BYE = {"bye", "goodbye", "see you", "good night", "tchau", "adeus", "ate logo", "ate amanha"}
-_HOW = {
-    "how are you", "how are you doing", "how is it going", "whats up", "what is up",
-    "como estas", "tudo bem", "como vais", "como esta",
-}  # fmt: skip
-
-SMALL_TALK_EN = {
-    "greeting": (
-        "Hi, I'm John AI. Ask me about your day, your tasks or your messages, for example "
-        '"What time is my meeting today?". /tasks lists what is open and /status shows how '
-        "things are."
-    ),
-    "thanks": "You're welcome.",
-    "bye": "Talk soon.",
-    "how": "Doing well, thanks. What would you like to know about your day?",
-}
-SMALL_TALK_PT = {
-    "greeting": (
-        "Olá, sou o John AI. Pergunta-me pelo teu dia, pelas tuas tarefas ou mensagens, por "
-        'exemplo "A que horas é a minha reunião hoje?". /tasks mostra o que está em aberto '
-        "e /status mostra o estado das coisas."
-    ),
-    "thanks": "De nada.",
-    "bye": "Até logo.",
-    "how": "Estou bem, obrigado. O que queres saber sobre o teu dia?",
-}
-
-
 def fold(text: str) -> str:
     """Lower case, without accents or punctuation, white space collapsed: what the rules match."""
     decomposed = unicodedata.normalize("NFD", text.casefold())
     plain = "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
-    return " ".join(_NORMAL.sub(" ", plain).split())
+    spaced = "".join(ch if ch.isalnum() or ch == "_" or ch.isspace() else " " for ch in plain)
+    return " ".join(spaced.split())
 
 
-_QUESTION_WORDS = frozenset(
-    {
-        "what", "when", "where", "who", "whom", "whose", "which", "why", "how", "do", "does",
-        "did", "is", "are", "was", "were", "can", "could", "will", "would", "should", "have",
-        "has", "qual", "quais", "quando", "onde", "quem", "como", "porque", "quanto", "quantos",
-        "quantas", "que", "posso", "devo", "sera",
-    }
-)  # fmt: skip
-
-
-def looks_like_question(text: str) -> bool:
-    """A question mark, or a first word that opens a question (English or Portuguese). Used to
-    tell a statement ("my dentist is Dr Silva") from a question that mentions the owner."""
-    if "?" in text:
-        return True
-    words = fold(text).split()
-    return bool(words) and words[0] in _QUESTION_WORDS
-
-
-def is_greeting(text: str) -> bool:
-    """A pure greeting ("hello", "olá", "bom dia"): the router sends it to the help text."""
-    return fold(text) in _GREETING
-
-
-def small_talk(text: str) -> str | None:
-    """A fixed friendly reply for a pure greeting, thanks, goodbye or "how are you", else None."""
-    folded = fold(text)
-    if not folded:
-        return None
-    table = SMALL_TALK_PT if detect_language(text) == "pt" else SMALL_TALK_EN
-    if folded in _GREETING:
-        return table["greeting"]
-    if folded in _THANKS:
-        return table["thanks"]
-    if folded in _BYE:
-        return table["bye"]
-    if folded in _HOW:
-        return table["how"]
-    return None
-
-
-_LEAD = (
-    r"^(?:(?:please|pf|por favor|john)[,:]?\s+)*(?:(?:can|could|would) you\s+|podes\s+|pode\s+)?"
-)
-_ACTION_HINTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (
-        re.compile(_LEAD + r"(?:accept|aceita(?:r)?)\b"),
-        "To accept a proposed task, send /accept <id>. /tasks lists the ids.",
-        "Para aceitar uma tarefa proposta, envia /accept <id>. /tasks mostra os ids.",
-    ),
-    (
-        re.compile(_LEAD + r"(?:dismiss|reject|decline|rejeita(?:r)?|recusa(?:r)?)\b"),
-        "To drop a proposed task, send /dismiss <id>. /tasks lists the ids.",
-        "Para descartar uma tarefa proposta, envia /dismiss <id>. /tasks mostra os ids.",
-    ),
-    (
-        re.compile(_LEAD + r"(?:approve|aprova(?:r)?|deny|nega(?:r)?)\b"),
-        "I cannot approve for you. Use /approve or /deny with the action ID, payload hash and "
-        "nonce from the approval request.",
-        "Não posso aprovar por ti. Usa /approve ou /deny com o ID da ação, o hash e o nonce "
-        "do pedido de aprovação.",
-    ),
-    (
-        re.compile(_LEAD + r"(?:pause|resume|pausa(?:r)?|retoma(?:r)?)\b"),
-        "To pause or resume a connection, send /pause <connection> or /resume <connection>.",
-        "Para pausar ou retomar uma ligação, envia /pause <ligação> ou /resume <ligação>.",
-    ),
-    (
-        re.compile(_LEAD + r"(?:correct|corrige|corrigir)\b"),
-        "To correct something I know, send /correct followed by the right fact.",
-        "Para corrigir algo que sei, envia /correct seguido do facto certo.",
-    ),
-    (
-        re.compile(
-            _LEAD + r"(?:remind|set|schedule|book|send|move|cancel|buy|pay|email|call|add|create|"
-            r"delete|reschedule|lembra(?:r)?|marca(?:r)?|agenda(?:r)?|envia(?:r)?|"
-            r"cancela(?:r)?|paga(?:r)?|compra(?:r)?|apaga(?:r)?|cria(?:r)?)\b"
-        ),
-        "I can't do that from chat yet; for now I only answer questions about your calendar, "
-        "tasks and messages. /tasks shows what is open.",
-        "Ainda não consigo fazer isso por aqui; por agora só respondo a perguntas sobre o teu "
-        "calendário, tarefas e mensagens. /tasks mostra o que está em aberto.",
-    ),
-)
-
-
-def action_hint(text: str) -> str | None:
-    """The right command when the owner asks John AI to do something. The ask role has no effects,
-    so an instruction is answered with a fixed text and never reaches the model."""
-    folded = fold(text)
-    for pattern, english, portuguese in _ACTION_HINTS:
-        if pattern.match(folded):
-            return portuguese if detect_language(text) == "pt" else english
-    return None
-
-
-_APPROVAL_HINT = 2  # the entry of `_ACTION_HINTS` for approve and deny
-
-
-def approval_hint(text: str) -> str | None:
-    """The fixed refusal for "approve that" or "deny it" in plain words (D4.12): an approval is
-    the exact `/approve` line and nothing the owner types around it, so no model reads it."""
-    pattern, english, portuguese = _ACTION_HINTS[_APPROVAL_HINT]
-    if pattern.match(fold(text)):
-        return portuguese if detect_language(text) == "pt" else english
-    return None
-
-
-# --- fixed replies ------------------------------------------------------------------------------
-
-_FIXED: dict[str, tuple[str, str]] = {
-    "abstain": (
-        "I don't see that in your messages or calendar.",
-        "Não vejo isso nas tuas mensagens nem no teu calendário.",
-    ),
-    "unreliable": (
-        "I couldn't answer that reliably. Try asking it another way.",
-        "Não consegui responder a isso com segurança. Tenta perguntar de outra forma.",
-    ),
-    "budget": (
-        "That took too long, so I stopped. Please try again in a moment.",
-        "Demorou demasiado e parei. Tenta de novo daqui a pouco.",
-    ),
-    "unavailable": (
-        "My local model is not answering right now. Please try again in a moment.",
-        "O meu modelo local não está a responder agora. Tenta de novo daqui a pouco.",
-    ),
-    "rate": (
-        "That is a lot of questions for one hour. Ask me again a little later.",
-        "São muitas perguntas numa hora. Pergunta-me outra vez daqui a pouco.",
-    ),
-    "too_long": (
-        "Please keep your question under 600 characters.",
-        "Por favor mantém a pergunta abaixo de 600 caracteres.",
-    ),
-    "new": (
-        "Started a new conversation. I still remember what you told me before.",
-        "Comecei uma nova conversa. Ainda me lembro do que me disseste antes.",
-    ),
-    "forget_ask": (
-        "This erases everything I stored from our chat: your messages, my replies, what you told "
-        "me about yourself and the profile built from it. Send /forget chat confirm to do it.",
-        "Isto apaga tudo o que guardei da nossa conversa: as tuas mensagens, as minhas respostas, "
-        "o que me disseste sobre ti e o perfil criado a partir disso. Envia /forget chat "
-        "confirm para o fazer.",
-    ),
-    "forgot": (
-        "Done. Our conversation, what you told me about yourself and the profile are erased.",
-        "Feito. A nossa conversa, o que me disseste sobre ti e o perfil foram apagados.",
-    ),
-    "noted": (
-        "Got it, I'll remember that. /forget chat erases what I keep from our chat.",
-        "Entendido, vou lembrar-me disso. /forget chat apaga o que guardo da nossa conversa.",
-    ),
-    "offline": (
-        "I was offline when you asked, so I did not answer. Please ask again.",
-        "Estive offline quando perguntaste, por isso não respondi. Pergunta outra vez.",
-    ),
-    # `/new` and `/forget chat` where no conversation is kept (no paired chat yet): say there is
-    # nothing to do, not that questions cannot be answered.
-    "no_chat_new": ("Nothing to reset yet.", "Ainda não há nada para repor."),
-    "no_chat_forget": (
-        "Nothing to erase yet. John AI has no conversation with you.",
-        "Ainda não há nada para apagar. O John AI não tem nenhuma conversa contigo.",
-    ),
-}
-
-
-def no_conversation(action: str, language: str = "en") -> str:
-    """The reply to `/new` or `/forget chat [confirm]` when there is no conversation to act on."""
-    return fixed("no_chat_new" if action == "new" else "no_chat_forget", language)
-
-
-def fixed(key: str, language: str) -> str:
-    english, portuguese = _FIXED[key]
-    return portuguese if language == "pt" else english
+__all__ = ["clean_text", "fence", "fold", "quote"]

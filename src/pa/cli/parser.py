@@ -15,6 +15,7 @@ import re
 from typing import NoReturn
 
 __all__ = [
+    "DEVELOPER",
     "EXIT_CODES_LINE",
     "HIDDEN_VERBS",
     "SHELL_ONLY",
@@ -29,10 +30,10 @@ EXIT_CODES_LINE = (
     "130 stopped with Ctrl-C."
 )
 
-# Verbs `john --help` leaves out: developer and probe tooling that `pa --help` lists.
+# Verbs `john --help` leaves out: setup and plumbing that `pa --help` lists. `probe` and `eval` are
+# not here: they have their own "Developer" group (D4.17c).
 HIDDEN_VERBS = frozenset(
     {
-        "probe",
         "google",
         "whatsapp",
         "recovery",
@@ -61,6 +62,17 @@ SHELL_ONLY: tuple[tuple[str, str, str], ...] = (
 # Session-only lines: they have no shell verb.
 SESSION_ONLY = frozenset({"clear", "quit"})
 SET_UP_GROUP = "Set up, run and help"
+DEVELOPER_GROUP = "Developer"
+# Measuring the local model and running the evaluation harness: for whoever builds John AI. A
+# summary may continue on a second line (after a newline).
+DEVELOPER: tuple[tuple[str, str, str], ...] = (
+    (
+        "probe",
+        "<name>",
+        "Measure the local model and runtime\ntokens, tools, runtime, context, thinking",
+    ),
+    ("eval", "<command>", "Run the evaluation harness\nvalidate, dev-report, run, freeze-sut ..."),
+)
 
 _OPTIONS = (
     ("--json", "One JSON document, for scripts"),
@@ -90,6 +102,7 @@ def help_rows() -> list[tuple[str, list[tuple[str, str, str]]]]:
         elif rows:
             groups.append((group, rows))
     groups.append((SET_UP_GROUP, [*SHELL_ONLY, *session_rows]))
+    groups.append((DEVELOPER_GROUP, list(DEVELOPER)))
     return groups
 
 
@@ -108,7 +121,9 @@ def john_help() -> str:
     for name, group in rows:
         lines.append(name)
         for verb, arg, summary in group:
-            lines.append(f"  {f'{verb} {arg}'.strip():<{column}}{summary}")
+            first, *more = summary.split("\n")
+            lines.append(f"  {f'{verb} {arg}'.strip():<{column}}{first}")
+            lines.extend(f"  {'':<{column}}{line}" for line in more)
     lines += ["", "Options (before or after the command)"]
     lines.extend(f"  {flag:<14} {text}" for flag, text in _OPTIONS)
     lines += ["", EXIT_CODES_LINE, ""]

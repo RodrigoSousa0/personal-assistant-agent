@@ -235,6 +235,7 @@ def start_world(
     planners: tuple[EffectPlanner, ...] = (),
     production_prepare: bool = False,
     research: Any = None,
+    calendar: FakeCalendar | None = None,
 ) -> World:
     """`specialist` turns the next-step preparation on (D6.7): its calls, the ones that offer
     tools, go to it and everything else is triage. Without it the prepare task is off, so the
@@ -248,6 +249,9 @@ def start_world(
     queue = list(replies or [answer("confirmed")])
 
     def respond(messages: Any, info: Any) -> ModelResponse:
+        if (info.instructions or "").startswith("# John AI"):
+            # The chat agent (AD-30) answers the owner's plain words: a text reply, no tool call.
+            return ModelResponse(parts=[TextPart("Noted.")])
         if info.function_tools:  # only the orchestrator and the specialist are given tools
             if specialist is None:
                 raise AssertionError("a specialist call in a world without preparation")
@@ -275,7 +279,6 @@ def start_world(
         settings,
         OWNER,
         RuntimeSeams(
-            legacy_ask=True,  # the old ask path; D4.17c removes it
             secrets=secrets,
             google=FakeGoogle(gmail),
             telegram=env,
@@ -283,6 +286,7 @@ def start_world(
             whatsapp_bridge=None if bridge is None else (lambda: bridge),
             clock=vt.clock,
             research=research,
+            calendar=calendar,  # the writer of a confirmed change, for the supervisor and the taps
         ),
     )
     parts.sleep, parts.blocking, parts.rng = vt.sleep, inline, random.Random(7)  # noqa: S311 - seeded jitter for a test
@@ -991,7 +995,9 @@ async def test_an_approval_round_trip_moves_the_event_and_closes_the_meeting_on_
         )
         await vt.run_for(timedelta(minutes=6))  # inside the 10-minute approval window
         assert action_state() == "awaiting_approval" and calendar.moves == 0
-        assert any(t.startswith("That does not approve anything") for t in world.replies())
+        # "approved" is a message to the chat agent, which answered it in words; the router no
+        # longer replies with a fixed refusal, and nothing was approved (AD-30).
+        assert "Noted." in world.replies()
         assert world.query("SELECT COUNT(*) FROM approval_decisions") == [(0,)]
         assert "m3" in [r[0] for r in world.query("SELECT provider_id FROM source_events")]
         with pytest.raises(PaError):
@@ -1104,8 +1110,8 @@ def prepared_meeting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Prepare
         replies=[answer("confirmed", kind="meeting", when="Friday"), answer("none", when=None)],
         specialist=specialist.answer,
         planners=(planner,),
+        calendar=calendar,
     )
-    world.parts.effect_adapters = {CapabilityId.CALENDAR_MOVE_EVENT: calendar}
     return PreparedMeeting(world, calendar, specialist)
 
 

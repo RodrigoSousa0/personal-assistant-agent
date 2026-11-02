@@ -18,7 +18,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from pa.agents.ask_text import no_conversation
+from pa.channel.conversation_text import no_conversation
 from pa.cli.render import Marker
 from pa.ops.setup_steps import fix_copy
 
@@ -273,16 +273,13 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         "skills",
         "",
-        "Skills John AI can use; turn one on or off",
+        "The skills John AI has",
         GROUPS[2],
-        mutating=True,
-        optional_arg=True,
-        short="Skills John AI can use",
+        mutating=False,
+        short="The skills John AI has",
         detail=(
-            "Lists the skills John AI can use when you ask in plain words, such as adding an "
-            "event to your calendar. /skills enable <skill> turns one on (a skill that changes "
-            "your calendar still waits for your exact approval line for every change); "
-            "/skills disable <skill> turns it off."
+            "Lists the skills that ship with John AI and the ones John AI wrote for you in the "
+            "chat. To add, change or remove one, ask John AI in the chat."
         ),
     ),
     CommandSpec(

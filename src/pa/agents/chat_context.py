@@ -51,12 +51,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from pa.agents.ask import EvidenceItem, EvidenceKind, Retriever, message_stamp
 from pa.agents.ask_memory import AskRetrieval
 from pa.agents.ask_reference import question_terms
 from pa.agents.ask_sources import SourceKind, SourceState, SourceStatusReader
 from pa.agents.ask_text import clean_text
 from pa.agents.chat_state import AliasEntry, TurnState, aliases_from_plan
+from pa.agents.evidence import EvidenceItem, EvidenceKind, Retriever, message_stamp
+from pa.agents.prepared_offers import prepared_task_ids
+from pa.agents.shipped_skills import ShippedSkill
 from pa.agents.tokens import estimate_tokens
 from pa.core.clock import OWNER_TIMEZONE, Clock, ensure_utc
 from pa.core.ids import ConnectionId, EventId
@@ -327,6 +329,7 @@ class ChatContextReader:
         retriever: Retriever | None = None,
         john_md: Callable[[], str | None] | None = None,
         skills: SkillRegistry | None = None,
+        shipped_skills: Sequence[ShippedSkill] = (),
         count_tokens: Callable[[str], int] = estimate_tokens,
         budget: int = PACK_BUDGET,
     ) -> None:
@@ -339,6 +342,7 @@ class ChatContextReader:
         self._retriever = retriever
         self._john_md = john_md
         self._skills = skills
+        self._shipped = tuple(shipped_skills)
         self._count = count_tokens
         self._budget = budget
         self._agenda = AgendaReader(store.db)
@@ -377,7 +381,7 @@ class ChatContextReader:
             self._skills_section(ctx),
             recent_draft,
             self._retrieval_section(ctx, state, message, exclude_events),
-            self._work_section(ctx),
+            self._work_section(ctx, state),
         ]
         sections: list[Section] = []
         for draft in drafts:
@@ -814,20 +818,28 @@ class ChatContextReader:
         return live
 
     def _skills_section(self, ctx: TrustedContext) -> _Draft:
-        """The index of the owner's chat skills: name and when to use it. The text of one is read
-        with `skill_view`. A skill written in a tainted turn taints the turn that lists it."""
+        """The index of the skills: the ones that ship with John AI (code-owned, so not fenced),
+        then the owner's chat skills, each as name and when to use it. The text of one is read with
+        the `skill` tool (action view), and a shipped one adds its tools for the rest of the turn.
+        A chat skill written in a tainted turn taints the turn that lists it."""
         draft = _Draft("skills")
-        if self._skills is None:
+        shipped = [f"- {skill.index_line}" for skill in self._shipped]
+        written: list[str] = []
+        tainted = False
+        if self._skills is not None:
+            try:
+                index = self._skills.chat_skill_index(ctx)
+            except (PaError, sqlite3.Error):
+                index = None
+            if index is not None:
+                written = [f"- {untrusted(line, 160)}" for line in index.lines[:12]]
+                tainted = bool(written) and index.any_tainted
+        if not shipped and not written:
             return draft
-        try:
-            index = self._skills.chat_skill_index(ctx)
-        except (PaError, sqlite3.Error):
-            return draft
-        if not index.lines:
-            return draft
-        draft.lines.append("Chat skills (read one with skill_view):")
-        draft.lines.extend(f"- {untrusted(line, 160)}" for line in index.lines[:12])
-        if index.any_tainted:
+        draft.lines.append("Skills (read one with the skill tool, action view):")
+        draft.lines.extend(shipped)
+        draft.lines.extend(written)
+        if tainted:
             draft.taints.append("a chat skill written in a tainted turn is listed")
         return draft
 
@@ -867,11 +879,39 @@ class ChatContextReader:
         draft.personal = True
         return draft, replayed
 
-    def _work_section(self, ctx: TrustedContext) -> _Draft:
+    def _prepared_line(self, ctx: TrustedContext, state: TurnState, draft: _Draft) -> None:
+        """`Prepared results ready: 2 (T1, T3)` for the owner's open tasks that have prepared
+        options. Counts and aliases only."""
+        try:
+            open_tasks = [
+                o
+                for o in self._obligations.list_obligations(ctx)
+                if o.state in OPEN_STATES and is_owner_authored(o)
+            ][: MAX_TASK_LINES * 2]
+            ready = set(prepared_task_ids(self._store, ctx, open_tasks))
+        except (PaError, sqlite3.Error):
+            return
+        chosen = [o for o in open_tasks if o.obligation_id in ready]
+        if not chosen:
+            return
+        names: list[str] = []
+        for obligation in chosen:
+            ref = f"obligation:{obligation.obligation_id}"
+            label = f"due {due_text(obligation.due)} {untrusted(obligation.title, 60)}"
+            names.append(state.alias_for(ref, label))
+            draft.refs.append(ref)
+        draft.lines.append(f"Prepared results ready: {len(chosen)} ({', '.join(names)}).")
+        draft.personal = True
+
+    def _work_section(self, ctx: TrustedContext, state: TurnState) -> _Draft:
         """What John AI has waiting for the owner. The previews of calendar changes the owner's own
         chat turns proposed are listed. A proposal that came from John's preparation was built from
-        what other people wrote, so it is only counted; `search` with scope tasks reads it."""
+        what other people wrote, so it is only counted; `search` with scope tasks reads it. Prepared
+        results (flight options read in the background) are a count line and the aliases of the
+        owner's tasks they belong to: the options are web text, so `offers` reads them and taints
+        the turn, the pack never shows one."""
         draft = _Draft("work")
+        self._prepared_line(ctx, state, draft)
         rows = waiting_actions(self._store, ctx, self._clock.now())
         own = [
             r

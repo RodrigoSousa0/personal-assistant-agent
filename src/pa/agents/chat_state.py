@@ -14,7 +14,8 @@ agent's dependency. It is the single place that knows, for this turn:
   a failed or budget-exhausted turn (AD-30 11.6);
 - the robustness counters: identical tool errors (three block the tool), re-asks for a tool call
   that arrived as text;
-- the confirmations the transport must show as buttons.
+- the confirmations the transport must show (`pa.channel.confirmations.ConfirmationRequest`: a
+  Telegram button pair or a terminal y/N prompt).
 
 Nothing here reads a message or judges wording; it holds structure only.
 """
@@ -26,6 +27,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from pa.channel.confirmations import ConfirmationRequest
 from pa.core.results import ErrorCategory, PaError
 
 MAX_CITED = 32  # `ConversationLog` caps a reply's reference list
@@ -34,20 +36,6 @@ ALIAS_KINDS: dict[str, str] = {"E": "event", "T": "obligation", "N": "note"}
 MAX_LABEL_CHARS = 96
 IDENTICAL_ERRORS_BLOCK = 3  # three identical errors block that tool for the rest of the turn
 MAX_TEXT_CALL_REASKS = 1  # a tool call that arrives as text gets one re-ask
-
-
-@dataclass(frozen=True, slots=True)
-class ConfirmationRequest:
-    """Something the owner must confirm with one tap before it runs (AD-30 5.2).
-
-    PLACEHOLDER for the hand merge: D4.17a defines the real type and the button transport in
-    `pa.channel`; this one has the shape that type has (`action_id` and the code-built `preview`
-    of the stored action) and no token. The transport mints the one-use token when it shows the
-    buttons (`pa.agents.chat_tools.open_confirmation`), so the agent side never holds one and the
-    model never sees one."""
-
-    action_id: str
-    preview: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,7 +229,6 @@ __all__ = [
     "MAX_CITED",
     "MAX_TEXT_CALL_REASKS",
     "AliasEntry",
-    "ConfirmationRequest",
     "TurnState",
     "aliases_from_plan",
 ]

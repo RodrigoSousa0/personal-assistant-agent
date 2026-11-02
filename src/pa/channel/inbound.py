@@ -52,28 +52,21 @@ guarded by a lock.
 
 from __future__ import annotations
 
-import re
 import threading
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 
 from pa.actions.adapters import OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.proposals import ActionService
-from pa.agents.ask_text import (
-    MAX_QUESTION_CHARS,
-    approval_hint,
-    detect_language,
-    fixed,
-    no_conversation,
-    small_talk,
-)
 from pa.channel.bare_commands import bare_command_reply
 from pa.channel.button_tap import ButtonTap, TapAnswer, TapHandler, TapOutcome
 from pa.channel.commands import OWNER_SENTENCES, ConversationCommands, OwnerCommandHandler
+from pa.channel.conversation_text import no_conversation
+from pa.channel.fallback_text import fallback
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.owner_router import (
     AssistantEcho,
@@ -96,9 +89,9 @@ from pa.core.models import ActionState, DispatchOutcome, TrustedContext
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
 from pa.db.store import Store
-from pa.memory.conversation import ConversationLog
+from pa.memory.conversation import MAX_TURN_CHARS, ConversationLog
 from pa.memory.owner_profile import OwnerProfile
-from pa.skills.chat import ChatSkillCommands, ChatSkills
+from pa.skills.listing import SkillListing
 from pa.web.commands import SITES_PROPOSAL_TEMPLATE, ReplyKind, SitesCaller, SitesService
 from pa.web.registry import SiteRegistry
 
@@ -167,9 +160,8 @@ HELP_TEXT = (
     "Hi, I'm John AI. I read your selected sources and keep your tasks. Ask me about your day, "
     'for example "What time is my meeting today?". Or try: /status (how things are), /tasks '
     "(open and proposed tasks), /why <id> (the evidence), /accept <id> or /dismiss <id> "
-    "(proposed tasks), /done <id> (finish a task), /skills (what I can do for you in plain "
-    "words, and turn it on or off), /sites (the web sites I may read: list, add a link, remove), "
-    "/new (start a new conversation), "
+    "(proposed tasks), /done <id> (finish a task), /skills (the skills I have), "
+    "/sites (the web sites I may read: list, add a link, remove), /new (start a new conversation), "
     "/snooze <id> <when> (move a task's reminder), /forget chat (erase our conversation), "
     "/help (this list). You can also just tell me: "
     '"remind me to call the dentist Friday at 10", "accept that task", "move my 3pm to 4pm".'
@@ -229,6 +221,7 @@ class OwnerChannelLoop:
         ask_per_hour: int = DEFAULT_ASK_PER_HOUR,
         sites: SitesService | None = None,
         taps: TapHandler | None = None,
+        language_of: Callable[[str], str] | None = None,
     ) -> None:
         if ctx.owner_id != config.owner_id:
             raise PaError(ErrorCategory.PERMISSION_DENIED, "the context is for another owner")
@@ -256,7 +249,8 @@ class OwnerChannelLoop:
         self._max_replies = max_replies
         self._window = window
         self._actions = ActionService(store)
-        self._skill_commands = ChatSkillCommands(ChatSkills(store, clock))
+        self._skills = SkillListing(store, clock)
+        self._language_of = language_of
         # The pending confirmation codes live in the service, so `john run` passes the one instance
         # that the plain-language `add_site` action uses too; a loop built without one (the
         # standalone runner, a test) gets a service of its own.
@@ -347,21 +341,19 @@ class OwnerChannelLoop:
             # No conversation here (the standalone runner has no model): say what John can do.
             return self._reply(message, HELP_TEXT, now, refused=True)
         text = message.text
-        language = detect_language(text)
-        if len(text.strip()) > MAX_QUESTION_CHARS:
-            return self._reply(message, fixed("too_long", language), now, refused=False)
-        quick = small_talk(text) or approval_hint(text)
-        if quick is not None:
-            # Thanks, goodbye, "approve that": fixed text, no model and nothing stored. Other
-            # requests to act ("remind me to ...") are stored like questions: the ask step
-            # reads them with the intent role first (D4.12), and falls back to the fixed hint
-            # of `ask_text` when no usable classification comes back.
-            return self._reply(message, quick, now, refused=False)
+        # Every free-text message of the owner is a question for the chat agent (AD-30): no
+        # greeting table, no action hint, no language detector. Code checks structure only (the
+        # length, the age, the hourly cap) and speaks the transport's language when it refuses.
+        language = (
+            None if self._language_of is None else self._language_of(message.provider_message_id)
+        )
+        if len(text.strip()) > MAX_TURN_CHARS:
+            return self._reply(message, fallback("too_long", language), now, refused=False)
         if now - message.sent_at > STALE_QUESTION_AFTER:
-            return self._reply(message, fixed("offline", language), now, refused=False)
+            return self._reply(message, fallback("stale", language), now, refused=False)
         if not self._admit_question(now):
             self._bump("ask_rate_limited")
-            return self._reply(message, fixed("rate", language), now, refused=False)
+            return self._reply(message, fallback("rate", language), now, refused=False)
         # A swipe-reply to one of John AI's notices keeps which message it quoted (the router
         # accepted the quote only for such a notice); the context pack resolves it later. Recorded
         # first and idempotently, so a crash before the question is stored loses nothing.
@@ -390,7 +382,7 @@ class OwnerChannelLoop:
 
     def _skills_request(self, request: SkillsRequest, now: datetime) -> LoopResult:
         try:
-            reply = self._skill_commands.handle(self._ctx, request.action, request.name)
+            reply = self._skills.render(self._ctx)
         except PaError as exc:
             return self._reply(request.message, _refusal_for(exc), now, refused=True)
         return self._reply(request.message, reply, now, refused=False)
@@ -594,10 +586,45 @@ def clip_reply(text: str, limit: int = MAX_REPLY_CHARS, *, hint: str | None = No
 REQUEST_TOO_LONG = "This request was too long to show in full."
 # The expiry line `previews.render_approval_request` writes: it is the first of the request's
 # three code-authored last lines (`Valid until`, `Approve:`, `Deny:`).
-_VALID_UNTIL = re.compile(
-    r"^Valid until \d{4}-\d{2}-\d{2} (\d{2}:\d{2})(?: ([A-Z]{2,5}))? \(Europe/Brussels\)\.$",
-    re.MULTILINE,
-)
+_VALID_UNTIL_HEAD = "Valid until "
+_VALID_UNTIL_TAIL = " (Europe/Brussels)."
+
+
+def _expiry_line(text: str) -> tuple[int, str, str | None] | None:
+    """The last `Valid until 2026-10-28 14:00 CET (Europe/Brussels).` line of code-written text:
+    where it starts, the clock and the zone abbreviation (None when the line has none). Checked
+    by structure (an ISO date, `HH:MM`, two to five capitals), never by wording."""
+    found: tuple[int, str, str | None] | None = None
+    offset = 0
+    for line in text.split("\n"):
+        start, offset = offset, offset + len(line) + 1
+        if not (line.startswith(_VALID_UNTIL_HEAD) and line.endswith(_VALID_UNTIL_TAIL)):
+            continue
+        fields = line[len(_VALID_UNTIL_HEAD) : -len(_VALID_UNTIL_TAIL)].split(" ")
+        if len(fields) not in (2, 3):
+            continue
+        day, clock = fields[0], fields[1]
+        zone = fields[2] if len(fields) == 3 else None
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            continue
+        hours, colon, minutes = clock.partition(":")
+        clock_ok = (
+            len(day) == 10
+            and colon == ":"
+            and len(hours) == len(minutes) == 2
+            and hours.isascii()
+            and minutes.isascii()
+            and hours.isdigit()
+            and minutes.isdigit()
+        )
+        zone_ok = zone is None or (
+            2 <= len(zone) <= 5 and zone.isascii() and zone.isalpha() and zone.isupper()
+        )
+        if clock_ok and zone_ok:
+            found = (start, clock, zone)
+    return found
 
 
 def clip_approval_request(text: str, limit: int = MAX_REPLY_CHARS) -> str:
@@ -606,11 +633,11 @@ def clip_approval_request(text: str, limit: int = MAX_REPLY_CHARS) -> str:
     gets one fixed line saying so and when it expires: the owner then knows to ask again."""
     if len(text) <= limit:
         return text
-    found = list(_VALID_UNTIL.finditer(text))
-    if found:
-        clock, zone = found[-1].groups()
+    found = _expiry_line(text)
+    if found is not None:
+        start, clock, zone = found
         when = f"at {clock}{'' if zone is None else f' {zone}'}"
-        body = text[: found[-1].start()].rstrip("\n")
+        body = text[:start].rstrip("\n")
     else:
         when, body = "soon", text
     note = f"{REQUEST_TOO_LONG} It expires {when}; ask again after that."

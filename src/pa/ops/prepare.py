@@ -57,7 +57,7 @@ from pydantic_ai.models import Model
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter
 from pa.actions.outbox import Outbox
 from pa.actions.policy import spec_for
-from pa.actions.proposals import ActionService
+from pa.actions.proposals import ActionService, ProposedAction
 from pa.agents.handoff import (
     EffectPlanner,
     HandoffBuilder,
@@ -67,6 +67,7 @@ from pa.agents.handoff import (
     request_key_prefix,
 )
 from pa.agents.runtime import NextStepService
+from pa.channel.confirmations import TelegramConfirmations, confirmation_request
 from pa.channel.notifications import MAX_ATTEMPTS, notify_owner_payload
 from pa.channel.prepared_notices import (
     APPROVAL_TEMPLATE,
@@ -117,6 +118,7 @@ __all__ = [
     "DispatchReport",
     "PrepareDeps",
     "PrepareReport",
+    "close_obligation_on_tap",
     "dispatch_approved",
     "prepare_next",
 ]
@@ -429,7 +431,11 @@ def _propose_effect(
     except (PaError, ValidationError, ValueError):
         return False, True
     if proposed.state is not ActionState.AWAITING_APPROVAL or proposed.nonce is None:
-        # Linked to an earlier proposal (the nonce is shown once) or already settled.
+        # Linked to an earlier proposal (the nonce is shown once) or already settled. One still
+        # waiting may have lost its notice (a crash between the proposal and the send): its
+        # Confirm and Cancel buttons can be shown again, once, as the typed line cannot.
+        if proposed.state is ActionState.AWAITING_APPROVAL:
+            _show_buttons(ctx, store, adapter, clock, proposed)
         return False, False
     request = render_approval_request(
         action_id=proposed.proposal.action_id,
@@ -449,7 +455,26 @@ def _propose_effect(
         intent_key=f"approval-request:{proposed.proposal.action_id}",
         template=APPROVAL_TEMPLATE,
     )
+    # The same proposal as one notice with a Confirm and a Cancel button (AD-30 12.2). The typed
+    # line above keeps working; whichever answer comes second changes nothing. Best effort.
+    _show_buttons(ctx, store, adapter, clock, proposed)
     return sent, False
+
+
+def _show_buttons(
+    ctx: TrustedContext,
+    store: Store,
+    adapter: OwnerChannelAdapter,
+    clock: Clock,
+    proposed: ProposedAction,
+) -> None:
+    """Put the one-tap notice of a waiting proposal in front of the owner. Asking twice for one
+    action shows one notice (`TelegramConfirmations` is idempotent per action); a refusal is
+    typed and leaves the typed line as the way to answer."""
+    try:
+        TelegramConfirmations(ctx, store, adapter, clock).present(confirmation_request(proposed))
+    except PaError:
+        return
 
 
 @dataclass(frozen=True, slots=True)
@@ -1000,6 +1025,27 @@ def dispatch_approved(
         ):
             counts["closed"] += 1
     return DispatchReport(**counts)
+
+
+def close_obligation_on_tap(
+    ctx: TrustedContext, store: Store, action_id: ActionId, now: datetime
+) -> bool:
+    """The obligation a proposal belongs to closes on the verified receipt of its dispatch, also
+    when the owner's tap on the Confirm button dispatched it and not `dispatch_approved` (D4.17d).
+    The same checks apply: the obligation is open and still at the revision the owner approved.
+    True when it closed. Blocking."""
+    stored = ActionService(store).get(ctx, action_id)
+    if stored is None or stored.obligation_id is None or stored.state is not ActionState.CONFIRMED:
+        return False
+    service = ObligationService(store)
+    current = service.get_obligation(ctx, stored.obligation_id)
+    if (
+        current is None
+        or not is_open(current.state)
+        or current.revision != stored.obligation_revision
+    ):
+        return False
+    return _close_on_receipt(ctx, store, service, stored.obligation_id, action_id, now)
 
 
 def _close_on_receipt(

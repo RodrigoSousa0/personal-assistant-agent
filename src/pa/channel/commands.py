@@ -38,7 +38,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pa.actions.approvals import ApprovalService
-from pa.agents.ask_text import fixed
+from pa.channel.conversation_text import FORGET_ASK_TEXT, FORGOT_TEXT, NEW_TEXT
 from pa.channel.owner_router import (
     MAX_CORRECTION_CHARS,
     ConversationAction,
@@ -348,12 +348,12 @@ class ConversationCommands:
         match action:
             case ConversationAction.NEW:
                 self._log.start_session(ctx)
-                return fixed("new", "en")
+                return NEW_TEXT
             case ConversationAction.FORGET_ASK:
-                return fixed("forget_ask", "en")
+                return FORGET_ASK_TEXT
             case ConversationAction.FORGET_CONFIRM:
                 self._profile.forget_chat(ctx)
-                return fixed("forgot", "en")
+                return FORGOT_TEXT
 
 
 class OwnerCommandHandler:
