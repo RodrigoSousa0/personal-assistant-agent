@@ -81,12 +81,15 @@ from pa.core.ids import ConnectionId, EntityId, EventId, OwnerId
 from pa.core.models import (
     ActionPayload,
     ActionState,
+    AnchorProvenance,
     CapabilityId,
     ConnectionState,
     DispatchOutcome,
     Obligation,
     ObligationState,
     ProposalOrigin,
+    TemporalAnchor,
+    TemporalPrecision,
     TimeWindow,
     TrustedContext,
 )
@@ -98,6 +101,7 @@ from pa.memory.agenda import AgendaReader, split_text
 from pa.memory.calendar_projection import local_day_start
 from pa.memory.feedback import FeedbackService
 from pa.memory.notes import NoteKind, NoteSource, OwnerNotes
+from pa.memory.temporal_resolve import ResolvedPrecision, resolve_time
 from pa.obligations.reminders import snooze_reminder
 from pa.obligations.service import COMPLETABLE_STATES, ObligationService, is_owner_authored
 from pa.skills.registry import SkillRegistry
@@ -198,16 +202,22 @@ class ToolDeps:
 # --- time -------------------------------------------------------------------------------------
 
 
-def parse_when(text: str, *, label: str = "time") -> datetime:
+def parse_when(text: str, *, label: str = "time", sent_at: datetime | None = None) -> datetime:
     """An ISO 8601 date-time as aware UTC. A time with an offset is taken as written. A time
     without one is the owner's wall time in Europe/Brussels: on the hour that happens twice when
     the clocks go back it is `ambiguous` (ask which offset), and on the hour that does not exist
-    when they go forward it is `invalid_input`. The year is range-checked before any arithmetic."""
+    when they go forward it is `invalid_input`. The year is range-checked before any arithmetic.
+
+    With `sent_at`, a value that is not ISO is read as the owner's own words ("Friday 15:00") and
+    resolved in code against the message's time, never the model's arithmetic: measured 2 Nov,
+    the 4B model mapped "Friday" to the wrong row of the date table in 3 of 4 runs."""
     if not isinstance(text, str) or not text.strip():
         raise PaError(ErrorCategory.INVALID_INPUT, f"the {label} is an ISO 8601 date and time")
     try:
         parsed = datetime.fromisoformat(text.strip())
     except ValueError as exc:
+        if sent_at is not None:
+            return _from_owner_words(text, sent_at, label)
         raise PaError(
             ErrorCategory.INVALID_INPUT, f"the {label} must look like 2026-11-07T15:00"
         ) from exc
@@ -230,6 +240,30 @@ def parse_when(text: str, *, label: str = "time") -> datetime:
             "write it with its offset, +02:00 or +01:00",
         )
     return in_band(first)
+
+
+def _from_owner_words(text: str, sent_at: datetime, label: str) -> datetime:
+    """A day and time in the owner's words, resolved by the deterministic resolver (D4.10) from
+    the message's own time. Only a certain instant is used; anything else asks the owner."""
+    anchor = TemporalAnchor(
+        precision=TemporalPrecision.INSTANT,
+        provenance=AnchorProvenance.TRANSPORT_RECEIVED,
+        at=sent_at,
+        zone=OWNER_TIMEZONE,
+    )
+    found = resolve_time(text.strip(), anchor, owner_zone=OWNER_TIMEZONE)
+    if found.resolved and found.precision is ResolvedPrecision.INSTANT and found.start is not None:
+        if not found.certain:
+            raise PaError(
+                ErrorCategory.AMBIGUOUS, f"the {label} is unclear: ask the owner which day and time"
+            )
+        return in_band(found.start)
+    if found.resolved:
+        raise PaError(ErrorCategory.INVALID_INPUT, f"the {label} needs a time of day: ask owner")
+    raise PaError(
+        ErrorCategory.INVALID_INPUT,
+        f"the {label} must look like 2026-11-07T15:00 or the owner's words, e.g. Friday 15:00",
+    )
 
 
 def parse_day(text: str, label: str) -> date:
@@ -278,7 +312,7 @@ async def guarded(
     state = ctx.deps.state
     state.tool_calls += 1
     if tool in state.blocked:
-        return "error: blocked - this tool failed three times the same way this turn; stop"
+        return "error: blocked - not again this turn; tell the owner what happened and ask"
     try:
         return await body()
     except PaError as exc:
@@ -288,12 +322,31 @@ async def guarded(
             # The calendar may or may not have taken it. Nothing more is sent to it this turn, not
             # even the same call again: the owner is told to look (AD-30 5.2, never retried).
             state.blocked.update(CALENDAR_TOOLS)
+        if exc.category is ErrorCategory.KNOWN_NOT_SENT and tool in CALENDAR_WRITES:
+            # The calendar refused it. Trying again is the owner's call, not the model's: measured
+            # 2 Nov, the 4B model re-sent the refused write at once in the same turn.
+            state.blocked.update(CALENDAR_WRITES)
         if effect and exc.category is not ErrorCategory.UNKNOWN_AFTER_DISPATCH:
             state.add_effect(f"Not done: {category}")
         return f"error: {category} - {exc.failure.message}"
 
 
 CALENDAR_TOOLS = frozenset({"calendar_read", "calendar_create", "calendar_move", "calendar_delete"})
+CALENDAR_WRITES = CALENDAR_TOOLS - {"calendar_read"}
+
+
+def owner_time(deps: ToolDeps, label: str = "start") -> datetime | None:
+    """The one certain time the owner's own message names, or None.
+
+    Code, not the model, turns "Friday 3pm" into a date (the D4.10 resolver, from the message's
+    own time). Measured 2 Nov, the 4B model took the second Friday of the date table in most runs
+    and kept repeating it when told the right value. When the owner's words give exactly one
+    certain time, that time is used; the code line shows it to the owner, so nothing is hidden.
+    A message with no time or several leaves the model's value as given."""
+    try:
+        return _from_owner_words(deps.message, deps.state.sent_at, label)
+    except PaError:
+        return None
 
 
 def refuse_if_tainted(deps: ToolDeps, what: str) -> None:
@@ -516,7 +569,7 @@ async def calendar_create(
 
     async def body() -> str:
         adapter, connection = calendar_ready(deps)
-        first = parse_when(start, label="start")
+        first = owner_time(deps) or parse_when(start, label="start", sent_at=deps.state.sent_at)
         if end:
             last = parse_when(end, label="end")
         else:
@@ -586,7 +639,7 @@ async def calendar_move(ctx: RunContext[ToolDeps], event: str, start: str, end: 
         adapter, connection = calendar_ready(deps)
         ref = deps.state.resolve(event, "event")
         row = await deps.env.blocking(lambda: read_event(deps, ref))
-        first = parse_when(start, label="start")
+        first = parse_when(start, label="start", sent_at=deps.state.sent_at)
         last = parse_when(end, label="end") if end else first + (row.end - row.start)
         check_window(first, last)
         now = deps.env.clock.now()
@@ -772,6 +825,10 @@ async def task_create(ctx: RunContext[ToolDeps], title: str, due: str = "") -> s
     async def body() -> str:
         edits_required(deps)
         window = _task_due(due)
+        if due and len(due.strip()) > 10:
+            owner_due = owner_time(deps, "due")
+            if owner_due is not None:
+                window = TimeWindow(end=owner_due, zone=OWNER_TIMEZONE, uncertain=False)
         clean = " ".join(title.split())
         if not clean or len(clean) > 200:
             raise PaError(ErrorCategory.INVALID_INPUT, "a task title is 1 to 200 characters")
@@ -1266,10 +1323,10 @@ _READ = 1
 _EDIT = 0
 _SPEC: tuple[tuple[str, Callable[..., Awaitable[str]], str, int], ...] = (
     ("calendar_read", calendar_read, "List events from day (YYYY-MM-DD).", _READ),
-    ("calendar_create", calendar_create, "Add event (ISO local start).", _EDIT),
+    ("calendar_create", calendar_create, "Add timed event (start).", _EDIT),
     ("calendar_move", calendar_move, "Move E# to a new start.", _EDIT),
     ("calendar_delete", calendar_delete, "Delete E#.", _EDIT),
-    ("task_create", task_create, "Add a task (due: ISO).", _EDIT),
+    ("task_create", task_create, "Add untimed to-do (due).", _EDIT),
     ("task_update", task_update, "Act on task T#.", _EDIT),
     ("search", search, "Search messages, memory, sites, tasks.", _READ),
     ("memory", memory, "Remember or forget.", _EDIT),
