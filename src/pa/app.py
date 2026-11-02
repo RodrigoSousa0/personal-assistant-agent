@@ -152,6 +152,7 @@ if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pa.ops.move_planner import lazy_calendar_move_planner
     from pa.ops.runtime import (
         AskDeps,
+        BriefingDeps,
         PrepareDeps,
         RetentionDeps,
         RuntimeParts,
@@ -186,6 +187,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "process_triage_jobs": ("pa.ingest.triage_job", "process_triage_jobs"),
     "lazy_calendar_move_planner": ("pa.ops.move_planner", "lazy_calendar_move_planner"),
     "AskDeps": ("pa.ops.runtime", "AskDeps"),
+    "BriefingDeps": ("pa.ops.runtime", "BriefingDeps"),
     "LiveCalendarAdapter": ("pa.connectors.calendar_write", "LiveCalendarAdapter"),
     "PrepareDeps": ("pa.ops.runtime", "PrepareDeps"),
     "RuntimeParts": ("pa.ops.runtime", "RuntimeParts"),
@@ -992,6 +994,14 @@ def _runtime_parts(
         clock=clock,
         on_store=holder.set,
         announce_new_tasks=True,
+        quiet_hours=settings.quiet_hours,
+        briefing=lambda store: (
+            BriefingDeps(
+                model=agent_model(), daily=settings.briefing, weekly=settings.weekly_review
+            )
+            if settings.briefing or settings.weekly_review
+            else None
+        ),
         index=index,
         sites=sites,
         web=web,

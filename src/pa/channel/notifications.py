@@ -52,6 +52,7 @@ from pa.actions.outbox import Outbox
 from pa.actions.policy import POLICY_REVISION, spec_for
 from pa.actions.proposals import ActionService, ProposedAction
 from pa.channel.previews import digest_item, render_reminder_digest, render_reminder_text
+from pa.channel.quiet_hours import QuietHours, is_urgent
 from pa.core.canonical import stable_key
 from pa.core.clock import Clock
 from pa.core.ids import ConnectionId, ObligationId, OwnerId
@@ -74,6 +75,7 @@ from pa.core.models import (
 )
 from pa.core.results import ErrorCategory, PaError
 from pa.db.codec import to_text
+from pa.db.jobs import JobRepository
 from pa.db.obligations import ObligationRepository
 from pa.db.store import Store
 from pa.obligations.reminders import is_late, was_due_forms, was_due_text
@@ -113,6 +115,9 @@ class ReminderReport:
     # The owner channel asked not to be used now (Telegram's flood wait, a blocked chat): the
     # pass stopped before leasing, so no job and no attempt was touched.
     held: bool = False
+    # Reminders that are not urgent and came due inside quiet hours (D6.9): handed back as
+    # pending, due when the window ends. Not delivered, not lost, not counted as deferred.
+    quiet_held: int = 0
 
 
 # The buttons of a reminder of one task: finish it, hear about it later, see why.
@@ -173,12 +178,17 @@ def deliver_due_reminders(
     adapter: OwnerChannelAdapter,
     clock: Clock,
     worker_id: str,
+    quiet: QuietHours | None = None,
 ) -> ReminderReport:
     """Deliver every reminder job that is due now, then report what happened to each.
 
     One job's failure never stops the pass: a typed gateway error on a job is counted as
     `failed`, the job is completed as failed if this worker still holds its lease, and the next
     job is tried. An action left `unknown` is never sent again from here.
+
+    `quiet` (D6.9): inside quiet hours a reminder is held until the window ends unless its task
+    is due before then (`is_urgent`). Holding moves the pending job's time, so a crash at any
+    point leaves it durable and the one notice still goes out once.
     """
     # Recovery fence (plan 24.7): while the instance is in recovery no reminder is leased or
     # sent. Due reminders are recorded as skipped and stay pending for after the release.
@@ -264,6 +274,10 @@ def deliver_due_reminders(
             finish(item.job, went)
     due = remaining
 
+    quiet_held = 0
+    if quiet is not None and due and quiet.contains(clock.now()):
+        due, quiet_held = _hold_for_quiet(store, ctx, quiet, worker_id, clock.now(), due)
+
     cited: list[EvidenceRef] = []
     if len(due) > DIGEST_AFTER:
         due, cited = _sources_of(store, ctx, due, finish)
@@ -290,7 +304,36 @@ def deliver_due_reminders(
             finish(item.job, outcome)
             if outcome[0] == "delivered" and item.late:
                 late += 1
-    return ReminderReport(**counts, late=late, digests=digests, held=held)
+    return ReminderReport(**counts, late=late, digests=digests, held=held, quiet_held=quiet_held)
+
+
+def _hold_for_quiet(
+    store: Store,
+    ctx: TrustedContext,
+    quiet: QuietHours,
+    worker_id: str,
+    now: datetime,
+    due: list[_Due],
+) -> tuple[list[_Due], int]:
+    """Hand every non-urgent reminder back as pending, due when quiet hours end; keep the urgent
+    ones. The job keeps its dedupe key and attempt count, so nothing is dropped and the intent
+    (hence the one notice) is the same when it is delivered."""
+    until = quiet.next_end(now)
+    urgent: list[_Due] = []
+    held = 0
+    for item in due:
+        if is_urgent(item.obligation, quiet, now):
+            urgent.append(item)
+            continue
+        try:
+            with store.writer.transaction() as conn:
+                JobRepository.defer_in(conn, ctx, item.job.job_id, worker_id, until, now)
+            held += 1
+        except PaError as exc:
+            # The lease was lost: another worker holds the job now and decides about it.
+            if exc.category is not ErrorCategory.STALE_REVISION:
+                raise
+    return urgent, held
 
 
 def _send_single(

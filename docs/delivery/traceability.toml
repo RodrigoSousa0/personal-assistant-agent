@@ -400,6 +400,14 @@ gap = "conditional Calendar readback needs the D3.4 adapter; real adapters are o
 status = "fixture_done"
 code = ["src/pa/obligations/reminders.py", "src/pa/channel/notifications.py"]
 tests = ["tests/integration/test_gateway_reminders.py", "tests/unit/test_reminder_policy.py"]
+gap = "D6.9 closes the quiet-hours gap: PA_QUIET_START and PA_QUIET_END (default 22:00 to 08:00 Europe/Brussels) hold non-urgent reminders, new-task and source-problem notices, prepared notices and proposals until the window ends; see D6.9"
+
+[tasks."D6.9"]
+decision = "docs/decisions/AD-30-john-ai-chat-agent.md"
+status = "fixture_done"
+code = ["src/pa/channel/quiet_hours.py", "src/pa/channel/briefing.py", "src/pa/channel/notifications.py", "src/pa/agents/templates/briefer.agent.md", "src/pa/agents/roles.py", "src/pa/ops/runtime.py", "src/pa/ops/config.py", "src/pa/app.py"]
+tests = ["tests/unit/test_quiet_hours.py", "tests/unit/test_briefer.py", "tests/integration/test_quiet_reminders.py", "tests/integration/test_briefing.py", "tests/integration/test_quiet_briefing_runtime.py"]
+gap = "offline with a FunctionModel, no real model run; quiet hours hold reminders (the pending job moves to the window end), new-task and consent notices, prepared notices and proposals (a send hold), and let a certain due instant inside the window through; the morning briefing (PA_BRIEFING) and the Sunday review (PA_WEEKLY_REVIEW) are one notify_owner action per kind and local day, composed by briefer.agent.md (one call, thinking off, token count first) with a code-rendered fallback; DEFER: briefing follow-up button notices are sent once and not retried after a crash between the briefing and them, the calendar line shows only synced events with text, the model text is not checked for wording (it is a plain message with no buttons), there is no separate unknown-outcome alert to exempt (reconciliation runs on the plain adapter)"
 
 [tasks."D7.1"]
 status = "fixture_done"

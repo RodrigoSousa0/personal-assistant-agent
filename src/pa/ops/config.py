@@ -10,6 +10,7 @@ import os
 import sys
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import (
     Field,
@@ -23,6 +24,9 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pa.core.models import RuntimeMode
+
+if TYPE_CHECKING:
+    from pa.channel.quiet_hours import QuietHours
 
 APP_DIR_NAME = "personal-assistant-agent"
 
@@ -154,6 +158,20 @@ class Settings(BaseSettings):
         description="At most this many new-task notices go to the control chat in any rolling "
         'hour. The rest are announced by one content-free "+N more new tasks, see /tasks" '
         "line (at most one per hour).",
+    )
+
+    quiet_start: str = Field(
+        default="22:00",
+        description="Quiet hours start, HH:MM on the Europe/Brussels wall clock (D6.9). Non-urgent "
+        "owner notices are held from here until `PA_QUIET_END`; the same time for both turns "
+        "quiet hours off.",
+    )
+    quiet_end: str = Field(default="08:00", description="Quiet hours end, HH:MM (D6.9).")
+    briefing: bool = Field(
+        default=True, description="Send one morning briefing when quiet hours end (D6.9)."
+    )
+    weekly_review: bool = Field(
+        default=True, description="Send a short weekly review on Sunday evening (D6.9)."
     )
 
     ask_rate_per_hour: PositiveInt = Field(
@@ -302,6 +320,22 @@ class Settings(BaseSettings):
     def home_airport_problem(self) -> str | None:
         """Why the configured home airport is not used, in owner words, or None."""
         return self._home_airport_problem
+
+    @field_validator("quiet_start", "quiet_end")
+    @classmethod
+    def _clock_time(cls, value: str) -> str:
+        from pa.channel.quiet_hours import parse_clock_time
+
+        parse_clock_time(value)  # raises ValueError for anything but HH:MM
+        return value.strip()
+
+    @property
+    def quiet_hours(self) -> QuietHours | None:
+        """The configured window, or None when start and end are the same time (off)."""
+        from pa.channel.quiet_hours import QuietHours, parse_clock_time
+
+        start, end = parse_clock_time(self.quiet_start), parse_clock_time(self.quiet_end)
+        return None if start == end else QuietHours(start, end)
 
     @field_validator("ollama_url")
     @classmethod
