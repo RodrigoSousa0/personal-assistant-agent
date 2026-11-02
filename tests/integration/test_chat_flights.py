@@ -301,6 +301,26 @@ async def test_after_offers_a_calendar_write_asks_for_a_tap(flights: Flights) ->
     assert rig.world.calendar.creates == 0
 
 
+async def test_after_offers_a_flight_search_is_refused_and_notes_no_task(
+    flights: Flights,
+) -> None:
+    """A task outlasts the turn, so a turn that read web text cannot note one."""
+    rig = flights.chat
+    await rig.turn(Script([VIEW, SEARCH, "ok"]), "flights to Lisbon Friday", message_id="m1")
+    await flights.prepare()
+    script = Script(
+        [
+            VIEW,
+            lambda shown: Call("offers", {"task": alias_of(shown, "Find flights to Lisbon")}),
+            Call("flight_search", {"destination": "Paris", "date": FRIDAY}),
+            "Refused.",
+        ]
+    )
+    await rig.turn(script, "and find flights to Paris too")
+    assert "read other people's text" in script.shown[3]
+    assert [t["title"] for t in tasks(rig)] == ["Find flights to Lisbon"]
+
+
 async def test_offers_for_a_task_that_is_not_prepared_says_so_and_does_not_taint(
     flights: Flights,
 ) -> None:

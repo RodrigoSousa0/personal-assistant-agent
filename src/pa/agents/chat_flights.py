@@ -40,6 +40,7 @@ from pa.agents.chat_tools import (
     edits_required,
     guarded,
     parse_day,
+    refuse_if_tainted,
     slim_schema,
 )
 from pa.agents.prepared_offers import stored_offers
@@ -180,6 +181,7 @@ async def flight_search(
 
     async def body() -> str:
         require_skill(deps)
+        refuse_if_tainted(deps, "note a flight search")
         edits_required(deps)
         request = _request(deps, destination, date, return_date)
         seq = deps.state.next_seq("flight_search")

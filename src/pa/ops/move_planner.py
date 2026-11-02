@@ -36,6 +36,23 @@ def active_calendar_connection(
     return found[0] if len(found) == 1 else None
 
 
+def _serves_calendar(
+    store: Store, ctx: TrustedContext, connection: ConnectionId, calendar_id: str
+) -> bool:
+    """Whether the chosen connection has delivered events from this calendar. The move is aimed
+    at that connection's writer, so a calendar it never served is not a place to propose a write
+    (the repair's calendar comes from stored data, not from the connection)."""
+    with store.db.reader() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM source_events WHERE owner_id = ? AND connection_id = ?"
+                " AND resource_id = ? LIMIT 1",
+                (ctx.owner_id, connection, calendar_id),
+            ).fetchone()
+            is not None
+        )
+
+
 def lazy_calendar_move_planner(
     store: Store, *, providers: Collection[str] = CALENDAR_PROVIDERS
 ) -> EffectPlanner:
@@ -46,6 +63,9 @@ def lazy_calendar_move_planner(
     ) -> Sequence[PlannedEffect]:
         connection = active_calendar_connection(store, ctx, providers)
         if connection is None:
+            return ()
+        repair = publication.result.repair
+        if repair is not None and not _serves_calendar(store, ctx, connection, repair.calendar_id):
             return ()
         return calendar_move_planner(connection)(ctx, obligation, publication)
 

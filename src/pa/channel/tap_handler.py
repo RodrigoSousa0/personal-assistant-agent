@@ -44,6 +44,7 @@ Nothing here talks to Telegram: the handler returns a `TapOutcome`. Replies the 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
@@ -368,7 +369,10 @@ class ButtonTapHandler:
                 close_obligation_on_tap,  # local: it pulls in the model libraries
             )
 
-            close_obligation_on_tap(self._ctx, self._store, action_id, self._clock.now())
+            # The change is already made and verified; a task that cannot close now stays open
+            # for the owner to see, and the owner must still read what happened.
+            with contextlib.suppress(PaError):
+                close_obligation_on_tap(self._ctx, self._store, action_id, self._clock.now())
         self._tell(tap, done.line, kind="confirm")
         return TapOutcome(_answer_for(done))
 

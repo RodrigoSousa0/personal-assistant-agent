@@ -32,8 +32,16 @@ from pa.core.models import (
     issue_trusted_context,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.obligations.service import ObligationService
-from tests.integration.d6_support import OWNER, action_state, count, propose_move, rows
+from tests.integration.d6_support import (
+    OWNER,
+    action_state,
+    approve,
+    count,
+    propose_move,
+    rows,
+)
 from tests.integration.tap_support import TapRig, build_tap_rig
 from tests.integration.telegram_support import (
     OTHER_USER_ID,
@@ -153,6 +161,24 @@ async def test_a_tap_approves_the_move_once_and_the_task_closes_on_the_receipt(
         await world.vt.run_for(timedelta(minutes=2))
     assert calendar.moves == 1 and len(decisions(world)) == 1
     assert [a["text"] for a in world.fake.answers][-1] == "✗"
+    await world.close()
+
+
+async def test_a_failing_task_close_still_sends_the_result_line_after_one_dispatch(
+    prepared_meeting: PreparedMeeting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise PaError(ErrorCategory.STALE_REVISION, "the task moved on")
+
+    monkeypatch.setattr("pa.ops.prepare.close_obligation_on_tap", refuse)
+    world, calendar = prepared_meeting.world, prepared_meeting.calendar
+    async with running(world.supervisor):
+        await proposed(world)
+        message_id, data = button_notice(world)
+        press(world, data[CONFIRM], message_id)
+        await world.vt.run_for(timedelta(minutes=2))
+    assert calendar.moves == 1
+    assert any(t.startswith("Moved: ") for t in world.replies())
     await world.close()
 
 
@@ -361,3 +387,58 @@ def test_the_presenter_shows_a_background_proposal_once(rig: TapRig) -> None:
     assert first.status is second.status
     assert len(rig.fake.sent) == 1 and "reply_markup" in rig.fake.sent[0]
     assert count(rig.w.store, "confirmation_tokens") == 1
+
+
+def extend_life(rig: TapRig, action_id: str, hours: int) -> None:
+    """Give a stored proposal a longer window than the ten minutes of today's policy, as a future
+    policy change (or a reissue) would, so the token's own life is what the test measures."""
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE actions SET expires_at = ? WHERE action_id = ?",
+            (to_text(rig.w.clock.now() + timedelta(hours=hours)), action_id),
+        )
+
+
+def test_a_tap_two_hours_later_approves_while_the_action_is_still_valid(rig: TapRig) -> None:
+    proposal = waiting_move(rig)
+    action_id = proposal.proposal.action_id
+    extend_life(rig, action_id, 3)
+    approvals = ApprovalService(rig.w.store)
+    token = approvals.issue_proposal_button(WORKER, action_id, rig.w.clock.now())
+    rig.w.clock.advance(timedelta(hours=2))
+    receipt = approvals.consume_confirmation(rig.ctx, token, rig.w.clock.now())
+    assert receipt.state is ActionState.READY
+    assert count(rig.w.store, "approval_decisions", "action_id = ?", action_id) == 1
+
+
+def test_an_expired_token_is_spent_and_leaves_the_typed_approve_working(rig: TapRig) -> None:
+    proposal = waiting_move(rig)
+    action_id = proposal.proposal.action_id
+    extend_life(rig, action_id, 3)
+    approvals = ApprovalService(rig.w.store)
+    token = approvals.issue_proposal_button(WORKER, action_id, rig.w.clock.now())
+    with rig.w.store.writer.transaction() as conn:
+        conn.execute(
+            "UPDATE confirmation_tokens SET expires_at = ?",
+            (to_text(rig.w.clock.now() + timedelta(minutes=1)),),
+        )
+    rig.w.clock.advance(timedelta(minutes=5))
+    with pytest.raises(PaError) as caught:
+        approvals.consume_confirmation(rig.ctx, token, rig.w.clock.now())
+    assert caught.value.category is ErrorCategory.APPROVAL_EXPIRED
+    assert action_state(rig.w.store, action_id) == "awaiting_approval"
+    receipt = rig.w.approvals.record(rig.w.ctx, approve(rig.w, proposal), rig.w.clock.now())
+    assert receipt.state is ActionState.READY
+
+
+def test_a_reissue_voids_the_open_button_token(rig: TapRig) -> None:
+    proposal = waiting_move(rig)
+    action_id = proposal.proposal.action_id
+    approvals = ApprovalService(rig.w.store)
+    token = approvals.issue_proposal_button(WORKER, action_id, rig.w.clock.now())
+    approvals.reissue(CLI, action_id, rig.w.clock.now())
+    with pytest.raises(PaError) as caught:
+        approvals.consume_confirmation(rig.ctx, token, rig.w.clock.now())
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert action_state(rig.w.store, action_id) == "awaiting_approval"
+    assert count(rig.w.store, "approval_decisions", "action_id = ?", action_id) == 0

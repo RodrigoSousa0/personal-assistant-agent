@@ -26,6 +26,7 @@ from pa.core.models import (
     TrustedChannel,
     issue_trusted_context,
 )
+from pa.db.codec import to_text
 from pa.db.store import Store, open_store
 from pa.ops.config import Settings
 from pa.ops.move_planner import lazy_calendar_move_planner
@@ -114,7 +115,16 @@ def test_fixture_mode_never_proposes_a_calendar_move(tmp_path: Path, store: Stor
 # --- the planner finds the calendar when it runs --------------------------------------------
 
 
-def connect(store: Store, connection: str, provider: str, state: ConnectionState) -> None:
+def connect(
+    store: Store,
+    connection: str,
+    provider: str,
+    state: ConnectionState,
+    *,
+    calendar: str | None = "cal_primary",
+) -> None:
+    """Register the connection and, for a calendar, stage one event read from `calendar`: the
+    calendar a connection serves is known from what it has delivered."""
     store.connections.register_connection(
         CLI,
         Connection(
@@ -127,6 +137,25 @@ def connect(store: Store, connection: str, provider: str, state: ConnectionState
         ),
         NOW,
     )
+    if calendar is None:
+        return
+    with store.writer.transaction() as conn:
+        conn.execute(
+            "INSERT INTO source_events (event_id, owner_id, connection_id, connection_generation,"
+            " provider_id, revision, revision_authority, event_kind, provider_principal,"
+            " resource_id, anchor_json, observed_at, content_hash, retention)"
+            " VALUES (?, ?, ?, 1, 'evt_seed', 'r1', 'provider_ordered', 'calendar_change', ?, ?,"
+            " '{}', ?, ?, 'retained')",
+            (
+                f"ev_{connection}",
+                OWNER,
+                connection,
+                f"principal_{connection}",
+                calendar,
+                to_text(NOW),
+                "sha256:" + "0" * 64,
+            ),
+        )
 
 
 def plan(store: Store) -> Any:
@@ -163,3 +192,8 @@ def test_a_repair_that_is_not_proposed_still_gives_nothing(store: Store) -> None
     connect(store, "conn_cal", "google_calendar", ConnectionState.ACTIVE)
     planner = lazy_calendar_move_planner(store)
     assert planner(CLI, obligation(), publication(None)) == ()
+
+
+def test_a_repair_on_another_connections_calendar_proposes_nothing(store: Store) -> None:
+    connect(store, "conn_cal", "google_calendar", ConnectionState.ACTIVE, calendar="cal_other")
+    assert plan(store) == ()  # the repair names "cal_primary", which this connection never served
