@@ -16,6 +16,7 @@ is never used to route or to judge what the owner wrote.
 
 from __future__ import annotations
 
+import locale
 import threading
 from collections import OrderedDict
 
@@ -37,6 +38,17 @@ def primary_language(code: object) -> str | None:
     if any(not part or not part.isalnum() for part in rest):
         return None
     return head.lower()
+
+
+def cli_language() -> str:
+    """The language of this computer's locale for the terminal (`pt_PT.UTF-8` gives `pt`), or
+    English when the locale is unset, `C` or not a language tag. The CLI has no sender whose
+    language a transport reports, so the operating system's setting stands in for it."""
+    try:
+        name = locale.getlocale()[0]
+    except (ValueError, TypeError):
+        return DEFAULT_LANGUAGE
+    return primary_language(name) or DEFAULT_LANGUAGE
 
 
 class TransportLanguages:

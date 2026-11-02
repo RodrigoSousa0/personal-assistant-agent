@@ -328,13 +328,15 @@ class OwnerChannelLoop:
             return self._reply(message, _refusal_for(exc), now, refused=True)
         return self._reply(message, result.reply, now, refused=False)
 
-    def process_tap(self, tap: ButtonTap) -> TapOutcome:
+    def process_tap(
+        self, tap: ButtonTap, early: Callable[[TapAnswer], None] | None = None
+    ) -> TapOutcome:
         """Handle one tap on a notice's button (D4.17a). The transport has already checked the
         sender, the chat and the chat type; the handler resolves the token against the stored
         notice. A loop built without a tap handler changes nothing and says so."""
         if self._taps is None:
             return TapOutcome(TapAnswer.NO)
-        return self._taps.handle(tap)
+        return self._taps.handle(tap, early)
 
     # --- free text (D4.11) ------------------------------------------------------------------
 

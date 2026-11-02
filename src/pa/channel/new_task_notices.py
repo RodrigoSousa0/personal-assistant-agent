@@ -2,7 +2,8 @@
 
 Triage never sends anything. The supervisor's outbox pass calls `deliver_new_task_notices`, which
 finds the owner's obligations that were created recently and have no notice yet, and sends each
-one content-minimal `notify_owner` message through the ordinary effects gateway: `ActionService`
+one short `notify_owner` message (a code-only sentence, then the cleaned task title) through the
+ordinary effects gateway: `ActionService`
 proposes it, `Outbox` dispatches it, the receipt verifier checks it. Nothing here talks to
 Telegram directly and nothing opens a model call, so a stopped model never delays a notice.
 
@@ -254,10 +255,10 @@ def deliver_new_task_notices(
             obligation_revision=obligation.revision,
         )
         intent_key = f"new_task:{obligation.obligation_id}:{obligation.revision}"
-        # An invitation is decided with /accept or /dismiss, so it only gets "why"; a task that
-        # is already the owner's gets done, later and why.
+        # An invitation is decided with accept or dismiss (the /accept and /dismiss service), a
+        # task that is already the owner's gets done and later; both get why.
         kinds = (
-            (ButtonKind.WHY,)
+            (ButtonKind.ACCEPT, ButtonKind.DISMISS, ButtonKind.WHY)
             if obligation.state is ObligationState.PROPOSED
             else (ButtonKind.DONE, ButtonKind.LATER, ButtonKind.WHY)
         )

@@ -115,6 +115,7 @@ from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
 from pa.channel.button_tap import ButtonTap, TapAnswer
 from pa.channel.commands import OwnerCommandHandler, OwnerCommandServices, local_time
 from pa.channel.inbound import DEFAULT_ASK_PER_HOUR, LoopResult, OwnerChannelLoop
+from pa.channel.new_task_notices import NEW_TASK_TEMPLATE
 from pa.channel.owner_router import (
     DurableSeenMessages,
     OwnerChannelConfig,
@@ -178,9 +179,12 @@ BUTTON_LABELS: dict[ButtonKind, str] = {
     ButtonKind.WHY: "?",
     ButtonKind.CONFIRM: "\u2713",
     ButtonKind.CANCEL: "\u2717",
+    ButtonKind.ACCEPT: "\u2713",
+    ButtonKind.DISMISS: "\u2717",
 }
 MAX_CALLBACK_DATA_BYTES = 64  # Bot API limit for `callback_data`
 MAX_CALLBACK_ID_CHARS = 64
+MAX_ANSWERED_CALLBACKS = 128
 MAX_NOTICE_BUTTONS = 3
 
 TOKEN_SHAPE = re.compile(r"[0-9]{6,12}:[A-Za-z0-9_-]{30,}")  # ASCII digits only
@@ -1617,6 +1621,10 @@ class TelegramOwnerChannel:
         outgoing = text
         if self._minimal and payload.arguments.get("template") == REPLY_TEMPLATE:
             outgoing = minimal_reply(text)
+        elif self._minimal and payload.arguments.get("template") == NEW_TASK_TEMPLATE:
+            # The first line of a new-task notice is the code-only sentence (kind, due day, ID);
+            # a task title, which comes from the source's words, follows on later lines.
+            outgoing = text.split("\n", 1)[0]
         outgoing = fit_message(outgoing)
         if not outgoing.strip():
             raise KnownNotSent("the notice has no text to send")
@@ -1746,6 +1754,8 @@ class TelegramPoller:
         self._intake = intake
         # The sender's language per message, in memory only (`transport_language`).
         self.languages = TransportLanguages() if languages is None else languages
+        # Callbacks already answered, so a batch read again never answers one twice.
+        self._answered: deque[str] = deque(maxlen=MAX_ANSWERED_CALLBACKS)
         self.stats = PollStats()
         # The last results only: a long run must not grow without bound.
         self.results: deque[LoopResult] = deque(maxlen=MAX_KEPT_RESULTS)
@@ -1815,26 +1825,34 @@ class TelegramPoller:
         if isinstance(mapped, DropReason):
             self.stats.dropped[mapped] += 1
             return
+
+        def early(answer: TapAnswer) -> None:
+            self._answer(mapped.callback_id, answer)
+
         try:
-            outcome = self._loop.process_tap(mapped)
+            outcome = self._loop.process_tap(mapped, early)
         except sqlite3.OperationalError:
             raise  # busy database: the batch is read again and the tap handled then
         except Exception:
             self._answer(mapped.callback_id, TapAnswer.NO)
             raise
         self.stats.taps += 1
-        self._answer(mapped.callback_id, outcome.answer)
+        self._answer(mapped.callback_id, outcome.answer)  # a no-op when `early` already answered
         self._rewrite_keyboard(mapped, outcome.remaining)
 
     def _answer(self, callback_id: str | None, answer: TapAnswer) -> None:
-        if callback_id is None:
+        """Answer a callback at most once, however many times its update is handled."""
+        if callback_id is None or callback_id in self._answered:
             return
+        self._answered.append(callback_id)
         try:
             self._client.answer_callback_query(callback_id, answer)
         except TelegramApiError as exc:
             _LOG.warning("owner channel: a tap was not answered (%s)", exc.category.value)
 
-    def _rewrite_keyboard(self, tap: ButtonTap, remaining: Sequence[NoticeButton]) -> None:
+    def _rewrite_keyboard(self, tap: ButtonTap, remaining: Sequence[NoticeButton] | None) -> None:
+        if remaining is None:
+            return  # nothing was spent: the keyboard stays as it is (no edit, no "not modified")
         message_id = int(tap.provider_message_id.rsplit(":", 1)[1])
         try:
             self._client.set_keyboard(self._binding.chat_id, message_id, remaining)

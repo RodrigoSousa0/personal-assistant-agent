@@ -5,7 +5,7 @@ handler wired exactly as `build_telegram_channel` wires it. Everything is synthe
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +27,7 @@ from pa.channel.owner_router import (
 )
 from pa.channel.tap_handler import ButtonTapHandler
 from pa.channel.telegram import (
+    BUTTON_LABELS,
     ReachableSeenMessages,
     TelegramBinding,
     TelegramClient,
@@ -119,6 +120,10 @@ class TapRig:
 
     def buttons_on(self, message_id: int = FIRST_MESSAGE_ID) -> dict[ButtonKind, str]:
         """kind -> token of the notice that was sent as `message_id` (read from the database)."""
+        return {b.kind: b.token_id for b in self.ordered_buttons(message_id)}
+
+    def ordered_buttons(self, message_id: int = FIRST_MESSAGE_ID) -> list[NoticeButton]:
+        """The buttons of the notice sent as `message_id`, in the order shown."""
         found = rows(
             self.w.store,
             "SELECT a.payload_json FROM sent_messages m JOIN actions a"
@@ -126,7 +131,7 @@ class TapRig:
             f"{USER_ID}:{message_id}",
         )
         payload = ActionPayload.model_validate_json(found[0]["payload_json"])
-        return {b.kind: b.token_id for b in buttons_of(payload)}
+        return list(buttons_of(payload))
 
     def confirmations(self) -> TelegramConfirmations:
         return TelegramConfirmations(self.ctx, self.w.store, self.adapter, self.w.clock)
@@ -164,7 +169,14 @@ class TapRig:
 
 
 def build_tap_rig(
-    tmp_path: Path, *, effects: bool | Mapping[CapabilityId, EffectAdapter] = True
+    tmp_path: Path,
+    *,
+    effects: (
+        bool
+        | Mapping[CapabilityId, EffectAdapter]
+        | Callable[[FakeCalendar], Mapping[CapabilityId, EffectAdapter]]
+    ) = True,
+    minimal: bool = False,
 ) -> TapRig:
     """`effects` True wires the fake calendar as the writer, False wires none (None), and a
     mapping is passed as given (an empty one is what fixture mode builds)."""
@@ -201,7 +213,7 @@ def build_tap_rig(
     )
     fake = FakeTelegram()
     client = TelegramClient(TOKEN, transport=fake.transport(), owner_chat_id=USER_ID)
-    adapter = TelegramOwnerChannel(client, BINDING, CONN, w.clock)
+    adapter = TelegramOwnerChannel(client, BINDING, CONN, w.clock, minimal_replies=minimal)
     calendar: FakeCalendar = w.calendar
     adapters = {
         CapabilityId.CALENDAR_CREATE_EVENT: calendar,
@@ -215,7 +227,9 @@ def build_tap_rig(
         handler=handler,
         adapter=adapter,
         clock=w.clock,
-        effects=adapters if effects is True else (None if effects is False else effects),
+        effects=adapters
+        if effects is True
+        else (None if effects is False else effects(calendar) if callable(effects) else effects),
     )
     log, profile = conversation_services(w.store, ctx, w.clock, CONN)
     loop = OwnerChannelLoop(
@@ -250,12 +264,36 @@ def build_tap_rig(
 
 
 def notice_buttons_of(rig: TapRig, index: int = 0) -> list[NoticeButton]:
-    """The buttons the fake Bot API received on its `index`-th sent message, as `NoticeButton`s
-    in the order shown (read back from the keyboard itself, not from the database)."""
-    labels = {"✓": ButtonKind.DONE, "⏰": ButtonKind.LATER, "?": ButtonKind.WHY}
+    """The buttons of the `index`-th message the fake Bot API received, in the order shown: the
+    kinds come from the stored notice, and the keyboard the API got must match them exactly (its
+    symbols and its `callback_data`)."""
     keyboard = rig.fake.sent[index]["reply_markup"]["inline_keyboard"][0]
-    return [NoticeButton(labels[b["text"]], b["callback_data"]) for b in keyboard]
+    stored = rig.ordered_buttons(FIRST_MESSAGE_ID + index)
+    assert [(BUTTON_LABELS[b.kind], b.token_id) for b in stored] == [
+        (b["text"], b["callback_data"]) for b in keyboard
+    ]
+    return stored
 
 
 def calendar_creates(rig: TapRig) -> int:
     return rig.w.calendar.creates
+
+
+def occurrences(rig: TapRig, needle: str) -> list[tuple[str, str | None]]:
+    """Every row of every table of the database whose text holds `needle`, as (table, action ID
+    of that row or None). The whole database is searched, so a copy that a redaction missed in
+    any table shows up."""
+    found: list[tuple[str, str | None]] = []
+    with rig.w.store.db.reader() as conn:
+        tables = [
+            r["name"]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        for table in tables:
+            for row in conn.execute(f'SELECT * FROM "{table}"'):  # noqa: S608 - names from sqlite_master
+                if any(needle in str(value) for value in tuple(row)):
+                    keys = row.keys()
+                    found.append((table, row["action_id"] if "action_id" in keys else None))
+    return found

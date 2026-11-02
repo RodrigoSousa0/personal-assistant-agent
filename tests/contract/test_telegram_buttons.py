@@ -168,7 +168,7 @@ def test_answer_callback_query_sends_the_id_and_one_fixed_symbol_only() -> None:
         ("answerCallbackQuery", {"callback_query_id": "cb1", "text": answer.value})
         for answer in TapAnswer
     ]
-    assert {t.value for t in TapAnswer} == {"✓", "✗", "?"}  # symbols, no words
+    assert {t.value for t in TapAnswer} == {"✓", "✗", "?", "…"}  # symbols, no words
     with pytest.raises(ValueError):
         client.answer_callback_query("cb1", "free text")  # type: ignore[arg-type]  # the point
     with pytest.raises(TelegramApiError):

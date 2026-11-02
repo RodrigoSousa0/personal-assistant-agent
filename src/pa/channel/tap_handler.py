@@ -11,14 +11,31 @@ and the task come from the stored notice.
 | done    | completes the notice's task (`OwnerCommandHandler.decide`, the `/done` path)    |
 | later   | moves the task's reminder to the next digest hour (`LATER_LEAD` ahead at least) |
 | why     | sends the same evidence text `/why` shows                                       |
+| accept  | keeps an invited task (`OwnerCommandHandler.decide`, the `/accept` path)        |
+| dismiss | drops an invited task (the `/dismiss` path)                                     |
 | confirm | `consume_confirmation`, then the outbox dispatch, then the code-written line    |
 | cancel  | `decline_confirmation` of the confirmation the notice carries                   |
 
 A tap whose token matches no delivered, live notice of this owner and chat, a notice that has
 expired, a token already used, or a notice that is not the message that was tapped changes
-nothing and is answered with the fixed `TapAnswer.NO`. An unexpected state of the task (already
-done, changed meanwhile) is the same. The transport answers the callback once and removes the
-keyboard from the tapped message (a `why` tap keeps the other buttons).
+nothing and is answered with the fixed `TapAnswer.NO`. So is a task that changed since the notice
+was sent (`done` compares the notice's pinned revision), or is already finished.
+
+**The keyboard.** It is removed once a token is spent or the notice is finished. It stays when
+nothing was spent: a `why` tap (the other buttons remain), a confirm for which there is no
+calendar writer, and a transient refusal such as a task that changed while the tap was being
+handled.
+
+**One answer, early for slow work.** A confirm answers the callback first (`TapAnswer.WORKING`,
+through `early`) and then dispatches, so a slow calendar never makes the callback time out; the
+result goes out afterwards as a message. A confirm tap that is delivered again (the poller re-read
+a batch after a locked database) finds that its callback already consumed the token, skips the
+consume, and reports the real state of the action: sent, unknown, in progress or refused.
+
+**The confirmation notice is redacted** as soon as its confirmation ends (confirmed, declined,
+expired or refused after the token was spent): its preview and its clear token are dropped and a
+late tap finds nothing. `ActionService.redact_ended_confirmation_notices` does the same for
+notices nobody tapped.
 
 Nothing here talks to Telegram: the handler returns a `TapOutcome`. Replies the owner should read
 (the evidence, the result line of a confirmed effect) go out through the ordinary notice path,
@@ -28,7 +45,7 @@ Nothing here talks to Telegram: the handler returns a `TapOutcome`. Replies the 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -38,15 +55,17 @@ from pa.actions.notice_buttons import ButtonKind, NoticeButton, buttons_of
 from pa.actions.proposals import ActionService, StoredAction
 from pa.channel.button_tap import ButtonTap, TapAnswer, TapOutcome
 from pa.channel.commands import NOT_FOUND_TEXT, OwnerCommandHandler
-from pa.channel.confirmations import dispatch_confirmed
+from pa.channel.confirmations import ConfirmedDispatch, dispatch_confirmed
 from pa.channel.inbound import ANSWER_TEMPLATE, REPLY_TEMPLATE, deliver_owner_answer
 from pa.channel.owner_router import (
     ObligationDecision,
     ObligationDecisionKind,
     OwnerChannelConfig,
 )
+from pa.channel.result_lines import TASK_CHANGED_LINE
 from pa.core.clock import OWNER_TIMEZONE, Clock
 from pa.core.models import (
+    ActionState,
     CapabilityId,
     DispatchOutcome,
     ObligationState,
@@ -55,6 +74,7 @@ from pa.core.models import (
     TrustedContext,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.codec import to_text
 from pa.db.store import Store
 from pa.obligations.reminders import next_digest_time, snooze_reminder
 from pa.obligations.service import ObligationService
@@ -63,6 +83,17 @@ from pa.obligations.service import ObligationService
 # follows), but never sooner than this from now: a tap at 07:30 is not told again at 08:00.
 LATER_LEAD = timedelta(hours=1)
 _ZONE = ZoneInfo(OWNER_TIMEZONE)
+# A refusal in one of these categories says "not now", not "never": with nothing spent, the
+# buttons stay so the owner can press again.
+_TRANSIENT = frozenset(
+    {ErrorCategory.STALE_REVISION, ErrorCategory.SOURCE_UNAVAILABLE, ErrorCategory.RATE_LIMITED}
+)
+_CONSUMED_BY = "tap_consumed"  # receipt key tag: this callback spent its confirmation token
+_SEP = "\x1f"
+_DECISIONS = {
+    ButtonKind.ACCEPT: ObligationDecisionKind.ACCEPT,
+    ButtonKind.DISMISS: ObligationDecisionKind.DISMISS,
+}
 
 
 def later_time(now: datetime) -> datetime:
@@ -72,6 +103,16 @@ def later_time(now: datetime) -> datetime:
 
 def _digest(token_id: str) -> str:
     return hashlib.sha256(token_id.encode("utf-8")).hexdigest()[:32]
+
+
+def _answer_for(done: ConfirmedDispatch) -> TapAnswer:
+    if done.outcome is DispatchOutcome.CONFIRMED:
+        return TapAnswer.OK
+    if done.outcome is DispatchOutcome.UNKNOWN:
+        return TapAnswer.UNKNOWN
+    if done.state is ActionState.DISPATCHING:
+        return TapAnswer.WORKING
+    return TapAnswer.NO
 
 
 class ButtonTapHandler:
@@ -102,7 +143,9 @@ class ButtonTapHandler:
 
     # --- resolving ---------------------------------------------------------------------------
 
-    def handle(self, tap: ButtonTap) -> TapOutcome:
+    def handle(
+        self, tap: ButtonTap, early: Callable[[TapAnswer], None] | None = None
+    ) -> TapOutcome:
         """Run the tap, or change nothing. Every refusal is the fixed `NO`; a `PaError` never
         escapes, so the owner's callback is always answered."""
         now = self._clock.now()
@@ -117,15 +160,25 @@ class ButtonTapHandler:
             found = self._actions.find_by_button(
                 self._ctx, tap.token_id, connection_id=str(tap.connection_id), now=now
             )
-            if found is None:
-                return TapOutcome(TapAnswer.NO)
-            notice, button = found
-            payload = notice.payload
-            if payload is None or not self._is_the_tapped_message(notice, tap):
-                return TapOutcome(TapAnswer.NO)
-            return self._run(tap, notice, button, buttons_of(payload), now)
         except PaError:
             return TapOutcome(TapAnswer.NO)
+        if found is None:
+            return TapOutcome(TapAnswer.NO)
+        notice, button = found
+        payload = notice.payload
+        try:
+            if payload is None or not self._is_the_tapped_message(notice, tap):
+                return TapOutcome(TapAnswer.NO)
+            shown = buttons_of(payload)
+        except PaError:
+            return TapOutcome(TapAnswer.NO)
+        try:
+            outcome = self._run(tap, notice, button, shown, now, early)
+        except PaError as exc:
+            outcome = self._refused(exc, button, shown)
+        if button.kind in {ButtonKind.CONFIRM, ButtonKind.CANCEL}:
+            self._end_confirmation(notice)
+        return outcome
 
     def _is_the_tapped_message(self, notice: StoredAction, tap: ButtonTap) -> bool:
         """The token must sit on the message that was tapped. A notice whose send outcome is
@@ -134,8 +187,34 @@ class ButtonTapHandler:
             self._ctx, str(tap.connection_id), tap.chat_id, tap.provider_message_id
         )
         if sent is None:
-            return notice.state.value == "unknown"
+            return notice.state is ActionState.UNKNOWN
         return sent.action_id == notice.action_id
+
+    def _refused(
+        self, exc: PaError, button: NoticeButton, shown: tuple[NoticeButton, ...]
+    ) -> TapOutcome:
+        """The tap changed nothing. Keep the buttons only when it was a "not now" and no token
+        was spent."""
+        if exc.category not in _TRANSIENT:
+            return TapOutcome(TapAnswer.NO)
+        if button.kind in {ButtonKind.CONFIRM, ButtonKind.CANCEL}:
+            confirm = next((b for b in shown if b.kind is ButtonKind.CONFIRM), None)
+            known = (
+                None
+                if confirm is None
+                else self._actions.confirmation_of(self._ctx, confirm.token_id)
+            )
+            if known is None or known[1]:
+                return TapOutcome(TapAnswer.NO)
+        return TapOutcome(TapAnswer.NO, None)
+
+    def _end_confirmation(self, notice: StoredAction) -> None:
+        """Drop the stored preview and token of a confirmation notice whose confirmation ended
+        (a no-op while it is still waiting)."""
+        try:
+            self._actions.redact_confirmation_notice(self._ctx, notice.action_id, self._clock.now())
+        except PaError:
+            return  # the sweep tries again; the tap itself is already settled
 
     def _run(
         self,
@@ -144,6 +223,7 @@ class ButtonTapHandler:
         button: NoticeButton,
         shown: tuple[NoticeButton, ...],
         now: datetime,
+        early: Callable[[TapAnswer], None] | None,
     ) -> TapOutcome:
         match button.kind:
             case ButtonKind.DONE:
@@ -152,16 +232,27 @@ class ButtonTapHandler:
                 return self._later(tap, notice, now)
             case ButtonKind.WHY:
                 return self._why(tap, notice, shown, now)
+            case ButtonKind.ACCEPT | ButtonKind.DISMISS:
+                return self._decide(tap, notice, button.kind, now)
             case ButtonKind.CONFIRM:
-                return self._confirm(tap, now)
+                return self._confirm(tap, shown, now, early)
             case ButtonKind.CANCEL:
                 return self._cancel(shown, now)
 
-    # --- the five buttons --------------------------------------------------------------------
+    # --- the buttons -------------------------------------------------------------------------
 
     def _done(self, tap: ButtonTap, notice: StoredAction, now: datetime) -> TapOutcome:
         task = notice.task_ref
         if task is None:
+            return TapOutcome(TapAnswer.NO)
+        obligation = ObligationService(self._store).get_obligation(self._ctx, task)
+        if obligation is None:
+            return TapOutcome(TapAnswer.NO)
+        pinned = notice.obligation_revision
+        if pinned is not None and obligation.revision != pinned:
+            # The notice describes an older version of the task: finishing "it" would finish
+            # something the owner has not seen. Say so, in code-written words.
+            self._tell(tap, TASK_CHANGED_LINE, kind="stale")
             return TapOutcome(TapAnswer.NO)
         decision = ObligationDecision(
             owner_id=self._ctx.owner_id,
@@ -174,6 +265,24 @@ class ButtonTapHandler:
         )
         done = self._handler.decide(self._ctx, decision, now)
         return TapOutcome(TapAnswer.OK if done.executed else TapAnswer.NO)
+
+    def _decide(
+        self, tap: ButtonTap, notice: StoredAction, kind: ButtonKind, now: datetime
+    ) -> TapOutcome:
+        """Accept or dismiss an invited task: the same service as `/accept` and `/dismiss`."""
+        task = notice.task_ref
+        if task is None:
+            return TapOutcome(TapAnswer.NO)
+        decision = ObligationDecision(
+            owner_id=self._ctx.owner_id,
+            kind=_DECISIONS[kind],
+            channel=self._ctx.channel,
+            provider_message_id=f"button:{tap.token_id}",
+            received_at=now,
+            obligation_id=task,
+        )
+        decided = self._handler.decide(self._ctx, decision, now)
+        return TapOutcome(TapAnswer.OK if decided.executed else TapAnswer.NO)
 
     def _later(self, tap: ButtonTap, notice: StoredAction, now: datetime) -> TapOutcome:
         task = notice.task_ref
@@ -224,16 +333,36 @@ class ButtonTapHandler:
         # None: a second tap on the same notice, or nothing could be sent now. Nothing changed.
         return TapOutcome(self._sent_answer(sent), keep)
 
-    def _confirm(self, tap: ButtonTap, now: datetime) -> TapOutcome:
+    def _confirm(
+        self,
+        tap: ButtonTap,
+        shown: tuple[NoticeButton, ...],
+        now: datetime,
+        early: Callable[[TapAnswer], None] | None,
+    ) -> TapOutcome:
         effects = self._effects
         if not effects:
-            return TapOutcome(TapAnswer.NO)  # no calendar writer here: nothing is consumed
-        receipt = self._approvals.consume_confirmation(self._ctx, tap.token_id, now)
-        outcome, line = dispatch_confirmed(
-            self._ctx, self._store, receipt.action_id, effects, self._clock.now()
-        )
-        self._tell(tap, line)
-        return TapOutcome(self._sent_answer(outcome))
+            # No calendar writer here: nothing is consumed and the buttons stay.
+            return TapOutcome(TapAnswer.NO, None)
+        target = self._actions.confirmation_of(self._ctx, tap.token_id)
+        if self._consumed_by(tap.callback_id):
+            # This very callback spent the token before (the batch was read again): do not
+            # consume again, report what became of the action.
+            if target is None:
+                return TapOutcome(TapAnswer.NO)
+            action_id = target[0].action_id
+        else:
+            if target is not None and not target[1] and target[0].capability not in effects:
+                # No writer for this kind of change: nothing is consumed and the buttons stay.
+                return TapOutcome(TapAnswer.NO, None)
+            receipt = self._approvals.consume_confirmation(self._ctx, tap.token_id, now)
+            action_id = receipt.action_id
+            self._remember_consumed(tap.callback_id)
+        if early is not None:
+            early(TapAnswer.WORKING)  # the work below may be slow; the result follows as a message
+        done = dispatch_confirmed(self._ctx, self._store, action_id, effects, self._clock.now())
+        self._tell(tap, done.line, kind="confirm")
+        return TapOutcome(_answer_for(done))
 
     def _cancel(self, shown: tuple[NoticeButton, ...], now: datetime) -> TapOutcome:
         confirm = next((b for b in shown if b.kind is ButtonKind.CONFIRM), None)
@@ -242,17 +371,43 @@ class ButtonTapHandler:
         self._approvals.decline_confirmation(self._ctx, confirm.token_id, now)
         return TapOutcome(TapAnswer.OK)
 
+    # --- a confirm tap that is delivered twice ------------------------------------------------
+
+    def _consumed_by(self, callback_id: str) -> bool:
+        key = _SEP.join((_CONSUMED_BY, callback_id))
+        with self._store.db.reader() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM owner_command_receipts WHERE owner_id = ? AND message_key = ?",
+                (self._ctx.owner_id, key),
+            ).fetchone()
+        return row is not None
+
+    def _remember_consumed(self, callback_id: str) -> None:
+        """Note, durably and without any text, that this callback spent its confirmation token,
+        so a redelivery of the same callback resumes instead of reporting a reuse."""
+        with self._store.writer.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO owner_command_receipts (owner_id, message_key, recorded_at)"
+                " VALUES (?, ?, ?)",
+                (
+                    self._ctx.owner_id,
+                    _SEP.join((_CONSUMED_BY, callback_id)),
+                    to_text(self._clock.now()),
+                ),
+            )
+
     # --- telling the owner -------------------------------------------------------------------
 
-    def _tell(self, tap: ButtonTap, line: str) -> None:
-        """The code-written result line, as a notice of its own (redacted once settled: it holds
-        the owner's event title). Best effort: the effect is already recorded either way."""
+    def _tell(self, tap: ButtonTap, line: str, *, kind: str) -> None:
+        """A code-written line, as a notice of its own (redacted once settled: it can hold the
+        owner's event title). Best effort: the effect is already recorded either way. The intent
+        names the token, so a redelivered tap never sends it twice."""
         deliver_owner_answer(
             self._ctx,
             self._store,
             self._adapter,
             self._clock,
-            provider_message_id=f"confirm:{tap.token_id}",
+            provider_message_id=f"{kind}:{tap.token_id}",
             text=line,
             template=ANSWER_TEMPLATE,
         )

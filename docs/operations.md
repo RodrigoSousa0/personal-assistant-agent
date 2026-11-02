@@ -2030,37 +2030,71 @@ Only a fresh, unforwarded, unedited message from the paired owner reaches this: 
 ## Telegram buttons, taps and swipe-replies (D4.17a)
 
 Slice D4.17a of AD-30 (transport only; the chat agent is D4.17b). Offline against the fake Bot API
-(`tests/integration/test_telegram_buttons.py`, `tests/contract/test_telegram_buttons.py`,
-`tests/integration/test_confirmations_cli.py`); nothing was run against the live Bot API.
+(`tests/integration/test_telegram_buttons.py`, `tests/integration/test_telegram_buttons_fixes.py`,
+`tests/contract/test_telegram_buttons.py`, `tests/integration/test_confirmations_cli.py`); nothing
+was run against the live Bot API.
 
 - **Methods and updates.** `getUpdates` now asks for `message`, `edited_message` and
   `callback_query`. Two methods join the allowed set (an integration-owner decision, pinned by the
   contract tests): `answerCallbackQuery` carries the callback's ID and one fixed symbol
-  (`TapAnswer`: a tick, a cross or a question mark, no words), and `editMessageReplyMarkup`
-  carries only the buttons of the stored notice, or none, and only for the paired chat.
+  (`TapAnswer`: a tick, an ellipsis for "working", a cross or a question mark, no words), and
+  `editMessageReplyMarkup` carries only the buttons of the stored notice, or none, and only for
+  the paired chat.
 - **Buttons are built by code.** A `notify_owner` notice may carry up to three buttons through the
-  `buttons` argument (S0b). Reminders of one task and new-task notices get done, later and why
-  (an invitation, which is decided with `/accept` or `/dismiss`, gets why only; the multi-task
-  digest has none). A confirmation notice gets confirm and cancel. The labels are fixed symbols;
-  the `callback_data` is the opaque token (at most 40 characters, so under Telegram's 64 bytes),
-  which names no task, hash or nonce. A notice proposed before buttons existed is resumed as it
-  was stored.
+  `buttons` argument (S0b). Reminders of one task and new-task notices for a task that is already
+  the owner's get done, later and why; an invitation gets accept, dismiss and why (the same
+  accept and dismiss service as `/accept` and `/dismiss`); the multi-task digest has none. A
+  confirmation notice gets confirm and cancel. The labels are fixed symbols; the `callback_data`
+  is the opaque token (at most 40 characters, so under Telegram's 64 bytes), which names no task,
+  hash or nonce. A notice proposed before buttons existed is resumed as it was stored.
+- **The new-task notice shows the task.** Its first line is code only (kind, due day, ID and the
+  commands); a second line, `Task: <title>`, shows the cleaned title, clipped to 80 characters, so
+  the owner need not type `/why` to see what the task is. The title comes from third-party text,
+  so it is only ever sent to the owner's own paired private chat, control characters, bidi and
+  zero-width characters are removed, and `PA_TELEGRAM_MINIMAL_REPLIES=true` sends the first line
+  alone.
 - **A tap is owner-bound before it is read.** `map_callback` checks the chat type, the chat and
   the sender (user, not a bot) before it reads `data`; anyone else's tap is dropped and not
   answered. The owner's tap becomes a `ButtonTap` (never an `InboundMessage`), and
   `ActionService.find_by_button` resolves it against the notices John AI delivered to this chat;
   the tapped message must be that notice's message.
-- **What a tap does.** *Done* completes the notice's task through the `/done` path. *Later* moves
-  the task's reminder to the next 08:00 Brussels digest hour that is at least an hour away.
-  *Why* sends the same text `/why` shows (as an `owner_reply`, so the minimal-reply mode applies)
-  and leaves the other two buttons. *Confirm* consumes the one-use confirmation, dispatches the
-  confirmed calendar change through the outbox and sends the code-written line (`Added: ...`,
-  `Moved: ...`, `Deleted: ...`, `Unknown: check Google Calendar · not retried` or
+- **What a tap does.** *Done* completes the notice's task through the `/done` path, provided the
+  task is still the version the notice described (otherwise `Not done: stale_revision` and a
+  pointer to `/tasks`). *Later* moves the task's reminder to the next 08:00 Brussels digest hour
+  that is at least an hour away. *Why* sends the same text `/why` shows (as an `owner_reply`, so
+  the minimal-reply mode applies) and leaves the other buttons. *Accept* and *dismiss* decide an
+  invited task. *Confirm* consumes the one-use confirmation, dispatches the confirmed calendar
+  change through the outbox and sends the code-written line (`Added: ...`, `Moved: ...`,
+  `Deleted: ...`, `Unknown: check Google Calendar · not retried`, `In progress: ...` or
   `Not done: <reason>`). *Cancel* declines it (the same change is not offered again for ten
-  minutes). Every tap is answered once; the keyboard is removed from the tapped message.
-- **Nothing happens for** an unknown, expired or already used token, a notice whose task has
-  changed or closed, a token on a message other than its notice, or a confirm with no calendar
-  writer wired: the answer is the cross and nothing changes.
+  minutes).
+- **One answer, early for slow work.** Every callback is answered once. A confirm answers first
+  (the ellipsis) and only then dispatches, so a slow calendar never times the callback out; the
+  result follows as a message.
+- **The supervisor may send first.** `consume_confirmation` makes the change `ready`, and the
+  supervisor's `dispatch_approved` claims every `ready` change. The tap therefore reads the stored
+  state: `confirmed` (the line and a tick), `unknown` (never retried), `dispatching` (in progress),
+  and a refused claim is read again and reported by the state it finds, not as a failure. A confirm
+  tap that Telegram hands over again (the poller re-read a batch after a locked database) finds
+  that its own callback already spent the token (a content-free receipt keyed by the callback ID)
+  and reports the real state instead of a cross.
+- **The keyboard.** It is removed once a token is spent or the notice is finished. It stays,
+  with no edit, when nothing was spent: a confirm for a kind of change that has no writer here
+  (nothing is consumed), and a transient refusal such as a task that changed while the tap was
+  being handled. A *why* tap keeps the other buttons. Unknown, expired, reused and stale taps
+  answer the cross and remove the keyboard.
+- **The confirmation notice does not outlive its confirmation.** It holds a preview of a pending
+  change (an event title) and the clear confirmation token. When the confirmation is used,
+  declined, superseded or expired, or its change is no longer waiting, or the notice itself has
+  expired, `ActionService.redact_confirmation_notice` sets `payload_json = NULL`, `preview = NULL`
+  and `redacted = 1` (the `payload_hash` stays) and cancels a notice that was never delivered. The
+  tap does it at once, also when the tap failed after the token was spent, and the supervisor's
+  outbox pass sweeps the notices nobody tapped (`redact_ended_confirmation_notices`). A late tap
+  finds no notice and answers the cross. The calendar change's own row keeps its payload, as any
+  calendar action does.
+- **Previews belong to their action.** A `ConfirmationRequest` is the action ID and nothing else.
+  Each surface reads the stored action, refuses one that is not waiting for the owner, and shows
+  the preview stored with it. The terminal removes control, bidi and zero-width characters first.
 - **Swipe-replies.** A reply that quotes a message John AI sent is the owner talking about it: it
   is a question, never a command (a slash line in it is still refused), and a bare "yes" still
   approves nothing. A reply to any other message, a forwarded or edited one, and a reply of some
@@ -2068,16 +2102,16 @@ Slice D4.17a of AD-30 (transport only; the chat agent is D4.17b). Offline agains
   receipt (`owner_command_receipts`, message IDs only, pruned with the other receipts after 30
   days); `task_ref_for_question` resolves it through `sent_messages` to the notice's task.
 - **Language.** The sender's `language_code` is kept in memory by provider message ID
-  (`TransportLanguages`, 256 entries) and is English after a restart. Nothing is stored.
-- **Terminal.** A confirmation on the terminal is a `y/N` prompt. Without a terminal nothing is
-  asked and the line is `Not done: needs confirmation (run `john` to confirm)`.
+  (`TransportLanguages`, 256 entries) and is English after a restart. Nothing is stored. The
+  terminal uses the operating system's locale (`cli_language`).
+- **Terminal.** A confirmation on the terminal is a `y/N` prompt. The prompt answer is a closed
+  choice, not a reading of what the owner wrote, and it is tagged with the language: English
+  `y`/`yes`, Portuguese `s`/`sim`, French `o`/`oui`, German `j`/`ja`, Spanish `s`/`si`/`sí`, Dutch
+  `j`/`ja`, and English for every other language. Anything else, an empty line and an interrupted
+  prompt decline. Without a terminal nothing is asked and the line is
+  `Not done: needs confirmation (run `john` to confirm)`.
 - **Not verified live:** that Telegram accepts these calls and symbols, that a tap on a very old
-  message still carries `message`, and the latency from tap to answer when a calendar dispatch is
-  slow (the answer is sent after the work). The confirmation notice keeps its code-rendered
-  preview (an event title) in the action row until it expires: the outbox redacts only the
-  templates it lists, and `find_by_button` needs the notice's payload, so redacting it after the
-  tap is an integration-owner change.
-
+  message still carries `message`, and that an answer sent before a slow dispatch is accepted.
 
 ## Workflow memory by meaning and the observation cache (D5.6e)
 

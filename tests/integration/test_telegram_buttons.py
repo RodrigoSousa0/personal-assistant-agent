@@ -65,7 +65,7 @@ from tests.integration.telegram_support import (
     user,
 )
 
-OK, NO = TapAnswer.OK.value, TapAnswer.NO.value
+OK, NO, WORKING = TapAnswer.OK.value, TapAnswer.NO.value, TapAnswer.WORKING.value
 KIND = ButtonKind
 
 
@@ -119,7 +119,9 @@ def test_delivering_the_same_reminder_again_sends_and_stores_nothing_more(rig: T
     assert len(rig.fake.sent) == 1 and count(rig.w.store, "actions") == 1
 
 
-def test_a_new_task_notice_carries_done_later_why_and_an_invitation_only_why(rig: TapRig) -> None:
+def test_a_new_task_notice_carries_done_later_why_and_an_invitation_accept_dismiss_why(
+    rig: TapRig,
+) -> None:
     sent = deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
     assert sent.delivered == 1
     assert [b.kind for b in notice_buttons_of(rig, 0)] == [KIND.DONE, KIND.LATER, KIND.WHY]
@@ -127,7 +129,7 @@ def test_a_new_task_notice_carries_done_later_why_and_an_invitation_only_why(rig
     invited = invite(rig)
     sent = deliver_new_task_notices(rig.w.ctx, rig.w.store, rig.adapter, rig.w.clock)
     assert sent.delivered == 1
-    assert [b.kind for b in notice_buttons_of(rig, 1)] == [KIND.WHY]
+    assert [b.kind for b in notice_buttons_of(rig, 1)] == [KIND.ACCEPT, KIND.DISMISS, KIND.WHY]
     assert invited in rig.fake.sent[1]["text"]
 
 
@@ -375,11 +377,13 @@ def test_confirm_dispatches_the_change_once_and_reports_the_code_line(rig: TapRi
         rig.fake.sent[-1]["text"]
         == "Added: Dentist \u00b7 2026-10-30 15:00\u201316:00 (Europe/Brussels)"
     )
-    assert answers(rig) == [OK] and rig.fake.keyboards == [removed_keyboard()]
+    # The callback is answered first ("working"), once; the result follows as a message.
+    assert answers(rig) == [WORKING] and rig.fake.keyboards == [removed_keyboard()]
 
     rig.tap(confirm)  # reused: nothing is sent to the calendar or to the chat again
     rig.poll()
-    assert calendar_creates(rig) == 1 and answers(rig) == [OK, NO] and len(rig.fake.sent) == 2
+    assert calendar_creates(rig) == 1 and answers(rig) == [WORKING, NO]
+    assert len(rig.fake.sent) == 2
 
 
 def test_cancel_declines_the_change_and_the_confirm_button_then_does_nothing(rig: TapRig) -> None:
@@ -439,6 +443,7 @@ def test_without_a_calendar_writer_a_confirm_tap_consumes_nothing(tmp_path: Path
         built.poll()
 
         assert answers(built) == [NO] and calendar_creates(built) == 0
+        assert built.fake.keyboards == []  # nothing was spent: the buttons stay
         assert action_state(built.w.store, proposed.proposal.action_id) == "awaiting_approval"
         (token,) = rows(built.w.store, "SELECT outcome FROM confirmation_tokens")
         assert token["outcome"] is None

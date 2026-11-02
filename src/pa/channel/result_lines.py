@@ -32,6 +32,10 @@ from pa.core.results import ErrorCategory, PaError
 EN_DASH = "\u2013"
 UNKNOWN_LINE = "Unknown: check Google Calendar · not retried"
 NEEDS_CONFIRMATION_REASON = "needs confirmation"
+# The change was confirmed and is being sent by another pass (the supervisor claimed it first).
+IN_PROGRESS_LINE = "In progress: the change is being sent"
+# The task a button belongs to changed after the notice was sent, so the button is out of date.
+TASK_CHANGED_LINE = "Not done: stale_revision (the task changed; send /tasks)"
 
 
 def not_done(reason: str) -> str:

@@ -13,18 +13,21 @@ module a `ConfirmationRequest`, and the transport shows it:
   from a script, a pipe) nothing is asked: the result is `Not done: needs confirmation` and the
   `john` command to run, and the change stays unconfirmed until it expires.
 
-`ConfirmationRequest` carries the action ID and the code-rendered preview only, so the same turn
-gives an equal request on every transport and only the rendering differs. A `ConfirmationResult`
-carries the line the reply ends with, written by code in the language-neutral style of
-`pa.channel.result_lines`.
+**The preview cannot be chosen by the caller.** `ConfirmationRequest` is the action ID and
+nothing else. Each transport reads the stored action, refuses one that is not waiting for the
+owner, and shows the preview that was stored with it (rendered by code from the payload the
+gateway will send). A request therefore cannot show one change and confirm another.
 
-The tokens are made here and in `pa.actions.approvals`, shown to the owner and nowhere else: they
-are not in the request, the result or any log line, so no model message can contain one.
+A `ConfirmationResult` carries the line the reply ends with, written by code in the
+language-neutral style of `pa.channel.result_lines`. The tokens are made here and in
+`pa.actions.approvals`, shown to the owner and nowhere else: they are not in the request, the
+result or any log line, so no model message can contain one.
 """
 
 from __future__ import annotations
 
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,20 +36,29 @@ from typing import Protocol
 
 from pa.actions.adapters import EffectAdapter, OwnerChannelAdapter, send_hold
 from pa.actions.approvals import ApprovalService
-from pa.actions.notice_buttons import ButtonKind, NoticeButton, new_button_token, with_buttons
+from pa.actions.notice_buttons import (
+    CONFIRMATION_TEMPLATE,
+    ButtonKind,
+    NoticeButton,
+    new_button_token,
+    with_buttons,
+)
 from pa.actions.outbox import Outbox
-from pa.actions.proposals import ActionService, ProposedAction
+from pa.actions.proposals import ActionService, ProposedAction, StoredAction
 from pa.channel.notifications import notify_owner_payload
+from pa.channel.previews import render_preview
 from pa.channel.result_lines import (
+    IN_PROGRESS_LINE,
     NEEDS_CONFIRMATION_REASON,
+    UNKNOWN_LINE,
     effect_line,
     not_done,
     refusal_line,
 )
+from pa.channel.transport_language import DEFAULT_LANGUAGE
 from pa.core.clock import Clock
 from pa.core.ids import ActionId, ConnectionId
 from pa.core.models import (
-    ActionPayload,
     ActionState,
     CapabilityId,
     DispatchOutcome,
@@ -57,25 +69,71 @@ from pa.core.results import ErrorCategory, PaError
 from pa.db.store import Store
 from pa.ops.install import owner_command
 
-CONFIRMATION_TEMPLATE = "confirmation_request"
 DECLINED_REASON = "declined"
+
+__all__ = [
+    "CONFIRMATION_TEMPLATE",
+    "CliConfirmations",
+    "ConfirmationPort",
+    "ConfirmationRequest",
+    "ConfirmationResult",
+    "ConfirmationStatus",
+    "ConfirmedDispatch",
+    "TelegramConfirmations",
+    "clean_preview",
+    "confirmation_request",
+    "dispatch_confirmed",
+    "stdin_is_interactive",
+    "yes_answers",
+]
 
 
 @dataclass(frozen=True, slots=True)
 class ConfirmationRequest:
-    """One change waiting for the owner's yes or no: the stored action and the preview that code
-    rendered from its payload (for example `Delete: Dentist · 2026-11-07 15:00 (Europe/Brussels)`).
-    Nothing the model wrote is in it."""
+    """One change waiting for the owner's yes or no: the stored action, by ID.
+
+    There is no preview field on purpose. The preview is read from the stored action when the
+    request is shown, so nothing a caller (or a model) passes can be displayed in its place."""
 
     action_id: str
-    preview: str
 
 
 def confirmation_request(proposed: ProposedAction) -> ConfirmationRequest:
     """The request for an action the gateway stored as waiting for a confirmation."""
     if proposed.state is not ActionState.AWAITING_APPROVAL:
         raise PaError(ErrorCategory.INVALID_INPUT, "the action is not waiting for the owner")
-    return ConfirmationRequest(str(proposed.proposal.action_id), proposed.proposal.preview)
+    return ConfirmationRequest(str(proposed.proposal.action_id))
+
+
+def clean_preview(text: str) -> str:
+    """One printable line: control, format (bidi, zero-width) and line-separator characters can
+    hide or rewrite what a terminal shows, so they become a space or vanish."""
+    kept: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category in {"Cc", "Zl", "Zp"}:
+            kept.append(" ")
+        elif category[0] != "C":
+            kept.append(char)
+    return " ".join("".join(kept).split())
+
+
+def _waiting_preview(ctx: TrustedContext, store: Store, request: ConfirmationRequest) -> str:
+    """The stored preview of the action behind `request`, cleaned for display. Refuses (typed)
+    an unknown or other owner's action and one that is no longer waiting for the owner."""
+    action = ActionService(store).get(ctx, ActionId(request.action_id))
+    if action is None or action.state is not ActionState.AWAITING_APPROVAL or action.redacted:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the action is not waiting for the owner")
+    text = action.preview
+    if text is None:
+        payload = action.payload
+        if payload is None:
+            raise PaError(ErrorCategory.INVALID_INPUT, "the action has nothing to show")
+        text = render_preview(payload)
+    shown = clean_preview(text)
+    if not shown:
+        raise PaError(ErrorCategory.INVALID_INPUT, "the action has nothing to show")
+    return shown
 
 
 class ConfirmationStatus(StrEnum):
@@ -98,31 +156,75 @@ class ConfirmationPort(Protocol):
     def present(self, request: ConfirmationRequest) -> ConfirmationResult: ...
 
 
+@dataclass(frozen=True, slots=True)
+class ConfirmedDispatch:
+    """What became of a confirmed change: the outcome when one is known (None while it is still
+    being sent or was refused), the line to tell the owner, and the stored state it was read
+    from."""
+
+    outcome: DispatchOutcome | None
+    line: str
+    state: ActionState | None = None
+
+
+def _settled(
+    stored: StoredAction | None, payload_line: Callable[[DispatchOutcome], str], fallback: str
+) -> ConfirmedDispatch:
+    """The real state of an action another pass may have moved: what the owner is told is read
+    from the store, not guessed from the refusal that the claim returned."""
+    state = None if stored is None else stored.state
+    if state is ActionState.CONFIRMED:
+        return ConfirmedDispatch(
+            DispatchOutcome.CONFIRMED, payload_line(DispatchOutcome.CONFIRMED), state
+        )
+    if state is ActionState.UNKNOWN:
+        return ConfirmedDispatch(DispatchOutcome.UNKNOWN, UNKNOWN_LINE, state)
+    if state is ActionState.DISPATCHING:
+        return ConfirmedDispatch(None, IN_PROGRESS_LINE, state)
+    if state is ActionState.KNOWN_NOT_SENT:
+        return ConfirmedDispatch(
+            DispatchOutcome.KNOWN_NOT_SENT, payload_line(DispatchOutcome.KNOWN_NOT_SENT), state
+        )
+    return ConfirmedDispatch(None, fallback, state)
+
+
 def dispatch_confirmed(
     ctx: TrustedContext,
     store: Store,
     action_id: ActionId,
     effects: Mapping[CapabilityId, EffectAdapter],
     now: datetime,
-) -> tuple[DispatchOutcome | None, str]:
-    """Send a confirmed (`ready`) action once and say what happened.
+) -> ConfirmedDispatch:
+    """Send a confirmed (`ready`) action once and say what really happened.
 
-    Returns the outcome (None when the gateway refused to send) and the result line. The payload
-    is read before the dispatch because a delete redacts it when it settles. An `unknown` outcome
-    is never retried; a typed refusal is a `Not done` line with its category."""
-    action = ActionService(store).get(ctx, action_id)
-    payload: ActionPayload | None = None if action is None else action.payload
+    Another pass may already have sent it: the supervisor's `dispatch_approved` claims every
+    `ready` action, and a redelivered tap runs this twice. So the stored state decides what is
+    told. `ready` is claimed and sent; `confirmed`, `unknown` and `dispatching` are reported as
+    they are (never sent again, and `unknown` is never retried); and when the claim itself is
+    refused, the action is read again and reported by its state, not as a failure. A state with
+    no result (denied, expired, cancelled) is a `Not done` line with the refusal's category.
+    The payload is read before the dispatch because a delete redacts it when it settles."""
+    actions = ActionService(store)
+    stored = actions.get(ctx, action_id)
+    payload = None if stored is None else stored.payload
     adapter = None if payload is None else effects.get(payload.capability)
-    if payload is None or adapter is None:
-        return None, refusal_line(ErrorCategory.SOURCE_UNAVAILABLE)
+    if stored is None or payload is None or adapter is None:
+        return ConfirmedDispatch(None, refusal_line(ErrorCategory.SOURCE_UNAVAILABLE))
+
+    def line_for(outcome: DispatchOutcome) -> str:
+        try:
+            return effect_line(payload, outcome)
+        except PaError:
+            return not_done(ErrorCategory.VERIFIER_FAILED.value)
+
+    if stored.state is not ActionState.READY:
+        return _settled(stored, line_for, refusal_line(ErrorCategory.PERMISSION_DENIED))
     try:
         result = Outbox(store).dispatch(ctx, action_id, adapter, now)
     except PaError as exc:
-        return None, refusal_line(exc.category)
-    try:
-        return result.outcome, effect_line(payload, result.outcome)
-    except PaError:
-        return result.outcome, not_done(ErrorCategory.VERIFIER_FAILED.value)
+        refused = refusal_line(exc.category)
+        return _settled(actions.get(ctx, action_id), line_for, refused)
+    return ConfirmedDispatch(result.outcome, line_for(result.outcome), ActionState(result.outcome))
 
 
 # --- Telegram ----------------------------------------------------------------------------------
@@ -149,15 +251,12 @@ class TelegramConfirmations:
 
     def present(self, request: ConfirmationRequest) -> ConfirmationResult:
         now = self._clock.now()
-        asked = ConfirmationResult(
-            ConfirmationStatus.ASKED, f"Needs confirmation: {request.preview}"
-        )
         intent_key = f"confirmation:{request.action_id}"
         try:
+            preview = _waiting_preview(self._ctx, self._store, request)
+            asked = ConfirmationResult(ConfirmationStatus.ASKED, f"Needs confirmation: {preview}")
             if send_hold(self._adapter) is not None:
-                return ConfirmationResult(
-                    ConfirmationStatus.NOT_DONE, not_done(ErrorCategory.KNOWN_NOT_SENT.value)
-                )
+                return self._not_done(ErrorCategory.KNOWN_NOT_SENT)
             existing = self._existing(intent_key)
             if existing is not None:
                 return asked if existing else self._not_done(ErrorCategory.KNOWN_NOT_SENT)
@@ -166,7 +265,7 @@ class TelegramConfirmations:
                 notify_owner_payload(
                     self._ctx.owner_id,
                     target=self._adapter.chat_id,
-                    text=request.preview,
+                    text=preview,
                     template=CONFIRMATION_TEMPLATE,
                 ),
                 (
@@ -234,14 +333,35 @@ def stdin_is_interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+# What counts as a yes at the terminal prompt, per transport language: the letter the prompt
+# shows first, then the words. This is the answer to a closed y/N question, not a reading of what
+# the owner wrote: anything else, an empty line and an interrupted prompt decline. Any language
+# not listed here uses English.
+_YES_ANSWERS: dict[str, tuple[str, ...]] = {
+    "en": ("y", "yes"),
+    "pt": ("s", "sim"),
+    "fr": ("o", "oui"),
+    "de": ("j", "ja"),
+    "es": ("s", "si", "sí"),
+    "nl": ("j", "ja"),
+}
+
+
+def yes_answers(language: str) -> tuple[str, ...]:
+    """The accepted yes answers for a transport language (English for any other)."""
+    return _YES_ANSWERS.get(language, _YES_ANSWERS[DEFAULT_LANGUAGE])
+
+
 class CliConfirmations:
     """A `y/N` prompt in the terminal. `prompt` shows its argument and returns the typed line
-    (`input` in the session); `interactive` says whether a person can answer at all.
+    (`input` in the session); `interactive` says whether a person can answer at all; `language`
+    is the transport language (`pa.channel.transport_language.cli_language`), which picks the
+    letter and words that mean yes.
 
     Without a terminal nothing is asked and nothing is confirmed: the result is
     `Not done: needs confirmation` and the `john` command to run, so a script can never confirm a
-    change by accident. Only `y` or `yes` confirms; every other answer, an empty line and an
-    interrupted prompt decline."""
+    change by accident. Only the language's yes answers confirm; every other answer, an empty
+    line and an interrupted prompt decline. The preview shown is the stored action's, cleaned."""
 
     def __init__(
         self,
@@ -252,6 +372,7 @@ class CliConfirmations:
         *,
         prompt: Callable[[str], str],
         interactive: bool,
+        language: str = DEFAULT_LANGUAGE,
     ) -> None:
         self._ctx = ctx
         self._store = store
@@ -259,6 +380,7 @@ class CliConfirmations:
         self._effects = effects
         self._prompt = prompt
         self._interactive = interactive
+        self._yes = yes_answers(language)
         self._approvals = ApprovalService(store)
 
     def present(self, request: ConfirmationRequest) -> ConfirmationResult:
@@ -273,22 +395,30 @@ class CliConfirmations:
             )
         now = self._clock.now()
         try:
+            preview = _waiting_preview(self._ctx, self._store, request)
+            target = ActionService(self._store).get(self._ctx, ActionId(request.action_id))
+            payload = None if target is None else target.payload
+            if payload is None or self._effects.get(payload.capability) is None:
+                # No writer for this kind of change: nothing is asked or issued.
+                return ConfirmationResult(
+                    ConfirmationStatus.NOT_DONE, refusal_line(ErrorCategory.SOURCE_UNAVAILABLE)
+                )
             token = self._approvals.issue_confirmation(self._ctx, request.action_id, now)
             try:
-                answer = self._prompt(f"{request.preview}\nConfirm? [y/N] ")
+                answer = self._prompt(f"{preview}\nConfirm? [{self._yes[0]}/N] ")
             except (EOFError, KeyboardInterrupt):
                 answer = ""
-            if answer.strip().lower() not in {"y", "yes"}:
+            if answer.strip().casefold() not in self._yes:
                 self._approvals.decline_confirmation(self._ctx, token, self._clock.now())
                 return ConfirmationResult(ConfirmationStatus.DECLINED, not_done(DECLINED_REASON))
             receipt = self._approvals.consume_confirmation(self._ctx, token, self._clock.now())
         except PaError as exc:
             return ConfirmationResult(ConfirmationStatus.NOT_DONE, refusal_line(exc.category))
-        outcome, line = dispatch_confirmed(
+        done = dispatch_confirmed(
             self._ctx, self._store, receipt.action_id, self._effects, self._clock.now()
         )
-        if outcome is DispatchOutcome.CONFIRMED:
-            return ConfirmationResult(ConfirmationStatus.CONFIRMED, line)
-        if outcome is DispatchOutcome.UNKNOWN:
-            return ConfirmationResult(ConfirmationStatus.UNKNOWN, line)
-        return ConfirmationResult(ConfirmationStatus.NOT_DONE, line)
+        if done.outcome is DispatchOutcome.CONFIRMED:
+            return ConfirmationResult(ConfirmationStatus.CONFIRMED, done.line)
+        if done.outcome is DispatchOutcome.UNKNOWN:
+            return ConfirmationResult(ConfirmationStatus.UNKNOWN, done.line)
+        return ConfirmationResult(ConfirmationStatus.NOT_DONE, done.line)

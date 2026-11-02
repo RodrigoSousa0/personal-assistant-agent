@@ -12,6 +12,7 @@ language-neutral (a symbol, no words), so no person, model or source text reache
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -24,6 +25,7 @@ class TapAnswer(StrEnum):
     """The only texts `answerCallbackQuery` is ever sent."""
 
     OK = "✓"  # the tap was applied
+    WORKING = "…"  # the tap was accepted and the work is under way; the result follows
     NO = "✗"  # nothing changed: unknown, expired, reused, stale or refused
     UNKNOWN = "?"  # the effect was sent but its outcome is not known
 
@@ -50,13 +52,20 @@ class TapOutcome:
     """What the transport does after a tap: the one fixed answer, and the keyboard that remains.
 
     `remaining` is the buttons left on the notice: empty removes the keyboard, a shorter list
-    keeps the others (a `why` tap leaves `done` and `later` usable)."""
+    keeps the others (a `why` tap leaves `done` and `later` usable), and None leaves the keyboard
+    exactly as it is (nothing was spent, so there is nothing to edit)."""
 
     answer: TapAnswer
-    remaining: tuple[NoticeButton, ...] = ()
+    remaining: tuple[NoticeButton, ...] | None = ()
 
 
 class TapHandler(Protocol):
     """What the owner-channel loop calls for a tap (`pa.channel.tap_handler.ButtonTapHandler`)."""
 
-    def handle(self, tap: ButtonTap) -> TapOutcome: ...
+    def handle(
+        self, tap: ButtonTap, early: Callable[[TapAnswer], None] | None = None
+    ) -> TapOutcome:
+        """Run the tap. `early`, when given, answers the callback at once: a slow step (a
+        calendar dispatch) calls it first, so the callback never times out, and the answer is
+        then not sent again."""
+        ...

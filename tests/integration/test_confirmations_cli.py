@@ -173,14 +173,12 @@ def test_a_confirmation_issued_for_the_terminal_cannot_be_used_from_the_chat(rig
     assert rig.w.calendar.creates == 0
 
 
-def test_the_request_holds_the_action_and_the_preview_and_no_token(rig: TapRig) -> None:
+def test_the_request_holds_the_action_only_and_never_a_token(rig: TapRig) -> None:
     proposed = waiting(rig)
     request = confirmation_request(proposed)
 
-    assert [f.name for f in dataclasses.fields(ConfirmationRequest)] == ["action_id", "preview"]
-    assert request == ConfirmationRequest(
-        str(proposed.proposal.action_id), proposed.proposal.preview
-    )
+    assert [f.name for f in dataclasses.fields(ConfirmationRequest)] == ["action_id"]
+    assert request == ConfirmationRequest(str(proposed.proposal.action_id))
     port, _ = cli(rig, "n")
     result = port.present(request)
     tokens = rows(rig.w.store, "SELECT token_hash FROM confirmation_tokens")
