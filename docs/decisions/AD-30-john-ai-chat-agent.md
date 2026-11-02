@@ -252,3 +252,18 @@ These are copied or adapted from Hermes and OpenClaw, both MIT:
    - D4.17a: Telegram callbacks and buttons, `language_code`, quoted-reply persistence, and the CLI y/N prompt;
    - D4.17b: the agent core;
    - D4.17c: the removals and the test migration, done last.
+
+## 12. Owner decisions, 2 November 2026
+
+1. **Web search provider.** Tavily, with the key in the keyring and `api.tavily.com` as the one added outbound host, documented in `docs/setup.md`. This completes §6.
+2. **Background proposals.** John AI's own proposals (worker, specialist, schedule repair), for example moving a clashing meeting, now ask with one Yes/No button. They no longer need the typed `/approve` line.
+   - The button token maps on the server side to the exact action ID, payload hash and nonce, and is used once.
+   - `john run` proposes calendar moves in personal mode, behind the `PA_PROPOSE_CALENDAR_MOVES` setting, which is on by default.
+   - The typed `/approve` line keeps working.
+3. **Evaluated roles.** Every follow-up that changes what the evaluated roles receive lands before the pilot freeze (G3), and is then frozen:
+   - the triage prompt with multilingual dates and typed destination and origin slots;
+   - role prompts moved to templates;
+   - the specialist merged from about 5 calls to 1;
+   - a multilingual embedder.
+
+   The system-under-test freeze (S0b) records the result.
