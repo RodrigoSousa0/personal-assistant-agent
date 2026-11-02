@@ -85,7 +85,7 @@ class StaticTokens:
     async def access_token(self) -> str:
         return BEARER
 
-    def invalidate(self) -> None:
+    def invalidate(self, rejected: str | None = None) -> None:
         self.invalidated += 1
 
 
@@ -501,7 +501,7 @@ class RotatingTokens:
     async def access_token(self) -> str:
         return f"bearer-{self.generation}"  # pragma: allowlist secret
 
-    def invalidate(self) -> None:
+    def invalidate(self, rejected: str | None = None) -> None:
         self.invalidated += 1
         self.generation += 1
 

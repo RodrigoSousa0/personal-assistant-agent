@@ -175,7 +175,7 @@ async def google_get(
         if response.status_code == 200 or response.status_code in passthrough:
             return response
         if response.status_code == 401:
-            tokens.invalidate()  # the next call refreshes
+            tokens.invalidate(token)  # the next call refreshes; a newer token is left alone
             refused += 1
             if refused == 1:
                 continue
@@ -418,7 +418,10 @@ class AccessTokenSource(Protocol):
 
     async def access_token(self) -> str: ...
 
-    def invalidate(self) -> None: ...
+    def invalidate(self, rejected: str | None = None) -> None:
+        """Drop the cached token. `rejected` is the token the API refused: when another caller has
+        already replaced it, the newer token is kept (D3.20b single flight)."""
+        ...
 
 
 class GoogleTokenSource:
@@ -433,6 +436,10 @@ class GoogleTokenSource:
         self._token: str | None = None
         self._expires_at: datetime | None = None
         self._scopes: frozenset[str] | None = None
+        # One refresh at a time. A burst of reads that all meet the same stale token would
+        # otherwise each call the token endpoint, and each new token would invalidate the last
+        # (D3.20b): the rest wait here and take the result of the first.
+        self._refreshing = anyio.Lock()
 
     def __repr__(self) -> str:  # never the token, the client secret or the refresh token
         return f"GoogleTokenSource(scopes={sorted(self.scopes)})"
@@ -452,14 +459,30 @@ class GoogleTokenSource:
             with contextlib.suppress(PaError):
                 self._store.delete(key)
 
-    def invalidate(self) -> None:
+    def invalidate(self, rejected: str | None = None) -> None:
+        if rejected is not None and rejected != self._token:
+            return  # a late 401 for a token that was already replaced: keep the newer one
         self._token = None
         self._expires_at = None
 
-    async def access_token(self) -> str:
+    def _cached(self) -> str | None:
         now = self._clock.now()
         if self._token and self._expires_at and now + _EXPIRY_MARGIN < self._expires_at:
             return self._token
+        return None
+
+    async def access_token(self) -> str:
+        cached = self._cached()
+        if cached is not None:
+            return cached
+        async with self._refreshing:
+            cached = self._cached()  # another caller may have refreshed while this one waited
+            if cached is not None:
+                return cached
+            return await self._refresh()
+
+    async def _refresh(self) -> str:
+        now = self._clock.now()
         client_id, client_secret = client_credentials(self._store)
         refresh = self._store.get(REFRESH_TOKEN_KEY)
         if not refresh:
