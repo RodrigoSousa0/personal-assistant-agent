@@ -3,7 +3,7 @@ name: plan-reviewer
 description: Reviews a plan change or a proposed slice against the current code, the traceability map and the project invariants, and returns the impacted tasks, modules and tests, conflicts and a readiness verdict. Use before briefing slices after Rodrigo changes the plan, and before adopting a new decision record. It never edits files.
 model: sonnet
 tools: Read, Grep, Glob, Bash
-effort: high
+effort: medium
 color: purple
 ---
 

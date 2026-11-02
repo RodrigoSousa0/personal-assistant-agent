@@ -3,7 +3,7 @@ name: slice-implementer
 description: Implements exactly one bounded slice from a written brief (docs/slices/<id>.md) in an isolated worktree, test-first, and returns a structured report. Use for every briefed code change. Not for shared core types, DB migrations, uv.lock or action policy unless the brief explicitly grants that path.
 model: sonnet
 isolation: worktree
-effort: high
+effort: medium
 color: blue
 ---
 
