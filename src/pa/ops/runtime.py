@@ -71,7 +71,7 @@ from pa.agents.chat import ChatAgent, fallback
 from pa.agents.owner_facts import PassState, run_owner_facts_pass
 from pa.agents.role_tools import ChatBudget
 from pa.agents.runtime import recover_interrupted_specialist_claims
-from pa.channel.briefing import BriefingOutcome, deliver_briefing
+from pa.channel.briefing import BriefingOutcome, deliver_briefing, seconds_until_window
 from pa.channel.confirmations import (
     ConfirmationPort,
     ConfirmationRequest,
@@ -213,6 +213,8 @@ WEB_EMBED_ROUNDS = 4  # embedding passes after one refresh, each under the model
 TRIAGE_LEASE = timedelta(minutes=3)
 TRIAGE_UNAVAILABLE_WAIT_S = 60.0  # the look after a model that was not reachable
 BRIEFING_TICK_S = 60.0  # how often the briefing step asks whether a briefing is owed
+BRIEFING_EMPTY_TICK_S = 900.0  # an empty digest in the window is looked at again this often
+BRIEFING_IDLE_CAP_S = 900.0  # the longest it sleeps when none is owed (clock or setting changes)
 DIGEST_IDLE_S = 30.0  # the digest pass when no processed window is waiting
 RETENTION_INTERVAL_S = 60.0  # how often processed message text that is due is dropped
 CHANNEL_OPEN_RETRY_S = 60.0  # the owner channel not paired yet: look for a pairing this often
@@ -2264,6 +2266,22 @@ class Supervisor:
             self.health.fail("briefing", "the briefing was not delivered")
         else:
             self.health.ok("briefing")
+        if report.outcome in (BriefingOutcome.NOT_DUE, BriefingOutcome.DONE):
+            # Nothing owed now: sleep to the next window instead of polling every minute, which
+            # would double an idle supervisor's wake-ups (8 GB machine).
+            now = self._clock.now()
+            return max(
+                BRIEFING_TICK_S,
+                seconds_until_window(
+                    now,
+                    quiet=self._parts.quiet_hours,
+                    daily=deps.daily,
+                    weekly=deps.weekly,
+                    cap_s=BRIEFING_IDLE_CAP_S,
+                ),
+            )
+        if report.outcome is BriefingOutcome.EMPTY:
+            return BRIEFING_EMPTY_TICK_S  # nothing to say yet; not worth a wake every minute
         return BRIEFING_TICK_S
 
     async def _note_calendar_health(self) -> None:

@@ -187,6 +187,27 @@ def due_briefing(
     return None
 
 
+def seconds_until_window(
+    now: datetime, *, quiet: QuietHours | None, daily: bool, weekly: bool, cap_s: float
+) -> float:
+    """How long the briefing step may sleep when nothing is owed: until the next instant at which
+    `due_briefing` can turn non-None, never beyond `cap_s` (a clock change or a setting edit is
+    noticed within the cap). An idle supervisor then wakes a few times an hour for this step, not
+    once a minute. Wall-clock arithmetic, so a DST night only makes the answer early, never late."""
+    tz = zone()
+    local = now.astimezone(tz)
+    anchor = DEFAULT_BRIEFING_TIME if quiet is None else quiet.end
+    starts: list[datetime] = []
+    for offset in range(8):
+        day = local.date() + timedelta(days=offset)
+        if daily:
+            starts.append(datetime.combine(day, anchor, tzinfo=tz))
+        if weekly and day.weekday() == 6:
+            starts.append(datetime.combine(day, WEEKLY_AT, tzinfo=tz))
+    ahead = [(start - local).total_seconds() for start in starts if start > local]
+    return min([cap_s, *ahead]) if ahead else cap_s
+
+
 # --- the typed digest -----------------------------------------------------------------------
 
 

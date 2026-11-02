@@ -183,6 +183,12 @@ def settings_for(tmp_path: Path, **overrides: Any) -> Settings:
         "run_owner": str(OWNER),
         "run_shutdown_grace_s": 0.3,
         "run_start_jitter_s": 0,  # tests that want a jitter ask for it
+        # Quiet hours default on (D6.9) and the virtual days start at 07:30 or 10:00 local, so
+        # a held notice would hide what these tests look for; the quiet-hours tests ask for it.
+        "quiet_start": "00:00",
+        "quiet_end": "00:00",
+        "briefing": False,  # its own tests turn it on; here it would add a notice at 08:00
+        "weekly_review": False,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue] - _env_file is a runtime-only pydantic-settings argument

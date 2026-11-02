@@ -84,3 +84,21 @@ def test_the_code_list_is_capped_not_dropped() -> None:
 
 def test_model_text_keeps_newlines_and_loses_hidden_characters() -> None:
     assert clean_message("Good morning‮\n\n- one​\r\n- two  ") == "Good morning\n\n- one\n- two"
+
+
+def test_an_idle_briefing_step_sleeps_to_the_next_window_not_a_minute() -> None:
+    from datetime import UTC, datetime, time
+
+    from pa.channel.briefing import seconds_until_window
+    from pa.channel.quiet_hours import QuietHours
+
+    quiet = QuietHours(time(22, 0), time(8, 0))
+    # 12:00 Brussels (11:00 UTC) on a Monday: the next daily window is 20 hours away -> the cap.
+    noon = datetime(2026, 10, 26, 11, 0, tzinfo=UTC)
+    assert seconds_until_window(noon, quiet=quiet, daily=True, weekly=False, cap_s=900) == 900
+    # Five minutes before 08:00 Brussels: it wakes exactly at the window start.
+    near = datetime(2026, 10, 26, 6, 55, tzinfo=UTC)
+    assert seconds_until_window(near, quiet=quiet, daily=True, weekly=False, cap_s=900) == 300
+    # Sunday 17:50 Brussels: the weekly review at 18:00 is next.
+    sunday = datetime(2026, 11, 1, 16, 50, tzinfo=UTC)
+    assert seconds_until_window(sunday, quiet=None, daily=False, weekly=True, cap_s=900) == 600
