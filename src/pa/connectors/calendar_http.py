@@ -27,7 +27,7 @@ from pa.connectors.calendar import (
     CalendarEventsPage,
     CalendarSyncTokenExpired,
 )
-from pa.connectors.google_auth import AccessTokenSource, google_request, map_http_error
+from pa.connectors.google_auth import AccessTokenSource, google_get
 from pa.core.models import SYNC_PAGE_MAX_ITEMS, QuarantineReason, RejectedItem
 from pa.core.results import ErrorCategory, PaError
 
@@ -118,20 +118,14 @@ class HttpCalendarApi:
         *,
         passthrough: frozenset[int] = frozenset(),
     ) -> httpx.Response:
-        token = await self._tokens.access_token()
-        response = await google_request(
+        return await google_get(
             self._client,
+            self._tokens,
             _SERVICE,
-            "GET",
             f"{CALENDAR_BASE}{path}",
-            headers={"Authorization": f"Bearer {token}"},
             params=params,
+            passthrough=passthrough,
         )
-        if response.status_code == 200 or response.status_code in passthrough:
-            return response
-        if response.status_code == 401:
-            self._tokens.invalidate()  # the next call refreshes; this one is not retried
-        raise map_http_error(_SERVICE, response)
 
     async def list_events(
         self,

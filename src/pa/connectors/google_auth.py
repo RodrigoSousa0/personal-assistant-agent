@@ -39,6 +39,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import anyio
 import httpx
 
+from pa.connectors.base import AccessDenied
 from pa.core.clock import Clock, SystemClock
 from pa.core.ids import OwnerId
 from pa.core.models import (
@@ -141,6 +142,46 @@ async def google_request(
         ) from None
 
 
+async def google_get(
+    client: httpx.AsyncClient,
+    tokens: AccessTokenSource,
+    service: str,
+    url: str,
+    *,
+    params: Sequence[tuple[str, str]] | None = None,
+    passthrough: frozenset[int] = frozenset(),
+) -> httpx.Response:
+    """A read: GET with the bearer token, returning a 200 or a status in `passthrough`.
+
+    A 401 drops the token, refreshes and asks once more. An access token can be refused for
+    reasons that say nothing about the consent (the clock is ahead of Google's by more than the
+    expiry margin, or it was revoked a moment ago), and a read that fails there used to end a
+    rebuild half way and show the owner a false revocation (D3.20b S4). A second 401 is an
+    `AccessDenied`. A refresh that fails (a dead grant) raises its own error, unchanged.
+
+    Reads only. A write is never repeated, whatever the answer, because the first request may have
+    taken effect; the calendar writer has its own request path and does not call this."""
+    refused = 0
+    while True:
+        token = await tokens.access_token()
+        response = await google_request(
+            client,
+            service,
+            "GET",
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+        )
+        if response.status_code == 200 or response.status_code in passthrough:
+            return response
+        if response.status_code == 401:
+            tokens.invalidate()  # the next call refreshes
+            refused += 1
+            if refused == 1:
+                continue
+        raise map_http_error(service, response)
+
+
 def _error_reason(response: httpx.Response) -> str | None:
     """The first machine reason of a Google error body, only when it has a plain shape."""
     try:
@@ -159,19 +200,33 @@ def _error_reason(response: httpx.Response) -> str | None:
     return None
 
 
+# Google answers a quota or capacity problem with 403 as well as 429. None of these means the
+# owner's sign-in was refused: telling them to consent again would be wrong, and the batch is
+# worth keeping (D3.20b S7).
+_RATE_LIMIT_REASONS = frozenset(
+    {
+        "rateLimitExceeded",
+        "userRateLimitExceeded",
+        "quotaExceeded",
+        "dailyLimitExceeded",
+        "backendError",
+    }
+)
+
+
 def map_http_error(service: str, response: httpx.Response) -> PaError:
     """The typed error for a non-success API response. The body is read for a reason code only
-    and never echoed."""
+    and never echoed. A 401 or a 403 is an `AccessDenied`: refused, grant not known to be gone."""
     status = response.status_code
     if status == 401:
-        return PaError(
+        return AccessDenied(
             ErrorCategory.PERMISSION_DENIED,
             f"{service} rejected the access token; {_CONSENT_HINT} if this repeats",
         )
     if status == 403:
-        if _error_reason(response) in {"rateLimitExceeded", "userRateLimitExceeded"}:
+        if _error_reason(response) in _RATE_LIMIT_REASONS:
             return PaError(ErrorCategory.RATE_LIMITED, f"{service} rate limit (HTTP 403)")
-        return PaError(ErrorCategory.PERMISSION_DENIED, f"{service} refused access (HTTP 403)")
+        return AccessDenied(ErrorCategory.PERMISSION_DENIED, f"{service} refused access (HTTP 403)")
     if status == 429:
         return PaError(ErrorCategory.RATE_LIMITED, f"{service} rate limit (HTTP 429)")
     if status == 400:
@@ -343,7 +398,9 @@ def token_failure(response: httpx.Response, *, refreshing: bool) -> PaError:
         return PaError(
             ErrorCategory.PERMISSION_DENIED, "the authorization code was rejected; consent again"
         )
-    return PaError(
+    # Not a dead grant (an unknown client, a bad request): the request was refused, which says
+    # nothing about the consent, so a staged batch is kept.
+    return AccessDenied(
         ErrorCategory.PERMISSION_DENIED,
         f"token endpoint refused the request (HTTP {status}); check the imported client",
     )

@@ -23,6 +23,7 @@ import pytest
 
 from pa import app
 from pa.connectors import google_auth
+from pa.connectors.base import AccessDenied
 from pa.connectors.google_auth import (
     CALENDAR_EVENTS_OWNED_SCOPE,
     CALENDAR_EVENTS_SCOPE,
@@ -665,6 +666,26 @@ async def test_refresh_failures_map_to_categories_without_retry(
     assert caught.value.category is category
     assert len(seen) == 1
     assert ACCESS_TOKEN not in str(caught.value)
+
+
+async def test_only_invalid_grant_and_a_missing_consent_end_the_batch_as_revoked() -> None:
+    """D3.20b S4. `AccessDenied` is the refusal that keeps a staged batch: a 401 or a 403, and a
+    token endpoint that refuses for any reason other than a dead grant."""
+    revoked = httpx.Response(400, json={"error": "invalid_grant"})
+    assert not isinstance(google_auth.token_failure(revoked, refreshing=True), AccessDenied)
+    other = httpx.Response(401, json={"error": "invalid_client"})
+    assert isinstance(google_auth.token_failure(other, refreshing=True), AccessDenied)
+    for status in (401, 403):
+        error = google_auth.map_http_error("calendar api", httpx.Response(status))
+        assert isinstance(error, AccessDenied)
+        assert error.category is ErrorCategory.PERMISSION_DENIED
+
+    source, _ = source_with(lambda request: httpx.Response(500), store=seeded_store())
+    with pytest.raises(PaError) as missing:
+        await source.access_token()  # a client but no refresh token: no consent stored
+    assert missing.value.category is ErrorCategory.PERMISSION_DENIED
+    assert not isinstance(missing.value, AccessDenied)
+    assert "no Google consent is stored" in str(missing.value)
 
 
 async def test_a_refresh_that_grants_a_write_scope_is_refused() -> None:

@@ -36,7 +36,7 @@ from pa.connectors.gmail import (
     GmailMessageRef,
     GmailMessageUnusable,
 )
-from pa.connectors.google_auth import AccessTokenSource, google_request, map_http_error
+from pa.connectors.google_auth import AccessTokenSource, google_get
 from pa.core.results import ErrorCategory, PaError
 
 GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -254,20 +254,14 @@ class HttpGmailApi:
         *,
         passthrough: frozenset[int] = frozenset(),
     ) -> httpx.Response:
-        token = await self._tokens.access_token()
-        response = await google_request(
+        return await google_get(
             self._client,
+            self._tokens,
             _SERVICE,
-            "GET",
             f"{GMAIL_BASE}{path}",
-            headers={"Authorization": f"Bearer {token}"},
             params=params,
+            passthrough=passthrough,
         )
-        if response.status_code == 200 or response.status_code in passthrough:
-            return response
-        if response.status_code == 401:
-            self._tokens.invalidate()  # the next call refreshes; this one is not retried
-        raise map_http_error(_SERVICE, response)
 
     @staticmethod
     def _json(response: httpx.Response) -> JsonObject:

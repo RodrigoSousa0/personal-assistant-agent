@@ -19,6 +19,7 @@ import pytest
 
 from pa import app
 from pa.connectors import gmail_http, google_auth
+from pa.connectors.base import AccessDenied
 from pa.connectors.calendar import (
     CalendarAdapter,
     CalendarBadRequest,
@@ -443,16 +444,124 @@ async def test_statuses_map_to_categories_and_the_body_is_never_echoed(
     assert caught.value.category is category
     assert BODY_MARKER not in str(caught.value)
     assert BEARER not in str(caught.value)
-    assert len(recorder.requests) == 1  # no hidden retry
-    assert tokens.invalidated == (1 if status == 401 else 0)  # a rejected token is dropped
+    # A read retries a 401 exactly once, after a refresh (D3.20b S4); nothing else is retried.
+    assert len(recorder.requests) == (2 if status == 401 else 1)
+    assert tokens.invalidated == (2 if status == 401 else 0)  # a rejected token is dropped
 
 
-async def test_a_403_rate_limit_reason_is_rate_limited() -> None:
-    body = {"error": {"code": 403, "errors": [{"reason": "userRateLimitExceeded"}]}}
-    api, _, _ = gmail_api(lambda r: httpx.Response(403, json=body))
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "rateLimitExceeded",
+        "userRateLimitExceeded",
+        "quotaExceeded",  # D3.20b S7: these three used to read as a rejected sign-in
+        "dailyLimitExceeded",
+        "backendError",
+    ],
+)
+async def test_a_403_quota_or_rate_reason_is_rate_limited_not_a_rejected_sign_in(
+    reason: str,
+) -> None:
+    body = {"error": {"code": 403, "errors": [{"reason": reason}]}}
+    api, tokens, recorder = gmail_api(lambda r: httpx.Response(403, json=body))
     with pytest.raises(PaError) as caught:
         await api.list_history("4000", None)
     assert caught.value.category is ErrorCategory.RATE_LIMITED
+    assert not isinstance(caught.value, AccessDenied)
+    assert len(recorder.requests) == 1 and tokens.invalidated == 0
+
+
+@pytest.mark.parametrize("reason", ["insufficientPermissions", "accessNotConfigured", "forbidden"])
+async def test_any_other_403_reason_is_a_refusal_that_keeps_the_batch(reason: str) -> None:
+    body = {"error": {"code": 403, "errors": [{"reason": reason}]}}
+    api, _, recorder = gmail_api(lambda r: httpx.Response(403, json=body))
+    with pytest.raises(AccessDenied) as caught:
+        await api.list_history("4000", None)
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert len(recorder.requests) == 1  # a 403 is not a stale token: no retry
+
+
+@pytest.mark.parametrize("reason", ["quotaExceeded", "dailyLimitExceeded", "backendError"])
+async def test_calendar_403_quota_reasons_are_rate_limited(reason: str) -> None:
+    body = {"error": {"code": 403, "errors": [{"reason": reason}]}}
+    api, _, _ = calendar_api(lambda r: httpx.Response(403, json=body))
+    with pytest.raises(PaError) as caught:
+        await api.list_events("primary", sync_token=None, page_token=None)
+    assert caught.value.category is ErrorCategory.RATE_LIMITED
+
+
+class RotatingTokens:
+    """Hands out `bearer-1`, then `bearer-2` after an `invalidate`, like a real refresh."""
+
+    def __init__(self) -> None:
+        self.generation = 1
+        self.invalidated = 0
+
+    async def access_token(self) -> str:
+        return f"bearer-{self.generation}"  # pragma: allowlist secret
+
+    def invalidate(self) -> None:
+        self.invalidated += 1
+        self.generation += 1
+
+
+def stale_once(good: Callable[[httpx.Request], httpx.Response]) -> Callable[..., httpx.Response]:
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.headers["Authorization"] == "Bearer bearer-1":
+            return httpx.Response(401, text=BODY_MARKER)
+        return good(request)
+
+    return route
+
+
+async def test_a_gmail_read_that_meets_a_stale_token_is_asked_again_once_with_a_fresh_one() -> None:
+    """D3.20b S4: a token the clock had already expired used to fail the read as a rejected
+    sign-in, abandoning a rebuild half way. The read now refreshes and asks once more."""
+    recorder, tokens = Recorder(stale_once(gmail_route)), RotatingTokens()
+    api = HttpGmailApi(tokens, recorder.client())
+    message = await api.get_message(MESSAGE_MARKER)
+    assert message.id == MESSAGE_MARKER
+    assert [r.headers["Authorization"] for r in recorder.requests] == [
+        "Bearer bearer-1",
+        "Bearer bearer-2",
+    ]
+    assert tokens.invalidated == 1
+
+
+async def test_a_calendar_read_that_meets_a_stale_token_is_asked_again_once() -> None:
+    recorder, tokens = (
+        Recorder(stale_once(lambda r: httpx.Response(200, json=calendar_listing()))),
+        RotatingTokens(),
+    )
+    api = HttpCalendarApi(tokens, recorder.client())
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    assert page.next_sync_token == "sync-1"
+    assert len(recorder.requests) == 2 and tokens.invalidated == 1
+
+
+async def test_a_401_that_survives_the_refresh_is_a_refusal_after_exactly_one_retry() -> None:
+    recorder, tokens = Recorder(lambda r: httpx.Response(401, text=BODY_MARKER)), RotatingTokens()
+    api = HttpGmailApi(tokens, recorder.client())
+    with pytest.raises(AccessDenied) as caught:
+        await api.get_message("m1")
+    assert caught.value.category is ErrorCategory.PERMISSION_DENIED
+    assert len(recorder.requests) == 2
+    assert BODY_MARKER not in str(caught.value) and "bearer-" not in str(caught.value)
+
+
+async def test_a_failed_refresh_during_the_retry_is_not_swallowed() -> None:
+    class DeadGrant(RotatingTokens):
+        async def access_token(self) -> str:
+            if self.generation > 1:
+                raise PaError(ErrorCategory.PERMISSION_DENIED, "consent expired or revoked")
+            return await super().access_token()
+
+    recorder, tokens = Recorder(lambda r: httpx.Response(401)), DeadGrant()
+    api = HttpGmailApi(tokens, recorder.client())
+    with pytest.raises(PaError) as caught:
+        await api.get_message("m1")
+    assert not isinstance(caught.value, AccessDenied)  # the revocation, which does abandon
+    assert len(recorder.requests) == 1
 
 
 async def test_a_redirect_is_not_followed() -> None:
@@ -700,8 +809,8 @@ async def test_calendar_statuses_map_to_categories_without_echoing_the_body(
         await api.list_events("primary", sync_token=None, page_token=None)
     assert caught.value.category is category
     assert SUMMARY_MARKER not in str(caught.value)
-    assert len(recorder.requests) == 1
-    assert tokens.invalidated == (1 if status == 401 else 0)
+    assert len(recorder.requests) == (2 if status == 401 else 1)  # one retry of a 401, no more
+    assert tokens.invalidated == (2 if status == 401 else 0)
 
 
 async def test_an_invalid_event_page_is_typed_and_does_not_quote_event_text() -> None:

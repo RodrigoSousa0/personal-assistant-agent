@@ -12,6 +12,7 @@ import logging
 import random
 from datetime import datetime, timedelta
 
+from pa.connectors.base import AccessDenied
 from pa.core.ids import ConnectionId
 from pa.core.models import (
     SYNC_SLICE_MAX_PAGES,
@@ -34,6 +35,16 @@ _LOG = logging.getLogger(__name__)
 # Failures that make a batch unpublishable on its own: end it. Everything else (rate limits,
 # an unavailable provider, a lost race) leaves the batch for the next run or for `recover`.
 _ABANDONING = frozenset({ErrorCategory.PERMISSION_DENIED, ErrorCategory.INVALID_INPUT})
+
+
+def _ends_batch(exc: PaError) -> bool:
+    """Whether a failure of the adapter's fetch ends the batch. A refused request (`AccessDenied`:
+    a 401 or 403 that is not known to mean a dead grant) keeps it, so a rebuild half way resumes
+    instead of starting again; a dead grant, a missing consent and another account's credential
+    are plain `permission_denied` and still end it (D3.20b S4)."""
+    return exc.category in _ABANDONING and not isinstance(exc, AccessDenied)
+
+
 # An open batch with no progress for this long is ended (and its staged text deleted) at the
 # start of the next run, so text kept for resumption after a transient failure cannot linger.
 SYNC_STAGING_MAX_AGE = timedelta(hours=24)
@@ -124,7 +135,7 @@ class SyncRunner:
             try:
                 page = await adapter.fetch_page(batch, token, requested)
             except PaError as exc:
-                if exc.category in _ABANDONING:
+                if _ends_batch(exc):
                     self._sync.abandon_batch(ctx, batch.batch_id, now)
                 raise
             except Exception as exc:
