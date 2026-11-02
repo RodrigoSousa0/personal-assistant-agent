@@ -109,3 +109,12 @@ retrospective or a review finding that could recur. Keep each entry to one rule 
   integration and pyright let a red policy suite through (two new workflow modules were never
   classified for the learning-boundary test, D5.6f merge). The orchestrator's push script now
   refuses unless all eight checks report exit 0.
+- **Type-check and write tests for Windows, not only the Linux box you run on.** CI runs pyright
+  on Windows, where `os.mkfifo` does not exist, and a test that built a search path with a literal
+  `:` split `C:\...` in the wrong place. Run `uv run pyright --pythonplatform Windows` too, reach
+  POSIX-only `os` attributes with `getattr`, and build paths and search lists with `os.pathsep`
+  and `pathlib`, never literal separators (S0a and D11.5 merges).
+- **A security review is worth its cost on every slice, including "plumbing".** The token meter
+  undercounted rare scripts and digits by up to 6x, which would have let an attacker truncate the
+  system prompt; extracted task titles reached the chat prompt untainted. Neither showed in tests
+  the slice wrote for itself (S0a, D4.17b reviews).
