@@ -233,6 +233,8 @@ def start_world(
     real_model: bool = False,
     specialist: Callable[[Any, Any], ModelResponse] | None = None,
     planners: tuple[EffectPlanner, ...] = (),
+    model: FunctionModel | None = None,
+    retention: bool | None = None,
 ) -> World:
     """`specialist` turns the next-step preparation on (D6.7): its calls, the ones that offer
     tools, go to it and everything else is triage. Without it the prepare task is off, so the
@@ -252,7 +254,7 @@ def start_world(
             parts=[TextPart(text)], usage=RequestUsage(input_tokens=300, output_tokens=60)
         )
 
-    model = FunctionModel(
+    model = model or FunctionModel(
         respond,
         model_name="synthetic-triage",
         profile={"supports_thinking": True, "supports_json_schema_output": True},
@@ -270,6 +272,7 @@ def start_world(
         OWNER,
         RuntimeSeams(
             legacy_ask=True,  # the old ask path; D4.17c removes it
+            retention=retention,
             secrets=secrets,
             google=FakeGoogle(gmail),
             telegram=env,
