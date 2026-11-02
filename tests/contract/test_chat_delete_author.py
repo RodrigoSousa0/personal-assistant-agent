@@ -179,14 +179,17 @@ async def test_a_whatsapp_revoke_is_staged_as_a_delete_with_its_sender() -> None
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("sender", [None, "", "has a space", 7])
-async def test_a_whatsapp_revoke_without_a_usable_sender_is_refused_not_staged(
+async def test_a_whatsapp_revoke_without_a_usable_sender_is_rejected_not_staged(
     sender: object,
 ) -> None:
+    """Never staged as a delete. Since D3.20b it is set aside as a rejected item instead of
+    ending the batch, so one such revoke cannot stop the chat source."""
     bridge = FakeChatBridge()
     revoke_event(bridge, sender)
-    with pytest.raises(PaError) as refused:
-        await adapter_for(bridge).fetch_page(batch(), None, None)
-    assert refused.value.category is ErrorCategory.INVALID_INPUT
+    page = await adapter_for(bridge).fetch_page(batch(), None, None)
+    assert isinstance(page, ProviderPage)
+    assert page.items == ()
+    assert len(page.rejected) == 1
 
 
 # --- Telegram -----------------------------------------------------------------------------------

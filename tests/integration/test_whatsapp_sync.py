@@ -28,6 +28,7 @@ from pa.core.models import (
     ConnectionState,
     CursorCoverage,
     EventKind,
+    QuarantineReason,
     RuntimeMode,
     SyncMode,
     TrustedChannel,
@@ -610,23 +611,44 @@ async def test_forwarded_and_quoted_flags_reach_the_stored_event_columns(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("bad_id", ["owner_command:approve", "has space"])
-async def test_a_reserved_or_bad_id_ends_the_batch_and_publishes_nothing(
+async def test_a_reserved_or_bad_id_is_quarantined_and_the_good_events_publish(
     store: Store, runner: SyncRunner, bad_id: str
 ) -> None:
+    """D3.20b B4: the bad event used to abandon the batch, and the next run met it again."""
     bridge = FakeChatBridge()
     bridge.add_message(CHAT_A, "ok1")
     bridge.add_message(CHAT_A, "ok2")
     bridge.append_raw(replace(bridge._log[0], seq=3, message_id=bad_id))
+    bridge.add_message(CHAT_A, "ok4")
     adapter = adapter_for(bridge, store)
 
-    with pytest.raises(PaError) as err:
-        await runner.run_once(CTX, adapter, CONN, T1)
+    receipt = await runner.run_once(CTX, adapter, CONN, T1)
 
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert bad_id not in str(err.value)
-    assert events(store) == () and job_count(store) == 0
-    assert cursor_of(store, adapter) is None
-    assert batch_states(store) == ["abandoned"] and staged_count(store) == 0
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (3, 1)
+    assert sorted(e.provider_id.partition("/")[2] for e in events(store)) == ["ok1", "ok2", "ok4"]
+    assert cursor_of(store, adapter) is not None
+    assert batch_states(store) == ["published"] and staged_count(store) == 0
+    (row,) = store.sync.list_quarantine(CTX, CONN)
+    assert row.reason is QuarantineReason.INVALID_ITEM
+    assert bad_id not in row.model_dump_json()
+    assert store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint()) is not None
+
+
+@pytest.mark.anyio
+async def test_a_quarantined_event_is_not_met_again_after_the_cursor_moved_past_it(
+    store: Store, runner: SyncRunner
+) -> None:
+    bridge = FakeChatBridge()
+    bridge.add_message(CHAT_A, "ok1")
+    bridge.append_raw(replace(bridge._log[0], seq=2, message_id="has space"))
+    adapter = adapter_for(bridge, store)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    bridge.add_message(CHAT_A, "ok3")
+
+    second = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert second is not None and (second.events_new, second.quarantined_count) == (1, 0)
+    assert len(store.sync.list_quarantine(CTX, CONN)) == 1
 
 
 # --- failures through the runner ----------------------------------------------------------------
