@@ -64,9 +64,16 @@ SYNC_BACKOFF_BASE = timedelta(seconds=60)
 SYNC_BACKOFF_CAP = timedelta(hours=1)
 _JITTER_FLOOR = 0.75
 
-# Circuit breaker on one publication: more than QUARANTINE_BREAKER_MAX quarantined, or at least
-# QUARANTINE_BREAKER_MIN of them and over 1/QUARANTINE_BREAKER_SHARE_DENOMINATOR of the staged
-# events (a quarter), stops it. One or two poison items among many good ones still pass.
+# Circuit breaker on one publication: more than QUARANTINE_BREAKER_MAX refused by the store, or at
+# least QUARANTINE_BREAKER_MIN of them and over 1/QUARANTINE_BREAKER_SHARE_DENOMINATOR of the
+# staged events (a quarter), stops it. One or two poison items among many good ones still pass.
+#
+# Only the store's own refusals count (a revision stored with other content, an unusable body).
+# What an adapter reported as unusable while staging (`ProviderPage.rejected`) never trips it
+# (D3.20b): those items were never staged, so a share of the staged events says nothing about
+# them, and six poison mails in a small incremental batch used to stop publication of the good
+# ones for good. They stay visible as open quarantine rows, and the per-batch bound on rows
+# (`SYNC_BATCH_MAX_ITEMS`, checked while staging) still applies.
 QUARANTINE_BREAKER_MAX = 50
 QUARANTINE_BREAKER_MIN = 5
 QUARANTINE_BREAKER_SHARE_DENOMINATOR = 4
@@ -517,7 +524,7 @@ class SyncRepository:
             "SELECT * FROM sync_staged_events WHERE owner_id = ? AND batch_id = ? ORDER BY ordinal",
             (ctx.owner_id, batch.batch_id),
         ).fetchall()
-        new = duplicate = suppressed = 0
+        new = duplicate = suppressed = refused = 0
         for row in rows:
             # Not `StagedEvent`: its validator would raise a bare ValueError on a body that no
             # longer matches its hash and stop the whole publication. The store refuses that
@@ -541,6 +548,7 @@ class SyncRepository:
                 conn.execute("RELEASE SAVEPOINT sync_event")
                 if exc.category is not ErrorCategory.INVALID_INPUT:
                     raise
+                refused += 1
                 self._quarantine_in(
                     conn,
                     batch,
@@ -558,9 +566,9 @@ class SyncRepository:
             else:
                 duplicate += 1
         quarantined = self._batch_quarantine_count(conn, ctx, batch.batch_id)
-        if quarantined > QUARANTINE_BREAKER_MAX or (
-            quarantined >= QUARANTINE_BREAKER_MIN
-            and quarantined * QUARANTINE_BREAKER_SHARE_DENOMINATOR > len(rows)
+        if refused > QUARANTINE_BREAKER_MAX or (
+            refused >= QUARANTINE_BREAKER_MIN
+            and refused * QUARANTINE_BREAKER_SHARE_DENOMINATOR > len(rows)
         ):
             # Quarantine is for the odd poison item. A publication that sets aside this many is
             # more likely a provider or adapter fault, and publishing it would move the cursor

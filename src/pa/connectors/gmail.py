@@ -266,6 +266,21 @@ def _invalid(what: str) -> PaError:
     return PaError(ErrorCategory.INVALID_INPUT, f"gmail {what} is invalid")
 
 
+def with_coverage_gap(rejected: tuple[RejectedItem, ...]) -> tuple[RejectedItem, ...]:
+    """The rejected items of a page that ended at the batch cap, plus the coverage-gap row.
+
+    A page holds at most `SYNC_PAGE_MAX_ITEMS` rejected items, and the gap row must always fit:
+    were the page already full of them, the model would refuse the page and the rebuild would be
+    abandoned, which is the loop the cap exists to end. The overflow is dropped from the end. What
+    it names is mail the cap leaves out anyway, and the gap row records exactly that."""
+    gap = RejectedItem(
+        provider_id=GMAIL_COVERAGE_GAP_ID,
+        revision=GMAIL_COVERAGE_GAP_REVISION,
+        reason=QuarantineReason.OVER_SIZE,
+    )
+    return (*rejected[: SYNC_PAGE_MAX_ITEMS - 1], gap)
+
+
 def _rejected(message_id: str, revision: str) -> RejectedItem:
     """A message set aside: identifiers and a reason, never a subject, sender or error text."""
     return RejectedItem(
@@ -461,12 +476,9 @@ class GmailAdapter:
         total = batch.staged_items + len(items)  # rejected items are not staged rows
         capped = capped or over_bytes or (upcoming is not None and total >= self.batch_max_items)
         if capped:
-            gap = RejectedItem(
-                provider_id=GMAIL_COVERAGE_GAP_ID,
-                revision=GMAIL_COVERAGE_GAP_REVISION,
-                reason=QuarantineReason.OVER_SIZE,
+            return ProviderPage(
+                items=items, final_token=anchor, rejected=with_coverage_gap(rejected)
             )
-            return ProviderPage(items=items, final_token=anchor, rejected=(*rejected, gap))
         if upcoming is None:
             return ProviderPage(items=items, final_token=anchor, rejected=rejected)
         return ProviderPage(

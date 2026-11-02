@@ -894,3 +894,27 @@ async def test_without_the_adapters_cut_the_store_would_abandon_the_batch_each_t
         await runner.run_once(CTX, uncut, CONN, T1)
     assert err.value.category is ErrorCategory.BUDGET_EXHAUSTED
     assert batch_states(store) == ["abandoned"] and events(store) == ()
+
+
+@pytest.mark.anyio
+async def test_six_poison_mails_in_a_twenty_event_incremental_batch_publish_the_good_ones(
+    store: Store, runner: SyncRunner
+) -> None:
+    """D3.20b: 6 of 20 is over a quarter. The breaker counted them against the 14 staged events
+    and stopped the batch, hourly, until the poison left the history."""
+    api = FakeGmailApi(unusable_ids={f"bad{n}" for n in range(6)})
+    api.add_message("seed")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    for n in range(14):
+        api.add_message(f"good{n:02d}")
+    for n in range(6):
+        api.add_message(f"bad{n}")
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (14, 6)
+    assert len(events(store)) == 15
+    assert len(store.sync.list_quarantine(CTX, CONN)) == 6
+    state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
+    assert state is not None and state.consecutive_failures == 0

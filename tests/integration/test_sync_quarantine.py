@@ -694,6 +694,44 @@ def test_a_few_poison_items_among_many_good_ones_still_publish(store: Store) -> 
     assert (receipt.events_new, receipt.quarantined_count) == (94, 6)
 
 
+def test_adapter_rejects_never_trip_the_breaker_however_large_their_share(store: Store) -> None:
+    """D3.20b: six items the adapter could not use among fourteen good ones is over a quarter of
+    the staged events, and used to stop the publication of the fourteen for good."""
+    rejected = tuple(
+        RejectedItem(provider_id=f"msg_r{n}", revision="1", reason=QuarantineReason.INVALID_ITEM)
+        for n in range(6)
+    )
+    batch = complete(
+        store,
+        *[(f"msg_g{n:02d}", f"g{n}") for n in range(14)],
+        final="tok-1",
+        at=T0,
+        rejected=rejected,
+    )
+
+    receipt = store.sync.publish_batch(ctx_for(), batch.batch_id, T0)
+
+    assert (receipt.events_new, receipt.quarantined_count) == (14, 6)
+    assert len(quarantine(store)) == 6  # still visible as open rows
+
+
+def test_adapter_rejects_do_not_hide_a_store_refusal_from_the_breaker(store: Store) -> None:
+    """The breaker still counts what the store itself refuses, whatever the adapter set aside."""
+    seed_many(store, 5)
+    rejected = tuple(
+        RejectedItem(provider_id=f"msg_r{n}", revision="1", reason=QuarantineReason.INVALID_ITEM)
+        for n in range(3)
+    )
+    specs = [(f"msg_p{n:02d}", f"p{n} changed") for n in range(5)]
+    specs += [(f"msg_g{n:02d}", f"g{n}") for n in range(14)]
+    batch = complete(store, *specs, final="tok-2", at=T1, rejected=rejected)
+
+    with pytest.raises(PaError) as err:
+        store.sync.publish_batch(ctx_for(), batch.batch_id, T1)
+
+    assert "too many refused items" in str(err.value)
+
+
 def test_a_quarter_of_the_batch_refused_stops_the_publication(store: Store) -> None:
     seed_many(store, 5)
     batch = mixed_batch(store, poison=5, total=19)  # 5 of 19 is over a quarter

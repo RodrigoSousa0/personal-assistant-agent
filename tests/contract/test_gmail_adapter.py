@@ -33,6 +33,7 @@ from pa.connectors.gmail import (
     instant_from_ms,
     message_text,
     sender_address,
+    with_coverage_gap,
 )
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.clock import VirtualClock
@@ -40,12 +41,14 @@ from pa.core.ids import BatchId, ConnectionId, OwnerId, new_id
 from pa.core.models import (
     SYNC_BATCH_MAX_BYTES,
     SYNC_BATCH_MAX_ITEMS,
+    SYNC_PAGE_MAX_ITEMS,
     AnchorProvenance,
     BatchState,
     CursorExpired,
     EventKind,
     ProviderPage,
     QuarantineReason,
+    RejectedItem,
     RevisionAuthority,
     SyncBatch,
     SyncMode,
@@ -1465,6 +1468,19 @@ async def test_an_incremental_page_is_not_cut_by_the_rebuild_cap() -> None:
     page = await capped_adapter(api, items=2).fetch_page(batch_at(0), "1000", None)
     assert isinstance(page, ProviderPage)
     assert len(page.items) == 4 and page.rejected == ()
+
+
+def test_the_gap_row_always_fits_a_page_that_is_already_full_of_rejected_items() -> None:
+    """D3.20b: 100 rejected items plus the gap row would be 101, which `ProviderPage` refuses;
+    the rebuild would then be abandoned, the loop the cap exists to end."""
+    full = tuple(
+        RejectedItem(provider_id=f"m{n}", revision="1", reason=QuarantineReason.INVALID_ITEM)
+        for n in range(SYNC_PAGE_MAX_ITEMS)
+    )
+    merged = with_coverage_gap(full)
+    assert len(merged) == SYNC_PAGE_MAX_ITEMS and merged[-1].provider_id == GMAIL_COVERAGE_GAP_ID
+    ProviderPage(items=(), final_token="1", rejected=merged)  # validates
+    assert with_coverage_gap(())[0].provider_id == GMAIL_COVERAGE_GAP_ID
 
 
 def test_the_default_caps_are_the_stores_caps() -> None:
