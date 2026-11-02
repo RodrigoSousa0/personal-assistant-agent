@@ -183,6 +183,8 @@ _LOG = logging.getLogger(__name__)
 # its messages are commands, so they must never be staged as source events.
 NON_SYNC_PROVIDERS = frozenset({"telegram"})
 _GOOGLE_PROVIDERS = frozenset({"gmail", CALENDAR_PROVIDER})
+# Providers whose adapters raise fixed sentences only (never source text): a failure may show one.
+_FIXED_TEXT_PROVIDERS = _GOOGLE_PROVIDERS | {"whatsapp"}
 
 
 def is_non_sync_provider(provider: str) -> bool:
@@ -674,13 +676,12 @@ def _detail(exc: BaseException, *, message: bool = False) -> str:
     """What a failure shows: a category or a class name. The fixed message of a Telegram client
     failure is added (it names the request and the exception class, which makes a DNS, proxy or
     firewall problem visible), and so is `message=True` for a caller that knows its errors carry
-    fixed text (the Google sync path) or whose error says the sentence is the code's own
-    (`owner_visible`, the WhatsApp logged-out line); either way only if it passes
-    `_safe_message`. Any other message may carry source or provider content and is never shown."""
+    fixed text (the Google and WhatsApp sync paths); either way only if it passes `_safe_message`.
+    Any other message may carry source or provider content and is never shown."""
     if isinstance(exc, TelegramApiError) and exc.conflict:
         return "409 conflict: a webhook or another poller is using this bot"
     if isinstance(exc, PaError):
-        if message or exc.owner_visible or isinstance(exc, TelegramApiError):
+        if message or isinstance(exc, TelegramApiError):
             shown = _safe_message(exc.failure.message)
             if shown is not None:
                 return f"{exc.category.value}: {shown}"
@@ -1352,7 +1353,7 @@ class Supervisor:
                     retry,
                     exc.category,
                     name,
-                    detail=_detail(exc, message=provider in _GOOGLE_PROVIDERS),
+                    detail=_detail(exc, message=provider in _FIXED_TEXT_PROVIDERS),
                 )
                 return 0.0
             except Exception as exc:  # the runner types adapter failures; this is a store fault

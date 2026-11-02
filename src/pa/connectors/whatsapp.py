@@ -398,7 +398,6 @@ class WhatsAppAdapter:
             raise PaError(
                 ErrorCategory.SOURCE_UNAVAILABLE,
                 "WhatsApp was logged out; run john whatsapp pair, then start john run again",
-                owner_visible=True,
             ) from None
         except BridgeDisconnected:
             raise _unavailable("is disconnected") from None  # the cause can carry chat text

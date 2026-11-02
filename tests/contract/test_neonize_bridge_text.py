@@ -230,7 +230,7 @@ async def test_a_logged_out_session_raises_the_same_typed_error_every_time_and_i
         await adapter_over(bridge, exclusions).fetch_page(batch(), None, None)
 
     assert caught.value.category is ErrorCategory.SOURCE_UNAVAILABLE
-    assert "john whatsapp pair" in str(caught.value) and caught.value.owner_visible
+    assert "john whatsapp pair" in str(caught.value)
     assert bridge.session_ended.is_set()
     bridge.close()
 
