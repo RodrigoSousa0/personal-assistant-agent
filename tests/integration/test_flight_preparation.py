@@ -902,3 +902,45 @@ async def test_when_every_offer_clashes_the_notice_says_so_and_lists_none(tmp_pa
     (notice,) = flight.notices()
     assert "3 option(s) were read but none fits your calendar or limits." in notice
     assert "Options (" not in notice and "option(s) found" not in notice
+
+
+# --- D6.8: a read that found nothing is a stopped read, not a completed one --------------------
+
+
+async def test_a_site_that_shows_no_option_is_a_stopped_read_none_found(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    flight.replay.count = 0
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert (
+        "No flight options from flights-a.fixture.invalid: "
+        "The site showed no matching options for this route and day." in notice
+    )
+    assert "preparation is blocked" in notice and "Options (" not in notice
+    (row,) = query(flight.rig.db, "SELECT output_json FROM specialist_runs")
+    assert json.loads(row[0])["result"]["offers"] == []
+    read = query(
+        flight.rig.db,
+        "SELECT b.body FROM source_events e JOIN source_bodies b ON b.content_hash = e.content_hash"
+        " WHERE e.provider_id LIKE 'pa_research:read:%'",
+    )[0][0]
+    assert json.loads(read)["stop"] == "source_unavailable"  # typed, not "completed" with nothing
+    assert flight.replay.runs == 1  # and it is not retried: the answer was "none"
+
+
+async def test_offers_for_another_day_are_none_found_too(tmp_path: Path) -> None:
+    """What the site returned is held to the search: offers that are not for the asked route and
+    day are dropped, and an empty remainder is the same stopped read."""
+    flight = await flight_world(tmp_path)
+    original = flight.replay.offers
+
+    def wrong_day(search: FlightSearch) -> tuple[FlightOption, ...]:
+        return original(search.model_copy(update={"outbound_date": date(2026, 12, 25)}))
+
+    flight.replay.offers = wrong_day  # type: ignore[method-assign]  # reason: a stand-in for a site
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    assert "The site showed no matching options" in flight.notices()[0]

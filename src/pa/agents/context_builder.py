@@ -144,6 +144,9 @@ class ContextBuilder:
         profile: FrozenProfile | None = None,
     ) -> tuple[BuiltContext, RetrievalProvenance]:
         provenance = RetrievalProvenance(profile=self._retrieval_profile)
+        # Evidence the request named by ID (the specialist's own staged search and read) is cut
+        # last: it is what the preparation is about, and the fit drops the newest first.
+        pinned = frozenset(request.history_exact_ids)
         if request.cutoff > ensure_utc(self._clock.now()):
             raise PaError(ErrorCategory.INVALID_INPUT, "knowledge cutoff is in the future")
         admitted_profile = self._profile(ctx, request, profile)
@@ -180,7 +183,7 @@ class ContextBuilder:
             operational=request.operational,
         )
         # Mandatory content cannot disappear to make room for optional memory.
-        self._fit(selection)
+        self._fit(selection, keep=pinned)
         if request.condition.allows_history:
             if request.history_query.strip() or request.history_exact_ids:
                 history_query = RetrievalQuery(
@@ -243,7 +246,7 @@ class ContextBuilder:
             ),
             truncated=selection.truncated,
         )
-        selection = self._fit(selection)
+        selection = self._fit(selection, keep=pinned)
         if self._retriever.epoch(ctx) != epoch:
             raise PaError(ErrorCategory.STALE_REVISION, "context changed during selection")
         built = BuiltContext(
@@ -556,7 +559,9 @@ class ContextBuilder:
         )
 
     @staticmethod
-    def _fit(selection: ContextSelection) -> ContextSelection:
+    def _fit(
+        selection: ContextSelection, keep: frozenset[EventId] = frozenset()
+    ) -> ContextSelection:
         while len(canonical_json(selection)) > TRIAGE_BUDGET.input_limit:
             history_ids = {e.evidence.source_event_id for e in selection.history}
             unused = tuple(e for e in selection.candidate_ids if e not in history_ids)
@@ -569,6 +574,24 @@ class ContextBuilder:
                         "truncated": True,
                     }
                 )
+            elif any(e.evidence.source_event_id not in keep for e in selection.history):
+                index = max(
+                    i
+                    for i, e in enumerate(selection.history)
+                    if e.evidence.source_event_id not in keep
+                )
+                removed = selection.history[index].evidence.source_event_id
+                selection = selection.model_copy(
+                    update={
+                        "history": (*selection.history[:index], *selection.history[index + 1 :]),
+                        "candidate_ids": tuple(e for e in selection.candidate_ids if e != removed),
+                        "truncated": True,
+                    }
+                )
+            elif selection.facts:
+                selection = selection.model_copy(
+                    update={"facts": selection.facts[:-1], "truncated": True}
+                )
             elif selection.history:
                 removed = selection.history[-1].evidence.source_event_id
                 selection = selection.model_copy(
@@ -577,10 +600,6 @@ class ContextBuilder:
                         "candidate_ids": tuple(e for e in selection.candidate_ids if e != removed),
                         "truncated": True,
                     }
-                )
-            elif selection.facts:
-                selection = selection.model_copy(
-                    update={"facts": selection.facts[:-1], "truncated": True}
                 )
             else:
                 raise PaError(

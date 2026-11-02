@@ -18,7 +18,7 @@ from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.models import Model
 from pydantic_core import to_jsonable_python
 
-from pa.agents.context_builder import ContextBuilder, RetrievalProvenance
+from pa.agents.context_builder import OWNER_SCOPE_PREDICATES, ContextBuilder, RetrievalProvenance
 from pa.agents.handoff import ProfileSource
 from pa.agents.llm import is_guarded_model
 from pa.agents.request_guard import FRAMING_RESERVE, INPUT_LIMIT
@@ -33,6 +33,7 @@ from pa.core.models import (
     ContextCondition,
     ContextSelection,
     EvidenceRef,
+    FactAuthority,
     FactQueryStatus,
     FactReceipt,
     FlightOption,
@@ -322,6 +323,7 @@ class NextStepService:
         # The owner's profile and notes (D6.8): the handoff pinned their hash, this reads the
         # text again and the builder refuses a text that no longer matches the pin.
         self._profile_source = profile_source
+        self._owner_connections = tuple(owner_connections)
         self.procedures = procedures
         self.retrieval_profile = retrieval_profile
         # Raises `invalid_input` for a hybrid profile without a dense lane, at construction.
@@ -711,10 +713,26 @@ class NextStepService:
             raise PaError(
                 ErrorCategory.BUDGET_EXHAUSTED, "specialist provenance exceeds draft bound"
             )
+        # The owner's own travel preferences are supported by their words on the control chat,
+        # not on the trigger's connection (D6.8): those refs, and only those, are checked against
+        # the owner's connections as well.
+        owner_refs = [
+            ref
+            for f in selection.facts
+            if f.predicate in OWNER_SCOPE_PREDICATES
+            for a in f.assertions
+            if a.authority is FactAuthority.OWNER
+            for ref in a.evidence
+        ]
+        widened = tuple(dict.fromkeys((*h.context.connection_ids, *self._owner_connections)))[:8]
         with self.store.db.reader() as conn:
             for ref in unique:
                 validate_evidence(
-                    conn, ctx, ref, connection_ids=h.context.connection_ids, observed_ok=True
+                    conn,
+                    ctx,
+                    ref,
+                    connection_ids=widened if ref in owner_refs else h.context.connection_ids,
+                    observed_ok=True,
                 )
                 if ref.observed_at > h.context.cutoff:
                     raise PaError(ErrorCategory.INVALID_INPUT, "specialist source exceeds cutoff")

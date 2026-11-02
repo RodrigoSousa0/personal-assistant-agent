@@ -22,10 +22,13 @@ from pathlib import Path
 
 import pytest
 
+from pa.channel.telegram import telegram_connection_id
 from pa.connectors.fake_gmail import FakeGmailApi
 from pa.connectors.fake_whatsapp import FakeChatBridge
-from pa.core.models import ObligationState
+from pa.core.models import ObligationState, RuntimeMode, TrustedChannel, issue_trusted_context
 from pa.db.store import open_store
+from pa.memory.travel_preferences import TravelPreferences
+from tests.integration.telegram_support import BOT_ID, USER_ID
 from tests.integration.test_calendar_specialist import put_calendar
 from tests.integration.test_end_to_end import (
     CHAT_SELECTED,
@@ -70,8 +73,12 @@ def flagship_world(
     commitment: str = "tentative",
     contact_text: str = INVITATION,
     busy: tuple[str, str] | None = None,
+    home: str | None = "BRU",
+    preferences: bool = False,
 ) -> Flagship:
-    settings, vt, secrets, _, _ = prepare(tmp_path, monkeypatch, home_airport="BRU")
+    settings, vt, secrets, _, _ = prepare(
+        tmp_path, monkeypatch, **({} if home is None else {"home_airport": home})
+    )
     bridge = FakeChatBridge()
     bridge.add_message(CHAT_SELECTED, "wa1", contact_text)
     if owner_replies:
@@ -81,7 +88,7 @@ def flagship_world(
     model = Model()
     # Fixture mode builds exactly this (the synthetic site, the bundled workflow approved when the
     # process starts); only the browser replay is a stand-in, because no Edge runs in a test.
-    setup = dataclasses.replace(research_setup(replay, home="BRU"), seed_bundled=True)
+    setup = dataclasses.replace(research_setup(replay, home=home), seed_bundled=True)
     world = start_world(
         settings,
         vt,
@@ -96,6 +103,20 @@ def flagship_world(
     if busy is not None:
         with open_store(world.db) as store:
             put_calendar(store, OWNER, "conn_cal", "ev1", *busy)
+    if preferences:
+        # Typed in the control chat (the paired Telegram connection), as `john onboard travel` and
+        # the chat agent's memory tool will: the trigger of the trip is the WhatsApp chat.
+        owner = issue_trusted_context(OWNER, TrustedChannel.CLI, RuntimeMode.FIXTURE)
+        with open_store(world.db) as store:
+            writer = TravelPreferences(
+                store,
+                vt.clock,
+                control_connection_id=telegram_connection_id(BOT_ID),
+                control_chat_id=str(USER_ID),
+            )
+            writer.set_departure_airport(owner, "BRU")
+            writer.set_max_stops(owner, 0)
+            writer.set_max_price(owner, 12050, "EUR")
     return world, replay, model
 
 
@@ -128,6 +149,18 @@ def free_day_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Flagship:
 def clash_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Flagship:
     clash = ("2026-12-20T09:15:00+00:00", "2026-12-20T09:45:00+00:00")  # the 2nd and 3rd flight
     return flagship_world(tmp_path, monkeypatch, busy=clash)
+
+
+@pytest.fixture
+def preferences_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Flagship:
+    """No `PA_HOME_AIRPORT`: the departure airport, the price and the stops limit are the
+    owner's stated preferences, written on the control chat."""
+    return flagship_world(tmp_path, monkeypatch, home=None, preferences=True)
+
+
+@pytest.fixture
+def no_airport_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Flagship:
+    return flagship_world(tmp_path, monkeypatch, home=None)
 
 
 @pytest.fixture
@@ -223,6 +256,43 @@ async def test_a_clashing_event_on_the_travel_day_removes_the_options_that_clash
         await world.vt.run_for(timedelta(minutes=40))
     (notice,) = notices(world)
     assert "1 option(s) found" in notice and "2. " not in notice
+    await world.close()
+
+
+async def test_the_owners_stated_preferences_from_the_control_chat_reach_the_whatsapp_trip(
+    preferences_world: Flagship,
+) -> None:
+    """The trigger is a WhatsApp chat and the preferences were typed in Telegram: the search
+    starts from the stated airport with no `PA_HOME_AIRPORT`, carries the limits, and the
+    specialist sees the preference facts as supported owner facts."""
+    world, replay, model = preferences_world
+    async with running(world.supervisor):
+        await world.vt.run_for(timedelta(minutes=40))
+    assert replay.runs == 1
+    (search,) = world.query(
+        "SELECT b.body FROM source_events e JOIN source_bodies b ON b.content_hash = e.content_hash"
+        " WHERE e.provider_id LIKE 'pa_research:search:%'"
+    )
+    found = json.loads(str(search[0]))
+    assert (found["departure_airport"], found["max_minor"], found["max_stops"]) == ("BRU", 12050, 0)
+    (notice,) = notices(world)
+    assert "1 option(s) found" in notice and "120.00 EUR" in notice  # only the first is in budget
+    seen = model.prompts[-1]
+    # The first preference slot is in the specialist's payload as a supported owner fact (the 3 KB
+    # read trims the later slots, as it trims any facts; the limits are already in the search).
+    assert "preference.travel.departure_airport" in seen and "'status': 'supported'" in seen
+    await world.close()
+
+
+async def test_without_a_departure_airport_anywhere_the_notice_says_so(
+    no_airport_world: Flagship,
+) -> None:
+    world, replay, _ = no_airport_world
+    async with running(world.supervisor):
+        await world.vt.run_for(timedelta(minutes=40))
+    assert replay.runs == 0
+    (notice,) = notices(world)
+    assert "No flight search was made: no departure airport is set." in notice
     await world.close()
 
 
