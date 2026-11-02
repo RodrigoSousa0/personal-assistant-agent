@@ -161,3 +161,19 @@ def test_the_terminal_swaps_the_marker_emoji_for_ascii_and_touches_nothing_else(
     assert ascii_line(not_done("rate_limited")).startswith("x Not done")
     assert ascii_line(UNKNOWN_LINE).startswith("! Unknown")
     assert ascii_line("Dentist at 15:00") == "Dentist at 15:00"
+
+
+@pytest.mark.parametrize(
+    "bad", [chr(c) for c in (10, 13, 0x2028, 0x2029, 0x85, 0x202E, 0x200B, 0x2066, 0xFEFF)]
+)
+def test_a_record_title_is_one_clean_line_inside_the_bar(bad: str) -> None:
+    from pa.channel.result_lines import object_line, task_added_line
+    from pa.core.models import TimeWindow
+
+    for line in (
+        object_line("saved", f"Plan{bad}B", "en"),
+        task_added_line(f"Plan{bad}B", TimeWindow(uncertain=True), "en"),
+    ):
+        assert len(str(line).splitlines()) == 1
+        assert bad not in str(line)
+        assert "Plan B" in str(line)
