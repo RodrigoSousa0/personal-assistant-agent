@@ -360,6 +360,10 @@ class SourceInfo:
     # How often the supervisor reads this source (seconds); None when unknown. A source that has
     # not published for several of these while `john run` is up is stale.
     interval_s: int | None = None
+    # Not poison items (D3.20b): a rebuild that stopped at the batch cap, and deletes (a cancelled
+    # event, a revoked message) that could not be applied.
+    coverage_gaps: int = 0
+    unapplied_deletes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -637,6 +641,18 @@ def _source_row(
             area=area,
             code="sync_failing",
         )
+    if source.unapplied_deletes:
+        # Before the unreadable items: a delete that was not applied means something the source
+        # removed may still be in use.
+        return VRow(
+            Marker.ATTENTION,
+            name,
+            f"{plural(source.unapplied_deletes, 'delete')} could not be applied",
+            ("`john logs`",),
+            verbose,
+            area=area,
+            code="delete_not_applied",
+        )
     if source.quarantined and source.oldest_gap_at is not None:
         return VRow(
             Marker.ATTENTION,
@@ -677,10 +693,11 @@ def _source_row(
             area=area,
             code="waiting",
         )
+    capped = "; older mail not ingested (rebuild cap reached)" if source.coverage_gaps else ""
     return VRow(
         Marker.DONE,
         name,
-        f"last read {fmt_ago(source.last_published_at, now)}",
+        f"last read {fmt_ago(source.last_published_at, now)}{capped}",
         verbose=verbose,
         area=area,
         code="ok",
@@ -1184,6 +1201,8 @@ def gather_status_inputs(
                 last_published_at=c.last_published_at,
                 quarantined=c.quarantined,
                 oldest_gap_at=c.oldest_gap_at,
+                coverage_gaps=c.coverage_gaps,
+                unapplied_deletes=c.unapplied_deletes,
                 sync_failures=c.sync_failures,
                 last_failure=None if c.last_failure is None else c.last_failure.value,
                 generation=c.generation,

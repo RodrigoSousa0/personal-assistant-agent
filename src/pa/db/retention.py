@@ -81,6 +81,15 @@ def erase_event_body(store: Store, ctx: TrustedContext, event_id: EventId) -> bo
                 RetentionState.ERASED.value,
             ),
         )
+        # Rows an adapter set aside for this object (a poison edit, a revoke it could not read)
+        # name it by provider ID and carry no hash or real revision, so the trigger that removes
+        # the rows of the erased revision cannot match them. They would keep recording that the
+        # erased message existed (D3.20b).
+        conn.execute(
+            "DELETE FROM sync_quarantine WHERE owner_id = ? AND connection_id = ?"
+            " AND provider_id = ? AND content_hash IS NULL",
+            (ctx.owner_id, row["connection_id"], row["provider_id"]),
+        )
         # What a site showed for a request built from the owner's words is a cache that costs
         # one browser run to rebuild: an erase empties it (D5.6f). The workflow index holds
         # code-owned text no message produced, so it stays. Vectors cascade, the FTS copy goes

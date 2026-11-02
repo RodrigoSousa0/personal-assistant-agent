@@ -918,7 +918,9 @@ class Sim:
             ):
                 continue  # held by a forgotten connection of this account: refused
             if entry.kind == "rejected":
-                if q is None:
+                # D3.20b: a reject names its object by provider ID, so once the owner erased the
+                # object its reject rows are removed with it and a later reject leaves none.
+                if q is None and entry.obj not in erased_objects:
                     raise self.fail("I1", f"rejected item {entry.ident} left no quarantine row")
                 continue
             if stored is not None and stored["content_hash"] == content_hash(entry.text):
@@ -1147,11 +1149,16 @@ class Sim:
                 "SELECT staged_items FROM sync_batches WHERE batch_id = ?",
                 (outcome.receipt.batch_id,),
             ).fetchone()
-            q = outcome.receipt.quarantined_count
+            # D3.20b: the breaker counts what the store refused, not what the adapter rejected
+            # while staging, so the rows of rejected log entries are left out of the count.
+            rejected_idents = {e.ident for e in self.provider.log if e.kind == "rejected"}
+            q = sum(
+                1
+                for ident, row in self._quarantine(c).items()
+                if row["batch_id"] == outcome.receipt.batch_id and ident not in rejected_idents
+            )
             if q > BREAKER_MAX or (q >= BREAKER_MIN and 4 * q > batch["staged_items"]):
-                raise self.fail(
-                    "I8", f"published {q} quarantined of {batch['staged_items']} staged"
-                )
+                raise self.fail("I8", f"published {q} refused of {batch['staged_items']} staged")
         if state_now != "forgotten":
             aged = c.execute(
                 "SELECT COUNT(*) FROM sync_batches WHERE state IN ('staging', 'complete')"

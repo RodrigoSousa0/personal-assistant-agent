@@ -6,7 +6,7 @@ database); `tests/integration/test_calendar_sync.py` runs the same adapter throu
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -19,7 +19,7 @@ from pa.connectors.calendar import (
     CalendarEventsPage,
     CalendarTime,
 )
-from pa.connectors.fake_calendar import FakeCalendarApi, all_day, timed
+from pa.connectors.fake_calendar import FakeCalendarApi, ListCall, all_day, timed
 from pa.core.canonical import content_hash, payload_hash
 from pa.core.ids import BatchId, ConnectionId, OwnerId
 from pa.core.models import (
@@ -36,6 +36,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 
 CAL = "cal_main"
 T0 = datetime(2026, 10, 26, 8, tzinfo=UTC)
@@ -183,12 +184,17 @@ async def test_a_tentative_event_keeps_its_status() -> None:
 
 
 @pytest.mark.anyio
-async def test_an_unknown_status_is_invalid_input() -> None:
-    api = FakeCalendarApi()
+async def test_an_unknown_status_is_rejected_and_the_events_around_it_are_staged() -> None:
+    """D3.20b B4: it used to raise, so one such event stopped the whole calendar."""
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("e0"))
     api.put(event("e1", status="weird"))
-    with pytest.raises(PaError) as err:
-        await adapter_for(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    api.put(event("e2"))
+    page = await fetch(api)
+    assert [s.event.provider_id for s in page.items] == ["e0", "e2"]
+    (rejected,) = page.rejected
+    assert (rejected.provider_id, rejected.reason.value) == ("e1", "invalid_item")
+    assert rejected.revision == api.get("e1").etag
 
 
 # --- recurring series and occurrence identity -------------------------------------------------
@@ -271,12 +277,13 @@ async def test_an_all_day_exception_is_keyed_by_its_original_date_as_written() -
 
 
 @pytest.mark.anyio
-async def test_an_exception_without_its_original_start_has_no_identity_and_is_invalid() -> None:
-    api = FakeCalendarApi()
+async def test_an_exception_without_its_original_start_has_no_identity_and_is_rejected() -> None:
+    api = FakeCalendarApi(page_size=10)
     api.put(event("x_1", recurring_event_id="x"))
-    with pytest.raises(PaError) as err:
-        await adapter_for(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
+    api.put(event("fine"))
+    page = await fetch(api)
+    assert [s.event.provider_id for s in page.items] == ["fine"]
+    assert [r.provider_id for r in page.rejected] == ["x_1"]
 
 
 def test_a_calendar_time_is_a_date_time_or_a_date_never_both_and_never_a_zoned_date() -> None:
@@ -390,6 +397,37 @@ async def test_an_expired_sync_token_is_cursor_expired_410() -> None:
     assert rebuilt.final_token is not None and rebuilt.final_token != token
 
 
+def reject_sync_tokens_as_bad_request(call: ListCall) -> None:
+    if call.sync_token is not None:
+        raise CalendarBadRequest("sync token no longer accepted")
+
+
+@pytest.mark.anyio
+async def test_a_400_on_a_sync_token_is_cursor_expired_400() -> None:
+    """D3.20b N4: Google also answers a sync token it will not use with 400. That used to escape
+    as a failure and pin the staged page until the 24-hour age-out."""
+    api = FakeCalendarApi(on_list=reject_sync_tokens_as_bad_request)
+    api.put(event("e1"))
+    result = await adapter_for(api).fetch_page(
+        make_batch(mode=SyncMode.INCREMENTAL), "sync-1-0", None
+    )
+    assert result == CursorExpired(provider_status=400)
+
+
+@pytest.mark.anyio
+async def test_a_400_without_a_sync_token_is_still_a_failure() -> None:
+    """A rebuild's own request being refused is not an expired position; rebuilding again would
+    only repeat it."""
+
+    def refuse(call: ListCall) -> None:
+        raise CalendarBadRequest("refused")
+
+    api = FakeCalendarApi(on_list=refuse)
+    api.put(event("e1"))
+    with pytest.raises(CalendarBadRequest):
+        await adapter_for(api).fetch_page(make_batch(), None, None)
+
+
 # --- acceptance 8: parameter drift -------------------------------------------------------
 
 
@@ -414,6 +452,64 @@ async def test_every_page_request_repeats_the_parameters_of_the_first() -> None:
     assert len(shapes) == 1  # one parameter set, so no page token ever met other parameters
     assert next(iter(shapes)) == (CAL, None, True, True, 100)  # the provider expands series
     assert [c.page_token is None for c in api.calls] == [True, False, False, False]
+
+
+# --- D3.20b S2: a rebuild lists a bounded window, not the whole history --------------------------
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_lists_from_90_days_before_the_batch_began_on_every_page() -> None:
+    """Without `timeMin`, `singleEvents=true` expands every recurring series across the whole
+    history, a large rebuild outgrows the batch cap and every retry fetches it all again. The
+    bound comes from the batch (not from a clock read per page), so each page repeats it and the
+    provider never sees a page token with other parameters."""
+    ticks = iter(T0 + timedelta(days=n) for n in range(10))
+    api = FakeCalendarApi(page_size=1)
+    api.put_all(event(f"e{i}") for i in range(3))
+    adapter = CalendarAdapter(api, CAL, principal="principal_cal", now=lambda: next(ticks))
+    page: str | None = None
+    while True:
+        result = await adapter.fetch_page(make_batch(), None, page)
+        assert isinstance(result, ProviderPage)
+        if result.final_token is not None:
+            break
+        page = result.next_page
+
+    assert len(api.calls) == 3
+    assert {c.time_min for c in api.calls} == {T0 - timedelta(days=90)}
+
+
+@pytest.mark.anyio
+async def test_an_incremental_listing_sends_no_time_bound() -> None:
+    """The provider refuses `timeMin` together with a sync token."""
+    api = FakeCalendarApi()
+    api.put(event("e1"))
+    token = (await fetch(api)).final_token
+    await adapter_for(api).fetch_page(make_batch(mode=SyncMode.INCREMENTAL), token, None)
+    assert api.calls[0].time_min is not None and api.calls[-1].time_min is None
+
+
+@pytest.mark.anyio
+async def test_the_fake_lists_only_events_that_end_after_the_bound() -> None:
+    api = FakeCalendarApi(page_size=10)
+    api.put(
+        event(
+            "old", start=timed("2026-06-01T10:00:00+00:00"), end=timed("2026-06-01T11:00:00+00:00")
+        )
+    )
+    api.put(event("recent"))
+    api.put(event("allday_old", start=all_day("2026-06-02"), end=all_day("2026-06-03")))
+    page = await fetch(api)
+    assert [s.event.provider_id for s in page.items] == ["recent"]  # T0 is 26 Oct 2026
+
+
+@pytest.mark.anyio
+async def test_the_fake_refuses_a_time_bound_with_a_sync_token_like_the_provider() -> None:
+    api = FakeCalendarApi()
+    with pytest.raises(CalendarBadRequest):
+        await api.list_events(
+            CAL, sync_token="sync-0-0", page_token=None, time_min=T0 - timedelta(days=1)
+        )
 
 
 @pytest.mark.anyio
@@ -614,13 +710,24 @@ def test_calendar_times_accept_strict_forms(payload: dict[str, str]) -> None:
 
 
 @pytest.mark.anyio
-async def test_an_unknown_status_message_does_not_echo_the_provider_value() -> None:
+async def test_a_cancelled_event_that_cannot_be_read_is_a_delete_that_was_not_applied() -> None:
+    """D3.20b: the status must be able to say so, apart from unreadable content."""
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("x_1", recurring_event_id="x", status="cancelled"))  # no original start
+    api.put(event("y_1", recurring_event_id="y"))  # a live one of the same kind
+    page = await fetch(api)
+    by_id = {r.provider_id: r.revision for r in page.rejected}
+    assert by_id["x_1"] == f"{DELETE_REJECT_PREFIX}{api.get('x_1').etag}"
+    assert by_id["y_1"] == api.get("y_1").etag
+
+
+@pytest.mark.anyio
+async def test_a_rejected_unknown_status_does_not_echo_the_provider_value() -> None:
     api = FakeCalendarApi()
     api.put(event("e1", status="SECRET-STATUS-TEXT"))
-    with pytest.raises(PaError) as err:
-        await adapter_for(api).fetch_page(make_batch(), None, None)
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert "SECRET" not in str(err.value)
+    page = await fetch(api)
+    assert len(page.rejected) == 1
+    assert "SECRET" not in repr(page)
 
 
 @pytest.mark.parametrize(
@@ -717,7 +824,8 @@ async def test_an_invite_dated_outside_the_supported_years_is_set_aside_not_stag
             end=timed("9999-12-31T23:30:00-05:00"),
         )
     )
-    api.put(event("old", start=all_day("0001-01-01"), end=all_day("0001-01-02")))
+    # Starts in year 1 but ends in the window, so the bounded listing still returns it.
+    api.put(event("old", start=all_day("0001-01-01"), end=all_day("2026-12-02")))
     api.put(
         event(
             "moved",

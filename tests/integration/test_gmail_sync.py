@@ -31,6 +31,7 @@ from pa.core.models import (
     EventKind,
     JobKind,
     JobState,
+    QuarantineReason,
     RuntimeMode,
     SyncMode,
     TrustedChannel,
@@ -544,20 +545,42 @@ async def test_a_lone_surrogate_in_a_body_is_stored_cleaned_and_does_not_wedge_t
 
 
 @pytest.mark.anyio
-async def test_a_message_with_unusable_provider_data_ends_the_batch_as_invalid_input(
+async def test_one_poison_message_is_quarantined_and_the_good_ones_around_it_publish(
     store: Store, runner: SyncRunner
 ) -> None:
-    api = FakeGmailApi()
+    """D3.20b B4. The poison message used to end the batch as invalid input; the next run then
+    restarted at page 1 and failed on the same message until it left the window."""
+    api = FakeGmailApi(ignore_query=True)
     api.add_message("m1")
     api.add_message("m2", subject="SECRET-SUBJECT")
+    api.add_message("m3")
     api._messages["m2"] = replace(api._messages["m2"], internal_date_ms=10**18)
-    with pytest.raises(PaError) as err:
-        await runner.run_once(CTX, adapter_for(api), CONN, T1)
+    receipt = await runner.run_once(CTX, adapter_for(api), CONN, T1)
 
-    assert err.value.category is ErrorCategory.INVALID_INPUT
-    assert "SECRET" not in str(err.value)
-    assert events(store) == () and batch_states(store) == ["abandoned"]
-    assert staged_count(store) == 0
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (2, 1)
+    assert sorted(e.provider_id for e in events(store)) == ["m1", "m3"]
+    assert batch_states(store) == ["published"] and staged_count(store) == 0
+    (row,) = store.sync.list_quarantine(CTX, CONN)
+    assert (row.provider_id, row.reason) == ("m2", QuarantineReason.INVALID_ITEM)
+    assert "SECRET" not in row.model_dump_json()
+    state = store.sync.get_sync_state(CTX, CONN, adapter_for(api).query_fingerprint())
+    assert state is not None and state.quarantined_count == 1 and state.consecutive_failures == 0
+
+
+@pytest.mark.anyio
+async def test_a_message_over_the_client_bounds_is_quarantined_and_the_source_keeps_syncing(
+    store: Store, runner: SyncRunner
+) -> None:
+    api = FakeGmailApi(unusable_ids={"huge"})
+    api.add_message("m1")
+    api.add_message("huge")
+    first = await runner.run_once(CTX, adapter_for(api), CONN, T1)
+    api.add_message("m2")
+    second = await runner.run_once(CTX, adapter_for(api), CONN, T2)
+
+    assert first is not None and first.quarantined_count == 1
+    assert second is not None and second.events_new == 1  # the source moved on past the poison
+    assert sorted(e.provider_id for e in events(store)) == ["m1", "m2"]
 
 
 @pytest.mark.anyio
@@ -810,3 +833,88 @@ async def test_a_message_the_owner_erased_is_not_stored_again_when_its_label_is_
     )
     assert index.search(CTX, query).hits == ()
     assert staged_count(store) == 0
+
+
+# --- D3.20b S2: a rebuild over the batch cap finishes and does not loop ---------------------------
+
+
+def capped_adapter_for(api: FakeGmailApi, items: int) -> GmailAdapter:
+    return GmailAdapter(
+        api,
+        owner_id=OWNER,
+        connection_id=CONN,
+        mailbox=MAILBOX,
+        clock=VirtualClock(T0),
+        batch_max_items=items,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_over_the_cap_publishes_what_fits_and_does_not_fetch_it_all_again(
+    store: Store, runner: SyncRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pa.db.sync.SYNC_BATCH_MAX_ITEMS", 250)
+    api = mailbox_of(400)
+    adapter = capped_adapter_for(api, 250)
+
+    first = await runner.run_once(CTX, adapter, CONN, T1)
+
+    assert first is not None and first.events_new == 250
+    assert first.quarantined_count == 1  # the coverage gap, one content-free row
+    assert batch_states(store) == ["published"]
+    assert len(api.get_calls) == 250  # the 150 beyond the cap were never fetched
+    cursor = cursor_of(store, adapter)
+    assert cursor is not None and cursor.coverage is CursorCoverage.COMPLETE
+    assert cursor.token == str(api.history_id)  # the anchor read when the rebuild began
+    (gap,) = store.sync.list_quarantine(CTX, CONN)
+    assert gap.reason.value == "over_size" and gap.content_hash is None
+    state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
+    assert state is not None and state.quarantined_count == 1 and state.oldest_quarantine_at == T1
+    assert state.consecutive_failures == 0 and state.last_published_version == 1
+
+    # The next run is incremental from the anchor: mail that arrived since, nothing re-fetched.
+    api.add_message("fresh")
+    fetched_before = len(api.get_calls)
+    second = await runner.run_once(CTX, adapter, CONN, T2)
+    assert second is not None and second.events_new == 1 and second.cursor.version == 2
+    assert api.get_calls[fetched_before:] == ["fresh"]
+    assert batch_states(store) == ["published", "published"]
+
+
+@pytest.mark.anyio
+async def test_without_the_adapters_cut_the_store_would_abandon_the_batch_each_time(
+    store: Store, runner: SyncRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failure the cut prevents, kept as a regression anchor: an adapter that lets the batch
+    run over the store's cap is abandoned and starts again, forever."""
+    monkeypatch.setattr("pa.db.sync.SYNC_BATCH_MAX_ITEMS", 250)
+    api = mailbox_of(400)
+    uncut = capped_adapter_for(api, 10_000)
+    with pytest.raises(PaError) as err:
+        await runner.run_once(CTX, uncut, CONN, T1)
+    assert err.value.category is ErrorCategory.BUDGET_EXHAUSTED
+    assert batch_states(store) == ["abandoned"] and events(store) == ()
+
+
+@pytest.mark.anyio
+async def test_six_poison_mails_in_a_twenty_event_incremental_batch_publish_the_good_ones(
+    store: Store, runner: SyncRunner
+) -> None:
+    """D3.20b: 6 of 20 is over a quarter. The breaker counted them against the 14 staged events
+    and stopped the batch, hourly, until the poison left the history."""
+    api = FakeGmailApi(unusable_ids={f"bad{n}" for n in range(6)})
+    api.add_message("seed")
+    adapter = adapter_for(api)
+    await runner.run_once(CTX, adapter, CONN, T1)
+    for n in range(14):
+        api.add_message(f"good{n:02d}")
+    for n in range(6):
+        api.add_message(f"bad{n}")
+
+    receipt = await runner.run_once(CTX, adapter, CONN, T2)
+
+    assert receipt is not None and (receipt.events_new, receipt.quarantined_count) == (14, 6)
+    assert len(events(store)) == 15
+    assert len(store.sync.list_quarantine(CTX, CONN)) == 6
+    state = store.sync.get_sync_state(CTX, CONN, adapter.query_fingerprint())
+    assert state is not None and state.consecutive_failures == 0

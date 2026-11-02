@@ -34,8 +34,9 @@ from pa.connectors.gmail import (
     GmailMessageList,
     GmailMessageNotFound,
     GmailMessageRef,
+    GmailMessageUnusable,
 )
-from pa.connectors.google_auth import AccessTokenSource, google_request, map_http_error
+from pa.connectors.google_auth import AccessTokenSource, google_get
 from pa.core.results import ErrorCategory, PaError
 
 GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -206,6 +207,27 @@ def extract_text(payload: JsonObject) -> str:
     return "\n".join(plain if plain else html)
 
 
+def _message(body: JsonObject) -> GmailMessage:
+    payload = _obj(body.get("payload"))
+    headers = _headers(payload)
+    internal_date = _str(body.get("internalDate"))
+    if not internal_date.isascii() or not internal_date.isdecimal():
+        raise _malformed()
+    return GmailMessage(
+        id=_str(body.get("id")),
+        thread_id=_str(body.get("threadId")),
+        internal_date_ms=int(internal_date),
+        from_=headers.get("from", ""),
+        to=tuple(address for _, address in getaddresses([headers.get("to", "")]) if address),
+        subject=headers.get("subject", ""),
+        body=extract_text(payload),
+        label_ids=tuple(_str(label) for label in _items(body.get("labelIds"))),
+        history_id=_history_id(body.get("historyId")),
+        # The sender's zone is not a provider field; it is never guessed.
+        zone=None,
+    )
+
+
 # --- the client --------------------------------------------------------------------------------
 
 
@@ -232,20 +254,14 @@ class HttpGmailApi:
         *,
         passthrough: frozenset[int] = frozenset(),
     ) -> httpx.Response:
-        token = await self._tokens.access_token()
-        response = await google_request(
+        return await google_get(
             self._client,
+            self._tokens,
             _SERVICE,
-            "GET",
             f"{GMAIL_BASE}{path}",
-            headers={"Authorization": f"Bearer {token}"},
             params=params,
+            passthrough=passthrough,
         )
-        if response.status_code == 200 or response.status_code in passthrough:
-            return response
-        if response.status_code == 401:
-            self._tokens.invalidate()  # the next call refreshes; this one is not retried
-        raise map_http_error(_SERVICE, response)
 
     @staticmethod
     def _json(response: httpx.Response) -> JsonObject:
@@ -336,22 +352,11 @@ class HttpGmailApi:
         )
         if response.status_code == 404:
             raise GmailMessageNotFound
-        body = self._json(response)
-        payload = _obj(body.get("payload"))
-        headers = _headers(payload)
-        internal_date = _str(body.get("internalDate"))
-        if not internal_date.isascii() or not internal_date.isdecimal():
-            raise _malformed()
-        return GmailMessage(
-            id=_str(body.get("id")),
-            thread_id=_str(body.get("threadId")),
-            internal_date_ms=int(internal_date),
-            from_=headers.get("from", ""),
-            to=tuple(address for _, address in getaddresses([headers.get("to", "")]) if address),
-            subject=headers.get("subject", ""),
-            body=extract_text(payload),
-            label_ids=tuple(_str(label) for label in _items(body.get("labelIds"))),
-            history_id=_history_id(body.get("historyId")),
-            # The sender's zone is not a provider field; it is never guessed.
-            zone=None,
-        )
+        body = self._json(response)  # a body that does not decode is a transient failure
+        try:
+            return _message(body)
+        except PaError:
+            # The resource decoded but is not a message this client can read (shape, part count,
+            # nesting). That is this message's problem: the adapter quarantines it, where a
+            # provider failure would pin the source to the page that lists it (D3.20b B4).
+            raise GmailMessageUnusable from None
