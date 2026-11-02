@@ -218,6 +218,14 @@ class Settings(BaseSettings):
         "own, longer timeout. After a failure the dense lane is skipped for 60 seconds.",
     )
 
+    embed_cold_timeout_s: PositiveFloat = Field(
+        default=30.0,
+        description="Timeout of a search's embedding call when the model may have been unloaded "
+        "(the first call in the process, or none succeeded for the 5-minute keep_alive): loading "
+        "it took 13.7 s in the embeddings probe, which the 5 s query timeout cut off. Never "
+        "shorter than PA_EMBED_QUERY_TIMEOUT_S.",
+    )
+
     observation_ttl_offers_min: int = Field(
         default=30,
         ge=1,

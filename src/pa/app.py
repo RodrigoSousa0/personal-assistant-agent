@@ -808,6 +808,7 @@ def _runtime_parts(
                 settings.ollama_url,
                 settings.embedding_model,
                 query_timeout_s=settings.embed_query_timeout_s,
+                cold_timeout_s=settings.embed_cold_timeout_s,
             )
         )
         embedders.append(embedder)

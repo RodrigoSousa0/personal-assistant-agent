@@ -151,7 +151,13 @@ class ExactEvidence:
             self.after_read()
         return result
 
-    def search(self, ctx: TrustedContext, query: RetrievalQuery) -> EvidenceSearchResult:
+    def search(
+        self,
+        ctx: TrustedContext,
+        query: RetrievalQuery,
+        *,
+        exclude_event_ids: Sequence[EventId] = (),
+    ) -> EvidenceSearchResult:
         self.search_count += 1
         result = self.read(
             ctx,
@@ -860,7 +866,7 @@ def test_history_body_limit_is_checked_before_hydration(
             excerpts=(excerpt,),
             candidate_ids=(ref.source_event_id,),
         )
-        monkeypatch.setattr(w.retriever, "search", lambda *args: response)
+        monkeypatch.setattr(w.retriever, "search", lambda *args, **kwargs: response)
 
         def bounded(conn: Any, ctx: TrustedContext, evidence: EvidenceRef, **kwargs: Any) -> Any:
             if evidence.source_event_id == ref.source_event_id:

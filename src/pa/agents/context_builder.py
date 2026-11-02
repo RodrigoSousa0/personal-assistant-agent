@@ -195,7 +195,9 @@ class ContextBuilder:
                     limit=request.history_limit,
                 )
                 if self._hybrid is None:
-                    history = self._retriever.search(ctx, history_query)
+                    history = self._retriever.search(
+                        ctx, history_query, exclude_event_ids=request.trigger_event_ids
+                    )
                 else:
                     found = self._hybrid.search_with_provenance(ctx, history_query)
                     history = found.result

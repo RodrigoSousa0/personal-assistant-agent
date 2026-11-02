@@ -429,7 +429,17 @@ class EvidenceRetriever:
         if self.epoch(ctx) != expected:
             raise PaError(ErrorCategory.STALE_REVISION, "owned context changed during retrieval")
 
-    def search(self, ctx: TrustedContext, query: RetrievalQuery) -> EvidenceSearchResult:
+    def search(
+        self,
+        ctx: TrustedContext,
+        query: RetrievalQuery,
+        *,
+        exclude_event_ids: Sequence[EventId] = (),
+    ) -> EvidenceSearchResult:
+        """`exclude_event_ids` are events the caller will not use (the trigger it already holds).
+        They are left out inside the search, before the AND-then-OR fallback decides whether
+        anything matched, so a trigger that alone holds every word cannot hide the partial matches
+        behind it."""
         terms = _terms(query.query, exact=bool(query.exact_event_ids))
         phrase_terms = tuple(word for word, _, _ in _words(query.query))
         epoch = self.epoch(ctx)
@@ -491,7 +501,7 @@ class EvidenceRetriever:
                 ).fetchall()
 
             if terms:
-                already = [row["event_id"] for row in exact]
+                already = [*exclude_event_ids, *(row["event_id"] for row in exact)]
                 lexical = fetch(" AND ".join(f'"{term}"' for term in terms), remaining, already)
                 cap_reached = len(lexical) == remaining
                 if not lexical and len(terms) > 1:

@@ -741,3 +741,21 @@ def test_the_or_fallback_keeps_a_rare_word_behind_many_newer_common_word_matches
     )
     assert found.excerpts[0].evidence.source_event_id == old.event_id
     assert found.truncated
+
+
+def test_an_and_match_that_is_only_the_excluded_trigger_still_runs_the_or_fallback(
+    world: World,
+) -> None:
+    """The trigger message holds every query word, so the AND search matches only it. The caller
+    drops the trigger afterwards, which used to leave an empty history while a message holding
+    some of the words existed. Excluding the trigger inside the search lets the OR run."""
+    trigger = world.source("trigger", "voo lisboa dezembro", observed=T0 + timedelta(hours=1))
+    partial = world.source("partial", "voo para lisboa", observed=T0)
+    query = world.query("voo lisboa dezembro", cutoff=T0 + timedelta(days=1))
+
+    found = retriever(world).search(context(), query, exclude_event_ids=(trigger.event_id,))
+
+    assert [e.evidence.source_event_id for e in found.excerpts] == [partial.event_id]
+    assert trigger.event_id not in found.candidate_ids
+    plain = retriever(world).search(context(), query)  # without the exclusion: only the trigger
+    assert [e.evidence.source_event_id for e in plain.excerpts] == [trigger.event_id]
