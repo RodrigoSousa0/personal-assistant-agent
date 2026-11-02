@@ -244,6 +244,27 @@ class Settings(BaseSettings):
         "flight request is noted but no search is built.",
     )
 
+    research_enabled: bool = Field(
+        default=False,
+        description="The owner's standing consent for John AI to read flight prices on a travel "
+        "site (D6.8). Off in personal mode until the owner turns it on (`john onboard travel` "
+        "does, after asking); fixture mode reads only the synthetic sites in the repository. "
+        "What is read is typed search fields only, from sites the application registered.",
+    )
+
+    @field_validator("home_airport")
+    @classmethod
+    def _supported_home_airport(cls, value: str | None) -> str | None:
+        """Refuse an airport the research cannot start from when the setting is read, not when a
+        search quietly returns nothing."""
+        from pa.memory.places import supported_departure, supported_departure_codes
+
+        if value is not None and not supported_departure(value):
+            raise ValueError(
+                "PA_HOME_AIRPORT must be one of: " + ", ".join(supported_departure_codes())
+            )
+        return value
+
     @field_validator("ollama_url")
     @classmethod
     def _normalise_ollama_url(cls, value: str) -> str:

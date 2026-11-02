@@ -100,6 +100,8 @@ class ScriptedConsole:
         self.prompts.append(prompt)
         if self.on_ask is not None:
             self.on_ask(prompt)
+        if prompt == "Home airport" and not self.asks:
+            return default or "BRU"  # the travel section (D6.8): an older test does not care
         assert self.asks, f"unexpected prompt: {prompt}"
         return self.asks.pop(0) or (default or "")
 
@@ -112,6 +114,8 @@ class ScriptedConsole:
         self.prompts.append(prompt)
         if prompt.startswith("Let John AI use ") and not self.confirms:
             return self.skills_reply
+        if prompt.startswith("Let John AI read flight prices") and not self.confirms:
+            return False  # the travel section (D6.8): an older test does not care about it
         assert self.confirms, f"unexpected question: {prompt}"
         return self.confirms.pop(0)
 
@@ -941,6 +945,7 @@ def test_status_walks_from_nothing_to_done_without_prompting_or_the_network(
         "model",
         "google",
         "skills",
+        "travel",
         "next",
     ]
     assert before["settings"].next_action == "john onboard settings"
@@ -1137,6 +1142,7 @@ def test_a_registered_section_runs_in_order_before_the_summary(
         "model",
         "google",
         "skills",
+        "travel",
         "autostart",
         "whatsapp",
         "next",

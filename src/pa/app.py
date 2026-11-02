@@ -127,7 +127,7 @@ from pa.web.cli import add_sources_subcommands, run_sources_command
 from pa.web.commands import SitesService
 from pa.web.fetch import Fetcher, HttpxFetcher
 from pa.web.wiring import WebServices, build_sites_service, build_web_services
-from pa.workflows.approval import add_workflow_subcommands, run_workflow_command
+from pa.workflows.approval import add_workflow_subcommands, fill_defaults, run_workflow_command
 
 if TYPE_CHECKING:  # the names `_load_runtime` provides, for the type checker
     from pydantic_ai.models import Model
@@ -620,9 +620,11 @@ class RuntimeSeams:
     clock: Clock | None = None
     guard: StorageGuard | None = None
     embedder: Callable[[], Embedder] | None = None
-    # Flight research for the owner's flight tasks (D5.6f). None: the application's own choice,
-    # which is the synthetic fixture sites in fixture mode and nothing in personal mode (no site
-    # is admitted there, so a flight task is noted and not prepared).
+    # Flight research for the owner's travel tasks (D5.6f, D6.8). None: the application's own
+    # choice, which is the synthetic fixture sites in fixture mode, and in personal mode nothing
+    # unless the owner switched research on (`PA_RESEARCH_ENABLED`, the standing consent to read
+    # a travel site). The sites are always the repository's synthetic ones: no live site is
+    # admitted.
     research: ResearchSetup | None = None
     # What the trusted-site refresh reads with (D5.7). None: the real httpx fetcher in personal
     # mode, and no refresh at all in fixture mode, which never reads the live web.
@@ -630,18 +632,28 @@ class RuntimeSeams:
 
 
 def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> ResearchSetup | None:
+    """The flight research the process runs, or None.
+
+    Fixture mode reads only the synthetic sites and approves the bundled workflow itself when the
+    process starts. Personal mode builds research only when the owner enabled it
+    (`PA_RESEARCH_ENABLED`): reading a travel site is a standing choice of theirs, made in
+    `john onboard travel` or the settings file, and no workflow is approved for them (they run
+    `john workflow seed flights`). Discovery of new workflows stays off in both."""
     if seams.research is not None:
         return seams.research
-    if settings.mode is not RuntimeMode.FIXTURE:
+    fixture = settings.mode is RuntimeMode.FIXTURE
+    if not fixture and not settings.research_enabled:
         return None
     from pa.browser.driver import FixtureBrowser
     from pa.workflows.research import ResearchSetup, fixture_sites
 
-    profile = settings.fixture_dir / "browser-profile"
+    folder = settings.fixture_dir if fixture else settings.data_dir
+    profile = folder / "browser-profile"
     return ResearchSetup(
         sites=fixture_sites(),
         browser=lambda: FixtureBrowser(profile, clock),
         home_airport=settings.home_airport,
+        seed_bundled=fixture,
     )
 
 
@@ -837,7 +849,14 @@ def _runtime_parts(
         # own. The calendar adapter exists (D4.15) and serves what the owner asks for in chat.
         # Flight research is the ladder over the registered sites; the supervisor binds it to
         # its store, index and cache (D5.6f).
-        return PrepareDeps(agent_model(), research=_research_setup(settings, clock, seams))
+        from pa.agents.handoff import owner_notes_source
+        from pa.memory.notes import OwnerNotes
+
+        return PrepareDeps(
+            agent_model(),
+            research=_research_setup(settings, clock, seams),
+            profile_source=owner_notes_source(OwnerNotes(store, clock)),
+        )
 
     parts = RuntimeParts(
         registry=registry,
@@ -972,6 +991,11 @@ def main(
     if args.command == "recovery":
         return run_recovery(args)
     if args.command == "workflow":
+        if args.db is None or args.owner is None:
+            workflow_settings = load_settings(seams)
+            args = fill_defaults(
+                args, db=database_path(workflow_settings), owner=workflow_settings.run_owner
+            )
         return run_workflow_command(args, print)
     if args.command in CLI_VERBS:
         return run_owner_cli(args, print)

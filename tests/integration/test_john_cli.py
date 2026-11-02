@@ -55,6 +55,8 @@ class ScriptedRich(RichConsole):
             self.prompts.append(prompt)
             if "Let John AI use " in prompt and not self.answers:
                 return self.skills_reply
+            if not self.answers and ("Home airport" in prompt or "read flight prices" in prompt):
+                return "" if "Home airport" in prompt else "n"  # the travel section (D6.8)
             return self.answers.pop(0)
 
         def read_secret(prompt: str) -> str:
