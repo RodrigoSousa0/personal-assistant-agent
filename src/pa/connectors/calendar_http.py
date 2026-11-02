@@ -26,9 +26,10 @@ from pa.connectors.calendar import (
     CalendarEvent,
     CalendarEventsPage,
     CalendarSyncTokenExpired,
+    rejected_event,
 )
 from pa.connectors.google_auth import AccessTokenSource, google_get
-from pa.core.models import SYNC_PAGE_MAX_ITEMS, QuarantineReason, RejectedItem
+from pa.core.models import SYNC_PAGE_MAX_ITEMS, RejectedItem
 from pa.core.results import ErrorCategory, PaError
 
 CALENDAR_BASE = "https://www.googleapis.com/calendar/v3"
@@ -97,8 +98,8 @@ def _named(raw: object) -> RejectedItem | None:
         # The same ID rule the adapter applies (letters, digits, `_`, `-`): it keeps reserved
         # prefixes such as `owner_command:` out of a quarantine row too.
         CalendarEvent.model_validate({"id": identity, "etag": etag})
-        return RejectedItem(
-            provider_id=identity[:ID_MAX_CHARS], revision=etag, reason=QuarantineReason.INVALID_ITEM
+        return rejected_event(
+            identity[:ID_MAX_CHARS], etag, deleted=event.get("status") == "cancelled"
         )
     except ValidationError:
         return None

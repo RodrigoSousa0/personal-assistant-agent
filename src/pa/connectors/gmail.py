@@ -62,14 +62,14 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
-from pa.db.sync import staged_size
+from pa.db.sync import COVERAGE_GAP_PREFIX, staged_size
 
 GMAIL_PROVIDER = "gmail"
 # The one quarantine row that records "mail older than what was ingested exists": a rebuild that
 # met the batch cap stopped listing here (newest mail comes first) and published what fit. It names
 # no message, so it is content-free; its reason is `over_size`, a staging limit. It is never
 # released, because no real event shares its ID, so the gap stays visible in the sync state.
-GMAIL_COVERAGE_GAP_ID = "coverage:rebuild-cap"
+GMAIL_COVERAGE_GAP_ID = f"{COVERAGE_GAP_PREFIX}rebuild-cap"
 GMAIL_COVERAGE_GAP_REVISION = "rebuild-cap"
 GMAIL_BODY_MAX_BYTES = 64 * 1024
 GMAIL_TRUNCATION_MARKER = "\n[truncated: message exceeded 64 KiB]"

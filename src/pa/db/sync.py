@@ -57,6 +57,18 @@ from pa.db.repositories import EventRepository
 
 _OPEN = (BatchState.STAGING.value, BatchState.COMPLETE.value)
 
+# How a quarantine row says more than its reason, without a new reason (the reason column is
+# constrained by migration 018, and the reasons are a shared core enum). Both are built by code
+# from identifiers, never from provider text, and `/status` and `john status` read them.
+#
+# A provider ID that starts with this is not a provider object: it marks an area the adapter did
+# not ingest (a rebuild stopped at the batch cap), so its row is a coverage gap, not a poison item.
+COVERAGE_GAP_PREFIX = "coverage:"
+# A revision that starts with this belongs to a delete (a cancelled event, a revoked message) the
+# adapter could not use. The delete is not applied, so the thing it would have removed may still
+# be in use: that deserves its own line in the status, apart from unreadable content.
+DELETE_REJECT_PREFIX = "delete-rejected:"
+
 # Retry spacing after a failed run: base * 2**(failures - 1), capped, then scaled down by a
 # random factor in [JITTER_FLOOR, 1]. Scaling down (never up) keeps the due time inside the cap,
 # and a floor above one half keeps the steps strictly increasing despite the jitter.

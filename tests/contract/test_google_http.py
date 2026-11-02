@@ -45,6 +45,7 @@ from pa.core.models import (
     SyncMode,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 from pa.ops import live_probes
 from pa.ops.live_probes import calendar_probe, gmail_probe, run_live_probe
 
@@ -848,6 +849,19 @@ async def test_one_unparseable_event_is_a_rejected_item_not_a_failed_page() -> N
     assert (rejected.provider_id, rejected.revision) == ("broken1", '"9001"')
     assert rejected.reason.value == "invalid_item"
     assert SUMMARY_MARKER not in repr(page.rejected) and "tuesday" not in repr(page.rejected)
+
+
+async def test_an_unparseable_tombstone_is_a_rejected_delete() -> None:
+    body = calendar_listing()
+    items = body["items"]
+    assert isinstance(items, list)
+    items.append(
+        {"id": "gone1", "etag": '"9002"', "status": "cancelled", "start": {"dateTime": "never"}}
+    )
+    api, _, _ = calendar_api(lambda r: httpx.Response(200, json=body))
+    page = await api.list_events("primary", sync_token=None, page_token=None)
+    (rejected,) = page.rejected
+    assert rejected.revision == f'{DELETE_REJECT_PREFIX}"9002"'
 
 
 async def test_a_provider_cannot_smuggle_a_rejected_list_through_the_page_json() -> None:

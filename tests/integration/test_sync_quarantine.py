@@ -40,6 +40,7 @@ from pa.core.models import (
 from pa.core.results import ErrorCategory, PaError
 from pa.db.retention import erase_event_body
 from pa.db.store import Store, open_store
+from pa.db.sync import COVERAGE_GAP_PREFIX, DELETE_REJECT_PREFIX
 from pa.memory.feedback import FeedbackService
 from pa.ops.deletion_manifest import DeletionManifest
 
@@ -937,3 +938,65 @@ async def test_status_shows_a_failing_source_and_nothing_extra_for_a_healthy_one
     assert failing.endswith("sync failing (source_unavailable x2)")
     assert "failing" not in clean
     assert MARKER not in "\n".join(lines)
+
+
+# --- D3.20b: a coverage gap and an unapplied delete are not poison items -------------------------
+
+
+def reject_page(store: Store, *rejected: RejectedItem, at: datetime = T0) -> None:
+    batch = complete(store, ("msg_ok", "ok"), final="tok-1", at=at, rejected=rejected)
+    store.sync.publish_batch(ctx_for(), batch.batch_id, at)
+
+
+def source_line(store: Store, connection: ConnectionId = CONN) -> str:
+    return next(
+        line for line in status_reply(store, T1).splitlines() if line.startswith(f"- {connection}")
+    )
+
+
+def test_status_names_a_rebuild_cap_gap_apart_from_poison_counts(store: Store) -> None:
+    reject_page(
+        store,
+        RejectedItem(
+            provider_id=f"{COVERAGE_GAP_PREFIX}rebuild-cap",
+            revision="rebuild-cap",
+            reason=QuarantineReason.OVER_SIZE,
+        ),
+    )
+    line = source_line(store)
+    assert "older mail not ingested (rebuild cap reached)" in line
+    assert "quarantined" not in line and "delete" not in line  # it is not a poison item
+
+
+def test_status_says_a_delete_could_not_be_applied(store: Store) -> None:
+    reject_page(
+        store,
+        RejectedItem(
+            provider_id="evt_cancelled",
+            revision=f"{DELETE_REJECT_PREFIX}etag-9",
+            reason=QuarantineReason.INVALID_ITEM,
+        ),
+    )
+    line = source_line(store)
+    assert "1 delete not applied" in line and "quarantined" not in line
+
+
+def test_status_counts_poison_apart_from_gaps_and_deletes(store: Store) -> None:
+    reject_page(
+        store,
+        RejectedItem(provider_id="msg_bad", revision="1", reason=QuarantineReason.INVALID_ITEM),
+        RejectedItem(
+            provider_id=f"{COVERAGE_GAP_PREFIX}rebuild-cap",
+            revision="rebuild-cap",
+            reason=QuarantineReason.OVER_SIZE,
+        ),
+        RejectedItem(
+            provider_id="msg_gone",
+            revision=f"{DELETE_REJECT_PREFIX}7",
+            reason=QuarantineReason.INVALID_ITEM,
+        ),
+    )
+    line = source_line(store)
+    assert "1 quarantined, oldest gap" in line  # only the real poison item
+    assert "1 delete not applied" in line
+    assert "older mail not ingested (rebuild cap reached)" in line

@@ -59,6 +59,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 
 CALENDAR_PROVIDER = "google_calendar"
 DESCRIPTION_MAX_BYTES = 16 * 1024
@@ -322,11 +323,7 @@ class CalendarAdapter:
                     # (unknown status, an exception without its slot, a date out of range) is
                     # set aside instead of stopping the calendar (D3.20b B4).
                     rejected.append(
-                        RejectedItem(
-                            provider_id=event.id,
-                            revision=event.etag,
-                            reason=QuarantineReason.INVALID_ITEM,
-                        )
+                        rejected_event(event.id, event.etag, deleted=event.status == "cancelled")
                     )
             return ProviderPage(
                 items=tuple(items),
@@ -404,6 +401,17 @@ class CalendarAdapter:
         return (
             f"{self._calendar_id}|{event.recurring_event_id}|{event.original_start_time.as_written}"
         )
+
+
+def rejected_event(event_id: str, etag: str, *, deleted: bool) -> RejectedItem:
+    """An event set aside: identifiers and a reason, never text. A cancelled event (a tombstone)
+    that could not be read is a delete that was not applied, so its revision says so and the
+    status can tell the owner; any other event is simply unreadable."""
+    return RejectedItem(
+        provider_id=event_id,
+        revision=f"{DELETE_REJECT_PREFIX}{etag}" if deleted else etag,
+        reason=QuarantineReason.INVALID_ITEM,
+    )
 
 
 def _years_in_range(event: CalendarEvent) -> bool:

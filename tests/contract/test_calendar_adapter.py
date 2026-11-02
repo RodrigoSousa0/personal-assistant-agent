@@ -36,6 +36,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 
 CAL = "cal_main"
 T0 = datetime(2026, 10, 26, 8, tzinfo=UTC)
@@ -706,6 +707,18 @@ def test_calendar_times_refuse_anything_but_strict_dates_and_instants(value: str
 def test_calendar_times_accept_strict_forms(payload: dict[str, str]) -> None:
     written = CalendarTime.model_validate(payload).as_written
     assert written in (payload.get("date"), payload.get("date_time"))
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_event_that_cannot_be_read_is_a_delete_that_was_not_applied() -> None:
+    """D3.20b: the status must be able to say so, apart from unreadable content."""
+    api = FakeCalendarApi(page_size=10)
+    api.put(event("x_1", recurring_event_id="x", status="cancelled"))  # no original start
+    api.put(event("y_1", recurring_event_id="y"))  # a live one of the same kind
+    page = await fetch(api)
+    by_id = {r.provider_id: r.revision for r in page.rejected}
+    assert by_id["x_1"] == f"{DELETE_REJECT_PREFIX}{api.get('x_1').etag}"
+    assert by_id["y_1"] == api.get("y_1").etag
 
 
 @pytest.mark.anyio

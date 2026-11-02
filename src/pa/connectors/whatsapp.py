@@ -76,6 +76,7 @@ from pa.core.models import (
     TemporalPrecision,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 
 WHATSAPP_PROVIDER = "whatsapp"
 WHATSAPP_BODY_MAX_BYTES = 64 * 1024
@@ -399,9 +400,12 @@ class WhatsAppAdapter:
         alphabet, so no real message collides). The revision is the sequence too: the same
         event read again is the same row."""
         ident = event.message_id if _is_safe_id(event.message_id) else f"#{event.seq}"
+        # A revoke that could not be read is a delete that was not applied: its own revision
+        # prefix lets the status say so (the message it targets may still be in use).
+        prefix = DELETE_REJECT_PREFIX if event.kind == BridgeEventKind.REVOKE else "rejected:"
         return RejectedItem(
             provider_id=f"{event.chat_id}{PROVIDER_ID_SEPARATOR}{ident}",
-            revision=f"rejected:{event.seq}",
+            revision=f"{prefix}{event.seq}",
             reason=QuarantineReason.INVALID_ITEM,
         )
 

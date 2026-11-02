@@ -39,6 +39,7 @@ from pa.core.models import (
     SyncMode,
 )
 from pa.core.results import ErrorCategory, PaError
+from pa.db.sync import DELETE_REJECT_PREFIX
 
 OWNER = OwnerId("owner_delete_author")
 CONN = ConnectionId("conn_delete_author")
@@ -189,7 +190,9 @@ async def test_a_whatsapp_revoke_without_a_usable_sender_is_rejected_not_staged(
     page = await adapter_for(bridge).fetch_page(batch(), None, None)
     assert isinstance(page, ProviderPage)
     assert page.items == ()
-    assert len(page.rejected) == 1
+    (rejected,) = page.rejected
+    # A revoke that could not be read is a delete that was not applied (D3.20b): the status says so.
+    assert rejected.revision.startswith(DELETE_REJECT_PREFIX)
 
 
 # --- Telegram -----------------------------------------------------------------------------------
