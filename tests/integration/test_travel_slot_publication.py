@@ -316,3 +316,56 @@ async def test_two_trips_in_one_message_each_keep_their_own_span(store: Store) -
     assert len(found) == 2
     assert read_slots(store, ctx(), by_title["Christmas travel"]).destination == "LIS"
     assert read_slots(store, ctx(), by_title["Easter travel"]).destination == "MAD"
+
+
+def _later(store: Store) -> None:
+    """Every message is a window of its own here; close the ones added so far."""
+    WindowRepository(store.db).close_due_windows(ctx(), SENT + timedelta(hours=5))
+
+
+@pytest.mark.anyio
+async def test_a_third_party_window_that_links_cannot_redirect_an_owner_committed_trip(
+    store: Store,
+) -> None:
+    """The reviewer's case. The owner committed to a Lisbon trip. Later a contact writes about
+    Paris for the same occasion; the command is only proposed and links to the same obligation.
+    It must not publish a slot, so the trip still goes to Lisbon and nothing new is researched."""
+    add(store, 1, "Vens passar o Natal a Lisboa?", handle="contact_handle")
+    add(store, 2, "Sim, vejo voos amanhã.", handle=HANDLE)
+    add(store, 90, "Mudámos: o Natal é em Paris!", handle="contact_handle")
+    _later(store)
+    found = await triage(
+        store,
+        reply(destination_quote="Lisboa", commitment="invited"),  # the contact's invitation
+        reply(destination_quote="Lisboa"),  # the owner's yes: the trip is active
+        reply(destination_quote="Paris", commitment="invited"),  # a contact, later
+    )
+    (trip,) = found
+    assert trip.state.value == "active"
+    assert read_slots(store, ctx(), trip).destination == "LIS"
+    with store.db.reader() as conn:
+        values = {
+            r[0]
+            for r in conn.execute(
+                "SELECT json_extract(payload_json, '$.value') FROM fact_changes"
+                " WHERE predicate = 'obligation.travel.destination'"
+            )
+        }
+    assert values == {"LIS"}  # no Paris fact exists at all
+
+
+@pytest.mark.anyio
+async def test_the_owners_own_later_word_may_move_the_trip(store: Store) -> None:
+    """The other side of the rule: an ACTIVE command, from the owner's words, does publish."""
+    add(store, 1, "Vens passar o Natal a Lisboa?", handle="contact_handle")
+    add(store, 2, "Sim, vejo voos amanhã.", handle=HANDLE)
+    add(store, 90, "Na verdade vou ao Natal em Madrid", handle=HANDLE)
+    _later(store)
+    found = await triage(
+        store,
+        reply(destination_quote="Lisboa", commitment="invited"),
+        reply(destination_quote="Lisboa"),
+        reply(destination_quote="Madrid"),
+    )
+    (trip,) = found
+    assert read_slots(store, ctx(), trip).destination == "MAD"

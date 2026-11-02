@@ -18,8 +18,10 @@ from pa.core.models import (
     FactDelta,
     FactOperation,
     LinkIntent,
+    LinkOutcome,
     LinkResult,
     ObligationLinkCommand,
+    ObligationState,
     RuntimeMode,
     TimeWindow,
     TrustedChannel,
@@ -122,11 +124,26 @@ class FactPublishingLinker:
         with self._store.writer.transaction() as conn:
             for ref in command.evidence:
                 validate_evidence(conn, ctx, ref, connection_ids=(command.connection_id,))
-            if command.intent is LinkIntent.UPSERT and (command.due.label is not None or slots):
+            if (
+                command.intent is LinkIntent.UPSERT
+                and command.due.label is not None
+                and (subject := self._subject(conn, ctx, command.connection_id)) is not None
+            ):
+                self._publish_candidate(conn, ctx, command, subject)
+            result = self._obligations.create_or_link_in(conn, ctx, command)
+            # A trip's destination is set by whoever creates the trip or by the owner's own
+            # commitment (an ACTIVE command: triage only makes one from the owner's words). A
+            # proposed command that merely links to an existing trip, a third party's line, is
+            # never allowed to move it.
+            if (
+                slots
+                and command.intent is LinkIntent.UPSERT
+                and (
+                    result.outcome is LinkOutcome.CREATED or command.state is ObligationState.ACTIVE
+                )
+            ):
                 subject = self._subject(conn, ctx, command.connection_id)
-                if subject is not None and command.due.label is not None:
-                    self._publish_candidate(conn, ctx, command, subject)
-                if subject is None and slots and self._slot_subject is not None:
+                if subject is None and self._slot_subject is not None:
                     subject = self._slot_subject(ctx)
                 if subject is not None:
                     for slot in slots:
@@ -135,7 +152,7 @@ class FactPublishingLinker:
                                 ErrorCategory.INVALID_INPUT, "a travel slot cites no command span"
                             )
                         self._publish_slot(conn, ctx, command, subject, slot)
-            return self._obligations.create_or_link_in(conn, ctx, command)
+            return result
 
     def _subject(
         self,
