@@ -815,6 +815,30 @@ def test_a_rejected_item_for_an_erased_identity_leaves_no_row(tmp_path: Path) ->
         assert [row.provider_id for row in quarantine(store)] == ["msg_live"]
 
 
+def test_a_rejected_item_is_matched_to_an_erased_object_whatever_its_revision(
+    tmp_path: Path,
+) -> None:
+    """D3.20b: an adapter's reject carries a revision it made up, so the manifest's per-revision
+    line can never match it; the object line does."""
+    manifest = DeletionManifest(tmp_path / "object.jsonl", bytes.fromhex("22" * 32))
+    with open_store(tmp_path / "object.db", deletion_manifest=manifest) as store:
+        register(store, CONN)
+        manifest.record_event_erased(OWNER, CONN, "chat/m1", "msg:abc", T0)
+        rejected = (
+            RejectedItem(
+                provider_id="chat/m1", revision="rejected:9", reason=QuarantineReason.INVALID_ITEM
+            ),
+            RejectedItem(
+                provider_id="chat/m2", revision="rejected:10", reason=QuarantineReason.INVALID_ITEM
+            ),
+        )
+
+        batch = complete(store, ("msg_b", "b"), final="tok-1", at=T0, rejected=rejected)
+
+        assert store.sync.suppressed_count(batch.batch_id) == 1
+        assert [row.provider_id for row in quarantine(store)] == ["chat/m2"]
+
+
 def test_a_rejected_item_cannot_use_the_owner_command_prefix(store: Store) -> None:
     rejected = (
         RejectedItem(

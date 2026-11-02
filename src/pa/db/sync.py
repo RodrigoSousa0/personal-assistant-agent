@@ -297,11 +297,13 @@ class SyncRepository:
                             ErrorCategory.PERMISSION_DENIED,
                             "a rejected item cannot use the owner-command provider prefix",
                         )
-                    if self._events.is_identity_forgotten(
+                    if self._events.is_rejected_object_forgotten(
                         ctx.owner_id, batch.connection_id, rejected.provider_id, rejected.revision
                     ):
-                        # The owner erased this identity: a row would only record that it
-                        # existed, and a raise would wedge the source on it.
+                        # The owner erased this identity, or another revision of its object (an
+                        # adapter's reject carries a made-up revision, so only the object can
+                        # match): a row would only record that it existed, and a raise would
+                        # wedge the source on it.
                         suppressed += 1
                         continue
                     # Identifiers and a reason only: the adapter has nothing else to say, and
