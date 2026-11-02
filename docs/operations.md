@@ -55,6 +55,31 @@ long-running worker process exists yet; a real scheduler is a later integration 
 Known limitation: the approval-request notice is itself a stored action, so the clear nonce is
 stored in its payload (see `docs/slices/G1-G2-gate-replays.md`).
 
+## Retention and erasure (D3.21, AD-31)
+
+Two different acts, tested separately and in both orders (`tests/integration/test_body_retention.py`).
+
+- **Retention** (`pa.db.retention.drop_processed_bodies`, the supervisor's `retention` task) drops
+  only the *text*. A message is *processed* when its triage window finished (or failed for good),
+  its chat window was digested (`pa.ingest.digest`, WhatsApp only; a window the model cannot read
+  ends after 3 failed runs) and it was chunked. Then, once `PA_CHAT_BODY_DAYS` (WhatsApp, default 7;
+  0 means as soon as processed) or `PA_MAIL_BODY_DAYS` (Gmail, default 90) passed since the text was
+  stored, the body row goes. For WhatsApp the raw-text chunks (their full-text rows and vectors) go
+  with it. The event row stays `retained` with its IDs, hashes, sender and time. Everything derived
+  stays: obligations, facts, the chat digest, memory notes. `/why` and `john why` say "message text
+  no longer kept" with the time and sender. The calendar's event text is never dropped. A crash
+  between processing and deletion needs no repair: the next pass finds the same rows.
+- **Erasure** (`erase_event_body`, `erase_chat`, forgetting a source, `john sources exclude --forget`)
+  removes the text *and* what was derived from it, by the triggers above. It does the same whether or
+  not retention already dropped the text. A digest line two chats both state rests on both, so
+  erasing either chat removes it.
+- The digest lines are owner notes of kind `info`, source `chat_digest` (migration 030). They are
+  untrusted: other people's words shaped them. `pa.memory.digest.digest_items` reads them typed.
+- **Privacy note.** All chat text sits on disk for up to the grace period (and in the bridge log
+  only until the sync cursor passed it). The data folder is protected by the OS account; WAL is not
+  encryption. At grace 0 a preparation that has not run yet loses its source text: keep the default
+  unless you know the next step was prepared.
+
 ## Erasure and forget
 
 - `pa.db.retention.erase_event_body` erases one source event; forgetting a connection erases all
@@ -231,7 +256,8 @@ read-only and reports facts about the connection. The bridge code sends nothing:
 read receipt, presence or typing call. The library underneath does acknowledge delivery to the
 server and to senders, so a sender sees "delivered" ticks for messages the test number receives;
 no read receipts and no presence are expected (to confirm on the live run, below). The bridge log
-stores no message text in this mode, and the library's own logging is held at ERROR so account
+stores no message text in this mode (`john run` and `john whatsapp pair` use text mode, D3.21: see
+"Retention and erasure"), and the library's own logging is held at ERROR so account
 identifiers and message traffic do not reach the terminal. This is not the
 control channel yet; sending to the control chat is disabled until the owner-channel loop (D3.8).
 
@@ -607,8 +633,8 @@ without it and shows `owner_channel: failing (<category>)`.
 
 - **Real provider adapters** are registered by D3.14 (below): Gmail and Calendar from the
   keyring, WhatsApp from a bridge and a chat selection. A connection whose adapter is not ready is
-  shown as `not ready`. The WhatsApp bridge that exists records no message text, so that slot stays
-  not ready in production (see "WhatsApp" below).
+  shown as `not ready`. WhatsApp is read through the text-mode bridge once the device is paired
+  (`pa.connectors.neonize_bridge.WhatsAppBridgeSupplier`); before that the slot is `not ready`.
 - **Restart behaviour.** A restart runs nothing before the persisted last attempt plus the
   interval, and resumes a staged batch after the retry delay. There is no catch-up of a missed
   schedule beyond that. `reapply_retractions` at start-up is part B of D3.14.
