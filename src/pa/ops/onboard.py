@@ -1395,7 +1395,7 @@ TRAVEL_COMMAND = f"{ONBOARD} travel"
 
 def _departure_set(ctx: OnboardContext) -> str | None:
     """The departure airport the owner stated, read from the database without opening it for
-    writing (like `_skills_on`), or None before there is a database, an owner or a value."""
+    writing, or None before there is a database, an owner or a value."""
     owner = ctx.settings.run_owner
     db = ctx.db
     if not owner or not db.is_file():

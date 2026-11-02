@@ -530,7 +530,14 @@ class ConversationLog:
         return tuple(_turn(row) for row in rows)
 
     def facts_mark(
-        self, ctx: TrustedContext, owner_turn: Turn, *, state: str, saved: int = 0, updated: int = 0
+        self,
+        ctx: TrustedContext,
+        owner_turn: Turn,
+        *,
+        state: str,
+        saved: int = 0,
+        updated: int = 0,
+        evicted: int = 0,
     ) -> bool:
         """Mark the reply to `owner_turn` as read by the pass (`done` or `failed`), with counts and
         the time, never any text. False when the turn has no reply any more."""
@@ -540,6 +547,7 @@ class ConversationLog:
                 "state": state,
                 "saved": saved,
                 "updated": updated,
+                "evicted": evicted,
                 "at": to_text(ensure_utc(self._clock.now())),
             },
             sort_keys=True,

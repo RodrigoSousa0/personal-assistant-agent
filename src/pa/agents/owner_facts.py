@@ -162,6 +162,7 @@ class SaveReport:
     saved: int = 0
     updated: int = 0
     skipped: int = 0
+    evicted: int = 0  # model lines pushed out to make room; a count, never their text
     unavailable: bool = False  # the message is gone (erased or retracted): nothing was kept
 
 
@@ -175,7 +176,7 @@ def save_owner_facts(
 ) -> SaveReport:
     """Keep the items as `model_from_message` notes that cite `event_id`. Blocking."""
     source = (f"event:{event_id}",)
-    saved = updated = skipped = 0
+    saved = updated = skipped = evicted = 0
     for item in items[:MAX_FACTS_PER_MESSAGE]:
         try:
             text = clean_text(item.text)
@@ -192,6 +193,9 @@ def save_owner_facts(
         try:
             current = next((n for n in existing if key and n.kind is kind and n.key == key), None)
             if current is not None:
+                if current.source is NoteSource.OWNER_STATED:
+                    skipped += 1  # the owner's own words are never rewritten from a background read
+                    continue
                 change = notes.update(
                     ctx,
                     current.note_id,
@@ -201,8 +205,9 @@ def save_owner_facts(
                     derived_from=source,
                 )
                 updated += 0 if change.unchanged else 1
+                evicted += len(change.evicted)
             else:
-                notes.save(
+                change = notes.save(
                     ctx,
                     kind=kind,
                     text=text,
@@ -212,11 +217,12 @@ def save_owner_facts(
                     derived_from=source,
                 )
                 saved += 1
+                evicted += len(change.evicted)
         except PaError as exc:
             if exc.category is ErrorCategory.SOURCE_UNAVAILABLE:
-                return SaveReport(saved, updated, skipped, unavailable=True)
+                return SaveReport(saved, updated, skipped, evicted, unavailable=True)
             skipped += 1  # full of lines the owner stated, a clash, a bad key: this one is dropped
-    return SaveReport(saved, updated, skipped)
+    return SaveReport(saved, updated, skipped, evicted)
 
 
 @dataclass(slots=True)
@@ -281,7 +287,14 @@ async def run_owner_facts_pass(
         )
     outcome = "done" if read.error is None else "failed"
     await blocking(
-        lambda: log.facts_mark(ctx, turn, state=outcome, saved=report.saved, updated=report.updated)
+        lambda: log.facts_mark(
+            ctx,
+            turn,
+            state=outcome,
+            saved=report.saved,
+            updated=report.updated,
+            evicted=report.evicted,
+        )
     )
     return FactsPass(True, report.saved, report.updated, report.skipped)
 

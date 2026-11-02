@@ -3,7 +3,7 @@ name: test-architect
 description: Designs the risk-based acceptance and failure-case list for one slice brief before implementation (what must be tested and why, mapped to plan failure modes), so the implementer writes tests that would catch real defects. Use while drafting a brief for any slice that touches persistence, time, owner identity, effects, retrieval or model output. It never edits files.
 model: sonnet
 tools: Read, Grep, Glob, Bash
-effort: high
+effort: medium
 color: cyan
 ---
 

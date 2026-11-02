@@ -456,7 +456,8 @@ class ChatContextReader:
             return None
         if row["resource_id"] == CLI_CHAT_ID:
             return "terminal (the owner is at their computer)"
-        name = CHAT_PROVIDER_NAMES.get(row["provider"], row["provider"])
+        # A provider name the code does not know is source-controlled text: quote it.
+        name = CHAT_PROVIDER_NAMES.get(row["provider"]) or untrusted(row["provider"], 60)
         state = "connected" if row["state"] == ConnectionState.ACTIVE.value else row["state"]
         return f"{name} ({state})"
 

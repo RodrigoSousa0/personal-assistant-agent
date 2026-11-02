@@ -323,3 +323,65 @@ async def test_the_pass_template_has_no_tools_and_says_data_not_instructions(rig
     await run_pass(rig, model)
     (instructions,) = model.instructions
     assert "data" in instructions.lower() and "tool" not in instructions.lower().split("tools:")[0]
+
+
+def plan_of(rig: ChatRig) -> dict[str, object]:
+    with rig.world.store.db.reader() as conn:
+        (row,) = conn.execute(
+            "SELECT plan_json FROM conversation_turns WHERE role = 'assistant'"
+        ).fetchall()
+    return json.loads(row[0])
+
+
+async def test_a_pass_never_updates_a_line_the_owner_stated(rig: ChatRig) -> None:
+    """M1: a profile line written by the owner survives a pass that read a different name."""
+    ctx = owner_ctx()
+    rig.notes.save(
+        ctx,
+        kind=NoteKind.PROFILE,
+        text="The owner's name is Robin Stated",
+        source=NoteSource.OWNER_STATED,
+        turn_id="turn_stated",
+        key="name",
+    )
+    await owner_turn(rig, "People call me Sam.")
+    done = await run_pass(rig, FactsModel(facts(("profile", "name", "The owner's name is Sam"))))
+    assert done.worked and done.updated == 0 and done.skipped == 1
+    (note,) = rig.notes.list(ctx, NoteKind.PROFILE)
+    assert note.text == "The owner's name is Robin Stated"
+    assert note.source is NoteSource.OWNER_STATED
+
+
+async def test_the_mark_counts_what_the_pass_evicted_and_keeps_no_text(rig: ChatRig) -> None:
+    """L2: a save that pushes out older model lines is visible as a count in the mark."""
+    ctx = owner_ctx()
+    await owner_turn(rig, "I am Sam.")
+    with rig.world.store.db.reader() as conn:
+        (event_id,) = conn.execute(
+            "SELECT event_id FROM source_events WHERE event_id LIKE 'evt_ownerchat_%'"
+        ).fetchone()
+    for i in range(5):  # four full lines and a short one: just under the profile cap
+        rig.notes.save(
+            ctx,
+            kind=NoteKind.PROFILE,
+            text=f"Filler line {i} " + "x" * (280 if i < 4 else 140),
+            source=NoteSource.MODEL_FROM_MESSAGE,
+            turn_id=f"turn_fill{i}",
+            key=f"filler{i}",
+            derived_from=(f"event:{event_id}",),
+        )
+        rig.clock.advance(timedelta(seconds=1))
+    long_name = (
+        "The owner's name is Sam Example, a name that is long enough to need room " + "y" * 40
+    )
+    done = await run_pass(rig, FactsModel(facts(("profile", "name", long_name))))
+    assert done.saved == 1
+    mark = plan_of(rig)["owner_facts"]
+    assert isinstance(mark, dict) and mark["evicted"] >= 1
+    assert "Filler" not in json.dumps(mark) and "xxx" not in json.dumps(mark)
+
+
+async def test_a_pass_that_evicts_nothing_marks_zero(rig: ChatRig) -> None:
+    await owner_turn(rig, "I am Sam.")
+    await run_pass(rig, FactsModel(facts(("profile", "name", "The owner's name is Sam"))))
+    assert plan_of(rig)["owner_facts"]["evicted"] == 0  # type: ignore[index]  # JSON object

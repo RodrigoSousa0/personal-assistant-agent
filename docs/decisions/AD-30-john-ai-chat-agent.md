@@ -265,11 +265,14 @@ These are copied or adapted from Hermes and OpenClaw, both MIT:
 
 11. **Template budget raised to 600 tokens (integration-owner grant, D4.17f, 2 November 2026).** Real packs measured about 1,000 of the 6,144 input tokens on 2 November, so the 400-token template ceiling was the tight limit, and the first real conversation needed rules for the reply language, honesty about its own behaviour, setup commands, the chat it is in, brevity and truthful effect claims; each keeps its "Why:". The core tool schemas and the pack keep their budgets.
 
+12. **Background owner-fact saves are silent (D4.17f, 2 November 2026).** The idle-time owner-facts pass tells the owner nothing when it saves a line; the owner sees it in the profile or notes and can forget it, and the pass never rewrites a line whose source is `owner_stated`.
+
 ## 12. Owner decisions, 2 November 2026
 
 1. **Web search provider.** Tavily, with the key in the keyring and `api.tavily.com` as the one added outbound host, documented in `docs/setup.md`. This completes §6.
 2. **Background proposals.** John AI's own proposals (worker, specialist, schedule repair), for example moving a clashing meeting, now ask with one Yes/No button. They no longer need the typed `/approve` line.
    - The button token maps on the server side to the exact action ID, payload hash and nonce, and is used once.
+   - The server-side button token stands in for the nonce: it binds the action ID, payload hash, owner and chat, is used once, and a reissue of the action voids it.
    - `john run` proposes calendar moves in personal mode, behind the `PA_PROPOSE_CALENDAR_MOVES` setting, which is on by default.
    - The typed `/approve` line keeps working.
 3. **Evaluated roles.** Every follow-up that changes what the evaluated roles receive lands before the pilot freeze (G3), and is then frozen:

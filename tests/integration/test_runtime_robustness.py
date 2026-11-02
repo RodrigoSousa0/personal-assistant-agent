@@ -32,7 +32,7 @@ from pydantic_ai.usage import RequestUsage
 
 import pa.ops.runtime as runtime_module
 from pa.actions.adapters import FakeOwnerChannel
-from pa.agents.chat import fallback
+from pa.channel.fallback_text import fallback
 from pa.channel.notifications import notify_owner_payload
 from pa.channel.telegram import DropReason, PollStats, TelegramApiError, TelegramChannel
 from pa.channel.transport_language import TransportLanguages
@@ -463,7 +463,7 @@ async def test_the_keyring_check_runs_off_the_event_loop_when_the_channel_opens_
 
 
 async def test_an_expired_reply_uses_the_transport_language_and_never_guesses_from_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     rig, _, plain = world_rig(tmp_path)
     languages = TransportLanguages()
@@ -657,10 +657,10 @@ def ask_deps(store: Any, vt: VirtualTime) -> AskDeps:
         raise AssertionError("an expired question must not reach the model")
 
     return AskDeps(
+        chat_agent=cast(ChatParts, SimpleNamespace()),
         model=FunctionModel(forbidden, model_name="synthetic-ask"),
         log=ConversationLog(store, vt.clock),
         profile=cast(OwnerProfile, SimpleNamespace()),
-        chat_agent=cast(ChatParts, SimpleNamespace()),
     )
 
 
@@ -669,7 +669,7 @@ def owner_ctx() -> Any:
 
 
 async def test_an_expired_question_gets_one_fixed_reply_and_is_not_asked_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     rig, _, channel = world_rig(tmp_path)
     rig.parts.ask = lambda store: ask_deps(store, rig.vt)

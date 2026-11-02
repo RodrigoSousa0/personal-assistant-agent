@@ -82,7 +82,7 @@ from pa.channel.inbound import ANSWER_TEMPLATE, STALE_QUESTION_AFTER, deliver_ow
 from pa.channel.new_task_notices import NewTaskReport, deliver_new_task_notices
 from pa.channel.notifications import deliver_due_reminders
 from pa.channel.telegram import TelegramApiError
-from pa.channel.transport_language import DEFAULT_LANGUAGE
+from pa.channel.transport_language import DEFAULT_LANGUAGE, TransportLanguages
 from pa.connectors.calendar import CALENDAR_PROVIDER
 from pa.connectors.sync import SyncRunner
 from pa.core.clock import Clock, SystemClock
@@ -286,11 +286,11 @@ class PollCountsPort(Protocol):
 
 @runtime_checkable
 class LanguagePort(Protocol):
-    """An owner channel that knows the language the sender's app reports for a message
-    (`TelegramChannel`, D4.17a). Optional: a channel without it leaves code-written fallbacks in
-    English."""
+    """An owner channel that remembers the language its transport reported for a message
+    (`TelegramChannel.languages`). Optional: without it replies the code writes are English."""
 
-    def language_of(self, provider_message_id: str) -> str: ...
+    @property
+    def languages(self) -> TransportLanguages: ...
 
 
 @runtime_checkable
@@ -1015,6 +1015,7 @@ class Supervisor:
         self._bind_language(opened)
         if opened is not old:
             self._owned_channels.append(opened)
+            self._bind_language(opened)
             while len(self._owned_channels) > 1 + RETIRED_CHANNELS_KEPT:
                 self._owned_channels.pop(0).close()
             if old is not None and not self._same_chat(old, opened):
@@ -1039,8 +1040,10 @@ class Supervisor:
         """Code-written fallback text follows the language the transport reported for the
         question (Telegram's `language_code`, kept in memory by message ID)."""
         if isinstance(channel, LanguagePort):
-            lookup = channel.language_of
+            lookup = channel.languages.lookup
             self.language_for = lambda turn: lookup(turn.provider_message_id or "")
+        else:
+            self.language_for = lambda turn: None
 
     def _bind_research(self, store: Store) -> None:
         """Build the flight research over this process's store and cache. It holds no embedder:
@@ -1689,7 +1692,7 @@ class Supervisor:
         # never guessed from the owner's words.
         message_id = expired[-1].provider_message_id or ""
         language = (
-            channel.language_of(message_id)
+            channel.languages.lookup(message_id)
             if isinstance(channel, LanguagePort)
             else DEFAULT_LANGUAGE
         )

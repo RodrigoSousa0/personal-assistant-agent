@@ -12,10 +12,10 @@ which the pack announces with one index line. `skill_gate` is the `prepare` func
 them until then; the bodies check again, so a tool call that arrives some other way (a text call)
 is refused too.
 
-**The seam for D6.8.** `create_flight_task` is the one function that turns a validated request
-into a stored task. Today it uses the owner-task path (title `Find flights to <place>`, due the
-outbound day) that the preparation step recognises. D6.8 replaces that one function with typed
-slots (destination, origin, return); the tools, their schemas and the pack line do not change.
+**The seam of D6.8.** `create_flight_task` turns a validated request into a stored task through
+`pa.obligations.flight_tasks.create_flight_task`, the one place that writes the task and its typed
+destination slot (closed place table, owner channel, idempotent per message). It adds the title and
+the per-turn message ID and nothing else.
 
 **Trust.** The offers are observed web data: typed fields only, the provider name reduced to
 letters, digits and spaces, inside the turn's random data fence, and reading them taints the turn
@@ -40,20 +40,19 @@ from pa.agents.chat_tools import (
     edits_required,
     guarded,
     parse_day,
+    refuse_if_tainted,
     slim_schema,
 )
 from pa.agents.prepared_offers import stored_offers
-from pa.core.clock import OWNER_TIMEZONE, to_owner_local
-from pa.core.models import (
-    FlightOption,
-    TimeWindow,
-)
+from pa.core.clock import to_owner_local
+from pa.core.models import FlightOption, TimeWindow
 from pa.core.results import ErrorCategory, PaError
 from pa.memory.places import airport_for
-from pa.obligations.flight_tasks import create_flight_task as make_flight_task
+from pa.obligations.flight_tasks import create_flight_task as seam_create_flight_task
 from pa.obligations.service import is_owner_authored
 
 SKILL = "flight-search"
+TITLE_PREFIX = "Find flights to "  # the title is for the owner; research is driven by the slot
 MAX_SHOWN_OFFERS = 5
 MAX_DESTINATION_CHARS = 60
 
@@ -115,28 +114,25 @@ class FlightTask:
 
 
 def create_flight_task(deps: ToolDeps, request: FlightRequest, seq: int) -> FlightTask:
-    """Store the request as an owner-authored task with its destination as a typed slot, through
-    D6.8's one seam (`pa.obligations.flight_tasks`), the same one the removed chat tools used. The
-    place is looked up in the closed table in code; a place it does not know is refused
-    (`invalid_input`) rather than promised. The owner-task path has nowhere to keep a return day,
-    so `return_kept` is False and the tool says the search is outbound only. Blocking."""
+    """Store the request through the one seam of D6.8 (`pa.obligations.flight_tasks`): an
+    owner-authored task titled `Find flights to <place>`, due the outbound day, with the
+    destination as a typed slot the preparation step researches. The place is looked up in the
+    closed table in code. The slot has nowhere to keep a return day, so `return_kept` is False and
+    the tool says the search is outbound only. Blocking.
+
+    Refused (`invalid_input`) for a place the table does not know: a task that is never prepared
+    would be a silent promise. A repeat of the same message makes no second task and writes the
+    slot again if the first attempt stopped before it."""
     code = airport_for(request.destination)
     if code is None:
         raise PaError(
             ErrorCategory.INVALID_INPUT,
-            "John AI cannot search flights to that place yet; ask the owner for the city or the"
-            " airport code, for example Lisbon or LIS",
+            "John AI cannot search flights to that place yet; ask the owner for a nearby city"
+            " or the nearest large airport",
         )
     state, env = deps.state, deps.env
-    title = f"Find flights to {request.destination}"
-    due = TimeWindow(
-        start_day=request.day,
-        end_day=request.day,
-        zone=OWNER_TIMEZONE,
-        label=request.day.isoformat(),
-        uncertain=False,
-    )
-    made = make_flight_task(
+    title = f"{TITLE_PREFIX}{request.destination}"
+    made = seam_create_flight_task(
         env.store,
         env.clock,
         deps.ctx,
@@ -149,7 +145,6 @@ def create_flight_task(deps: ToolDeps, request: FlightRequest, seq: int) -> Flig
         title=title,
         at=state.sent_at,
         now=env.clock.now(),
-        due=due,
     )
     return FlightTask(
         made.obligation.obligation_id, title, made.obligation.due, made.created, False
@@ -184,6 +179,7 @@ async def flight_search(
 
     async def body() -> str:
         require_skill(deps)
+        refuse_if_tainted(deps, "note a flight search")
         edits_required(deps)
         request = _request(deps, destination, date, return_date)
         seq = deps.state.next_seq("flight_search")

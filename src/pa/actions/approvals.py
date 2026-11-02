@@ -215,6 +215,12 @@ class ApprovalService:
         )
         if cursor.rowcount != 1:
             raise PaError(ErrorCategory.STALE_REVISION, "the action changed while being updated")
+        # An open button token belongs to the approval just replaced.
+        conn.execute(
+            "UPDATE confirmation_tokens SET consumed_at = ?, outcome = 'superseded'"
+            " WHERE owner_id = ? AND action_id = ? AND consumed_at IS NULL",
+            (to_text(now), action.owner_id, action.action_id),
+        )
         conn.execute(
             "INSERT INTO approval_reissues (owner_id, action_id, channel, replaced_nonce_hash,"
             " new_expires_at, reissued_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -324,7 +330,13 @@ class ApprovalService:
                 action.payload_hash,
                 (channel or ctx.channel).value,
                 to_text(now),
-                to_text(min(now + CONFIRMATION_LIFETIME, action.expires_at)),
+                # A background proposal's button lives as long as the proposal: a late tap must
+                # not be able to expire the action and take the typed `/approve` line with it.
+                to_text(
+                    action.expires_at
+                    if mode is ApprovalMode.EXACT
+                    else min(now + CONFIRMATION_LIFETIME, action.expires_at)
+                ),
             ),
         )
         return token
@@ -387,7 +399,10 @@ class ApprovalService:
             return PaError(ErrorCategory.PERMISSION_DENIED, "the action is no longer awaiting")
         if now >= from_text(row["expires_at"]):
             _spend(conn, digest, "expired", now)
-            set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
+            # Only a chat write's token ends its action; an exact action has its own window
+            # and the typed line, which a stale tap must not close.
+            if action.approval_mode is not ApprovalMode.EXACT:
+                set_state(conn, action, ActionState.AWAITING_APPROVAL, ActionState.EXPIRED, now)
             return PaError(ErrorCategory.APPROVAL_EXPIRED, "the confirmation has expired")
         # Defence in depth: the token names the payload it was issued for, and the stored mode
         # must still be the one policy derives. The comparison is constant-time like the nonce's.
