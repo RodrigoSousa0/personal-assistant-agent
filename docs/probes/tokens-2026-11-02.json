@@ -1,0 +1,312 @@
+{
+  "cases": [
+    {
+      "chars": 194,
+      "cost_by_class": {
+        "bytes": 12.0,
+        "latin": 74.4
+      },
+      "estimate": 156,
+      "prompt_tokens": 68,
+      "ratio": 0.4359,
+      "sample": "en",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 194,
+      "cost_by_class": {
+        "bytes": 12.0,
+        "latin": 74.4
+      },
+      "estimate": 515,
+      "prompt_tokens": 363,
+      "ratio": 0.7049,
+      "sample": "en",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 189,
+      "cost_by_class": {
+        "bytes": 12.0,
+        "latin": 98.7
+      },
+      "estimate": 181,
+      "prompt_tokens": 72,
+      "ratio": 0.3978,
+      "sample": "pt",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 189,
+      "cost_by_class": {
+        "bytes": 12.0,
+        "latin": 98.7
+      },
+      "estimate": 540,
+      "prompt_tokens": 367,
+      "ratio": 0.6796,
+      "sample": "pt",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 193,
+      "cost_by_class": {
+        "bytes": 16.0,
+        "latin": 106.4
+      },
+      "estimate": 192,
+      "prompt_tokens": 76,
+      "ratio": 0.3958,
+      "sample": "fr",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 193,
+      "cost_by_class": {
+        "bytes": 16.0,
+        "latin": 106.4
+      },
+      "estimate": 551,
+      "prompt_tokens": 371,
+      "ratio": 0.6733,
+      "sample": "fr",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 232,
+      "cost_by_class": {
+        "bytes": 13.0,
+        "latin": 128.8
+      },
+      "estimate": 212,
+      "prompt_tokens": 81,
+      "ratio": 0.3821,
+      "sample": "de",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 232,
+      "cost_by_class": {
+        "bytes": 13.0,
+        "latin": 128.8
+      },
+      "estimate": 571,
+      "prompt_tokens": 376,
+      "ratio": 0.6585,
+      "sample": "de",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 212,
+      "cost_by_class": {
+        "bytes": 11.0,
+        "latin": 110.1
+      },
+      "estimate": 191,
+      "prompt_tokens": 77,
+      "ratio": 0.4031,
+      "sample": "es",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 212,
+      "cost_by_class": {
+        "bytes": 11.0,
+        "latin": 110.1
+      },
+      "estimate": 550,
+      "prompt_tokens": 372,
+      "ratio": 0.6764,
+      "sample": "es",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 217,
+      "cost_by_class": {
+        "bytes": 11.0,
+        "latin": 117.6
+      },
+      "estimate": 199,
+      "prompt_tokens": 90,
+      "ratio": 0.4523,
+      "sample": "nl",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 217,
+      "cost_by_class": {
+        "bytes": 11.0,
+        "latin": 117.6
+      },
+      "estimate": 557,
+      "prompt_tokens": 385,
+      "ratio": 0.6912,
+      "sample": "nl",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 187,
+      "cost_by_class": {
+        "bytes": 36.0,
+        "other": 173.6
+      },
+      "estimate": 280,
+      "prompt_tokens": 86,
+      "ratio": 0.3071,
+      "sample": "ru",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 187,
+      "cost_by_class": {
+        "bytes": 36.0,
+        "other": 173.6
+      },
+      "estimate": 638,
+      "prompt_tokens": 381,
+      "ratio": 0.5972,
+      "sample": "ru",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 170,
+      "cost_by_class": {
+        "bytes": 38.0,
+        "other": 178.2
+      },
+      "estimate": 286,
+      "prompt_tokens": 74,
+      "ratio": 0.2587,
+      "sample": "ar",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 170,
+      "cost_by_class": {
+        "bytes": 38.0,
+        "other": 178.2
+      },
+      "estimate": 645,
+      "prompt_tokens": 369,
+      "ratio": 0.5721,
+      "sample": "ar",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 64,
+      "cost_by_class": {
+        "bytes": 19.0,
+        "wide": 116.6
+      },
+      "estimate": 206,
+      "prompt_tokens": 63,
+      "ratio": 0.3058,
+      "sample": "zh",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 64,
+      "cost_by_class": {
+        "bytes": 19.0,
+        "wide": 116.6
+      },
+      "estimate": 564,
+      "prompt_tokens": 358,
+      "ratio": 0.6348,
+      "sample": "zh",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 90,
+      "cost_by_class": {
+        "bytes": 21.0,
+        "wide": 132.2
+      },
+      "estimate": 223,
+      "prompt_tokens": 71,
+      "ratio": 0.3184,
+      "sample": "ja",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 90,
+      "cost_by_class": {
+        "bytes": 21.0,
+        "wide": 132.2
+      },
+      "estimate": 582,
+      "prompt_tokens": 366,
+      "ratio": 0.6289,
+      "sample": "ja",
+      "tools": true,
+      "undercount": false
+    },
+    {
+      "chars": 121,
+      "cost_by_class": {
+        "bytes": 117.0,
+        "latin": 29.0
+      },
+      "estimate": 216,
+      "prompt_tokens": 105,
+      "ratio": 0.4861,
+      "sample": "emoji",
+      "tools": false,
+      "undercount": false
+    },
+    {
+      "chars": 121,
+      "cost_by_class": {
+        "bytes": 117.0,
+        "latin": 29.0
+      },
+      "estimate": 575,
+      "prompt_tokens": 400,
+      "ratio": 0.6957,
+      "sample": "emoji",
+      "tools": true,
+      "undercount": false
+    }
+  ],
+  "estimate_basis": "default weights, no calibration",
+  "expected_num_ctx": 8192,
+  "inputs": "synthetic",
+  "model": "pa-qwen3.5-4b:8k",
+  "probe": "tokens",
+  "recorded_at": "2026-11-02T13:20:43+00:00",
+  "route": "/v1/chat/completions",
+  "summary": {
+    "cases": 22,
+    "errors": 0,
+    "max_ratio": 0.7049,
+    "mean_ratio": 0.5162,
+    "over_input_budget": 0,
+    "suggested_factors": {
+      "bytes": 1.0,
+      "framing": 1.0,
+      "latin": 1.0,
+      "other": 1.0,
+      "wide": 1.0
+    },
+    "undercounts": 0
+  }
+}

@@ -15,6 +15,7 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -784,6 +785,32 @@ def test_run_writes_the_content_free_log_file_and_logs_reads_it(
         assert planted not in shown
     code, out = call(rig, monkeypatch, "run", prog="pa")
     assert out.startswith("john run started")
+
+
+def test_run_prints_the_telegram_line_after_started(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D3.20a: `john run` says why Telegram is off, on the line after "started". The supervisor
+    hands the line to `announce`; the entry point prints it."""
+    from types import SimpleNamespace
+
+    class StubSupervisor:
+        def __init__(self, *_a: object, announce: Any = None, **_k: object) -> None:
+            self.announce = announce
+
+        async def run(self) -> None:
+            assert self.announce is not None
+            self.announce("Telegram not paired: John AI answers only in the terminal.")
+
+    async def close() -> None: ...
+
+    monkeypatch.setattr(app, "Supervisor", StubSupervisor)
+    monkeypatch.setattr(app, "install_stop_signals", lambda _s: lambda: None)
+    monkeypatch.setattr(app, "_runtime_parts", lambda *_a, **_k: (SimpleNamespace(), close))
+    code, out = call(rig, monkeypatch, "run")
+    lines = out.splitlines()
+    assert code == 0 and lines[0].startswith("john run started")
+    assert lines[1].startswith("Telegram not paired")
 
 
 # --- security review S2, S4, S5, S6 ---------------------------------------------------------------
