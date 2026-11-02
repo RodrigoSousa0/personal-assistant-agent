@@ -11,7 +11,15 @@ import sys
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, field_validator
+from pydantic import (
+    Field,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pa.core.models import RuntimeMode
@@ -238,12 +246,10 @@ class Settings(BaseSettings):
 
     home_airport: str | None = Field(
         default=None,
-        pattern=r"^[A-Z]{3}$",
         description="The owner's own departure airport (three letters, for example BRU): the "
-        "one thing a flight search needs that the owner's words do not give (D5.6f). Unset, a "
-        "flight request is noted but no search is built.",
+        "fallback when no preference was stated (D5.6f). A value John AI cannot search from is "
+        "not used and is explained by `john doctor` and `john status`, not a crash on start-up.",
     )
-
     research_enabled: bool = Field(
         default=False,
         description="The owner's standing consent for John AI to read flight prices on a travel "
@@ -252,18 +258,30 @@ class Settings(BaseSettings):
         "What is read is typed search fields only, from sites the application registered.",
     )
 
-    @field_validator("home_airport")
-    @classmethod
-    def _supported_home_airport(cls, value: str | None) -> str | None:
-        """Refuse an airport the research cannot start from when the setting is read, not when a
-        search quietly returns nothing."""
+    _home_airport_problem: str | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _unused_unsupported_home_airport(self) -> Settings:
+        """Keep an airport the research cannot start from out of use and say why. Refusing it
+        here would stop `john run`, `john status` and `john onboard` (the very command that
+        fixes it) for a setting only flight search reads."""
         from pa.memory.places import supported_departure, supported_departure_codes
 
-        if value is not None and not supported_departure(value):
-            raise ValueError(
-                "PA_HOME_AIRPORT must be one of: " + ", ".join(supported_departure_codes())
+        value = self.home_airport
+        if value == "":  # `PA_HOME_AIRPORT=` is "not set"
+            object.__setattr__(self, "home_airport", None)
+        elif value is not None and not supported_departure(value):
+            self._home_airport_problem = (
+                f"PA_HOME_AIRPORT is not an airport John AI can search from "
+                f"({', '.join(supported_departure_codes())}); it is not used"
             )
-        return value
+            object.__setattr__(self, "home_airport", None)
+        return self
+
+    @property
+    def home_airport_problem(self) -> str | None:
+        """Why the configured home airport is not used, in owner words, or None."""
+        return self._home_airport_problem
 
     @field_validator("ollama_url")
     @classmethod

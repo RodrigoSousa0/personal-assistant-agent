@@ -139,6 +139,7 @@ class NoSearch(StrEnum):
     NO_DEPARTURE = "no departure airport is set"
     DEPARTURE_UNSUPPORTED = "the departure airport is not supported yet"
     SAME_AIRPORT = "the departure and destination are the same airport"
+    SWITCHED_OFF = "flight search is switched off"
 
 
 def search_phrase(search: FlightSearch) -> str:
@@ -451,6 +452,9 @@ class ResearchSetup:
     # so the demonstration has a workflow to replay. A personal-mode owner approves one by running
     # `john workflow seed` (never done for them), and discovery stays off in both.
     seed_bundled: bool = False
+    # The owner's standing consent to read a travel site, asked at every read and every plan
+    # (D6.8), not once at wiring: it answers from the live setting.
+    consent: Callable[[], bool] = lambda: True
 
     def build(self, services: ResearchServices) -> FlightResearch:
         from pa.workflows.discovery import DiscoveryRunner
@@ -517,6 +521,8 @@ class FlightResearch:
     def _plan(
         self, ctx: TrustedContext, obligation: Obligation, now: datetime
     ) -> tuple[FlightSearch | None, NoSearch | None]:
+        if not self._setup.consent():
+            return None, NoSearch.SWITCHED_OFF
         if not self._setup.sites:
             return None, NoSearch.NO_SITE
         store = self._services.store
@@ -560,7 +566,13 @@ class FlightResearch:
             approve_bundled_flights(self._services.workflows, ctx)
         self._services.memory.sync(ctx)
 
-    async def read(self, ctx: TrustedContext, phrase: str, search: FlightSearch) -> ResearchRead:
+    async def read(
+        self,
+        ctx: TrustedContext,
+        phrase: str,
+        search: FlightSearch,
+        obligation: Obligation | None = None,
+    ) -> ResearchRead:
         """Serve the search through the ladder and return it as a pinned read: completed with
         typed offers, or stopped with a code-set reason. Spends no model call (discovery is off).
         `phrase` is the owner's own words and only steers the search for a workflow.
@@ -569,6 +581,15 @@ class FlightResearch:
         approved yet, a candidate awaits approval): the caller tries again a few times before it
         stores the stop for good. A stop that cannot change (an invalid observation, a workflow
         that stopped before an effect) is final at once."""
+        # The hard gate of the read path: no browser opens without the owner's consent and, for a
+        # task, an active connection to keep the result on. Planning checks them too; this is the
+        # one that cannot be skipped by a caller.
+        if not self._setup.consent():
+            raise PaError(ErrorCategory.PERMISSION_DENIED, "flight search is not switched on")
+        if obligation is not None and not await self._services.blocking(
+            lambda: staging_possible(self._services.store, ctx, obligation)
+        ):
+            raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "the task's connection is not active")
         now = self.clock.now()
         site = await self._services.blocking(lambda: self._site_for(ctx))
         request = LadderRequest(

@@ -674,6 +674,7 @@ def _research_setup(settings: Settings, clock: Clock, seams: RuntimeSeams) -> Re
         browser=lambda: FixtureBrowser(profile, clock),
         home_airport=settings.home_airport,
         seed_bundled=fixture,
+        consent=lambda: fixture or settings.research_enabled,
     )
 
 

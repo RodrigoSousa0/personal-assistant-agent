@@ -114,12 +114,10 @@ def test_without_a_terminal_nothing_is_asked_or_written(tmp_path: Path) -> None:
     assert console.prompts == [] and departure(world) is None
 
 
-def test_an_unsupported_home_airport_in_the_settings_is_refused_at_load_time() -> None:
-    import pytest
-    from pydantic import ValidationError
-
+def test_an_unsupported_home_airport_in_the_settings_does_not_stop_the_onboarding() -> None:
     from pa.ops.config import Settings
 
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None, home_airport="MAD")  # pyright: ignore[reportCallIssue] - runtime-only argument
-    assert Settings(_env_file=None, home_airport="LIS").home_airport == "LIS"  # pyright: ignore[reportCallIssue] - runtime-only argument
+    bad = Settings(_env_file=None, home_airport="MAD")  # pyright: ignore[reportCallIssue] - runtime-only argument
+    assert bad.home_airport is None and bad.home_airport_problem is not None
+    ok = Settings(_env_file=None, home_airport="LIS")  # pyright: ignore[reportCallIssue] - runtime-only argument
+    assert ok.home_airport == "LIS" and ok.home_airport_problem is None

@@ -12,7 +12,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from pa.app import RuntimeSeams, _runtime_parts
 from pa.browser.fixtures.sites import SITE_A_HOST
@@ -84,7 +83,64 @@ def test_a_setup_handed_in_by_a_test_is_the_one_used(tmp_path: Path) -> None:
     assert deps_of(tmp_path, RuntimeSeams(research=mine), mode=RuntimeMode.PERSONAL) is mine
 
 
-@pytest.mark.parametrize("value", ["bru", "BRUS", "B1U", "", "../x", "MAD", "XYZ"])
-def test_the_home_airport_is_one_the_research_can_start_from(tmp_path: Path, value: str) -> None:
-    with pytest.raises(ValidationError):
-        settings_for(tmp_path, home_airport=value)
+@pytest.mark.parametrize("value", ["bru", "BRUS", "B1U", "../x", "MAD", "XYZ"])
+def test_a_home_airport_the_research_cannot_start_from_is_unused_and_explained(
+    tmp_path: Path, value: str
+) -> None:
+    """D6.8 fix round: not a crash on settings load (that would stop `john onboard`, the command
+    that fixes it) but an unused value with an owner-facing reason."""
+    settings = settings_for(tmp_path, home_airport=value)
+    assert settings.home_airport is None
+    assert settings.home_airport_problem is not None
+    assert (
+        "BRU, LIS" in settings.home_airport_problem and "not used" in settings.home_airport_problem
+    )
+
+
+@pytest.mark.parametrize("value", [None, "", "BRU", "LIS"])
+def test_a_supported_or_empty_home_airport_has_no_problem(
+    tmp_path: Path, value: str | None
+) -> None:
+    settings = settings_for(tmp_path, home_airport=value)
+    assert settings.home_airport_problem is None
+    assert settings.home_airport == (value or None)
+
+
+def test_the_unused_airport_is_a_doctor_warning_with_the_command_that_fixes_it(
+    tmp_path: Path,
+) -> None:
+    from pa.ops.doctor import Status, attach_fixes, check_home_airport
+
+    bad = settings_for(tmp_path, home_airport="MAD")
+    check = check_home_airport(bad)
+    assert check is not None and check.status is Status.WARN
+    (fixed,) = attach_fixes([check], bad)
+    assert fixed.fix is not None and "john onboard travel" in fixed.fix
+    assert check_home_airport(settings_for(tmp_path, home_airport="BRU")) is None
+    assert check_home_airport(settings_for(tmp_path)) is None
+
+
+def test_the_unused_airport_is_a_standing_status_line(tmp_path: Path) -> None:
+    import anyio
+
+    from pa.ops.runtime import Supervisor
+
+    seams = RuntimeSeams()
+    seams.secrets = memory_secrets()
+    seams.model = lambda: Model().build()
+    seams.clock = VirtualClock(START)
+    settings = settings_for(tmp_path, home_airport="MAD")
+    parts, _ = _runtime_parts(settings, OWNER, seams)
+
+    async def start() -> tuple[str, ...]:
+        supervisor = Supervisor(settings, parts, owner=OWNER, db_path=tmp_path / "w.db")
+        lines: list[str] = []
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(supervisor.run)
+            await anyio.sleep(0.2)
+            lines.extend(supervisor.health.status_lines())
+            supervisor.request_stop()
+        return tuple(lines)
+
+    lines = anyio.run(start)
+    assert any("PA_HOME_AIRPORT" in line and "john onboard travel" in line for line in lines)

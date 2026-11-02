@@ -14,6 +14,7 @@ the episode budget and the context budget.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -35,6 +36,7 @@ from pa.browser.fixtures.sites import SITE_A_HOST
 from pa.core.clock import VirtualClock, to_owner_local
 from pa.core.ids import OwnerId
 from pa.core.models import (
+    ConnectionState,
     EntityKind,
     FlightOption,
     FlightSearch,
@@ -47,6 +49,7 @@ from pa.core.models import (
     TrustedContext,
     issue_trusted_context,
 )
+from pa.core.results import ErrorCategory, PaError
 from pa.db.runs import EpisodeRepository
 from pa.db.store import open_store
 from pa.memory.identity import IdentityService
@@ -995,3 +998,58 @@ async def test_a_trip_beyond_the_range_the_sync_reaches_is_not_proven_free(tmp_p
         await flight.until_notices(1)
     (notice,) = flight.notices()
     assert "Still open: calendar availability." in notice
+
+
+# --- D6.8 fix round: the owner's consent and an active connection, at every read ---------------
+
+
+async def test_switching_research_off_stops_the_search_and_says_so(tmp_path: Path) -> None:
+    flight = await flight_world(tmp_path)
+    off = dataclasses.replace(research_setup(flight.replay), consent=lambda: False)
+    flight.rig.parts.prepare = lambda store: PrepareDeps(flight.model.build(), research=off)
+    flight.add_task()
+    async with running(flight.supervisor()):
+        await flight.until_notices(1)
+    (notice,) = flight.notices()
+    assert "No flight search was made: flight search is switched off." in notice
+    assert flight.replay.runs == 0
+
+
+async def test_the_read_itself_refuses_without_consent_whoever_calls_it(tmp_path: Path) -> None:
+    """Planning checks the consent, and so does the read: a caller that skipped the plan still
+    cannot open the browser."""
+    from pa.workflows.memory import ObservationCache, WorkflowMemory
+    from pa.workflows.research import ResearchServices
+
+    flight = await flight_world(tmp_path)
+    task = flight.add_task()
+    clock = flight.rig.vt.clock
+    search = FlightSearch(departure_airport="BRU", arrival_airport="LIS", outbound_date=OUTBOUND)
+
+    async def inline[T](fn: Callable[[], T]) -> T:
+        return fn()
+
+    with open_store(flight.rig.db) as store:
+        workflows = WorkflowStore(store, clock)
+        services = ResearchServices(
+            store,
+            clock,
+            workflows,
+            WorkflowMemory(store, workflows, clock),
+            ObservationCache(store, clock),
+            blocking=inline,
+        )
+        denied = dataclasses.replace(research_setup(flight.replay), consent=lambda: False)
+        with pytest.raises(PaError) as refused:
+            await denied.build(services).read(worker_ctx(), "flights", search, task)
+        assert refused.value.category is ErrorCategory.PERMISSION_DENIED
+        assert flight.replay.runs == 0
+        # Consent given, but the task's connection is no longer active: no read either.
+        store.connections.set_connection_state(
+            worker_ctx(), CONTROL_CONN, ConnectionState.PAUSED, clock.now()
+        )
+        allowed = research_setup(flight.replay).build(services)
+        with pytest.raises(PaError) as paused:
+            await allowed.read(worker_ctx(), "flights", search, task)
+        assert paused.value.category is ErrorCategory.SOURCE_UNAVAILABLE
+        assert flight.replay.runs == 0

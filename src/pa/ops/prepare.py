@@ -644,7 +644,7 @@ async def _research_phase(
     if not await blocking(lambda: research.can_stage(ctx, obligation)):
         state.unservable[key] = clock.now() + UNSERVABLE_RETRY
         return given_up
-    done = await research.read(ctx, search_phrase(search), search)
+    done = await research.read(ctx, search_phrase(search), search, obligation)
     last = used + 1 >= MAX_RESEARCH_ATTEMPTS
 
     def counted() -> None:
