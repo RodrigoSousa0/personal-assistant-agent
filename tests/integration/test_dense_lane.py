@@ -1507,7 +1507,9 @@ def test_a_search_waits_on_the_short_query_timeout_and_indexing_on_the_long_one(
     ]
     assert seen == [
         ("GET", "/api/tags", None, 5.0),
-        ("POST", "/api/embed", "search_document: dimension probe", 5.0),
+        # The first call loads the model, so it gets the cold timeout (D4.4r); the query that
+        # follows within the keep_alive gets the short one.
+        ("POST", "/api/embed", "search_document: dimension probe", 30.0),
         ("POST", "/api/embed", "search_document: a document", 30.0),
         ("POST", "/api/embed", "search_query: a query", 5.0),
     ]

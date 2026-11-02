@@ -373,3 +373,55 @@ async def test_the_runtime_fits_the_payload_instead_of_failing_the_preparation(
         assert len(history_texts(payload)) < 4  # the history was cut to fit
         assert payload["truncated"] is True
         assert payload["sources"][0]["text"].startswith("I will prepare")  # the trigger stays
+
+
+async def test_the_result_cites_only_the_history_the_specialist_was_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The payload fitter drops the last history hits. They stay in the preparation's evidence but
+    the model never read them, so the result must not cite them as its sources."""
+    monkeypatch.setattr(context, "PAYLOAD_LIMIT", 900)
+    async with rig(tmp_path) as r:
+        staged = [
+            stage_d5_source(
+                r.store,
+                r.ctx,
+                connection_of(r),
+                f"history{n}",
+                f"Older note {n} on the synthetic outline: " + "background detail words " * 7,
+            ).source_event_id
+            for n in range(4)
+        ]
+        recorder = Recorder()
+
+        published = await r.service(recorder).prepare(
+            r.ctx, asking(r, "synthetic outline", "cites")
+        )
+
+        shown = {s["id"] for s in payload_of(recorder)["sources"]}
+        dropped = set(staged) - shown
+        assert dropped and shown & set(staged)  # some history was cut and some was kept
+        cited = set(published.result.source_event_ids)
+        assert not cited & dropped
+        assert cited >= shown  # the trigger and the kept history are still cited
+        assert dropped <= {ref.source_event_id for ref in published.preparation.request.evidence}
+
+
+async def test_a_trigger_that_alone_matches_every_word_does_not_hide_the_partial_history(
+    tmp_path: Path,
+) -> None:
+    """The AND search matched only the trigger, which the builder then removed: the history stayed
+    empty and the OR fallback never ran."""
+    async with rig(tmp_path) as r:
+        stage_d5_source(
+            r.store, r.ctx, connection_of(r), "partial", "Older note on the synthetic outline."
+        )
+        recorder = Recorder()
+
+        await r.service(recorder).prepare(
+            r.ctx, asking(r, "synthetic study report", "trigger-only")
+        )
+
+        # The trigger ("... the synthetic study report ...") holds all three words; the older note
+        # holds one of them.
+        assert history_texts(payload_of(recorder)) == ["Older note on the synthetic outline."]

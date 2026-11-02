@@ -779,7 +779,12 @@ retrieves nothing. Two more settings: `PA_EMBEDDING_MODEL` (default `nomic-embed
   job, and nothing else is queued behind it.
 - **Timeouts and the circuit breaker.** A search waits at most `PA_EMBED_QUERY_TIMEOUT_S` (5 s) on
   the digest check, the dimension probe and the query vector; embedding documents at index time
-  keeps its own 30 s. After any embedder failure the embedder is not called at all for 60 seconds
+  keeps its own 30 s. The first call after the embedding model may have been unloaded (the first
+  in the process, or none succeeded for Ollama's 5-minute `keep_alive`) waits
+  `PA_EMBED_COLD_TIMEOUT_S` (default 30) instead: reloading it took 13.7 s in the embeddings probe,
+  which the 5 s timeout cut off, so the first search after idle used to be lexical (D4.4r; chosen
+  over a pre-warm, which would load the second model on every idle-to-busy change whether or not a
+  search follows). After any embedder failure the embedder is not called at all for 60 seconds
   (by a search or by indexing), so a stopped Ollama costs one timeout, not one per query, and
   every search in that window is lexical and marked `embedder_unavailable`. The first call after
   the window tries again. Only an unreachable embedder trips it: a malformed query vector does

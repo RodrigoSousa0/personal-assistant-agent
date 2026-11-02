@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode, urlsplit
@@ -288,6 +288,24 @@ def recover_interrupted_specialist_claims(store: Store, ctx: TrustedContext) -> 
 
 
 TRIP_SLOT_PREDICATES = frozenset({DESTINATION_PREDICATE, ORIGIN_PREDICATE})
+
+
+def _shown_source_ids(
+    payload: Mapping[str, Any],
+    selection: ContextSelection,
+    source_ids: Sequence[str],
+    refs: Sequence[EvidenceRef],
+) -> tuple[str, ...]:
+    """The sources in `source_ids` the specialist was actually shown: those in the fitted payload
+    (as a source or as a fact's source) plus the evidence added outside the selection (schedule
+    policy, browser and flight pins), which the pinned tools carry. A history hit or fact the
+    fitter dropped is left out."""
+    selected = len(selection.trigger) + len(selection.history)
+    selected += sum(len(a.evidence) for f in selection.facts for a in f.assertions)
+    outside = {ref.source_event_id for ref in refs[selected:]}
+    shown = {s["id"] for s in payload["sources"]}
+    shown.update(i for f in payload["facts"] for i in f["sources"])
+    return tuple(i for i in source_ids if i in shown or i in outside)
 
 
 class NextStepService:
@@ -1031,6 +1049,9 @@ class NextStepService:
             source_flags={event: flag_labels(found) for event, found in flags.items()},
             owner_notes=None if selection.profile is None else selection.profile.content,
         )
+        # The payload fitter may have dropped history hits and facts. They stay in the
+        # preparation's evidence, but a result must not cite what the model never read.
+        shown_ids = _shown_source_ids(payload, selection, source_ids, refs)
         instructions = specialist_instructions(h.allowed_tool_ids)
         fixed = (
             FRAMING_RESERVE
@@ -1134,7 +1155,7 @@ class NextStepService:
                 f"(delegated={invoked}, outer={outer_model.calls}, inner={inner_model.calls}, "
                 f"reads={len(toolset.called_tools)})",
             )
-        if not draft.source_event_ids or not set(draft.source_event_ids) <= set(source_ids):
+        if not draft.source_event_ids or not set(draft.source_event_ids) <= set(shown_ids):
             raise PaError(ErrorCategory.INVALID_INPUT, "specialist cited unavailable evidence")
         known = tuple(
             f"{f.predicate}: supported"
@@ -1206,7 +1227,7 @@ class NextStepService:
                 *_procedure_trace(procedure, preference_not_met),
                 *_retrieval_trace(provenance),
             ),
-            source_event_ids=source_ids,
+            source_event_ids=shown_ids,
             stop_reason=reason,
             repair=repair,
             offers=offers,

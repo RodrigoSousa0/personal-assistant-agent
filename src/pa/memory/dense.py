@@ -31,8 +31,9 @@ import math
 import re
 import sqlite3
 import threading
+import time
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -53,8 +54,15 @@ EMBED_BATCH_SIZE = 50
 MAX_EMBED_PER_CALL = 500
 MAX_DIMENSION = 8192
 OLLAMA_KEEP_ALIVE = "5m"
+_KEEP_ALIVE_S = 5 * 60.0
 OLLAMA_TIMEOUT_S = 30.0
 OLLAMA_QUERY_TIMEOUT_S = 5.0
+# The first call after Ollama unloaded the embedding model loads it again: 13.7 s in the
+# embeddings probe on the laptop, against the 5 s a warm query is given. A call made when the
+# model may have been unloaded (nothing succeeded for the whole `keep_alive`) waits this long
+# instead, so the first search after idle is not degraded to lexical. 30 s is twice the measured
+# load and equals the index-time timeout.
+OLLAMA_COLD_QUERY_TIMEOUT_S = 30.0
 BREAKER_SECONDS = 60.0
 # Rejected embedder calls one `embed_pending` run may spend in all (across its batches)
 # isolating bad chunks by halving; the run stops when they are used up.
@@ -236,15 +244,20 @@ class OllamaEmbedder:
         *,
         timeout_s: float = OLLAMA_TIMEOUT_S,
         query_timeout_s: float = OLLAMA_QUERY_TIMEOUT_S,
+        cold_timeout_s: float = OLLAMA_COLD_QUERY_TIMEOUT_S,
         transport: httpx.BaseTransport | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         parts = urlsplit(base_url)
         if parts.scheme not in {"http", "https"} or not _is_loopback(parts.hostname or ""):
             raise PaError(ErrorCategory.INVALID_INPUT, "the embedding server must be on loopback")
-        if not model.strip() or timeout_s <= 0 or query_timeout_s <= 0:
+        if not model.strip() or timeout_s <= 0 or query_timeout_s <= 0 or cold_timeout_s <= 0:
             raise PaError(ErrorCategory.INVALID_INPUT, "embedding model or timeout is invalid")
         self._model = model
         self._query_timeout = query_timeout_s
+        self._cold_timeout = max(cold_timeout_s, query_timeout_s)
+        self._monotonic = monotonic
+        self._last_embedded: float | None = None  # when an embedding call last succeeded
         scheme_label, query_prefix, document_prefix = _PREFIXES.get(
             model.split(":")[0], (_NO_PREFIX_SCHEME, "", "")
         )
@@ -268,7 +281,7 @@ class OllamaEmbedder:
         digest = self._digest()
         if digest not in self._dimensions:
             # One probe per digest: the dimension is a fact about the installed model.
-            probe = self._embed([self._document_prefix + "dimension probe"], self._query_timeout)
+            probe = self._embed([self._document_prefix + "dimension probe"], self._search_timeout())
             self._dimensions[digest] = int(probe.shape[1])
         return EmbedderIdentity(self._model, digest, self._dimensions[digest], self._scheme)
 
@@ -276,7 +289,16 @@ class OllamaEmbedder:
         return self._embed([self._document_prefix + text for text in texts])
 
     def embed_query(self, text: str) -> Matrix:
-        return self._embed([self._query_prefix + text], self._query_timeout)[0]
+        return self._embed([self._query_prefix + text], self._search_timeout())[0]
+
+    def _search_timeout(self) -> float:
+        """What a call a search waits on may take: the cold timeout when the model may have been
+        unloaded since the last success (never succeeded in this process, or idle for the whole
+        `keep_alive`), else the query timeout."""
+        last = self._last_embedded
+        if last is None or self._monotonic() - last >= _KEEP_ALIVE_S:
+            return self._cold_timeout
+        return self._query_timeout
 
     def _digest(self) -> str:
         try:
@@ -322,6 +344,7 @@ class OllamaEmbedder:
             raise PaError(ErrorCategory.SOURCE_UNAVAILABLE, "embedding request failed") from None
         if matrix.ndim != 2 or matrix.shape[0] != len(inputs) or matrix.shape[1] < 1:
             raise PaError(ErrorCategory.VERIFIER_FAILED, "embedding response has the wrong shape")
+        self._last_embedded = self._monotonic()
         return matrix
 
 
